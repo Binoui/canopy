@@ -7,11 +7,13 @@ const CanopyColumnOutline = {
     const recent = new Set(nodes.filter(node => node.shownRank !== null)
       .sort((a, b) => b.shownRank - a.shownRank).slice(0, 5).map(node => node.id));
 
+    const hasDot = node => node.face.state === 'queued' || node.face.state === 'kept';
+    const protectedPage = node => recent.has(node.id) || node.face.playing || branches.has(node.id);
     const info = nodes.map((node, i) => ({
       parent: -1, depth: 0, through: [], elbow: null, end: i + 1,
       newest: node.shownRank === null ? -1 : i,
-      dotted: node.face.state === 'queued' || node.face.state === 'kept',
-      protected: recent.has(node.id) || node.face.playing || branches.has(node.id),
+      dotted: hasDot(node),
+      protected: protectedPage(node),
       insideOpen: branches.has(node.id),
     }));
     for (const [i, node] of nodes.entries()) {
@@ -74,21 +76,36 @@ const CanopyColumnOutline = {
       }
     }
 
-    let earlierRows = [];
     if (count > budget && !earlier) {
-      earlierRows = path.slice(1, -4)
-        .filter(i => !recent.has(nodes[i].id))
-        .slice(0, count - budget + 1);
+      const covered = [];
+      let total = 0, dotted = false;
+      for (const i of path.slice(1, -4)) {
+        const branches = nodes[i].children.map(id => index.get(id)).filter(child => !onPath.has(child));
+        if (protectedPage(nodes[i]) || info[i].insideOpen || branches.some(child => info[child].protected)) continue;
+        covered.push(i);
+        total++;
+        dotted ||= hasDot(nodes[i]);
+        for (const child of branches) {
+          const branch = info[child];
+          total += branch.end - child;
+          dotted ||= branch.dotted;
+          for (let j = child; j < branch.end; j = visibleFrom(j + 1)) covered.push(j);
+        }
+        if (covered.length - 1 >= count - budget) break;
+      }
+      if (covered.length > 1) {
+        const first = covered.shift();
+        for (const i of covered) next[i] = visibleFrom(i + 1);
+        folds.set(first, { kind: 'earlier', count: total, dotted });
+      }
     }
-    const earlierSet = new Set(earlierRows.length >= 2 ? earlierRows : []);
+
     const rows = [];
     for (let i = 0; i < nodes.length; i = visibleFrom(i + 1)) {
       const id = nodes[i].id;
       const { depth, elbow, through, parent } = info[i];
       const geometry = { id, depth, elbow, through, chain: parent >= 0 && !elbow, onPath: onPath.has(i) };
-      if (earlierSet.has(i)) {
-        if (i === earlierRows[0]) rows.push({ ...geometry, kind: 'earlier', count: earlierRows.length });
-      } else if (folds.has(i)) {
+      if (folds.has(i)) {
         rows.push({ ...geometry, ...folds.get(i) });
       } else {
         rows.push({ ...geometry, kind: 'page', page: id, current: id === tree.here });

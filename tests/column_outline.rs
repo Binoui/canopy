@@ -145,8 +145,8 @@ fn manual_open_protects_a_branch_and_its_ancestors_after_a_page_is_added() {
 }
 
 #[test]
-fn earlier_fold_preserves_recent_path_pages_and_off_path_rows() {
-    let tree = json!({"tree":"root", "here":"here", "nodes":[
+fn earlier_fold_counts_its_branches_and_preserves_recent_path_pages() {
+    let mut tree = json!({"tree":"root", "here":"here", "nodes":[
         page("root", &["a"], None),
         page("a", &["b","branch"], None),
         page("b", &["c"], Some(0)),
@@ -160,18 +160,42 @@ fn earlier_fold_preserves_recent_path_pages_and_off_path_rows() {
         page("branch", &["twig"], None),
         page("twig", &[], None),
     ]});
+    tree["nodes"][11]["face"]["state"] = json!("queued");
     let rows = outline(&tree, 11, &[], false);
     assert_eq!(rows[1]["kind"], "page", "branch folds before Earlier");
     assert_eq!(rows[10]["kind"], "branch");
     let rows = outline(&tree, 9, &[], false);
     assert_eq!(
         ids(&rows),
-        ["root", "a", "b", "e", "tail1", "tail2", "tail3", "here", "branch"]
+        ["root", "a", "b", "d", "e", "tail1", "tail2", "tail3", "here"]
     );
     assert_eq!(rows[1]["kind"], "earlier");
-    assert_eq!(rows[1]["count"], 3);
+    assert_eq!(rows[1]["count"], 4);
+    assert_eq!(rows[1]["dotted"], true);
     assert_eq!(rows[2]["kind"], "page");
-    assert_eq!(rows[7]["current"], true);
+    assert_eq!(rows[8]["current"], true);
+    for protection in ["recent", "playing", "manual"] {
+        let mut tree = tree.clone();
+        let opened: &[&str] = if protection == "manual" {
+            &["branch"]
+        } else {
+            &[]
+        };
+        if protection == "recent" {
+            tree["nodes"][11]["shownRank"] = json!(5);
+        } else if protection == "playing" {
+            tree["nodes"][11]["face"]["playing"] = json!(true);
+        }
+        let rows = outline(&tree, 8, opened, false);
+        assert_eq!(
+            rows[1]["kind"], "page",
+            "{protection} protects the path page"
+        );
+        assert!(
+            ids(&rows).contains(&"twig"),
+            "{protection} protects the branch"
+        );
+    }
     let rows = outline(&tree, 9, &[], true);
     assert_eq!(&ids(&rows)[..6], ["root", "a", "b", "c", "d", "e"]);
 }
