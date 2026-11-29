@@ -2,7 +2,7 @@
 
 This guide covers everything Canopy does today, feature by feature. For installing and a first run, see the [README](../README.md).
 
-A fresh profile shows **How trees work** above Saved for later on the new-tree page. **Got it** hides the card across restarts. **Settings → How trees work** or **F1** opens the new-tree page and shows it again. A green dot means there is a page to visit later.
+A fresh profile shows **How trees work** above Saved for later on the new-tree page. **Got it** hides the card across restarts. **Settings → Trees → How trees work** or **F1** opens the new-tree page and shows it again. A green dot means there is a page to visit later.
 
 ## Try a fork
 
@@ -22,14 +22,14 @@ In a page menu, **New branch here** opens the palette from that page without loa
 
 The top row has one tab per open tree, in stored tab order, with pinned tabs first. The active tree keeps its title, up to 200 px. Other tabs share the remaining room as short titles, then become icons one at a time, starting farthest from the active tree. Waiting is marked with a red dot on the tree’s tab. Trees that still do not fit wait behind the arrow at the end of the row. Their rows show waiting counts, pin marks and a settle button. A tree is named after what you searched for, or after its first page. Right-click a tab to give the tree a name of your own; an empty name goes back to the automatic one.
 
-The strip shows Previous, Current, Next, and Later. Previous and Next go where Back and Forward would take you. Click **Later** on Current to keep that page for later. Pages with a dot appear in Later when you leave them, or keep their dot on Previous or Next. Hover over a strip tab to see the full title, site, and any saved text excerpt. Right-click for the page menu.
+The strip shows Previous, Current, Next, and Later. Previous and Next go where Back and Forward would take you. Click **Later** on Current to keep that page for later. Pages with a dot appear in Later when you leave them, or keep their dot on Previous or Next. If named tabs would share the same short name, they show their titles. In a narrow window, Later tabs become icons. Click the **+N** at the end to find any pages that do not fit in the strip. Hover over a strip tab to see the full title, site, and any saved text excerpt. Right-click for the page menu.
 
-Use the column at the left of the page to find any page in the current tree. Click a page's icon or name to open it. The current page is highlighted and the green bar marks the path you took to it. A green dot marks a page to visit later. Use **N put away** under a page to reveal the branches you put away from there. Click **reopen** on a branch to return to its first page. The header button opens or closes all put-away groups together.
+Use the column at the left of the page to find any page in the current tree. Click a page's icon or name to open it. In Rail, a folder icon marks a put-away group or branch. The current page is highlighted and the green bar marks the path you took to it. A green dot marks a page to visit later. Use **N put away** under a page to reveal the branches you put away from there. Click **reopen** on a branch to return to its first page. The header button opens or closes all put-away groups together.
 
 Choose **Settings → Column** to change how it rests. Canopy remembers your choice after a restart.
 
 - **Rail** shows icons in a 44 px strip. Move the pointer there to see names, then move away to return to icons. The page keeps its width. Click the page to close a rail opened with **Ctrl+Shift+E**.
-- **Hidden** leaves the whole page width free. Click the button at the left of the strip to show the column. Click the button again, press **Escape**, or click the page to close it.
+- **Hidden** leaves the whole page width free. Click the button at the left of the strip to show the column. Open a page from the column, click the button again, press **Escape**, or click the page to close it.
 - **Open** docks the 264 px column beside the page. Below 900 px it behaves like Rail. In fullscreen the page uses the whole window.
 
 When space is tight, old branches fold first. A folded row opens its last-viewed page. Click its **+N** to see every page in the branch. Click **N earlier pages** to unfold the older part of your path. These folds stay open while the window is open.
@@ -55,7 +55,7 @@ Window shortcuts require the listed modifiers. Caps Lock and Num Lock do not aff
 - **Alt+Left**, mouse Back or the Previous tab goes back. Back may open the parent or a step in the page’s own history. **Alt+Right**, mouse Forward or the Next tab opens the most recently shown available child. A kept child can appear here with its dot. **Alt+Up** and **Alt+Down** open siblings and skip dismissed pages and branches you put away.
 - **Ctrl+Shift+Tab** switches to the previously shown open tree. Repeating it alternates between the two trees. Settled trees are skipped.
 - **Ctrl+Tab** opens the first Later tab. Pages marked for Later below the current page come first, newest first. Marked pages elsewhere in the tree follow, newest first. When there are no Later tabs, it opens the most recently read page without a dot, so pressing it again flips between the two. Keep holding **Ctrl** after pressing **Tab** to see a filmstrip. Press **Tab** again to show it immediately and take a step. **You are here** comes first, then up to five Later pages and eight read pages, most recently read first. The selected page appears large above its thumbnail. Pages outside memory show a **Not loaded** card. Use **Tab** or **Right** to go forward and **Shift+Tab** or **Left** to go back. Rest the pointer on a thumbnail to select it, then release **Ctrl** or click to open it. **Delete** dismisses the selected queued page and any queued pages below it. On a kept page it removes the dot. **Escape**, another unrelated key, or leaving the window closes the filmstrip. Put-away branches are left out of the read cards. With the filmstrip closed, **Ctrl+Shift+Tab** switches trees. Queuing a link pulses its tab or the **+N** button once, unless reduced motion is enabled, and announces **Waiting · link text** for 2.6 seconds. Several links queued together show **N waiting from this page**.
-- **Ctrl+Shift+E** shows the column and focuses the current row. **Up** and **Down** move between rows. **Enter** opens the focused page or expands a group. **Delete** does what the row's cross does. **Menu** or **Shift+F10** opens the page menu. **Escape** returns focus to the page and closes the column in Rail and Hidden.
+- **Ctrl+Shift+E** shows the column and focuses the current row. **Up** and **Down** move between rows. **Home** and **End** move to the first and last row. **Enter** opens the focused page or expands a group. **Delete** does what the row's cross does. **Menu** or **Shift+F10** opens the page menu. **Escape** returns focus to the page and closes the column in Rail and Hidden.
 - **Ctrl+R**, **F5**, and **Ctrl+Shift+R** reload the current page. Canopy has no hard reload, so all three perform a plain reload.
 - **Escape** closes the open chrome surface first. Next it closes the find bar, then dismisses an error while the chrome has focus, then closes a revealed column, then stops the current load. Each press does one thing. A thin line along the bottom of the strip shows loading progress, including a page loading off-screen before it replaces the one you are reading. The current page menu offers **Stop loading** during a load and **Reload** afterwards. Stopping keeps the last committed page usable.
 - **Ctrl+Shift+L** fills the saved login for the page.
@@ -108,17 +108,17 @@ Click **Later** on the current tab, use **Ctrl+Shift+K**, or choose **Keep for l
 
 **Dismiss** marks a queued page as skipped. **Dismiss N waiting** skips queued pages inside a branch. Skipped links disappear from the column, waiting counts, and **Ctrl+Tab**. Their background views stop. Opening a skipped page clears its mark.
 
-Hover over a column row and click its **×** to put the page and its branch away. A queued page's **×** dismisses it. You can also choose **Put away** from the page menu. If you were reading inside that branch, the column returns you to its parent. The first page stays in the tree. Use the toast's **Undo** to bring the branch back.
+Hover over a column row and click its **×** to put the page and its branch away. A queued page's **×** dismisses it. You can also choose **Put away** from the page menu. If you were reading inside that branch, the column returns you to its parent. The first page stays in the tree. The toast says **Put away** and shows the branch name and any pages with dots it contains. Use **Undo** to bring the branch back. If Canopy moved you to the parent, **Undo** also returns you to the page you were reading.
 
-Click **Tidy** in the column header to put away branches off your current path. Branches containing a dot or a page playing sound stay visible. One **Undo** brings back all the pages Tidy put away.
+Hover over **Tidy** in the column header to see how many pages it will put away. Click it to put away eligible branches off your current path, including branches below your current page. Branches containing a dot or a page playing sound stay visible. One **Undo** brings back all the pages Tidy put away.
 
 **Move to its own tree** detaches a branch into the last tab. It appears when the branch and its source tree will each have an opened page after the move. The new tree remembers the most recently opened page in the branch, or the page you are reading if it moved with the branch. The moved head is visible again, while settled branches below it stay put away.
 
 **Move to tree…** puts the page and its branch under the first page of a tab you choose. The picker includes eligible tabs behind the overflow arrow. A root's menu offers **Merge into tree…** and explains which tree details the merge drops. Live pages follow the move, and the destination tab becomes active if you are reading a page that moved.
 
-Drag a Later tab to move its branch. Drop it on another strip page to move it under that page, or on a tree tab to move it under that tree’s root. To move an eligible branch into its own tree, drop it on empty strip space. The branch must contain an opened page, and an opened page must stay in the source tree. Press Escape to cancel a drag.
+Drag a column row or a Later tab to move its branch. Drop it on a column row or a strip page to move it under that page. Drop it on a tree tab to move it under that tree's first page. To reorder a tree, drag its first page to a gap in the tab row. To move an eligible branch into its own tree, drop it on empty strip space. The branch must contain an opened page, and an opened page must stay in the source tree. Press Escape to cancel a drag.
 
-Settling a tree or branch shows **Settled ‘name’ · N waiting kept**. The toast appears at the bottom of the window. **Undo** stays available for six seconds and returns to the page you were reading. Waiting links are kept when you settle.
+Settling a tree shows **Settled ‘name’ · N waiting kept**. The toast appears at the bottom of the window for six seconds. **Undo** reopens the tree and returns to the page you were reading. Canopy keeps the links you queued in that tree.
 
 ## Resume reading
 
@@ -138,7 +138,7 @@ Recovering the comment or permalink depends on the site's DOM. When that context
 
 For a post that appears later in a dynamic feed, select the passage and press **Ctrl+S**. Automatic capture does not keep saving everything that appears while you scroll.
 
-Without `--data-dir`, Canopy keeps its database and WebKit profile in `$XDG_DATA_HOME/canopy`, or in `~/.local/share/canopy`. Canopy starts dark. The gear at the end of the tab row opens the menu. **This page** offers Find, Bookmark, Copy address, Reload and page size. **Trees** offers Back, Forward, New tree, Forest and How trees work. **Settings** offers **Theme** (**Dark**, **Light** or **System**), **Passwords**, **Remember pages**, and **Recent errors**. **Quit** closes Canopy. The chrome follows the desktop reduced-motion preference. Right-clicking its background shows no menu. Text fields keep their copy and paste menu.
+Without `--data-dir`, Canopy keeps its database and WebKit profile in `$XDG_DATA_HOME/canopy`, or in `~/.local/share/canopy`. Canopy starts dark. The gear at the end of the tab row opens the menu. **This page** offers Find, Bookmark, Copy address, Reload and page size. **Trees** offers Back, Forward, New tree, Forest and How trees work. **Settings** offers **Theme**, **Column**, **Keyboard shortcuts**, **Passwords**, **Remember pages**, **Block ads and trackers**, and **Recent errors**. **Quit** closes Canopy. The chrome follows the desktop reduced-motion preference. Right-clicking its background shows no menu. Text fields keep their copy and paste menu.
 
 The theme persists in the `theme_mode` session setting and applies immediately. With **System**, it follows the desktop's dark preference.
 
