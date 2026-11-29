@@ -273,8 +273,18 @@ enum RestoreSettled {
     },
     Branches {
         batch: BranchBatch,
-        reopen: Option<VisitId>,
+        return_to: Option<VisitId>,
     },
+}
+
+impl RestoreSettled {
+    fn branches(batch: BranchBatch, landing: Landing, previous: Option<VisitId>) -> Self {
+        let return_to = match landing {
+            Landing::Restore(_) => previous,
+            _ => None,
+        };
+        Self::Branches { batch, return_to }
+    }
 }
 
 struct Hidden {
@@ -2372,11 +2382,7 @@ impl Pages {
         let result = self.browser.borrow_mut().put_away_branches(&[head])?;
         let Some(result) = result else { return Ok(()) };
         let name = visit.label();
-        let reopen = snapshot
-            .current
-            .filter(|id| result.affected.contains(id))
-            .unwrap_or(head);
-        self.finish_put_away(result, Some(reopen), format!("Put away ‘{name}’"))
+        self.finish_put_away(result, snapshot.current, format!("Put away ‘{name}’"))
     }
 
     pub(crate) fn tidy(&self, scope: TidyScope) -> Result<()> {
@@ -2393,7 +2399,7 @@ impl Pages {
         if let Some(action) = action {
             let pages = action.pages;
             let noun = if pages == 1 { "page" } else { "pages" };
-            self.finish_put_away(action, None, format!("Put away {pages} {noun}"))?;
+            self.finish_put_away(action, Some(scope.here), format!("Put away {pages} {noun}"))?;
         }
         Ok(())
     }
@@ -2401,9 +2407,14 @@ impl Pages {
     fn finish_put_away(
         &self,
         action: PutAway,
-        reopen: Option<VisitId>,
-        message: String,
+        previous: Option<VisitId>,
+        mut message: String,
     ) -> Result<()> {
+        match action.dotted {
+            0 => {}
+            1 => message.push_str(" · 1 page with a dot"),
+            dotted => message.push_str(&format!(" · {dotted} pages with dots")),
+        }
         let contains = |id| action.affected.contains(&id);
         self.clear_settled_work(contains);
         let pending = self
@@ -2417,10 +2428,7 @@ impl Pages {
         }
         self.release_settled_views(contains);
         self.offer_settle_undo(
-            RestoreSettled::Branches {
-                batch: action.batch,
-                reopen,
-            },
+            RestoreSettled::branches(action.batch, action.landing, previous),
             message,
         );
         self.receive(PageEvent::Changed);
@@ -2449,12 +2457,12 @@ impl Pages {
                         .place_tree(*tree, crate::browser::Move::Open)?;
                     Some(*reopen)
                 }
-                RestoreSettled::Branches { batch, reopen } => {
+                RestoreSettled::Branches { batch, return_to } => {
                     let restored = self.browser.borrow_mut().undo_put_away(batch)?;
                     if restored.is_empty() {
                         None
                     } else {
-                        *reopen
+                        *return_to
                     }
                 }
             }
@@ -3580,5 +3588,61 @@ mod continuation_tests {
                 ready
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod settle_undo_tests {
+    use super::*;
+    use crate::browser::{Navigation, Visibility};
+
+    #[test]
+    fn branch_undo_returns_only_when_the_put_away_moved_the_current_page() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut browser = Browser::open(&dir.path().join("forest.sqlite3"))?;
+        let mut navigation = Navigation::default();
+        let mut open = |browser: &mut Browser, path, target| -> Result<VisitId> {
+            let url = Url::parse(&format!("https://example.org/{path}"))?;
+            browser.navigate(&mut navigation, url.clone(), target)?;
+            let ticket = navigation.pending_ticket().unwrap();
+            navigation.started(ticket);
+            assert!(browser.commit_load(&mut navigation, ticket, url, Visibility::Selected)?);
+            Ok(browser.snapshot()?.current.unwrap())
+        };
+        let root = open(&mut browser, "root", NavigationTarget::Root)?;
+        let head = open(&mut browser, "head", NavigationTarget::ChildOf(root))?;
+        let child = open(&mut browser, "child", NavigationTarget::ChildOf(head))?;
+
+        let undo = |action: PutAway, previous| {
+            let RestoreSettled::Branches { batch, return_to } =
+                RestoreSettled::branches(action.batch, action.landing, Some(previous))
+            else {
+                unreachable!();
+            };
+            (batch, return_to)
+        };
+
+        let put_away = browser.put_away_branches(&[head])?.unwrap();
+        let (batch, moved) = undo(put_away, child);
+        browser.undo_put_away(&batch)?;
+
+        let sibling = open(&mut browser, "sibling", NavigationTarget::ChildOf(root))?;
+        let put_away = browser.put_away_branches(&[head])?.unwrap();
+        let (batch, stayed) = undo(put_away, sibling);
+        browser.undo_put_away(&batch)?;
+
+        let tidy = browser
+            .tidy_current_tree(
+                TidyScope {
+                    tree: TreeId(root),
+                    here: sibling,
+                },
+                &Default::default(),
+            )?
+            .unwrap();
+        let (_, tidied) = undo(tidy, sibling);
+        assert_eq!([moved, stayed, tidied], [Some(child), None, None]);
+
+        Ok(())
     }
 }

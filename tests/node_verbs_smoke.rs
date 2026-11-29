@@ -558,14 +558,7 @@ fn main() -> Result<()> {
         .read(|b| b.visit(nested))?
         .branch_settled_at
         .is_some());
-    common::wait(
-        "Undo reopens the off-path branch before navigating away",
-        || {
-            f.ui.snapshot().is_ok_and(|s| s.current == Some(settled))
-                && !f.ui.pages.selected_page().native.is_loading()
-        },
-    )?;
-    f.select(nav_root)?;
+    assert_eq!(f.ui.snapshot()?.current, Some(nav_root));
     f.ui.pages.put_away_branch(settled)?;
     let skipped_sibling = f.queue("/dismissed-sibling")?;
     f.ui.pages.dismiss(skipped_sibling)?;

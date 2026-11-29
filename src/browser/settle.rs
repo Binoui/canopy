@@ -27,6 +27,7 @@ pub struct PutAway {
     pub landing: Landing,
     pub affected: HashSet<VisitId>,
     pub pages: usize,
+    pub dotted: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,8 +205,13 @@ fn put_away(
         .iter()
         .filter(|&&id| forest.visit(id).is_some_and(|v| v.dismissed_at.is_none()))
         .count();
+    let dotted = affected
+        .iter()
+        .filter(|&&id| forest.dot(id).is_some())
+        .count();
     Ok(Some(PutAway {
         pages,
+        dotted,
         batch: BranchBatch { heads, mark },
         landing,
         affected,
