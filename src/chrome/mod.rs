@@ -686,7 +686,7 @@ impl HtmlChrome {
             .call("waiting", &[Value::Null, json!(child.to_string())]);
     }
 
-    pub fn waiting(&self, parent: VisitId, label: &str) {
+    pub fn waiting(&self, parent: VisitId, child: VisitId, label: &str) {
         if self
             .inner
             .frame
@@ -710,7 +710,8 @@ impl HtmlChrome {
             format!("{count} waiting from this page")
         };
         drop(waiting);
-        self.inner.call("waiting", &[json!(text)]);
+        self.inner
+            .call("waiting", &[json!(text), json!(child.to_string())]);
     }
 
     pub fn settled(&self, text: &str) {

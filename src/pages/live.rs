@@ -2455,6 +2455,7 @@ impl NativeState {
                                 state.emit(PageEvent::Changed);
                                 state.emit(PageEvent::Waiting {
                                     parent: ticket.visit,
+                                    child,
                                     label: if source.link_text.trim().is_empty() {
                                         queued_url.to_string()
                                     } else {
@@ -2468,6 +2469,7 @@ impl NativeState {
                     } else {
                         state.emit(PageEvent::Waiting {
                             parent: ticket.visit,
+                            child,
                             label: queued_url.to_string(),
                         });
                     }

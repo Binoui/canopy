@@ -172,7 +172,9 @@ function syncLayer() {
     }
     height = Math.ceil(height);
   }
-  const toastRects = $('toast').hidden ? [] : [...document.querySelectorAll('#toast:not([hidden]) button')].map((button) => {
+  const toast = $('toast');
+  if (!toast.hidden && toast.dataset.waiting && laterVisible(toast.dataset.waiting)) toast.hidden = true;
+  const toastRects = toast.hidden ? [] : [...document.querySelectorAll('#toast:not([hidden]) button')].map((button) => {
     const r = button.getBoundingClientRect();
     return [Math.floor(r.x), Math.floor(r.y), Math.ceil(r.width), Math.ceil(r.height)];
   });
@@ -1449,6 +1451,7 @@ const OVERLAYS = {
 };
 const restingLayer = () => (S.palette || S.overlay || S.surface !== 'reading') ? 'palette' : 'none';
 const pageShows = () => S.surface === 'reading' && !S.overlay;
+const laterVisible = (id) => pageShows() && strip.pulseTarget(id)?.getClientRects().length;
 
 function setSurface(surface) {
   if (S.surface === surface) return;
@@ -2131,13 +2134,23 @@ window.canopy = {
     if (S.popover?.kind === 'errors' && value.unread) post({ t: 'errors', action: 'read' });
   },
   waiting(text, id) {
-    if (text != null) this.toast('info', text);
-    if (id == null) return;
-    queuedPulses.add(id);
-    flushQueuedPulses();
+    if (text == null) {
+      queuedPulses.add(id);
+      flushQueuedPulses();
+      return;
+    }
+    rebuild(`waiting:${id}`, () => {
+      if (laterVisible(id)) {
+        $('toast-status').textContent = text;
+      } else {
+        this.toast('info', text);
+        $('toast').dataset.waiting = id;
+      }
+    }, []);
   },
   toast(kind, text, deleteId) {
     const toast = $('toast');
+    delete toast.dataset.waiting;
     $('toast-status').textContent = text + (kind === 'settled' ? ` · Undo${undoShortcut()}` : kind === 'deleted' ? ' · Undo' : '');
     toast.textContent = text;
     if (kind === 'settled' || kind === 'deleted') {

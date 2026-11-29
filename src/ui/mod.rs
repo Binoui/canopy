@@ -207,7 +207,11 @@ impl Ui {
                     ui.refresh();
                     ui.chrome.queued(child);
                 }
-                PageEvent::Waiting { parent, label } => ui.chrome.waiting(parent, &label),
+                PageEvent::Waiting {
+                    parent,
+                    child,
+                    label,
+                } => ui.chrome.waiting(parent, child, &label),
                 PageEvent::Saved(message) => ui.chrome.toast(Toast::Info(message)),
                 PageEvent::Deleted { id, text } => {
                     if let Ok(forest) = ui

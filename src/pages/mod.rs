@@ -62,6 +62,7 @@ pub enum PageEvent {
     Queued(VisitId),
     Waiting {
         parent: VisitId,
+        child: VisitId,
         label: String,
     },
     Changed,
