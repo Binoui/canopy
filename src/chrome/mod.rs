@@ -190,6 +190,10 @@ pub enum ChromeIntent {
     Quit,
     CancelContinuation,
     Restore(VisitId),
+    RestorePendingStep {
+        shown: VisitId,
+        target: VisitId,
+    },
     Reload,
     /// What Alt+Left does: back to the parent page.
     Back,
@@ -1396,7 +1400,8 @@ impl Inner {
         let frame = self.frame.borrow();
         let frame = frame.as_ref()?;
         let index = || message["index"].as_u64().map(|i| i as usize);
-        Some(match message["kind"].as_str()? {
+        let kind = message["kind"].as_str()?;
+        Some(match kind {
             "mail-opened" => ChromeIntent::MailOpened,
             "mail-grouping" => {
                 ChromeIntent::SetMailGrouping(Grouping::parse(message["grouping"].as_str()?)?)
@@ -1463,8 +1468,27 @@ impl Inner {
             },
             "page-scale" => page_scale::intent(message)?,
             "reload" => ChromeIntent::Reload,
-            "back" => ChromeIntent::Back,
-            "forward" => ChromeIntent::Forward,
+            "back" | "forward" => {
+                let back = kind == "back";
+                match (&frame.pending, id("shown")) {
+                    (Some(crate::browser::PendingTarget::Visit(pending)), Some(shown))
+                        if *pending == shown =>
+                    {
+                        let reading = frame.reading.as_ref()?;
+                        let target = if back {
+                            reading.previous.as_ref().map(strip::Previous::page)
+                        } else {
+                            reading.next
+                        };
+                        ChromeIntent::RestorePendingStep {
+                            shown,
+                            target: target?,
+                        }
+                    }
+                    _ if back => ChromeIntent::Back,
+                    _ => ChromeIntent::Forward,
+                }
+            }
             "branch-queued" => ChromeIntent::BranchFromQueued(id("id")?),
             "open-citation" => ChromeIntent::OpenCitation(id("id")?),
             "read-captures" => ChromeIntent::ReadCaptures(id("id")?),

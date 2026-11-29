@@ -125,8 +125,8 @@ const CanopyStrip = {
       } else if (action === 'show-column') {
         intent(action);
       } else if (button?.hasAttribute('data-strip-tab')) {
-        if (tab.dataset.role === 'previous') intent('back');
-        else if (tab.dataset.role === 'next') intent('forward');
+        if (tab.dataset.role === 'previous') intent('back', { shown: frame.steps.current });
+        else if (tab.dataset.role === 'next') intent('forward', { shown: frame.steps.current });
         else if (tab.dataset.role === 'current') focusPage();
         else activate(tab.dataset.page);
       }

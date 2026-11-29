@@ -760,6 +760,7 @@ impl ChromeHost for Ui {
         if matches!(
             intent,
             ChromeIntent::Restore(_)
+                | ChromeIntent::RestorePendingStep { .. }
                 | ChromeIntent::Back
                 | ChromeIntent::Forward
                 | ChromeIntent::SelectTree(_)
@@ -775,6 +776,7 @@ impl ChromeHost for Ui {
             ChromeIntent::Navigate { .. }
                 | ChromeIntent::OpenPath { .. }
                 | ChromeIntent::Restore(_)
+                | ChromeIntent::RestorePendingStep { .. }
                 | ChromeIntent::SelectTree(_)
                 | ChromeIntent::OpenCitation(_)
                 | ChromeIntent::OpenSaved(_)
@@ -878,6 +880,13 @@ impl ChromeHost for Ui {
             ChromeIntent::UndoSettle => self.pages.undo_settle(),
             ChromeIntent::SelectTree(tree) => self.pages.go(Go::Tree(tree)),
             ChromeIntent::Restore(visit) => self.pages.go(Go::Visit(visit)),
+            ChromeIntent::RestorePendingStep { shown, target } => {
+                if self.pages.pending_target() == Some(crate::browser::PendingTarget::Visit(shown))
+                {
+                    self.pages.stop();
+                }
+                self.pages.go(Go::Visit(target))
+            }
             ChromeIntent::PageScale(action) => self.pages.page_scale(action),
             ChromeIntent::Reload => self.pages.reload(),
             ChromeIntent::Back => self.pages.go(Go::Parent),
