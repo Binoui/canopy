@@ -102,16 +102,15 @@ const CanopyStrip = {
       positionPreview();
     }
 
-    track.addEventListener('mouseover', (event) => {
+    track.addEventListener('pointermove', (event) => {
       const el = event.target.closest('[data-strip-tab]');
-      if (!el || el.contains(event.relatedTarget) || !host.canPreview()) return;
+      if (hovered?.el === el) return;
       dismissPreview();
+      if (!el || event.buttons || !host.canPreview()) return;
       const target = hovered = { el, id: el.dataset.id, seq: ++sequence };
       timer = setTimeout(() => showPreview(target), 300);
     });
-    track.addEventListener('mouseout', (event) => {
-      if (hovered?.el.contains(event.target) && !hovered.el.contains(event.relatedTarget)) dismissPreview();
-    });
+    track.addEventListener('pointerleave', dismissPreview);
     track.addEventListener('scroll', dismissPreview);
 
     track.addEventListener('click', (event) => {

@@ -1930,7 +1930,7 @@ window.canopy = {
     syncLayer();
   },
   pageScale(value) { S.pageScale = value; renderPageScale(); if (S.popover?.kind === 'settings') refreshPopover(); },
-  viewport(height) { S.windowHeight = height; document.documentElement.style.setProperty('--window-height', `${height}px`); strip.dismissPreview(); syncLayer(); },
+  viewport(height) { S.windowHeight = height; document.documentElement.style.setProperty('--window-height', `${height}px`); syncLayer(); },
   start(value, initial = false) {
     if (!S.frame || S.surface !== 'start') return;
     S.frame.start = value.start;

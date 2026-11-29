@@ -780,6 +780,8 @@ fn drag_branch(f: &Fixture, source: &str, end: (i32, i32), cue: &str, escape: bo
     common::pump(80);
     common::xdo(&["mousedown", "1"])?;
     common::pump(180);
+    common::move_to(start.0 + 18, start.1)?;
+    common::pump(180);
     for step in 1..=25 {
         common::move_to(
             start.0 + (end.0 - start.0) * step / 25,

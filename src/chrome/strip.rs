@@ -23,6 +23,7 @@ impl Previous {
 
 pub struct Reading {
     pub(crate) here: VisitId,
+    pub(crate) committed: Option<VisitId>,
     pub(crate) previous: Option<Previous>,
     pub(crate) next: Option<VisitId>,
     pub(crate) can_keep: bool,
@@ -47,6 +48,7 @@ impl Reading {
         };
         Ok(Some(Self {
             here,
+            committed: forest.current(),
             previous: if pending.is_some() {
                 visit.parent.map(Previous::Page)
             } else {
@@ -310,6 +312,7 @@ mod tests {
         let (forest, ids) = fixture();
         let reading = Reading {
             here: ids[1],
+            committed: Some(ids[1]),
             previous: None,
             next: Some(ids[2]),
             can_keep: true,
@@ -322,6 +325,7 @@ mod tests {
         let (forest, ids) = fixture();
         let reading = Reading {
             here: ids[1],
+            committed: Some(ids[1]),
             previous: Some(Previous::Page(ids[0])),
             next: Some(ids[2]),
             can_keep: true,
@@ -337,6 +341,7 @@ mod tests {
         let (forest, ids) = fixture();
         let reading = Reading {
             here: ids[1],
+            committed: Some(ids[1]),
             previous: Some(Previous::Page(ids[0])),
             next: Some(ids[2]),
             can_keep: true,

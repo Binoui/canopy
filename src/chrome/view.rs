@@ -269,7 +269,7 @@ pub(crate) fn strip(frame: &ChromeFrame, width: f64) -> Value {
                 Some(Dot::Kept { .. }) => (
                     "kept",
                     frame.live.contains(&page)
-                        || (frame.pending.is_none() && forest.current() == Some(page)),
+                        || strip.reading.and_then(|r| r.committed) == Some(page),
                 ),
                 None => ("read", true),
             };
@@ -665,6 +665,7 @@ mod tests {
     fn frame_of(forest: ForestProjection) -> ChromeFrame {
         let reading = forest.current().map(|here| super::super::strip::Reading {
             here,
+            committed: Some(here),
             previous: forest
                 .visit(here)
                 .and_then(|v| v.parent)

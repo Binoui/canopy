@@ -286,15 +286,7 @@ pub fn hover_preview(ui: &Ui, selector: &str) -> Result<()> {
     wait("page tab to preview", || visible(ui, selector))?;
     leave_strip(ui)?;
     hover_chrome(ui, selector)?;
-    wait("page preview", || visible(ui, "#strip-preview")).with_context(|| {
-        format!(
-            "preview of {selector}, chrome {:?}",
-            chrome(
-                ui,
-                "({layer:S.layer, surface:S.surface, tabs:canopy.state().nodes})"
-            )
-        )
-    })
+    wait("page preview", || visible(ui, "#strip-preview"))
 }
 
 pub fn leave_strip(ui: &Ui) -> Result<()> {

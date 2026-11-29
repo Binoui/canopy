@@ -16,7 +16,7 @@ use std::{
 use anyhow::Result;
 use canopy::{address::web_url, browser::NavigationTarget, ui::Ui};
 use gtk::prelude::*;
-use serde_json::{json, Value};
+use serde_json::json;
 use webkit2gtk::WebViewExt;
 
 mod common;

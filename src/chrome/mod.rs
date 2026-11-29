@@ -96,7 +96,7 @@ pub struct ChromeFrame {
     pub declined: std::collections::HashSet<crate::suggest::SuggestionKey>,
     /// The files downloaded from the current tree's pages, oldest first.
     pub files: Vec<PageFile>,
-    /// The page Back opens: the previous native history entry in this tree, else the parent.
+    /// The shown page and the targets used by the strip.
     pub reading: Option<Reading>,
     /// Where the page on screen is headed before it commits. The chrome shows that page,
     /// or a new tree's tab, as soon as the load is asked for.
