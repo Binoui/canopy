@@ -207,7 +207,7 @@ fn earlier_fold_counts_its_branches_and_preserves_recent_path_pages() {
 }
 
 #[test]
-fn put_away_groups_follow_their_child_rows_and_open_in_creation_order() {
+fn put_away_groups_sit_beneath_their_parent_and_open_in_creation_order() {
     let mut tree = json!({"tree":"root", "here":"here", "nodes":[
         page("root", &["old","here"], None),
         page("old", &["leaf"], None),
@@ -222,14 +222,16 @@ fn put_away_groups_follow_their_child_rows_and_open_in_creation_order() {
     let rows = outline(&tree, 6, &[], false);
     assert_eq!(
         ids(&rows),
-        ["root", "old", "leaf", "away:old", "here", "away:root"]
+        ["root", "away:root", "old", "away:old", "leaf", "here"]
     );
     assert_eq!(rows[3]["count"], 4);
-    assert_eq!(rows[5]["count"], 1);
+    assert_eq!(rows[1]["count"], 1);
+    assert_eq!(rows[3]["depth"], 2);
+    assert_eq!(rows[1]["depth"], 1);
 
     let folded = outline(&tree, 4, &[], false);
-    assert_eq!(ids(&folded), ["root", "old", "here", "away:root"]);
-    assert_eq!(folded[1]["count"], 1);
+    assert_eq!(ids(&folded), ["root", "away:root", "old", "here"]);
+    assert_eq!(folded[2]["count"], 1);
 
     tree["openedAway"] = json!(["old"]);
     let expanded = outline(&tree, 4, &[], false);
@@ -237,15 +239,30 @@ fn put_away_groups_follow_their_child_rows_and_open_in_creation_order() {
         ids(&expanded),
         [
             "root",
+            "away:root",
             "old",
-            "leaf",
             "first",
             "second",
-            "here",
-            "away:root"
+            "leaf",
+            "here"
         ]
     );
     assert_eq!(expanded[3]["kind"], "putAway");
     assert_eq!(expanded[3]["count"], 2);
     assert_eq!(expanded[4]["count"], 0);
+}
+
+#[test]
+fn folded_branch_description_speaks_its_size_dot_and_own_depth() {
+    let mut tree = branches();
+    tree["nodes"][4]["depth"] = json!(1);
+    tree["nodes"][5]["depth"] = json!(2);
+    let rows = outline(&tree, 4, &[], false);
+    assert_eq!(
+        [&rows[1]["description"], &rows[2]["description"]],
+        [
+            &json!("folded branch, 3 pages, with a dot, depth 1"),
+            &json!("folded branch, 2 pages, no dots, depth 1"),
+        ]
+    );
 }
