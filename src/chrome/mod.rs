@@ -708,14 +708,6 @@ impl HtmlChrome {
         let _ = self.inner.view.focus();
     }
 
-    pub fn toggle_tree(&self) {
-        use gtk::prelude::WidgetExt;
-        use wry::WebViewExtUnix;
-        let from_chrome = self.inner.view.webview().has_focus();
-        self.inner.call("toggleTree", &[json!(from_chrome)]);
-        let _ = self.inner.view.focus();
-    }
-
     pub fn toggle_forest(&self, view: ForestView) {
         use gtk::prelude::WidgetExt;
         use wry::WebViewExtUnix;

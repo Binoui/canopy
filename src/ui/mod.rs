@@ -757,7 +757,7 @@ impl Ui {
             Shortcut::Bookmark => self.toggle_bookmark(),
             Shortcut::NewTree => self.chrome.new_tree(),
             Shortcut::Forest(view) => self.chrome.toggle_forest(view),
-            Shortcut::ZoomTree => self.chrome.toggle_tree(),
+            Shortcut::ShowTree => self.report(self.column_command(ColumnIntent::Show)),
             Shortcut::MoveTree { next } => {
                 self.report(self.pages.move_current_tree(next));
                 self.schedule_refresh();

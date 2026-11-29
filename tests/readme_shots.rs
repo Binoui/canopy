@@ -76,7 +76,7 @@ fn main() -> Result<()> {
         shot("files")?;
         key("Escape")?;
         rest(&ui)?;
-        key("ctrl+shift+e")?;
+        click_chrome(&ui, "#zoom-pin")?;
         wait("tree view", || visible(&ui, "#tree-sheet"))?;
         chrome(&ui, "(setTreeSide('list'), true)")?;
         let row = format!("#tree-list [data-id='{thread}']");

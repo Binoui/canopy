@@ -124,7 +124,7 @@ fn main() -> Result<()> {
             && !ui.pages.selected_page().native.is_loading()
     })?;
     settle(&ui)?;
-    key("ctrl+shift+e")?;
+    click_chrome(&ui, "#zoom-pin")?;
     wait("workbench open", || visible(&ui, "#tree-sheet"))?;
     let geometry = chrome(
         &ui,
@@ -191,7 +191,7 @@ fn main() -> Result<()> {
     );
     key("ctrl+k")?;
     wait("palette focused", || visible(&ui, "#palette"))?;
-    key("ctrl+shift+e")?;
+    click_chrome(&ui, "#zoom-pin")?;
     wait("palette replaced by workbench", || {
         visible(&ui, "#tree-sheet")
     })?;
@@ -207,7 +207,7 @@ fn main() -> Result<()> {
         pump(150);
         ui.chrome.native().grab_focus();
         chrome(&ui, "(document.getElementById('zoom-pin').focus(),true)")?;
-        key("ctrl+shift+e")?;
+        key("Return")?;
         wait("large tree opens List with row focus", || {
             chrome(
                 &ui,
@@ -407,7 +407,7 @@ fn main() -> Result<()> {
     println!(
         "PASS page menus in the sheet and strip support arrows, Menu and Escape focus return."
     );
-    key("ctrl+shift+e")?;
+    click_chrome(&ui, "#zoom-pin")?;
     wait("filter tests open", || visible(&ui, "#tree-sheet"))?;
     type_text("Ask HN")?;
     wait("short-name filter projected", || {
@@ -442,7 +442,7 @@ fn main() -> Result<()> {
     ui.pages.put_away_branch(ids[5])?;
     ui.pages.put_away_branch(ids[1])?;
     pump(200);
-    key("ctrl+shift+e")?;
+    click_chrome(&ui, "#zoom-pin")?;
     wait("settled branch starts folded", || {
         chrome(
             &ui,
@@ -505,7 +505,7 @@ fn main() -> Result<()> {
         !visible(&ui, "#tree-sheet") && ui.snapshot().is_ok_and(|s| s.current == Some(ids[1]))
     })?;
     println!("PASS settled branch starts folded, unfolds without navigating, and Enter opens the selected page.");
-    key("ctrl+shift+e")?;
+    click_chrome(&ui, "#zoom-pin")?;
     wait("sheet reopened", || visible(&ui, "#tree-sheet"))?;
     chrome(&ui, "(document.getElementById('tree-filter').focus(),true)")?;
     type_text("no such page")?;
@@ -527,13 +527,13 @@ fn main() -> Result<()> {
             && !ui.pages.selected_page().native.is_loading()
     })?;
     chrome(&ui, "(S.treePreference='tree',true)")?;
-    key("ctrl+shift+e")?;
+    click_chrome(&ui, "#zoom-pin")?;
     wait("small tree remembers Tree side", || {
         chrome(&ui, "S.overlay==='tree' && S.treeSide==='tree'").is_ok_and(|v| v == true)
     })?;
     click_chrome(&ui, "#tree-side [data-side='list']")?;
     key("Escape")?;
-    key("ctrl+shift+e")?;
+    click_chrome(&ui, "#zoom-pin")?;
     wait("small tree remembers List side", || {
         chrome(&ui, "S.overlay==='tree' && S.treeSide==='list'").is_ok_and(|v| v == true)
     })?;
@@ -550,7 +550,7 @@ fn main() -> Result<()> {
             && !ui.pages.selected_page().native.is_loading()
     })?;
     settle(&ui)?;
-    key("ctrl+shift+e")?;
+    click_chrome(&ui, "#zoom-pin")?;
     wait("large tree forces List", || {
         chrome(&ui, "S.treeSide==='list'").is_ok_and(|v| v == true)
     })?;
@@ -561,7 +561,7 @@ fn main() -> Result<()> {
             && !ui.pages.selected_page().native.is_loading()
     })?;
     settle(&ui)?;
-    key("ctrl+shift+e")?;
+    click_chrome(&ui, "#zoom-pin")?;
     wait("forced List preserves preference", || {
         chrome(&ui, "S.treeSide==='tree'").is_ok_and(|v| v == true)
     })?;
@@ -587,7 +587,7 @@ fn main() -> Result<()> {
         .is_ok_and(|v| v == true)
     })?;
     key("Escape")?;
-    key("ctrl+shift+e")?;
+    click_chrome(&ui, "#zoom-pin")?;
     assert_eq!(
         chrome(
             &ui,
@@ -597,7 +597,7 @@ fn main() -> Result<()> {
     );
     type_text("small")?;
     click_chrome(&ui, "#zoom-pin")?;
-    key("ctrl+shift+e")?;
+    click_chrome(&ui, "#zoom-pin")?;
     wait("close also clears filters", || {
         chrome(
             &ui,
@@ -612,7 +612,7 @@ fn main() -> Result<()> {
     wait("tab shortcut closes workbench", || {
         !visible(&ui, "#tree-sheet")
     })?;
-    key("ctrl+shift+e")?;
+    click_chrome(&ui, "#zoom-pin")?;
     key("ctrl+1")?;
     wait("same-tab shortcut closes workbench", || {
         !visible(&ui, "#tree-sheet")
@@ -620,7 +620,7 @@ fn main() -> Result<()> {
     println!("PASS 12. Tab shortcuts close the sheet, including the active tab.");
     ui.pages.go(Go::Visit(trees[3].2))?;
     settle(&ui)?;
-    key("ctrl+shift+e")?;
+    click_chrome(&ui, "#zoom-pin")?;
     wait("prefix tree open", || visible(&ui, "#tree-sheet"))?;
     click_chrome(&ui, "#tree-side [data-side='tree']")?;
     assert_eq!(

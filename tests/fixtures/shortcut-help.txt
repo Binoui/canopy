@@ -25,7 +25,7 @@ computer.
 Ctrl+K                 Search your forest or go to an address
 Ctrl+L                 Same, starting from the current address
 Ctrl+E                 Forest view
-Ctrl+Shift+E           Current-tree workbench
+Ctrl+Shift+E           Show the tree
 Ctrl+T                 New tree
 Ctrl+W                 Settle the tree, or close the open overlay
 Ctrl+Shift+T           Reopen the most recently settled tree or branch

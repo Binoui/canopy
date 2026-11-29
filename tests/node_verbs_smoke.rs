@@ -315,7 +315,7 @@ fn main() -> Result<()> {
         })?;
         assert!(common::chrome(&f.ui, "document.getElementById('toast').getBoundingClientRect().top > document.getElementById('strip-track').getBoundingClientRect().bottom")? == true);
         f.shot("settled-toast", theme)?;
-        common::key("ctrl+shift+e")?;
+        common::click_chrome(&f.ui, "#zoom-pin")?;
         common::wait("tree sheet", || {
             common::visible(&f.ui, "#tree-list") || common::visible(&f.ui, "#tree-board")
         })?;
@@ -394,7 +394,7 @@ fn main() -> Result<()> {
     })?;
     for theme in ["dark", "light"] {
         common::chrome(&f.ui, &format!("intent('theme', {{mode:'{theme}'}})"))?;
-        common::key("ctrl+shift+e")?;
+        common::click_chrome(&f.ui, "#zoom-pin")?;
         common::wait("tree overlay", || common::visible(&f.ui, "#tree-side"))?;
         common::click_chrome(&f.ui, "#tree-side [data-side='tree']")?;
         common::wait("dismissed in tree", || {
