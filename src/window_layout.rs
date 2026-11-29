@@ -169,6 +169,13 @@ impl WindowLayout {
         self.column
     }
 
+    pub(crate) fn shows_column_button(self) -> bool {
+        matches!(
+            self.placement,
+            ColumnPlacement::Hidden | ColumnPlacement::HiddenOverlay
+        )
+    }
+
     pub(crate) fn placement(self) -> ColumnPlacement {
         self.placement
     }

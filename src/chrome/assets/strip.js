@@ -63,7 +63,7 @@ const CanopyStrip = {
       requestPreview(id, target.seq);
     }
 
-    function present(value) {
+    function present(value, column) {
       frame = value;
       const { steps, fit, later } = frame;
       track.style.setProperty('--step-min', `${fit.stepWidth}px`);
@@ -79,6 +79,9 @@ const CanopyStrip = {
       const index = oldTabs.indexOf(oldTab?.querySelector('[data-strip-tab]'));
       const ownsFocus = document.hasFocus() && track.contains(active);
       let html = '';
+      if (column && ['hidden', 'hiddenOverlay'].includes(column.placement)) {
+        html += `<button id="column-toggle" data-key="column" data-strip-action="toggle-hidden-column" aria-label="Show the tree" aria-controls="tree-column" aria-expanded="${column.placement === 'hiddenOverlay'}" title="Show the tree">${icon('column')}</button>`;
+      }
       if (steps) {
         if (steps.previous) html += tab(steps.previous, 'previous', true, steps.previousTitle);
         html += tab(steps.current, 'current');
@@ -130,7 +133,7 @@ const CanopyStrip = {
         intent(action, { id: tab.dataset.page, kept: button.getAttribute('aria-pressed') !== 'true' });
       } else if (action === 'drop-later') {
         intent(action, { id: tab.dataset.page });
-      } else if (action === 'show-column') {
+      } else if (action === 'show-column' || action === 'toggle-hidden-column') {
         intent(action);
       } else if (button?.hasAttribute('data-strip-tab')) {
         if (tab.dataset.role === 'previous') intent('back', { shown: frame.steps.current });
@@ -166,6 +169,9 @@ const CanopyStrip = {
 
     return {
       present,
+      columnPlacement(column) {
+        track.querySelector('#column-toggle')?.setAttribute('aria-expanded', String(column.placement === 'hiddenOverlay'));
+      },
       focusCurrent() { current()?.focus(); },
       dismissPreview,
       previewResult(seq, preview) {

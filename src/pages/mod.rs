@@ -59,6 +59,7 @@ pub enum PageEvent {
     Deleted {
         id: Option<crate::browser::DeleteId>,
         text: String,
+        visits: Vec<VisitId>,
     },
     Queued(VisitId),
     Waiting {
@@ -2254,8 +2255,13 @@ impl Pages {
             }
             Ok(())
         })();
+        let visits = record.visits().collect();
         *self.deleted.borrow_mut() = Some(record);
-        self.receive(PageEvent::Deleted { id: Some(id), text });
+        self.receive(PageEvent::Deleted {
+            id: Some(id),
+            text,
+            visits,
+        });
         self.receive(PageEvent::Changed);
         cleanup?;
         self.land(landing)
@@ -2272,6 +2278,7 @@ impl Pages {
         self.receive(PageEvent::Deleted {
             id: None,
             text: String::new(),
+            visits: Vec::new(),
         });
         self.receive(PageEvent::Changed);
         Ok(())

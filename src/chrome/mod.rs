@@ -47,7 +47,7 @@ use wry::{
 };
 
 pub use favicon::{FaviconSource, Favicons};
-use layer::{Coverage, EscapeSurface, LayerReport};
+use layer::{Coverage, EscapeSurface, FocusScope, LayerReport};
 use palette::{Group, PaletteItem};
 use sender_logos::SenderLogos;
 
@@ -159,7 +159,6 @@ pub enum ChromeIntent {
     Dismiss(VisitId),
     SetLater(VisitId, bool),
     DropLater(VisitId),
-    ShowColumn,
     Column(crate::ui::ColumnIntent),
     SettleBranch(VisitId),
     MoveBranch {
@@ -523,6 +522,18 @@ impl HtmlChrome {
         value["tabFit"] = tabs::layout(&frame.forest, inner.tab_room.get(), inner.start.get());
         // The page the window really shows, while `current` may already name the one opening.
         value["committed"] = json!(committed.map(|id| id.to_string()));
+        let removed_trees: Vec<_> = inner
+            .frame
+            .borrow()
+            .as_ref()
+            .into_iter()
+            .flat_map(|previous| previous.forest.trees())
+            .filter(|tree| frame.forest.tree(tree.id).is_none())
+            .map(|tree| tree.id.root().to_string())
+            .collect();
+        if !removed_trees.is_empty() {
+            inner.call("forgetColumnFolds", &[json!([]), json!(removed_trees)]);
+        }
         let reply = inner.forest.borrow_mut().present(&frame);
         inner.call("present", &[value]);
         inner.forest_reply(reply);
@@ -562,12 +573,11 @@ impl HtmlChrome {
             inner.relayout_switcher();
             inner.present_error();
         }
-        if previous.window().width != layout.window().width {
+        if previous.window().width != layout.window().width
+            || previous.shows_column_button() != layout.shows_column_button()
+        {
             if let Some(frame) = inner.frame.borrow().as_ref() {
-                inner.call(
-                    "strip",
-                    &[view::strip(frame, f64::from(layout.window().width))],
-                );
+                inner.call("strip", &[view::strip(frame, layout)]);
             }
         }
     }
@@ -631,7 +641,17 @@ impl HtmlChrome {
         self.inner.forest.borrow().is_open()
     }
     /// The forest shows a delete's Undo while it is open; otherwise a toast does.
-    pub fn deleted(&self, id: Option<crate::browser::DeleteId>, text: String) {
+    pub(crate) fn deleted(
+        &self,
+        id: Option<crate::browser::DeleteId>,
+        text: String,
+        visits: &[VisitId],
+    ) {
+        if !visits.is_empty() {
+            let removed: Vec<_> = visits.iter().map(ToString::to_string).collect();
+            self.inner
+                .call("forgetColumnFolds", &[json!(removed), json!([])]);
+        }
         if self.forest_open() {
             self.inner.forest.borrow_mut().deleted(id, text);
         } else if let Some(id) = id {
@@ -658,6 +678,17 @@ impl HtmlChrome {
             }
             Some(surface) => self.inner.call("escape", &[json!(surface.name())]),
         }
+    }
+
+    pub(crate) fn focus_column(&self) {
+        self.inner.layer.borrow_mut().focus = FocusScope::Column;
+        let _ = self.inner.view.focus();
+        self.inner.call("focusColumn", &[]);
+    }
+
+    pub(crate) fn column_focused(&self) -> bool {
+        use gtk::prelude::WidgetExt;
+        self.native().has_focus() && self.inner.layer.borrow().focus == FocusScope::Column
     }
 
     pub(crate) fn page_press(&self) {
@@ -1510,7 +1541,12 @@ impl Inner {
             "dismiss" => ChromeIntent::Dismiss(id("id")?),
             "drop-later" => ChromeIntent::DropLater(id("id")?),
             "set-kept" => ChromeIntent::SetLater(id("id")?, message["kept"].as_bool()?),
-            "show-column" => ChromeIntent::ShowColumn,
+            "show-column" => ChromeIntent::Column(crate::ui::ColumnIntent::Show),
+            "toggle-hidden-column" => ChromeIntent::Column(crate::ui::ColumnIntent::ToggleHidden),
+            "rail-presence" => ChromeIntent::Column(crate::ui::ColumnIntent::RailPresence {
+                inside: message["inside"].as_bool()?,
+                session: message["session"].as_str()?.parse().ok()?,
+            }),
             "set-column-rest" => ChromeIntent::Column(crate::ui::ColumnIntent::SetRest(
                 crate::ui::ColumnRest::parse(message["rest"].as_str()?)?,
             )),
@@ -1648,6 +1684,21 @@ impl Inner {
 /// The chrome's own files, its font, and page icons, on the `canopy://` scheme. Only the
 /// chrome view registers it, so pages cannot read it.
 const CHROME_ASSETS: &[(&str, &str, &[u8])] = &[
+    (
+        "/column.js",
+        "text/javascript",
+        include_bytes!("assets/column.js"),
+    ),
+    (
+        "/column-outline.js",
+        "text/javascript",
+        include_bytes!("assets/column-outline.js"),
+    ),
+    (
+        "/column.css",
+        "text/css",
+        include_bytes!("assets/column.css"),
+    ),
     (
         "/strip.js",
         "text/javascript",

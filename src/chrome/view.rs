@@ -62,7 +62,6 @@ pub(crate) fn frame(
     workbench: &tree_view::Workbench,
     surfaces: Surfaces,
 ) -> Value {
-    let width = f64::from(layout.window().width);
     let forest = &frame.forest;
     let current = forest.current();
     let active = current.and_then(|id| forest.tree_of(id));
@@ -145,7 +144,7 @@ pub(crate) fn frame(
         "newTree": new_tree,
         "tabs": tabs,
         "visits": visits,
-        "strip": strip(frame, width),
+        "strip": strip(frame, layout),
         "column": column_value(frame, ColumnTree::of(frame).as_ref()),
         "treeView": tree_view_value(forest, workbench, layout),
         "files": files_value(&frame.files),
@@ -261,9 +260,9 @@ pub(crate) fn tree_view_value(
 }
 
 /// Pages playing sound, the one shown most recently first.
-pub(crate) fn strip(frame: &ChromeFrame, width: f64) -> Value {
+pub(crate) fn strip(frame: &ChromeFrame, layout: WindowLayout) -> Value {
     let strip = Strip::of(frame);
-    let fit = strip.fit(width.max(0.) as usize);
+    let fit = strip.fit(layout.window().width as usize, layout.shows_column_button());
     let forest = &frame.forest;
     let id = |id: VisitId| id.to_string();
     let steps = strip.reading.map(|reading| json!({
@@ -728,7 +727,10 @@ pub(crate) fn ago(timestamp_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     fn strip_at(frame: &ChromeFrame, width: f64) -> Value {
-        strip(frame, width)
+        strip(
+            frame,
+            crate::ui::standalone_layout(width.round() as i32, 800),
+        )
     }
 
     fn frame_of(forest: ForestProjection) -> ChromeFrame {

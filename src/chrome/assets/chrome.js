@@ -1,6 +1,5 @@
 // Canopy's chrome view. Rust sends state with `canopy.present` and friends; this script
-// paints it and reports input back with `post`. It decides nothing about the forest: layouts,
-// palette results and intents all come from Rust.
+// paints it and reports input back with `post`. Rust owns the browsing state and window geometry.
 'use strict';
 
 const MONOGRAM = ['#d95c42', '#3b7ad6', '#2e9e5e', '#9c6bde', '#d9962e', '#3b99ad', '#d1547a', '#6b7380'];
@@ -15,6 +14,7 @@ const ICONS = {
   plus: '<path d="M12 5v14M5 12h14" stroke-width="1.9"/>',
   search: '<circle cx="11" cy="11" r="6.5" stroke-width="1.9"/><path d="M20 20l-4.2-4.2" stroke-width="1.9"/>',
   spark: '<path d="M11 2.5l1.9 5.6 5.6 1.9-5.6 1.9L11 17.5l-1.9-5.6L3.5 10l5.6-1.9z" fill="currentColor" stroke="none"/><path d="M18.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9z" fill="currentColor" stroke="none" opacity=".7"/>',
+  column: '<rect x="3" y="4" width="18" height="16" rx="2" stroke-width="1.8"/><path d="M10 4v16" stroke-width="1.8"/>',
   forest: '<circle cx="4.5" cy="12" r="2" stroke-width="1.8"/><circle cx="19.5" cy="5.5" r="2" stroke-width="1.8"/><circle cx="19.5" cy="12" r="2" stroke-width="1.8"/><circle cx="19.5" cy="18.5" r="2" stroke-width="1.8"/><path d="M6.5 12h11M10 12c2.5 0 3-6.5 7.5-6.5M10 12c2.5 0 3 6.5 7.5 6.5" stroke-width="1.8"/>',
   chevron: '<path d="M7 10l5 5 5-5" stroke-width="2"/>',
   back: '<path d="M19 12H5M11 6l-6 6 6 6" stroke-width="1.9"/>',
@@ -139,10 +139,10 @@ const visitFav = (v, size) => fav(v.url, waitState(v) !== 'unloaded', size);
 /// A page playing sound wears a speaker on its icon wherever the icon is drawn.
 const playingMark = (on) => on ? `<i class="playing-mark" aria-hidden="true">${icon('sound')}</i>` : '';
 const playingFav = (html, on) => on ? `<span class="mk">${html}${playingMark(true)}</span>` : html;
-const markedFav = (v, size, live = v.live) => {
+const markedFav = (v, size, live = v.live, files = '') => {
   return `<span class="mk">${visitFav(v, size)}`
     + (live ? '<i class="live-dot"></i>' : '') + playingMark(v.playing)
-    + (v.dot ? `<i class="pending-dot${v.loaded ? ' loaded' : ''}"></i>` : '') + '</span>';
+    + (v.dot ? `<i class="pending-dot${v.loaded ? ' loaded' : ''}"></i>` : '') + files + '</span>';
 };
 
 // ---------- timers and layers, as the GTK chrome's presentation state machine ----------
@@ -163,8 +163,10 @@ function syncLayer() {
     : S.overlay ? 'overlay' : S.surface !== 'reading' && current() ? 'start' : null;
   const toast = $('toast');
   if (!toast.hidden && toast.dataset.waiting && laterVisible(toast.dataset.waiting)) toast.hidden = true;
+  const pageInteractive = !S.keyboard?.editor && !S.formReturn && !S.palette && !S.reader && !S.overlay && !S.switcher && S.surface === 'reading';
+  column.setInteractive(pageInteractive);
   let input = { kind: 'window' };
-  if (!S.keyboard?.editor && !S.formReturn && !S.palette && !S.reader && !S.overlay && !S.switcher && S.surface === 'reading') {
+  if (pageInteractive) {
     const rects = [];
     let paintBottom = S.layout.band[3];
     const add = (el, shadow = 0) => {
@@ -326,10 +328,19 @@ const strip = CanopyStrip.mount($('strip-track'), $('strip-preview'), {
   requestPreview: (id, seq) => post({ t: 'preview', id, seq }),
 });
 
+const column = CanopyColumn.mount($('tree-column'), {
+  esc, icon, intent, activate, patchChildren,
+  pageIcon(face) {
+    const dot = face.state === 'queued' || face.state === 'kept' ? face.state : null;
+    const files = face.files === 'none' ? '' : `<i class="column-file-mark ${face.files}" aria-hidden="true">${icon('file')}</i>`;
+    return markedFav({ ...face, dot }, 16, face.live, files);
+  },
+});
+
 function applyStrip(value) {
   S.strip = value;
   if (S.frame) S.frame.strip = value;
-  strip.present(value);
+  strip.present(value, S.layout?.column);
   const memory = $('memory-dot');
   if (memory) {
     memory.classList.toggle('on', !!S.frame?.captureEnabled);
@@ -1932,6 +1943,8 @@ let nextMoveRequest = 0;
 window.canopy = {
   navigated() { uncover(); },
   pagePress() { closePopover(false); },
+  focusColumn() { column.focusCurrent(); syncLayer(); },
+  forgetColumnFolds(removed, trees) { column.forget(removed, trees); },
   branchMoveChoices(reply) {
     if (pagePress?.request === reply.request && pagePress.head === reply.head) {
       pagePress.choices = { parents: new Set(reply.parents), trees: new Set(reply.trees.map(tree => tree.id)), ownTree: reply.ownTree, warning: reply.warning };
@@ -1956,6 +1969,8 @@ window.canopy = {
     for (const [i, key] of ['x', 'y', 'width', 'height'].entries()) {
       style.setProperty(`--page-${key}`, `${layout.content[i]}px`);
     }
+    strip.columnPlacement(layout.column);
+    column.present(S.frame?.column, layout.column);
     if (restChanged && S.popover?.kind === 'settings') refreshPopover();
     syncLayer();
   },
@@ -2027,6 +2042,7 @@ window.canopy = {
     renderPlaceholder();
     renderForest();
     renderSheet(false);
+    column.present(frame.column, S.layout?.column);
     if (S.popover) refreshPopover();
     flushQueuedPulses();
     renderPaletteContext();
@@ -2678,6 +2694,7 @@ document.addEventListener('mousedown', (event) => {
   if (S.popover && !$('popover').contains(event.target) && !S.popover.anchor.contains(event.target)) closePopover();
 });
 
+document.addEventListener('focusin', syncLayer);
 new ResizeObserver(() => fitTabs()).observe($('tabs'));
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 

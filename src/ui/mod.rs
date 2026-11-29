@@ -27,12 +27,12 @@ use crate::{
     logins::{Login, LoginProvider, SavedLogin},
     pages::{DownloadEvent, FindAction, FindTarget, Go, PageEvent, Pages},
     shortcuts::{is_modifier_key, EditorKey, EditorUpdate, KeyCombo, Shortcut, ShortcutSettings},
-    window_layout::{ColumnPlacement, LayoutStamp, Size, WindowLayout},
+    window_layout::{LayoutStamp, Size, WindowLayout},
 };
 
 pub use crate::window_layout::ColumnRest;
 pub use column::ColumnIntent;
-use column::WindowColumn;
+use column::{ColumnFocus, NativeColumnEvent, WindowColumn};
 
 pub struct Ui {
     pub window: gtk::Window,
@@ -45,7 +45,7 @@ pub struct Ui {
     mail_popup: mail_popup::Setting,
     column: RefCell<WindowColumn>,
     layout: Cell<WindowLayout>,
-    layout_id: Cell<u64>,
+    layout_stamp: Cell<LayoutStamp>,
     refresh_scheduled: Cell<bool>,
     shortcuts: RefCell<ShortcutSettings>,
     shortcut_clicks: gtk::GestureMultiPress,
@@ -98,7 +98,7 @@ impl Ui {
                 width: fixed.allocated_width(),
                 height: fixed.allocated_height(),
             },
-            ColumnPlacement::Unavailable(column.rest()),
+            column.placement(),
         );
         let pages = Pages::mount_in_window(&fixed, browser, data_dir, layout)?;
         let mail_origin = crate::mail::Origin::configured();
@@ -158,7 +158,7 @@ impl Ui {
                 chrome,
                 column: RefCell::new(column),
                 layout: Cell::new(layout),
-                layout_id: Cell::new(0),
+                layout_stamp: Cell::default(),
                 refresh_scheduled: Cell::new(false),
                 shortcuts: RefCell::new(shortcuts),
                 shortcut_clicks,
@@ -236,14 +236,14 @@ impl Ui {
                     label,
                 } => ui.chrome.waiting(parent, child, &label),
                 PageEvent::Saved(message) => ui.chrome.toast(Toast::Info(message)),
-                PageEvent::Deleted { id, text } => {
+                PageEvent::Deleted { id, text, visits } => {
                     if let Ok(forest) = ui
                         .pages
                         .read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))
                     {
                         ui.chrome.rerank_suggestions(&forest);
                     }
-                    ui.chrome.deleted(id, text);
+                    ui.chrome.deleted(id, text, &visits);
                     ui.refresh();
                     ui.schedule_refresh();
                 }
@@ -264,11 +264,11 @@ impl Ui {
                 PageEvent::Find(update) => ui.chrome.find(update),
                 PageEvent::Fullscreen(true) => {
                     ui.dismiss_shortcut_editor();
-                    ui.apply_window_layout(ui.layout.get().window().size());
+                    ui.column_event(NativeColumnEvent::Fullscreen(true));
                     ui.pages.focus();
                 }
                 PageEvent::Fullscreen(false) => {
-                    ui.apply_window_layout(ui.layout.get().window().size())
+                    ui.column_event(NativeColumnEvent::Fullscreen(false));
                 }
             }
         });
@@ -281,6 +281,7 @@ impl Ui {
                     .is_some_and(|widget| ui.pages.is_selected_page_target(&widget))
                 {
                     ui.chrome.page_press();
+                    ui.column_event(NativeColumnEvent::PagePress);
                 }
                 let update = ui.shortcuts.borrow_mut().editor_pointer_press();
                 ui.update_shortcut_editor(Ok(update));
@@ -339,23 +340,56 @@ impl Ui {
     }
 
     fn apply_window_layout(&self, size: Size) {
-        let placement = if self.pages.is_fullscreen() {
-            ColumnPlacement::Fullscreen(self.column.borrow().rest())
-        } else {
-            ColumnPlacement::Unavailable(self.column.borrow().rest())
+        let (layout, rail_session) = {
+            let column = self.column.borrow();
+            (
+                WindowLayout::new(size, column.placement()),
+                column.rail_session(),
+            )
         };
-        let layout = WindowLayout::new(size, placement);
-        if self.layout.replace(layout) != layout {
+        let stamp = self.layout_stamp.get();
+        if self.layout.replace(layout) != layout || stamp.rail_session != rail_session {
+            let stamp = LayoutStamp {
+                id: stamp.id.wrapping_add(1),
+                rail_session,
+            };
+            self.layout_stamp.set(stamp);
             self.pages.set_layout(layout);
-            let id = self.layout_id.get().wrapping_add(1);
-            self.layout_id.set(id);
-            self.chrome.set_layout(
-                layout,
-                LayoutStamp {
-                    id,
-                    rail_session: 0,
-                },
-            );
+            self.chrome.set_layout(layout, stamp);
+        }
+    }
+
+    fn column_command(&self, intent: ColumnIntent) -> Result<()> {
+        let focus = self.column.borrow_mut().command(intent)?;
+        self.apply_column_change(focus);
+        Ok(())
+    }
+
+    fn column_event(&self, event: NativeColumnEvent) -> bool {
+        let focus = self.column.borrow_mut().native_event(event);
+        if let Some(focus) = focus {
+            self.apply_column_change(focus);
+            return true;
+        }
+        false
+    }
+
+    fn apply_column_change(&self, focus: ColumnFocus) {
+        let previous = self.layout.get();
+        self.apply_window_layout(previous.window().size());
+        match focus {
+            ColumnFocus::CurrentRow if self.layout.get().column().is_some() => {
+                self.chrome.focus_column()
+            }
+            ColumnFocus::Page => self.pages.focus(),
+            ColumnFocus::Keep
+                if self.layout.get().column().map_or(0, |rect| rect.width)
+                    < previous.column().map_or(0, |rect| rect.width)
+                    && self.chrome.column_focused() =>
+            {
+                self.pages.focus()
+            }
+            _ => {}
         }
     }
 
@@ -558,6 +592,9 @@ impl Ui {
                         |v| format!("{} · Canopy", v.label()),
                     );
                 self.window.set_title(&title);
+                self.column_event(NativeColumnEvent::TreeAvailable(
+                    frame.reading.is_some() || frame.forest.current().is_some(),
+                ));
                 self.shown_pending.replace(frame.pending.clone());
                 if let Some(visit) = frame.forest.current().and_then(|id| frame.forest.visit(id)) {
                     self.mail.notice_page(&visit.url, &visit.title);
@@ -743,6 +780,10 @@ impl Ui {
             Shortcut::FindNext => self.pages.find(FindTarget::Selected, FindAction::Next),
             Shortcut::FindPrevious => self.pages.find(FindTarget::Selected, FindAction::Previous),
             Shortcut::Escape if self.chrome.escape() => {}
+            Shortcut::Escape
+                if self.column_event(NativeColumnEvent::Escape {
+                    column_focused: self.chrome.column_focused(),
+                }) => {}
             Shortcut::Escape if self.pages.stop() => {}
             Shortcut::Escape => return glib::Propagation::Proceed,
         }
@@ -753,7 +794,7 @@ impl Ui {
 pub(crate) fn standalone_layout(width: i32, height: i32) -> WindowLayout {
     WindowLayout::new(
         Size { width, height },
-        ColumnPlacement::Unavailable(ColumnRest::Rail),
+        crate::window_layout::ColumnPlacement::Unavailable(ColumnRest::Rail),
     )
 }
 
@@ -788,12 +829,8 @@ impl ChromeHost for Ui {
     fn dispatch(&self, intent: ChromeIntent) {
         let Some(ui) = self.me.upgrade() else { return };
         match intent {
-            ChromeIntent::Column(ColumnIntent::SetRest(rest)) => {
-                let saved = self.column.borrow_mut().set_rest(rest);
-                if saved.is_ok() {
-                    self.apply_window_layout(self.layout.get().window().size());
-                }
-                self.report(saved);
+            ChromeIntent::Column(intent) => {
+                self.report(self.column_command(intent));
                 return;
             }
             ChromeIntent::Shortcuts(intent) => {
@@ -950,10 +987,6 @@ impl ChromeHost for Ui {
             ChromeIntent::DropLater(id) => self
                 .pages
                 .drop_later(id, self.chrome.dismiss_completion(id)),
-            ChromeIntent::ShowColumn => {
-                self.chrome.toggle_tree();
-                Ok(())
-            }
             ChromeIntent::SettleBranch(head) => self.pages.settle_branch(head),
             ChromeIntent::MoveBranch { head, to } => self.pages.move_branch(head, to),
             ChromeIntent::UndoSettle => self.pages.undo_settle(),
