@@ -446,6 +446,76 @@ fn main() -> Result<()> {
     small_tree_shots(&ui, &base)?;
     ui.window.close();
     rebound_filmstrip(&base)?;
+    kept_tab_survives_restart(&base)?;
+    Ok(())
+}
+
+fn kept_tab_survives_restart(base: &str) -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let ui = Ui::new(directory.path())?;
+    ui.window.show_all();
+    ready(&ui)?;
+    ui.open(&[web_url(&format!("{base}/keep"))?])?;
+    loaded(&ui, "/keep")?;
+    let id = ui.snapshot()?.current.unwrap();
+    let tab = format!("#strip-nodes .node.tab[data-id='{id}']");
+    let dot = format!("{tab} .pending-dot.loaded");
+
+    hover_chrome(&ui, "#strip-nodes .pill")?;
+    xdo(&["click", "3"])?;
+    wait("Keep for later in the page menu", || {
+        visible(&ui, "#popover [data-node-action=keep-for-later]")
+    })?;
+    click_chrome(&ui, "#popover [data-node-action=keep-for-later]")?;
+    wait("the page is kept", || {
+        ui.snapshot().is_ok_and(|snapshot| {
+            snapshot
+                .current_visit()
+                .is_some_and(|visit| visit.later_at.is_some())
+        })
+    })?;
+    let kept_at = ui.snapshot()?.current_visit().unwrap().later_at.unwrap();
+    assert!(!visible(&ui, &tab));
+    ui.pages.selected_page().navigate(
+        web_url(&format!("{base}/next"))?,
+        NavigationTarget::ChildOf(id),
+    )?;
+    loaded(&ui, "/next")?;
+    wait("full green dot on the kept tab", || visible(&ui, &dot))?;
+    hover_chrome(&ui, &tab)?;
+    wait("kept tab names why it has a dot", || {
+        text(&ui, "#strip-list").contains("Kept for later")
+    })?;
+    assert!(!text(&ui, "#strip-list").contains("queued from"));
+    ui.window.close();
+    drop(ui);
+
+    let ui = Ui::new(directory.path())?;
+    ui.window.show_all();
+    ui.resume(&[])?;
+    loaded(&ui, "/next")?;
+    ready(&ui)?;
+    wait("full green dot after reopening the forest", || {
+        visible(&ui, &dot)
+    })?;
+    let db = rusqlite::Connection::open_with_flags(
+        directory.path().join("forest.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let later_at = || -> rusqlite::Result<Option<i64>> {
+        db.query_row(
+            "SELECT later_at FROM visits WHERE id=?1",
+            [id.to_string()],
+            |row| row.get(0),
+        )
+    };
+    assert_eq!(later_at()?, Some(kept_at));
+    click_chrome(&ui, &tab)?;
+    activated(&ui, &id.to_string())?;
+    assert!(!visible(&ui, &dot));
+    assert_eq!(later_at()?, None);
+    ui.window.close();
+    println!("PASS a page kept for later has a full dot across restart and clears on opening.");
     Ok(())
 }
 
