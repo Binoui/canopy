@@ -127,7 +127,7 @@ body[data-find] #search-pill :is(span, kbd) { display: none; }
 .mk { position: relative; display: inline-grid; flex: none; overflow: visible; }
 .mk .pending-dot { right: -4px; top: -4px; width: 9px; height: 9px; }
 .mk:has(.pending-dot:not(.loaded)) .fav { opacity: .5; }
-#memory-dot { width: 18px; height: 18px; border-radius: 9px; display: grid; place-items: center; }
+#memory-dot { width: 24px; height: 24px; display: grid; place-items: center; }
 #memory-dot:hover { background: var(--hover); }
 #memory-dot .icon { width: 13px; height: 13px; color: var(--muted); pointer-events: none; }
 #memory-dot.on .icon { color: var(--green-ink); }
