@@ -36,8 +36,15 @@ pub struct TidyScope {
     pub here: VisitId,
 }
 
-pub fn can_tidy(forest: &ForestProjection, scope: TidyScope, playing: &HashSet<VisitId>) -> bool {
-    tidy_heads(forest, scope, playing).next().is_some()
+pub fn tidy_page_count(
+    forest: &ForestProjection,
+    scope: TidyScope,
+    playing: &HashSet<VisitId>,
+) -> usize {
+    visible_page_count(
+        forest,
+        unsettled_pages(forest, tidy_heads(forest, scope, playing)),
+    )
 }
 
 fn tidy_heads<'a>(
@@ -76,6 +83,32 @@ fn tidy_heads<'a>(
         }
         None
     })
+}
+
+fn unsettled_pages(
+    forest: &ForestProjection,
+    heads: impl IntoIterator<Item = VisitId>,
+) -> impl Iterator<Item = VisitId> + '_ {
+    let mut stack: Vec<_> = heads.into_iter().collect();
+    std::iter::from_fn(move || {
+        while let Some(id) = stack.pop() {
+            if !forest.is_settled(id) {
+                stack.extend_from_slice(forest.children(id));
+                return Some(id);
+            }
+        }
+        None
+    })
+}
+
+fn visible_page_count(
+    forest: &ForestProjection,
+    pages: impl IntoIterator<Item = VisitId>,
+) -> usize {
+    pages
+        .into_iter()
+        .filter(|&id| forest.visit(id).is_some_and(|v| v.dismissed_at.is_none()))
+        .count()
 }
 
 impl Browser {
@@ -170,14 +203,7 @@ fn put_away(
         return Ok(None);
     }
 
-    let mut affected = HashSet::new();
-    let mut stack = heads.clone();
-    while let Some(id) = stack.pop() {
-        if !forest.is_settled(id) {
-            affected.insert(id);
-            stack.extend_from_slice(forest.children(id));
-        }
-    }
+    let affected: HashSet<_> = unsettled_pages(forest, heads.iter().copied()).collect();
     let landing = forest.current().map_or(Landing::Unchanged, |id| {
         let path = forest.path(id);
         let Some(index) = path.iter().position(|id| seen.contains(id)) else {
@@ -201,10 +227,7 @@ fn put_away(
             params![head.to_string(), mark],
         )?;
     }
-    let pages = affected
-        .iter()
-        .filter(|&&id| forest.visit(id).is_some_and(|v| v.dismissed_at.is_none()))
-        .count();
+    let pages = visible_page_count(forest, affected.iter().copied());
     let dotted = affected
         .iter()
         .filter(|&&id| forest.dot(id).is_some())

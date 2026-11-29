@@ -77,7 +77,9 @@ const CanopyColumn = {
       awayAll.hidden = count === 0;
       awayAll.textContent = `${count} put away`;
       awayAll.setAttribute('aria-expanded', String(awayParents.length > 0 && awayParents.every(node => openedAway.has(node.id))));
-      tidy.disabled = !tree.canTidy;
+      const pages = tree.tidyPages;
+      tidy.disabled = pages === 0;
+      tidy.title = `Put away ${pages} ${pages === 1 ? 'page' : 'pages'}`;
     }
 
     const currentButton = () => viewport.querySelector('[aria-current="page"]');

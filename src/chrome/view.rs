@@ -324,7 +324,7 @@ pub(super) fn column_value(frame: &ChromeFrame, column: Option<&ColumnTree>) -> 
     json!({
         "tree": column.tree.root().to_string(),
         "here": column.here.to_string(),
-        "canTidy": crate::browser::can_tidy(&frame.forest, crate::browser::TidyScope { tree: column.tree, here: column.here }, &frame.playing),
+        "tidyPages": crate::browser::tidy_page_count(&frame.forest, crate::browser::TidyScope { tree: column.tree, here: column.here }, &frame.playing),
         "nodes": nodes,
     })
 }
