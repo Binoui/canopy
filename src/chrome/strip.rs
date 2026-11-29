@@ -1,4 +1,4 @@
-use super::{waiting::Waiting, ChromeFrame};
+use super::{pins::PinSlots, waiting::Waiting, ChromeFrame};
 use crate::{
     browser::{Browser, PendingTarget, VisitId, VisitState},
     forest::ForestProjection,
@@ -80,14 +80,17 @@ pub(super) struct Strip<'a> {
     pub reading: Option<&'a Reading>,
     pub other_read: usize,
     pub later: Later,
+    pub pins: PinSlots,
 }
 
 impl<'a> Strip<'a> {
     pub(super) fn of(frame: &'a ChromeFrame) -> Self {
-        Self::from_reading(&frame.forest, frame.reading.as_ref())
+        let mut strip = Self::from_reading(&frame.forest, frame.reading.as_ref());
+        strip.pins = PinSlots::of(frame, strip.reading.map(|r| r.here));
+        strip
     }
 
-    fn from_reading(forest: &ForestProjection, reading: Option<&'a Reading>) -> Self {
+    pub(super) fn from_reading(forest: &ForestProjection, reading: Option<&'a Reading>) -> Self {
         let mut later = Later::default();
         let mut other_read = 0;
         if let Some(reading) = reading {
@@ -127,10 +130,11 @@ impl<'a> Strip<'a> {
             reading,
             other_read,
             later,
+            pins: PinSlots::default(),
         }
     }
 
-    pub(super) fn fit(&self, width: usize, pins: usize) -> StripFit {
+    pub(super) fn fit(&self, width: usize) -> StripFit {
         let steps = self.reading.map_or(0, |r| {
             CURRENT
                 + GAP
@@ -142,7 +146,7 @@ impl<'a> Strip<'a> {
         } else {
             count_width(self.other_read) + GAP
         };
-        let room = width.saturating_sub(PADDING * 2 + pins + steps + count);
+        let room = width.saturating_sub(PADDING * 2 + self.pins.reserved_width() + steps + count);
         StripFit::new(&self.later, room)
     }
 }

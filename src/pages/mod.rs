@@ -206,6 +206,7 @@ enum Command {
     Go(Box<Go>, Option<Continuation>, bool),
     Settle(SettleTarget),
     Dismiss(VisitId, Option<DismissCompletion>),
+    DropLater(VisitId, Option<DismissCompletion>),
     MoveBranch { head: VisitId, to: MoveTo },
     Reload(Option<Document>),
 }
@@ -1141,6 +1142,7 @@ impl Pages {
                 }
                 Command::Settle(target) => self.settle(target),
                 Command::Dismiss(head, done) => self.dismiss_with(head, done),
+                Command::DropLater(id, done) => self.drop_later(id, done),
                 Command::MoveBranch { head, to } => self.move_branch(head, to),
                 Command::Reload(document) => self.reload_for(document),
             };
@@ -2105,7 +2107,7 @@ impl Pages {
                     _ => true,
                 },
                 Command::Settle(t) => !record.holds(t.head()),
-                Command::Dismiss(v, done) if record.holds(*v) => {
+                Command::Dismiss(v, done) | Command::DropLater(v, done) if record.holds(*v) => {
                     canceled.extend(done.take());
                     false
                 }
@@ -2309,6 +2311,34 @@ impl Pages {
             return Ok(());
         }
         let result = self.apply_dismiss(head);
+        if let Some(done) = done {
+            done(result);
+            Ok(())
+        } else {
+            result.map(|_| ())
+        }
+    }
+
+    pub(crate) fn drop_later(&self, id: VisitId, done: Option<DismissCompletion>) -> Result<()> {
+        if self.busy() {
+            self.commands
+                .borrow_mut()
+                .push_back(Command::DropLater(id, done));
+            self.end_hold();
+            return Ok(());
+        }
+        let result = (|| {
+            let forest =
+                self.read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))?;
+            match forest.dot(id) {
+                Some(crate::forest::Dot::Queued { .. }) => self.apply_dismiss(id),
+                Some(crate::forest::Dot::Kept { .. }) => {
+                    self.set_later(id, false)?;
+                    self.read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))
+                }
+                None => Ok(forest),
+            }
+        })();
         if let Some(done) = done {
             done(result);
             Ok(())

@@ -865,18 +865,13 @@ impl ChromeHost for Ui {
             ChromeIntent::Dismiss(head) => self
                 .pages
                 .dismiss_with(head, self.chrome.dismiss_completion(head)),
-            ChromeIntent::SetLater(id, keep) => {
-                let result = self.pages.set_later(id, keep);
-                if let Some(done) = self.chrome.dismiss_completion(id) {
-                    done(result.and_then(|()| {
-                        self.pages.read(|b| {
-                            ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?)
-                        })
-                    }));
-                    Ok(())
-                } else {
-                    result
-                }
+            ChromeIntent::SetLater(id, keep) => self.pages.set_later(id, keep),
+            ChromeIntent::DropLater(id) => self
+                .pages
+                .drop_later(id, self.chrome.dismiss_completion(id)),
+            ChromeIntent::ShowColumn => {
+                self.chrome.toggle_tree();
+                Ok(())
             }
             ChromeIntent::SettleBranch(head) => self.pages.settle_branch(head),
             ChromeIntent::MoveBranch { head, to } => self.pages.move_branch(head, to),
