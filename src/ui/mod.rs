@@ -92,12 +92,13 @@ impl Ui {
         let fixed = crate::pages::stack::Stack::fixed();
         scroller.add(&fixed);
         window.add(&scroller);
-        let column = WindowColumn::load(data_dir);
+        let column = WindowColumn::load(data_dir, fixed.allocated_width());
         let layout = WindowLayout::new(
             Size {
                 width: fixed.allocated_width(),
                 height: fixed.allocated_height(),
             },
+            column.rest(),
             column.placement(),
         );
         let pages = Pages::mount_in_window(&fixed, browser, data_dir, layout)?;
@@ -303,6 +304,19 @@ impl Ui {
             // Page scale also listens for Control's release on this window.
             glib::Propagation::Proceed
         });
+        ui.window.add_events(gdk::EventMask::LEAVE_NOTIFY_MASK);
+        let weak = Rc::downgrade(&ui);
+        ui.window.connect_leave_notify_event(move |window, event| {
+            if event.window() == window.window()
+                && event.mode() == gdk::CrossingMode::Normal
+                && event.detail() != gdk::NotifyType::Inferior
+            {
+                if let Some(ui) = weak.upgrade() {
+                    ui.column_event(NativeColumnEvent::PointerLeftWindow);
+                }
+            }
+            glib::Propagation::Proceed
+        });
         let weak = Rc::downgrade(&ui);
         ui.window.connect_focus_out_event(move |_, _| {
             if let Some(ui) = weak.upgrade() {
@@ -341,9 +355,10 @@ impl Ui {
 
     fn apply_window_layout(&self, size: Size) {
         let (layout, rail_session) = {
-            let column = self.column.borrow();
+            let mut column = self.column.borrow_mut();
+            column.resize(size.width);
             (
-                WindowLayout::new(size, column.placement()),
+                WindowLayout::new(size, column.rest(), column.placement()),
                 column.rail_session(),
             )
         };
@@ -794,7 +809,8 @@ impl Ui {
 pub(crate) fn standalone_layout(width: i32, height: i32) -> WindowLayout {
     WindowLayout::new(
         Size { width, height },
-        crate::window_layout::ColumnPlacement::Unavailable(ColumnRest::Rail),
+        ColumnRest::Rail,
+        crate::window_layout::ColumnPlacement::Unavailable,
     )
 }
 

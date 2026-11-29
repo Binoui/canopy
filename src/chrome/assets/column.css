@@ -111,6 +111,8 @@
   font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
+.column-earlier-dotted .column-name { color: var(--green-ink); }
+#tree-column:not([data-placement="rail"]) .column-fold-dot { display: none; }
 .column-fold.dotted { border-color: var(--green); color: var(--green-ink); }
 .column-fold:hover { color: var(--text); }
 .column-file-mark {

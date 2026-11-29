@@ -330,10 +330,10 @@ const strip = CanopyStrip.mount($('strip-track'), $('strip-preview'), {
 
 const column = CanopyColumn.mount($('tree-column'), {
   esc, icon, intent, activate, patchChildren,
-  pageIcon(face) {
+  pageIcon(face, foldDot) {
     const dot = face.state === 'queued' || face.state === 'kept' ? face.state : null;
     const files = face.files === 'none' ? '' : `<i class="column-file-mark ${face.files}" aria-hidden="true">${icon('file')}</i>`;
-    return markedFav({ ...face, dot }, 16, face.live, files);
+    return markedFav({ ...face, dot }, 16, face.live, files + foldDot);
   },
 });
 

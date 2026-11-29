@@ -13,6 +13,8 @@ const CanopyColumn = {
 
     heading.insertAdjacentHTML('afterbegin', icon('forest'));
 
+    const foldDot = '<i class="pending-dot loaded column-fold-dot" aria-hidden="true"></i>';
+
     function rowHtml(row) {
       const indent = depth => Math.min(depth, 8);
       const guide = (kind, depth) => `<i class="column-guide ${kind}" data-key="${kind}-${depth}" style="--level:${indent(depth)}" aria-hidden="true"></i>`;
@@ -22,18 +24,18 @@ const CanopyColumn = {
         style="--indent:${indent(row.depth)}"${row.onPath ? ' data-path' : ''}>${guides}`;
       if (row.kind === 'earlier') {
         const label = `${row.count} earlier pages`;
-        return lead + `<button class="column-page" data-key="earlier" data-column-earlier aria-label="Show ${label}" title="Show ${label}">
-          <span class="column-ellipsis" aria-hidden="true">···</span><span class="column-name">${label}</span>
+        return lead + `<button class="column-page${row.dotted ? ' column-earlier-dotted' : ''}" data-key="earlier" data-column-earlier aria-label="Show ${label}">
+          <span class="mk" aria-hidden="true"><span class="column-ellipsis">···</span>${row.dotted ? foldDot : ''}</span><span class="column-name">${label}</span>
         </button></div>`;
       }
       const face = pages.get(row.page).face;
       const marked = face.state === 'queued' || face.state === 'kept';
       const fold = row.kind === 'branch'
-        ? `<button class="column-fold${row.dotted ? ' dotted' : ''}" data-key="fold" data-column-fold="${row.id}" aria-label="Show all ${row.count + 1} pages in this branch" title="Show all ${row.count + 1} pages in this branch">+${row.count}</button>`
+        ? `<button class="column-fold${row.dotted ? ' dotted' : ''}" data-key="fold" data-column-fold="${row.id}" aria-label="Show all ${row.count + 1} pages in this branch">+${row.count}</button>`
         : '';
       return lead + `<button class="column-page${marked ? ' dotted' : ''}" data-key="page" data-column-page="${row.page}" tabindex="-1"
-        aria-label="${esc(face.title)}" title="${esc(face.title)}"${row.current ? ' aria-current="page"' : ''}>
-        ${pageIcon(face)}<span class="column-name">${esc(face.shortName)}</span>
+        aria-label="${esc(face.title)}"${row.current ? ' aria-current="page"' : ''}>
+        ${pageIcon(face, row.dotted && !marked ? foldDot : '')}<span class="column-name">${esc(face.shortName)}</span>
       </button>${fold}</div>`;
     }
 
@@ -60,7 +62,7 @@ const CanopyColumn = {
     }
 
     function reportPresence(inside) {
-      if (root.hidden || layout.rest !== 'rail' || presence === inside) return;
+      if (root.hidden || !['rail', 'railOverlay'].includes(layout.placement) || presence === inside) return;
       presence = inside;
       intent('rail-presence', { inside, session: layout.session });
     }
@@ -77,7 +79,10 @@ const CanopyColumn = {
       } else if (button.hasAttribute('data-column-earlier')) {
         openedEarlier.add(tree.tree);
         paint(true);
-      } else if (button.dataset.columnPage) activate(button.dataset.columnPage);
+      } else if (button.dataset.columnPage) {
+        intent('column-row-activated');
+        activate(button.dataset.columnPage);
+      }
     });
     new ResizeObserver(() => paint(true)).observe(viewport);
 

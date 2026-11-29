@@ -30,6 +30,13 @@ impl ColumnRest {
         }
     }
 
+    pub(crate) fn at_width(self, width: i32) -> Self {
+        match self {
+            Self::Open if width < 900 => Self::Rail,
+            rest => rest,
+        }
+    }
+
     fn inset(self) -> i32 {
         match self {
             Self::Hidden => 0,
@@ -41,8 +48,8 @@ impl ColumnRest {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ColumnPlacement {
-    Unavailable(ColumnRest),
-    Fullscreen(ColumnRest),
+    Unavailable,
+    Fullscreen,
     Hidden,
     HiddenOverlay,
     Rail,
@@ -53,21 +60,12 @@ pub(crate) enum ColumnPlacement {
 impl ColumnPlacement {
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::Unavailable(_) | Self::Fullscreen(_) => "unavailable",
+            Self::Unavailable | Self::Fullscreen => "unavailable",
             Self::Hidden => "hidden",
             Self::HiddenOverlay => "hiddenOverlay",
             Self::Rail => "rail",
             Self::RailOverlay => "railOverlay",
             Self::Docked => "docked",
-        }
-    }
-
-    pub(crate) fn rest(self) -> ColumnRest {
-        match self {
-            Self::Unavailable(rest) | Self::Fullscreen(rest) => rest,
-            Self::Hidden | Self::HiddenOverlay => ColumnRest::Hidden,
-            Self::Rail | Self::RailOverlay => ColumnRest::Rail,
-            Self::Docked => ColumnRest::Open,
         }
     }
 }
@@ -102,17 +100,18 @@ pub(crate) struct WindowLayout {
     content: Rect,
     column: Option<Rect>,
     placement: ColumnPlacement,
+    rest: ColumnRest,
 }
 
 impl WindowLayout {
-    pub(crate) fn new(size: Size, placement: ColumnPlacement) -> Self {
+    pub(crate) fn new(size: Size, rest: ColumnRest, placement: ColumnPlacement) -> Self {
         use ColumnPlacement::*;
         let width = size.width.max(1);
         let height = size.height.max(1);
         let top = (HEADER_HEIGHT + STRIP_HEIGHT).min(height - 1);
         let inset = match placement {
-            Unavailable(_) => 0,
-            _ => placement.rest().inset().min(width - 1),
+            Unavailable => 0,
+            _ => rest.at_width(width).inset().min(width - 1),
         };
         let column_width = match placement {
             Rail => RAIL_WIDTH,
@@ -131,7 +130,7 @@ impl WindowLayout {
                 x: 0,
                 y: 0,
                 width,
-                height: if matches!(placement, Fullscreen(_)) {
+                height: if matches!(placement, Fullscreen) {
                     0
                 } else {
                     top
@@ -150,6 +149,7 @@ impl WindowLayout {
                 height: height - top,
             }),
             placement,
+            rest,
         }
     }
 
@@ -180,8 +180,12 @@ impl WindowLayout {
         self.placement
     }
 
+    pub(crate) fn rest(self) -> ColumnRest {
+        self.rest
+    }
+
     pub(crate) fn fullscreen(self) -> bool {
-        matches!(self.placement, ColumnPlacement::Fullscreen(_))
+        matches!(self.placement, ColumnPlacement::Fullscreen)
     }
 }
 
@@ -198,19 +202,20 @@ mod tests {
     #[test]
     fn placement_sets_hit_width_and_page_inset_independently() {
         use ColumnPlacement::*;
-        for (placement, column_width, page_x) in [
-            (Hidden, None, 0),
-            (HiddenOverlay, Some(264), 0),
-            (Rail, Some(44), 44),
-            (RailOverlay, Some(264), 44),
-            (Docked, Some(264), 264),
-            (Unavailable(ColumnRest::Rail), None, 0),
+        for (rest, placement, column_width, page_x) in [
+            (ColumnRest::Hidden, Hidden, None, 0),
+            (ColumnRest::Hidden, HiddenOverlay, Some(264), 0),
+            (ColumnRest::Rail, Rail, Some(44), 44),
+            (ColumnRest::Rail, RailOverlay, Some(264), 44),
+            (ColumnRest::Open, Docked, Some(264), 264),
+            (ColumnRest::Rail, Unavailable, None, 0),
         ] {
             let layout = WindowLayout::new(
                 Size {
                     width: 1240,
                     height: 800,
                 },
+                rest,
                 placement,
             );
             assert_eq!(
@@ -249,7 +254,7 @@ mod tests {
             width: 1240,
             height: 800,
         };
-        let layout = WindowLayout::new(size, ColumnPlacement::Fullscreen(ColumnRest::Open));
+        let layout = WindowLayout::new(size, ColumnRest::Open, ColumnPlacement::Fullscreen);
         assert_eq!(
             layout.window(),
             Rect {
@@ -263,7 +268,7 @@ mod tests {
         assert_eq!(layout.column(), None);
         assert_eq!(
             layout.content(),
-            WindowLayout::new(size, ColumnPlacement::Docked).content()
+            WindowLayout::new(size, ColumnRest::Open, ColumnPlacement::Docked).content()
         );
     }
 
@@ -274,7 +279,8 @@ mod tests {
                 width: 12,
                 height: 8,
             },
-            ColumnPlacement::Docked,
+            ColumnRest::Open,
+            ColumnPlacement::Rail,
         );
         assert_eq!(
             layout.content(),

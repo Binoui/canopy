@@ -1541,6 +1541,7 @@ impl Inner {
             "dismiss" => ChromeIntent::Dismiss(id("id")?),
             "drop-later" => ChromeIntent::DropLater(id("id")?),
             "set-kept" => ChromeIntent::SetLater(id("id")?, message["kept"].as_bool()?),
+            "column-row-activated" => ChromeIntent::Column(crate::ui::ColumnIntent::RowActivated),
             "show-column" => ChromeIntent::Column(crate::ui::ColumnIntent::Show),
             "toggle-hidden-column" => ChromeIntent::Column(crate::ui::ColumnIntent::ToggleHidden),
             "rail-presence" => ChromeIntent::Column(crate::ui::ColumnIntent::RailPresence {
