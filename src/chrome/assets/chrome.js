@@ -2158,6 +2158,7 @@ window.canopy = {
     focusStart();
     syncLayer();
   },
+  toggleTree(fromChrome = true) { toggleOverlay('tree'); if (!fromChrome && S.overlay === 'tree') rememberFocus('overlay', document.body); },
   toggleForest(view = 'canopy', fromChrome = true) { toggleForest(view, fromChrome); },
   workbench(view) {
     if (!S.frame) return;
