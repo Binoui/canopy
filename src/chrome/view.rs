@@ -73,11 +73,11 @@ pub(crate) fn frame(
                 "id": tree.id.root().to_string(),
                 "title": tree.title,
                 "subtitle": super::tabs::subtitle(forest, tree),
-                "name": format!("{}, {}{}{}{}", tree.title, plural(tree.page_count, "page"), if tree.pending_count > 0 { format!(", {} waiting", tree.pending_count) } else { String::new() }, if tree.place.pinned() { ", pinned" } else { "" }, if frame.live.contains(&tree.last_visit) { ", still open" } else { "" }),
+                "name": format!("{}, {}{}{}{}", tree.title, plural(tree.page_count, "page"), if tree.dot_count > 0 { format!(", {} waiting", tree.dot_count) } else { String::new() }, if tree.place.pinned() { ", pinned" } else { "" }, if frame.live.contains(&tree.last_visit) { ", still open" } else { "" }),
                 "pages": tree.page_count,
                 "live": frame.live.contains(&tree.last_visit),
                 "playing": frame.playing.iter().any(|id| forest.tree_of(*id) == Some(tree.id)),
-                "pending": tree.pending_count,
+                "pending": tree.dot_count,
                 "active": Some(tree.id) == active,
                 "pinned": tree.place.pinned(),
                 "menu": super::tree_card::menu(tree),
@@ -1832,7 +1832,7 @@ mod tests {
             }],
         )
         .unwrap();
-        assert_eq!(forest.tabs()[0].pending_count, 0);
+        assert_eq!(forest.tabs()[0].dot_count, 0);
         let frame = ChromeFrame {
             canopy_layout: Default::default(),
             shown: Default::default(),

@@ -14,7 +14,7 @@ pub struct TreeSummary {
     pub title: String,
     pub root_host: String,
     pub page_count: usize,
-    pub pending_count: usize,
+    pub dot_count: usize,
     pub last_visit: VisitId,
     pub place: Place,
 }
@@ -178,7 +178,7 @@ impl ForestProjection {
                 }),
                 root_host: node.visit.url.host_str().unwrap_or_default().to_owned(),
                 page_count: node.descendants + 1,
-                pending_count: node.dots_below + usize::from(node.dot().is_some()),
+                dot_count: node.dots_below + usize::from(node.dot().is_some()),
                 last_visit,
                 place: spot.place(),
             });
@@ -387,7 +387,7 @@ mod tests {
         assert!(!forest.is_waiting(kept_id));
         assert_eq!(forest.pending_descendant_count(root_id), Some(1));
         assert_eq!(forest.dot_descendant_count(root_id), Some(2));
-        assert_eq!(forest.tabs()[0].pending_count, 2);
+        assert_eq!(forest.tabs()[0].dot_count, 2);
     }
 
     #[test]
@@ -539,7 +539,7 @@ mod tests {
             assert_eq!(tree.title, format!("Tree {i}"));
             assert_eq!(tree.root_host, "example.org");
             assert_eq!(tree.page_count, 3);
-            assert_eq!(tree.pending_count, 2);
+            assert_eq!(tree.dot_count, 2);
             assert_eq!(tree.last_visit, tree.id.root());
             let children = [visits[i * 3 + 1].id, visits[i * 3 + 2].id];
             assert_eq!(forest.children(tree.id.root()), children);

@@ -42,7 +42,7 @@ pub fn describe(seen: &Seen) -> Value {
                 "name": tree.title,
                 "pinned": tree.place.pinned(),
                 "shown": Some(tree.id) == shown_tree,
-                "waiting": tree.pending_count,
+                "waiting": tree.dot_count,
                 "last_page": tree.last_visit.to_string(),
                 "pages": pages(seen, tree),
             })

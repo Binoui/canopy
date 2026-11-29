@@ -235,8 +235,8 @@ pub fn rank(input: &Inputs<'_>, now: i64) -> Vec<Suggestion> {
         let days: HashSet<_> = arrivals.iter().map(|a| (now - a.at) / DAY).collect();
         let start = if days.contains(&0) { 0 } else { 1 };
         let streak = (start..).take_while(|d| days.contains(d)).count();
-        let why = if tree.pending_count > 0 {
-            TreeWhy::Waiting(tree.pending_count)
+        let why = if tree.dot_count > 0 {
+            TreeWhy::Waiting(tree.dot_count)
         } else if streak >= 2 {
             TreeWhy::DaysInARow(streak)
         } else if days.contains(&1) {
