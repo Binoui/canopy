@@ -187,6 +187,7 @@ pub(super) unsafe fn entry_id_of_raw(
 pub(super) fn history_item(item: &BackForwardListItem) -> HistoryItem {
     HistoryItem {
         id: entry_id(item),
+        title: item.title().map(Into::into),
         uri: item.uri().map(Into::into),
     }
 }

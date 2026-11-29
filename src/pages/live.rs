@@ -480,16 +480,27 @@ impl LivePage {
     }
     /// The visit Back opens from here: the page behind `native_back`'s entry, else the
     /// forest parent.
-    pub(super) fn back_target(&self) -> Option<VisitId> {
+    pub(super) fn back_target(&self) -> Option<crate::chrome::strip::Previous> {
+        use crate::chrome::strip::Previous;
         match self.native_back() {
-            Some(item) => self
-                .state
-                .history
-                .borrow()
-                .iter()
-                .find(|e| e.item == item.id)
-                .map(|e| e.visit),
-            None => self.back_visit().ok().flatten(),
+            Some(item) => {
+                let page = self
+                    .state
+                    .history
+                    .borrow()
+                    .iter()
+                    .find(|e| e.item == item.id)?
+                    .visit;
+                if Some(page) == self.current_visit() {
+                    Some(Previous::InPage {
+                        page,
+                        title: item.title,
+                    })
+                } else {
+                    Some(Previous::Page(page))
+                }
+            }
+            None => self.back_visit().ok().flatten().map(Previous::Page),
         }
     }
     pub(super) fn back_visit(&self) -> Result<Option<VisitId>> {

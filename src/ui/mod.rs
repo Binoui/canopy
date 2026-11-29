@@ -414,6 +414,7 @@ impl Ui {
 
     fn read_frame(&self) -> Result<ChromeFrame> {
         let back = self.pages.back_target();
+        let pending = self.pages.pending_target();
         self.pages.read(|browser| {
             let forest =
                 ForestProjection::from_snapshot(browser.snapshot()?, browser.tree_states()?)?;
@@ -428,10 +429,8 @@ impl Ui {
                     download,
                 })
                 .collect();
-            let forward = match forest.current() {
-                Some(current) => browser.forward(current)?,
-                None => None,
-            };
+            let reading =
+                crate::chrome::strip::Reading::of(&forest, browser, back, pending.as_ref())?;
             let mail_popup = self.mail_popup.get();
             Ok(ChromeFrame {
                 shown: browser.showings()?,
@@ -449,9 +448,8 @@ impl Ui {
                 declined: browser.declined()?,
                 bookmarks: browser.bookmarks()?,
                 files,
-                back,
-                forward,
-                pending: self.pages.pending_target(),
+                reading,
+                pending,
             })
         })
     }

@@ -1235,7 +1235,7 @@ impl Pages {
     }
 
     /// The page Back would open from the selected page, for the chrome to name.
-    pub fn back_target(&self) -> Option<VisitId> {
+    pub(crate) fn back_target(&self) -> Option<crate::chrome::strip::Previous> {
         let page = self.branches.live.borrow().clone()?;
         page.back_target()
     }
@@ -1841,7 +1841,7 @@ impl Pages {
                     .read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))?;
                 let target = if let Some(current) = forest.current() {
                     match go {
-                        Go::Forward => self.read(|b| b.forward(current))?,
+                        Go::Forward => self.read(|b| b.forward(&forest, current))?,
                         Go::Sibling { next } => {
                             let siblings: Vec<_> = forest
                                 .siblings(current)

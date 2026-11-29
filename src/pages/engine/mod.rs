@@ -590,6 +590,7 @@ pub struct EntryId(u64);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryItem {
     pub id: EntryId,
+    pub title: Option<String>,
     pub uri: Option<String>,
 }
 

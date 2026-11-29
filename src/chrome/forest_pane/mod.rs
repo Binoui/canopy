@@ -352,8 +352,7 @@ mod tests {
             theme: crate::browser::ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
-            back: None,
-            forward: None,
+            reading: None,
             files: vec![],
         }
     }

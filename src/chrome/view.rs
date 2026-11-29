@@ -447,7 +447,7 @@ pub(crate) fn strip(frame: &ChromeFrame, width: f64, waiting: &Waiting<'_>) -> V
             .into()
         })
         .collect();
-    json!({ "left": left, "room": room, "pins": placed, "playing": elsewhere, "height": graph::REST_HEIGHT, "width": room, "pan": 0, "back": target(frame.back), "forward": target(frame.forward),
+    json!({ "left": left, "room": room, "pins": placed, "playing": elsewhere, "height": graph::REST_HEIGHT, "width": room, "pan": 0, "back": target(frame.reading.as_ref().and_then(|r| r.previous.as_ref().map(super::strip::Previous::page))), "forward": target(frame.reading.as_ref().and_then(|r| r.next)),
         "metrics": { "left": graph::ITEM_LEFT, "right": graph::ITEM_RIGHT, "border": graph::ITEM_BORDER, "icon": graph::ITEM_ICON, "parentGap": graph::PARENT_GAP, "runGap": graph::RUN_GAP, "dividerGap": graph::DIVIDER_GAP },
         "trunk": nodes.iter().map(|n| n["id"].clone()).collect::<Vec<_>>(), "nodes": nodes, "edges": edges })
 }
@@ -843,8 +843,7 @@ mod tests {
             theme: ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
-            back: None,
-            forward: None,
+            reading: None,
             pending: None,
             files: vec![],
         }
@@ -944,8 +943,7 @@ mod tests {
             theme: ThemeMode::Light,
             declined: Default::default(),
             bookmarks: vec![],
-            back: None,
-            forward: None,
+            reading: None,
             pending: None,
             files: vec![],
         };
@@ -1007,6 +1005,7 @@ mod tests {
             4,
         );
         let frame = |forest: ForestProjection, back: Option<VisitId>, forward: Option<VisitId>| {
+            let here = forest.current();
             ChromeFrame {
                 canopy_layout: Default::default(),
                 shown: Default::default(),
@@ -1022,8 +1021,12 @@ mod tests {
                 theme: ThemeMode::Dark,
                 declined: Default::default(),
                 bookmarks: vec![],
-                back,
-                forward,
+                reading: here.map(|here| super::super::strip::Reading {
+                    here,
+                    previous: back.map(super::super::strip::Previous::Page),
+                    next: forward,
+                    can_keep: true,
+                }),
                 pending: None,
                 files: Vec::new(),
             }
@@ -1039,7 +1042,12 @@ mod tests {
             json!({ "id": ids[3].to_string(), "label": "Page 3" })
         );
         // Back can return through WebKit's history to a page that is not the parent.
-        chain.back = Some(ids[0]);
+        chain.reading = Some(super::super::strip::Reading {
+            here: ids[1],
+            previous: Some(super::super::strip::Previous::Page(ids[0])),
+            next: None,
+            can_keep: true,
+        });
         assert_eq!(strip_at(&chain, 1240.)["back"]["label"], "Page 0");
         assert_eq!(strip["left"], pins::NAV);
         let pins = pins::pins(
@@ -1303,8 +1311,7 @@ mod tests {
             theme: ThemeMode::Light,
             declined: Default::default(),
             bookmarks: vec![],
-            back: None,
-            forward: None,
+            reading: None,
             pending: None,
             files: vec![],
         };
@@ -1409,8 +1416,7 @@ mod tests {
             theme: ThemeMode::Light,
             declined: Default::default(),
             bookmarks: vec![],
-            back: None,
-            forward: None,
+            reading: None,
             pending: None,
             files: vec![],
         };
@@ -1467,8 +1473,7 @@ mod tests {
             theme: ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
-            back: None,
-            forward: None,
+            reading: None,
             pending: None,
             files: vec![],
         };
@@ -1593,8 +1598,7 @@ mod tests {
             theme: ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
-            back: None,
-            forward: None,
+            reading: None,
             pending: None,
             files: Vec::new(),
         };
@@ -1632,8 +1636,7 @@ mod tests {
             theme: ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
-            back: None,
-            forward: None,
+            reading: None,
             pending: None,
             files: Vec::new(),
         };
@@ -1669,8 +1672,7 @@ mod tests {
             theme: ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
-            back: None,
-            forward: None,
+            reading: None,
             pending: None,
             files: Vec::new(),
         };
@@ -1735,8 +1737,7 @@ mod tests {
             theme: ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
-            back: None,
-            forward: None,
+            reading: None,
             pending: None,
             files: vec![
                 file(
@@ -1853,8 +1854,7 @@ mod tests {
             theme: ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
-            back: None,
-            forward: None,
+            reading: None,
             pending: None,
             files: vec![],
         };

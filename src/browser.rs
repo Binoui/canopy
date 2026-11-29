@@ -1,4 +1,5 @@
 mod places;
+use crate::forest::ForestProjection;
 pub(crate) use places::Spot;
 pub use places::{DeleteId, Deleted, Move, Place, Slot};
 mod bookmarks;
@@ -702,12 +703,16 @@ impl Browser {
         Ok(())
     }
 
-    pub fn forward(&self, current: VisitId) -> Result<Option<VisitId>> {
+    pub fn forward(&self, forest: &ForestProjection, current: VisitId) -> Result<Option<VisitId>> {
+        if forest.is_settled(current) {
+            return Ok(None);
+        }
         let id: Option<String> = self
             .connection
             .query_row(
                 "SELECT v.id FROM visits v JOIN visit_events e ON e.visit_id=v.id
-             WHERE v.parent_id=?1 ORDER BY e.id DESC LIMIT 1",
+                 WHERE v.parent_id=?1 AND v.opened_at IS NOT NULL AND v.dismissed_at IS NULL
+                 AND v.branch_settled_at IS NULL ORDER BY e.id DESC LIMIT 1",
                 [current.to_string()],
                 |r| r.get(0),
             )
@@ -2212,6 +2217,24 @@ mod tests {
     }
 
     #[test]
+    fn forward_skips_a_put_away_child_and_can_open_a_kept_child() {
+        let mut b = memory();
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let kept = follow(&mut b, "kept", NavigationTarget::ChildOf(root));
+        b.set_later(kept, true).unwrap();
+        let closed = follow(&mut b, "closed", NavigationTarget::ChildOf(root));
+        let next = |b: &TestBrowser| {
+            let forest =
+                ForestProjection::from_snapshot(b.snapshot().unwrap(), b.tree_states().unwrap())
+                    .unwrap();
+            b.forward(&forest, root).unwrap()
+        };
+        assert_eq!(next(&b), Some(closed));
+        b.settle_branch(closed).unwrap();
+        assert_eq!(next(&b), Some(kept));
+    }
+
+    #[test]
     fn recent_pages_are_the_current_trees_read_pages_newest_first() {
         let mut b = memory();
         let other = follow(&mut b, "other", NavigationTarget::Root);
@@ -2232,6 +2255,9 @@ mod tests {
         b.committed(load).unwrap();
         assert_eq!(recent(&b, 8), [y, x], "the other tree is left out");
         assert_eq!(recent(&b, 1), [y]);
+        b.set_later(y, true).unwrap();
+        assert_eq!(recent(&b, 1), [x]);
+        b.set_later(y, false).unwrap();
         let load = b.restore(x).unwrap();
         b.started(load.clone()).unwrap();
         b.committed(load).unwrap();

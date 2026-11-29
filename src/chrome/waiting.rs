@@ -37,6 +37,10 @@ impl<'f> Waiting<'f> {
         let Some(current) = forest.current() else {
             return Self::default();
         };
+        Self::of_at(forest, current)
+    }
+
+    pub(crate) fn of_at(forest: &'f ForestProjection, current: VisitId) -> Self {
         let Some(tree) = forest.tree_of(current) else {
             return Self::default();
         };
