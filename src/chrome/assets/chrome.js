@@ -575,8 +575,7 @@ function buildStrip(layout) {
     el.setAttribute('aria-expanded', String(expanded));
     setTooltip(el, stripTip(n.tip));
     const html = n.kind === 'tab'
-      ? markedFav(v, 16) + (n.named ? `<span class="item-label">${esc(n.label)}</span><span class="x" data-act="dismiss" aria-hidden="true">${icon('close')}</span>` : '')
-        + (v.live ? `<i class="live-dot${filesOf(n.page).length ? ' above-leaves' : ''}"></i>` : '')
+      ? markedFav(v, 16, false) + (n.named ? `<span class="item-label">${esc(n.label)}</span><span class="x" data-act="dismiss" aria-hidden="true">${icon('close')}</span>` : '')
       : n.kind === 'overflow' ? esc(n.label)
       : n.kind === 'after' ? `<span class="read-count">${n.read}</span>`
       : n.kind === 'earlier' ? `<span>${esc(n.label)}</span>` + playingMark(n.playing)
