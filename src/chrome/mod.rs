@@ -15,6 +15,7 @@ pub use forest_pane::View as ForestView;
 pub(crate) mod graph;
 mod layer;
 mod loading;
+mod miniature;
 mod page_scale;
 mod palette;
 mod pinch;

@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 
 use super::{
-    tree_view::{self, Fit},
+    miniature::{self, Fit},
     ChromeFrame,
 };
 
@@ -261,7 +261,7 @@ pub(super) fn chip(
                 "tree",
                 t.title.clone(),
                 format!("{}\n{}", t.title, forest.visit(tree.root()).unwrap().url),
-                json!({"mini":super::tree_card::mini_value(forest, &tree_view::miniature(forest,t,Fit::CHIP))}),
+                json!({"mini":super::tree_card::mini_value(forest, &miniature::miniature(forest,t,Fit::CHIP))}),
             )
         }
         Suggestion::Path { first, second, .. } => (

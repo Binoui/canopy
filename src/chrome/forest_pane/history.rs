@@ -1,5 +1,5 @@
 use super::super::{
-    tree_view::{self, Fit},
+    miniature::{self, Fit},
     view::plural,
 };
 use super::index::Entry;
@@ -280,7 +280,7 @@ impl State {
                 );
                 items.push(json!({"kind":"row","key":format!("row-{}",e.tree.root()),"id":e.tree.root().to_string(),"time":e.at.clock,
                     "title":tree.title,"titleRuns":segments(&tree.title,&key),"trail":trail,"more":more,
-                    "mini":tree_card::mini_value(forest,&tree_view::miniature(forest,tree,Fit::ROW)),
+                    "mini":tree_card::mini_value(forest,&miniature::miniature(forest,tree,Fit::ROW)),
                     "meta":format!("{} · {}",tree_card::sites_line(&facts.sites,3),plural(tree.page_count,"page")),
                     "selected":self.anchor.is_some_and(|a|a.tree==e.tree),"unfolded":self.unfolded==Some(e.tree),
                     "name":format!("{}, {}, {}",tree.title,plural(tree.page_count,"page"),e.at.when(&today)),
