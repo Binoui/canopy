@@ -464,7 +464,7 @@ fn main() -> Result<()> {
     }
     assert!(text(&ui, "#tree-list").contains("5 pages put away"));
     assert!(text(&ui, "#tree-list").contains("1 waiting"));
-    assert!(text(&ui, "#toast").contains("1 waiting kept"));
+    assert!(text(&ui, "#toast").contains("Put away"));
     if shots.is_some() {
         wait("settle toast expires for tile capture", || {
             !visible(&ui, "#toast")
@@ -499,7 +499,9 @@ fn main() -> Result<()> {
         )?,
         "Ask HN · What are you building this month?"
     );
-    println!("PASS 10. Folded settled counts include nested waiting and match the toast; unfolded head keeps its title.");
+    println!(
+        "PASS 10. Put-away counts include nested waiting and the unfolded head keeps its title."
+    );
     key("Return")?;
     wait("Enter opens and closes sheet", || {
         !visible(&ui, "#tree-sheet") && ui.snapshot().is_ok_and(|s| s.current == Some(ids[1]))

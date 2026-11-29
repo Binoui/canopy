@@ -558,7 +558,7 @@ fn node_menu(forest: &ForestProjection, visit: &Visit) -> Vec<Value> {
     }
     if visit.parent.is_some() {
         if !forest.is_settled(visit.id) {
-            rows.push(row("settle-branch", "Settle branch".into()));
+            rows.push(row("put-away-branch", "Put away".into()));
         }
         if forest.can_detach_branch(visit.id) {
             rows.push(row("move-to-tree", "Move to its own tree".into()));

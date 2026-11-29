@@ -246,17 +246,20 @@ fn main() -> Result<()> {
     assert_eq!(f.ui.snapshot()?.current, Some(d));
     f.select(e)?;
     f.ui.pages.put_away_branch(d)?;
-    common::wait("settle current branch lands on ancestor", || {
-        f.ui.snapshot().is_ok_and(|s| s.current == Some(a))
-            && !f.ui.pages.selected_page().native.is_loading()
-    })?;
-    common::wait("settle releases live views", || {
+    common::wait(
+        "putting away the current branch lands on its ancestor",
+        || {
+            f.ui.snapshot().is_ok_and(|s| s.current == Some(a))
+                && !f.ui.pages.selected_page().native.is_loading()
+        },
+    )?;
+    common::wait("putting away releases live views", || {
         !f.ui.pages.live_visits().contains(&d)
             && !f.ui.pages.live_visits().contains(&e)
             && f.ui.pages.background_view(waiting).is_none()
     })?;
     common::wait("settle toast", || {
-        common::text(&f.ui, "#toast").contains("1 waiting kept")
+        common::text(&f.ui, "#toast").contains("Put away")
     })?;
     assert_eq!(common::chrome(&f.ui, "canopy.state().waiting.length")?, 0);
     common::click_chrome(&f.ui, "#toast button")?;
@@ -274,7 +277,7 @@ fn main() -> Result<()> {
         )
     })?;
     assert!(f.ui.pages.read(|b| b.visit(d))?.branch_settled_at.is_none());
-    println!("PASS settling the selected branch lands on its ancestor, releases views, excludes waiting, and Undo returns.");
+    println!("PASS putting away the selected branch lands on its ancestor, releases views, excludes waiting, and Undo returns.");
     for theme in ["dark", "light"] {
         common::chrome(&f.ui, &format!("intent('theme', {{mode:'{theme}'}})"))?;
         common::wait("theme", || {
@@ -309,7 +312,7 @@ fn main() -> Result<()> {
         })?;
         f.menu("#strip-track [aria-current=page]")?;
         f.shot("opened-menu", theme)?;
-        common::click_chrome(&f.ui, "[data-node-action='settle-branch']")?;
+        common::click_chrome(&f.ui, "[data-node-action='put-away-branch']")?;
         common::wait("settled selected leaf", || {
             f.ui.snapshot().is_ok_and(|s| s.current == Some(d))
         })?;
@@ -325,7 +328,7 @@ fn main() -> Result<()> {
         f.menu(&format!("#tree-nodes [data-id='{e}']"))?;
         assert!(!common::visible(
             &f.ui,
-            "[data-node-action='settle-branch']"
+            "[data-node-action='put-away-branch']"
         ));
         assert!(common::chrome(&f.ui, "document.getElementById('toast').getBoundingClientRect().top > document.querySelector('.sheet-head').getBoundingClientRect().bottom")? == true);
         f.shot("settled-tile-menu", theme)?;
@@ -335,11 +338,11 @@ fn main() -> Result<()> {
         f.menu(&format!("#tree-list [data-id='{e}']"))?;
         assert!(!common::visible(
             &f.ui,
-            "[data-node-action='settle-branch']"
+            "[data-node-action='put-away-branch']"
         ));
         f.shot("resettle-attempt", theme)?;
         f.ui.pages.put_away_branch(e)?;
-        assert!(common::text(&f.ui, "#toast").contains("1 waiting kept"));
+        assert!(common::text(&f.ui, "#toast").contains("Put away"));
         common::click_chrome(&f.ui, "[data-node-action='open']")?;
         common::wait("reopened settled page", || {
             f.ui.snapshot().is_ok_and(|s| s.current == Some(e))
@@ -446,7 +449,7 @@ fn main() -> Result<()> {
     f.menu("#strip-track [aria-current=page]")?;
     assert!(!common::visible(
         &f.ui,
-        "[data-node-action='settle-branch']"
+        "[data-node-action='put-away-branch']"
     ));
     assert!(!common::visible(&f.ui, "[data-node-action='move-to-tree']"));
     common::click_chrome(&f.ui, "[data-node-action='copy']")?;

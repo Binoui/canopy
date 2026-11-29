@@ -274,7 +274,7 @@ commands! {
 
     NewTree, "new-tree", "New tree", Trees, exact(Shortcut::NewTree; CONTROL+t);
     Settle, "settle-tree", "Settle tree or close overlay", Trees, exact(Shortcut::SettleTree; CONTROL+w);
-    UndoSettle, "undo-settle", "Undo settling a tree or branch", Trees, exact(Shortcut::UndoSettle; CONTROL_SHIFT+t);
+    UndoSettle, "undo-settle", "Undo putting away pages or settling a tree", Trees, exact(Shortcut::UndoSettle; CONTROL_SHIFT+t);
     Forest, "forest", "Forest", Trees, exact(Shortcut::Forest(ForestView::Canopy); CONTROL+e);
     ForestHistory, "forest-history", "Forest history", Trees, exact(Shortcut::Forest(ForestView::History); CONTROL+h);
     TreeWorkbench, "tree-workbench", "Show the tree", Trees, exact(Shortcut::ShowTree; CONTROL_SHIFT+e);
@@ -527,7 +527,7 @@ pub fn default_help_shortcuts() -> String {
         (label(Settle), "Settle the tree, or close the open overlay"),
         (
             label(UndoSettle),
-            "Reopen the most recently settled tree or branch",
+            "Undo putting away pages or settling a tree",
         ),
         (digit_range_label(digit_modifiers, "+"), "Switch to a tree"),
         (
