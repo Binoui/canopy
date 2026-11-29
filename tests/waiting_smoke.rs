@@ -103,7 +103,7 @@ fn main() -> Result<()> {
     wait("empty forest toast", || {
         toast_text(&ui).as_deref() == Some("No other pages in this tree")
     })?;
-    assert!(!visible(&ui, ".node.tab:not([inert])"));
+    assert!(!visible(&ui, ".strip-later"));
     key("ctrl+shift+e")?;
     pump(200);
     assert_eq!(
@@ -121,17 +121,14 @@ fn main() -> Result<()> {
     key("Escape")?;
     prove_delivery(&ui)?;
     key("F6")?;
-    assert!(!visible(&ui, ".node.tab:not([inert])"));
+    assert!(!visible(&ui, ".strip-later"));
+    chrome(&ui, "(document.addEventListener('animationstart', e => { if (e.animationName === 'waiting-pulse') window.queuedPulse = true; }), true)")?;
     for i in 0..3 {
         queue(&ui, &format!("link{i}"))?;
         if i == 0 {
-            assert_eq!(
-                chrome(
-                    &ui,
-                    "getComputedStyle(document.querySelector('.node.tab')).animationDuration"
-                )?,
-                "0.32s"
-            );
+            wait("queued tab pulses", || {
+                chrome(&ui, "window.queuedPulse === true").is_ok_and(|v| v == true)
+            })?;
         }
         let expected = if i == 0 {
             "Waiting · Waiting article 0".to_owned()
@@ -143,7 +140,10 @@ fn main() -> Result<()> {
         })?;
         assert_eq!(chrome(&ui, "$('toast-status').textContent")?, expected);
         assert_eq!(
-            chrome(&ui, "document.querySelectorAll('.node.tab').length")?,
+            chrome(
+                &ui,
+                "document.querySelectorAll('.strip-later .strip-page').length"
+            )?,
             i + 1
         );
     }
@@ -199,10 +199,15 @@ fn main() -> Result<()> {
         chrome(&ui, "document.querySelector('#tab-row .tab[aria-selected=true]').title.includes('26 waiting')")? == true
     );
     wait("newest waiting page loaded", || {
-        chrome(&ui, "strip.elements.get(S.frame.waiting.ids[0])?.querySelector('.pending-dot.loaded') != null").is_ok_and(|v| v == true)
+        chrome(&ui, "[...document.querySelectorAll('.strip-later .strip-page')].find(el => el.dataset.id === canopy.state().waiting[0])?.querySelector('.pending-dot.loaded') != null").is_ok_and(|v| v == true)
     })?;
-    assert!(chrome(&ui, "strip.elements.get(S.frame.waiting.ids[0]).querySelector('img').getAttribute('src').includes(encodeURIComponent(S.frame.visits[canopy.state().waiting[0]].url))")? == true);
-    assert!(chrome(&ui, "S.strip.nodes.some(n => n.kind === 'tab' && n.divider) || S.strip.nodes.some(n => n.kind === 'overflow')")? == true);
+    assert!(chrome(&ui, "[...document.querySelectorAll('.strip-later .strip-page')].find(el => el.dataset.id === canopy.state().waiting[0]).querySelector('img').getAttribute('src').includes(encodeURIComponent(S.frame.visits[canopy.state().waiting[0]].url))")? == true);
+    assert!(
+        chrome(
+            &ui,
+            "!!document.querySelector('.strip-divider, .strip-count')"
+        )? == true
+    );
     println!("PASS first tab icon and loaded mark, tab-row badge and exact waiting order.");
     for width in [1240, 800, 1440, 390, 712] {
         ui.window.resize(width, 800);
@@ -211,36 +216,11 @@ fn main() -> Result<()> {
         room_check(&ui)?;
         ui.pages.selected_page().focus();
         key("F6")?;
-        wait(&format!("current list at {width}px"), || {
-            visible(&ui, "#strip-list")
-        })?;
+        wait("F6 focuses current", || chrome_focused(&ui, CURRENT_TAB))?;
         room_check(&ui)?;
         key("F6")?;
-        leave_strip(&ui)?;
     }
-    ui.window.resize(800, 800);
-    pump(400);
-    settle(&ui)?;
-    open_list(&ui)?;
-    let pin = rect(&ui, ".node.overflow")?;
-    let before = chrome(
-        &ui,
-        "document.getElementById('strip-canvas').style.transform",
-    )?;
-    let (x, y) = page_point(&ui, 400, 68)?;
-    move_to(x, y)?;
-    xdo(&["click", "4"])?;
-    pump(80);
-    assert_eq!(
-        chrome(
-            &ui,
-            "document.getElementById('strip-canvas').style.transform"
-        )?,
-        before
-    );
-    assert_eq!(rect(&ui, ".node.overflow")?, pin);
-    leave_strip(&ui)?;
-    println!("PASS the fitted strip stays inside its clip at five widths and keeps its position while scrolling.");
+    println!("PASS Later icons and the hidden count fit across five window widths.");
     ui.window.resize(1240, 800);
     pump(400);
     key("ctrl+shift+e")?;
@@ -254,99 +234,16 @@ fn main() -> Result<()> {
     println!("PASS first sheet open selects List for a tall tree and reveals the current page on both sides.");
     key("Escape")?;
     prove_tree_sheet(&ui)?;
-    for theme in ["dark", "light"] {
-        chrome(
-            &ui,
-            &format!("(S.frame.theme = '{theme}', canopy.present(S.frame), true)"),
-        )?;
-        shots(&ui, &format!("{theme}-tabs"))?;
-        hover_waiting(&ui)?;
-        wait("waiting list", || visible(&ui, "#popover.waiting"))?;
-        assert!(text(&ui, ".pop-head").contains("Waiting in this tree · 26"));
-        assert!(
-            chrome(
-                &ui,
-                "document.querySelector('.node.overflow').getAttribute('aria-expanded') === 'true'"
-            )? == true
-        );
-        assert!(chrome(&ui, "[...document.querySelectorAll('#popover .menu-detail')].some(e => e.textContent.startsWith('Waiting article'))")? == true);
-        assert!(text(&ui, ".pop-head").contains("this page first, then newest"));
-        assert_eq!(
-            chrome(
-                &ui,
-                "[...document.querySelectorAll('#popover .menu-row')].map(r => r.dataset.id)"
-            )?,
-            serde_json::json!(waiting(&ui)?)
-        );
-        assert_eq!(
-            text(&ui, "#popover .menu-row:first-of-type kbd"),
-            "Ctrl Tab"
-        );
-        assert!(chrome(&ui, "[...document.querySelectorAll('#popover .menu-row .menu-detail')].every(e => e.textContent === S.frame.visits[e.closest('.menu-row').dataset.id].detail)")? == true);
-        assert_eq!(strip_height(&ui), 52);
-        assert!(chrome(&ui, "(() => {const d=document.querySelector('#popover .mk .pending-dot').getBoundingClientRect(), i=document.querySelector('#popover .mk .fav').getBoundingClientRect();return d.x+d.width/2 > i.x+i.width/2 && d.y+d.height/2 < i.y+i.height/2})()")? == true);
-        shots(&ui, &format!("{theme}-list"))?;
-        chrome(&ui, "(canopy.present(S.frame), true)")?;
-        assert!(visible(&ui, "#popover.waiting"));
-        assert!(
-            chrome(
-                &ui,
-                "document.querySelector('.node.overflow').getAttribute('aria-expanded') === 'true'"
-            )? == true
-        );
-        chrome(&ui, "(() => { window.unloadedFrame = structuredClone(S.frame); const v=S.frame.visits[S.frame.waiting.ids[0]]; v.loaded=true; v.when='loaded'; v.detail='loaded'; const u=S.frame.visits[S.frame.waiting.ids[1]]; u.loaded=false; u.when=''; u.detail=''; canopy.present(S.frame); return true; })()")?;
-        assert!(chrome(&ui, "strip.elements.get(S.frame.waiting.ids[0])?.querySelector('.pending-dot.loaded') != null").is_ok_and(|v| v == true));
-        assert!(
-            chrome(
-                &ui,
-                "!!document.querySelector('#popover .mk .pending-dot.loaded')"
-            )? == true
-        );
-        chrome(&ui, "(canopy.toggleForest(), true)")?;
-        wait("Canopy waiting marks", || {
-            visible(&ui, "#forest-canopy [data-st=waiting]")
-        })?;
-        assert!(visible(
-            &ui,
-            "#forest-canopy [data-current=true][data-page]"
-        ));
-        chrome(&ui, "(canopy.toggleForest(), true)")?;
-        assert_eq!(text(&ui, "#popover .next .menu-detail"), "loaded");
-        shots(&ui, &format!("{theme}-loaded"))?;
-        chrome(&ui, "(canopy.present(window.unloadedFrame), true)")?;
-        key("Escape")?;
-    }
-    hover_waiting(&ui)?;
-    wait("list before empty frame", || {
-        visible(&ui, "#popover.waiting")
+    click_chrome(&ui, "[data-key=more-later]")?;
+    wait("Later count opens the tree sheet", || {
+        visible(&ui, "#tree-sheet")
     })?;
-    hover_chrome(&ui, "#popover.waiting [data-id]")?;
-    xdo(&["click", "3"])?;
-    wait("nested waiting-row menu", || {
-        visible(&ui, "#popover [data-node-action]")
-    })?;
-    chrome(&ui, "(() => {window.waitingFrame = structuredClone(S.frame); const frame = structuredClone(S.frame); frame.waiting.ids=[]; frame.strip.nodes=frame.strip.nodes.filter(n=>!['tab','overflow'].includes(n.kind)); frame.strip.trunk=frame.strip.nodes.map(n=>n.id); canopy.present(frame); return true})()")?;
-    assert_eq!(
-        chrome(&ui, "canopy.state().popover")?,
-        serde_json::Value::Null
-    );
-    chrome(&ui, "(canopy.present(window.waitingFrame), true)")?;
-    hover_waiting(&ui)?;
-    chrome(&ui, "(openQueue(document.querySelector('.node.overflow')), leaveQueue(), openPopover('settings', $('settings-button'), null), true)")?;
-    pump(300);
-    assert_eq!(chrome(&ui, "canopy.state().popover")?, "settings");
     key("Escape")?;
-    println!(
-        "PASS losing overflow closes its nested page menu and stale hover does not close another popover."
-    );
-    println!("PASS hover heading, all ordered rows, first-row state and hint, live frame refresh, loaded marks and top-right dot.");
-    hover_waiting(&ui)?;
-    wait("row list", || visible(&ui, "#popover.waiting"))?;
-    let second = waiting(&ui)?[1].clone();
-    click_chrome(&ui, "#popover .menu-row:nth-of-type(2)")?;
-    activated(&ui, &second)?;
+    wait("sheet gives focus back to the count", || {
+        chrome_focused(&ui, "[data-key=more-later]")
+    })?;
     let next = waiting(&ui)?[0].clone();
-    let tab = format!("#strip-nodes [data-id='{next}']");
+    let tab = node(&next);
     chrome(
         &ui,
         &format!(
@@ -367,18 +264,18 @@ fn main() -> Result<()> {
     assert!(
         chrome(
             &ui,
-            "document.querySelector('#strip-nodes .pill') === window.pressedTab"
+            "document.querySelector('#strip-track [aria-current=page]') === window.pressedTab"
         )? == true
     );
     println!(
-        "PASS a real click spans a held frame and keeps the same tab element as the current pill."
+        "PASS a real click spans a held frame and keeps the same tab element as the current tab."
     );
     for context in ["page", "strip", "palette", "start", "forest"] {
         match context {
             "page" => ui.pages.selected_page().focus(),
             "strip" => {
                 key("F6")?;
-                wait("node focus", || chrome_focused(&ui, ".node"))?;
+                wait("node focus", || chrome_focused(&ui, CURRENT_TAB))?;
             }
             "palette" => {
                 key("ctrl+k")?;
@@ -424,14 +321,10 @@ fn main() -> Result<()> {
         activated(&ui, &next)?;
         read.push(next);
     }
-    assert!(!visible(&ui, ".node.tab:not([inert])"));
+    assert!(!visible(&ui, ".strip-later"));
     assert_eq!(
         chrome(&ui, "canopy.state().pins")?,
         serde_json::json!(["zoom"])
-    );
-    assert!(
-        chrome(&ui, "canopy.state().room")?.as_f64().unwrap()
-            < f64::from(ui.window.allocated_width())
     );
     switch_read_pages(&ui, &read)?;
     dismiss_tabs(&ui, &base)?;
@@ -457,11 +350,14 @@ fn kept_tab_survives_restart(base: &str) -> Result<()> {
     ready(&ui)?;
     ui.open(&[web_url(&format!("{base}/keep"))?])?;
     loaded(&ui, "/keep")?;
+    queue(&ui, "link0")?;
+    key("ctrl+Tab")?;
+    loaded(&ui, "/queued/keep/0")?;
     let id = ui.snapshot()?.current.unwrap();
-    let tab = format!("#strip-nodes .node.tab[data-id='{id}']");
-    let dot = format!("{tab} .pending-dot");
+    let tab = format!(".strip-later [data-id='{id}']");
+    let dot = format!(".strip-later:has([data-id='{id}']) .pending-dot");
 
-    hover_chrome(&ui, "#strip-nodes .pill")?;
+    hover_chrome(&ui, CURRENT_TAB)?;
     xdo(&["click", "3"])?;
     wait("Keep for later in the page menu", || {
         visible(&ui, "#popover [data-node-action=keep-for-later]")
@@ -477,24 +373,25 @@ fn kept_tab_survives_restart(base: &str) -> Result<()> {
     let kept_at = ui.snapshot()?.current_visit().unwrap().later_at.unwrap();
     assert!(!visible(&ui, &tab));
     ui.pages.inject_recent_memory_sample(0);
-    queue(&ui, "link0")?;
+    key("alt+Left")?;
+    loaded(&ui, "/keep")?;
+    queue(&ui, "link1")?;
     key("ctrl+Tab")?;
-    loaded(&ui, "/queued/keep/0")?;
+    loaded(&ui, "/queued/keep/1")?;
     wait("full green dot on the retained kept tab", || {
         ui.pages.hidden_visits().contains(&id) && visible(&ui, &format!("{dot}.loaded"))
     })?;
     hover_chrome(&ui, &tab)?;
     wait("kept tab names why it has a dot", || {
-        text(&ui, "#strip-list").contains("Kept for later")
+        chrome(&ui, &format!("document.querySelector({tab:?})?.getAttribute('aria-label')?.includes('kept for later')")).is_ok_and(|v| v == true)
     })?;
-    assert!(!text(&ui, "#strip-list").contains("queued from"));
     ui.window.close();
     drop(ui);
 
     let ui = Ui::new(directory.path())?;
     ui.window.show_all();
     ui.resume(&[])?;
-    loaded(&ui, "/queued/keep/0")?;
+    loaded(&ui, "/queued/keep/1")?;
     ready(&ui)?;
     wait("kept tab after reopening the forest", || visible(&ui, &dot))?;
     let strip_hollow = visible(&ui, &format!("{dot}:not(.loaded)"));
@@ -790,13 +687,11 @@ fn dismiss_tabs(ui: &Ui, base: &str) -> Result<()> {
     }
     settle(ui)?;
     let ids = waiting(ui)?;
-    let tab = |id: &str| format!("#strip-nodes .node.tab[data-id='{id}']");
+    let tab = |id: &str| node(id);
     ui.pages.selected_page().focus();
     key("F6")?;
     key("Right")?;
     assert!(chrome_focused(ui, &tab(&ids[0])));
-    assert!(text(ui, "#strip-list").contains("queued from"));
-    assert!(visible(ui, "#strip-list [data-act=dismiss]"));
     key("shift+F10")?;
     wait("keyboard page menu", || {
         visible(ui, "#popover [data-node-action=dismiss]")
@@ -815,16 +710,9 @@ fn dismiss_tabs(ui: &Ui, base: &str) -> Result<()> {
     })?;
     settle(ui)?;
     hover_chrome(ui, &tab(&ids[1]))?;
-    let cross = format!("{} .x", tab(&ids[1]));
+    let cross = format!(".strip-later[data-page='{}'] .strip-cross", ids[1]);
     wait("waiting tab cross is visible", || visible(ui, &cross))?;
-    let (x, y) = chrome_point(ui, &cross)?;
-    move_to(x, y)?;
-    xdo(&["mousedown", "1"])?;
-    let pressed = format!("crossPress?.closest('.node')?.dataset.id === '{}'", ids[1]);
-    wait("press lands on the visible cross", || {
-        chrome(ui, &pressed).is_ok_and(|value| value == true)
-    })?;
-    xdo(&["mouseup", "1"])?;
+    click_chrome(ui, &cross)?;
     wait("cross dismisses", || {
         waiting(ui).is_ok_and(|pages| pages.is_empty())
     })?;
@@ -835,7 +723,7 @@ fn dismiss_tabs(ui: &Ui, base: &str) -> Result<()> {
     key("Right")?;
     key("Delete")?;
     wait("last Delete returns focus to the pill", || {
-        chrome_focused(ui, "#strip-nodes .pill") && waiting(ui).is_ok_and(|pages| pages.is_empty())
+        chrome_focused(ui, CURRENT_TAB) && waiting(ui).is_ok_and(|pages| pages.is_empty())
     })?;
     let snapshot = ui.snapshot()?;
     assert!(ids.iter().all(|id| snapshot
@@ -889,39 +777,26 @@ fn activated(ui: &Ui, id: &str) -> Result<()> {
     Ok(())
 }
 fn room_check(ui: &Ui) -> Result<()> {
-    let (x, _, w, _) = rect(ui, "#zoom-pin")?;
-    assert!(x + w <= f64::from(ui.window.allocated_width()) - 7.5);
-    assert!(
+    let (x, _, width, _) = rect(ui, "#zoom-pin")?;
+    assert!(x + width <= f64::from(ui.window.allocated_width()) - 7.5);
+    assert_eq!(
         chrome(
             ui,
             r#"(() => {
-        const clip = $('strip-clip').getBoundingClientRect();
-        return S.strip.nodes.every(n => {
-            const r = strip.elements.get(n.id).getBoundingClientRect();
-            return r.left >= clip.left - 0.5 && r.right <= clip.right + 0.5;
-        });
+        const track = $('strip-track');
+        const tabs = [...track.querySelectorAll('.strip-later [data-strip-tab]')];
+        const ids = canopy.state().waiting;
+        const count = track.querySelector('[data-key=more-later]')?.textContent ?? '0';
+        return track.scrollWidth <= track.clientWidth + 1
+            && tabs.length + Number(count) === ids.length
+            && tabs.every((tab, i) => tab.dataset.id === ids[i]);
     })()"#
-        )? == true
-    );
-    assert!(
-        chrome(
-            ui,
-            r#"(() => {
-        const tabs = S.strip.nodes.filter(n => n.kind === 'tab');
-        const hidden = S.strip.nodes.find(n => n.kind === 'overflow');
-        return tabs.length + Number(hidden?.label ?? 0) === S.frame.waiting.ids.length
-            && tabs.every((n, i) => n.page === S.frame.waiting.ids[i]);
-    })()"#
-        )? == true
+        )?,
+        true
     );
     Ok(())
 }
-fn hover_waiting(ui: &Ui) -> Result<()> {
-    let (x, y) = page_point(ui, 400, 700)?;
-    move_to(x, y)?;
-    pump(50);
-    hover_chrome(ui, ".node.overflow")
-}
+
 fn shots(ui: &Ui, name: &str) -> Result<()> {
     if let Ok(folder) = std::env::var("CANOPY_WAITING_SHOTS") {
         std::fs::create_dir_all(&folder)?;
@@ -936,7 +811,7 @@ fn prove_delivery(ui: &Ui) -> Result<()> {
             "page" => ui.pages.selected_page().focus(),
             "strip" => {
                 key("F6")?;
-                wait("strip focus", || chrome_focused(ui, ".node"))?;
+                wait("strip focus", || chrome_focused(ui, CURRENT_TAB))?;
             }
             _ => {
                 key("ctrl+k")?;
@@ -985,8 +860,7 @@ fn prove_tree_sheet(ui: &Ui) -> Result<()> {
     hover_chrome(ui, ".sheet-head")?;
     pump(400);
     assert_eq!(strip_height(ui), 52);
-    assert!(chrome(ui, "canopy.state().list")?.is_null());
-    assert!(!visible(ui, "#strip-list"));
+    assert!(!visible(ui, "#strip-preview"));
     for theme in ["dark", "light"] {
         chrome(ui, &format!("(intent('theme', {{mode:'{theme}'}}), true)"))?;
         wait("sheet theme", || {

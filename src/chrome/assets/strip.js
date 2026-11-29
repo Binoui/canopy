@@ -113,9 +113,9 @@ const CanopyStrip = {
       if (hovered?.el.contains(event.target) && !hovered.el.contains(event.relatedTarget)) dismissPreview();
     });
     track.addEventListener('scroll', dismissPreview);
-    track.addEventListener('mousedown', dismissPreview);
 
     track.addEventListener('click', (event) => {
+      dismissPreview();
       const button = event.target.closest('button');
       const action = button?.dataset.stripAction;
       const tab = button?.closest('.strip-tab');

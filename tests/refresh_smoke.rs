@@ -229,19 +229,17 @@ fn main() -> Result<()> {
         chrome(&ui, "!('forest' in S.frame) && S.forest === null")?,
         true
     );
-    chrome(&ui, "(() => { globalThis.__node=document.querySelector('#strip-nodes .node'); globalThis.__edge=document.querySelector('#strip-edges path'); canopy.present(S.frame); return true; })()")?;
-    assert_eq!(chrome(&ui, "!strip.anim && __node === document.querySelector('#strip-nodes .node') && __edge === document.querySelector('#strip-edges path')")?, true);
-    println!("PASS unchanged frame preserves strip nodes and edges without animation.");
-    chrome(&ui, "(() => { globalThis.__mutations=0; globalThis.__observer=new MutationObserver(records=>__mutations+=records.length); __observer.observe(document.querySelector('#strip-canvas'), {attributes:true,childList:true,subtree:true}); return true; })()")?;
-    pump(400);
-    assert_eq!(chrome(&ui, "(() => { __observer.disconnect(); return __mutations === 0 && !strip.anim && !strip.raf; })()")?, true);
-    println!("PASS rendering clock stops without mutating an unchanged strip.");
+    chrome(&ui, "(() => { globalThis.__tab=document.querySelector('#strip-track [aria-current=page]'); canopy.present(S.frame); return true; })()")?;
+    assert_eq!(
+        chrome(
+            &ui,
+            "__tab === document.querySelector('#strip-track [aria-current=page]')"
+        )?,
+        true
+    );
+    println!("PASS an unchanged frame preserves the current tab element.");
     chrome(&ui, "(() => { globalThis.__images=[...document.querySelectorAll('.fav img')]; globalThis.__sources=__images.map(i=>i.src); globalThis.__address=new URL(__images[0].src).searchParams.get('u'); canopy.icons(__address,12345); return true; })()")?;
     assert_eq!(chrome(&ui, "__images.every((img,i)=>(img.src!==__sources[i]) === (iconSite(new URL(__sources[i]).searchParams.get('u'))===iconSite(__address)))")?, true);
-    chrome(&ui, "(() => { globalThis.__moved=JSON.parse(JSON.stringify(S.frame)); __moved.strip.nodes.forEach(n=>n.x+=10); canopy.present(__moved); globalThis.__shape=[__node.style.left,__node.style.top,__node.style.width,__node.style.height]; globalThis.__transform=__node.style.transform; return true; })()")?;
-    pump(400);
-    assert_eq!(chrome(&ui, "JSON.stringify(__shape) === JSON.stringify([__node.style.left,__node.style.top,__node.style.width,__node.style.height]) && __node.style.transform !== __transform")?, true);
-    println!("PASS strip motion changes transforms while layout properties stay fixed.");
     println!("PASS favicon revision changes only matching sites.");
     chrome(&ui, "(() => { canopy.toggleTree(); return true; })()")?;
     wait("zoomed tree", || visible(&ui, "#tree-sheet"))?;
@@ -286,7 +284,7 @@ fn main() -> Result<()> {
     })?;
     println!("PASS forest is requested on open, follows changes, and leaves closed frames.");
 
-    for (index, surface) in ["strip", "list", "tree", "forest"].into_iter().enumerate() {
+    for (index, surface) in ["strip", "tree", "forest"].into_iter().enumerate() {
         chrome(&ui, "(() => { uncover(); return true; })()")?;
         release_icon.store(false, Ordering::SeqCst);
         let origin = format!("http://127.0.0.{}:{}", index + 2, address.port());
@@ -324,9 +322,6 @@ fn main() -> Result<()> {
         )?;
         rename(&ui, gamma, "Icon fixture refresh");
         match surface {
-            "list" => {
-                chrome(&ui, "(() => { showList(strip.target.nodes.find(n=>n.kind==='run').id); return true; })()")?;
-            }
             "tree" => {
                 chrome(&ui, "(() => { canopy.toggleTree(); return true; })()")?;
             }
@@ -339,8 +334,7 @@ fn main() -> Result<()> {
         let start = Instant::now();
         release_icon.store(true, Ordering::SeqCst);
         let selector = match surface {
-            "strip" => "#strip-nodes",
-            "list" => "#strip-list",
+            "strip" => "#strip-track",
             "tree" => "#tree-sheet",
             _ => "#forest-canopy",
         };

@@ -265,7 +265,7 @@ fn main() -> Result<()> {
         target: NavigationTarget::ChildOf(source),
     })?;
     let busy_visit = arrived(&ui, "/busy")?;
-    let shown = format!("canopy.state().loading.page === '{busy_visit}' && document.querySelector('#strip-nodes .pill')?.dataset.page === '{busy_visit}'");
+    let shown = format!("canopy.state().loading.page === '{busy_visit}' && document.querySelector('#strip-track [aria-current=page]')?.dataset.id === '{busy_visit}'");
     wait("committed page and loading resource are shown", || {
         site.hit("/resource-busy")
             && ui.pages.selected_page().native.is_loading()
@@ -277,24 +277,30 @@ fn main() -> Result<()> {
             "native URI {:?}, loading {}, expected {busy_visit}, chrome {:?}",
             ui.pages.selected_page().native.uri(),
             ui.pages.selected_page().native.is_loading(),
-            chrome(&ui, "({loading:canopy.state().loading,pills:[...document.querySelectorAll('#strip-nodes .pill')].map(e=>e.dataset.page),buttons:canopy.state().buttons})")
+            chrome(&ui, "({loading:canopy.state().loading,pills:[...document.querySelectorAll('#strip-track [aria-current=page]')].map(e=>e.dataset.id),buttons:canopy.state().buttons})")
         )
     })?;
-    open_list(&ui)?;
-    assert_eq!(text(&ui, "#strip-list [data-key='action-reload']"), "Stop");
-    chrome(&ui, "(() => { window.loadAction = document.querySelector('[data-key=action-reload]'); loadAction.focus(); return true; })()")?;
-    hover_chrome(&ui, "#strip-list [data-key='action-reload']")?;
+    page_menu(&ui, CURRENT_TAB)?;
+    assert_eq!(
+        text(&ui, "#popover [data-node-action=stop]"),
+        "Stop loading"
+    );
+    chrome(&ui, "(() => { window.loadAction = document.querySelector('[data-node-action=stop]'); loadAction.focus(); return true; })()")?;
+    hover_chrome(&ui, "#popover [data-node-action=stop]")?;
     xdo(&["mousedown", "1"])?;
     pump(80);
     site.release("/resource-busy");
     wait("native finishes under pressed Stop", || {
         !ui.pages.selected_page().native.is_loading() && status(&ui, "idle")
     })?;
-    assert_eq!(text(&ui, "#strip-list [data-key='action-reload']"), "Stop");
+    assert_eq!(
+        text(&ui, "#popover [data-node-action=stop]"),
+        "Stop loading"
+    );
     assert_eq!(
         chrome(
             &ui,
-            "loadAction === document.querySelector('[data-key=action-reload]')"
+            "loadAction === document.querySelector('[data-node-action=stop]')"
         )?,
         true
     );
@@ -302,13 +308,10 @@ fn main() -> Result<()> {
     pump(400);
     assert!(!ui.pages.selected_page().native.is_loading());
     assert_eq!(site.count("/busy"), 1, "releasing Stop must not reload");
-    open_list(&ui)?;
-    assert_eq!(
-        text(&ui, "#strip-list [data-key='action-reload']"),
-        "Reload"
-    );
+    page_menu(&ui, CURRENT_TAB)?;
+    assert_eq!(text(&ui, "#popover [data-node-action=reload]"), "Reload");
     println!("PASS In-place commits retain progress; a pressed Stop keeps its DOM key and meaning through completion.");
-    leave_strip(&ui)?;
+    key("Escape")?;
 
     ui.pages.go(Go::Address {
         url: site.url("/hold-button"),

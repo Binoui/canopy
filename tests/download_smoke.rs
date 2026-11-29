@@ -97,9 +97,6 @@ fn main() -> Result<()> {
     println!("PASS clicking an attachment saves its bytes under a sanitized name in the XDG download folder, created on demand, and leaves the cursor alone.");
 
     let origin = page.current.unwrap();
-    wait("one leaf on the page", || {
-        leaves(&ui, origin) == json!([1, 0, null])
-    })?;
     let recorded = ui.downloads()?;
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].visit, origin);
@@ -109,27 +106,7 @@ fn main() -> Result<()> {
         recorded[0].source.as_ref().map(|url| url.as_str()),
         Some(fixture.url("/report").as_str())
     );
-    settle(&ui)?;
-    let (_, leaf_y, _, leaf_height) = rect(&ui, &leaf_button(origin))?;
-    let (_, node_y, _, _) = rect(&ui, &node(origin))?;
-    assert!(
-        leaf_y >= 42. && (leaf_y + leaf_height - node_y).abs() <= 2.,
-        "the leaf stands on its page's top edge, inside the strip: {leaf_y} {leaf_height} {node_y}"
-    );
-    assert_eq!(
-        chrome(
-            &ui,
-            &format!("document.querySelector({:?}).title", leaf_button(origin))
-        )?,
-        "Downloaded here: report.txt"
-    );
-    assert_eq!(chrome(&ui, &format!(
-        "(() => {{ const el = document.querySelector({:?}); const r = el.getBoundingClientRect(); return [-11, 11].every(dx => [1, 23].every(dy => {{ const hit = document.elementFromPoint(r.x+r.width/2+dx, r.y+dy); return hit === el || el.contains(hit); }})); }})()", leaf_button(origin)
-    ))?, true);
-    println!("PASS leaf hit area covers 24 by 24 pixels without enlarging its visible mark.");
-    shot(&ui, "one-leaf")?;
-    println!("PASS a saved file is recorded on the page it was clicked from, with its path, size and address, and shows as a leaf on that page's node.");
-
+    println!("PASS the saved file is recorded with its page, path, size, and address.");
     page_click(&ui, "report")?;
     wait("Saved report (1).txt toast", || {
         toast_text(&ui).as_deref() == Some("Saved report (1).txt in Saved files.")
@@ -147,9 +124,6 @@ fn main() -> Result<()> {
     })?;
     assert_eq!(std::fs::read(downloads.join("data"))?, payload());
     unchanged()?;
-    wait("three leaves", || {
-        leaves(&ui, origin) == json!([3, 0, null])
-    })?;
     shot(&ui, "three-leaves")?;
     println!("PASS a link to a type WebKit cannot show is saved instead of refused.");
 
@@ -172,11 +146,8 @@ fn main() -> Result<()> {
     assert_eq!(std::fs::read(downloads.join("pic.png"))?, png());
     unchanged()?;
     println!("PASS the page context menu's Save Image As saves the image.");
-    wait("leaves collapsed to a count", || {
-        leaves(&ui, origin) == json!([1, 0, "5"])
-    })?;
     assert!(ui.downloads()?.iter().all(|file| file.visit == origin));
-    println!("PASS up to three files show a leaf each, and more collapse to one leaf with their count; files saved from the context menu land on the page too.");
+    println!("PASS files saved from the context menu belong to the page.");
 
     let before = files(&downloads);
     page_click(&ui, "broken")?;
@@ -208,9 +179,8 @@ fn main() -> Result<()> {
     );
     key("Escape")?;
     wait("Recent errors closed", || !visible(&ui, "#popover"))?;
-    assert_eq!(leaves(&ui, origin), json!([1, 0, "5"]));
     assert_eq!(ui.downloads()?.len(), 5);
-    println!("PASS the user is told when a download starts and when it fails, a failed download leaves no partial file and no leaf, and the only error recorded is that failure.");
+    println!("PASS the user is told when a download starts and when it fails, a failed download leaves no partial file, and the only error recorded is that failure.");
 
     open_files(&ui, origin)?;
     assert_eq!(
@@ -281,11 +251,7 @@ fn main() -> Result<()> {
         toast_text(&ui).as_deref() == Some("Saved slow.bin in Saved files.")
     })?;
     assert_eq!(std::fs::read(downloads.join("slow.bin"))?, payload());
-    wait("six files on the first page", || {
-        leaves(&ui, origin) == json!([1, 0, "6"])
-    })?;
     assert_eq!(ui.downloads()?[5].visit, origin);
-    assert_eq!(leaves(&ui, after), Value::Null);
     println!("PASS a download that ends after the user moved on still lands on the page it started from, now an ancestor in the strip.");
 
     // A link followed from another page than the one on screen, which redirects to a file.
@@ -296,9 +262,6 @@ fn main() -> Result<()> {
     wait("report (3).txt saved", || {
         toast_text(&ui).as_deref() == Some("Saved report (3).txt in Saved files.")
     })?;
-    wait("seven files on the first page", || {
-        leaves(&ui, origin) == json!([1, 0, "7"])
-    })?;
     assert_eq!(ui.downloads()?[6].visit, origin);
     assert_eq!(ui.snapshot()?, next, "the file made no page");
     shot(&ui, "ancestor-count")?;
@@ -308,12 +271,8 @@ fn main() -> Result<()> {
     wait("report (4).txt saved", || {
         toast_text(&ui).as_deref() == Some("Saved report (4).txt in Saved files.")
     })?;
-    wait("a leaf on the second page", || {
-        leaves(&ui, after) == json!([1, 0, null])
-    })?;
     let last = ui.downloads()?.pop().unwrap();
     assert_eq!(last.visit, after);
-    assert_eq!(leaves(&ui, origin), json!([1, 0, "7"]));
     std::fs::remove_file(&last.path)?;
     open_files(&ui, after)?;
     assert_eq!(
@@ -324,9 +283,6 @@ fn main() -> Result<()> {
     wait("missing file toast", || {
         error_toast_text(&ui).as_deref()
             == Some("report (4).txt is no longer in Saved files. It was moved or deleted.")
-    })?;
-    wait("the leaf drawn as missing", || {
-        leaves(&ui, after) == json!([1, 1, null])
     })?;
     assert_eq!(opened_lines().len(), 2, "nothing was opened");
     open_files(&ui, after)?;
@@ -345,48 +301,18 @@ fn main() -> Result<()> {
         8,
         "the record of a missing file stays"
     );
-    println!("PASS a file deleted behind Canopy's back is said to be gone when opened, then drawn as a hollow leaf and listed as moved or deleted.");
+    println!("PASS a file deleted behind Canopy's back is said to be gone when opened, then listed as moved or deleted.");
 
-    // The pointer leaves the strip before the forest changes under it.
-    leave_strip(&ui)?;
     ui.pages.selected_page().restore(origin)?;
     loaded(&ui, "/page")?;
-    wait("side branch leaves the resting strip", || {
-        leaves(&ui, after) == Value::Null
-    })?;
-    assert_eq!(leaves(&ui, origin), json!([1, 0, "7"]));
-    shot(&ui, "branch-rest")?;
-    open_list(&ui)?;
-    assert!(visible(&ui, &node(after)));
-    assert!(visible(
-        &ui,
-        &format!("#strip-list [data-files='{after}'] .leaf.missing")
-    ));
-    click_chrome(&ui, &format!("#strip-list [data-files='{after}']"))?;
-    wait("side branch files", || visible(&ui, "#popover [data-file]"))?;
-    assert!(text(&ui, "#popover").contains("Moved or deleted"));
-    shot(&ui, "branch-list")?;
+    open_files(&ui, origin)?;
+    assert_eq!(
+        text(&ui, "#popover .menu-heading"),
+        "7 files downloaded from this page"
+    );
     key("Escape")?;
-    wait("side branch file trigger regains focus", || {
-        chrome_focused(&ui, &format!("#strip-list [data-files='{after}']"))
-    })?;
-    key("Escape")?;
-    leave_strip(&ui)?;
-    println!("PASS at rest the trunk carries leaves; the attached list keeps side branch files reachable.");
+    println!("PASS Downloads stays reachable from the page menu after navigating.");
     Ok(())
-}
-
-/// What the strip draws for the files of `visit`: its leaves, how many of them are drawn as
-/// missing, and the count beside them when they are collapsed. Null without any leaf.
-fn leaves(ui: &Ui, visit: impl std::fmt::Display) -> Value {
-    chrome(
-        ui,
-        &format!(
-            "(() => {{ const b = document.querySelector({:?}); return b && [b.querySelectorAll('.leaf').length, b.querySelectorAll('.leaf.missing').length, b.querySelector('b')?.innerText ?? null]; }})()",
-            leaf_button(visit)
-        ),
-    )
-    .unwrap_or_default()
 }
 
 /// Saves the window as `name`.png in the folder `CANOPY_DOWNLOAD_SHOTS` names, if it is set.
@@ -397,12 +323,9 @@ fn shot(ui: &Ui, name: &str) -> Result<()> {
     }
 }
 
-fn leaf_button(visit: impl std::fmt::Display) -> String {
-    format!(".leaves[data-id='{visit}']")
-}
-
 fn open_files(ui: &Ui, visit: impl std::fmt::Display) -> Result<()> {
-    click_chrome(ui, &leaf_button(visit))?;
+    page_menu(ui, &node(visit))?;
+    click_chrome(ui, "[data-node-action=files]")?;
     wait("files menu", || visible(ui, "#popover .file-row"))?;
     pump(100);
     Ok(())

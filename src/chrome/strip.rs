@@ -332,6 +332,29 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_tab_uses_the_first_later_page_then_the_read_order() {
+        use super::super::switcher::SwitchChoices;
+        let (forest, ids) = fixture();
+        let reading = Reading {
+            here: ids[1],
+            previous: Some(Previous::Page(ids[0])),
+            next: Some(ids[2]),
+            can_keep: true,
+        };
+        let mut strip = Strip::from_reading(&forest, Some(&reading));
+        assert_eq!(
+            SwitchChoices::of(&strip, vec![ids[3]]).first(),
+            Some(ids[5])
+        );
+        strip.later = Later::default();
+        assert_eq!(
+            SwitchChoices::of(&strip, vec![ids[3]]).first(),
+            Some(ids[3])
+        );
+        assert_eq!(SwitchChoices::of(&strip, vec![]).first(), None);
+    }
+
+    #[test]
     fn fit_drops_names_from_the_end_then_reserves_room_for_the_hidden_count() {
         let (_, ids) = fixture();
         let later = Later {

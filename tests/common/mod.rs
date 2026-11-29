@@ -214,10 +214,9 @@ pub fn rect(ui: &Ui, selector: &str) -> Result<(f64, f64, f64, f64)> {
     Ok((n(0), n(1), n(2), n(3)))
 }
 
-/// Waits until the strip has finished moving, so element positions hold still.
 pub fn settle(ui: &Ui) -> Result<()> {
-    wait("chrome animations", || {
-        chrome(ui, "canopy.state().animating").is_ok_and(|value| value == false)
+    wait("chrome frame", || {
+        chrome(ui, "!!S.strip").is_ok_and(|v| v == true)
     })
 }
 
@@ -257,7 +256,7 @@ pub fn chrome_focused(ui: &Ui, selector: &str) -> bool {
 }
 
 pub fn node(id: impl std::fmt::Display) -> String {
-    format!(":is(#strip-nodes, #strip-list) [data-id='{id}']")
+    format!("#strip-track [data-strip-tab][data-id='{id}']")
 }
 
 pub fn strip_height(ui: &Ui) -> i64 {
@@ -273,29 +272,35 @@ pub fn cover(ui: &Ui) -> Option<i64> {
     state.as_str()?.split('/').next()?.parse().ok()
 }
 
-/// Opens the current page's attached list with real pointer input.
-pub fn open_list(ui: &Ui) -> Result<()> {
-    item_list(ui, "#strip-nodes .pill")?;
-    assert_eq!(strip_height(ui), 52);
-    Ok(())
+pub const CURRENT_TAB: &str = "#strip-track [aria-current=page]";
+
+pub fn page_menu(ui: &Ui, selector: &str) -> Result<()> {
+    hover_chrome(ui, selector)?;
+    xdo(&["click", "3"])?;
+    wait("page actions", || {
+        visible(ui, "#popover [data-node-action]")
+    })
 }
 
-pub fn item_list(ui: &Ui, selector: &str) -> Result<()> {
+pub fn hover_preview(ui: &Ui, selector: &str) -> Result<()> {
+    wait("page tab to preview", || visible(ui, selector))?;
+    leave_strip(ui)?;
     hover_chrome(ui, selector)?;
-    wait("item list", || {
-        chrome(ui, &format!("document.getElementById('strip-list').dataset.item === document.querySelector({})?.dataset.id && !document.getElementById('strip-list').hidden", quoted(selector))).is_ok_and(|v| v == true)
+    wait("page preview", || visible(ui, "#strip-preview")).with_context(|| {
+        format!(
+            "preview of {selector}, chrome {:?}",
+            chrome(
+                ui,
+                "({layer:S.layer, surface:S.surface, tabs:canopy.state().nodes})"
+            )
+        )
     })
 }
 
 pub fn leave_strip(ui: &Ui) -> Result<()> {
-    let (left, _, width, _) = rect(ui, "#strip-clip")?;
-    let (x, y) = page_point(ui, (left + width - 24.) as i32, 600)?;
+    let (x, y) = page_point(ui, 650, 400)?;
     move_to(x, y)?;
-    wait("list closed", || {
-        !visible(ui, "#strip-list") && strip_height(ui) == 52
-    })?;
-    pump(300);
-    Ok(())
+    wait("preview closed", || !visible(ui, "#strip-preview"))
 }
 
 pub fn toast_text(ui: &Ui) -> Option<String> {
@@ -306,7 +311,7 @@ pub fn error_toast_text(ui: &Ui) -> Option<String> {
     visible(ui, "#error-toast").then(|| text(ui, "#error-toast [data-key=error-message]"))
 }
 
-/// Opens the Saved text menu from the dot on the current-page pill.
+/// Opens the Saved text menu from the dot on the current tab.
 pub fn open_saved_text_menu(ui: &Ui) -> Result<()> {
     if !visible(ui, "#popover #automatic-capture") {
         click_chrome(ui, "#memory-dot")?;

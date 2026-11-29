@@ -79,7 +79,7 @@ fn main() -> Result<()> {
     let posts = server.hits("POST /post");
     let visits = ui.snapshot()?.visits.len();
     let can_back = ui.pages.selected_page().native.can_go_back();
-    let displayed = chrome(&ui, "[document.getElementById('search-pill').innerText, current(), document.querySelector('.node.pill')?.dataset.id]")?;
+    let displayed = chrome(&ui, "[document.getElementById('search-pill').innerText, current(), document.querySelector('[data-strip-tab][aria-current=page]')?.dataset.id]")?;
     let window_title = ui.window.title();
     open_settings(&ui)?;
     click_chrome(&ui, "#menu-shortcuts")?;
@@ -110,7 +110,7 @@ fn main() -> Result<()> {
             &format!("{}/.tmp/form-return-light.png", env!("CARGO_MANIFEST_DIR")),
         )?;
     }
-    assert_eq!(chrome(&ui, "[document.getElementById('search-pill').innerText, current(), document.querySelector('.node.pill')?.dataset.id]")?, displayed);
+    assert_eq!(chrome(&ui, "[document.getElementById('search-pill').innerText, current(), document.querySelector('[data-strip-tab][aria-current=page]')?.dataset.id]")?, displayed);
     assert_eq!(ui.window.title(), window_title);
     assert_eq!(server.hits("POST /post"), posts);
     assert_eq!(ui.snapshot()?.current, Some(next));

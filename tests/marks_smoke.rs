@@ -150,12 +150,7 @@ fn marked(f: &Fixture, id: canopy::browser::VisitId) -> bool {
     f.ui.pages.hidden_visits().contains(&id)
 }
 fn strip_marked(f: &Fixture, id: canopy::browser::VisitId) -> bool {
-    common::visible(
-        &f.ui,
-        &format!(
-            ".node[data-id='{id}'] .live-dot, #strip-list .menu-row[data-id='{id}'] .live-dot"
-        ),
-    )
+    common::visible(&f.ui, &format!(".strip-tab[data-page='{id}'] .live-dot"))
 }
 fn switching_marks_only_the_page_left_behind() -> Result<()> {
     let f = Fixture::new()?;
@@ -175,8 +170,8 @@ fn switching_marks_only_the_page_left_behind() -> Result<()> {
     common::wait("hidden page marked", || marked(&f, a))?;
     assert!(!marked(&f, b));
     f.select(a)?;
-    common::open_list(&f.ui)?;
-    common::wait("strip marks outgoing page", || strip_marked(&f, b))?;
+    assert!(marked(&f, b));
+    assert!(!strip_marked(&f, b));
     assert!(!strip_marked(&f, a));
     Ok(())
 }
@@ -193,7 +188,7 @@ fn a_kept_strip_tab_shows_only_its_green_dot() -> Result<()> {
     common::wait("Back returns to parent", || {
         f.ui.snapshot().is_ok_and(|s| s.current == Some(parent))
     })?;
-    let tab = format!("#strip-nodes .node.tab[data-id='{kept}']");
+    let tab = format!(".strip-next[data-page='{kept}']");
     common::wait("retained page appears as a kept tab", || {
         marked(&f, kept) && common::visible(&f.ui, &format!("{tab} .pending-dot"))
     })?;
@@ -279,12 +274,12 @@ fn never_seen_pages_keep_the_loaded_dot_until_opened_and_left() -> Result<()> {
     assert!(!marked(&f, queued));
     f.select(queued)?;
     f.select(a)?;
-    common::open_list(&f.ui)?;
-    common::wait("seen page live in strip", || strip_marked(&f, queued))?;
+    common::wait("seen page live in memory", || marked(&f, queued))?;
+    assert!(!strip_marked(&f, queued));
     assert!(
         common::chrome(
             &f.ui,
-            &format!("!document.querySelector('.node[data-id=\"{queued}\"] .pending-dot')")
+            &format!("!document.querySelector('.strip-tab[data-page=\"{queued}\"] .pending-dot')")
         )? == true
     );
     Ok(())
@@ -298,24 +293,8 @@ fn marks_share_surfaces_without_moving_nodes() -> Result<()> {
     f.root("/meadow")?;
     f.root("/river")?;
     f.select(branch)?;
-    common::open_list(&f.ui)?;
-    common::wait("root marked", || strip_marked(&f, root))?;
-    let selector = format!(".node[data-id='{root}']");
-    let before = common::rect(&f.ui, &selector)?;
-    common::chrome(
-        &f.ui,
-        &format!("(() => {{globalThis.__removedDot=document.querySelector(\"{selector} .live-dot\"); __removedDot.remove(); return true;}})()"),
-    )?;
-    assert_eq!(
-        common::rect(&f.ui, &selector)?,
-        before,
-        "dot cannot move or resize a node"
-    );
-    common::chrome(
-        &f.ui,
-        &format!("(document.querySelector(\"{selector}\").appendChild(__removedDot),true)"),
-    )?;
-    common::wait("root marked again", || strip_marked(&f, root))?;
+    assert!(marked(&f, root));
+    assert!(!strip_marked(&f, root));
     for theme in ["dark", "light"] {
         common::chrome(
             &f.ui,

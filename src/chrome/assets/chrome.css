@@ -138,7 +138,7 @@ body[data-find] #search-pill :is(span, kbd) { display: none; }
 #playing-pin svg.icon { width: 14px; height: 14px; }
 #playing-pin .count { margin-left: 1px; }
 .icon-pin { display: grid; place-items: center; }
-#zoom-pin[aria-pressed="true"] { background: var(--green-soft); border-color: transparent; color: var(--green-ink); }
+#zoom-pin[aria-pressed="true"] { position: relative; z-index: 1; background: var(--green-soft); border-color: transparent; color: var(--green-ink); }
 #zoom-pin:not([aria-pressed="true"]) .icon:last-child, #zoom-pin[aria-pressed="true"] .icon:first-child { display: none; }
 body[data-overlay="tree"] #pins .pin:not([aria-pressed="true"]) { visibility: hidden; }
 
@@ -607,7 +607,6 @@ body[data-overlay="tree"] #pins .pin:not([aria-pressed="true"]) { visibility: hi
 .help-legend { display: flex; flex-wrap: wrap; gap: 14px 18px; border-top: 1px solid var(--border); padding-top: 12px; font-size: 11px; color: var(--muted); line-height: 20px; }
 .help-legend-group, .help-legend-mark { display: inline-flex; align-items: center; gap: 9px; }
 .help-legend-mark > i { display: inline-flex; align-items: center; justify-content: center; width: 22px; font-style: normal; }
-.help-count { position: static; pointer-events: none; }
 @keyframes waiting-pulse { 50% { box-shadow: 0 0 0 4px var(--green-soft); } }
 .waiting-pulse { animation: waiting-pulse 320ms ease-out; }
 @media (prefers-reduced-motion: reduce) { .waiting-pulse { animation: none; } }

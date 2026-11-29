@@ -93,6 +93,11 @@ fn main() -> Result<()> {
         [trees[0].2.to_string()],
     )?;
     db.execute("INSERT INTO bookmarks(url,title,folder,position,added_at) VALUES('https://example.org','Keyboard bookmark',NULL,0,0)", [])?;
+    db.execute(
+        "INSERT INTO visit_events(visit_id, from_visit_id, kind, at)
+         SELECT id, parent_id, 'new', opened_at FROM visits WHERE opened_at IS NOT NULL ORDER BY opened_at",
+        [],
+    )?;
     drop(db);
     thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
@@ -129,59 +134,37 @@ fn main() -> Result<()> {
         key("F6")?;
         assert!(ui.pages.selected_page().native.has_focus());
         key("F6")?;
-        check(&ui, "document.activeElement.matches('#strip-nodes [aria-current=page]') && !document.getElementById('strip-list').hidden")?;
+        assert!(chrome_focused(&ui, CURRENT_TAB));
         check(&ui, "getComputedStyle(document.activeElement).outlineColor === getComputedStyle(document.body).color && getComputedStyle(document.activeElement).outlineStyle === 'solid'")?;
+        capture(&shots, "strip-focus", theme)?;
+        key("Tab")?;
         check(
             &ui,
-            "parseFloat(getComputedStyle(document.activeElement).outlineOffset) > 0",
+            "document.activeElement.classList.contains('strip-keep')",
         )?;
-        capture(&shots, "strip-focus", theme)?;
         key("Tab")?;
         check(&ui, "document.activeElement.id === 'memory-dot'")?;
         key("F6")?;
-        key("F6")?;
-        key("Left")?;
-        key("Right")?;
-        check(
-            &ui,
-            "document.activeElement.getAttribute('aria-current') === 'page'",
-        )?;
-        key("Left")?;
-        key("Down")?;
-        check(&ui, "document.activeElement.matches('#strip-list button')")?;
-        check(&ui, "[...document.querySelectorAll('#strip-list [data-id]')].some(el=>el.getAttribute('aria-label').includes('1 branch page, 1 waiting')) && [...document.querySelectorAll('#strip-list [data-id]')].every(el=>!/(waiting.*waiting|1 branch pages)/.test(el.getAttribute('aria-label')))")?;
-        capture(&shots, "list-focus", theme)?;
-        key("Home")?;
-        check(&ui, "document.activeElement.matches('.bl-head[role=group]') && document.activeElement.getAttribute('aria-label').startsWith(document.activeElement.querySelector('b:not([aria-hidden])').textContent) && parseFloat(getComputedStyle(document.activeElement).borderRadius) > 0 && parseFloat(getComputedStyle(document.activeElement).outlineOffset) < 0")?;
-        capture(&shots, "list-header-ring", theme)?;
-        key("F6")?;
         assert!(ui.pages.selected_page().native.has_focus());
         key("F6")?;
         key("Left")?;
-        key("Down")?;
-        key("F6")?;
-        assert!(ui.pages.selected_page().native.has_focus());
-        key("F6")?;
-        key("Left")?;
-        key("Down")?;
-        key("Escape")?;
-        check(&ui, "document.activeElement.matches('#strip-nodes button') && document.getElementById('strip-list').hidden")?;
+        assert!(chrome_focused(&ui, ".strip-previous .strip-page"));
         key("Menu")?;
         check(
             &ui,
             "document.activeElement.hasAttribute('data-node-action')",
         )?;
-        capture(&shots, "item-menu", theme)?;
+        capture(&shots, "page-menu", theme)?;
         key("Escape")?;
-        check(&ui, "document.activeElement.matches('#strip-nodes button')")?;
-        key("Return")?;
-        check(&ui, "document.activeElement.matches('#strip-list button')")?;
+        assert!(chrome_focused(&ui, ".strip-previous .strip-page"));
+        key("Right")?;
+        assert!(chrome_focused(&ui, CURRENT_TAB));
+        key("End")?;
+        assert!(chrome_focused(&ui, ".strip-later .strip-page"));
         key("shift+F10")?;
         check(&ui, "document.activeElement.matches('[data-node-action]')")?;
-        capture(&shots, "node-menu", theme)?;
         key("Escape")?;
-        check(&ui, "document.activeElement.matches('#strip-list button')")?;
-        key("Escape")?;
+        assert!(chrome_focused(&ui, ".strip-later .strip-page"));
         ui.window.resize(1400, 800);
         pump(250);
         focus(&ui, "#tab-row [aria-selected=true]")?;
@@ -333,34 +316,16 @@ fn main() -> Result<()> {
         settle(&ui)?;
         ui.pages.selected_page().focus();
         key("F6")?;
-        let steps = chrome(
-            &ui,
-            "S.strip.trunk.length - S.strip.trunk.indexOf(current()) - 1",
-        )?
-        .as_u64()
-        .unwrap();
-        for _ in 0..steps {
-            key("Right")?;
-        }
-        check(
-            &ui,
-            "document.activeElement.matches('.node.overflow[aria-haspopup=dialog]')",
-        )?;
+        key("End")?;
+        key("Tab")?;
+        assert!(chrome_focused(&ui, "[data-key=more-later]"));
         key("Return")?;
-        check(&ui, "document.activeElement.matches('#popover [data-id]') && document.activeElement.getAttribute('aria-label').includes('waiting')")?;
-        check(
-            &ui,
-            "document.querySelector('.node.overflow').getAttribute('aria-expanded') === 'true'",
-        )?;
+        wait("tree sheet from Later count", || {
+            visible(&ui, "#tree-sheet")
+        })?;
         capture(&shots, "waiting", theme)?;
-        key("Menu")?;
         key("Escape")?;
-        check(
-            &ui,
-            "document.activeElement.matches('#popover.waiting [data-id]')",
-        )?;
-        key("Escape")?;
-        check(&ui, "document.activeElement.matches('.node.overflow')")?;
+        assert!(chrome_focused(&ui, "[data-key=more-later]"));
         ui.window.resize(820, 800);
         settle(&ui)?;
         focus(&ui, "#zoom-pin")?;
@@ -490,18 +455,17 @@ fn main() -> Result<()> {
         ui.pages.selected_page().focus();
         key("F6")?;
         key("Right")?;
-        check(&ui, "document.activeElement.matches('.node.after') && document.activeElement.getAttribute('aria-label').includes('4 read pages')")?;
-        capture(&shots, "after-count", theme)?;
-        key("Down")?;
-        check(&ui, "document.activeElement.matches('#strip-list [data-id]') && !document.activeElement.getAttribute('aria-label').includes('waiting')")?;
+        assert!(chrome_focused(&ui, ".strip-next .strip-page"));
+        assert_eq!(text(&ui, "[data-key=other-read]"), "+3");
+        key("Tab")?;
+        assert!(chrome_focused(&ui, "[data-key=other-read]"));
+        key("Return")?;
+        wait("tree sheet from other read count", || {
+            visible(&ui, "#tree-sheet")
+        })?;
         key("Escape")?;
-        check(&ui, "document.activeElement.matches('.node.after')")?;
-        key("Left")?;
-        check(
-            &ui,
-            "document.activeElement.getAttribute('aria-current') === 'page'",
-        )?;
-        let files_page = trees[0].2;
+        assert!(chrome_focused(&ui, "[data-key=other-read]"));
+        let files_page = trees[0].1[3];
         ui.pages.go(Go::Visit(files_page))?;
         wait("page with files", || {
             ui.snapshot().is_ok_and(|s| s.current == Some(files_page))
@@ -510,46 +474,31 @@ fn main() -> Result<()> {
         ui.pages.selected_page().focus();
         key("F6")?;
         settle(&ui)?;
-        focus(&ui, "#strip-canvas .leaves")?;
+        focus(&ui, CURRENT_TAB)?;
+        key("Menu")?;
+        wait("Downloads action", || {
+            visible(&ui, "[data-node-action=files]")
+        })?;
+        focus(&ui, "[data-node-action=files]")?;
         key("Return")?;
         check(&ui, "document.activeElement.matches('[data-file]')")?;
-        check(&ui, "document.querySelector('#strip-canvas .leaves[aria-expanded=true]').getAttribute('aria-haspopup') === 'menu'")?;
         capture(&shots, "files", theme)?;
         key("Escape")?;
-        check(
-            &ui,
-            "document.activeElement.matches('#strip-canvas .leaves')",
-        )?;
-        check(&ui, "['tab-overflow','settings-button','memory-dot'].every(id=>document.getElementById(id).getAttribute('aria-haspopup') === 'menu' && document.getElementById(id).getAttribute('aria-expanded') === 'false') && document.getElementById('tab-overflow').getAttribute('aria-label') === 'More trees'")?;
-        check(&ui, "[...document.querySelectorAll('.fav b')].every(el=>el.getAttribute('aria-hidden') === 'true') && document.querySelector('#strip-nodes [aria-current=page]').nextElementSibling.id === 'memory-dot'")?;
+        assert!(chrome_focused(&ui, CURRENT_TAB));
+        check(&ui, "['tab-overflow','settings-button','memory-dot'].every(id=>document.getElementById(id).getAttribute('aria-haspopup') === 'menu' && document.getElementById(id).getAttribute('aria-expanded') === 'false')")?;
         ui.pages.go(Go::Visit(*selected))?;
         pump(200);
         ui.pages.selected_page().focus();
-        hover_chrome(&ui, "#strip-nodes [aria-current=page]")?;
-        wait("pointer list", || visible(&ui, "#strip-list"))?;
-        click_chrome(&ui, "#strip-list .bl-head")?;
-        move_to(700, 600)?;
-        wait("pointer list closes after click and leave", || {
-            !visible(&ui, "#strip-list")
+        hover_preview(&ui, CURRENT_TAB)?;
+        click_chrome(&ui, CURRENT_TAB)?;
+        wait("click returns focus to page and closes preview", || {
+            ui.pages.selected_page().native.has_focus() && !visible(&ui, "#strip-preview")
         })?;
         ui.pages.selected_page().focus();
-        key("F6")?;
-        check(&ui, "document.hasFocus() && document.activeElement.matches('#strip-nodes [aria-current=page]')")?;
-        hover_chrome(&ui, "#strip-nodes [aria-current=page]")?;
-        move_to(700, 600)?;
-        pump(350);
-        check(&ui, "!document.getElementById('strip-list').hidden")?;
-        key("Down")?;
-        hover_chrome(&ui, "#strip-list .bl-head")?;
-        move_to(700, 600)?;
-        pump(350);
-        check(&ui, "!document.getElementById('strip-list').hidden")?;
-        key("Escape")?;
-        ui.pages.selected_page().focus();
     }
-    println!("PASS real keys enter and leave strip lists, node menus, tab Rename and Pin, settings, palette, waiting, forest, reader and pinned menus in both themes; tab focus survives frames.");
+    println!("PASS real keys navigate strip tabs, page menus, tab Rename and Pin, settings, palette, waiting, forest, reader and pinned menus in both themes; tab focus survives frames.");
     check(&ui, "document.getElementById('tab-row').getAttribute('role') === 'tablist' && document.querySelectorAll('#tab-row [aria-selected=true]').length === 1")?;
-    check(&ui, "[...document.querySelectorAll('#strip-nodes .node:not(.overflow), #strip-list [data-id]')].every(el=>!/(\\b0 branch|\\b0 waiting|\\b1 branch pages|waiting.*waiting)/.test(el.getAttribute('aria-label')))")?;
+    check(&ui, "[...document.querySelectorAll('#strip-track [data-strip-tab]')].every(el=>!/(\\b0 branch|\\b0 waiting|\\b1 branch pages|waiting.*waiting)/.test(el.getAttribute('aria-label')))")?;
     println!("PASS DOM names and states expose tab selection, page location, branch counts, waiting, switches, theme, palette selection and live toast roles.");
     ui.window.close();
     Ok(())

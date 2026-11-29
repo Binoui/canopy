@@ -1296,7 +1296,7 @@ fn layout_stays_in_slot() -> Result<()> {
         });
     });
     for i in 0..10 {
-        let (left, _, width, _) = rect(&u.ui, "#strip-clip")?;
+        let (left, _, width, _) = rect(&u.ui, "#strip-track")?;
         let (x, y) = page_point(&u.ui, (left + width - 24.) as i32, 68)?;
         move_to(x, y)?;
         pump(300);

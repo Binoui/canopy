@@ -370,7 +370,7 @@ fn main() -> Result<()> {
             && !ui.pages.selected_page().native.is_loading()
     })?;
     settle(&ui)?;
-    hover_chrome(&ui, "#strip-nodes .pill")?;
+    hover_chrome(&ui, "#strip-track [aria-current=page]")?;
     xdo(&["click", "3"])?;
     wait("strip node menu", || {
         visible(&ui, "[data-node-action='open']")
@@ -388,7 +388,10 @@ fn main() -> Result<()> {
     );
     key("Escape")?;
     assert_eq!(
-        chrome(&ui, "document.activeElement.matches('#strip-nodes .pill')")?,
+        chrome(
+            &ui,
+            "document.activeElement.matches('#strip-track [aria-current=page]')"
+        )?,
         true
     );
     key("Menu")?;
@@ -401,56 +404,9 @@ fn main() -> Result<()> {
         "new-tree"
     );
     key("Escape")?;
-    hover_chrome(&ui, "#strip-nodes .root")?;
-    wait("root list rows", || {
-        visible(&ui, "#strip-list .list-entry [data-id]")
-    })?;
-    hover_chrome(&ui, "#strip-list .list-entry [data-id]")?;
-    xdo(&["click", "3"])?;
-    wait("attached list node menu", || {
-        visible(&ui, "[data-node-action='open']")
-    })?;
-    key("Down")?;
-    assert_eq!(
-        chrome(&ui, "document.activeElement.dataset.nodeAction")?,
-        "new-tree"
+    println!(
+        "PASS page menus in the sheet and strip support arrows, Menu and Escape focus return."
     );
-    key("Escape")?;
-    assert_eq!(
-        chrome(
-            &ui,
-            "document.activeElement.matches('#strip-list [data-id]')"
-        )?,
-        true
-    );
-    ui.window.resize(480, 800);
-    settle(&ui)?;
-    hover_chrome(&ui, ".node.overflow")?;
-    wait("waiting list", || {
-        visible(&ui, "#popover.waiting [data-id]")
-    })?;
-    hover_chrome(&ui, "#popover.waiting [data-id]")?;
-    xdo(&["click", "3"])?;
-    wait("waiting node menu", || {
-        visible(&ui, "[data-node-action='open']")
-    })?;
-    key("Down")?;
-    assert_eq!(
-        chrome(&ui, "document.activeElement.dataset.nodeAction")?,
-        "new-tree"
-    );
-    key("Escape")?;
-    assert_eq!(
-        chrome(
-            &ui,
-            "document.activeElement.matches('#popover.waiting [data-id]')"
-        )?,
-        true
-    );
-    key("Escape")?;
-    ui.window.resize(820, 800);
-    settle(&ui)?;
-    println!("PASS 7. Node menus from the sheet, strip, attached list, and waiting list support arrows and Escape return; Home, End, Enter and Menu key work.");
     key("ctrl+shift+e")?;
     wait("filter tests open", || visible(&ui, "#tree-sheet"))?;
     type_text("Ask HN")?;
