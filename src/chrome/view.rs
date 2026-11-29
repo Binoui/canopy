@@ -22,7 +22,7 @@ use crate::{
     browser::{Capture, CaptureKind, ThemeMode, Visit, VisitId, VisitPreview, VisitState},
     forest::{Dot, ForestProjection},
     shortcuts::{CommandId, Presentation},
-    window_layout::{Rect, WindowLayout},
+    window_layout::{LayoutStamp, Rect, WindowLayout},
 };
 
 #[derive(Clone, Copy, Default)]
@@ -180,7 +180,7 @@ pub(crate) fn frame(
     })
 }
 
-pub(super) fn page_geometry(layout: WindowLayout) -> Value {
+pub(super) fn layout_value(layout: WindowLayout, stamp: LayoutStamp) -> Value {
     let rect = |Rect {
                     x,
                     y,
@@ -188,6 +188,7 @@ pub(super) fn page_geometry(layout: WindowLayout) -> Value {
                     height,
                 }| [x, y, width, height];
     json!({
+        "id": stamp.id.to_string(),
         "window": rect(layout.window()),
         "band": rect(layout.band()),
         "content": rect(layout.content()),

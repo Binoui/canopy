@@ -433,8 +433,7 @@ impl Inner {
             })
         };
         self.switcher.borrow_mut().phase = Phase::Showing(Box::new(opening));
-        self.cover.set(None);
-        self.apply_bounds();
+        self.cover_window();
         self.call("switcher", &[json!("show"), message]);
         let _ = self.view.focus();
     }

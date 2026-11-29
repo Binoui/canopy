@@ -26,7 +26,7 @@ use crate::{
     logins::{Login, LoginProvider, SavedLogin},
     pages::{DownloadEvent, FindAction, FindTarget, Go, PageEvent, Pages},
     shortcuts::{is_modifier_key, EditorKey, EditorUpdate, KeyCombo, Shortcut, ShortcutSettings},
-    window_layout::{ColumnPlacement, ColumnRest, Size, WindowLayout},
+    window_layout::{ColumnPlacement, ColumnRest, LayoutStamp, Size, WindowLayout},
 };
 
 pub struct Ui {
@@ -39,6 +39,7 @@ pub struct Ui {
     canopy_layout: canopy_layout::Setting,
     mail_popup: mail_popup::Setting,
     layout: Cell<WindowLayout>,
+    layout_id: Cell<u64>,
     refresh_scheduled: Cell<bool>,
     shortcuts: RefCell<ShortcutSettings>,
     shortcut_clicks: gtk::GestureMultiPress,
@@ -143,6 +144,7 @@ impl Ui {
                 pages,
                 chrome,
                 layout: Cell::new(layout),
+                layout_id: Cell::new(0),
                 refresh_scheduled: Cell::new(false),
                 shortcuts: RefCell::new(shortcuts),
                 shortcut_clicks,
@@ -257,8 +259,15 @@ impl Ui {
             }
         });
         let weak = Rc::downgrade(&ui);
-        ui.shortcut_clicks.connect_pressed(move |_, _, _, _| {
+        ui.shortcut_clicks.connect_pressed(move |gesture, _, _, _| {
             if let Some(ui) = weak.upgrade() {
+                if gesture
+                    .last_event(gesture.last_updated_sequence().as_ref())
+                    .and_then(|mut event| gtk::event_widget(&mut event))
+                    .is_some_and(|widget| ui.pages.is_selected_page_target(&widget))
+                {
+                    ui.chrome.page_press();
+                }
                 let update = ui.shortcuts.borrow_mut().editor_pointer_press();
                 ui.update_shortcut_editor(Ok(update));
             }
@@ -324,7 +333,15 @@ impl Ui {
         let layout = WindowLayout::new(size, placement);
         if self.layout.replace(layout) != layout {
             self.pages.set_layout(layout);
-            self.chrome.set_layout(layout);
+            let id = self.layout_id.get().wrapping_add(1);
+            self.layout_id.set(id);
+            self.chrome.set_layout(
+                layout,
+                LayoutStamp {
+                    id,
+                    rail_session: 0,
+                },
+            );
         }
     }
 

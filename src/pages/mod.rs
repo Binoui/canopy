@@ -2786,6 +2786,13 @@ impl Pages {
         }
     }
 
+    pub(crate) fn is_selected_page_target(&self, widget: &gtk::Widget) -> bool {
+        self.branches.live.borrow().as_ref().is_some_and(|page| {
+            let selected = page.native.widget();
+            widget == selected || widget.is_ancestor(selected)
+        })
+    }
+
     pub(crate) fn has_focus(&self) -> bool {
         self.branches
             .live

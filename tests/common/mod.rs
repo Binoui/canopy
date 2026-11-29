@@ -266,10 +266,8 @@ pub fn strip_height(ui: &Ui) -> i64 {
         .unwrap_or_default()
 }
 
-/// How far down the chrome view reaches, as it last told Rust; `None` covers the window.
-pub fn cover(ui: &Ui) -> Option<i64> {
-    let state = chrome(ui, "canopy.state().reported").ok()?;
-    state.as_str()?.split('/').next()?.parse().ok()
+pub fn chrome_input(ui: &Ui) -> canopy::chrome::ChromeInput {
+    ui.chrome.applied_input()
 }
 
 pub const CURRENT_TAB: &str = "#strip-track [aria-current=page]";

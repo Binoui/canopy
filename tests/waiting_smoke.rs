@@ -851,7 +851,9 @@ fn prove_tree_sheet(ui: &Ui) -> Result<()> {
     assert!(visible(ui, "#zoom-pin[aria-pressed=true]"));
     assert_eq!(rect(ui, ".sheet-box")?.1, 42.);
     assert!(rect(ui, ".sheet-box")?.3 > 52.);
-    assert_eq!(cover(ui), None);
+    let input = chrome_input(ui);
+    assert_eq!(input.input, vec![input.allocation]);
+    assert_eq!(input.allocation.height, ui.window.allocated_height());
     assert!(visible(ui, "#tree-sheet > .scrim"));
     assert!(chrome(ui, "document.querySelector('#tree-title').textContent === S.frame.treeView.title && document.querySelector('#tree-detail').textContent === S.frame.treeView.detail")? == true);
     assert!(chrome(ui, "document.querySelectorAll('.tree-tile').length === S.frame.treeView.tiles.length && document.querySelectorAll('.tree-tile[aria-current=page]').length === 1 && !!document.querySelector('.tree-tile.pending .pending-dot')")? == true);

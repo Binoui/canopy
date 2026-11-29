@@ -16,14 +16,22 @@ fn scaled(ui: &Ui, percent: u16) -> Result<()> {
             && visible(ui, "#page-scale") == (percent != 100)
     });
     if result.is_err() {
-        eprintln!("scale timeout: expected={percent}, native={}, chrome={:?}, current={:?}", ui.pages.selected_page().native.zoom_level(), chrome(ui, "({scale:canopy.state().pageScale,current:S.frame.current,cover:canopy.state().reported})"), ui.snapshot()?.current);
+        eprintln!(
+            "scale timeout: expected={percent}, native={}, chrome={:?}, current={:?}",
+            ui.pages.selected_page().native.zoom_level(),
+            chrome(
+                ui,
+                "({scale:canopy.state().pageScale,current:S.frame.current})"
+            ),
+            ui.snapshot()?.current
+        );
     }
     result?;
     if percent != 100 {
         assert_eq!(text(ui, "#page-scale"), format!("{percent}%"));
     }
     assert_eq!(ui.chrome.native().zoom_level(), 1.);
-    assert_eq!(cover(ui), Some(94));
+    assert!(!chrome_input(ui).contains(300, 95));
     Ok(())
 }
 

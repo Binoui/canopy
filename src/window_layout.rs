@@ -146,6 +146,12 @@ impl WindowLayout {
     }
 }
 
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub(crate) struct LayoutStamp {
+    pub id: u64,
+    pub rail_session: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

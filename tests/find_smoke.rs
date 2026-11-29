@@ -193,7 +193,12 @@ fn open_and_type(ui: &Ui) -> Result<()> {
         "the bar sits in the 42 px header"
     );
     assert!(x >= pill + pill_width, "the bar follows the search pill");
-    assert_eq!(cover(ui), Some(94), "the chrome keeps its 94 px band");
+    let input = chrome_input(ui);
+    assert!(input.contains(300, 93));
+    assert!(
+        !input.contains(300, 94),
+        "the find bar leaves page input alone"
+    );
     println!("PASS Ctrl+F opens the bar in the header, the first letters land in it, and the first match shows as 1 of 12.");
     Ok(())
 }

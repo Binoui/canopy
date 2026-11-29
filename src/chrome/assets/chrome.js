@@ -3,7 +3,6 @@
 // palette results and intents all come from Rust.
 'use strict';
 
-const HEADER = 42, REST = 52;
 const MONOGRAM = ['#d95c42', '#3b7ad6', '#2e9e5e', '#9c6bde', '#d9962e', '#3b99ad', '#d1547a', '#6b7380'];
 const ICONS = {
   read: '<path d="M4 10l8-5 8 5v9H4z" stroke-width="1.7"/><path d="M4 10l8 5.5 8-5.5" stroke-width="1.7"/>',
@@ -69,7 +68,7 @@ const S = {
   errors: { recent: [], toast: null, unread: false },
   forest: null,
   forestWants: 'canopy',
-  reported: '',
+  layout: null,
 };
 
 const shortcut = (id, style = 'text') => S.keyboard?.labels[id]?.[style] ?? '';
@@ -155,35 +154,38 @@ function setLayer(layer) {
   syncLayer();
 }
 
-/// Tells Rust which layer the chrome can close and how far down its view must reach.
-/// Below the view, the page gets the pointer.
+let lastLayerReport;
 function syncLayer() {
-  const surfaces = { formReturn: !!S.formReturn, shortcuts: !!S.keyboard?.editor, reader: !!S.reader, palette: !!S.palette, popover: !!S.popover,
-    treeFilters: S.overlay === 'tree' && !!(S.frame.treeView.query || S.frame.treeView.waitingOnly),
-    overlay: !!S.overlay, start: S.surface !== 'reading' && !!current() };
-  let height = HEADER + REST;
-  if (surfaces.shortcuts || S.formReturn || S.palette || S.reader || S.overlay || S.switcher || S.surface !== 'reading') {
-    height = null;
-  } else {
-    for (const el of [S.popover && $('popover')]) {
-      if (!el) continue;
-      const bottom = el.hidden ? HEADER + REST + 420 : el.getBoundingClientRect().bottom;
-      height = Math.max(height, bottom + 30);
-    }
-    height = Math.ceil(height);
-  }
+  if (!S.layout) return;
+  const escape = S.formReturn ? 'formReturn' : S.keyboard?.editor ? 'shortcuts'
+    : S.reader ? 'reader' : S.palette ? 'palette' : S.popover ? 'popover'
+    : S.overlay === 'tree' && (S.frame.treeView.query || S.frame.treeView.waitingOnly) ? 'treeFilters'
+    : S.overlay ? 'overlay' : S.surface !== 'reading' && current() ? 'start' : null;
   const toast = $('toast');
   if (!toast.hidden && toast.dataset.waiting && laterVisible(toast.dataset.waiting)) toast.hidden = true;
-  const toastRects = toast.hidden ? [] : [...document.querySelectorAll('#toast:not([hidden]) button')].map((button) => {
-    const r = button.getBoundingClientRect();
-    return [Math.floor(r.x), Math.floor(r.y), Math.ceil(r.width), Math.ceil(r.height)];
-  });
-  const card = $('strip-preview');
-  const paintBottom = card.hidden ? HEADER + REST : Math.ceil(card.getBoundingClientRect().bottom + 24);
-  const report = `${height}/${paintBottom}/${JSON.stringify(surfaces)}/${JSON.stringify(toastRects)}`;
-  if (report !== S.reported) {
-    S.reported = report;
-    post({ t: 'layer', height, paintBottom, surfaces, toastRects });
+  let input = { kind: 'window' };
+  if (!S.keyboard?.editor && !S.formReturn && !S.palette && !S.reader && !S.overlay && !S.switcher && S.surface === 'reading') {
+    const rects = [];
+    let paintBottom = S.layout.band[3];
+    const add = (el, shadow = 0) => {
+      const r = el.getBoundingClientRect();
+      rects.push([r.x, r.y, r.width, r.height]);
+      paintBottom = Math.max(paintBottom, r.bottom + shadow);
+    };
+    if (!$('popover').hidden) add($('popover'), 30);
+    if (!toast.hidden) {
+      for (const button of toast.querySelectorAll('button')) add(button);
+      paintBottom = Math.max(paintBottom, toast.getBoundingClientRect().bottom + 24);
+    }
+    const card = $('strip-preview');
+    if (!card.hidden) paintBottom = Math.max(paintBottom, card.getBoundingClientRect().bottom + 24);
+    input = { kind: 'floating', rects, paintBottom };
+  }
+  const focus = document.activeElement?.closest('#tree-column') ? 'column' : 'other';
+  const report = JSON.stringify({ t: 'layer', layoutId: S.layout.id, input, escape, focus });
+  if (report !== lastLayerReport) {
+    lastLayerReport = report;
+    window.ipc.postMessage(report);
   }
 }
 
@@ -1503,7 +1505,10 @@ function requestForest() {
   }
 }
 window.addEventListener('resize', requestForest);
-window.addEventListener('resize', keepPopoverInside);
+window.addEventListener('resize', () => {
+  keepPopoverInside();
+  syncLayer();
+});
 
 function canFocus(el) {
   if (!el?.isConnected || el.disabled || (el.tabIndex < 0 && !el.hasAttribute("data-strip-tab")) || el.closest('[hidden], [inert]')) return false;
@@ -1920,6 +1925,7 @@ let nextMoveRequest = 0;
 
 window.canopy = {
   navigated() { uncover(); },
+  pagePress() { closePopover(false); },
   branchMoveChoices(reply) {
     if (pagePress?.request === reply.request && pagePress.head === reply.head) {
       pagePress.choices = { parents: new Set(reply.parents), trees: new Set(reply.trees.map(tree => tree.id)), ownTree: reply.ownTree, warning: reply.warning };
@@ -1935,6 +1941,7 @@ window.canopy = {
   },
   pageScale(value) { S.pageScale = value; renderPageScale(); if (S.popover?.kind === 'settings') refreshPopover(); },
   layout(layout) {
+    S.layout = layout;
     S.windowHeight = layout.window[3];
     const style = document.documentElement.style;
     style.setProperty('--window-height', `${S.windowHeight}px`);
@@ -2293,7 +2300,7 @@ window.canopy = {
       buttons: refresh.buttons, start: S.frame?.start, deferred: [...refresh.pending.keys()],
       surface: S.surface, overlay: S.overlay, treeSide: S.treeSide, layer: S.layer, palette: !!S.palette,
       pageScale: S.pageScale,
-      reader: !!S.reader, popover: S.popover?.kind ?? null, reported: S.reported, logins: loginNames(), save: S.save, locked: S.locked,
+      reader: !!S.reader, popover: S.popover?.kind ?? null, logins: loginNames(), save: S.save, locked: S.locked,
       dark: document.documentElement.classList.contains('dark'),
       nodes: [...$('strip-track').querySelectorAll('[data-strip-tab]')].map(el => el.dataset.id), rows: S.palette?.rows ?? [],
       waiting: [...(S.strip?.later.below ?? []), ...(S.strip?.later.elsewhere ?? [])], pins: [...$('pins').children].filter(el => !el.hidden).map(el => el.dataset.pin),
