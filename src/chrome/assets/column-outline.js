@@ -72,9 +72,12 @@ const CanopyColumnOutline = {
           next[child] = visibleFrom(child + 1);
           count -= 1 + (folds.has(child) ? 0 : info[child].awayRows);
         }
+        const pages = row.end - i;
+        const dots = row.dotted ? 'with a dot' : 'no dots';
         folds.set(i, {
           kind: 'branch', page: nodes[row.newest < 0 ? i : row.newest].id,
-          count: row.end - i - 1, dotted: row.dotted,
+          count: pages - 1, dotted: row.dotted,
+          description: `folded branch, ${pages} pages, ${dots}, depth ${row.depth}`,
         });
       }
     }
@@ -108,36 +111,27 @@ const CanopyColumnOutline = {
     }
 
     const rows = [];
-    const groups = [];
-    function finishGroups(nextIndex) {
-      while (groups.length && info[groups.at(-1)].end <= nextIndex) {
-        const parent = groups.pop();
-        const node = nodes[parent];
-        const { depth, through, elbow } = info[parent];
-        const geometry = { depth: depth + 1, through: elbow === 'mid' ? [...through, depth] : through };
-        if (away.has(node.id)) {
-          for (const head of node.putAway) {
-            rows.push({ ...geometry, id: head.id, kind: 'putAway', page: head.id, count: head.descendants });
-          }
-        } else {
-          const count = node.putAway.reduce((sum, head) => sum + head.descendants + 1, 0);
-          rows.push({ ...geometry, id: `away:${node.id}`, kind: 'away', page: node.id, count });
-        }
-      }
-    }
     for (let i = 0; i < nodes.length; i = visibleFrom(i + 1)) {
-      finishGroups(i);
-      if (info[i].awayRows && !folds.has(i)) groups.push(i);
-      const id = nodes[i].id;
+      const { id, putAway } = nodes[i];
       const { depth, elbow, through, parent } = info[i];
       const geometry = { id, depth, elbow, through, chain: parent >= 0 && !elbow, onPath: onPath.has(i) };
-      if (folds.has(i)) {
-        rows.push({ ...geometry, ...folds.get(i) });
+      const fold = folds.get(i);
+      if (fold) {
+        rows.push({ ...geometry, ...fold });
+        continue;
+      }
+      rows.push({ ...geometry, kind: 'page', page: id, current: id === tree.here });
+      if (!putAway?.length) continue;
+      const group = { depth: depth + 1, through: elbow === 'mid' ? [...through, depth] : through };
+      if (away.has(id)) {
+        for (const head of putAway) {
+          rows.push({ ...group, id: head.id, kind: 'putAway', page: head.id, count: head.descendants });
+        }
       } else {
-        rows.push({ ...geometry, kind: 'page', page: id, current: id === tree.here });
+        const count = putAway.reduce((sum, head) => sum + head.descendants + 1, 0);
+        rows.push({ ...group, id: `away:${id}`, kind: 'away', page: id, count });
       }
     }
-    finishGroups(nodes.length);
     return rows;
   },
 };

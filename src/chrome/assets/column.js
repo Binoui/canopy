@@ -29,7 +29,7 @@ const CanopyColumn = {
         style="--indent:${indent(row.depth)}"${row.onPath ? ' data-path' : ''}>${guides}`;
       const menuPage = pages.get(row.page ?? row.id);
       const title = menuPage.face.title;
-      const state = [
+      const state = row.description ?? [
         row.current ? 'current' : row.onPath ? 'on the path' : '',
         { queued: 'waiting', kept: 'kept for later', putAway: 'put away', dismissed: 'dismissed' }[menuPage.face.state],
         `depth ${menuPage.depth}`,
