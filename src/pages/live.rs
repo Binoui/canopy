@@ -2677,12 +2677,8 @@ impl NativeState {
         };
         if self.ticket().is_some_and(|ticket| ticket.visit == visit) {
             self.pending_scroll.set(None);
-            let (width, height) = self.owner().viewport.get();
-            let viewport = format!(
-                "[{},{}]",
-                width.max(1),
-                (height - super::CHROME_HEIGHT as i32).max(1)
-            );
+            let viewport = self.owner().content_rect_for(self.native.widget());
+            let viewport = format!("[{},{}]", viewport.width, viewport.height);
             let script = format!(
                 "JSON.stringify(globalThis.__canopyMemory?.restoreScroll({y}, {viewport}) ?? null)"
             );

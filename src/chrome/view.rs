@@ -22,6 +22,7 @@ use crate::{
     browser::{Capture, CaptureKind, ThemeMode, Visit, VisitId, VisitPreview, VisitState},
     forest::{Dot, ForestProjection},
     shortcuts::{CommandId, Presentation},
+    window_layout::{Rect, WindowLayout},
 };
 
 #[derive(Clone, Copy, Default)]
@@ -56,11 +57,11 @@ pub(crate) fn shortcuts(presentation: Presentation) -> Value {
 pub(crate) fn frame(
     frame: &ChromeFrame,
     suggested: &[crate::suggest::Suggestion],
-    viewport: (f64, f64),
+    layout: WindowLayout,
     workbench: &tree_view::Workbench,
     surfaces: Surfaces,
 ) -> Value {
-    let width = viewport.0;
+    let width = f64::from(layout.window().width);
     let forest = &frame.forest;
     let current = forest.current();
     let active = current.and_then(|id| forest.tree_of(id));
@@ -144,7 +145,7 @@ pub(crate) fn frame(
         "tabs": tabs,
         "visits": visits,
         "strip": strip(frame, width),
-        "treeView": tree_view_value(forest, workbench, viewport),
+        "treeView": tree_view_value(forest, workbench, layout),
         "files": files_value(&frame.files),
         "captureEnabled": frame.capture_enabled,
         "blocking": {
@@ -179,10 +180,24 @@ pub(crate) fn frame(
     })
 }
 
+pub(super) fn page_geometry(layout: WindowLayout) -> Value {
+    let rect = |Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                }| [x, y, width, height];
+    json!({
+        "window": rect(layout.window()),
+        "band": rect(layout.band()),
+        "content": rect(layout.content()),
+    })
+}
+
 pub(crate) fn tree_view_value(
     forest: &ForestProjection,
     state: &tree_view::Workbench,
-    viewport: (f64, f64),
+    layout: WindowLayout,
 ) -> Value {
     let Some(view) = tree_view::workbench(forest, state) else {
         return Value::Null;
@@ -194,7 +209,7 @@ pub(crate) fn tree_view_value(
     json!({
         "title": tree.title,
         "query": state.query, "waitingOnly": state.waiting_only,
-        "overflows": view.width > viewport.0 || view.height > viewport.1 - super::CHROME_HEIGHT - 42. - 48.,
+        "overflows": view.width > f64::from(layout.window().width) || view.height > f64::from(layout.content().height) - 42. - 48.,
         "detail": format!("{} · {} waiting", plural(tree.page_count, "page"), tree.dot_count),
         "width": view.width, "height": view.height,
         "tiles": view.tiles.iter().map(|t| json!({"id": t.id.to_string(), "x": t.rect.x, "y": t.rect.y, "w": t.rect.w, "s": t.rect.s, "path": t.on_path})).collect::<Vec<_>>(),
@@ -760,17 +775,28 @@ mod tests {
     #[test]
     fn the_frame_carries_the_current_tree_view() {
         let (forest, _) = chain();
-        let view = tree_view_value(&forest, &tree_view::Workbench::default(), (820., 800.));
+        let view = tree_view_value(
+            &forest,
+            &tree_view::Workbench::default(),
+            crate::ui::standalone_layout(820, 800),
+        );
         assert_eq!(view["detail"], "3 pages · 1 waiting");
         assert_eq!(view["tiles"].as_array().unwrap().len(), 3);
         let fits = view["height"].as_f64().unwrap() + 42. + 52. + 42. + 48.;
         assert_eq!(
-            tree_view_value(&forest, &tree_view::Workbench::default(), (820., fits))["overflows"],
+            tree_view_value(
+                &forest,
+                &tree_view::Workbench::default(),
+                crate::ui::standalone_layout(820, fits.ceil() as i32)
+            )["overflows"],
             false
         );
         assert_eq!(
-            tree_view_value(&forest, &tree_view::Workbench::default(), (820., fits - 1.))
-                ["overflows"],
+            tree_view_value(
+                &forest,
+                &tree_view::Workbench::default(),
+                crate::ui::standalone_layout(820, fits.ceil() as i32 - 1)
+            )["overflows"],
             true
         );
         let empty = ForestProjection::from_snapshot(
@@ -781,7 +807,12 @@ mod tests {
             vec![],
         )
         .unwrap();
-        assert!(tree_view_value(&empty, &tree_view::Workbench::default(), (820., 800.)).is_null());
+        assert!(tree_view_value(
+            &empty,
+            &tree_view::Workbench::default(),
+            crate::ui::standalone_layout(820, 800)
+        )
+        .is_null());
     }
 
     #[test]
@@ -829,7 +860,7 @@ mod tests {
         let closed = super::frame(
             &frame,
             &[],
-            (1240., 800.),
+            crate::ui::standalone_layout(1240, 800),
             &tree_view::Workbench::default(),
             Surfaces::default(),
         );
@@ -839,7 +870,7 @@ mod tests {
         let scoped = super::frame(
             &frame,
             &[],
-            (1240., 800.),
+            crate::ui::standalone_layout(1240, 800),
             &tree_view::Workbench::default(),
             Surfaces {
                 palette: Some(roots[1]),
@@ -850,7 +881,7 @@ mod tests {
         let start = super::frame(
             &frame,
             &[],
-            (1240., 800.),
+            crate::ui::standalone_layout(1240, 800),
             &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
@@ -886,7 +917,7 @@ mod tests {
         let value = super::frame(
             &frame,
             &[],
-            (800., 800.),
+            crate::ui::standalone_layout(800, 800),
             &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
@@ -903,7 +934,7 @@ mod tests {
         let value = super::frame(
             &frame,
             &[],
-            (800., 800.),
+            crate::ui::standalone_layout(800, 800),
             &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
@@ -1005,7 +1036,7 @@ mod tests {
         let value = super::frame(
             &frame,
             &[],
-            (1240., 800.),
+            crate::ui::standalone_layout(1240, 800),
             &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
@@ -1043,7 +1074,7 @@ mod tests {
         let value = super::frame(
             &frame,
             &[],
-            (1240., 800.),
+            crate::ui::standalone_layout(1240, 800),
             &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
@@ -1061,7 +1092,7 @@ mod tests {
         let value = super::frame(
             &frame,
             &[],
-            (1240., 800.),
+            crate::ui::standalone_layout(1240, 800),
             &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
@@ -1138,7 +1169,7 @@ mod tests {
         let value = super::frame(
             &frame,
             &[],
-            (1240., 800.),
+            crate::ui::standalone_layout(1240, 800),
             &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
@@ -1237,7 +1268,7 @@ mod tests {
         let value = super::frame(
             &frame,
             &[],
-            (800., 800.),
+            crate::ui::standalone_layout(800, 800),
             &tree_view::Workbench::default(),
             Surfaces {
                 start: true,

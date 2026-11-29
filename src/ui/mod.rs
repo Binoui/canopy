@@ -26,6 +26,7 @@ use crate::{
     logins::{Login, LoginProvider, SavedLogin},
     pages::{DownloadEvent, FindAction, FindTarget, Go, PageEvent, Pages},
     shortcuts::{is_modifier_key, EditorKey, EditorUpdate, KeyCombo, Shortcut, ShortcutSettings},
+    window_layout::{ColumnPlacement, ColumnRest, Size, WindowLayout},
 };
 
 pub struct Ui {
@@ -37,6 +38,7 @@ pub struct Ui {
     desktop: Rc<appearance::Desktop>,
     canopy_layout: canopy_layout::Setting,
     mail_popup: mail_popup::Setting,
+    layout: Cell<WindowLayout>,
     refresh_scheduled: Cell<bool>,
     shortcuts: RefCell<ShortcutSettings>,
     shortcut_clicks: gtk::GestureMultiPress,
@@ -83,14 +85,21 @@ impl Ui {
         let fixed = crate::pages::stack::Stack::fixed();
         scroller.add(&fixed);
         window.add(&scroller);
-        let pages = Pages::mount(&fixed, browser, data_dir)?;
+        let layout = standalone_layout(fixed.allocated_width(), fixed.allocated_height());
+        let pages = Pages::mount_in_window(&fixed, browser, data_dir, layout)?;
         let mail_origin = crate::mail::Origin::configured();
         let (shortcuts, shortcuts_problem) = ShortcutSettings::load(data_dir);
         let shortcut_clicks = gtk::GestureMultiPress::new(&window);
         shortcut_clicks.set_button(0);
         shortcut_clicks.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let chrome =
-            HtmlChrome::mount_with_mail(&fixed, &pages, mail_origin.clone(), data_dir, &shortcuts)?;
+        let chrome = HtmlChrome::mount_with_mail(
+            &fixed,
+            &pages,
+            mail_origin.clone(),
+            data_dir,
+            &shortcuts,
+            layout,
+        )?;
         pages.set_chrome(chrome.native().upcast_ref());
         {
             let confined = pages.sandbox_enabled() && chrome.sandbox_enabled();
@@ -133,6 +142,7 @@ impl Ui {
                 window,
                 pages,
                 chrome,
+                layout: Cell::new(layout),
                 refresh_scheduled: Cell::new(false),
                 shortcuts: RefCell::new(shortcuts),
                 shortcut_clicks,
@@ -169,13 +179,10 @@ impl Ui {
         let weak = Rc::downgrade(&ui);
         scroller.connect_size_allocate(move |_, allocation| {
             if let Some(ui) = weak.upgrade() {
-                let (width, height) = (
-                    f64::from(allocation.width()),
-                    f64::from(allocation.height()),
-                );
-                ui.pages.resize(width, height);
-                ui.chrome.resize(width, height);
-                ui.chrome.raise();
+                ui.apply_window_layout(Size {
+                    width: allocation.width(),
+                    height: allocation.height(),
+                });
             }
         });
         let weak = Rc::downgrade(&ui);
@@ -241,10 +248,12 @@ impl Ui {
                 PageEvent::Find(update) => ui.chrome.find(update),
                 PageEvent::Fullscreen(true) => {
                     ui.dismiss_shortcut_editor();
-                    ui.chrome.set_fullscreen(true);
+                    ui.apply_window_layout(ui.layout.get().window().size());
                     ui.pages.focus();
                 }
-                PageEvent::Fullscreen(false) => ui.chrome.set_fullscreen(false),
+                PageEvent::Fullscreen(false) => {
+                    ui.apply_window_layout(ui.layout.get().window().size())
+                }
             }
         });
         let weak = Rc::downgrade(&ui);
@@ -304,6 +313,19 @@ impl Ui {
             ui.report_error(&problem);
         }
         Ok(ui)
+    }
+
+    fn apply_window_layout(&self, size: Size) {
+        let placement = if self.pages.is_fullscreen() {
+            ColumnPlacement::Fullscreen(ColumnRest::Rail)
+        } else {
+            ColumnPlacement::Unavailable(ColumnRest::Rail)
+        };
+        let layout = WindowLayout::new(size, placement);
+        if self.layout.replace(layout) != layout {
+            self.pages.set_layout(layout);
+            self.chrome.set_layout(layout);
+        }
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {
@@ -689,6 +711,13 @@ impl Ui {
         }
         glib::Propagation::Stop
     }
+}
+
+pub(crate) fn standalone_layout(width: i32, height: i32) -> WindowLayout {
+    WindowLayout::new(
+        Size { width, height },
+        ColumnPlacement::Unavailable(ColumnRest::Rail),
+    )
 }
 
 impl ChromeHost for Ui {

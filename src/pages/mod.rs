@@ -16,10 +16,11 @@ use crate::{
         Browser, Document, Landing, LoadTicket, MoveOutcome, MoveTo, NavigationTarget,
         TabPlacement, ThemeMode, TreeId, VisitId,
     },
-    chrome::{Favicons, CHROME_HEIGHT},
+    chrome::Favicons,
     forest::ForestProjection,
     logins::Login,
     secret::Secret,
+    window_layout::{Rect, WindowLayout},
 };
 use anyhow::Result;
 pub use engine::{CookieApplyError, DownloadEvent};
@@ -325,7 +326,7 @@ pub struct Pages {
     errands: Rc<errand::Errands>,
     branches: Branches,
     container: gtk::Fixed,
-    viewport: Cell<(i32, i32)>,
+    layout: Cell<WindowLayout>,
     views: RefCell<Vec<glib::WeakRef<gtk::Widget>>>,
     scale_views: live::page_scale::Views,
     hold: RefCell<Option<Hold>>,
@@ -359,7 +360,35 @@ pub struct Pages {
 }
 
 impl Pages {
+    #[cfg(feature = "gui-smoke")]
     pub fn mount(container: &gtk::Fixed, browser: Browser, data_dir: &Path) -> Result<Rc<Self>> {
+        let pages = Self::mount_in_window(
+            container,
+            browser,
+            data_dir,
+            crate::ui::standalone_layout(container.allocated_width(), container.allocated_height()),
+        )?;
+        let weak = Rc::downgrade(&pages);
+        container.connect_size_allocate(move |container, allocation| {
+            if let Some(pages) = weak.upgrade() {
+                let size = container
+                    .toplevel()
+                    .and_then(|widget| widget.downcast::<gtk::Window>().ok())
+                    .map_or((allocation.width(), allocation.height()), |window| {
+                        (window.allocated_width(), window.allocated_height())
+                    });
+                pages.set_layout(crate::ui::standalone_layout(size.0, size.1));
+            }
+        });
+        Ok(pages)
+    }
+
+    pub(crate) fn mount_in_window(
+        container: &gtk::Fixed,
+        browser: Browser,
+        data_dir: &Path,
+        layout: WindowLayout,
+    ) -> Result<Rc<Self>> {
         let context = context::PageContext::new(data_dir)?;
         let budget = crate::budget::Budget::of_machine()?;
         let pages = Rc::new_cyclic(|me| Self {
@@ -379,7 +408,7 @@ impl Pages {
                 candidate_saved: RefCell::new(None),
             },
             container: container.clone(),
-            viewport: Cell::new((container.allocated_width(), container.allocated_height())),
+            layout: Cell::new(layout),
             views: RefCell::new(Vec::new()),
             scale_views: live::page_scale::Views::default(),
             hold: RefCell::new(None),
@@ -409,22 +438,6 @@ impl Pages {
             settle_undo: RefCell::new(None),
             fullscreen: RefCell::new(None),
             deleted: RefCell::new(None),
-        });
-        let weak = Rc::downgrade(&pages);
-        container.connect_size_allocate(move |container, a| {
-            if let Some(pages) = weak.upgrade() {
-                if let Some(window) = container
-                    .toplevel()
-                    .and_then(|w| w.downcast::<gtk::Window>().ok())
-                {
-                    pages.resize(
-                        window.allocated_width() as f64,
-                        window.allocated_height() as f64,
-                    );
-                } else {
-                    pages.resize(a.width() as f64, a.height() as f64);
-                }
-            }
         });
         let page = LivePage::new(container, Rc::downgrade(&pages), &pages.context)?;
 
@@ -2838,23 +2851,31 @@ impl Pages {
     }
 
     fn fullscreen_changed(&self, on: bool) {
-        let (width, height) = self.viewport.get();
-        self.resize(f64::from(width), f64::from(height));
         let observer = self.observer.borrow().clone();
         if let Some(observer) = observer {
             observer(PageEvent::Fullscreen(on));
+        } else {
+            self.place_views();
         }
     }
 
-    /// Every view uses the current content rectangle; page churn cannot size the chrome.
-    fn place_view(&self, view: &gtk::Widget) {
-        let (width, height) = self.viewport.get();
-        let top = if self.is_fullscreen_view(view) {
-            0
+    fn content_rect_for(&self, view: &gtk::Widget) -> Rect {
+        let layout = self.layout.get();
+        if self.is_fullscreen_view(view) {
+            layout.window()
         } else {
-            CHROME_HEIGHT as i32
-        };
-        let rect = gtk::Allocation::new(0, top, width.max(1), (height - top).max(1));
+            layout.content()
+        }
+    }
+
+    fn place_view(&self, view: &gtk::Widget) {
+        let Rect {
+            x,
+            y,
+            width,
+            height,
+        } = self.content_rect_for(view);
+        let rect = gtk::Allocation::new(x, y, width, height);
         if view.size_request() != (rect.width(), rect.height()) {
             view.set_size_request(rect.width(), rect.height());
         }
@@ -3026,9 +3047,25 @@ impl Pages {
         *self.chrome.borrow_mut() = Some(chrome.downgrade());
     }
 
+    #[cfg(feature = "gui-smoke")]
     pub fn resize(&self, width: f64, height: f64) {
-        self.viewport
-            .set((width.round() as i32, height.round() as i32));
+        self.set_layout(crate::ui::standalone_layout(
+            width.round() as i32,
+            height.round() as i32,
+        ));
+    }
+
+    pub(crate) fn set_layout(&self, layout: WindowLayout) {
+        let previous = self.layout.replace(layout);
+        if previous.content() != layout.content()
+            || previous.window() != layout.window()
+            || previous.fullscreen() != layout.fullscreen()
+        {
+            self.place_views();
+        }
+    }
+
+    fn place_views(&self) {
         let views: Vec<_> = self
             .views
             .borrow()

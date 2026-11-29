@@ -96,7 +96,7 @@ fn main() -> Result<()> {
           });
         });
       };
-      for (const name of ['start', 'forest', 'strip', 'viewport', 'icons']) {
+      for (const name of ['start', 'forest', 'strip', 'layout', 'icons']) {
         const call = canopy[name];
         canopy[name] = (...args) => {
           if (trace) trace.incoming.push({name, at:performance.now()});

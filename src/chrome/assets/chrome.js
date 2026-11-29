@@ -1934,7 +1934,16 @@ window.canopy = {
     syncLayer();
   },
   pageScale(value) { S.pageScale = value; renderPageScale(); if (S.popover?.kind === 'settings') refreshPopover(); },
-  viewport(height) { S.windowHeight = height; document.documentElement.style.setProperty('--window-height', `${height}px`); syncLayer(); },
+  layout(layout) {
+    S.windowHeight = layout.window[3];
+    const style = document.documentElement.style;
+    style.setProperty('--window-height', `${S.windowHeight}px`);
+    style.setProperty('--band-height', `${layout.band[3]}px`);
+    for (const [i, key] of ['x', 'y', 'width', 'height'].entries()) {
+      style.setProperty(`--page-${key}`, `${layout.content[i]}px`);
+    }
+    syncLayer();
+  },
   start(value, initial = false) {
     if (!S.frame || S.surface !== 'start') return;
     S.frame.start = value.start;

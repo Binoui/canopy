@@ -24,7 +24,8 @@ use wry::WebViewExtUnix;
 
 use crate::pages::{DismissCompletion, Pages};
 
-use super::{view, ChromeFrame, ChromeIntent, HtmlChrome, Inner, CHROME_HEIGHT};
+use super::{view, ChromeFrame, ChromeIntent, HtmlChrome, Inner};
+use crate::window_layout::WindowLayout;
 
 const WAITING_LIMIT: usize = 5;
 pub(super) const READ_LIMIT: usize = 8;
@@ -371,7 +372,7 @@ impl Inner {
             return;
         };
         let rows: Vec<_> = armed.choices.rows().collect();
-        let capture_layout = FilmLayout::of(self.size.get(), &rows, armed.choices.more_waiting);
+        let capture_layout = FilmLayout::of(self.layout.get(), &rows, armed.choices.more_waiting);
         let pictures = armed.pages.upgrade().map_or_else(HashMap::new, |pages| {
             rows.iter()
                 .map(|row| {
@@ -500,7 +501,7 @@ impl Inner {
                     json!("layout"),
                     json!({
                         "opening": opening.id.to_string(),
-                        "layout": FilmLayout::of(self.size.get(), &opening.rows, opening.more_waiting).value(),
+                        "layout": FilmLayout::of(self.layout.get(), &opening.rows, opening.more_waiting).value(),
                     }),
                 ],
             );
@@ -569,7 +570,7 @@ impl Inner {
             "opening": opening.id.to_string(),
             "selected": opening.selected.to_string(),
             "rows": rows,
-            "layout": FilmLayout::of(self.size.get(), &opening.rows, opening.more_waiting).value(),
+            "layout": FilmLayout::of(self.layout.get(), &opening.rows, opening.more_waiting).value(),
             "moreWaiting": opening.more_waiting,
         })]);
     }
@@ -687,26 +688,26 @@ const CARD_GAP: i32 = 10;
 const ROW_INSET: i32 = 6;
 
 impl FilmLayout {
-    fn of((width, height): (f64, f64), rows: &[Row], more_waiting: usize) -> Self {
-        let (w, h) = (width.round() as i32, height.round() as i32);
-        let page_h = (h - CHROME_HEIGHT as i32).max(1);
-        let picture_height = (f64::from(CARD_WIDTH * page_h) / f64::from(w.max(1)))
-            .round()
-            .clamp(56., 76.) as i32;
+    fn of(layout: WindowLayout, rows: &[Row], more_waiting: usize) -> Self {
+        let window = layout.window();
+        let content = layout.content();
+        let (w, h) = (window.width, window.height);
+        let aspect = f64::from(content.width) / f64::from(content.height);
+        let picture_height = (f64::from(CARD_WIDTH) / aspect).round().clamp(56., 76.) as i32;
         let row_h = picture_height + 36;
         let side = 16;
         let foot_h = 30;
         let foot_y = (h - 12 - foot_h).max(row_h);
         let row_y = foot_y - row_h;
-        let top = (CHROME_HEIGHT as i32).min(row_y.saturating_sub(36)).max(0);
+        let top = content.y.min(row_y.saturating_sub(36)).max(0);
         let caption_y = row_y - 34;
         let max_h = caption_y - top - 23;
         let max_w = (w - 2 * side).max(1);
         let stage = (max_h >= 96).then(|| {
-            let scale =
-                (f64::from(max_w) / f64::from(w.max(1))).min(f64::from(max_h) / f64::from(page_h));
-            let sw = (f64::from(w) * scale).round() as i32;
-            let sh = (f64::from(page_h) * scale).round() as i32;
+            let scale = (f64::from(max_w) / f64::from(content.width))
+                .min(f64::from(max_h) / f64::from(content.height));
+            let sw = (f64::from(content.width) * scale).round() as i32;
+            let sh = (f64::from(content.height) * scale).round() as i32;
             BoxPx((w - sw) / 2, top + 15 + (max_h - sh) / 2, sw, sh)
         });
         let mut x = ROW_INSET;
@@ -969,7 +970,8 @@ mod tests {
             kind: Kind::Read,
         }));
         for (w, h) in [(720, 800), (1240, 800), (1920, 800), (1240, 300)] {
-            let layout = FilmLayout::of((w.into(), h.into()), &rows, 3);
+            let window = crate::ui::standalone_layout(w, h);
+            let layout = FilmLayout::of(window, &rows, 3);
             let BoxPx(_, row_top, row_width, row_height) = layout.row;
             let BoxPx(_, caption_y, _, caption_h) = layout.caption;
             assert!(caption_y + caption_h <= row_top);
@@ -988,7 +990,7 @@ mod tests {
                 assert!(layout.stage.is_none());
             } else {
                 let BoxPx(x, y, sw, sh) = layout.stage.unwrap();
-                let ratio = f64::from(w) / (f64::from(h) - CHROME_HEIGHT);
+                let ratio = f64::from(window.content().width) / f64::from(window.content().height);
                 assert!((f64::from(sw) / f64::from(sh) - ratio).abs() < 0.01);
                 assert!(x >= 0 && x + sw <= w && y + sh <= caption_y);
             }

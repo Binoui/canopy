@@ -57,10 +57,8 @@ use crate::{
     },
     forest::ForestProjection,
     shortcuts::ShortcutSettings,
+    window_layout::WindowLayout,
 };
-
-/// The tab row and the resting strip.
-pub const CHROME_HEIGHT: f64 = 94.;
 
 const INDEX: &str = include_str!("assets/index.html");
 const CSS: &str = include_str!("assets/chrome.css");
@@ -303,7 +301,7 @@ struct Inner {
     ready: Cell<bool>,
     /// Calls made before the view loaded, replayed once it reports ready.
     queue: RefCell<Vec<String>>,
-    size: Cell<(f64, f64)>,
+    layout: Cell<WindowLayout>,
     /// How far down the view reaches, or `None` to cover the window.
     cover: Cell<Option<f64>>,
     paint_bottom: Cell<f64>,
@@ -324,15 +322,21 @@ struct Inner {
     /// The last palette results, so Enter runs exactly the row the view showed.
     palette: RefCell<Option<ShownPalette>>,
     workbench: RefCell<tree_view::Workbench>,
-    /// A page covers the window; the chrome and its toasts stay hidden.
-    fullscreen: Cell<bool>,
     pinch: gtk::GestureZoom,
 }
 
 impl HtmlChrome {
-    /// Adds the chrome view to `container`, above the page already in it.
     pub fn mount(container: &gtk::Fixed, favicons: Rc<Favicons>) -> Result<Self> {
-        Self::mount_inner(container, favicons, None, &ShortcutSettings::defaults())
+        use gtk::prelude::WidgetExt;
+        let layout =
+            crate::ui::standalone_layout(container.allocated_width(), container.allocated_height());
+        Self::mount_inner(
+            container,
+            favicons,
+            None,
+            &ShortcutSettings::defaults(),
+            layout,
+        )
     }
 
     pub(crate) fn mount_with_mail(
@@ -341,9 +345,10 @@ impl HtmlChrome {
         origin: Option<crate::mail::Origin>,
         data: &std::path::Path,
         shortcuts: &ShortcutSettings,
+        layout: WindowLayout,
     ) -> Result<Self> {
         let logos = origin.map(|origin| SenderLogos::new(origin, pages, data));
-        Self::mount_inner(container, pages.favicons(), logos, shortcuts)
+        Self::mount_inner(container, pages.favicons(), logos, shortcuts, layout)
     }
 
     fn mount_inner(
@@ -351,8 +356,10 @@ impl HtmlChrome {
         favicons: Rc<Favicons>,
         logos: Option<Rc<SenderLogos>>,
         shortcuts: &ShortcutSettings,
+        layout: WindowLayout,
     ) -> Result<Self> {
         use wry::WebViewBuilderExtUnix;
+        let band = layout.band();
 
         // Wry requires a Send + Sync handler, but WebKitGTK calls it on the GTK thread.
         let icons = Mutex::new(glib::thread_guard::ThreadGuard::new((
@@ -364,7 +371,12 @@ impl HtmlChrome {
         let pictures = Mutex::new(glib::thread_guard::ThreadGuard::new(slot.clone()));
         let view = WebViewBuilder::new()
             .with_transparent(true)
-            .with_bounds(rect(0., 0., 1., CHROME_HEIGHT))
+            .with_bounds(rect(
+                0.,
+                0.,
+                f64::from(band.width),
+                f64::from(band.height.max(1)),
+            ))
             .with_custom_protocol("canopy".into(), move |_, request| {
                 if request.uri().path().starts_with("/switcher-image/") {
                     let inner = pictures.lock().unwrap().get_ref().borrow().upgrade();
@@ -406,9 +418,9 @@ impl HtmlChrome {
             _logos: logos.clone(),
             ready: Cell::new(false),
             queue: RefCell::new(Vec::new()),
-            size: Cell::new((1., 1.)),
-            cover: Cell::new(Some(CHROME_HEIGHT)),
-            paint_bottom: Cell::new(CHROME_HEIGHT),
+            layout: Cell::new(layout),
+            cover: Cell::new(Some(0.)),
+            paint_bottom: Cell::new(0.),
             toast_rects: RefCell::new(Vec::new()),
             errors: RefCell::new(feedback::Errors::default()),
             waiting: RefCell::new(None),
@@ -423,7 +435,6 @@ impl HtmlChrome {
             palette_scope: Cell::new(None),
             palette: RefCell::new(None),
             workbench: RefCell::default(),
-            fullscreen: Cell::new(false),
             pinch,
         });
         {
@@ -444,6 +455,7 @@ impl HtmlChrome {
                     false
                 });
         }
+        inner.call("layout", &[view::page_geometry(layout)]);
         inner.call("shortcuts", &[view::shortcuts(shortcuts.presentation())]);
         pinch::connect(&inner);
         *slot.borrow_mut() = Rc::downgrade(&inner);
@@ -501,7 +513,7 @@ impl HtmlChrome {
         let mut value = view::frame(
             &frame,
             &inner.suggested.borrow(),
-            inner.size.get(),
+            inner.layout.get(),
             &inner.workbench.borrow(),
             view::Surfaces {
                 start: inner.start.get(),
@@ -519,17 +531,37 @@ impl HtmlChrome {
         inner.present_error();
     }
 
-    /// Follows the window: the page sits below `CHROME_HEIGHT`, the view on top.
+    /// Sizes a chrome view mounted without a page window.
     pub fn resize(&self, width: f64, height: f64) {
+        self.set_layout(crate::ui::standalone_layout(
+            width.round() as i32,
+            height.round() as i32,
+        ));
+    }
+
+    pub(crate) fn set_layout(&self, layout: WindowLayout) {
+        use gtk::prelude::WidgetExt;
+        use wry::WebViewExtUnix;
         let inner = &self.inner;
-        let previous = inner.size.replace((width, height));
+        let previous = inner.layout.replace(layout);
+        if previous.fullscreen() != layout.fullscreen() {
+            if layout.fullscreen() {
+                inner.finish_switcher(false);
+            }
+            inner.view.webview().set_visible(!layout.fullscreen());
+        }
         inner.apply_bounds();
-        inner.call("viewport", &[json!(height)]);
-        inner.relayout_switcher();
-        inner.present_error();
-        if previous.0 != width {
+        inner.call("layout", &[view::page_geometry(layout)]);
+        if previous.window() != layout.window() || previous.content() != layout.content() {
+            inner.relayout_switcher();
+            inner.present_error();
+        }
+        if previous.window().width != layout.window().width {
             if let Some(frame) = inner.frame.borrow().as_ref() {
-                inner.call("strip", &[view::strip(frame, width)]);
+                inner.call(
+                    "strip",
+                    &[view::strip(frame, f64::from(layout.window().width))],
+                );
             }
         }
     }
@@ -811,27 +843,6 @@ impl HtmlChrome {
         self.inner.present_error();
     }
 
-    /// Hides the chrome while a page is fullscreen, and brings it back after.
-    pub fn set_fullscreen(&self, on: bool) {
-        use gtk::prelude::WidgetExt;
-        use wry::WebViewExtUnix;
-        let inner = &self.inner;
-        if inner.fullscreen.replace(on) == on {
-            return;
-        }
-        if on {
-            inner.finish_switcher(false);
-        }
-        inner.view.webview().set_visible(!on);
-        if on {
-            if let Some(error) = inner.error_view.borrow().as_ref() {
-                error.bounds(inner.size.get(), false);
-            }
-        } else {
-            inner.apply_bounds();
-        }
-    }
-
     /// Puts the chrome back above the page, after the page moved or took focus.
     pub fn raise(&self) {
         self.inner.raise();
@@ -884,12 +895,24 @@ impl Inner {
     }
 
     fn apply_bounds(&self) {
-        let (width, height) = self.size.get();
+        let layout = self.layout.get();
+        if layout.fullscreen() {
+            self.raise();
+            return;
+        }
+        let band = f64::from(layout.band().height);
+        let (width, height) = (
+            f64::from(layout.window().width),
+            f64::from(layout.window().height),
+        );
         let height = if !self.toast_rects.borrow().is_empty() {
             height
         } else {
             self.cover.get().map_or(height, |cover| {
-                cover.max(self.paint_bottom.get()).min(height)
+                cover
+                    .max(self.paint_bottom.get())
+                    .max(band)
+                    .clamp(1., height)
             })
         };
         use gtk::prelude::WidgetExt;
@@ -912,7 +935,7 @@ impl Inner {
                     0,
                     0,
                     width.ceil() as i32,
-                    cover.ceil() as i32,
+                    cover.max(band).min(height).ceil() as i32,
                 ));
                 for r in self.toast_rects.borrow().iter() {
                     let _ = region
@@ -941,8 +964,7 @@ impl Inner {
             window.raise();
         }
         if let Some(error) = self.error_view.borrow().as_ref() {
-            let showing = self.errors.borrow().showing() && !self.fullscreen.get();
-            error.bounds(self.size.get(), showing);
+            self.place_error(error);
         }
     }
 
@@ -970,10 +992,18 @@ impl Inner {
             let _ = error.view.evaluate_script(&format!(
                 "canopy.present({}, {}, {})",
                 self.errors.borrow().value()["toast"],
-                self.size.get().0,
+                self.layout.get().content().width,
                 dark
             ));
         }
+    }
+
+    fn place_error(&self, error: &feedback::ErrorView) {
+        let layout = self.layout.get();
+        error.bounds(
+            layout.content(),
+            self.errors.borrow().showing() && !layout.fullscreen(),
+        );
     }
 
     fn errors_changed(&self) {
@@ -986,7 +1016,7 @@ impl Inner {
         self.call("errors", &[self.errors.borrow().value()]);
         self.present_error();
         if let Some(error) = self.error_view.borrow().as_ref() {
-            error.bounds(self.size.get(), self.errors.borrow().showing());
+            self.place_error(error);
         }
     }
 
@@ -1147,7 +1177,7 @@ impl Inner {
                     ));
                     *error.buttons.borrow_mut() =
                         serde_json::from_value(message["buttons"].clone())?;
-                    error.bounds(self.size.get(), self.errors.borrow().showing());
+                    self.place_error(error);
                 }
             }
             "errors" => {
@@ -1168,12 +1198,12 @@ impl Inner {
                         .into_iter()
                         .find(|surface| message["surfaces"][surface].as_bool() == Some(true)),
                 );
-                let cover = message["height"].as_f64().map(|h| h.max(CHROME_HEIGHT));
+                let cover = message["height"].as_f64();
                 let toast_rects =
                     serde_json::from_value::<Vec<[i32; 4]>>(message["toastRects"].clone())?;
                 let changed = *self.toast_rects.borrow() != toast_rects;
                 *self.toast_rects.borrow_mut() = toast_rects;
-                let paint_bottom = message["paintBottom"].as_f64().unwrap_or(CHROME_HEIGHT);
+                let paint_bottom = message["paintBottom"].as_f64().unwrap_or_default();
                 let paint_changed = self.paint_bottom.replace(paint_bottom) != paint_bottom;
                 if self.cover.replace(cover) != cover || changed || paint_changed {
                     self.apply_bounds();
@@ -1203,7 +1233,7 @@ impl Inner {
                         &[view::tree_view_value(
                             &frame.forest,
                             &state,
-                            self.size.get(),
+                            self.layout.get(),
                         )],
                     );
                 }
@@ -1374,7 +1404,7 @@ impl Inner {
                 view::frame(
                     frame,
                     &self.suggested.borrow(),
-                    self.size.get(),
+                    self.layout.get(),
                     &self.workbench.borrow(),
                     view::Surfaces {
                         start: true,

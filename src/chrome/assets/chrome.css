@@ -148,7 +148,7 @@ body[data-overlay="tree"] #pins .pin:not([aria-pressed="true"]) { visibility: hi
 .sheet-head > span { font-size: 11.5px; color: var(--muted); flex: 1; }
 .sheet-head .segmented { flex: none; margin: 0; }
 .sheet-head .segmented button { flex: none; padding: 3px 9px; }
-.sheet-body { max-height: calc(var(--window-height, 800px) - var(--header) - 52px - 42px - 48px); overflow: auto; }
+.sheet-body { max-height: calc(var(--page-height) - 42px - 48px); overflow: auto; }
 #tree-layer { position: relative; }
 #tree-edges { position: absolute; left: 0; top: 0; }
 #tree-edges path { fill: none; stroke: var(--line); stroke-width: 1.3; }
@@ -290,7 +290,7 @@ body[data-overlay="tree"] #pins .pin:not([aria-pressed="true"]) { visibility: hi
   overflow: hidden; background: var(--bg); border: 1px solid var(--border); border-radius: 13px;
   box-shadow: 0 1px 2px var(--shadow), 0 10px 30px var(--shadow);
 }
-.surface { position: absolute; left: 0; right: 0; top: calc(var(--header) + var(--rest)); bottom: 0; background: var(--bg); overflow: hidden; }
+.surface { position: absolute; left: 0; right: 0; top: var(--band-height); bottom: 0; background: var(--bg); overflow: hidden; }
 .dapple::before {
   content: ""; position: absolute; inset: 0; pointer-events: none;
   background:
@@ -434,7 +434,9 @@ body[data-overlay="tree"] #pins .pin:not([aria-pressed="true"]) { visibility: hi
 .tab-settle:hover::before { background: var(--hover); }
 .tab-settle svg { position: relative; }
 
-#form-return { position: absolute; inset: 94px 0 0; z-index: 100; }
+#form-return {
+  position: absolute; top: var(--page-y); left: var(--page-x); width: var(--page-width); height: var(--page-height); z-index: 100;
+}
 .form-return-box {
   position: absolute; left: 50%; top: 30%; transform: translate(-50%, -50%);
   width: 470px; max-width: calc(100% - 40px); padding: 20px;
