@@ -212,7 +212,10 @@ fn main() -> Result<()> {
     }
     key("Escape")?;
     ui.pages.go(canopy::pages::Go::Tree(trees[3]))?;
-    settle(&ui)?;
+    wait("checkpoint tree committed", || {
+        ui.snapshot().is_ok_and(|s| s.current == Some(ids[3]))
+            && !ui.pages.selected_page().native.is_loading()
+    })?;
     ui.pages.selected_page().navigate(
         url::Url::parse(&format!("http://fixture.localhost:{port}/checkpoint-child"))?,
         canopy::browser::NavigationTarget::ChildOf(ids[3]),
