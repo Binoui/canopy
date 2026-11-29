@@ -191,10 +191,11 @@ fn main() -> Result<()> {
     );
     key("ctrl+k")?;
     wait("palette focused", || visible(&ui, "#palette"))?;
-    click_chrome(&ui, "#zoom-pin")?;
-    wait("palette replaced by workbench", || {
-        visible(&ui, "#tree-sheet")
-    })?;
+    key("ctrl+shift+e")?;
+    wait(
+        "Show the tree replaces the palette and focuses Current",
+        || !visible(&ui, "#palette") && chrome_focused(&ui, "#tree-column [aria-current=page]"),
+    )?;
     key("Escape")?;
     wait("hidden palette cannot keep focus", || {
         ui.pages.selected_page().native.has_focus()

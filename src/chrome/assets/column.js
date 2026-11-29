@@ -56,7 +56,7 @@ const CanopyColumn = {
         : '';
       const closed = row.kind === 'putAway';
       const reopen = closed ? `<span class="column-reopen">${row.count ? `+${row.count} ` : ''}reopen</span>` : '';
-      const drag = `data-drop-page="${row.page}"${row.page === tree.tree ? '' : ` draggable="true" data-drag-source="${row.page}"`}`;
+      const drag = `data-drop-page="${row.page}" draggable="true" data-drag-source="${row.page}"`;
       const head = pages.get(row.id);
       const dismiss = head.face.state === 'queued';
       const closeVerb = dismiss ? 'Dismiss' : 'Put away';

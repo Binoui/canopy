@@ -2365,18 +2365,17 @@ impl Pages {
             self.end_hold();
             return Ok(());
         }
+        let snapshot = self.read(Browser::snapshot)?;
+        let Some(visit) = snapshot.visits.iter().find(|visit| visit.id == head) else {
+            return Ok(());
+        };
         let result = self.browser.borrow_mut().put_away_branches(&[head])?;
         let Some(result) = result else { return Ok(()) };
-        let (name, reopen) = self.read(|b| -> Result<_> {
-            let snapshot = b.snapshot()?;
-            Ok((
-                b.visit(head)?.label().to_owned(),
-                snapshot
-                    .current
-                    .filter(|id| result.affected.contains(id))
-                    .unwrap_or(head),
-            ))
-        })?;
+        let name = visit.label();
+        let reopen = snapshot
+            .current
+            .filter(|id| result.affected.contains(id))
+            .unwrap_or(head);
         self.finish_put_away(result, Some(reopen), format!("Put away ‘{name}’"))
     }
 
