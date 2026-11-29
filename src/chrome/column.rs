@@ -15,6 +15,13 @@ pub(super) struct ColumnNode {
     pub(super) depth: usize,
     pub(super) shown_rank: Option<u32>,
     pub(super) children: Vec<VisitId>,
+    pub(super) put_away: Vec<PutAwayHead>,
+}
+
+pub(super) struct PutAwayHead {
+    pub(super) id: VisitId,
+    pub(super) depth: usize,
+    pub(super) descendants: usize,
 }
 
 impl ColumnTree {
@@ -30,6 +37,13 @@ impl ColumnTree {
         let mut ranks = Vec::new();
         while let Some((id, parent, depth)) = stack.pop() {
             if forest.is_settled(id) {
+                if let Some(parent) = parent {
+                    nodes[parent].put_away.push(PutAwayHead {
+                        id,
+                        depth,
+                        descendants: count_descendants(forest, id),
+                    });
+                }
                 continue;
             }
             let visit = forest.visit(id).unwrap();
@@ -43,6 +57,7 @@ impl ColumnTree {
                     depth,
                     shown_rank: None,
                     children: Vec::new(),
+                    put_away: Vec::new(),
                 });
                 if let Some(rank) = shown.last_shown(id) {
                     ranks.push((rank, index));
@@ -67,6 +82,20 @@ impl ColumnTree {
     }
 }
 
+fn count_descendants(forest: &ForestProjection, id: VisitId) -> usize {
+    let mut stack = forest.children(id).to_vec();
+    let mut count = 0;
+    while let Some(child) = stack.pop() {
+        count += usize::from(
+            forest
+                .visit(child)
+                .is_some_and(|visit| visit.dismissed_at.is_none()),
+        );
+        stack.extend_from_slice(forest.children(child));
+    }
+    count
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,7 +103,7 @@ mod tests {
 
     #[test]
     fn slice_keeps_creation_order_through_dismissed_ancestors_and_stops_at_put_away_heads() {
-        let ids: [VisitId; 8] =
+        let ids: [VisitId; 10] =
             std::array::from_fn(|i| ulid::Ulid::from(i as u128 + 1).to_string().parse().unwrap());
         let visits = [
             (None, true, false),
@@ -85,6 +114,8 @@ mod tests {
             (Some(3), false, false),
             (Some(4), false, false),
             (Some(0), false, false),
+            (Some(5), true, false),
+            (Some(1), false, true),
         ]
         .into_iter()
         .enumerate()
@@ -143,7 +174,16 @@ mod tests {
         assert_eq!(column.nodes[1].children, [ids[6]]);
         assert!(
             column.nodes[3].children.is_empty(),
-            "put away heads and descendants are absent"
+            "put away heads and descendants have no regular row"
         );
+        let heads = |row: usize| {
+            column.nodes[row]
+                .put_away
+                .iter()
+                .map(|head| (head.id, head.depth, head.descendants))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(heads(0), [(ids[9], 2, 0)]);
+        assert_eq!(heads(3), [(ids[3], 2, 1)]);
     }
 }

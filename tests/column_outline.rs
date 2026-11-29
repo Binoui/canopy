@@ -7,8 +7,8 @@ fn outline(tree: &Value, budget: usize, opened: &[&str], earlier: bool) -> Value
     let context = Context::new();
     context.evaluate(include_str!("../src/chrome/assets/column-outline.js"));
     let value = context.evaluate(&format!(
-        "CanopyColumnOutline.outline({tree}, {budget}, {{ branches: new Set({}), earlier: {earlier} }})",
-        json!(opened)
+        "CanopyColumnOutline.outline({tree}, {budget}, {{ branches: new Set({}), earlier: {earlier}, away: new Set({}) }})",
+        json!(opened), tree["openedAway"]
     ));
     if let Some(error) = context.exception() {
         panic!("{}", error.message().unwrap_or_default());
@@ -198,4 +198,48 @@ fn earlier_fold_counts_its_branches_and_preserves_recent_path_pages() {
     }
     let rows = outline(&tree, 9, &[], true);
     assert_eq!(&ids(&rows)[..6], ["root", "a", "b", "c", "d", "e"]);
+}
+
+#[test]
+fn put_away_groups_follow_their_child_rows_and_open_in_creation_order() {
+    let mut tree = json!({"tree":"root", "here":"here", "nodes":[
+        page("root", &["old","here"], None),
+        page("old", &["leaf"], None),
+        page("leaf", &[], None),
+        page("here", &[], Some(0)),
+    ]});
+    tree["nodes"][1]["putAway"] = json!([
+        {"id": "first", "descendants": 2}, {"id": "second", "descendants": 0}
+    ]);
+    tree["nodes"][0]["putAway"] = json!([{"id": "another", "descendants": 0}]);
+
+    let rows = outline(&tree, 6, &[], false);
+    assert_eq!(
+        ids(&rows),
+        ["root", "old", "leaf", "away:old", "here", "away:root"]
+    );
+    assert_eq!(rows[3]["count"], 4);
+    assert_eq!(rows[5]["count"], 1);
+
+    let folded = outline(&tree, 4, &[], false);
+    assert_eq!(ids(&folded), ["root", "old", "here", "away:root"]);
+    assert_eq!(folded[1]["count"], 1);
+
+    tree["openedAway"] = json!(["old"]);
+    let expanded = outline(&tree, 4, &[], false);
+    assert_eq!(
+        ids(&expanded),
+        [
+            "root",
+            "old",
+            "leaf",
+            "first",
+            "second",
+            "here",
+            "away:root"
+        ]
+    );
+    assert_eq!(expanded[3]["kind"], "putAway");
+    assert_eq!(expanded[3]["count"], 2);
+    assert_eq!(expanded[4]["count"], 0);
 }

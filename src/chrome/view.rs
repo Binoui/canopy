@@ -340,27 +340,45 @@ pub(super) fn column_value(frame: &ChromeFrame, column: Option<&ColumnTree>) -> 
     for file in &frame.files {
         *has_files.entry(file.download.visit).or_insert(false) |= !file.missing;
     }
+    let face = |id, put_away| {
+        let visit = frame.forest.visit(id).unwrap();
+        let mut face = page_face(frame, visit);
+        if put_away {
+            face["state"] = json!("putAway");
+        } else if visit.dismissed_at.is_some() {
+            face["state"] = json!("dismissed");
+        }
+        face["live"] = json!(frame.live.contains(&id));
+        face["files"] = json!(match has_files.get(&id) {
+            None => "none",
+            Some(true) => "present",
+            Some(false) => "missing",
+        });
+        face
+    };
     let nodes: Vec<_> = column
         .nodes
         .iter()
         .map(|node| {
-            let visit = frame.forest.visit(node.id).unwrap();
-            let mut face = page_face(frame, visit);
-            if visit.dismissed_at.is_some() {
-                face["state"] = json!("dismissed");
-            }
-            face["live"] = json!(frame.live.contains(&node.id));
-            face["files"] = json!(match has_files.get(&node.id) {
-                None => "none",
-                Some(true) => "present",
-                Some(false) => "missing",
-            });
+            let put_away: Vec<_> = node
+                .put_away
+                .iter()
+                .map(|head| {
+                    json!({
+                        "id": head.id.to_string(),
+                        "depth": head.depth,
+                        "descendants": head.descendants,
+                        "face": face(head.id, true),
+                    })
+                })
+                .collect();
             json!({
                 "id": node.id.to_string(),
                 "depth": node.depth,
                 "shownRank": node.shown_rank,
                 "children": node.children.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                "face": face,
+                "putAway": put_away,
+                "face": face(node.id, false),
             })
         })
         .collect();
