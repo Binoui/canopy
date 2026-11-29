@@ -148,6 +148,25 @@
 .column-heading button:hover:not(:disabled) { color: var(--text); background: var(--hover); }
 .column-heading button:disabled { opacity: .5; cursor: default; }
 :root:not(.dark) .column-tidy:disabled { opacity: .85; }
+#column-tidy-preview {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: 34px;
+  inset-inline-end: 10px;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--tile);
+  font-size: 11px;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+.column-heading:has(.column-tidy:is(:hover, :focus-visible)) + #column-tidy-preview {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity .1s .45s;
+}
 .column-away-all { margin-inline-start: auto; }
 .column-away-all[hidden] + .column-tidy { margin-inline-start: auto; }
 .column-away, .column-closed { color: var(--muted); }

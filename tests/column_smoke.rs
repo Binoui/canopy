@@ -751,9 +751,11 @@ fn actions(ui: &Ui, base: &str) -> Result<()> {
         },
     )?;
     assert!(visible(ui, &format!("{} .pending-dot", column_page(kept))));
-    check(
-        attribute(ui, ".column-tidy", "title")? == "Put away 3 pages",
+    hover_chrome(ui, ".column-tidy")?;
+    let caption = "#column-tidy-preview";
+    wait(
         "Tidy previews the same three pages it then puts away",
+        || visible(ui, caption) && text(ui, caption) == "Put away 3 pages",
     )?;
     click_chrome(ui, ".column-tidy")?;
     wait(
@@ -765,6 +767,10 @@ fn actions(ui: &Ui, base: &str) -> Result<()> {
                 && visible(ui, ".column-tidy:disabled")
                 && text(ui, "#toast").contains("Put away 3 pages")
         },
+    )?;
+    check(
+        visible(ui, caption) && text(ui, caption) == "Put away 0 pages",
+        "the Tidy tooltip updates while the pointer stays in place",
     )?;
     assert!(mark(ui, kept).is_none() && mark(ui, playing).is_none());
     assert_eq!(ui.snapshot()?.current, Some(here));

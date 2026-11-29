@@ -6,6 +6,7 @@ const CanopyColumn = {
     const size = heading.querySelector('b');
     const awayAll = heading.querySelector('.column-away-all');
     const tidy = heading.querySelector('.column-tidy');
+    const tidyPreview = root.querySelector('#column-tidy-preview');
     const viewport = root.querySelector('.column-rows');
     const openedBranches = new Set();
     const openedEarlier = new Set();
@@ -80,7 +81,7 @@ const CanopyColumn = {
       awayAll.setAttribute('aria-expanded', String(awayParents.length > 0 && awayParents.every(node => openedAway.has(node.id))));
       const pages = tree.tidyPages;
       tidy.disabled = pages === 0;
-      tidy.title = `Put away ${pages} ${pages === 1 ? 'page' : 'pages'}`;
+      tidyPreview.textContent = `Put away ${pages} ${pages === 1 ? 'page' : 'pages'}`;
     }
 
     const currentButton = () => viewport.querySelector('[aria-current="page"]');
