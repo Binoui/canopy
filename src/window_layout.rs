@@ -13,6 +13,23 @@ pub enum ColumnRest {
 }
 
 impl ColumnRest {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "hidden" => Some(Self::Hidden),
+            "rail" => Some(Self::Rail),
+            "open" => Some(Self::Open),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Hidden => "hidden",
+            Self::Rail => "rail",
+            Self::Open => "open",
+        }
+    }
+
     fn inset(self) -> i32 {
         match self {
             Self::Hidden => 0,
@@ -34,6 +51,17 @@ pub(crate) enum ColumnPlacement {
 }
 
 impl ColumnPlacement {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Unavailable(_) | Self::Fullscreen(_) => "unavailable",
+            Self::Hidden => "hidden",
+            Self::HiddenOverlay => "hiddenOverlay",
+            Self::Rail => "rail",
+            Self::RailOverlay => "railOverlay",
+            Self::Docked => "docked",
+        }
+    }
+
     pub(crate) fn rest(self) -> ColumnRest {
         match self {
             Self::Unavailable(rest) | Self::Fullscreen(rest) => rest,
@@ -139,6 +167,10 @@ impl WindowLayout {
 
     pub(crate) fn column(self) -> Option<Rect> {
         self.column
+    }
+
+    pub(crate) fn placement(self) -> ColumnPlacement {
+        self.placement
     }
 
     pub(crate) fn fullscreen(self) -> bool {

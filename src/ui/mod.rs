@@ -1,5 +1,6 @@
 mod appearance;
 mod canopy_layout;
+mod column;
 mod logins;
 mod mail_popup;
 mod save_watch;
@@ -26,8 +27,12 @@ use crate::{
     logins::{Login, LoginProvider, SavedLogin},
     pages::{DownloadEvent, FindAction, FindTarget, Go, PageEvent, Pages},
     shortcuts::{is_modifier_key, EditorKey, EditorUpdate, KeyCombo, Shortcut, ShortcutSettings},
-    window_layout::{ColumnPlacement, ColumnRest, LayoutStamp, Size, WindowLayout},
+    window_layout::{ColumnPlacement, LayoutStamp, Size, WindowLayout},
 };
+
+pub use crate::window_layout::ColumnRest;
+pub use column::ColumnIntent;
+use column::WindowColumn;
 
 pub struct Ui {
     pub window: gtk::Window,
@@ -38,6 +43,7 @@ pub struct Ui {
     desktop: Rc<appearance::Desktop>,
     canopy_layout: canopy_layout::Setting,
     mail_popup: mail_popup::Setting,
+    column: RefCell<WindowColumn>,
     layout: Cell<WindowLayout>,
     layout_id: Cell<u64>,
     refresh_scheduled: Cell<bool>,
@@ -86,7 +92,14 @@ impl Ui {
         let fixed = crate::pages::stack::Stack::fixed();
         scroller.add(&fixed);
         window.add(&scroller);
-        let layout = standalone_layout(fixed.allocated_width(), fixed.allocated_height());
+        let column = WindowColumn::load(data_dir);
+        let layout = WindowLayout::new(
+            Size {
+                width: fixed.allocated_width(),
+                height: fixed.allocated_height(),
+            },
+            ColumnPlacement::Unavailable(column.rest()),
+        );
         let pages = Pages::mount_in_window(&fixed, browser, data_dir, layout)?;
         let mail_origin = crate::mail::Origin::configured();
         let (shortcuts, shortcuts_problem) = ShortcutSettings::load(data_dir);
@@ -143,6 +156,7 @@ impl Ui {
                 window,
                 pages,
                 chrome,
+                column: RefCell::new(column),
                 layout: Cell::new(layout),
                 layout_id: Cell::new(0),
                 refresh_scheduled: Cell::new(false),
@@ -326,9 +340,9 @@ impl Ui {
 
     fn apply_window_layout(&self, size: Size) {
         let placement = if self.pages.is_fullscreen() {
-            ColumnPlacement::Fullscreen(ColumnRest::Rail)
+            ColumnPlacement::Fullscreen(self.column.borrow().rest())
         } else {
-            ColumnPlacement::Unavailable(ColumnRest::Rail)
+            ColumnPlacement::Unavailable(self.column.borrow().rest())
         };
         let layout = WindowLayout::new(size, placement);
         if self.layout.replace(layout) != layout {
@@ -768,6 +782,14 @@ impl ChromeHost for Ui {
     fn dispatch(&self, intent: ChromeIntent) {
         let Some(ui) = self.me.upgrade() else { return };
         match intent {
+            ChromeIntent::Column(ColumnIntent::SetRest(rest)) => {
+                let saved = self.column.borrow_mut().set_rest(rest);
+                if saved.is_ok() {
+                    self.apply_window_layout(self.layout.get().window().size());
+                }
+                self.report(saved);
+                return;
+            }
             ChromeIntent::Shortcuts(intent) => {
                 if !self.pages.is_fullscreen() && !self.pages.has_form_return() {
                     let update = self.shortcuts.borrow_mut().editor_input(intent);
@@ -836,7 +858,8 @@ impl ChromeHost for Ui {
             self.schedule_refresh();
         }
         let result = match intent {
-            ChromeIntent::Shortcuts(_)
+            ChromeIntent::Column(_)
+            | ChromeIntent::Shortcuts(_)
             | ChromeIntent::AnswerFormReturn { .. }
             | ChromeIntent::Mail(_)
             | ChromeIntent::MailOpened

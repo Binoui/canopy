@@ -159,6 +159,7 @@ pub enum ChromeIntent {
     SetLater(VisitId, bool),
     DropLater(VisitId),
     ShowColumn,
+    Column(crate::ui::ColumnIntent),
     SettleBranch(VisitId),
     MoveBranch {
         head: VisitId,
@@ -1509,6 +1510,9 @@ impl Inner {
             "drop-later" => ChromeIntent::DropLater(id("id")?),
             "set-kept" => ChromeIntent::SetLater(id("id")?, message["kept"].as_bool()?),
             "show-column" => ChromeIntent::ShowColumn,
+            "set-column-rest" => ChromeIntent::Column(crate::ui::ColumnIntent::SetRest(
+                crate::ui::ColumnRest::parse(message["rest"].as_str()?)?,
+            )),
             "keep-for-later" => ChromeIntent::SetLater(id("id")?, true),
             "remove-dot" => ChromeIntent::SetLater(id("id")?, false),
             "settle-branch" => ChromeIntent::SettleBranch(id("id")?),

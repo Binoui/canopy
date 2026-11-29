@@ -192,6 +192,12 @@ pub(super) fn layout_value(layout: WindowLayout, stamp: LayoutStamp) -> Value {
         "window": rect(layout.window()),
         "band": rect(layout.band()),
         "content": rect(layout.content()),
+        "column": {
+            "rest": layout.placement().rest().as_str(),
+            "placement": layout.placement().name(),
+            "rect": layout.column().map(rect),
+            "session": stamp.rail_session.to_string(),
+        }
     })
 }
 
