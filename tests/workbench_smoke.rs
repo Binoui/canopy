@@ -98,6 +98,7 @@ fn main() -> Result<()> {
         [trees[0].2.to_string()],
     )?;
     drop(db);
+    Browser::open(&db_path)?.set_later(trees[1].1[2], true)?;
     thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
             let mut request = [0; 4096];
@@ -199,6 +200,7 @@ fn main() -> Result<()> {
         ui.pages.selected_page().native.has_focus()
     })?;
     println!("PASS 4. Mouse trigger and hidden palette return focus to page; Page Down scrolls.");
+    let kept_dot = format!("#tree-list [data-id='{}'] .pending-dot", ids[2]);
     for theme in ["dark", "light"] {
         let waiting = if theme == "dark" { ids[6] } else { ids[7] };
         chrome(&ui, &format!("intent('theme', {{mode:'{theme}'}})"))?;
@@ -246,10 +248,25 @@ fn main() -> Result<()> {
         wait("filter cleared", || {
             chrome(&ui, "S.frame.treeView.query").is_ok_and(|v| v == "")
         })?;
+        let kept_before = visible(&ui, &kept_dot);
         click_chrome(&ui, "#tree-waiting")?;
         wait("waiting filter", || {
             chrome(&ui, "S.frame.treeView.waitingOnly").is_ok_and(|v| v == true)
         })?;
+        if theme == "dark" {
+            assert_eq!(
+                (
+                    text(&ui, "#tree-detail"),
+                    kept_before,
+                    visible(&ui, &kept_dot)
+                ),
+                ("17 pages · 13 waiting".to_owned(), true, true),
+                "the sheet counts the kept page and shows its dot with and without Waiting only"
+            );
+            println!(
+                "PASS the zoomed tree counts and marks a kept page, including under Waiting only."
+            );
+        }
         capture(&shots, "waiting", theme)?;
         chrome(&ui, &format!("(focusTree('{}'),true)", waiting))?;
         key("shift+F10")?;

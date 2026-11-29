@@ -95,7 +95,7 @@ pub(crate) fn workbench(forest: &ForestProjection, state: &Workbench) -> Option<
                 || super::view::short_host(&v.url)
                     .to_lowercase()
                     .contains(&query))
-                && (!state.waiting_only || forest.is_waiting(row.id)))
+                && (!state.waiting_only || forest.dot(row.id).is_some()))
                 || admitted.contains(&row.id)
             {
                 admitted.insert(row.id);

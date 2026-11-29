@@ -197,7 +197,7 @@ pub(crate) fn tree_view_value(
         "title": tree.title,
         "query": state.query, "waitingOnly": state.waiting_only,
         "overflows": view.width > viewport.0 || view.height > viewport.1 - (super::CHROME_HEIGHT - graph::REST_HEIGHT) - 52. - 42. - 48.,
-        "detail": format!("{} · {} waiting", plural(tree.page_count, "page"), forest.pending_descendant_count(tree.id.root()).unwrap_or(0) + usize::from(forest.is_waiting(tree.id.root()))),
+        "detail": format!("{} · {} waiting", plural(tree.page_count, "page"), tree.dot_count),
         "width": view.width, "height": view.height,
         "tiles": view.tiles.iter().map(|t| json!({"id": t.id.to_string(), "x": t.rect.x, "y": t.rect.y, "w": t.rect.w, "s": t.rect.s, "path": t.on_path})).collect::<Vec<_>>(),
         "edges": view.edges.iter().map(|e| json!({"from": e.from.to_string(), "to": e.to.to_string(), "kind": match e.kind { EdgeKind::Path => "path", EdgeKind::Pending => "pending", EdgeKind::Plain => "plain" }, "c": e.curve})).collect::<Vec<_>>(),
@@ -223,7 +223,8 @@ pub(crate) fn tree_view_value(
             let mut stack = if folded { vec![r.id] } else { Vec::new() };
             while let Some(id) = stack.pop() {
                 let v = forest.visit(id).unwrap();
-                waiting += usize::from(v.state == VisitState::Queued && v.dismissed_at.is_none() && (settled || !forest.is_settled(id)));
+                waiting += usize::from(forest.dot(id).is_some()
+                    || (settled && v.state == VisitState::Queued && v.dismissed_at.is_none()));
                 stack.extend(forest.children(id));
             }
             json!({"id": r.id.to_string(), "depth": r.depth, "level": forest.path(r.id).len(), "path": r.on_path,

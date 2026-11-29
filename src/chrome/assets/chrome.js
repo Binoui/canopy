@@ -157,11 +157,10 @@ const visitFav = (v, size) => fav(v.url, waitState(v) !== 'unloaded', size);
 /// A page playing sound wears a speaker on its icon wherever the icon is drawn.
 const playingMark = (on) => on ? `<i class="playing-mark" aria-hidden="true">${icon('sound')}</i>` : '';
 const playingFav = (html, on) => on ? `<span class="mk">${html}${playingMark(true)}</span>` : html;
-const markedFav = (v, size, live = v.live, showKept = true) => {
-  const dot = v.dot === 'queued' || (showKept && v.dot === 'kept');
+const markedFav = (v, size, live = v.live) => {
   return `<span class="mk">${visitFav(v, size)}`
     + (live ? '<i class="live-dot"></i>' : '') + playingMark(v.playing)
-    + (dot ? `<i class="pending-dot${v.loaded ? ' loaded' : ''}"></i>` : '') + '</span>';
+    + (v.dot ? `<i class="pending-dot${v.loaded ? ' loaded' : ''}"></i>` : '') + '</span>';
 };
 
 // ---------- timers and layers, as the GTK chrome's presentation state machine ----------
@@ -1990,7 +1989,7 @@ function renderSheet(reveal) {
       el.style.cssText = tile
         ? `left:${item.x-item.w/2}px;top:${item.y-item.s/2}px;width:${item.w}px;height:${item.s}px`
         : `padding-left:${8+r.depth*22}px`;
-      const html = `<span data-fold="${r.branch ? item.id : ''}" class="tree-fold">${r.branch ? (r.folded ? '▸' : '▾') : ''}</span>${markedFav(v, 16, v.live, false)}<span class="${tile ? 't' : 'grow'}">${esc(tile ? r.tileTitle : r.title)}${r.summary ? `<small>${esc(r.summary)}</small>` : ''}</span>${!tile ? `<span class="menu-detail">${esc(v.dot === 'queued' ? v.detail : v.when)}${v.live ? ' · Still open' : ''}</span>` : ''}`;
+      const html = `<span data-fold="${r.branch ? item.id : ''}" class="tree-fold">${r.branch ? (r.folded ? '▸' : '▾') : ''}</span>${markedFav(v, 16)}<span class="${tile ? 't' : 'grow'}">${esc(tile ? r.tileTitle : r.title)}${r.summary ? `<small>${esc(r.summary)}</small>` : ''}</span>${!tile ? `<span class="menu-detail">${esc(v.dot === 'queued' ? v.detail : v.when)}${v.live ? ' · Still open' : ''}</span>` : ''}`;
       if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
       if (el !== cursor) container.insertBefore(el, cursor);
       cursor = el.nextElementSibling;
