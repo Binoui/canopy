@@ -1479,6 +1479,7 @@ function helpDrawing(kind) {
   if (kind === 'waiting') return markedFav({ ...page, dot: 'queued' }, 16);
   if (kind === 'unread') return markedFav({ ...page, dot: 'queued', loaded: true }, 16);
   if (kind === 'live') return markedFav({ ...page, live: true }, 16);
+  if (kind === 'column') return icon('column');
   if (kind === 'menu') return icon('file');
   if (kind === 'settle') return icon('close');
   return miniHtml({ w: 62, h: 22, s: 14, cut: false,
