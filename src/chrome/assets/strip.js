@@ -12,12 +12,11 @@ const CanopyStrip = {
     const named = (text) => `<span class="strip-name">${esc(text)}</span>`;
     const count = (key, length, label, pulsing = false) => length ? `<button class="strip-count${pulsing ? ' waiting-pulse' : ''}" data-key="${key}" data-strip-action="show-column" style="--digits:${String(length).length}" title="${esc(label)}" aria-label="${esc(label)}">+${length}</button>` : '';
 
-    function tab(id, role, hasName = true, historyTitle = null, pulsing = false) {
+    function tab(id, role, { label, hasName = true, historyTitle = null, pulsing = false } = {}) {
       const page = frame.pages[id];
       if (!page) return '';
       const key = historyTitle == null ? id : 'history-back';
       const title = historyTitle ?? page.title;
-      const label = historyTitle ?? page.shortName;
       const selected = role === 'current';
       const later = role === 'later';
       const state = page.state === 'kept' ? ', kept for later' : page.state === 'queued' ? ', waiting' : '';
@@ -26,7 +25,7 @@ const CanopyStrip = {
       const spoken = `${direction}${title}${state}${audio}`;
       const chevron = '<span class="strip-chevron" aria-hidden="true">' + icon('chevron') + '</span>';
       const content = (role === 'previous' ? chevron : '') + pageIcon(page)
-        + (selected ? `<span class="strip-current-text">${named(title)}<span class="strip-site">${esc(page.site)}</span></span>` : hasName ? named(label) : '')
+        + (selected ? `<span class="strip-current-text">${named(title)}<span class="strip-site">${esc(page.site)}</span></span>` : hasName ? named(label ?? page.shortName) : '')
         + (role === 'next' ? chevron : '');
       return `<div data-key="${key}" class="strip-tab strip-${role}${hasName ? '' : ' icon-only'}${page.playing ? ' playing' : ''}" data-page="${id}" data-role="${role}" data-drop-page="${id}">
         <button data-key="page" class="strip-page${pulsing ? ' waiting-pulse' : ''}" data-strip-tab data-id="${id}" data-page-menu="${id}" aria-label="${esc(spoken)}"${selected ? ' aria-current="page"' : ' tabindex="-1"'}${later ? ' draggable="true" data-drag-source="' + id + '"' : ''}>${content}</button>
@@ -83,15 +82,29 @@ const CanopyStrip = {
         html += `<button id="column-toggle" data-key="column" data-strip-action="toggle-hidden-column" aria-label="Show the tree" aria-controls="tree-column" aria-expanded="${column.placement === 'hiddenOverlay'}" title="Show the tree">${icon('column')}</button>`;
       }
       if (steps) {
-        if (steps.previous) html += tab(steps.previous, 'previous', true, steps.previousTitle);
+        const visibleLater = pages.slice(0, fit.visible);
+        const nameCounts = new Map();
+        const countName = name => nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+        countName(frame.pages[steps.current].title);
+        if (steps.previous) countName(steps.previousTitle ?? frame.pages[steps.previous].shortName);
+        if (steps.next) countName(frame.pages[steps.next.id].shortName);
+        for (const id of visibleLater.slice(0, fit.named)) countName(frame.pages[id].shortName);
+        const label = (id, historyTitle) => {
+          const page = frame.pages[id];
+          const name = historyTitle ?? page.shortName;
+          return nameCounts.get(name) > 1 ? historyTitle ?? page.title : name;
+        };
+        if (steps.previous) html += tab(steps.previous, 'previous', {
+          label: label(steps.previous, steps.previousTitle), historyTitle: steps.previousTitle,
+        });
         html += tab(steps.current, 'current');
         if (steps.next) {
-          html += tab(steps.next.id, 'next');
+          html += tab(steps.next.id, 'next', { label: label(steps.next.id) });
           html += count('other-read', steps.next.otherRead, `${steps.next.otherRead} other read ${steps.next.otherRead === 1 ? 'page' : 'pages'} · Click to show the tree`);
         }
-        for (const [i, id] of pages.slice(0, fit.visible).entries()) {
+        for (const [i, id] of visibleLater.entries()) {
           if (i > 0 && i === later.below.length) html += '<i class="strip-divider" data-key="divider" aria-hidden="true"></i>';
-          html += tab(id, 'later', i < fit.named, null, pulses.has(id));
+          html += tab(id, 'later', { label: label(id), hasName: i < fit.named, pulsing: pulses.has(id) });
         }
         const hidden = pages.length - fit.visible;
         html += count('more-later', hidden, `${hidden} more Later ${hidden === 1 ? 'page' : 'pages'} · Click to show the tree`, pulses.has('more-later'));
