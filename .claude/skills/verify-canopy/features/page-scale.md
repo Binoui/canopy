@@ -25,8 +25,8 @@ Preconditions:
 
 1. Run `$V key ctrl+equal` three times, then `$V shot scale-150-dark`. The header reads 150%, and the page is larger while chrome stays the same size.
 2. Run `$V db "SELECT origin,percent FROM site_page_scale" scale-policy`. The displayed site's row reads 150.
-3. Run `$V key ctrl+1`, then `$V key ctrl+2`. The same site retains its size; a different site starts at 100% with no badge.
-4. Return with `$V key ctrl+1`. Run `$V quit`, `$V start`, then `$V shot scale-restart`. The page still reads 150%.
+3. Follow a numbered link on the Tokio page. The child is on the same site and keeps 150%. Press Ctrl+2 to switch to a different site, which starts at 100% with no badge.
+4. Return with `$V key ctrl+3`. Run `$V quit`, `$V start`, then `$V shot scale-restart`. The page still reads 150%.
 5. Run `$V keydown Control_L`, `$V wheel 644 500 down`, then `$V keyup Control_L`. The badge changes once, to 125%. Repeat with the wheel going up to return to 150%.
 6. Take a screenshot to locate the percentage button, then run `$V click X Y`, `$V shot scale-reset`, and `$V db "SELECT origin,percent FROM site_page_scale" scale-reset-policy`. The badge disappears and the site's row is removed.
 7. In Settings, choose Light and repeat the increase and reset captures. Switch back to Dark and repeat. Both themes keep the header legible.

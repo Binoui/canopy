@@ -13,7 +13,8 @@ The column shows pages in their tree order. A slim rail expands on hover. You ca
 ## How to get to it (user POV)
 
 - Open **Settings → Column** and choose **Hidden**, **Rail**, or **Open**.
-- Hover over the rail, use the Hidden mode toggle, or choose either strip **+N**.
+- Hover over the rail, use the Hidden mode toggle at `22 68`, or choose either strip **+N**.
+- Press Ctrl+Shift+E (**Show the tree**) to focus the current row in any rest mode.
 - Open a page by clicking its row. Click a folded branch's **+N** to unfold it.
 
 ## Driving it with canopy-verify
@@ -37,7 +38,7 @@ Preconditions:
 2. Put the branch away again. Expand **N put away** beneath its parent. Check the head's descendant count. Click **reopen** and verify the selected ID and cleared mark. Use the header button when there are groups under more than one parent.
 3. Open `$V url 'Column actions'` as a new tree. Middle-click **Column sound**, open the queued row, and click **Play sound**. Return to its parent. The sound icon stays on that branch. Create a sibling with a kept dot and at least two eligible read branches. Include one read child below the current page.
 4. Click **Tidy**. Capture the disabled button and the two protected branches. Read all changed heads in one query and compare their marks. Click the toast's **Undo**. Read the marks again and confirm that Tidy is enabled.
-5. In each rest mode, press Ctrl+Shift+E, then Down and Enter. Read the selected visit. In Rail and Hidden, the overlay closes and the page receives the next key. In Open, press Menu to verify that the row still has focus. Press Escape twice to close the menu and return focus to the page.
+5. In each rest mode, press Ctrl+Shift+E, then Down and Enter. Read the selected visit. In Rail and Hidden, the overlay closes and the page receives the next key. In Open, press Menu to verify that the row still has focus. Press Escape twice to close the menu and return focus to the page. Change **Show the tree** in Keyboard shortcuts and repeat in each mode with the new keys.
 6. Drag a column row onto another tree tab. Read its stored parent to confirm the move.
 
 ## Gotchas

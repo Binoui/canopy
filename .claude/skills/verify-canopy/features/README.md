@@ -23,11 +23,11 @@ Each feature file opens with an H1 and one paragraph of user-visible behavior, t
 - [Ads and trackers](./blocking.md) covers first-list preparation, both switches, and restart persistence.
 - [Page size](./page-scale.md) covers keyboard and wheel scaling, the reset badge, per-site policy and restart persistence.
 - [Fork a tree](./fork.md) covers starting a tree, following links, going back, branching, and keeping the tree across a restart.
-- [Tabs and the strip](./tabs-and-strip.md) covers switching trees, page cards in the strip, keyboard walking, and the tree workbench.
+- [Tabs and the strip](./tabs-and-strip.md) covers switching trees, strip previews, keyboard navigation, and the counts that open the column.
 - [The column](./column.md) covers rest modes, rail hover, folds, put-away rows, Tidy, keyboard navigation, and native click routing.
-- [Waiting pages](./waiting-pages.md) covers middle-clicked links, waiting tabs, overflow and Ctrl+Tab.
+- [Later pages](./waiting-pages.md) covers queued links, kept dots, strip overflow, and Ctrl+Tab.
 - [Settle and the forest](./settle-and-forest.md) covers settling a tree, undo, and finding it again in the forest view.
-- [Back and forward](./back-and-forward.md) covers parent and child navigation by keyboard and mouse, cold restores, and closing overlays.
+- [Back and forward](./back-and-forward.md) covers same-page history, parent and child navigation, and the other-child count.
 - [Find in page](./find-in-page.md) covers the find bar: counting matches, stepping, closing, and closing when the page changes.
 - [Loading and Stop](./loading.md) covers foreground progress, Escape, and the current page's Stop action.
 - [Window shortcuts](./shortcuts.md) covers recording, labels, reset, and restart persistence.

@@ -27,10 +27,10 @@ Preconditions:
 4. Restart with `$V quit` and `$V start`. Resize the new window if needed. Verify Ctrl+J still opens Forest. Try **Move it here**, the row's **Reset**, and **Reset all**.
 5. Confirm the editor layout and focus in both themes, at 1240 by 800, about 720 px wide, and in a short window.
 6. To check file loading, stop Canopy and edit the run's private `shortcuts` file. Put an unknown key between two valid rows. Restart and check that both valid keys work. Open **Recent errors** and look for one message.
-7. Rebind the page switcher to Alt+J and switch to a tree with waiting pages. Hold Alt and press J. Use Tab, Shift+Tab, and the arrow keys, then release Alt. Check that the selected page opens. Run `canopy --help` without a display and check that it lists the defaults and points to Settings.
+7. Rebind the page switcher to Alt+J and switch to a tree with waiting pages. Hold Alt and press J. Use Tab, Shift+Tab, and the arrow keys, then release Alt. Check that the selected page opens. The shortcut smoke coverage compares the command-line default labels with the fixture.
 8. Run `$V cleanup`.
 
 ## Gotchas
 
 - The site blocking row names the fixture port. Open the menu on the same fixture origin when comparing captures.
-- The driver's `key` command releases the modifiers. Use the private display from `$V env` for a held press.
+- For a held press, use `$V keydown` and `$V keyup`. To test both, hold the modifier with `keydown`, press and release the letter with `keydown` and `keyup`, then release the modifier.
