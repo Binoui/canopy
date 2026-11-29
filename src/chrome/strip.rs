@@ -234,13 +234,13 @@ impl StripFit {
         let current_width = CURRENT_MIN + growth * (CURRENT_ICON - CURRENT_MIN) / icon_growth;
 
         let icon_room = room.saturating_sub(steps(step_width, current_width));
-        let visible = fit_icons(icon_room);
-        let icons = footprint(visible);
-        let other_read = if icons + count_slot(strip.other_read) <= icon_room {
+        let other_read = if cheapest_later + count_slot(strip.other_read) <= icon_room {
             strip.other_read
         } else {
             0
         };
+        let visible = fit_icons(icon_room.saturating_sub(count_slot(other_read)));
+        let icons = footprint(visible);
         let roomy_later = room.saturating_sub(roomy_steps + count_slot(other_read));
         let name_room = roomy_later.saturating_sub(icons);
         let named = if visible == total {
