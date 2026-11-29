@@ -24,15 +24,15 @@ Preconditions:
 - No page titled `Repotting` yet.
 
 - **New tree.** Run `$V key ctrl+t`, `$V type "$($V url Repotting)"` with `CANOPY_HOST=wiki`, `$V key Return`, `sleep 2`. A tab "Repotting" appears at the end of the tab row, and the strip shows one page.
-- **Follow a link.** Run `$V click 390 328` (link 1), `sleep 2`. The page heading reads "Repotting 1" and the strip shows Repotting then Repotting 1.
+- **Follow a link.** Run `$V click 434 328` (link 1), `sleep 2`. The page heading reads "Repotting 1" and the strip shows Repotting then Repotting 1.
 - **Back.** Run `$V key alt+Left`, `sleep 2`. The heading reads "Repotting".
-- **Branch.** Run `$V click 390 354` (link 2), `sleep 2`, `$V shot fork-branch`. The heading reads "Repotting 2", and the Previous tab names Repotting. Open the tree sheet to see both branches.
+- **Branch.** Run `$V click 434 354` (link 2), `sleep 2`, `$V shot fork-branch`. The heading reads "Repotting 2", and the Previous tab names Repotting. Hover over the rail to see both branches.
 - **Stored shape.** Run `$V db "SELECT v.title, p.title AS parent FROM visits v JOIN visits p ON p.id = v.parent_id WHERE p.url LIKE '%/p/Repotting' ORDER BY v.created_at" fork-rows`. Two rows, "Repotting 1" and "Repotting 2", both with parent "Repotting".
-- **Card.** Run `$V hover 70 68`, `$V shot fork-card`. The root's card lists "Other branches from here · 1" with "Repotting 1".
+- **Card.** Run `$V hover 70 68`, `$V shot fork-card`. The Previous tab's card shows the full title and site. The sibling appears in the column.
 - **Restart.** Run `$V quit`, `$V start`, `$V shot fork-restart`, then `$V db "SELECT v.title FROM session s JOIN visits v ON v.id = s.current_id" fork-current`. The window opens on "Repotting 2" with the same strip, and the query returns "Repotting 2".
 
 ## Gotchas
 
 - Plain Enter in the palette opened with Ctrl+K adds the address under the current page, in the current tree. It does not start a tree.
 - Fixture child titles are the parent title plus ` N`, so assert the heading text, not the address.
-- Restoring a page reloads it. Scroll position and forms are not restored, by design.
+- Restoring a page reloads it. The recorded scroll position is restored. Forms need to be filled again.

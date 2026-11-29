@@ -27,13 +27,13 @@ Preconditions:
 2. Run `$V db "SELECT origin,percent FROM site_page_scale" scale-policy`. The displayed site's row reads 150.
 3. Run `$V key ctrl+1`, then `$V key ctrl+2`. The same site retains its size; a different site starts at 100% with no badge.
 4. Return with `$V key ctrl+1`. Run `$V quit`, `$V start`, then `$V shot scale-restart`. The page still reads 150%.
-5. For the wheel, read the run's `run.env` to get its display and use `DISPLAY=... xdotool mousemove 600 500 keydown ctrl click 5 keyup ctrl`. The badge changes once, to 125%. Repeat with button 4 to return to 150%.
+5. Run `$V keydown Control_L`, `$V wheel 644 500 down`, then `$V keyup Control_L`. The badge changes once, to 125%. Repeat with the wheel going up to return to 150%.
 6. Take a screenshot to locate the percentage button, then run `$V click X Y`, `$V shot scale-reset`, and `$V db "SELECT origin,percent FROM site_page_scale" scale-reset-policy`. The badge disappears and the site's row is removed.
 7. In Settings, choose Light and repeat the increase and reset captures. Switch back to Dark and repeat. Both themes keep the header legible.
 
 ## Gotchas
 
-- Ctrl+wheel on the forest changes its camera, not page size. Point below the strip to change the page.
+- Ctrl+wheel on the forest moves its camera. Point at the page to the right of the rail and below the strip to change page size.
 - WebOrigin includes the scheme and port. Two fixture servers on different ports do not share a policy.
 - The screenshot cannot prove that WebKit did not add a second wheel step. `page_scale_smoke` checks the native value immediately and after a delay.
 - The scale suite also checks hidden and background views, checkpoint revival and redirects. `profile_smoke` checks buttons 8 and 9 at 150% with prevented page events.

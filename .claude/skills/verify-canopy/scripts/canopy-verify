@@ -241,6 +241,9 @@ cmd_cleanup() {
     alive "$pid" && kill -9 "$pid" 2>/dev/null || true
   done
   cp "$RUN/canopy.log" "$EVIDENCE/canopy.log" 2>/dev/null || true
+  if [ -s "$RUN/server.log" ]; then
+    cp "$RUN/server.log" "$EVIDENCE/fixture.log"
+  fi
   rm -rf "$RUN"
   [ "$(cat "$POINTER" 2>/dev/null)" = "$RUN" ] && rm -f "$POINTER"
   echo "removed $RUN"

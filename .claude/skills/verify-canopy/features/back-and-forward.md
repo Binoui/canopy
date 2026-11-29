@@ -6,4 +6,4 @@ Previous shows where Back goes. Next shows the opened child you saw last among b
 2. Follow a link, then click Previous to return to its parent. Check the visit ID and the Back and Forward tab names.
 3. Open a child and click **Later**. Open a different child and put it away from its page menu. Return to the parent. Next should show the kept child with its dot. Click it and verify that `later_at` clears.
 4. Repeat Back and Forward with Alt+Left and Alt+Right and the mouse Back and Forward buttons. If the page cancels the mouseup event, the mouse button leaves it open.
-5. When there are other read children, click the count next to Next. Check that it equals the number of other available children without dots and opens the tree sheet.
+5. When there are other read children, click the count next to Next. Check that it equals the number of other available children without dots and opens the column and focuses the current row.
