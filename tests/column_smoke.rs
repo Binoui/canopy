@@ -536,9 +536,11 @@ fn main() -> Result<()> {
     assert_eq!(ui.pages.selected_page().native.allocation().x(), 264);
     println!("PASS Open reserves 264 px, and fullscreen gives the page the entire window.");
 
+    reopen_then_leave(&ui, &base)?;
     actions(&ui, &base)?;
-    double_click_cross(&ui, &base)?;
+    stationary_cross(&ui, &base)?;
     keyboard_and_drag(&ui, &base)?;
+    restored_drags(&ui, &base)?;
     Ok(())
 }
 
@@ -724,6 +726,7 @@ fn actions(ui: &Ui, base: &str) -> Result<()> {
     let here = open(ui, base, "Keep-on-path", Some(tidy_root))?;
     let below = open(ui, base, "Tidy-below", Some(here))?;
     let other = open(ui, base, "Tidy-other", Some(tidy_root))?;
+    let other_child = open(ui, base, "Tidy-other-child", Some(other))?;
     let kept = open(ui, base, "Dotted", Some(tidy_root))?;
     click_chrome(ui, ".strip-keep")?;
     wait("kept page has a stored dot", || {
@@ -748,14 +751,19 @@ fn actions(ui: &Ui, base: &str) -> Result<()> {
         },
     )?;
     assert!(visible(ui, &format!("{} .pending-dot", column_page(kept))));
+    check(
+        attribute(ui, ".column-tidy", "title")? == "Put away 3 pages",
+        "Tidy previews the same three pages it then puts away",
+    )?;
     click_chrome(ui, ".column-tidy")?;
     wait(
         "one Tidy marks both eligible heads and disables the button",
         || {
             mark(ui, below).is_some()
                 && mark(ui, below) == mark(ui, other)
+                && !visible(ui, &column_page(other_child))
                 && visible(ui, ".column-tidy:disabled")
-                && text(ui, "#toast").contains("Put away 2 pages")
+                && text(ui, "#toast").contains("Put away 3 pages")
         },
     )?;
     assert!(mark(ui, kept).is_none() && mark(ui, playing).is_none());
@@ -801,39 +809,106 @@ fn actions(ui: &Ui, base: &str) -> Result<()> {
     Ok(())
 }
 
-fn double_click_cross(ui: &Ui, base: &str) -> Result<()> {
-    let root = open(ui, base, "Double-click", None)?;
-    let already_away = open(ui, base, "Already-away", Some(root))?;
-    let first = open(ui, base, "First-cross", Some(root))?;
-    let second = open(ui, base, "Second-cross", Some(root))?;
-    restore(ui, root)?;
-    close_row(ui, already_away)?;
-    wait("the first put-away group is visible", || {
-        mark(ui, already_away).is_some() && visible(ui, "[data-column-away]")
-    })?;
-    hover_chrome(ui, &column_page(first))?;
-    let (x, y) = chrome_point(ui, &format!("[data-column-close='{first}']"))?;
-    move_to(x, y)?;
-    xdo(&["click", "--repeat", "2", "--delay", "180", "1"])?;
-    wait("the first click puts away its own page", || {
-        mark(ui, first).is_some()
-    })?;
-    check(
-        mark(ui, second).is_none() && visible(ui, &column_page(second)),
-        "a real double click on a cross leaves the next page open",
-    )?;
-    let tooltip = format!(
-        r#"(() => {{
+fn stationary_cross(ui: &Ui, base: &str) -> Result<()> {
+    for queued in [false, true] {
+        let kind = if queued { "queued" } else { "read" };
+        let root = open(ui, base, &format!("Stationary-cross-{kind}"), None)?;
+        if !queued {
+            let already_away = open(ui, base, "Already-away", Some(root))?;
+            restore(ui, root)?;
+            close_row(ui, already_away)?;
+            wait("the put-away group is visible", || {
+                visible(ui, "[data-column-away]")
+            })?;
+        }
+        let (first, second) = if queued {
+            let second = queue_from_page(ui, "queue", "/Queued")?;
+            (open(ui, base, "First-cross", Some(root))?, second)
+        } else {
+            let first = open(ui, base, "First-cross", Some(root))?;
+            (first, open(ui, base, "Second-cross", Some(root))?)
+        };
+        restore(ui, root)?;
+        let removed = || {
+            ui.pages
+                .read(|b| b.visit(second))
+                .is_ok_and(|v| v.dismissed_at.is_some() || v.branch_settled_at.is_some())
+        };
+        let (x, y) = chrome_point(ui, &format!("[data-column-close='{first}']"))?;
+        hover_chrome(ui, &column_page(first))?;
+        click_at(x, y)?;
+        wait("the first click puts away its page", || {
+            mark(ui, first).is_some()
+        })?;
+        let tooltip = if queued {
+            "Dismiss Queued"
+        } else {
+            "Put away Second-cross"
+        };
+        let shown = format!(
+            r#"(() => {{
             const cross = document.querySelector("[data-column-close='{second}']:hover");
             if (!cross) return false;
-            const tooltip = getComputedStyle(cross, '::after');
-            return tooltip.opacity === '1' && tooltip.content === '"Put away Second-cross"';
-        }})()"#,
-    );
-    wait(
-        "the cross under the stationary pointer shows its own tooltip",
-        || chrome(ui, &tooltip).is_ok_and(|value| value == true),
-    )
+            const style = getComputedStyle(cross, '::after');
+            return style.opacity === '1' && style.content === '"{tooltip}"';
+        }})()"#
+        );
+        wait(
+            "the next cross shows its tooltip under the stationary pointer",
+            || chrome(ui, &shown).is_ok_and(|v| v == true),
+        )?;
+        pump(650);
+        xdo(&["click", "1"])?;
+        pump(250);
+        check(
+            !removed() && visible(ui, &column_page(second)),
+            format!("a slow second click at the same spot leaves the {kind} row intact"),
+        )?;
+        click_at(x - 2, y)?;
+        wait("moving the pointer enables the next cross", removed)?;
+    }
+    Ok(())
+}
+
+fn reopen_then_leave(ui: &Ui, base: &str) -> Result<()> {
+    let root = open(ui, base, "Reopen-root", None)?;
+    let children = [
+        open(ui, base, "Reopen-first", Some(root))?,
+        open(ui, base, "Reopen-second", Some(root))?,
+        open(ui, base, "Reopen-third", Some(root))?,
+    ];
+    restore(ui, root)?;
+    column_width(ui, 264)?;
+    key("ctrl+shift+e")?;
+    wait("the current row owns the keyboard", || {
+        chrome_focused(ui, &column_page(root))
+    })?;
+    for head in children.into_iter().rev() {
+        key("End")?;
+        wait("the child row has keyboard focus", || {
+            chrome_focused(ui, &column_page(head))
+        })?;
+        key("Delete")?;
+        wait("read page is put away", || mark(ui, head).is_some())?;
+    }
+    mode(ui, "rail")?;
+    move_in_window(ui, 22, 150)?;
+    column_width(ui, 264)?;
+    let away = "[data-column-away]";
+    let reopen = format!("{} .column-reopen", column_page(children[0]));
+    click_chrome(ui, away)?;
+    wait("the put-away group exposes Reopen", || visible(ui, &reopen))?;
+    click_chrome(ui, &reopen)?;
+    wait("the reopened page is visible", || {
+        ui.snapshot().is_ok_and(|s| s.current == Some(children[0]))
+    })?;
+    column_width(ui, 264)?;
+    move_in_window(ui, 540, 206)?;
+    column_width(ui, 44)
+        .context("moving from Reopen onto the page returns the column to the rail")?;
+    mode(ui, "open")?;
+    println!("PASS The hover column returns to the rail when the pointer leaves after reopening a branch.");
+    Ok(())
 }
 
 fn keyboard_and_drag(ui: &Ui, base: &str) -> Result<()> {
@@ -851,6 +926,12 @@ fn keyboard_and_drag(ui: &Ui, base: &str) -> Result<()> {
         wait("Show the tree puts native focus on Current", || {
             chrome_focused(ui, &column_page(root))
         })?;
+        if rest == "hidden" {
+            check(
+                chrome(ui, "getComputedStyle(document.activeElement).outlineStyle")? == "solid",
+                "Show the tree gives the current row a visible ring in Hidden",
+            )?;
+        }
         key("Down")?;
         wait("Down walks to the first child", || {
             chrome_focused(ui, &column_page(first))
@@ -970,19 +1051,8 @@ fn keyboard_and_drag(ui: &Ui, base: &str) -> Result<()> {
     }
     println!("PASS Enter opens a row in every mode. Open keeps the keyboard on the row. Menu, Delete and Escape act on the focused row.");
 
-    let source = chrome_point(ui, &column_page(first))?;
     let target = chrome_point(ui, &format!("#tab-row .tab[data-id='{destination}']"))?;
-    move_to(source.0, source.1)?;
-    xdo(&["mousedown", "1"])?;
-    pump(300);
-    for step in 1..=14 {
-        move_to(
-            source.0 + (target.0 - source.0) * step / 14,
-            source.1 + (target.1 - source.1) * step / 14,
-        )?;
-        pump(55);
-    }
-    xdo(&["mouseup", "1"])?;
+    drag_row(ui, first, target, ".tab.page-drop-allowed", false)?;
     wait(
         "native column row drag moves the page onto the target tree",
         || {
@@ -992,5 +1062,132 @@ fn keyboard_and_drag(ui: &Ui, base: &str) -> Result<()> {
         },
     )?;
     println!("PASS A page dragged from the column onto a tree tab moves to that tree.");
+    Ok(())
+}
+
+fn drag_row(ui: &Ui, page: VisitId, target: (i32, i32), cue: &str, warning: bool) -> Result<()> {
+    let row = column_page(page);
+    wait("the drag source is visible in the column", || {
+        visible(ui, &row)
+    })?;
+    let source = chrome_point(ui, &row)?;
+    move_to(source.0, source.1)?;
+    xdo(&["mousedown", "1"])?;
+    pump(300);
+    for step in 1..=18 {
+        move_to(
+            source.0 + (target.0 - source.0) * step / 18,
+            source.1 + (target.1 - source.1) * step / 18,
+        )?;
+        pump(55);
+    }
+    let cue_seen = visible(ui, cue);
+    let warning_seen = visible(ui, "#page-drag-warning")
+        && text(ui, "#page-drag-warning").contains("drops its name and tab");
+    xdo(&["mouseup", "1"])?;
+    anyhow::ensure!(cue_seen, "dragging {page} shows the drop cue {cue}");
+    anyhow::ensure!(
+        !warning || warning_seen,
+        "root drag shows the merge warning"
+    );
+    wait("drop cues clear on release", || {
+        !visible(ui, cue) && !visible(ui, ".dragging")
+    })
+}
+
+fn restored_drags(ui: &Ui, base: &str) -> Result<()> {
+    let anchor = open(ui, base, "Drag-anchor", None)?;
+    let target_root = open(ui, base, "Drag-destination", None)?;
+    let root = open(ui, base, "Drag-root", None)?;
+    let target = open(ui, base, "Drag-target", Some(root))?;
+    let branch = open(ui, base, "Drag-branch", Some(root))?;
+    let leaf = open(ui, base, "Drag-leaf", Some(branch))?;
+    let parent = |id| ui.pages.read(|b| b.visit(id)).map(|v| v.parent);
+    let tabs = || -> Result<Vec<VisitId>> {
+        ui.pages.read(|b| {
+            Ok(b.tree_states()?
+                .into_iter()
+                .filter(|tree| tree.place().is_tab())
+                .map(|tree| tree.root.root())
+                .collect::<Vec<_>>())
+        })
+    };
+    let allowed = ".column-page.page-drop-allowed";
+    let refused = ".column-page.page-drop-refused";
+    let gap = "#tab-row.drop-target";
+
+    drag_row(
+        ui,
+        branch,
+        chrome_point(ui, &column_page(target))?,
+        allowed,
+        false,
+    )?;
+    wait("the branch is stored under the target row", || {
+        parent(branch).is_ok_and(|p| p == Some(target))
+    })?;
+    check(
+        parent(leaf)? == Some(branch),
+        "a column row drag reparents the whole branch",
+    )?;
+
+    drag_row(ui, branch, page_point(ui, 850, 68)?, gap, false)?;
+    wait("empty strip creates the last tab", || {
+        tabs().is_ok_and(|tabs| tabs.last() == Some(&branch))
+    })?;
+    check(
+        parent(branch)?.is_none(),
+        "a column row on empty strip space creates a tree at the end of the tab order",
+    )?;
+
+    restore(ui, branch)?;
+    let dest_tab = format!("#tab-row .tab[data-id='{target_root}']");
+    drag_row(
+        ui,
+        branch,
+        chrome_point(ui, &dest_tab)?,
+        ".tab.page-drop-allowed",
+        true,
+    )?;
+    wait("merge stores the root as a child", || {
+        parent(branch).is_ok_and(|p| p == Some(target_root))
+    })?;
+    check(
+        !tabs()?.contains(&branch) && parent(leaf)? == Some(branch),
+        "a root row drag onto another tab warns and merges its tree",
+    )?;
+
+    let (x, _, _, _) = rect(ui, &format!("#tab-row .tab[data-id='{anchor}']"))?;
+    let first_gap = page_point(ui, x as i32 + 2, 5)?;
+    drag_row(ui, target_root, first_gap, gap, false)?;
+    wait("root tree moves before the anchor tab", || {
+        tabs().is_ok_and(|tabs| tabs.windows(2).any(|pair| pair == [target_root, anchor]))
+    })?;
+    check(
+        parent(target_root)?.is_none() && parent(branch)? == Some(target_root),
+        "a root row dropped on the tab-row gap reorders the tree without merging",
+    )?;
+    let topology = || -> Result<_> {
+        let parents: Vec<_> = ui
+            .snapshot()?
+            .visits
+            .into_iter()
+            .map(|v| (v.id, v.parent))
+            .collect();
+        Ok((ui.pages.read(|b| b.tree_states())?, parents))
+    };
+    let before = topology()?;
+    drag_row(
+        ui,
+        target_root,
+        chrome_point(ui, &column_page(branch))?,
+        refused,
+        false,
+    )?;
+    check(
+        topology()? == before,
+        "a root row dropped on its own child is refused without changing the stored trees",
+    )?;
+
     Ok(())
 }
