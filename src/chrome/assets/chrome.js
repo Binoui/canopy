@@ -1800,11 +1800,13 @@ window.canopy = {
     renderStart();
     if (initial) requestAnimationFrame(() => requestAnimationFrame(() => { if (S.surface === 'start') post({ t: 'suggestions' }); }));
   },
-  forest(value) {
+  forest(value, resetFind = false) {
     if (S.overlay !== 'forest') return;
     if (value.view === 'canopy' && !acceptCanopy(value.canopy)) return;
     const first = !S.forest || S.forest.view !== value.view;
     if (first) resetCanopy();
+    const field = $('forest-find');
+    if (first || resetFind || document.activeElement !== field) field.value = value.query;
     delete $('forest').dataset.pending;
     S.forest = value;
     $('forest').hidden = false;

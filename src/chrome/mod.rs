@@ -827,9 +827,16 @@ impl HtmlChrome {
                         .forest
                         .borrow_mut()
                         .input(forest_pane::Input::Escape, frame);
-                    if !matches!(reply, forest_pane::Reply::Unchanged) {
-                        self.inner.forest_reply(reply);
-                        return true;
+                    match reply {
+                        forest_pane::Reply::Show(value) => {
+                            self.inner.call("forest", &[value, json!(true)]);
+                            return true;
+                        }
+                        forest_pane::Reply::Unchanged => {}
+                        reply => {
+                            self.inner.forest_reply(reply);
+                            return true;
+                        }
                     }
                 }
             }
