@@ -37,14 +37,14 @@ const CanopyColumn = {
       const menu = `data-page-menu="${menuPage.id}"`;
       if (row.kind === 'earlier') {
         const label = `${row.count} earlier pages`;
-        return lead + `<button class="column-page${row.dotted ? ' column-earlier-dotted' : ''}" data-key="earlier" data-column-earlier ${menu} tabindex="-1" aria-label="Show ${label} from ${esc(title)}, ${state}" title="Show ${label}">
+        return lead + `<button class="column-page${row.dotted ? ' column-earlier-dotted' : ''}" data-key="earlier" data-column-earlier ${menu} tabindex="-1" aria-label="Show ${label} from ${esc(title)}, ${state}">
           <span class="mk" aria-hidden="true"><span class="column-ellipsis">···</span>${row.dotted ? foldDot : ''}</span><span class="column-name">${label}</span>
         </button></div>`;
       }
       if (row.kind === 'away') {
         const label = `${row.count} put away`;
         return lead + `<button class="column-page column-away" data-key="away" data-column-away="${row.page}"
-          ${menu} aria-label="${label} under ${esc(title)}, depth ${menuPage.depth + 1}" aria-expanded="false" title="${label}" tabindex="-1">
+          ${menu} aria-label="${label} under ${esc(title)}, depth ${menuPage.depth + 1}" aria-expanded="false" tabindex="-1">
           <span class="column-ellipsis" aria-hidden="true">${icon('folder')}</span><span class="column-name">${label}</span>
         </button></div>`;
       }
@@ -63,7 +63,7 @@ const CanopyColumn = {
       const cross = closed || row.id === tree.tree ? '' : `<button class="column-cross" data-key="cross" data-column-close="${row.id}"
         data-expected="${dismiss ? 'dismiss' : 'putAway'}" aria-label="${closeVerb} ${esc(head.face.title)}" title="${closeVerb} ${esc(head.face.title)}">${icon('close')}</button>`;
       return lead + `<button class="column-page${marked ? ' dotted' : ''}${closed ? ' column-closed' : ''}" data-key="page" data-column-page="${row.page}" ${menu} ${drag} tabindex="-1"
-        aria-label="${esc(face.title)}, ${state}" title="${esc(face.title)}"${row.current ? ' aria-current="page"' : ''}>
+        aria-label="${esc(face.title)}, ${state}"${row.current ? ' aria-current="page"' : ''}>
         ${pageIcon(face, row.dotted && !marked ? foldDot : '')}<span class="column-name">${esc(face.shortName)}</span>${reopen}
       </button>${fold}${cross}</div>`;
     }

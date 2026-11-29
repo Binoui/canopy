@@ -430,7 +430,7 @@ fn main() -> Result<()> {
     wait("playing mark clears after stopping the sound", || {
         !visible(&ui, &format!("{row} .playing-mark"))
     })?;
-    ui.pages.settle_branch(marks)?;
+    ui.pages.put_away_branch(marks)?;
     restore(&ui, old_child)?;
     let (x, y) = element_point(&ui, "queue")?;
     move_to(x, y)?;
@@ -550,6 +550,7 @@ fn mark(ui: &Ui, id: VisitId) -> Option<i64> {
 }
 
 fn queue_from_page(ui: &Ui, element: &str, path: &str) -> Result<VisitId> {
+    let parent = ui.snapshot()?.current;
     let (x, y) = element_point(ui, element)?;
     move_to(x, y)?;
     xdo(&["click", "2"])?;
@@ -558,7 +559,7 @@ fn queue_from_page(ui: &Ui, element: &str, path: &str) -> Result<VisitId> {
             .ok()?
             .visits
             .into_iter()
-            .find(|visit| visit.url.path() == path)
+            .find(|visit| visit.parent == parent && visit.url.path() == path)
     };
     wait("middle click queues a new column row", || {
         queued().is_some_and(|visit| visible(ui, &column_page(visit.id)))

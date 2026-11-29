@@ -174,7 +174,7 @@ fn earlier_fold_counts_its_branches_and_preserves_recent_path_pages() {
     assert_eq!(rows[1]["dotted"], true);
     assert_eq!(rows[2]["kind"], "page");
     assert_eq!(rows[8]["current"], true);
-    for protection in ["recent", "playing", "manual"] {
+    for protection in ["recent", "playing", "manual", "openedAway"] {
         let mut tree = tree.clone();
         let opened: &[&str] = if protection == "manual" {
             &["branch"]
@@ -185,6 +185,9 @@ fn earlier_fold_counts_its_branches_and_preserves_recent_path_pages() {
             tree["nodes"][11]["shownRank"] = json!(5);
         } else if protection == "playing" {
             tree["nodes"][11]["face"]["playing"] = json!(true);
+        } else if protection == "openedAway" {
+            tree["nodes"][11]["putAway"] = json!([{"id": "closed", "descendants": 0}]);
+            tree["openedAway"] = json!(["twig"]);
         }
         let rows = outline(&tree, 8, opened, false);
         assert_eq!(
@@ -195,6 +198,9 @@ fn earlier_fold_counts_its_branches_and_preserves_recent_path_pages() {
             ids(&rows).contains(&"twig"),
             "{protection} protects the branch"
         );
+        if protection == "openedAway" {
+            assert!(ids(&rows).contains(&"closed"));
+        }
     }
     let rows = outline(&tree, 9, &[], true);
     assert_eq!(&ids(&rows)[..6], ["root", "a", "b", "c", "d", "e"]);
