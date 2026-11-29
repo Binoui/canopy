@@ -203,6 +203,7 @@ pub struct Visit {
     pub title: String,
     pub created_at: i64,
     pub opened_at: Option<i64>,
+    pub later_at: Option<i64>,
     pub state: VisitState,
     pub source: Option<SourceContext>,
 }
@@ -303,7 +304,7 @@ impl Browser {
              INSERT OR IGNORE INTO session(singleton, current_id) VALUES(1, NULL);",
         )?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 17 {
+        if version > 18 {
             bail!("This database comes from a newer version of Canopy.");
         }
         if version == 0 {
@@ -526,6 +527,13 @@ impl Browser {
             )?;
             tx.commit()?;
         }
+        if version < 18 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "ALTER TABLE visits ADD COLUMN later_at INTEGER; PRAGMA user_version=18;",
+            )?;
+            tx.commit()?;
+        }
         Ok(Self { connection })
     }
 
@@ -624,6 +632,16 @@ impl Browser {
     pub fn show_start(&mut self) -> Result<()> {
         self.connection
             .execute("UPDATE session SET current_id=NULL WHERE singleton=1", [])?;
+        Ok(())
+    }
+
+    pub fn set_later(&mut self, id: VisitId, keep: bool) -> Result<()> {
+        let stamp = keep.then(now_ms).transpose()?;
+        self.connection.execute(
+            "UPDATE visits SET later_at=CASE WHEN ?2 IS NULL THEN NULL ELSE COALESCE(later_at,?2) END
+             WHERE id=?1 AND opened_at IS NOT NULL",
+            params![id.to_string(), stamp],
+        )?;
         Ok(())
     }
 
@@ -1602,8 +1620,8 @@ fn record_selection(
     now: i64,
 ) -> Result<()> {
     transaction.execute(
-        "UPDATE visits SET dismissed_at=NULL WHERE id=?1",
-        [id.to_string()],
+        "UPDATE visits SET dismissed_at=NULL, later_at=CASE WHEN ?2 THEN NULL ELSE later_at END WHERE id=?1",
+        params![id.to_string(), previous != Some(id)],
     )?;
     transaction.execute(
         "WITH RECURSIVE ancestry(id,parent_id) AS (
@@ -1636,7 +1654,7 @@ fn record_selection(
 fn snapshot_on(connection: &Connection) -> Result<Snapshot> {
     let mut statement = connection.prepare(
             "SELECT v.id, v.parent_id, v.url, v.title, v.created_at, v.opened_at,
-                o.source_page_url, o.source_citation_url, o.source_link_text, o.source_excerpt, v.dismissed_at, v.branch_settled_at
+                o.source_page_url, o.source_citation_url, o.source_link_text, o.source_excerpt, v.dismissed_at, v.branch_settled_at, v.later_at
              FROM visits v LEFT JOIN origins o ON o.visit_id=v.id ORDER BY v.created_at, v.rowid",
         )?;
     let mut rows = statement.query([])?;
@@ -1646,6 +1664,7 @@ fn snapshot_on(connection: &Connection) -> Result<Snapshot> {
         visits.push(Visit {
             dismissed_at: row.get(10)?,
             branch_settled_at: row.get(11)?,
+            later_at: row.get(12)?,
             id: row.get::<_, String>(0)?.parse()?,
             parent: row
                 .get::<_, Option<String>>(1)?
@@ -2427,7 +2446,7 @@ mod tests {
             b.connection
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            17
+            18
         );
     }
 
@@ -3427,6 +3446,62 @@ mod tests {
     }
 
     #[test]
+    fn migration_18_adds_empty_dots_to_existing_visits() -> Result<()> {
+        let mut browser = memory();
+        let root = follow(&mut browser, "root", NavigationTarget::Root);
+        browser.queue_link(root, url("queued"), source("queued"))?;
+        let before = browser.snapshot()?;
+        let db = browser.browser.connection;
+        db.execute_batch("ALTER TABLE visits DROP COLUMN later_at; PRAGMA user_version=17;")?;
+
+        let mut browser = Browser::with_connection(db)?;
+        assert_eq!(browser.snapshot()?, before);
+        assert_eq!(
+            browser
+                .connection
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
+            18
+        );
+        browser.set_later(root, true)?;
+        assert!(browser.visit(root)?.later_at.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn keeping_a_page_survives_reload_and_clears_on_return() -> Result<()> {
+        let mut browser = memory();
+        let root = follow(&mut browser, "root", NavigationTarget::Root);
+        let queued = browser.queue_link(root, url("queued"), source("queued"))?;
+        browser.set_later(queued, true)?;
+        assert_eq!(browser.visit(queued)?.later_at, None);
+        browser.set_later(root, true)?;
+        assert!(browser.visit(root)?.later_at.is_some());
+        browser.connection.execute(
+            "UPDATE visits SET later_at=1 WHERE id=?1",
+            [root.to_string()],
+        )?;
+        browser.set_later(root, true)?;
+        assert_eq!(browser.visit(root)?.later_at, Some(1));
+        browser.set_later(root, false)?;
+        assert_eq!(browser.visit(root)?.later_at, None);
+        browser.set_later(root, true)?;
+        let stamp = browser.visit(root)?.later_at.unwrap();
+
+        let request = browser.reload()?.unwrap();
+        browser.started(request.clone())?;
+        assert!(browser.committed(request)?);
+        assert_eq!(browser.visit(root)?.later_at, Some(stamp));
+
+        follow_child(&mut browser, "child");
+        assert_eq!(browser.visit(root)?.later_at, Some(stamp));
+        let request = browser.restore(root)?;
+        browser.started(request.clone())?;
+        assert!(browser.committed(request)?);
+        assert_eq!(browser.visit(root)?.later_at, None);
+        Ok(())
+    }
+
+    #[test]
     fn migration_17_removes_stale_route_captures_and_their_fts_rows() -> Result<()> {
         let db = memory().browser.connection;
         let visits = [1_u128, 2, 3, 4].map(|id| Ulid::from(id).to_string());
@@ -3457,7 +3532,7 @@ mod tests {
                 params![id, visits[visit], url(path).as_str(), title, kind],
             )?;
         }
-        db.pragma_update(None, "user_version", 16)?;
+        db.execute_batch("ALTER TABLE visits DROP COLUMN later_at; PRAGMA user_version=16;")?;
         let fts_ids = |db: &Connection| -> Result<Vec<i64>> {
             Ok(db
                 .prepare("SELECT rowid FROM captures_fts WHERE captures_fts MATCH 'migrationneedle' ORDER BY rowid")?
@@ -3476,7 +3551,7 @@ mod tests {
         assert_eq!(fts_ids(&db)?, stored);
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-            17
+            18
         );
         Ok(())
     }
@@ -4239,7 +4314,7 @@ mod tests {
             places::legacy_14(&b.connection);
             b.connection
                 .execute_batch(
-                    "ALTER TABLE visits DROP COLUMN dismissed_at;
+                    "ALTER TABLE visits DROP COLUMN later_at; ALTER TABLE visits DROP COLUMN dismissed_at;
                 ALTER TABLE visits DROP COLUMN branch_settled_at; DROP TABLE site_page_scale; ALTER TABLE session DROP COLUMN trees_help; PRAGMA user_version=11;",
                 )
                 .unwrap();

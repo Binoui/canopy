@@ -158,6 +158,7 @@ pub enum ChromeIntent {
     UndoDelete(crate::browser::DeleteId),
     ForgetDeleted,
     Dismiss(VisitId),
+    SetLater(VisitId, bool),
     SettleBranch(VisitId),
     MoveBranch {
         head: VisitId,
@@ -1414,6 +1415,8 @@ impl Inner {
             },
             "stop" => ChromeIntent::Stop,
             "dismiss" => ChromeIntent::Dismiss(id("id")?),
+            "keep-for-later" => ChromeIntent::SetLater(id("id")?, true),
+            "remove-dot" => ChromeIntent::SetLater(id("id")?, false),
             "settle-branch" => ChromeIntent::SettleBranch(id("id")?),
             "delete-branch" => ChromeIntent::DeleteBranch(id("id")?),
             "undo-delete" => ChromeIntent::UndoDelete(message["id"].as_str()?.parse().ok()?),

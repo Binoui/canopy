@@ -23,6 +23,7 @@ pub(crate) enum Shortcut {
     Palette(PaletteSeed),
     NewTree,
     Bookmark,
+    KeepForLater,
     SettleTree,
     UndoSettle,
     Forest(ForestView),
@@ -283,6 +284,7 @@ commands! {
     TreeDigit, "tree-digit", "Switch to a tree", Trees, digits(CONTROL, CONTROL_SHIFT);
 
     Reload, "reload", "Reload", Page, exact(Shortcut::Reload; CONTROL+r, CONTROL_SHIFT+r, NONE+F5);
+    KeepForLater, "keep-for-later", "Keep for later", Page, exact(Shortcut::KeepForLater; CONTROL_SHIFT+k);
     Bookmark, "bookmark", "Toggle bookmark", Page, exact(Shortcut::Bookmark; CONTROL+d);
     Remember, "remember-selection", "Remember selection", Page, exact(Shortcut::RememberSelection; CONTROL+s);
     Find, "find", "Find in page", Page, exact(Shortcut::Find; CONTROL+f);
@@ -533,6 +535,7 @@ pub fn default_help_shortcuts() -> String {
             "Switch to the previously shown open tree",
         ),
         (label(Switch), &switch_description),
+        (label(KeepForLater), "Keep for later or remove the dot"),
         (label(Help), "How trees work"),
         (
             label(ToggleFocus),
@@ -658,6 +661,7 @@ mod tests {
                 Modifiers::CONTROL,
                 Shortcut::Palette(PaletteSeed::CurrentAddress),
             ),
+            (key::k, Modifiers::CONTROL_SHIFT, Shortcut::KeepForLater),
             (key::t, Modifiers::CONTROL, Shortcut::NewTree),
             (key::t, Modifiers::CONTROL_SHIFT, Shortcut::UndoSettle),
             (key::d, Modifiers::CONTROL, Shortcut::Bookmark),

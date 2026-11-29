@@ -46,14 +46,15 @@ impl<'f> Waiting<'f> {
             let Some(visit) = forest.visit(id) else {
                 continue;
             };
-            if id != current && forest.is_waiting(id) {
-                if under_current {
-                    below.push(visit);
+            if let Some(dot) = forest.dot(id).filter(|_| id != current) {
+                let group = if under_current {
+                    &mut below
                 } else {
-                    elsewhere.push(visit);
-                }
+                    &mut elsewhere
+                };
+                group.push((visit, dot.since()));
             }
-            if forest.pending_descendant_count(id).unwrap_or(0) > 0 {
+            if forest.dot_descendant_count(id).unwrap_or(0) > 0 {
                 let under = under_current || id == current;
                 stack.extend(
                     forest
@@ -64,13 +65,13 @@ impl<'f> Waiting<'f> {
                 );
             }
         }
-        // Stable sorting keeps preorder for pages queued in the same millisecond.
-        below.sort_by_key(|v| std::cmp::Reverse(v.created_at));
-        elsewhere.sort_by_key(|v| std::cmp::Reverse(v.created_at));
+        // Stable sorting keeps preorder for dots added in the same millisecond.
+        below.sort_by_key(|(_, since)| std::cmp::Reverse(*since));
+        elsewhere.sort_by_key(|(_, since)| std::cmp::Reverse(*since));
         let below_count = below.len();
         below.extend(elsewhere);
         Self {
-            pages: below,
+            pages: below.into_iter().map(|(visit, _)| visit).collect(),
             below: below_count,
         }
     }
@@ -113,6 +114,7 @@ mod tests {
             .map(|(i, &created_at)| Visit {
                 dismissed_at: (created_at == -2).then_some(54),
                 branch_settled_at: (created_at == -1).then_some(54),
+                later_at: None,
                 id: ids[i],
                 parent: parents[i].map(|p| ids[p]),
                 url: url::Url::parse("https://example.org").unwrap(),

@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     browser::{Capture, CaptureKind, ThemeMode, Visit, VisitId, VisitPreview, VisitState},
-    forest::ForestProjection,
+    forest::{Dot, ForestProjection},
     shortcuts::{CommandId, Presentation},
 };
 
@@ -197,7 +197,7 @@ pub(crate) fn tree_view_value(
         "title": tree.title,
         "query": state.query, "waitingOnly": state.waiting_only,
         "overflows": view.width > viewport.0 || view.height > viewport.1 - (super::CHROME_HEIGHT - graph::REST_HEIGHT) - 52. - 42. - 48.,
-        "detail": format!("{} · {} waiting", plural(tree.page_count, "page"), tree.pending_count),
+        "detail": format!("{} · {} waiting", plural(tree.page_count, "page"), forest.pending_descendant_count(tree.id.root()).unwrap_or(0) + usize::from(forest.is_waiting(tree.id.root()))),
         "width": view.width, "height": view.height,
         "tiles": view.tiles.iter().map(|t| json!({"id": t.id.to_string(), "x": t.rect.x, "y": t.rect.y, "w": t.rect.w, "s": t.rect.s, "path": t.on_path})).collect::<Vec<_>>(),
         "edges": view.edges.iter().map(|e| json!({"from": e.from.to_string(), "to": e.to.to_string(), "kind": match e.kind { EdgeKind::Path => "path", EdgeKind::Pending => "pending", EdgeKind::Plain => "plain" }, "c": e.curve})).collect::<Vec<_>>(),
@@ -329,6 +329,7 @@ pub(crate) fn strip(frame: &ChromeFrame, width: f64, waiting: &Waiting<'_>) -> V
         let ids = node.item.ids();
         let id = ids.last().copied().unwrap_or(current);
         let v = forest.visit(id).unwrap();
+        let kept = matches!(forest.dot(id), Some(Dot::Kept { .. }));
         let (kind, label, title, meta, heading, more) = match &node.item {
             StripItem::Root(_) | StripItem::Page(_) | StripItem::Parent(_) | StripItem::Current(_) => {
                 let kind = match node.item { StripItem::Root(_) => "root", StripItem::Page(_) => "page", StripItem::Parent(_) => "parent", _ => "pill" };
@@ -350,7 +351,7 @@ pub(crate) fn strip(frame: &ChromeFrame, width: f64, waiting: &Waiting<'_>) -> V
                 format!("Read from this page · {}", read.len()),
                 if node.total_rows > node.rows.len() { format!("{} more, in the tree view", node.total_rows - node.rows.len()) } else { String::new() }),
             StripItem::Tab { .. } => ("tab", graph::short_name(forest, id), v.label().to_owned(),
-                short_host(&v.url).to_owned(), format!("Waiting · queued from {}", v.parent.map_or_else(|| "this tree".into(), |id| graph::short_name(forest, id))), String::new()),
+                short_host(&v.url).to_owned(), if kept { "Kept for later".into() } else { format!("Waiting · queued from {}", v.parent.map_or_else(|| "this tree".into(), |id| graph::short_name(forest, id))) }, String::new()),
             StripItem::Overflow { hidden } => ("overflow", format!("+{hidden}"), String::new(), String::new(), String::new(), String::new()),
         };
         let rows: Vec<_> = node.rows.iter().map(|id| {
@@ -366,7 +367,11 @@ pub(crate) fn strip(frame: &ChromeFrame, width: f64, waiting: &Waiting<'_>) -> V
         let mut actions = Vec::new();
         if kind == "tab" {
             actions.push(json!({ "kind": "open", "label": "Open" }));
-            actions.push(json!({ "kind": "dismiss", "label": "Dismiss" }));
+            actions.push(if kept {
+                json!({ "kind": "remove-dot", "label": "Remove dot" })
+            } else {
+                json!({ "kind": "dismiss", "label": "Dismiss" })
+            });
         }
         if page_head {
             actions.push(json!({ "kind": if id == current { "reload" } else { "open" }, "label": if id == current { "Reload" } else { "Open" } }));
@@ -381,6 +386,9 @@ pub(crate) fn strip(frame: &ChromeFrame, width: f64, waiting: &Waiting<'_>) -> V
                 format!("after-{current}"), format!("After {title}, {} read {}", read.len(), if read.len() == 1 { "page" } else { "pages" }) + &state(id),
                 false, false, read.len(),
             ),
+            StripItem::Tab { named, divider, .. } if kept => (
+                id.to_string(), format!("{title}, kept for later") + &state(id), *named, *divider, 0,
+            ),
             StripItem::Tab { below, named, divider, .. } => {
                 let mut name = format!("{title}, waiting");
                 if frame.loaded.contains(&id) { name.push_str(", loaded"); }
@@ -393,7 +401,7 @@ pub(crate) fn strip(frame: &ChromeFrame, width: f64, waiting: &Waiting<'_>) -> V
                 "overflow".into(), format!("{hidden} more waiting {}, {} waiting in this tree", if hidden.get() == 1 { "page" } else { "pages" }, waiting.len()), false, false, 0
             ),
             _ => (
-                if id != current && forest.is_waiting(id) { format!("trail-{id}") } else { id.to_string() },
+                if id != current && forest.dot(id).is_some() { format!("trail-{id}") } else { id.to_string() },
                 branch_name(&title, node.branches.read, 0, forest.is_waiting(id)) + &state(id),
                 kind == "root" && forest.visit(current).unwrap().parent == Some(id), false, 0
             ),
@@ -515,13 +523,14 @@ pub(super) fn visit_value(
     } else {
         WaitState::of(visit, loaded)
     };
+    let dot = forest.dot(visit.id);
+    let (dot_name, dot_state) = match dot {
+        Some(Dot::Queued { .. }) => (Some("queued"), ", waiting"),
+        Some(Dot::Kept { .. }) => (Some("kept"), ", kept for later"),
+        None => (None, ""),
+    };
     let a11y_state = format!(
-        "{}{}{}{}",
-        if forest.is_waiting(visit.id) {
-            ", waiting"
-        } else {
-            ""
-        },
+        "{dot_state}{}{}{}",
         if wait == Some(WaitState::Loaded) {
             ", loaded"
         } else {
@@ -568,7 +577,7 @@ pub(super) fn visit_value(
         "name": format!("{}{}", visit.label(), a11y_state),
         "a11yState": a11y_state,
         "site": site_line(visit),
-        "queued": forest.is_waiting(visit.id),
+        "dot": dot_name,
         "dismissed": visit.dismissed_at.is_some(),
         "stub": if visit.branch_settled_at.is_some() { format!("{} pages put away", forest.descendant_count(visit.id).unwrap_or(0)+1) } else { String::new() },
         "nodeMenu": node_menu(forest, visit),
@@ -596,6 +605,12 @@ fn node_menu(forest: &ForestProjection, visit: &Visit) -> Vec<Value> {
         ),
         row("copy", "Copy address".into()),
     ];
+    if visit.state == VisitState::Opened {
+        rows.push(match forest.dot(visit.id) {
+            Some(Dot::Kept { .. }) => row("remove-dot", "Remove dot".into()),
+            _ => row("keep-for-later", "Keep for later".into()),
+        });
+    }
     let waiting = forest.pending_descendant_count(visit.id).unwrap_or(0)
         + usize::from(forest.is_waiting(visit.id));
     if waiting > 0 {
@@ -654,7 +669,12 @@ pub(crate) fn palette_rows(items: &[(Group, PaletteItem)], forest: &ForestProjec
                         .and_then(|tree| forest.trees().iter().find(|t| t.id == tree))
                         .map(|tree| tree.title.clone())
                         .unwrap_or_default();
-                    let pending = if forest.is_waiting(*id) { " · waiting" } else if visit.dismissed_at.is_some() { " · skipped" } else { "" };
+                    let pending = match forest.dot(*id) {
+                        Some(Dot::Queued { .. }) => " · waiting",
+                        Some(Dot::Kept { .. }) => " · kept for later",
+                        None if visit.dismissed_at.is_some() => " · skipped",
+                        None => "",
+                    };
                     let icon = json!({ "url": visit.url.as_str(), "opened": visit.state == VisitState::Opened });
                     ("page", visit.label().to_owned(), format!("{tree}{pending}"), icon)
                 }
@@ -862,6 +882,7 @@ mod tests {
             .map(|(i, &id)| Visit {
                 dismissed_at: None,
                 branch_settled_at: None,
+                later_at: None,
                 id,
                 parent: i.checked_sub(1).map(|p| ids[p]),
                 url: url::Url::parse(&format!("https://www.example.org/{i}")).unwrap(),
@@ -1225,10 +1246,11 @@ mod tests {
         // Pages 2 and 4 wait below the current page. The others wait below its root.
         let visits = (0..8)
             .map(|i| {
-                let opened = i < 2;
+                let opened = i <= 2;
                 Visit {
                     dismissed_at: None,
                     branch_settled_at: None,
+                    later_at: (i == 2).then_some(10),
                     id: ids[i],
                     parent: (i > 0).then(|| ids[usize::from(matches!(i, 2 | 4))]),
                     url: url::Url::parse(&format!("https://example.org/{i}")).unwrap(),
@@ -1281,11 +1303,11 @@ mod tests {
             pending: None,
             files: vec![],
         };
-        let choices = super::super::switcher::SwitchChoices::of(&frame.forest, &[ids[0]]);
-        assert_eq!(choices.first(), Some(ids[4]));
+        let choices = super::super::switcher::SwitchChoices::of(&frame.forest, &[ids[2], ids[0]]);
+        assert_eq!(choices.first(), Some(ids[2]));
         assert_eq!(choices.here, frame.forest.current());
         let id = |i: usize| ids[i].to_string();
-        let expected = [id(4), id(2), id(7), id(6), id(5), id(3)];
+        let expected = [id(2), id(4), id(7), id(6), id(5), id(3)];
         let choices_rows = choices.rows().collect::<Vec<_>>();
         assert_eq!(
             choices_rows
@@ -1317,9 +1339,13 @@ mod tests {
         );
         assert_eq!(
             tabs[0]["tip"],
-            json!({"text": "Next waiting page: Page 4", "command": "switch-page"})
+            json!({"text": "Next waiting page: Page 2", "command": "switch-page"})
         );
-        assert_eq!(tabs[1]["name"], "Page 2, waiting");
+        assert_eq!(tabs[0]["name"], "Page 2, kept for later");
+        assert_eq!(tabs[0]["heading"], "Kept for later");
+        assert_eq!(tabs[0]["actions"][1]["kind"], "remove-dot");
+        assert_eq!(tabs[1]["name"], "Page 4, waiting");
+        assert_eq!(choices_rows[1].value(&frame)["caption"], "Kept for later");
         assert_eq!(
             tabs[2]["name"],
             "Page 7, waiting, loaded, queued from Page 0"
@@ -1333,8 +1359,8 @@ mod tests {
             .filter(|edge| edge["kind"] == "waiting")
             .collect();
         assert_eq!(waiting_edges.len(), 1);
-        assert_eq!(waiting_edges[0]["to"], id(4));
-        assert_eq!(waiting_edges[0]["from"], id(1));
+        assert_eq!(waiting_edges[0]["to"], id(2));
+        assert_eq!(waiting_edges[0]["from"], format!("after-{}", id(1)));
         assert_eq!(rendered["strip"]["pins"][0]["kind"], "zoom");
         assert_eq!(choices.more_waiting, 1);
         assert_eq!(choices_rows.last().unwrap().value(&frame)["live"], true);
@@ -1485,10 +1511,10 @@ mod tests {
             .iter()
             .any(|n| n["name"].as_str().unwrap().contains("still open")));
         assert_eq!(value["visits"][ids[2].to_string()]["loaded"], true);
-        assert_eq!(value["visits"][ids[2].to_string()]["queued"], true);
+        assert_eq!(value["visits"][ids[2].to_string()]["dot"], "queued");
         assert_eq!(value["visits"][ids[2].to_string()]["when"], "loaded");
         assert_eq!(value["visits"][ids[0].to_string()]["loaded"], false);
-        assert_eq!(value["visits"][ids[0].to_string()]["queued"], false);
+        assert_eq!(value["visits"][ids[0].to_string()]["dot"], Value::Null);
         assert_ne!(value["visits"][ids[0].to_string()]["when"], "loaded");
     }
 
@@ -1655,7 +1681,7 @@ mod tests {
         );
         assert_eq!(value["current"], ids[1].to_string());
         assert_eq!(value["visits"].as_object().unwrap().len(), 3);
-        assert_eq!(value["visits"][ids[2].to_string()]["queued"], true);
+        assert_eq!(value["visits"][ids[2].to_string()]["dot"], "queued");
         assert_eq!(
             value["visits"][ids[0].to_string()]["site"],
             format!("example.org · {}", ago(0))
@@ -1838,7 +1864,7 @@ mod tests {
             },
         );
         assert_eq!(value["waiting"]["ids"], json!([]));
-        assert_eq!(value["visits"][ids[2].to_string()]["queued"], false);
+        assert_eq!(value["visits"][ids[2].to_string()]["dot"], Value::Null);
         assert_eq!(value["visits"][ids[2].to_string()]["loaded"], false);
         assert_eq!(value["visits"][skipped.to_string()]["dismissed"], true);
         assert_eq!(

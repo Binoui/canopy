@@ -113,14 +113,14 @@ mod tests {
         super::super::places::legacy_14(&browser.connection);
         browser
             .connection
-            .execute_batch("DROP TABLE site_page_scale; ALTER TABLE session DROP COLUMN trees_help; PRAGMA user_version = 12;")?;
+            .execute_batch("ALTER TABLE visits DROP COLUMN later_at; DROP TABLE site_page_scale; ALTER TABLE session DROP COLUMN trees_help; PRAGMA user_version = 12;")?;
         drop(browser);
         let browser = Browser::open(&path)?;
         assert_eq!(
             browser
                 .connection
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-            17
+            18
         );
         assert_eq!(
             browser.connection.query_row(
@@ -168,7 +168,7 @@ mod tests {
             [site.as_str()],
         )?;
         assert!(browser.page_scale(&site).is_err());
-        browser.connection.pragma_update(None, "user_version", 18)?;
+        browser.connection.pragma_update(None, "user_version", 19)?;
         drop(browser);
         assert!(Browser::open(&path)
             .err()

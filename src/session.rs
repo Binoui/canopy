@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use crate::{
     browser::{PendingTarget, VisitId},
-    forest::{ForestProjection, TreeSummary},
+    forest::{Dot, ForestProjection, TreeSummary},
 };
 
 /// The window's state at one moment, gathered by the running Canopy.
@@ -88,8 +88,8 @@ fn pages(seen: &Seen, tree: &TreeSummary) -> Vec<Value> {
         let Some(visit) = forest.visit(id) else {
             continue;
         };
-        let waiting = forest.is_waiting(id);
-        if forest.is_settled(id) || (visit.opened_at.is_none() && !waiting) {
+        let dot = forest.dot(id);
+        if forest.is_settled(id) || (visit.opened_at.is_none() && dot.is_none()) {
             continue;
         }
         let mut marks = Vec::new();
@@ -99,9 +99,9 @@ fn pages(seen: &Seen, tree: &TreeSummary) -> Vec<Value> {
         if seen.live.contains(&id) {
             marks.push("in memory");
         }
-        if waiting {
+        if let Some(dot) = dot {
             marks.push("waiting");
-            if seen.loaded.contains(&id) {
+            if matches!(dot, Dot::Queued { .. }) && seen.loaded.contains(&id) {
                 marks.push("loaded");
             }
         }
@@ -206,6 +206,7 @@ mod tests {
         Visit {
             dismissed_at: None,
             branch_settled_at: None,
+            later_at: None,
             id,
             parent,
             url: Url::parse(&format!("https://example.org/{at}")).unwrap(),
@@ -227,8 +228,10 @@ mod tests {
     fn forest(ids: &[VisitId]) -> ForestProjection {
         let mut settled = visit(ids[2], Some(ids[0]), 2, VisitState::Opened);
         settled.branch_settled_at = Some(5);
+        let mut kept = visit(ids[0], None, 0, VisitState::Opened);
+        kept.later_at = Some(6);
         let visits = vec![
-            visit(ids[0], None, 0, VisitState::Opened),
+            kept,
             visit(ids[1], Some(ids[0]), 1, VisitState::Opened),
             settled,
             visit(ids[3], Some(ids[1]), 3, VisitState::Queued),
@@ -285,7 +288,7 @@ mod tests {
         let tab = &session["tabs"][0];
         assert_eq!(tab["shown"], true);
         assert_eq!(tab["pinned"], true);
-        assert_eq!(tab["waiting"], 1);
+        assert_eq!(tab["waiting"], 2);
         let pages: Vec<(String, u64, Vec<String>)> = tab["pages"]
             .as_array()
             .unwrap()
@@ -301,7 +304,11 @@ mod tests {
         assert_eq!(
             pages,
             [
-                ("Page 0".into(), 0, vec!["in memory".into()]),
+                (
+                    "Page 0".into(),
+                    0,
+                    vec!["in memory".into(), "waiting".into()]
+                ),
                 ("Page 1".into(), 1, vec!["shown".into()]),
                 ("Page 3".into(), 2, vec!["waiting".into(), "loaded".into()]),
             ],
@@ -314,9 +321,13 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("* 1. "), "{text}");
-        assert!(text.contains("(3 pages, 1 waiting, pinned)"), "{text}");
+        assert!(text.contains("(3 pages, 2 waiting, pinned)"), "{text}");
         assert!(
             text.contains("        Page 3 — https://example.org/3  [waiting, loaded]"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Page 0 — https://example.org/0  [in memory, waiting]"),
             "{text}"
         );
         assert!(text.contains("Saved for later (1):"), "{text}");

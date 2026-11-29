@@ -234,6 +234,7 @@ mod tests {
         Visit {
             dismissed_at: None,
             branch_settled_at: None,
+            later_at: None,
             id: ulid::Ulid::new().to_string().parse().unwrap(),
             parent: None,
             url: url(address),

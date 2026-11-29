@@ -628,6 +628,7 @@ impl Ui {
         self.pages.cancel_path_continuation();
         match shortcut {
             Shortcut::Palette(seed) => self.open_palette(seed),
+            Shortcut::KeepForLater => self.report(self.pages.toggle_later()),
             Shortcut::SettleTree => self.chrome.settle_current(),
             Shortcut::UndoSettle => self.report(self.pages.undo_settle()),
             Shortcut::Bookmark => self.toggle_bookmark(),
@@ -862,6 +863,19 @@ impl ChromeHost for Ui {
             ChromeIntent::Dismiss(head) => self
                 .pages
                 .dismiss_with(head, self.chrome.dismiss_completion(head)),
+            ChromeIntent::SetLater(id, keep) => {
+                let result = self.pages.set_later(id, keep);
+                if let Some(done) = self.chrome.dismiss_completion(id) {
+                    done(result.and_then(|()| {
+                        self.pages.read(|b| {
+                            ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?)
+                        })
+                    }));
+                    Ok(())
+                } else {
+                    result
+                }
+            }
             ChromeIntent::SettleBranch(head) => self.pages.settle_branch(head),
             ChromeIntent::MoveBranch { head, to } => self.pages.move_branch(head, to),
             ChromeIntent::UndoSettle => self.pages.undo_settle(),

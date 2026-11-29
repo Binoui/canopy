@@ -253,7 +253,12 @@ fn never_seen_pages_keep_the_loaded_dot_until_opened_and_left() -> Result<()> {
     f.select(a)?;
     common::open_list(&f.ui)?;
     common::wait("seen page live in strip", || strip_marked(&f, queued))?;
-    assert!(common::chrome(&f.ui,&format!("!document.querySelector('.node[data-id=\"{queued}\"] .pending-dot') && !S.frame.visits['{queued}'].queued"))? == true);
+    assert!(
+        common::chrome(
+            &f.ui,
+            &format!("!document.querySelector('.node[data-id=\"{queued}\"] .pending-dot')")
+        )? == true
+    );
     Ok(())
 }
 fn marks_share_surfaces_without_moving_nodes() -> Result<()> {
