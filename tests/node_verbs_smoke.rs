@@ -817,7 +817,8 @@ fn drag_branch(f: &Fixture, source: &str, end: (i32, i32), cue: &str, escape: bo
         common::chrome(&f.ui, "!nativeDrag && !document.querySelector('.dragging, .page-drop-allowed, .page-drop-refused') && !document.getElementById('tab-row').classList.contains('drop-target')")
             .is_ok_and(|value| value == true)
     })?;
-    common::pump(250);
+    // After Escape, the drag cue can clear before chrome receives another button press.
+    common::pump(if escape { 1250 } else { 250 });
     Ok(())
 }
 
