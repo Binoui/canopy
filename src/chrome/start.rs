@@ -312,9 +312,9 @@ pub(super) fn help(keys: &crate::shortcuts::Presentation) -> Value {
     let switch = keys.text(CommandId::Switch);
     let undo = keys.text(CommandId::UndoSettle);
     let mut waiting =
-        "Middle-click a link and it waits as a tab after the current page.".to_owned();
+        "Middle-click a link to add it to Later. Press Later on the current tab to keep that page too.".to_owned();
     if !switch.is_empty() {
-        waiting.push_str(&format!(" {switch} opens the first waiting tab."));
+        waiting.push_str(&format!(" {switch} opens the first Later tab."));
     }
     if let Some(footer) = &keys.switcher {
         let (hold, next) = (&footer.hold, &footer.next);
@@ -329,17 +329,15 @@ pub(super) fn help(keys: &crate::shortcuts::Presentation) -> Value {
     json!({
         "title": "How trees work",
         "lines": [
-            {"mark": "tree", "text": "Every link you follow grows the tree in the strip above. Back goes to the parent page."},
+            {"mark": "tree", "text": "Every link you follow grows the tree. The strip shows where Back and Forward go."},
             {"mark": "waiting", "text": waiting},
-            {"mark": "branches", "text": "Rest on a strip page to see its branches. Right-click a page for more: settle a branch, move it to its own tree, dismiss a waiting page."},
+            {"mark": "menu", "text": "Hover over a tab for a preview. Right-click a page to dismiss it, settle its branch, or move it to another tree."},
             {"mark": "settle", "text": settle}
         ],
         "legend": [
-            [{"mark": "waiting", "text": "waiting"}],
-            [{"mark": "unread", "text": "not read yet"}],
-            [{"mark": "live", "text": "still open"}],
-            [{"mark": "leaf", "text": "downloaded file"}],
-            [{"mark": "branches", "text": "read on other branches"}]
+            [{"mark": "unread", "text": "to visit later"}],
+            [{"mark": "waiting", "text": "to visit later, not in memory"}],
+            [{"mark": "live", "text": "still open in the tree view"}]
         ]
     })
 }
