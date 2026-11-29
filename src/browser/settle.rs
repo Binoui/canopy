@@ -177,18 +177,22 @@ fn put_away(
             stack.extend_from_slice(forest.children(id));
         }
     }
-    let landing = forest
-        .current()
-        .filter(|id| affected.contains(id))
-        .and_then(|id| {
-            forest.path(id).into_iter().rev().find(|ancestor| {
-                !affected.contains(ancestor)
-                    && forest
-                        .visit(*ancestor)
-                        .is_some_and(|visit| visit.parent.is_none() || visit.dismissed_at.is_none())
+    let landing = forest.current().map_or(Landing::Unchanged, |id| {
+        let path = forest.path(id);
+        let Some(index) = path.iter().position(|id| seen.contains(id)) else {
+            return Landing::Unchanged;
+        };
+        path[..index]
+            .iter()
+            .rev()
+            .copied()
+            .find(|ancestor| {
+                forest
+                    .visit(*ancestor)
+                    .is_some_and(|visit| visit.parent.is_none() || visit.dismissed_at.is_none())
             })
-        })
-        .map_or(Landing::Unchanged, Landing::Restore);
+            .map_or(Landing::Unchanged, Landing::Restore)
+    });
 
     for head in &heads {
         tx.execute(

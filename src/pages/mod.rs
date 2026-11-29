@@ -2610,7 +2610,7 @@ impl Pages {
             .borrow()
             .as_ref()
             .and_then(|p| p.pending_anchor());
-        if candidate_target.is_some_and(|visit| contains(visit)) {
+        if candidate_target.is_some_and(&contains) {
             self.cancel_candidate();
         }
         self.release_settled_views(contains);
@@ -2644,7 +2644,7 @@ impl Pages {
         if candidate
             .as_ref()
             .and_then(|p| p.background_visit())
-            .is_some_and(|v| contains(v))
+            .is_some_and(&contains)
         {
             if let Some(page) = self.branches.candidate.borrow_mut().take() {
                 page.cancel();
@@ -2659,23 +2659,21 @@ impl Pages {
             .background
             .borrow()
             .iter()
-            .filter(|h| h.page.background_visit().is_some_and(|v| contains(v)))
+            .filter(|h| h.page.background_visit().is_some_and(&contains))
             .map(|h| h.page.view())
             .collect();
         for view in removed {
             self.drop_background(view);
         }
         let selected = self.branches.live.borrow().clone();
-        if let Some(page) =
-            selected.filter(|page| page.current_visit().is_some_and(|visit| contains(visit)))
-        {
+        if let Some(page) = selected.filter(|page| page.current_visit().is_some_and(&contains)) {
             page.retire();
             self.receive(PageEvent::Login(LoginEvent::NewDocument));
         }
     }
 
     fn release_settled_views(&self, contains: impl Fn(VisitId) -> bool) {
-        let belongs = |page: &LivePage| page.current_visit().is_some_and(|visit| contains(visit));
+        let belongs = |page: &LivePage| page.current_visit().is_some_and(&contains);
         let mut removed = Vec::new();
         self.branches.hidden.borrow_mut().retain(|hidden| {
             if belongs(&hidden.page) {
