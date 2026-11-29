@@ -234,12 +234,12 @@ fn main() -> Result<()> {
     key("Escape")?;
     prove_tree_sheet(&ui)?;
     click_chrome(&ui, "[data-key=more-later]")?;
-    wait("Later count opens the tree sheet", || {
-        visible(&ui, "#tree-sheet")
+    wait("Later count focuses the current column row", || {
+        chrome_focused(&ui, "#tree-column [aria-current=page]")
     })?;
     key("Escape")?;
-    wait("sheet gives focus back to the count", || {
-        chrome_focused(&ui, "[data-key=more-later]")
+    wait("the column gives focus back to the page", || {
+        ui.pages.selected_page().native.has_focus()
     })?;
     let next = waiting(&ui)?[0].clone();
     let tab = node(&next);

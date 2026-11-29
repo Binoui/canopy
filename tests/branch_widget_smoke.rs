@@ -517,12 +517,13 @@ fn geometry(u: &U) -> Result<()> {
         other_presses.push((target, handler));
     }
     let a = native.allocation();
+    let inset = if u.cursor().is_some() { 44 } else { 0 };
     assert_eq!(
         (a.x(), a.y(), a.width(), a.height()),
         (
-            0,
+            inset,
             94,
-            u.ui.window.allocated_width(),
+            u.ui.window.allocated_width() - inset,
             u.ui.window.allocated_height() - 94
         ),
         "selected page must fill content rectangle"
@@ -777,7 +778,8 @@ fn overlay_check(ui: &Ui, state: &str, surface: &str) -> Result<()> {
     }
     // The map legend reaches this edge; sample its padding rather than a glyph.
     let pop = screen_pixel(&image, (x + w - 20.) as i32, (y + h - 4.) as i32);
-    let dim = screen_pixel(&image, 5, image.height() / 2);
+    let page = ui.pages.selected_page().native.allocation();
+    let dim = screen_pixel(&image, page.x() + 5, image.height() - 5);
     let chrome = ui.chrome.native().window().unwrap();
     for (i, window) in chrome.parent().unwrap().children().iter().enumerate() {
         println!(
@@ -850,7 +852,7 @@ fn overlay_pixels() -> Result<()> {
         &u.ui,
         "document.querySelector('#fork').href='/colour/b-background';JSON.stringify(true)",
     )?;
-    let (x, y) = page_point(&u.ui, 12, 102)?;
+    let (x, y) = element_point(&u.ui, "fork")?;
     move_to(x, y)?;
     xdo(&["click", "2"])?;
     pump(1200);
@@ -1339,7 +1341,7 @@ fn layout_stays_in_slot() -> Result<()> {
     u.ui.window.resize(700, 500);
     pump(500);
     wait("page receives only the window resize", || {
-        eval(&u.ui, "JSON.stringify(resizes)").ok() == Some(json!([[700, 406]]))
+        eval(&u.ui, "JSON.stringify(resizes)").ok() == Some(json!([[656, 406]]))
     })?;
     let scroller =
         u.ui.window

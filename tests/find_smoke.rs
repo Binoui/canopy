@@ -154,10 +154,11 @@ fn highlighted(ui: &Ui, id: &str, on: bool) -> Result<()> {
         let (Some(x), Some(y)) = (corner[0].as_f64(), corner[1].as_f64()) else {
             return false;
         };
+        let page = ui.pages.selected_page().native.allocation();
         let pixel = ui
             .window
             .window()
-            .and_then(|window| window.pixbuf(x as i32, y as i32 + 94, 1, 1));
+            .and_then(|window| window.pixbuf(x as i32 + page.x(), y as i32 + page.y(), 1, 1));
         pixel.is_some_and(|pixel| (pixel.read_pixel_bytes()[2] < 128) == on)
     })
 }
