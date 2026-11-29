@@ -104,7 +104,7 @@ Click **Later** on the current tab, use **Ctrl+Shift+K**, or choose **Keep for l
 
 **Move to tree…** puts the page and its branch under the first page of a tab you choose. The picker includes eligible tabs behind the overflow arrow. A root's menu offers **Merge into tree…** and explains which tree details the merge drops. Live pages follow the move, and the destination tab becomes active if you are reading a page that moved.
 
-Drag a Later tab to move its branch. Drop on another strip page to put it under that page, on a tree tab to put it under that tree’s root, or on empty strip space to make it the last tab. Press Escape to cancel.
+Drag a Later tab to move its branch. Drop it on another strip page to move it under that page, or on a tree tab to move it under that tree’s root. To move an eligible branch into its own tree, drop it on empty strip space. The branch must contain an opened page, and an opened page must stay in the source tree. Press Escape to cancel a drag.
 
 Settling a tree or branch shows **Settled ‘name’ · N waiting kept**. The toast appears at the bottom of the window. **Undo** stays available for six seconds and returns to the page you were reading. Waiting links are kept when you settle.
 
