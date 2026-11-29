@@ -222,7 +222,11 @@ impl Ui {
                 PageEvent::Changed | PageEvent::Loading(false) => ui.schedule_refresh(),
                 PageEvent::Loading(true) | PageEvent::BlockingStoreReady => {}
                 PageEvent::LoadState(value) => {
-                    if ui.pages.pending_target() != *ui.shown_pending.borrow() {
+                    let pending = ui.pages.pending_target();
+                    if pending != *ui.shown_pending.borrow() {
+                        if matches!(pending, Some(crate::browser::PendingTarget::NewTree(_))) {
+                            ui.column_event(NativeColumnEvent::TreeAvailable(true));
+                        }
                         ui.schedule_refresh();
                     }
                     ui.chrome.loading(value);
@@ -608,7 +612,7 @@ impl Ui {
                     );
                 self.window.set_title(&title);
                 self.column_event(NativeColumnEvent::TreeAvailable(
-                    frame.reading.is_some() || frame.forest.current().is_some(),
+                    frame.pending.is_some() || frame.forest.current().is_some(),
                 ));
                 self.shown_pending.replace(frame.pending.clone());
                 if let Some(visit) = frame.forest.current().and_then(|id| frame.forest.visit(id)) {
@@ -1025,7 +1029,9 @@ impl ChromeHost for Ui {
             }
             ChromeIntent::BranchFromQueued(visit) => self.pages.branch_from_queued(visit),
             ChromeIntent::OpenCitation(child) => self.pages.go(Go::Citation(child)),
-            ChromeIntent::Navigate { url, target } => self.pages.go(Go::Address { url, target }),
+            ChromeIntent::Navigate { url, target } => {
+                self.pages.go(Go::AddressFromChrome { url, target })
+            }
             ChromeIntent::ReadCapture(id) => ui.read_capture(id),
             ChromeIntent::ReadCaptures(visit) => ui.read_captures(visit),
             ChromeIntent::OpenSaved(id) => self.pages.go(Go::Saved(id)),

@@ -46,6 +46,7 @@ pub enum Go {
     Sibling { next: bool },
     Tree(TreeId),
     Address { url: Url, target: NavigationTarget },
+    AddressFromChrome { url: Url, target: NavigationTarget },
     Citation(VisitId),
     Saved(i64),
 }
@@ -1140,7 +1141,9 @@ impl Pages {
             let result = match command {
                 Command::Go(go, continuation, reparent) => {
                     let mut go = *go;
-                    if let Go::Address { target, .. } = &mut go {
+                    if let Go::Address { target, .. } | Go::AddressFromChrome { target, .. } =
+                        &mut go
+                    {
                         if reparent && matches!(target, NavigationTarget::ChildOf(_)) {
                             *target = self
                                 .read(|b| b.snapshot())
@@ -1780,6 +1783,10 @@ impl Pages {
             Go::Address {
                 target: NavigationTarget::ChildOf(v),
                 ..
+            }
+            | Go::AddressFromChrome {
+                target: NavigationTarget::ChildOf(v),
+                ..
             } => Some(*v),
             _ => None,
         };
@@ -1805,6 +1812,9 @@ impl Pages {
             && matches!(
                 go,
                 Go::Address {
+                    target: NavigationTarget::ChildOf(_),
+                    ..
+                } | Go::AddressFromChrome {
                     target: NavigationTarget::ChildOf(_),
                     ..
                 } | Go::Citation(_)
@@ -1851,6 +1861,7 @@ impl Pages {
             self.cancel_path_continuation();
         }
         let before = page.pending_ticket();
+        let from_chrome = matches!(go, Go::AddressFromChrome { .. });
         let result = match go {
             Go::Visit(visit) => self.route(visit),
             Go::Forward | Go::Sibling { .. } => {
@@ -1919,7 +1930,7 @@ impl Pages {
                 let visit = self.tree_target(tree)?;
                 self.route(visit)
             }
-            Go::Address { url, target } => {
+            Go::Address { url, target } | Go::AddressFromChrome { url, target } => {
                 let crossing_tree = if let NavigationTarget::ChildOf(parent) = target {
                     let forest = self.read(|b| {
                         ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?)
@@ -1929,8 +1940,12 @@ impl Pages {
                 } else {
                     false
                 };
+                // WebKit freezes the outgoing document's rendering during an in-place
+                // provisional load. Keep it in its own view so it can still resize.
                 if crossing_tree
-                    || matches!(target, NavigationTarget::Root) && page.current_visit().is_some()
+                    || page.current_visit().is_some()
+                        && (matches!(target, NavigationTarget::Root)
+                            || from_chrome && !page.is_fragment_navigation(&url))
                 {
                     self.candidate_page(None)?.navigate(url, target)
                 } else {
