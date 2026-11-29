@@ -5,6 +5,7 @@ use canopy::{
     ui::Ui,
 };
 use gtk::prelude::*;
+use serde_json::json;
 use std::{
     io::{Read, Write},
     net::TcpListener,
@@ -28,12 +29,18 @@ fn main() -> Result<()> {
             };
             let request = String::from_utf8_lossy(&request[..len]);
             let path = request.split_whitespace().nth(1).unwrap_or("/");
-            let title = path.trim_matches('/');
+            let title = match path {
+                "/topics" => "Moss · Soil · Pots",
+                "/moss-talk" => "Moss · Talk",
+                "/soil-talk" => "Soil · Talk",
+                "/pots-talk" => "Pots · Talk",
+                _ => path.trim_matches('/'),
+            };
             let links: String = (1..=9)
                 .map(|i| format!("<p><a id='later-{i}' href='/queued-{i}'>Later page {i}</a></p>"))
                 .collect();
             let body = format!("<!doctype html><title>{title}</title><h1>{title}</h1>{links}");
-            let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         }
     });
     let ui = Ui::new(directory.path())?;
@@ -53,6 +60,38 @@ fn main() -> Result<()> {
         })?;
         ui.snapshot()?.current.context("missing current page")
     };
+
+    let topics = go("topics", None)?;
+    let mut talks = Vec::new();
+    for topic in ["moss", "soil", "pots"] {
+        let talk = go(&format!("{topic}-talk"), Some(topics))?;
+        click_chrome(&ui, ".strip-keep")?;
+        wait("Talk page is kept for later", || {
+            ui.snapshot()
+                .is_ok_and(|s| s.current_visit().is_some_and(|v| v.later_at.is_some()))
+        })?;
+        talks.push(talk);
+    }
+    ui.pages.go(Go::Visit(topics))?;
+    wait("Topics opens before leaving for a different child", || {
+        ui.snapshot().is_ok_and(|s| s.current == Some(topics))
+    })?;
+    go("quiet", Some(topics))?;
+    let expected = json!(["Pots · Talk", "Soil · Talk", "Moss · Talk"]);
+    wait("three Talk pages have named Later tabs", || {
+        talks
+            .iter()
+            .all(|id| visible(&ui, &format!(".strip-later[data-page='{id}'] .strip-name")))
+    })?;
+    let labels = chrome(
+        &ui,
+        "[...document.querySelectorAll('.strip-later .strip-name')].map(el => el.textContent)",
+    )?;
+    anyhow::ensure!(
+        labels == expected,
+        "the three Talk tabs display their own titles, got {labels}"
+    );
+    println!("PASS three Later tabs with the same short name display distinct titles.");
 
     let root = go("origin", None)?;
     wait("root strip", || {
@@ -171,7 +210,13 @@ fn main() -> Result<()> {
         move_to(x, y)?;
         xdo(&["click", "2"])?;
         wait("queued page stored", || {
-            ui.snapshot().is_ok_and(|s| s.visits.len() == 6 + i)
+            ui.snapshot().is_ok_and(|s| {
+                s.visits
+                    .iter()
+                    .filter(|v| v.parent == Some(other) && v.opened_at.is_none())
+                    .count()
+                    == i
+            })
         })?;
     }
     wait(
