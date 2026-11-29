@@ -56,6 +56,7 @@ const CanopyColumn = {
         ? `<button class="column-fold${row.dotted ? ' dotted' : ''}" data-key="fold" data-column-fold="${row.id}" aria-label="Show all ${row.count + 1} pages in this branch">+${row.count}</button>`
         : '';
       const closed = row.kind === 'putAway';
+      const folder = closed ? `<span class="column-closed-folder" aria-hidden="true">${icon('folder')}</span>` : '';
       const reopen = closed ? `<span class="column-reopen">${row.count ? `+${row.count} ` : ''}reopen</span>` : '';
       const drag = `data-drop-page="${row.page}" draggable="true" data-drag-source="${row.page}"`;
       const head = pages.get(row.id);
@@ -66,7 +67,7 @@ const CanopyColumn = {
         data-expected="${dismiss ? 'dismiss' : 'putAway'}" aria-label="${esc(closeLabel)}">${icon('close')}</button>`;
       return lead + `<button class="column-page${marked ? ' dotted' : ''}${closed ? ' column-closed' : ''}" data-key="page" data-column-page="${row.page}" ${menu} ${drag} tabindex="-1"
         aria-label="${esc(face.title)}, ${state}"${row.current ? ' aria-current="page"' : ''}>
-        ${pageIcon(face, row.dotted && !marked ? foldDot : '')}<span class="column-name">${esc(face.shortName)}</span>${reopen}
+        ${pageIcon(face, row.dotted && !marked ? foldDot : '')}${folder}<span class="column-name">${esc(face.shortName)}</span>${reopen}
       </button>${fold}${cross}</div>`;
     }
 

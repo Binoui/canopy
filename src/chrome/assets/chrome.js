@@ -123,7 +123,7 @@ function fav(url, opened, size) {
   const color = monogramColor(host);
   const letter = esc((host[0] || '?').toUpperCase());
   const src = `icon?u=${encodeURIComponent(url)}&o=${opened ? 1 : 0}&r=${S.revisions.get(iconSite(url)) ?? 0}`;
-  return `<span class="fav" style="width:${size}px;height:${size}px;background:${color};border-radius:${Math.min(3, size / 4)}px">`
+  return `<span class="fav" style="width:${size}px;height:${size}px;background:var(--monogram-color, ${color});border-radius:${Math.min(3, size / 4)}px">`
     + `<b aria-hidden="true" style="font-size:${Math.round(size * 0.62)}px">${letter}</b>`
     + `<img src="${src}" alt="" onload="this.style.visibility='';this.parentNode.style.background='none';this.previousSibling.style.visibility='hidden'" onerror="this.style.visibility='hidden'"></span>`;
 }

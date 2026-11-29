@@ -134,6 +134,8 @@
 .column-file-mark .icon { width: 8px; height: 8px; }
 #tree-column[data-placement="rail"] :is(.column-name, .column-heading span, .column-fold, .column-guide) { display: none; }
 #tree-column[data-placement="rail"] .column-page { justify-content: center; padding: 0; }
+.column-closed-folder, #tree-column[data-placement="rail"] .column-closed .mk { display: none; }
+#tree-column[data-placement="rail"] .column-closed-folder { display: grid; }
 #tree-column[data-placement="rail"] .column-row:has(.column-fold) .fav { box-shadow: 3px 3px 0 -1px var(--line); }
 
 .column-heading button {
@@ -145,6 +147,7 @@
 }
 .column-heading button:hover:not(:disabled) { color: var(--text); background: var(--hover); }
 .column-heading button:disabled { opacity: .5; cursor: default; }
+:root:not(.dark) .column-tidy:disabled { opacity: .85; }
 .column-away-all { margin-inline-start: auto; }
 .column-away-all[hidden] + .column-tidy { margin-inline-start: auto; }
 .column-away, .column-closed { color: var(--muted); }
