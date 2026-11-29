@@ -15,7 +15,7 @@ const CanopyColumn = {
     let pointerInside = false;
     let menuOpen = false;
     let currentIndex = -1;
-    let clickedCross = false;
+    let lastCrossPoint = null;
 
     heading.insertAdjacentHTML('afterbegin', icon('forest'));
 
@@ -155,11 +155,20 @@ const CanopyColumn = {
       paint(true);
     });
     tidy.addEventListener('click', () => intent('tidy', { tree: tree.tree, here: tree.here }));
+    window.addEventListener('pointermove', event => {
+      if (lastCrossPoint && (event.clientX !== lastCrossPoint.x || event.clientY !== lastCrossPoint.y)) {
+        lastCrossPoint = null;
+      }
+    });
     viewport.addEventListener('click', event => {
       const button = event.target.closest('button');
-      if (!button || (event.detail > 1 && clickedCross)) return;
-      if (event.detail === 1) clickedCross = button.hasAttribute('data-column-close');
+      if (!button) return;
       if (button.dataset.columnClose) {
+        if (event.detail > 0) {
+          const { clientX: x, clientY: y } = event;
+          if (lastCrossPoint?.x === x && lastCrossPoint.y === y) return;
+          lastCrossPoint = { x, y };
+        }
         intent('close-column-page', { id: button.dataset.columnClose, expected: button.dataset.expected });
       } else if (button.dataset.columnAway) {
         openedAway.add(button.dataset.columnAway);
