@@ -39,7 +39,7 @@ enum RailDisclosure {
 
 pub(super) enum NativeColumnEvent {
     PagePress,
-    PointerLeftWindow,
+    PointerLeftColumn,
     Escape { column_focused: bool },
     TreeAvailable(bool),
     Fullscreen(bool),
@@ -192,7 +192,7 @@ impl WindowColumn {
                 self.reset();
             }
             PagePress if self.available && !self.fullscreen && self.close_requested() => {}
-            PointerLeftWindow if self.available && !self.fullscreen => {
+            PointerLeftColumn if self.available && !self.fullscreen => {
                 let Rail(rail) = &mut self.disclosure else {
                     return None;
                 };
@@ -330,7 +330,7 @@ mod tests {
         };
         column.command(enter).unwrap();
         assert_eq!(column.placement(), ColumnPlacement::RailOverlay);
-        column.native_event(NativeColumnEvent::PointerLeftWindow);
+        column.native_event(NativeColumnEvent::PointerLeftColumn);
         column.command(enter).unwrap();
         assert_eq!(column.placement(), ColumnPlacement::Rail);
     }

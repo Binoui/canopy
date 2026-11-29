@@ -129,7 +129,6 @@ const CanopyColumn = {
       if (!root.inert && !menuOpen) reportPresence(inside);
     }
     root.addEventListener('pointerenter', () => pointerPresence(true));
-    root.addEventListener('pointermove', event => { if (!event.buttons) pointerPresence(true); });
     root.addEventListener('pointerleave', () => pointerPresence(false));
 
     viewport.addEventListener('keydown', event => {
@@ -158,6 +157,7 @@ const CanopyColumn = {
     });
     tidy.addEventListener('click', () => intent('tidy', { tree: tree.tree, here: tree.here }));
     window.addEventListener('pointermove', event => {
+      if (!event.buttons) pointerPresence(root.contains(event.target));
       if (lastCrossPoint && (event.clientX !== lastCrossPoint.x || event.clientY !== lastCrossPoint.y)) {
         lastCrossPoint = null;
       }
@@ -193,7 +193,10 @@ const CanopyColumn = {
       present(next, placement) {
         const rect = placement?.rect;
         const reveal = layout?.placement !== placement?.placement || tree?.here !== next?.here || tree?.tree !== next?.tree;
-        if (layout?.session !== placement?.session) presence = false;
+        if (layout?.session !== placement?.session) {
+          presence = false;
+          pointerInside = false;
+        }
         if (tree !== next) {
           if (tree?.tree !== next?.tree) openedAway.clear();
           tree = next;
