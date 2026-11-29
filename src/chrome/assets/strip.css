@@ -60,6 +60,11 @@
   min-width: var(--step-min);
   max-width: 170px;
 }
+#strip-track:not([data-named-later]) :is(.strip-previous, .strip-next) .strip-page {
+  padding-inline: 4px;
+  gap: 3px;
+}
+#strip-track:not([data-named-later]) .strip-chevron .icon { width: 9px; }
 .strip-chevron { display: grid; place-items: center; flex: none; color: var(--muted); }
 .strip-chevron .icon { width: 12px; height: 12px; }
 .strip-previous .strip-chevron { transform: rotate(90deg); }
@@ -79,15 +84,37 @@
 .strip-name, .strip-site { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .strip-site { color: var(--muted); font-size: 10.5px; }
 .strip-keep {
-  height: 23px;
-  padding: 0 7px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px 0 6px;
   margin-inline: 2px;
-  border-radius: 5px;
+  border: 1px solid var(--tile-border);
+  border-radius: 11px;
   color: var(--muted);
   font-size: 11px;
 }
-.strip-keep:hover:not(:disabled) { background: var(--hover); color: var(--text); }
-.strip-keep[aria-pressed="true"] { background: var(--green-soft); color: var(--green-ink); }
+.strip-keep::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--faint);
+}
+.strip-keep:not(:disabled) { cursor: pointer; }
+.strip-keep:hover:not(:disabled) { border-color: var(--green); color: var(--text); }
+.strip-keep:hover:not(:disabled)::before { box-shadow: inset 0 0 0 1.5px var(--green); }
+.strip-keep[aria-pressed="true"] {
+  border-color: transparent;
+  background: var(--green-soft);
+  color: var(--green-ink);
+  font-weight: 600;
+}
+.strip-keep[aria-pressed="true"]::before { background: var(--green); box-shadow: none; }
+.strip-keep:disabled { opacity: .65; }
+#strip-track:not([data-named-later]) .strip-current .strip-page { padding-inline: 4px; gap: 4px; }
 
 .strip-later { width: var(--later-named); }
 .strip-later .strip-page { padding-right: 22px; }
@@ -130,6 +157,14 @@
 #playing-pin { width: var(--pin-playing); }
 #playing-pin:has(.count) { width: calc(var(--pin-playing-counted) + var(--pin-digit) * var(--digits)); }
 #mail-pin:has(.count) { width: calc(var(--pin-mail-counted) + var(--pin-digit) * var(--digits)); }
+
+#pins[data-compact] { gap: var(--pin-compact-gap); }
+#pins[data-compact] > .pin {
+  width: var(--pin-compact);
+  padding: 0;
+  justify-content: center;
+}
+#pins[data-compact] :is(.count, #playing-pin .fav) { display: none; }
 
 #strip-preview {
   position: absolute;

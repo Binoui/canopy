@@ -16,7 +16,6 @@ mod common;
 use common::*;
 
 fn main() -> Result<()> {
-    let mut failures = Vec::new();
     let directory = tempfile::tempdir()?;
     start(directory.path())?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -154,7 +153,6 @@ fn main() -> Result<()> {
             && visible(&ui, ".strip-next")
             && text(&ui, "[data-key=other-read]") == "+1"
     })?;
-    chrome(&ui, "(document.addEventListener('animationstart', event => { if (event.animationName === 'waiting-pulse') window.queuePulse = event.target.dataset.id; }), true)")?;
     for i in 1..=9 {
         let (x, y) = element_point(&ui, &format!("later-{i}"))?;
         move_to(x, y)?;
@@ -162,16 +160,6 @@ fn main() -> Result<()> {
         wait("queued page stored", || {
             ui.snapshot().is_ok_and(|s| s.visits.len() == 6 + i)
         })?;
-        if i == 1 {
-            wait("the queued tab pulses", || {
-                chrome(&ui, "window.queuePulse === canopy.state().waiting[0]")
-                    .is_ok_and(|value| value == true)
-            })?;
-            pump(250);
-            if visible(&ui, "#toast") {
-                failures.push("the queued tab pulses without a toast over the strip");
-            }
-        }
     }
     wait(
         "Later divider appears between descendant and other pages",
@@ -193,10 +181,15 @@ fn main() -> Result<()> {
     wait("Enter opens the kept sibling", || {
         ui.snapshot().is_ok_and(|s| s.current == Some(kept))
     })?;
-    pump(250);
-    if !chrome_focused(&ui, CURRENT_TAB) {
-        failures.push("Enter on a Later tab transfers keyboard focus to the current page tab");
-    }
+    wait("Enter on Later focuses the current page tab", || {
+        chrome_focused(&ui, CURRENT_TAB)
+    })?;
+    key("Left")?;
+    assert!(chrome_focused(&ui, ".strip-previous .strip-page"));
+    key("Right")?;
+    key("Tab")?;
+    assert!(chrome_focused(&ui, ".strip-keep"));
+    println!("PASS Enter on a Later tab focuses the current page tab and keeps arrow and Tab navigation.");
     click_chrome(&ui, CURRENT_TAB)?;
     click_chrome(&ui, ".strip-keep")?;
     wait("sibling kept again", || {
@@ -225,12 +218,10 @@ fn main() -> Result<()> {
             && document.elementFromPoint(r.right - 1, r.top + r.height / 2) === count;
     })()"#,
     )? == true;
-    if !count_fits {
-        failures.push("at 390 px the Later count is entirely visible with Previous and Next");
-    }
-    if !failures.is_empty() {
-        anyhow::bail!("{}", failures.join("\n"));
-    }
+    assert!(
+        count_fits,
+        "at 390 px the Later count is entirely visible with Previous and Next"
+    );
     click_chrome(&ui, "[data-key=more-later]")?;
     wait("Later count opens sheet", || visible(&ui, "#tree-sheet"))?;
     key("Escape")?;

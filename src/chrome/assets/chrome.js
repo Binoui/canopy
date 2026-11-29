@@ -32,9 +32,9 @@ const $ = (id) => document.getElementById(id);
 const post = (message) => window.ipc.postMessage(JSON.stringify(message));
 /// The old GTK buttons did not take focus from the page.
 const NAVIGATES = new Set(['reload', 'back', 'forward', 'stop', 'restore', 'settle-current', 'open-suggestion', 'open-bookmark', 'open-mail', 'open-inbox', 'open-citation', 'open-saved', 'branch-queued', 'fill-login', 'save-login']);
-const intent = (kind, extra = {}) => {
+const intent = (kind, extra = {}, { keepFocus = false } = {}) => {
   post({ t: 'intent', kind, ...extra });
-  if (NAVIGATES.has(kind)) post({ t: 'focus', target: 'page' });
+  if (!keepFocus && NAVIGATES.has(kind)) post({ t: 'focus', target: 'page' });
 };
 const esc = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const icon = (name) => `<svg class="icon" viewBox="0 0 24 24">${ICONS[name]}</svg>`;
@@ -308,10 +308,10 @@ function playEntrance(el, name) {
   el.classList.add(name);
 }
 
-function activate(id) {
+function activate(id, options) {
   uncover();
   if (id === current()) post({ t: 'focus', target: 'page' });
-  else intent('restore', { id });
+  else intent('restore', { id }, options);
 }
 
 const strip = CanopyStrip.mount($('strip-track'), $('strip-preview'), {
@@ -333,6 +333,7 @@ function applyStrip(value) {
     setTooltip(memory, S.frame?.captureEnabled ? 'Saved text · saving pages as you read' : 'Saved text · not saving');
   }
   if (S.popover?.anchor && !S.popover.anchor.isConnected) closePopover(false);
+  $('pins').toggleAttribute('data-compact', value.fit.compactPins);
   $('zoom-pin').hidden = !value.pins.zoom;
   renderPlayingPin();
   renderMailPin();

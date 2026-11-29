@@ -10,6 +10,8 @@ pub(super) struct PinSlots {
 
 const ICON: usize = 28;
 const PLAYING: usize = 51;
+const COMPACT: usize = 18;
+const COMPACT_GAP: usize = 2;
 const DIGIT: usize = 8;
 const MAIL_COUNTED: usize = 46;
 const PLAYING_COUNTED: usize = 63;
@@ -35,7 +37,13 @@ impl PinSlots {
         }
     }
 
-    pub(super) fn reserved_width(&self) -> usize {
+    pub(super) fn reserved_width(&self, compact: bool) -> usize {
+        if compact {
+            let count = usize::from(!self.playing.is_empty())
+                + usize::from(self.unread_mail.is_some())
+                + usize::from(self.zoom);
+            return count * COMPACT + count.saturating_sub(1) * COMPACT_GAP + GAP;
+        }
         let playing = match self.playing.len() {
             0 => 0,
             1 => PLAYING + GAP,
@@ -52,6 +60,6 @@ impl PinSlots {
 
 pub(super) fn stylesheet() -> String {
     format!(
-        "#strip{{--pin-icon:{ICON}px;--pin-playing:{PLAYING}px;--pin-digit:{DIGIT}px;          --pin-mail-counted:{MAIL_COUNTED}px;--pin-playing-counted:{PLAYING_COUNTED}px}}"
+        "#strip{{--pin-icon:{ICON}px;--pin-compact:{COMPACT}px;--pin-compact-gap:{COMPACT_GAP}px;--pin-playing:{PLAYING}px;--pin-digit:{DIGIT}px;          --pin-mail-counted:{MAIL_COUNTED}px;--pin-playing-counted:{PLAYING_COUNTED}px}}"
     )
 }

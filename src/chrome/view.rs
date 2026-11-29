@@ -249,7 +249,7 @@ pub(crate) fn strip(frame: &ChromeFrame, width: f64) -> Value {
             _ => None,
         },
         "current": id(reading.here),
-        "next": reading.next.map(|next| json!({ "id": id(next), "otherRead": strip.other_read })),
+        "next": reading.next.map(|next| json!({ "id": id(next), "otherRead": fit.other_read })),
         "canKeep": reading.can_keep,
     }));
     let step_ids = strip.reading.into_iter().flat_map(|r| {
@@ -293,7 +293,14 @@ pub(crate) fn strip(frame: &ChromeFrame, width: f64) -> Value {
             "below": strip.later.below.iter().copied().map(id).collect::<Vec<_>>(),
             "elsewhere": strip.later.elsewhere.iter().copied().map(id).collect::<Vec<_>>(),
         },
-        "fit": { "visible": fit.visible(), "named": fit.named() },
+        "fit": {
+            "visible": fit.visible,
+            "named": fit.named,
+            "stepWidth": fit.step_width,
+            "currentWidth": fit.current_width,
+            "namedWidth": fit.named_width,
+            "compactPins": fit.compact_pins,
+        },
         "pins": {
             "playing": strip.pins.playing.iter().copied().map(id).collect::<Vec<_>>(),
             "unreadMail": strip.pins.unread_mail,

@@ -10,7 +10,7 @@ const CanopyStrip = {
     const tabs = () => [...track.querySelectorAll('[data-strip-tab]')];
     const current = () => track.querySelector('[aria-current="page"]');
     const named = (text) => `<span class="strip-name">${esc(text)}</span>`;
-    const count = (key, length, label, pulsing = false) => length ? `<button class="strip-count${pulsing ? ' waiting-pulse' : ''}" data-key="${key}" data-strip-action="show-column" style="--digits:${String(length).length}" aria-label="${label}">+${length}</button>` : '';
+    const count = (key, length, label, pulsing = false) => length ? `<button class="strip-count${pulsing ? ' waiting-pulse' : ''}" data-key="${key}" data-strip-action="show-column" style="--digits:${String(length).length}" title="${esc(label)}" aria-label="${esc(label)}">+${length}</button>` : '';
 
     function tab(id, role, hasName = true, historyTitle = null, pulsing = false) {
       const page = frame.pages[id];
@@ -55,7 +55,8 @@ const CanopyStrip = {
       const page = frame?.pages[id];
       if (!page || !el.isConnected || !host.canPreview()) return;
       const title = el.parentElement.dataset.role === 'previous' ? frame.steps.previousTitle ?? page.title : page.title;
-      card.innerHTML = `<b>${esc(title)}</b><span>${esc(page.site)}</span><p hidden></p>`;
+      const site = page.site + (page.state === 'kept' ? ' · Kept for later' : '');
+      card.innerHTML = `<b>${esc(title)}</b><span>${esc(site)}</span><p hidden></p>`;
       card.hidden = false;
       positionPreview();
       syncLayer();
@@ -65,11 +66,16 @@ const CanopyStrip = {
     function present(value) {
       frame = value;
       const { steps, fit, later } = frame;
+      track.style.setProperty('--step-min', `${fit.stepWidth}px`);
+      track.style.setProperty('--current-min', `${fit.currentWidth}px`);
+      track.style.setProperty('--later-named', `${fit.namedWidth}px`);
+      track.toggleAttribute('data-named-later', fit.named > 0);
       const pages = later.below.concat(later.elsewhere);
       const active = document.activeElement;
       const oldTabs = tabs();
       const pulses = new Set([...track.querySelectorAll('.waiting-pulse')].map(el => el.dataset.id ?? el.dataset.key));
       const oldTab = active?.closest('.strip-tab');
+      const openedLater = oldTab?.dataset.role === 'later' && oldTab.dataset.page === steps?.current;
       const index = oldTabs.indexOf(oldTab?.querySelector('[data-strip-tab]'));
       const ownsFocus = document.hasFocus() && track.contains(active);
       let html = '';
@@ -78,21 +84,23 @@ const CanopyStrip = {
         html += tab(steps.current, 'current');
         if (steps.next) {
           html += tab(steps.next.id, 'next');
-          html += count('other-read', steps.next.otherRead, `Show ${steps.next.otherRead} other read pages`);
+          html += count('other-read', steps.next.otherRead, `${steps.next.otherRead} other read ${steps.next.otherRead === 1 ? 'page' : 'pages'} · Click to show the tree`);
         }
         for (const [i, id] of pages.slice(0, fit.visible).entries()) {
           if (i > 0 && i === later.below.length) html += '<i class="strip-divider" data-key="divider" aria-hidden="true"></i>';
           html += tab(id, 'later', i < fit.named, null, pulses.has(id));
         }
         const hidden = pages.length - fit.visible;
-        html += count('more-later', hidden, `Show ${hidden} more Later pages`, pulses.has('more-later'));
+        html += count('more-later', hidden, `${hidden} more Later ${hidden === 1 ? 'page' : 'pages'} · Click to show the tree`, pulses.has('more-later'));
       }
       patchChildren(track, html);
       const remaining = tabs();
       const focused = oldTabs.includes(active) && remaining.includes(active) ? active : null;
       const stop = focused ?? current();
       for (const button of remaining) button.tabIndex = button === stop ? 0 : -1;
-      if (ownsFocus && (!active.isConnected || active.disabled || document.activeElement !== active)) {
+      if (ownsFocus && openedLater) {
+        current()?.focus({ preventScroll: true });
+      } else if (ownsFocus && (!active.isConnected || active.disabled || document.activeElement !== active)) {
         const replacement = active.isConnected && !active.disabled ? active
           : remaining[index] ?? remaining.filter((el) => el.closest('.strip-later')).at(-1)
             ?? track.querySelector('[data-key="more-later"]') ?? current();
@@ -128,7 +136,7 @@ const CanopyStrip = {
         if (tab.dataset.role === 'previous') intent('back', { shown: frame.steps.current });
         else if (tab.dataset.role === 'next') intent('forward', { shown: frame.steps.current });
         else if (tab.dataset.role === 'current') focusPage();
-        else activate(tab.dataset.page);
+        else activate(tab.dataset.page, { keepFocus: event.detail === 0 && document.activeElement === button });
       }
     });
     track.addEventListener('auxclick', (event) => {
