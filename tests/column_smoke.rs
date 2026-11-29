@@ -431,6 +431,21 @@ fn main() -> Result<()> {
         !visible(&ui, &format!("{row} .playing-mark"))
     })?;
     ui.pages.put_away_branch(marks)?;
+    move_in_window(&ui, 22, 150)?;
+    column_width(&ui, 264)?;
+    click_chrome(&ui, ".column-away-all")?;
+    move_in_window(&ui, 550, 235)?;
+    column_width(&ui, 44)?;
+    check(
+        visible(&ui, &format!("{row} .column-closed-folder"))
+            && visible(&ui, &format!("{row} .column-file-mark.present")),
+        "a put-away folder in the rail keeps its download mark",
+    )?;
+    move_in_window(&ui, 22, 150)?;
+    column_width(&ui, 264)?;
+    click_chrome(&ui, ".column-away-all")?;
+    move_in_window(&ui, 550, 235)?;
+    column_width(&ui, 44)?;
     restore(&ui, old_child)?;
     let (x, y) = element_point(&ui, "queue")?;
     move_to(x, y)?;

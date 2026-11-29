@@ -134,8 +134,13 @@
 .column-file-mark .icon { width: 8px; height: 8px; }
 #tree-column[data-placement="rail"] :is(.column-name, .column-heading span, .column-fold, .column-guide) { display: none; }
 #tree-column[data-placement="rail"] .column-page { justify-content: center; padding: 0; }
-.column-closed-folder, #tree-column[data-placement="rail"] .column-closed .mk { display: none; }
-#tree-column[data-placement="rail"] .column-closed-folder { display: grid; }
+.column-closed-folder, #tree-column[data-placement="rail"] .column-closed .fav { display: none; }
+#tree-column[data-placement="rail"] .column-closed-folder {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
 #tree-column[data-placement="rail"] .column-row:has(.column-fold) .fav { box-shadow: 3px 3px 0 -1px var(--line); }
 
 .column-heading button {

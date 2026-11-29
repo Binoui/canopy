@@ -68,7 +68,7 @@ const CanopyColumn = {
         data-expected="${dismiss ? 'dismiss' : 'putAway'}" aria-label="${esc(closeLabel)}">${icon('close')}</button>`;
       return lead + `<button class="column-page${marked ? ' dotted' : ''}${closed ? ' column-closed' : ''}" data-key="page" data-column-page="${row.page}" ${menu} ${drag} tabindex="-1"
         aria-label="${esc(face.title)}, ${state}"${row.current ? ' aria-current="page"' : ''}>
-        ${pageIcon(face, row.dotted && !marked ? foldDot : '')}${folder}<span class="column-name">${esc(face.shortName)}</span>${reopen}
+        ${pageIcon(face, (row.dotted && !marked ? foldDot : '') + folder)}<span class="column-name">${esc(face.shortName)}</span>${reopen}
       </button>${fold}${cross}</div>`;
     }
 
