@@ -148,7 +148,7 @@ Each heading links to its part of the [guide](docs/guide.md).
 - One tab per tree, named after what you searched for or after its first page. Right-click to rename it.
 - The strip folds same-site runs and names the parent. Hover or focus an item to list its pages and other branches.
 - **New branch here** starts from the page named in the list without loading it. Right-click a page, or press **Shift+F10** to open its page and branch actions.
-- **Ctrl+Shift+E** opens the current-tree workbench, with folding, a name filter and **Waiting only**.
+- **Ctrl+Shift+E** shows the tree column and focuses the current row. Use the button at the end of the strip for the workbench.
 - **Ctrl+E** opens Canopy on the current tree. Zoom out to see the other open trees.
 - **Ctrl+W** settles the current tree. It leaves the tabs and keeps every page. On the **New tree** tab, **Ctrl+W** closes that tab and returns to your page. **Undo** or **Ctrl+Shift+T** reopens it. Pinned trees stay on the new-tree page.
 
@@ -201,7 +201,7 @@ Each heading links to its part of the [guide](docs/guide.md).
 | **Ctrl+Shift+PageUp**, **Ctrl+Shift+PageDown** | Move the active tab left or right. |
 | **Ctrl+W** | Close the New tree tab, or settle the current tree while reading. |
 | **Ctrl+E** | Canopy, the map of open trees. |
-| **Ctrl+Shift+E** | The current tree in a larger view. |
+| **Ctrl+Shift+E** | Show the tree column and focus its current row. |
 | **Alt+Left**, **Alt+Right** | Back to the parent, or forward to the child shown most recently. Mouse Back and Forward, and the arrows at the left of the strip, do the same. |
 | **Alt+Up**, **Alt+Down** | Previous or next sibling. |
 | **Ctrl+Shift+Tab** | Switch to the previously shown open tree. |
