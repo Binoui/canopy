@@ -1009,6 +1009,9 @@ impl ChromeHost for Ui {
             ChromeIntent::DropLater(id) => self
                 .pages
                 .drop_later(id, self.chrome.dismiss_completion(id)),
+            ChromeIntent::CloseColumnPage(head, expected) => {
+                self.pages.close_column_page(head, expected)
+            }
             ChromeIntent::Tidy(scope) => self.pages.tidy(scope),
             ChromeIntent::SettleBranch(head) => self.pages.put_away_branch(head),
             ChromeIntent::MoveBranch { head, to } => self.pages.move_branch(head, to),

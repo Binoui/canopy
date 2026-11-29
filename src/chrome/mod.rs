@@ -161,6 +161,7 @@ pub enum ChromeIntent {
     DropLater(VisitId),
     Column(crate::ui::ColumnIntent),
     SettleBranch(VisitId),
+    CloseColumnPage(VisitId, crate::pages::ColumnClose),
     Tidy(crate::browser::TidyScope),
     MoveBranch {
         head: VisitId,
@@ -1561,6 +1562,14 @@ impl Inner {
             )),
             "keep-for-later" => ChromeIntent::SetLater(id("id")?, true),
             "remove-dot" => ChromeIntent::SetLater(id("id")?, false),
+            "close-column-page" => ChromeIntent::CloseColumnPage(
+                id("id")?,
+                match message["expected"].as_str()? {
+                    "dismiss" => crate::pages::ColumnClose::Dismiss,
+                    "putAway" => crate::pages::ColumnClose::PutAway,
+                    _ => return None,
+                },
+            ),
             "tidy" => ChromeIntent::Tidy(crate::browser::TidyScope {
                 tree: TreeId(id("tree")?),
                 here: id("here")?,

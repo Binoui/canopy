@@ -210,11 +210,18 @@ enum Command {
     Go(Box<Go>, Option<Continuation>, bool),
     Settle(TreeId, Away),
     PutAway(VisitId),
+    CloseColumnPage(VisitId, ColumnClose),
     Tidy(TidyScope),
     Dismiss(VisitId, Option<DismissCompletion>),
     DropLater(VisitId, Option<DismissCompletion>),
     MoveBranch { head: VisitId, to: MoveTo },
     Reload(Option<Document>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColumnClose {
+    Dismiss,
+    PutAway,
 }
 
 #[derive(Clone, Copy)]
@@ -1175,6 +1182,7 @@ impl Pages {
                 }
                 Command::Settle(tree, away) => self.settle_tree(tree, away),
                 Command::PutAway(head) => self.put_away_branch(head),
+                Command::CloseColumnPage(head, expected) => self.close_column_page(head, expected),
                 Command::Tidy(scope) => self.tidy(scope),
                 Command::Dismiss(head, done) => self.dismiss_with(head, done),
                 Command::DropLater(id, done) => self.drop_later(id, done),
@@ -2152,7 +2160,7 @@ impl Pages {
                     _ => true,
                 },
                 Command::Settle(tree, _) => !record.holds(tree.root()),
-                Command::PutAway(head) => !record.holds(*head),
+                Command::PutAway(head) | Command::CloseColumnPage(head, _) => !record.holds(*head),
                 Command::Tidy(scope) => !record.holds(scope.here),
                 Command::Dismiss(v, done) | Command::DropLater(v, done) if record.holds(*v) => {
                     canceled.extend(done.take());
@@ -2317,6 +2325,37 @@ impl Pages {
     }
     pub fn forget_deleted(&self) {
         self.deleted.borrow_mut().take();
+    }
+
+    pub(crate) fn close_column_page(&self, head: VisitId, expected: ColumnClose) -> Result<()> {
+        if self.busy() {
+            self.commands
+                .borrow_mut()
+                .push_back(Command::CloseColumnPage(head, expected));
+            self.end_hold();
+            return Ok(());
+        }
+        let forest =
+            self.read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))?;
+        if forest.is_settled(head)
+            || !forest
+                .visit(head)
+                .is_some_and(|v| v.parent.is_some() && v.dismissed_at.is_none())
+        {
+            return Ok(());
+        }
+        let actual = if forest.is_waiting(head) {
+            ColumnClose::Dismiss
+        } else {
+            ColumnClose::PutAway
+        };
+        if actual != expected {
+            return Ok(());
+        }
+        match actual {
+            ColumnClose::Dismiss => self.dismiss(head),
+            ColumnClose::PutAway => self.put_away_branch(head),
+        }
     }
 
     pub fn put_away_branch(&self, head: VisitId) -> Result<()> {

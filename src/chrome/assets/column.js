@@ -4,10 +4,13 @@ const CanopyColumn = {
   mount(root, { esc, icon, intent, activate, pageIcon, patchChildren }) {
     const heading = root.querySelector('.column-heading');
     const size = heading.querySelector('b');
+    const awayAll = heading.querySelector('.column-away-all');
+    const tidy = heading.querySelector('.column-tidy');
     const viewport = root.querySelector('.column-rows');
     const openedBranches = new Set();
     const openedEarlier = new Set();
-    let tree, layout, pages;
+    const openedAway = new Set();
+    let tree, layout, pages, awayParents;
     let presence = false;
     let currentIndex = -1;
 
@@ -28,15 +31,40 @@ const CanopyColumn = {
           <span class="mk" aria-hidden="true"><span class="column-ellipsis">···</span>${row.dotted ? foldDot : ''}</span><span class="column-name">${label}</span>
         </button></div>`;
       }
-      const face = pages.get(row.page).face;
+      if (row.kind === 'away') {
+        const label = `${row.count} put away`;
+        return lead + `<button class="column-page column-away" data-key="away" data-column-away="${row.page}"
+          aria-label="${label} under ${esc(pages.get(row.page).face.title)}" aria-expanded="false" title="${label}" tabindex="-1">
+          <span class="column-ellipsis" aria-hidden="true">${icon('archive')}</span><span class="column-name">${label}</span>
+        </button></div>`;
+      }
+      const page = pages.get(row.page);
+      const { face } = page;
       const marked = face.state === 'queued' || face.state === 'kept';
       const fold = row.kind === 'branch'
         ? `<button class="column-fold${row.dotted ? ' dotted' : ''}" data-key="fold" data-column-fold="${row.id}" aria-label="Show all ${row.count + 1} pages in this branch">+${row.count}</button>`
         : '';
-      return lead + `<button class="column-page${marked ? ' dotted' : ''}" data-key="page" data-column-page="${row.page}" tabindex="-1"
-        aria-label="${esc(face.title)}"${row.current ? ' aria-current="page"' : ''}>
-        ${pageIcon(face, row.dotted && !marked ? foldDot : '')}<span class="column-name">${esc(face.shortName)}</span>
-      </button>${fold}</div>`;
+      const closed = row.kind === 'putAway';
+      const reopen = closed ? `<span class="column-reopen">${row.count ? `+${row.count} ` : ''}reopen</span>` : '';
+      const head = pages.get(row.id);
+      const dismiss = head.face.state === 'queued';
+      const closeVerb = dismiss ? 'Dismiss' : 'Put away';
+      const cross = closed || row.id === tree.tree ? '' : `<button class="column-cross" data-key="cross" data-column-close="${row.id}"
+        data-expected="${dismiss ? 'dismiss' : 'putAway'}" aria-label="${closeVerb} ${esc(head.face.title)}" title="${closeVerb} ${esc(head.face.title)}">${icon('close')}</button>`;
+      return lead + `<button class="column-page${marked ? ' dotted' : ''}${closed ? ' column-closed' : ''}" data-key="page" data-column-page="${row.page}" tabindex="-1"
+        aria-label="${esc(face.title)}" title="${esc(face.title)}"${row.current ? ' aria-current="page"' : ''}>
+        ${pageIcon(face, row.dotted && !marked ? foldDot : '')}<span class="column-name">${esc(face.shortName)}</span>${reopen}
+      </button>${fold}${cross}</div>`;
+    }
+
+    function renderHeading() {
+      size.textContent = tree.nodes.length;
+      const count = awayParents.reduce((sum, node) => sum + node.putAway.reduce(
+        (pages, head) => pages + head.descendants + 1, 0), 0);
+      awayAll.hidden = count === 0;
+      awayAll.textContent = `${count} put away`;
+      awayAll.setAttribute('aria-expanded', String(awayParents.length > 0 && awayParents.every(node => openedAway.has(node.id))));
+      tidy.disabled = !tree.canTidy;
     }
 
     function scrollToCurrent() {
@@ -53,10 +81,11 @@ const CanopyColumn = {
       const pitch = parseFloat(style.getPropertyValue('--column-row-height'));
       const height = viewport.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
       const rows = CanopyColumnOutline.outline(tree, Math.floor(Math.max(0, height) / pitch), {
-        branches: openedBranches, earlier: openedEarlier.has(tree.tree),
+        branches: openedBranches, earlier: openedEarlier.has(tree.tree), away: openedAway,
       });
       const nextIndex = rows.findIndex(row => row.current);
       patchChildren(viewport, rows.map(rowHtml).join(''));
+      renderHeading();
       if (reveal || currentIndex !== nextIndex) scrollToCurrent();
       currentIndex = nextIndex;
     }
@@ -70,10 +99,21 @@ const CanopyColumn = {
     root.addEventListener('pointerenter', () => { if (!root.inert) reportPresence(true); });
     root.addEventListener('pointermove', event => { if (!root.inert && !event.buttons) reportPresence(true); });
     root.addEventListener('pointerleave', () => reportPresence(false));
+    awayAll.addEventListener('click', () => {
+      if (awayParents.every(node => openedAway.has(node.id))) openedAway.clear();
+      else for (const node of awayParents) openedAway.add(node.id);
+      paint(true);
+    });
+    tidy.addEventListener('click', () => intent('tidy', { tree: tree.tree, here: tree.here }));
     viewport.addEventListener('click', event => {
       const button = event.target.closest('button');
       if (!button) return;
-      if (button.dataset.columnFold) {
+      if (button.dataset.columnClose) {
+        intent('close-column-page', { id: button.dataset.columnClose, expected: button.dataset.expected });
+      } else if (button.dataset.columnAway) {
+        openedAway.add(button.dataset.columnAway);
+        paint(true);
+      } else if (button.dataset.columnFold) {
         openedBranches.add(button.dataset.columnFold);
         paint(true);
       } else if (button.hasAttribute('data-column-earlier')) {
@@ -92,8 +132,11 @@ const CanopyColumn = {
         const reveal = layout?.placement !== placement?.placement || tree?.here !== next?.here || tree?.tree !== next?.tree;
         if (layout?.session !== placement?.session) presence = false;
         if (tree !== next) {
+          if (tree?.tree !== next?.tree) openedAway.clear();
           tree = next;
-          pages = new Map((tree?.nodes ?? []).map(node => [node.id, node]));
+          pages = new Map((tree?.nodes ?? []).flatMap(node => [node, ...node.putAway].map(page => [page.id, page])));
+          awayParents = tree?.nodes.filter(node => node.putAway.length) ?? [];
+          for (const id of openedAway) if (!pages.get(id)?.putAway?.length) openedAway.delete(id);
         }
         layout = placement;
         root.hidden = !rect || !tree;
