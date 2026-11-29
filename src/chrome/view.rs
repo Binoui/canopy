@@ -524,10 +524,14 @@ pub(super) fn visit_value(
         WaitState::of(visit, loaded)
     };
     let dot = forest.dot(visit.id);
-    let (dot_name, dot_state) = match dot {
-        Some(Dot::Queued { .. }) => (Some("queued"), ", waiting"),
-        Some(Dot::Kept { .. }) => (Some("kept"), ", kept for later"),
-        None => (None, ""),
+    let (dot_name, dot_state, dot_loaded) = match dot {
+        Some(Dot::Queued { .. }) => (Some("queued"), ", waiting", wait == Some(WaitState::Loaded)),
+        Some(Dot::Kept { .. }) => (
+            Some("kept"),
+            ", kept for later",
+            live.contains(&visit.id) || forest.current() == Some(visit.id),
+        ),
+        None => (None, "", false),
     };
     let a11y_state = format!(
         "{dot_state}{}{}{}",
@@ -581,7 +585,7 @@ pub(super) fn visit_value(
         "dismissed": visit.dismissed_at.is_some(),
         "stub": if visit.branch_settled_at.is_some() { format!("{} pages put away", forest.descendant_count(visit.id).unwrap_or(0)+1) } else { String::new() },
         "nodeMenu": node_menu(forest, visit),
-        "loaded": wait == Some(WaitState::Loaded),
+        "loaded": dot_loaded,
         "live": live.contains(&visit.id),
         "playing": playing.contains(&visit.id),
         "detail": detail,

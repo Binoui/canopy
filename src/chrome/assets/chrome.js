@@ -158,10 +158,10 @@ const visitFav = (v, size) => fav(v.url, waitState(v) !== 'unloaded', size);
 const playingMark = (on) => on ? `<i class="playing-mark" aria-hidden="true">${icon('sound')}</i>` : '';
 const playingFav = (html, on) => on ? `<span class="mk">${html}${playingMark(true)}</span>` : html;
 const markedFav = (v, size, live = v.live, showKept = true) => {
-  const dot = showKept && v.dot === 'kept' ? 'loaded' : waitState(v);
+  const dot = v.dot === 'queued' || (showKept && v.dot === 'kept');
   return `<span class="mk">${visitFav(v, size)}`
     + (live ? '<i class="live-dot"></i>' : '') + playingMark(v.playing)
-    + (dot ? `<i class="pending-dot${dot === 'loaded' ? ' loaded' : ''}"></i>` : '') + '</span>';
+    + (dot ? `<i class="pending-dot${v.loaded ? ' loaded' : ''}"></i>` : '') + '</span>';
 };
 
 // ---------- timers and layers, as the GTK chrome's presentation state machine ----------

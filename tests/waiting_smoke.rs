@@ -459,7 +459,7 @@ fn kept_tab_survives_restart(base: &str) -> Result<()> {
     loaded(&ui, "/keep")?;
     let id = ui.snapshot()?.current.unwrap();
     let tab = format!("#strip-nodes .node.tab[data-id='{id}']");
-    let dot = format!("{tab} .pending-dot.loaded");
+    let dot = format!("{tab} .pending-dot");
 
     hover_chrome(&ui, "#strip-nodes .pill")?;
     xdo(&["click", "3"])?;
@@ -476,12 +476,13 @@ fn kept_tab_survives_restart(base: &str) -> Result<()> {
     })?;
     let kept_at = ui.snapshot()?.current_visit().unwrap().later_at.unwrap();
     assert!(!visible(&ui, &tab));
-    ui.pages.selected_page().navigate(
-        web_url(&format!("{base}/next"))?,
-        NavigationTarget::ChildOf(id),
-    )?;
-    loaded(&ui, "/next")?;
-    wait("full green dot on the kept tab", || visible(&ui, &dot))?;
+    ui.pages.inject_recent_memory_sample(0);
+    queue(&ui, "link0")?;
+    key("ctrl+Tab")?;
+    loaded(&ui, "/queued/keep/0")?;
+    wait("full green dot on the retained kept tab", || {
+        ui.pages.hidden_visits().contains(&id) && visible(&ui, &format!("{dot}.loaded"))
+    })?;
     hover_chrome(&ui, &tab)?;
     wait("kept tab names why it has a dot", || {
         text(&ui, "#strip-list").contains("Kept for later")
@@ -493,11 +494,21 @@ fn kept_tab_survives_restart(base: &str) -> Result<()> {
     let ui = Ui::new(directory.path())?;
     ui.window.show_all();
     ui.resume(&[])?;
-    loaded(&ui, "/next")?;
+    loaded(&ui, "/queued/keep/0")?;
     ready(&ui)?;
-    wait("full green dot after reopening the forest", || {
-        visible(&ui, &dot)
-    })?;
+    wait("kept tab after reopening the forest", || visible(&ui, &dot))?;
+    let strip_hollow = visible(&ui, &format!("{dot}:not(.loaded)"));
+    focus_window()?;
+    xdo(&["keydown", "ctrl", "key", "Tab"])?;
+    let choice = format!("#switcher-run [data-id='{id}'] .pending-dot");
+    wait("kept dot in the Ctrl+Tab list", || visible(&ui, &choice))?;
+    let switcher_hollow = visible(&ui, &format!("{choice}:not(.loaded)"));
+    xdo(&["key", "Escape", "keyup", "ctrl"])?;
+    assert_eq!(
+        (strip_hollow, switcher_hollow),
+        (true, true),
+        "a kept page no longer in memory has a hollow dot in the strip and Ctrl+Tab list"
+    );
     let db = rusqlite::Connection::open_with_flags(
         directory.path().join("forest.sqlite3"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -515,7 +526,7 @@ fn kept_tab_survives_restart(base: &str) -> Result<()> {
     assert!(!visible(&ui, &dot));
     assert_eq!(later_at()?, None);
     ui.window.close();
-    println!("PASS a page kept for later has a full dot across restart and clears on opening.");
+    println!("PASS a kept dot is full while retained, hollow in the strip and Ctrl+Tab after restart, and clears on opening.");
     Ok(())
 }
 
