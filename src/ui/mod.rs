@@ -628,7 +628,11 @@ impl Ui {
         self.pages.cancel_path_continuation();
         match shortcut {
             Shortcut::Palette(seed) => self.open_palette(seed),
-            Shortcut::KeepForLater => self.report(self.pages.toggle_later()),
+            Shortcut::KeepForLater => {
+                if !self.chrome.start_open() {
+                    self.report(self.pages.toggle_later());
+                }
+            }
             Shortcut::SettleTree => self.chrome.settle_current(),
             Shortcut::UndoSettle => self.report(self.pages.undo_settle()),
             Shortcut::Bookmark => self.toggle_bookmark(),

@@ -585,6 +585,10 @@ impl HtmlChrome {
         }
     }
 
+    pub(crate) fn start_open(&self) -> bool {
+        self.inner.start.get()
+    }
+
     pub fn forest_open(&self) -> bool {
         self.inner.forest.borrow().is_open()
     }

@@ -495,6 +495,21 @@ fn new_tree_tab(ui: &Ui, data: &std::path::Path) -> Result<()> {
         assert_eq!(ui.snapshot()?.current, before.current);
         assert_eq!(ui.snapshot()?.visits.len(), before.visits.len());
     }
+    key("ctrl+t")?;
+    wait("selected New tree tab", || {
+        visible(ui, "#new-tree-tab[aria-selected=true]")
+    })?;
+    key("ctrl+shift+k")?;
+    key("Escape")?;
+    wait("previous tree restored after Keep for later", || {
+        !visible(ui, "#new-tree-tab") && visible(ui, "#strip-clip .node")
+    })?;
+    assert_eq!(
+        ui.snapshot()?.current_visit().unwrap().later_at,
+        None,
+        "Keep for later from New tree leaves the previous page unmarked"
+    );
+    println!("PASS Keep for later from New tree leaves the previous page unmarked.");
     println!("PASS New tree tab selection, empty strip, repeated Ctrl+T focus, Ctrl+W, cross, tab click and Escape restore the unchanged session without settling trees.");
     Ok(())
 }
