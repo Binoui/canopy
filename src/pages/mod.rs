@@ -1826,6 +1826,23 @@ impl Pages {
             self.end_hold();
             return Ok(());
         }
+        if let Some(crate::browser::PendingTarget::Visit(here)) = self.pending_target() {
+            let step = match go {
+                Go::Parent => Some(self.read(|b| b.visit(here).map(|v| v.parent))?),
+                Go::Forward => Some(self.read(|b| {
+                    let forest = ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?)?;
+                    b.forward(&forest, here)
+                })?),
+                _ => None,
+            };
+            if let Some(step) = step {
+                if let Some(target) = step {
+                    self.stop();
+                    return self.route(target);
+                }
+                return Ok(());
+            }
+        }
         let page = self
             .branches
             .live

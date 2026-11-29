@@ -308,7 +308,6 @@ function playEntrance(el, name) {
   el.classList.add(name);
 }
 
-
 function activate(id) {
   uncover();
   if (id === current()) post({ t: 'focus', target: 'page' });
@@ -317,6 +316,7 @@ function activate(id) {
 
 const strip = CanopyStrip.mount($('strip-track'), $('strip-preview'), {
   esc, icon, patchChildren, intent, activate, syncLayer,
+  focusPage: () => post({ t: 'focus', target: 'page' }),
   pageIcon: (page) => markedFav({ ...page, dot: page.state === 'read' ? null : page.state }, 16, false),
   canPreview: () => !nativeDrag && S.layer === 'none' && pageShows(),
   requestPreview: (id, seq) => post({ t: 'preview', id, seq }),
@@ -1502,7 +1502,7 @@ window.addEventListener('resize', requestForest);
 window.addEventListener('resize', keepPopoverInside);
 
 function canFocus(el) {
-  if (!el?.isConnected || el.disabled || el.tabIndex < 0 || el.closest('[hidden], [inert]')) return false;
+  if (!el?.isConnected || el.disabled || (el.tabIndex < 0 && !el.hasAttribute("data-strip-tab")) || el.closest('[hidden], [inert]')) return false;
   const style = getComputedStyle(el), rect = el.getBoundingClientRect();
   return style.visibility === 'visible' && style.display !== 'none' && style.opacity !== '0'
     && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0
@@ -1634,8 +1634,7 @@ function helpDrawing(kind) {
   if (kind === 'waiting') return markedFav({ ...page, dot: 'queued' }, 16);
   if (kind === 'unread') return markedFav({ ...page, dot: 'queued', loaded: true }, 16);
   if (kind === 'live') return markedFav({ ...page, live: true }, 16);
-  if (kind === 'leaf') return '<span class="leaf"></span>';
-  if (kind === 'branches') return '<span class="branch-count help-count">3</span>';
+  if (kind === 'menu') return icon('file');
   if (kind === 'settle') return icon('close');
   return miniHtml({ w: 62, h: 22, s: 14, cut: false,
     nodes: [{ x: 0, y: 4, url: page.url }, { x: 40, y: 4, url: page.url, last: true }],

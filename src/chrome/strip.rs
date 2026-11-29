@@ -21,11 +21,11 @@ impl Previous {
     }
 }
 
-pub(crate) struct Reading {
-    pub here: VisitId,
-    pub previous: Option<Previous>,
-    pub next: Option<VisitId>,
-    pub can_keep: bool,
+pub struct Reading {
+    pub(crate) here: VisitId,
+    pub(crate) previous: Option<Previous>,
+    pub(crate) next: Option<VisitId>,
+    pub(crate) can_keep: bool,
 }
 
 impl Reading {

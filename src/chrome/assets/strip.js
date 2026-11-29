@@ -2,7 +2,7 @@
 
 const CanopyStrip = {
   mount(track, card, host) {
-    const { esc, icon, pageIcon, patchChildren, intent, activate, syncLayer, requestPreview } = host;
+    const { esc, icon, pageIcon, patchChildren, intent, activate, focusPage, syncLayer, requestPreview } = host;
     let frame = null;
     let hovered = null;
     let timer = null;
@@ -10,9 +10,9 @@ const CanopyStrip = {
     const tabs = () => [...track.querySelectorAll('[data-strip-tab]')];
     const current = () => track.querySelector('[aria-current="page"]');
     const named = (text) => `<span class="strip-name">${esc(text)}</span>`;
-    const count = (key, length, label) => length ? `<button class="strip-count" data-key="${key}" data-strip-action="show-column" style="--digits:${String(length).length}" aria-label="${label}">+${length}</button>` : '';
+    const count = (key, length, label, pulsing = false) => length ? `<button class="strip-count${pulsing ? ' waiting-pulse' : ''}" data-key="${key}" data-strip-action="show-column" style="--digits:${String(length).length}" aria-label="${label}">+${length}</button>` : '';
 
-    function tab(id, role, hasName = true, historyTitle = null) {
+    function tab(id, role, hasName = true, historyTitle = null, pulsing = false) {
       const page = frame.pages[id];
       if (!page) return '';
       const key = historyTitle == null ? id : 'history-back';
@@ -29,7 +29,7 @@ const CanopyStrip = {
         + (selected ? `<span class="strip-current-text">${named(title)}<span class="strip-site">${esc(page.site)}</span></span>` : hasName ? named(label) : '')
         + (role === 'next' ? chevron : '');
       return `<div data-key="${key}" class="strip-tab strip-${role}${hasName ? '' : ' icon-only'}${page.playing ? ' playing' : ''}" data-page="${id}" data-role="${role}" data-drop-page="${id}">
-        <button data-key="page" class="strip-page" data-strip-tab data-id="${id}" data-page-menu="${id}" aria-label="${esc(spoken)}"${selected ? ' aria-current="page"' : ' tabindex="-1"'}${later ? ' draggable="true" data-drag-source="' + id + '"' : ''}>${content}</button>
+        <button data-key="page" class="strip-page${pulsing ? ' waiting-pulse' : ''}" data-strip-tab data-id="${id}" data-page-menu="${id}" aria-label="${esc(spoken)}"${selected ? ' aria-current="page"' : ' tabindex="-1"'}${later ? ' draggable="true" data-drag-source="' + id + '"' : ''}>${content}</button>
         ${selected ? `<button data-key="keep" class="strip-keep" data-strip-action="set-kept" aria-pressed="${page.state === 'kept'}"${frame.steps.canKeep ? '' : ' disabled'}>Later</button>
           <button data-key="memory" id="memory-dot" aria-haspopup="menu" aria-expanded="false" aria-label="Saved text">${icon('file')}</button>` : ''}
         ${later ? `<button data-key="cross" class="strip-cross" data-strip-action="drop-later" tabindex="-1" aria-label="${esc((page.state === 'kept' ? 'Remove dot from ' : 'Dismiss ') + title)}">${icon('close')}</button>` : ''}
@@ -68,6 +68,7 @@ const CanopyStrip = {
       const pages = later.below.concat(later.elsewhere);
       const active = document.activeElement;
       const oldTabs = tabs();
+      const pulses = new Set([...track.querySelectorAll('.waiting-pulse')].map(el => el.dataset.id ?? el.dataset.key));
       const oldTab = active?.closest('.strip-tab');
       const index = oldTabs.indexOf(oldTab?.querySelector('[data-strip-tab]'));
       const ownsFocus = document.hasFocus() && track.contains(active);
@@ -81,10 +82,10 @@ const CanopyStrip = {
         }
         for (const [i, id] of pages.slice(0, fit.visible).entries()) {
           if (i > 0 && i === later.below.length) html += '<i class="strip-divider" data-key="divider" aria-hidden="true"></i>';
-          html += tab(id, 'later', i < fit.named);
+          html += tab(id, 'later', i < fit.named, null, pulses.has(id));
         }
         const hidden = pages.length - fit.visible;
-        html += count('more-later', hidden, `Show ${hidden} more Later pages`);
+        html += count('more-later', hidden, `Show ${hidden} more Later pages`, pulses.has('more-later'));
       }
       patchChildren(track, html);
       const remaining = tabs();
@@ -127,6 +128,7 @@ const CanopyStrip = {
       } else if (button?.hasAttribute('data-strip-tab')) {
         if (tab.dataset.role === 'previous') intent('back');
         else if (tab.dataset.role === 'next') intent('forward');
+        else if (tab.dataset.role === 'current') focusPage();
         else activate(tab.dataset.page);
       }
     });

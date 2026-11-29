@@ -71,6 +71,7 @@ const INTER: &[u8] = include_bytes!("../../assets/fonts/InterVariable.ttf");
 type ShownPalette = (String, Vec<(Group, PaletteItem)>, usize);
 
 pub use forest_pane::CanopyLayout;
+pub use strip::Reading;
 pub use view::{Grouping, MailView};
 
 /// Everything the chrome shows, read from SQLite in one go.
@@ -96,7 +97,7 @@ pub struct ChromeFrame {
     /// The files downloaded from the current tree's pages, oldest first.
     pub files: Vec<PageFile>,
     /// The page Back opens: the previous native history entry in this tree, else the parent.
-    pub(crate) reading: Option<strip::Reading>,
+    pub reading: Option<Reading>,
     /// Where the page on screen is headed before it commits. The chrome shows that page,
     /// or a new tree's tab, as soon as the load is asked for.
     pub pending: Option<crate::browser::PendingTarget>,
