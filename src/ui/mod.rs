@@ -475,19 +475,25 @@ impl Ui {
         self.pages.read(|browser| {
             let forest =
                 ForestProjection::from_snapshot(browser.snapshot()?, browser.tree_states()?)?;
-            // Only the current tree is drawn with its files, so only those are looked for on disk.
-            let tree = forest.current().and_then(|id| forest.tree_of(id));
+            let reading =
+                crate::chrome::strip::Reading::of(&forest, browser, back, pending.as_ref())?;
+            let committed_tree = forest.current().and_then(|id| forest.tree_of(id));
+            let reading_tree = reading
+                .as_ref()
+                .and_then(|reading| forest.tree_of(reading.here));
             let files = browser
                 .downloads()?
                 .into_iter()
-                .filter(|download| tree.is_some() && forest.tree_of(download.visit) == tree)
+                .filter(|download| {
+                    forest.tree_of(download.visit).is_some_and(|tree| {
+                        Some(tree) == committed_tree || Some(tree) == reading_tree
+                    })
+                })
                 .map(|download| PageFile {
                     missing: !download.path.exists(),
                     download,
                 })
                 .collect();
-            let reading =
-                crate::chrome::strip::Reading::of(&forest, browser, back, pending.as_ref())?;
             let mail_popup = self.mail_popup.get();
             Ok(ChromeFrame {
                 shown: browser.showings()?,

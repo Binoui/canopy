@@ -2,13 +2,14 @@
 //! HTML view only paints them and reports input back.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::{json, Value};
 
 use super::{
+    column::ColumnTree,
     days::{Calendar, Civil, LocalCalendar},
     graph::{self, EdgeKind},
     palette::{Group, PaletteItem},
@@ -145,6 +146,7 @@ pub(crate) fn frame(
         "tabs": tabs,
         "visits": visits,
         "strip": strip(frame, width),
+        "column": column_value(frame, ColumnTree::of(frame).as_ref()),
         "treeView": tree_view_value(forest, workbench, layout),
         "files": files_value(&frame.files),
         "captureEnabled": frame.capture_enabled,
@@ -284,30 +286,7 @@ pub(crate) fn strip(frame: &ChromeFrame, width: f64) -> Value {
     });
     let pages: serde_json::Map<_, _> = step_ids
         .chain(strip.later.ids())
-        .filter_map(|page| {
-            let visit = forest.visit(page)?;
-            let (state, loaded) = match forest.dot(page) {
-                Some(Dot::Queued { .. }) => ("queued", frame.loaded.contains(&page)),
-                Some(Dot::Kept { .. }) => (
-                    "kept",
-                    frame.live.contains(&page)
-                        || strip.reading.and_then(|r| r.committed) == Some(page),
-                ),
-                None => ("read", true),
-            };
-            Some((
-                id(page),
-                json!({
-                    "title": visit.label(),
-                    "shortName": graph::short_name(forest, page),
-                    "site": site_line(visit),
-                    "url": visit.url.as_str(),
-                    "state": state,
-                    "loaded": loaded,
-                    "playing": frame.playing.contains(&page),
-                }),
-            ))
-        })
+        .filter_map(|page| Some((id(page), page_face(frame, forest.visit(page)?))))
         .collect();
     json!({
         "steps": steps,
@@ -329,6 +308,67 @@ pub(crate) fn strip(frame: &ChromeFrame, width: f64) -> Value {
             "zoom": strip.pins.zoom,
         },
         "pages": pages,
+    })
+}
+
+fn page_face(frame: &ChromeFrame, visit: &Visit) -> Value {
+    let page = visit.id;
+    let (state, loaded) = match frame.forest.dot(page) {
+        Some(Dot::Queued { .. }) => ("queued", frame.loaded.contains(&page)),
+        Some(Dot::Kept { .. }) => (
+            "kept",
+            frame.live.contains(&page)
+                || frame.reading.as_ref().and_then(|r| r.committed) == Some(page),
+        ),
+        None => ("read", true),
+    };
+    json!({
+        "title": visit.label(),
+        "shortName": graph::short_name(&frame.forest, page),
+        "site": site_line(visit),
+        "url": visit.url.as_str(),
+        "state": state,
+        "loaded": loaded,
+        "playing": frame.playing.contains(&page),
+    })
+}
+
+pub(super) fn column_value(frame: &ChromeFrame, column: Option<&ColumnTree>) -> Value {
+    let Some(column) = column else {
+        return Value::Null;
+    };
+    let mut has_files = HashMap::new();
+    for file in &frame.files {
+        *has_files.entry(file.download.visit).or_insert(false) |= !file.missing;
+    }
+    let nodes: Vec<_> = column
+        .nodes
+        .iter()
+        .map(|node| {
+            let visit = frame.forest.visit(node.id).unwrap();
+            let mut face = page_face(frame, visit);
+            if visit.dismissed_at.is_some() {
+                face["state"] = json!("dismissed");
+            }
+            face["live"] = json!(frame.live.contains(&node.id));
+            face["files"] = json!(match has_files.get(&node.id) {
+                None => "none",
+                Some(true) => "present",
+                Some(false) => "missing",
+            });
+            json!({
+                "id": node.id.to_string(),
+                "depth": node.depth,
+                "shownRank": node.shown_rank,
+                "children": node.children.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                "face": face,
+            })
+        })
+        .collect();
+    json!({
+        "tree": column.tree.root().to_string(),
+        "here": column.here.to_string(),
+        "nodes": nodes,
     })
 }
 

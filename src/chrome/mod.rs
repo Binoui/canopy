@@ -5,6 +5,7 @@
 //! what `view` serializes and reports floating input over IPC. GTK gives the page
 //! everything outside the chrome's native hit region.
 
+mod column;
 mod days;
 mod favicon;
 mod feedback;
@@ -92,7 +93,7 @@ pub struct ChromeFrame {
     pub trees_help: bool,
     pub theme: ThemeMode,
     pub declined: std::collections::HashSet<crate::suggest::SuggestionKey>,
-    /// The files downloaded from the current tree's pages, oldest first.
+    /// Files downloaded from the committed or shown tree, oldest first.
     pub files: Vec<PageFile>,
     /// The shown page and the targets used by the strip.
     pub reading: Option<Reading>,
