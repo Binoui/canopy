@@ -5,9 +5,7 @@ use crate::{browser::VisitId, forest::ForestProjection};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct PlacedEdge {
-    pub from: VisitId,
-    pub to: VisitId,
-    pub kind: EdgeKind,
+    pub edge: Edge,
     pub curve: [(f64, f64); 4],
 }
 
@@ -117,9 +115,7 @@ pub(crate) fn miniature(
         .iter()
         .filter(|e| kept.contains_key(&e.from) && kept.contains_key(&e.to))
         .map(|e| PlacedEdge {
-            from: e.from,
-            to: e.to,
-            kind: e.kind,
+            edge: *e,
             curve: graph::edge_curve(e, rect(&e.from), rect(&e.to)),
         })
         .collect();
@@ -136,16 +132,6 @@ pub(crate) fn miniature(
 struct Grid {
     cells: HashMap<VisitId, (usize, usize)>,
     edges: Vec<Edge>,
-    columns: usize,
-    rows: usize,
-}
-
-impl Grid {
-    fn insert(&mut self, id: VisitId, col: usize, row: usize) {
-        self.cells.insert(id, (col, row));
-        self.columns = self.columns.max(col + 1);
-        self.rows = self.rows.max(row + 1);
-    }
 }
 
 // Each row in a block belongs to a first-child chain. Column floors keep later blocks
@@ -154,12 +140,10 @@ fn place(forest: &ForestProjection, path: &[VisitId]) -> Grid {
     let mut grid = Grid {
         cells: HashMap::new(),
         edges: vec![],
-        columns: 0,
-        rows: 1,
     };
     let mut floor = vec![1; path.len()];
     for (col, &id) in path.iter().enumerate() {
-        grid.insert(id, col, 0);
+        grid.cells.insert(id, (col, 0));
         if col > 0 {
             grid.edges.push(Edge {
                 from: path[col - 1],
@@ -209,7 +193,7 @@ fn place(forest: &ForestProjection, path: &[VisitId]) -> Grid {
             let start_col = if i + 1 == path.len() { i + 1 } else { i };
             let offset = *floor[start_col..=last_col].iter().max().unwrap();
             for (id, col, r) in cells {
-                grid.insert(id, col, r + offset);
+                grid.cells.insert(id, (col, r + offset));
             }
             floor[start_col..=last_col].fill(offset + row + 1);
             grid.edges.extend(edges);
@@ -232,7 +216,12 @@ mod tests {
         assert_eq!(child.y, 0.);
         assert!(child.waiting);
         assert_eq!(
-            mini.edges.iter().find(|e| e.to == child.id).unwrap().kind,
+            mini.edges
+                .iter()
+                .find(|e| e.edge.to == child.id)
+                .unwrap()
+                .edge
+                .kind,
             EdgeKind::Pending
         );
     }
@@ -355,7 +344,7 @@ mod tests {
                         assert!(mini
                             .edges
                             .iter()
-                            .any(|e| e.from == parent && e.to == node.id));
+                            .any(|e| e.edge.from == parent && e.edge.to == node.id));
                     }
                 }
             }

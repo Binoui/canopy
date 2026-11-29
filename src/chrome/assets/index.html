@@ -41,7 +41,7 @@
   <div id="load-progress" role="progressbar" aria-label="Loading page" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
   <div id="strip-placeholder" hidden>+ <span>A new tree starts here</span></div>
   <div id="strip-track" role="group" aria-label="Pages"></div>
-  <div id="pins"><button id="playing-pin" class="pin" data-pin="playing" aria-label="Nothing playing" hidden></button><button id="mail-pin" class="pin" data-pin="mail" aria-haspopup="dialog" aria-expanded="false" aria-label="Unread mail" hidden></button><button id="zoom-pin" class="pin icon-pin" data-pin="zoom" aria-pressed="false" title="Zoom into this tree" aria-label="Zoom into this tree" hidden></button></div>
+  <div id="pins"><button id="playing-pin" class="pin" data-pin="playing" aria-label="Nothing playing" hidden></button><button id="mail-pin" class="pin" data-pin="mail" aria-haspopup="dialog" aria-expanded="false" aria-label="Unread mail" hidden></button></div>
 </section>
 <aside id="tree-column" aria-label="This tree" hidden>
   <div class="column-heading">
@@ -52,18 +52,6 @@
   <div id="column-rows" class="column-rows"></div>
 </aside>
 <div id="strip-preview" role="tooltip" hidden></div>
-<div id="tree-sheet" class="overlay" role="dialog" aria-modal="true" aria-labelledby="tree-title" hidden>
-  <div class="scrim"></div>
-  <div class="sheet-box">
-    <div class="sheet-head"><b id="tree-title"></b><span id="tree-detail"></span>
-      <div class="segmented" id="tree-side" aria-label="Tree view"><button data-side="tree">Tree</button><button data-side="list">List</button></div>
-    </div>
-    <div class="tree-tools"><input id="tree-filter" type="search" placeholder="Filter by title" aria-label="Filter by title"><button id="tree-waiting" aria-pressed="false">Waiting only</button><span id="tree-empty" hidden>No matching pages</span></div>
-    <div id="tree-board" class="sheet-body"><div id="tree-layer"><svg id="tree-edges"></svg><div id="tree-nodes" role="tree" aria-label="Pages"></div></div></div>
-    <div id="tree-list" role="tree" aria-label="Pages" class="sheet-body" hidden></div>
-  </div>
-</div>
-
 <div id="start" class="surface dapple" hidden>
   <div id="start-column">
     <button id="start-search"> <i class="caret"></i><span>An address, a search, or anything on this page</span><kbd data-shortcut-chip="search"></kbd></button>

@@ -168,7 +168,7 @@ pub(super) fn mini_value(
 ) -> Value {
     json!({ "w": mini.width, "h": mini.height, "s": mini.icon, "cut": mini.cut,
         "nodes": mini.nodes.iter().map(|n| json!({"id": n.id.to_string(), "url": forest.visit(n.id).map(|v| v.url.as_str()), "x": n.x, "y": n.y, "last": n.last, "waiting": n.waiting})).collect::<Vec<_>>(),
-        "edges": mini.edges.iter().map(|e| json!({"c": e.curve, "wait": e.kind == super::graph::EdgeKind::Pending})).collect::<Vec<_>>() })
+        "edges": mini.edges.iter().map(|e| json!({"c": e.curve, "wait": e.edge.kind == super::graph::EdgeKind::Pending})).collect::<Vec<_>>() })
 }
 
 #[cfg(test)]

@@ -3,7 +3,10 @@
 function toggleForest(view = 'canopy', fromChrome = true) {
   if (S.overlay !== 'forest') {
     S.forestWants = view;
-    toggleOverlay('forest');
+    if (!S.frame) return;
+    intent('cancel');
+    closePalette(false);
+    setOverlay('forest');
     if (!fromChrome && S.overlay === 'forest') rememberFocus('overlay', document.body);
   } else if (!S.forest) closeOverlay();
   else post({ t: 'forest', do: 'toggle', view });
