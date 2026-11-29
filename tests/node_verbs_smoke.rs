@@ -517,7 +517,7 @@ fn main() -> Result<()> {
     let old_view = f.ui.pages.selected_page().native.clone();
     assert!(f.ui.pages.selected_history_visits().contains(&undo_root));
     f.ui.pages.put_away_branch(undo_branch)?;
-    f.ui.pages.undo_settle()?;
+    f.ui.pages.undo_settle(canopy::pages::UndoTarget::Latest)?;
     common::wait("immediate Undo returns through retirement", || {
         f.ui.snapshot()
             .is_ok_and(|s| s.current == Some(undo_branch))
@@ -542,7 +542,7 @@ fn main() -> Result<()> {
         common::text(&f.ui, "#toast").contains("Put away")
     })?;
     f.ui.pages.put_away_branch(nested)?;
-    f.ui.pages.undo_settle()?;
+    f.ui.pages.undo_settle(canopy::pages::UndoTarget::Latest)?;
     assert!(f
         .ui
         .pages

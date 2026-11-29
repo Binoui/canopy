@@ -2188,7 +2188,7 @@ window.canopy = {
       }
     }, []);
   },
-  toast(kind, text, deleteId) {
+  toast(kind, text, undoId) {
     const toast = $('toast');
     delete toast.dataset.waiting;
     $('toast-status').textContent = text + (kind === 'settled' ? ` · Undo${undoShortcut()}` : kind === 'deleted' ? ' · Undo' : '');
@@ -2199,7 +2199,7 @@ window.canopy = {
       toast.appendChild(document.createTextNode(' · '));
       button.onclick = () => {
         toast.hidden = true; syncLayer();
-        if (kind === 'settled') intent('undo-settle'); else intent('undo-delete', { id: deleteId });
+        intent(kind === 'settled' ? 'undo-settle' : 'undo-delete', { id: undoId });
       };
       toast.appendChild(button);
       if (kind === 'settled') toast.appendChild(document.createTextNode(undoShortcut()));

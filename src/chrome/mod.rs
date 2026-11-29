@@ -165,7 +165,7 @@ pub enum ChromeIntent {
         head: VisitId,
         to: MoveTo,
     },
-    UndoSettle,
+    UndoSettle(crate::pages::SettleUndoId),
     SettleCurrent,
     /// Name a tree; an empty name goes back to the automatic one.
     RenameTree(TreeId, String),
@@ -790,8 +790,15 @@ impl HtmlChrome {
             .call("waiting", &[json!(text), json!(child.to_string())]);
     }
 
-    pub fn settled(&self, text: &str) {
-        self.inner.call("toast", &[json!("settled"), json!(text)]);
+    pub(crate) fn settled(&self, notice: crate::pages::SettleNotice) {
+        self.inner.call(
+            "toast",
+            &[
+                json!("settled"),
+                json!(notice.message),
+                json!(notice.id.wire_id()),
+            ],
+        );
     }
 
     pub fn toast(&self, toast: Toast) {
@@ -1564,7 +1571,9 @@ impl Inner {
                 head: id("head")?,
                 to: parse_move_to(&message["to"])?,
             },
-            "undo-settle" => ChromeIntent::UndoSettle,
+            "undo-settle" => ChromeIntent::UndoSettle(crate::pages::SettleUndoId::parse(
+                message["id"].as_str()?,
+            )?),
 
             "place-tree" => ChromeIntent::PlaceTree {
                 tree: TreeId(id("id")?),

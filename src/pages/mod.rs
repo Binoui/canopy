@@ -55,7 +55,7 @@ pub enum PageEvent {
     PageScale(PageScaleReadout),
     FormReturn(Option<u64>),
     Selected,
-    Settled(String),
+    Settled(SettleNotice),
     Saved(String),
     Deleted {
         id: Option<crate::browser::DeleteId>,
@@ -230,7 +230,35 @@ impl Away {
     }
 }
 
-enum SettleUndo {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SettleUndoId(ulid::Ulid);
+
+impl SettleUndoId {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        value.parse().ok().map(Self)
+    }
+
+    pub(crate) fn wire_id(self) -> String {
+        self.0.to_string()
+    }
+}
+
+pub enum UndoTarget {
+    Latest,
+    Toast(SettleUndoId),
+}
+
+pub struct SettleNotice {
+    pub(crate) id: SettleUndoId,
+    pub(crate) message: String,
+}
+
+struct SettleUndo {
+    id: SettleUndoId,
+    action: RestoreSettled,
+}
+
+enum RestoreSettled {
     Tree {
         tree: TreeId,
         reopen: VisitId,
@@ -2238,7 +2266,7 @@ impl Pages {
                 .settle_undo
                 .borrow()
                 .as_ref()
-                .is_some_and(|u| matches!(u, SettleUndo::Tree { tree, reopen } if record.holds(tree.root()) || record.holds(*reopen)))
+                .is_some_and(|u| matches!(&u.action, RestoreSettled::Tree { tree, reopen } if record.holds(tree.root()) || record.holds(*reopen)))
             {
                 self.settle_undo.borrow_mut().take();
             }
@@ -2328,27 +2356,40 @@ impl Pages {
             self.cancel_candidate();
         }
         self.release_settled_views(contains);
-        *self.settle_undo.borrow_mut() = Some(SettleUndo::Branches {
-            batch: action.batch,
-            reopen,
-        });
-        self.receive(PageEvent::Settled(message));
+        self.offer_settle_undo(
+            RestoreSettled::Branches {
+                batch: action.batch,
+                reopen,
+            },
+            message,
+        );
         self.receive(PageEvent::Changed);
         self.land(action.landing)
     }
 
-    pub fn undo_settle(&self) -> Result<()> {
+    fn offer_settle_undo(&self, action: RestoreSettled, message: String) {
+        let id = SettleUndoId(ulid::Ulid::new());
+        *self.settle_undo.borrow_mut() = Some(SettleUndo { id, action });
+        self.receive(PageEvent::Settled(SettleNotice { id, message }));
+    }
+
+    pub fn undo_settle(&self, target: UndoTarget) -> Result<()> {
         let reopen = {
             let undo = self.settle_undo.borrow();
-            match undo.as_ref() {
-                None => return Ok(()),
-                Some(SettleUndo::Tree { tree, reopen }) => {
+            let Some(undo) = undo.as_ref() else {
+                return Ok(());
+            };
+            if matches!(target, UndoTarget::Toast(id) if id != undo.id) {
+                return Ok(());
+            }
+            match &undo.action {
+                RestoreSettled::Tree { tree, reopen } => {
                     self.browser
                         .borrow_mut()
                         .place_tree(*tree, crate::browser::Move::Open)?;
                     Some(*reopen)
                 }
-                Some(SettleUndo::Branches { batch, reopen }) => {
+                RestoreSettled::Branches { batch, reopen } => {
                     let restored = self.browser.borrow_mut().undo_put_away(batch)?;
                     if restored.is_empty() {
                         None
@@ -2473,7 +2514,12 @@ impl Pages {
             MoveOutcome::Unchanged => {}
             MoveOutcome::TabReordered => self.receive(PageEvent::Changed),
             MoveOutcome::BranchMoved { .. } => {
-                if matches!(*self.settle_undo.borrow(), Some(SettleUndo::Tree { .. })) {
+                if self
+                    .settle_undo
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|undo| matches!(undo.action, RestoreSettled::Tree { .. }))
+                {
                     self.settle_undo.borrow_mut().take();
                 }
                 self.receive(PageEvent::BranchMoved);
@@ -2523,10 +2569,10 @@ impl Pages {
                 .current()
                 .filter(|id| contains(*id))
                 .unwrap_or_else(|| summary.map_or(tree.root(), |t| t.last_visit));
-            *self.settle_undo.borrow_mut() = Some(SettleUndo::Tree { tree, reopen });
-            self.receive(PageEvent::Settled(format!(
-                "Settled ‘{name}’ · {waiting} waiting kept"
-            )));
+            self.offer_settle_undo(
+                RestoreSettled::Tree { tree, reopen },
+                format!("Settled ‘{name}’ · {waiting} waiting kept"),
+            );
         }
         self.receive(PageEvent::Changed);
         self.land(landing)
