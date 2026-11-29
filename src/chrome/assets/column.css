@@ -168,4 +168,28 @@
 .column-cross .icon { width: 13px; height: 13px; }
 .column-row:is(:hover, :focus-within) .column-cross { opacity: 1; pointer-events: auto; }
 .column-cross:hover { background: var(--line); color: var(--text); }
+/* WebKit caches native title tooltips until the pointer moves. */
+.column-cross::after {
+  content: attr(aria-label);
+  position: absolute;
+  z-index: 1;
+  inset-inline-end: 28px;
+  max-width: calc(100% - 32px);
+  box-sizing: border-box;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--tile);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  pointer-events: none;
+}
+.column-cross:hover::after {
+  opacity: 1;
+  transition: opacity .1s .45s;
+}
 #tree-column[data-placement="rail"] :is(.column-heading button, .column-cross, .column-reopen) { display: none; }

@@ -15,6 +15,7 @@ const CanopyColumn = {
     let pointerInside = false;
     let menuOpen = false;
     let currentIndex = -1;
+    let clickedCross = false;
 
     heading.insertAdjacentHTML('afterbegin', icon('forest'));
 
@@ -59,9 +60,10 @@ const CanopyColumn = {
       const drag = `data-drop-page="${row.page}" draggable="true" data-drag-source="${row.page}"`;
       const head = pages.get(row.id);
       const dismiss = head.face.state === 'queued';
-      const closeVerb = dismiss ? 'Dismiss' : 'Put away';
+      const closeLabel = dismiss ? `Dismiss ${head.face.title}`
+        : row.kind === 'branch' ? `Put away ${row.count + 1} pages` : `Put away ${head.face.title}`;
       const cross = closed || row.id === tree.tree ? '' : `<button class="column-cross" data-key="cross" data-column-close="${row.id}"
-        data-expected="${dismiss ? 'dismiss' : 'putAway'}" aria-label="${closeVerb} ${esc(head.face.title)}" title="${closeVerb} ${esc(head.face.title)}">${icon('close')}</button>`;
+        data-expected="${dismiss ? 'dismiss' : 'putAway'}" aria-label="${esc(closeLabel)}">${icon('close')}</button>`;
       return lead + `<button class="column-page${marked ? ' dotted' : ''}${closed ? ' column-closed' : ''}" data-key="page" data-column-page="${row.page}" ${menu} ${drag} tabindex="-1"
         aria-label="${esc(face.title)}, ${state}"${row.current ? ' aria-current="page"' : ''}>
         ${pageIcon(face, row.dotted && !marked ? foldDot : '')}<span class="column-name">${esc(face.shortName)}</span>${reopen}
@@ -133,12 +135,18 @@ const CanopyColumn = {
       if (!row || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       if (event.key === 'Delete') {
         if (!event.repeat) row.querySelector('[data-column-close]')?.click();
-      } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-        const next = event.key === 'ArrowUp' ? row.previousElementSibling : row.nextElementSibling;
-        const button = next?.querySelector('.column-page');
+      } else {
+        const next = {
+          ArrowUp: row.previousElementSibling,
+          ArrowDown: row.nextElementSibling,
+          Home: viewport.firstElementChild,
+          End: viewport.lastElementChild,
+        };
+        if (!Object.hasOwn(next, event.key)) return;
+        const button = next[event.key]?.querySelector('.column-page');
         button?.focus({ preventScroll: true });
         scrollTo(button);
-      } else return;
+      }
       event.preventDefault();
     });
     awayAll.addEventListener('click', () => {
@@ -149,7 +157,8 @@ const CanopyColumn = {
     tidy.addEventListener('click', () => intent('tidy', { tree: tree.tree, here: tree.here }));
     viewport.addEventListener('click', event => {
       const button = event.target.closest('button');
-      if (!button) return;
+      if (!button || (event.detail > 1 && clickedCross)) return;
+      if (event.detail === 1) clickedCross = button.hasAttribute('data-column-close');
       if (button.dataset.columnClose) {
         intent('close-column-page', { id: button.dataset.columnClose, expected: button.dataset.expected });
       } else if (button.dataset.columnAway) {
@@ -162,7 +171,7 @@ const CanopyColumn = {
         openedEarlier.add(tree.tree);
         paint(true);
       } else if (button.dataset.columnPage) {
-        const keepFocus = event.detail === 0 && document.activeElement === button;
+        const keepFocus = layout.placement === 'docked' && event.detail === 0 && document.activeElement === button;
         if (!keepFocus) intent('column-row-activated');
         activate(button.dataset.columnPage, { keepFocus });
       }

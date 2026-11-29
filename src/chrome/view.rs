@@ -525,20 +525,23 @@ pub(super) fn visit_value(
 
 fn node_menu(forest: &ForestProjection, visit: &Visit) -> Vec<Value> {
     let row = |kind: &str, label: String| json!({ "kind": kind, "label": label });
+    let put_away = forest.is_settled(visit.id);
     let mut rows = vec![
-        row("open", "Open".into()),
+        row("open", if put_away { "Reopen" } else { "Open" }.into()),
         row("new-tree", "Open in a new tree".into()),
-        row(
+    ];
+    if !put_away {
+        rows.push(row(
             if visit.state == VisitState::Queued {
                 "branch-queued"
             } else {
                 "branch"
             },
             "New branch here".into(),
-        ),
-        row("copy", "Copy address".into()),
-    ];
-    if visit.state == VisitState::Opened {
+        ));
+    }
+    rows.push(row("copy", "Copy address".into()));
+    if !put_away && visit.state == VisitState::Opened {
         rows.push(match forest.dot(visit.id) {
             Some(Dot::Kept { .. }) => row("remove-dot", "Remove dot".into()),
             _ => row("keep-for-later", "Keep for later".into()),
@@ -546,7 +549,7 @@ fn node_menu(forest: &ForestProjection, visit: &Visit) -> Vec<Value> {
     }
     let waiting = forest.pending_descendant_count(visit.id).unwrap_or(0)
         + usize::from(forest.is_waiting(visit.id));
-    if waiting > 0 {
+    if !put_away && waiting > 0 {
         rows.push(row(
             "dismiss",
             if forest.is_waiting(visit.id) {
@@ -557,7 +560,7 @@ fn node_menu(forest: &ForestProjection, visit: &Visit) -> Vec<Value> {
         ));
     }
     if visit.parent.is_some() {
-        if !forest.is_settled(visit.id) {
+        if !put_away {
             rows.push(row("put-away-branch", "Put away".into()));
         }
         if forest.can_detach_branch(visit.id) {
