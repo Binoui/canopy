@@ -277,7 +277,7 @@ commands! {
     UndoSettle, "undo-settle", "Undo putting away pages or settling a tree", Trees, exact(Shortcut::UndoSettle; CONTROL_SHIFT+t);
     Forest, "forest", "Forest", Trees, exact(Shortcut::Forest(ForestView::Canopy); CONTROL+e);
     ForestHistory, "forest-history", "Forest history", Trees, exact(Shortcut::Forest(ForestView::History); CONTROL+h);
-    TreeWorkbench, "tree-workbench", "Show the tree", Trees, exact(Shortcut::ShowTree; CONTROL_SHIFT+e);
+    ShowTree, "tree-workbench", "Show the tree", Trees, exact(Shortcut::ShowTree; CONTROL_SHIFT+e);
     MoveTreeLeft, "move-tree-left", "Move tree left", Trees, exact(Shortcut::MoveTree { next: false }; CONTROL_SHIFT+Page_Up);
     MoveTreeRight, "move-tree-right", "Move tree right", Trees, exact(Shortcut::MoveTree { next: true }; CONTROL_SHIFT+Page_Down);
     PreviousTree, "previous-tree", "Switch to the previously shown tree", Trees, exact(Shortcut::PreviousTree; CONTROL_SHIFT+Tab, CONTROL_SHIFT+ISO_Left_Tab);
@@ -522,7 +522,7 @@ pub fn default_help_shortcuts() -> String {
         (label(Search), "Search your forest or go to an address"),
         (label(Address), "Same, starting from the current address"),
         (label(Forest), "Forest view"),
-        (label(TreeWorkbench), "Show the tree"),
+        (label(ShowTree), "Show the tree"),
         (label(NewTree), "New tree"),
         (label(Settle), "Settle the tree, or close the open overlay"),
         (

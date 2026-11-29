@@ -626,7 +626,6 @@ pub(crate) fn captures(captures: &[Capture]) -> Value {
     )
 }
 
-/// The current-page pill fits its title or site line, whichever is wider, plus the dot.
 pub(super) fn text_width(text: &str, size: f64, em: f64) -> f64 {
     text.chars().count() as f64 * size * em
 }
