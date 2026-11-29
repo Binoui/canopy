@@ -161,6 +161,7 @@ pub enum ChromeIntent {
     DropLater(VisitId),
     Column(crate::ui::ColumnIntent),
     SettleBranch(VisitId),
+    Tidy(crate::browser::TidyScope),
     MoveBranch {
         head: VisitId,
         to: MoveTo,
@@ -1560,6 +1561,10 @@ impl Inner {
             )),
             "keep-for-later" => ChromeIntent::SetLater(id("id")?, true),
             "remove-dot" => ChromeIntent::SetLater(id("id")?, false),
+            "tidy" => ChromeIntent::Tidy(crate::browser::TidyScope {
+                tree: TreeId(id("tree")?),
+                here: id("here")?,
+            }),
             "settle-branch" => ChromeIntent::SettleBranch(id("id")?),
             "delete-branch" => ChromeIntent::DeleteBranch(id("id")?),
             "undo-delete" => ChromeIntent::UndoDelete(message["id"].as_str()?.parse().ok()?),

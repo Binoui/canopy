@@ -12,7 +12,7 @@ pub use history::{Arrival, ArrivalKind, LogOrder, Showings};
 pub(crate) use moves::OwnTreeMove;
 pub use moves::{MoveOutcome, MoveTo, TabPlacement};
 pub use page_scale::PageScale;
-pub use settle::{BranchBatch, PutAway};
+pub use settle::{can_tidy, BranchBatch, PutAway, TidyScope};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -4360,6 +4360,46 @@ mod tests {
             b.tree_states().unwrap(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn tidy_uses_the_current_path_dots_and_playing_pages_each_time() {
+        let mut b = memory();
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let here = follow_child(&mut b, "here");
+        let next = follow_child(&mut b, "next");
+        let dotted = follow(&mut b, "dotted", NavigationTarget::ChildOf(root));
+        let kept = follow_child(&mut b, "kept");
+        b.set_later(kept, true).unwrap();
+        let sound = follow(&mut b, "sound", NavigationTarget::ChildOf(root));
+        let player = follow_child(&mut b, "player");
+        let playing = HashSet::from([player]);
+        let u = b.restore(here).unwrap();
+        b.started(u.clone()).unwrap();
+        b.committed(u).unwrap();
+        let scope = TidyScope {
+            tree: TreeId(root),
+            here,
+        };
+        let enabled = |b: &Browser| can_tidy(&forest_on(&b.connection).unwrap(), scope, &playing);
+
+        assert!(enabled(&b));
+        let stale = TidyScope {
+            here: next,
+            ..scope
+        };
+        assert!(b.tidy_current_tree(stale, &playing).unwrap().is_none());
+        let tidy = b.tidy_current_tree(scope, &playing).unwrap().unwrap();
+        assert_eq!(tidy.pages, 1);
+        assert_eq!(tidy.batch.heads(), &[next]);
+        assert_eq!(tidy.landing, Landing::Unchanged);
+        for id in [root, here, dotted, kept, sound, player] {
+            assert_eq!(b.visit(id).unwrap().branch_settled_at, None);
+        }
+        assert!(!enabled(&b));
+        assert!(b.tidy_current_tree(scope, &playing).unwrap().is_none());
+        assert_eq!(b.undo_put_away(&tidy.batch).unwrap(), [next]);
+        assert!(enabled(&b));
     }
 
     #[test]

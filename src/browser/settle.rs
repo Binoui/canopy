@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Transaction, TransactionBehavior};
 
-use super::{forest_on, now_ms, Browser, Landing, VisitId};
+use super::{forest_on, now_ms, Browser, Landing, TreeId, VisitId};
 use crate::forest::ForestProjection;
 
 #[derive(Debug)]
@@ -26,6 +26,55 @@ pub struct PutAway {
     pub batch: BranchBatch,
     pub landing: Landing,
     pub affected: HashSet<VisitId>,
+    pub pages: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TidyScope {
+    pub tree: TreeId,
+    pub here: VisitId,
+}
+
+pub fn can_tidy(forest: &ForestProjection, scope: TidyScope, playing: &HashSet<VisitId>) -> bool {
+    tidy_heads(forest, scope, playing).next().is_some()
+}
+
+fn tidy_heads<'a>(
+    forest: &'a ForestProjection,
+    scope: TidyScope,
+    playing: &HashSet<VisitId>,
+) -> impl Iterator<Item = VisitId> + 'a {
+    let mut next = Vec::new();
+    let mut protected = HashSet::new();
+    if forest.current() == Some(scope.here)
+        && forest.tree_of(scope.here) == Some(scope.tree)
+        && !forest.is_settled(scope.here)
+    {
+        protected.extend(forest.path(scope.here));
+        for &id in playing {
+            if forest.tree_of(id) == Some(scope.tree) && !forest.is_settled(id) {
+                protected.extend(forest.path(id));
+            }
+        }
+        next.extend(forest.children(scope.tree.root()).iter().rev().copied());
+    }
+
+    std::iter::from_fn(move || {
+        while let Some(id) = next.pop() {
+            if forest.is_settled(id) {
+                continue;
+            }
+            if !protected.contains(&id)
+                && forest.dot(id).is_none()
+                && forest.dot_descendant_count(id) == Some(0)
+                && forest.visit(id).is_some_and(|v| v.dismissed_at.is_none())
+            {
+                return Some(id);
+            }
+            next.extend(forest.children(id).iter().rev().copied());
+        }
+        None
+    })
 }
 
 impl Browser {
@@ -34,12 +83,30 @@ impl Browser {
     }
 
     pub(super) fn put_away_at(&mut self, heads: &[VisitId], at: i64) -> Result<Option<PutAway>> {
+        self.put_away_selected(at, |_| heads.to_vec())
+    }
+
+    pub fn tidy_current_tree(
+        &mut self,
+        scope: TidyScope,
+        playing: &HashSet<VisitId>,
+    ) -> Result<Option<PutAway>> {
+        self.put_away_selected(now_ms()?, |forest| {
+            tidy_heads(forest, scope, playing).collect()
+        })
+    }
+
+    fn put_away_selected(
+        &mut self,
+        at: i64,
+        select: impl FnOnce(&ForestProjection) -> Vec<VisitId>,
+    ) -> Result<Option<PutAway>> {
         let mark = next_mark(self.last_branch_mark, at)?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let forest = forest_on(&tx)?;
-        let result = put_away(&tx, &forest, heads, mark)?;
+        let result = put_away(&tx, &forest, &select(&forest), mark)?;
         tx.commit()?;
         if result.is_some() {
             self.last_branch_mark = mark;
@@ -129,7 +196,12 @@ fn put_away(
             params![head.to_string(), mark],
         )?;
     }
+    let pages = affected
+        .iter()
+        .filter(|&&id| forest.visit(id).is_some_and(|v| v.dismissed_at.is_none()))
+        .count();
     Ok(Some(PutAway {
+        pages,
         batch: BranchBatch { heads, mark },
         landing,
         affected,

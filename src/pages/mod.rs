@@ -14,7 +14,7 @@ use crate::{
     address::WebOrigin,
     browser::{
         BranchBatch, Browser, Document, Landing, LoadTicket, MoveOutcome, MoveTo, NavigationTarget,
-        PutAway, TabPlacement, ThemeMode, TreeId, VisitId,
+        PutAway, TabPlacement, ThemeMode, TidyScope, TreeId, VisitId,
     },
     chrome::Favicons,
     forest::ForestProjection,
@@ -210,6 +210,7 @@ enum Command {
     Go(Box<Go>, Option<Continuation>, bool),
     Settle(TreeId, Away),
     PutAway(VisitId),
+    Tidy(TidyScope),
     Dismiss(VisitId, Option<DismissCompletion>),
     DropLater(VisitId, Option<DismissCompletion>),
     MoveBranch { head: VisitId, to: MoveTo },
@@ -1174,6 +1175,7 @@ impl Pages {
                 }
                 Command::Settle(tree, away) => self.settle_tree(tree, away),
                 Command::PutAway(head) => self.put_away_branch(head),
+                Command::Tidy(scope) => self.tidy(scope),
                 Command::Dismiss(head, done) => self.dismiss_with(head, done),
                 Command::DropLater(id, done) => self.drop_later(id, done),
                 Command::MoveBranch { head, to } => self.move_branch(head, to),
@@ -2151,6 +2153,7 @@ impl Pages {
                 },
                 Command::Settle(tree, _) => !record.holds(tree.root()),
                 Command::PutAway(head) => !record.holds(*head),
+                Command::Tidy(scope) => !record.holds(scope.here),
                 Command::Dismiss(v, done) | Command::DropLater(v, done) if record.holds(*v) => {
                     canceled.extend(done.take());
                     false
@@ -2336,6 +2339,25 @@ impl Pages {
             ))
         })?;
         self.finish_put_away(result, Some(reopen), format!("Put away ‘{name}’"))
+    }
+
+    pub(crate) fn tidy(&self, scope: TidyScope) -> Result<()> {
+        if self.busy() {
+            self.commands.borrow_mut().push_back(Command::Tidy(scope));
+            self.end_hold();
+            return Ok(());
+        }
+        let playing = self.playing_visits();
+        let action = self
+            .browser
+            .borrow_mut()
+            .tidy_current_tree(scope, &playing)?;
+        if let Some(action) = action {
+            let pages = action.pages;
+            let noun = if pages == 1 { "page" } else { "pages" };
+            self.finish_put_away(action, None, format!("Put away {pages} {noun}"))?;
+        }
+        Ok(())
     }
 
     fn finish_put_away(
