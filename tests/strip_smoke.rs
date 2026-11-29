@@ -105,7 +105,7 @@ fn main() -> Result<()> {
     wait("Back visits parent", || {
         ui.snapshot().is_ok_and(|s| s.current == Some(root))
     })?;
-    ui.pages.settle_branch(away)?;
+    ui.pages.put_away_branch(away)?;
     wait("kept Forward dot", || {
         visible(
             &ui,

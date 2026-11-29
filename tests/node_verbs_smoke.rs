@@ -245,7 +245,7 @@ fn main() -> Result<()> {
     common::pump(150);
     assert_eq!(f.ui.snapshot()?.current, Some(d));
     f.select(e)?;
-    f.ui.pages.settle_branch(d)?;
+    f.ui.pages.put_away_branch(d)?;
     common::wait("settle current branch lands on ancestor", || {
         f.ui.snapshot().is_ok_and(|s| s.current == Some(a))
             && !f.ui.pages.selected_page().native.is_loading()
@@ -338,14 +338,14 @@ fn main() -> Result<()> {
             "[data-node-action='settle-branch']"
         ));
         f.shot("resettle-attempt", theme)?;
-        f.ui.pages.settle_branch(e)?;
+        f.ui.pages.put_away_branch(e)?;
         assert!(common::text(&f.ui, "#toast").contains("1 waiting kept"));
         common::click_chrome(&f.ui, "[data-node-action='open']")?;
         common::wait("reopened settled page", || {
             f.ui.snapshot().is_ok_and(|s| s.current == Some(e))
         })?;
     }
-    f.ui.pages.settle_branch(d)?;
+    f.ui.pages.put_away_branch(d)?;
     common::wait("settled branch again", || {
         f.ui.snapshot().is_ok_and(|s| s.current == Some(a))
     })?;
@@ -479,7 +479,7 @@ fn main() -> Result<()> {
     })?;
     println!("PASS node menu Open in a new tree, New branch here, Copy address, and inapplicable root rows.");
     let leaf = f.ui.snapshot()?.current.unwrap();
-    f.ui.pages.settle_branch(leaf)?;
+    f.ui.pages.put_away_branch(leaf)?;
     common::wait("last settle lands", || {
         f.ui.snapshot().is_ok_and(|s| s.current == Some(anchor))
     })?;
@@ -516,7 +516,7 @@ fn main() -> Result<()> {
     let undo_branch = f.child(undo_root, "/early-undo-branch")?;
     let old_view = f.ui.pages.selected_page().native.clone();
     assert!(f.ui.pages.selected_history_visits().contains(&undo_root));
-    f.ui.pages.settle_branch(undo_branch)?;
+    f.ui.pages.put_away_branch(undo_branch)?;
     f.ui.pages.undo_settle()?;
     common::wait("immediate Undo returns through retirement", || {
         f.ui.snapshot()
@@ -536,13 +536,12 @@ fn main() -> Result<()> {
     let nested = f.child(settled, "/nested")?;
     let kept = f.queue("/kept")?;
     f.select(nav_root)?;
-    f.ui.pages.settle_branch(nested)?;
-    f.ui.pages.settle_branch(settled)?;
-    common::wait(
-        "settle counts waiting inside an earlier settled branch",
-        || common::text(&f.ui, "#toast").contains("1 waiting kept"),
-    )?;
-    f.ui.pages.settle_branch(nested)?;
+    f.ui.pages.put_away_branch(nested)?;
+    f.ui.pages.put_away_branch(settled)?;
+    common::wait("put away shows the branch toast", || {
+        common::text(&f.ui, "#toast").contains("Put away")
+    })?;
+    f.ui.pages.put_away_branch(nested)?;
     f.ui.pages.undo_settle()?;
     assert!(f
         .ui
@@ -564,7 +563,7 @@ fn main() -> Result<()> {
         },
     )?;
     f.select(nav_root)?;
-    f.ui.pages.settle_branch(settled)?;
+    f.ui.pages.put_away_branch(settled)?;
     let skipped_sibling = f.queue("/dismissed-sibling")?;
     f.ui.pages.dismiss(skipped_sibling)?;
     let newest = f.child(nav_root, "/newest")?;
@@ -631,7 +630,7 @@ fn main() -> Result<()> {
         }
     }
     let branch = parent.unwrap();
-    browser.settle_branch(branch)?;
+    browser.put_away_branches(&[branch])?;
     drop(browser);
     let resumed = canopy::ui::Ui::new(restart.path())?;
     resumed.window.show_all();

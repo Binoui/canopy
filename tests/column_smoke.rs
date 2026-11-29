@@ -530,7 +530,7 @@ fn main() -> Result<()> {
     assert_eq!(ui.pages.selected_page().native.allocation().x(), 264);
     println!("PASS Open reserves 264 px, and fullscreen gives the page the entire window.");
 
-    ui.pages.settle_branch(old)?;
+    ui.pages.put_away_branch(old)?;
     wait("settle Undo appears", || visible(&ui, "#toast button"))?;
     let (x, y, w, h) = rect(&ui, "#toast button")?;
     let point = ((x + w / 2.) as i32, (y + h / 2.) as i32);

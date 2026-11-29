@@ -1007,7 +1007,7 @@ impl ChromeHost for Ui {
             ChromeIntent::DropLater(id) => self
                 .pages
                 .drop_later(id, self.chrome.dismiss_completion(id)),
-            ChromeIntent::SettleBranch(head) => self.pages.settle_branch(head),
+            ChromeIntent::SettleBranch(head) => self.pages.put_away_branch(head),
             ChromeIntent::MoveBranch { head, to } => self.pages.move_branch(head, to),
             ChromeIntent::UndoSettle => self.pages.undo_settle(),
             ChromeIntent::SelectTree(tree) => self.pages.go(Go::Tree(tree)),

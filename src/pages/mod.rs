@@ -13,8 +13,8 @@ pub(crate) mod stack;
 use crate::{
     address::WebOrigin,
     browser::{
-        Browser, Document, Landing, LoadTicket, MoveOutcome, MoveTo, NavigationTarget,
-        TabPlacement, ThemeMode, TreeId, VisitId,
+        BranchBatch, Browser, Document, Landing, LoadTicket, MoveOutcome, MoveTo, NavigationTarget,
+        PutAway, TabPlacement, ThemeMode, TreeId, VisitId,
     },
     chrome::Favicons,
     forest::ForestProjection,
@@ -208,17 +208,12 @@ pub(crate) type DismissCompletion = Box<dyn FnOnce(Result<ForestProjection>)>;
 
 enum Command {
     Go(Box<Go>, Option<Continuation>, bool),
-    Settle(SettleTarget),
+    Settle(TreeId, Away),
+    PutAway(VisitId),
     Dismiss(VisitId, Option<DismissCompletion>),
     DropLater(VisitId, Option<DismissCompletion>),
     MoveBranch { head: VisitId, to: MoveTo },
     Reload(Option<Document>),
-}
-
-#[derive(Clone, Copy)]
-enum SettleTarget {
-    Tree(TreeId, Away),
-    Branch(VisitId),
 }
 
 #[derive(Clone, Copy)]
@@ -235,24 +230,15 @@ impl Away {
     }
 }
 
-impl SettleTarget {
-    fn head(self) -> VisitId {
-        match self {
-            Self::Tree(tree, _) => tree.root(),
-            Self::Branch(head) => head,
-        }
-    }
-    fn contains(self, forest: &ForestProjection, visit: VisitId) -> bool {
-        match self {
-            Self::Tree(tree, _) => forest.tree_of(visit) == Some(tree),
-            Self::Branch(head) => forest.path(visit).contains(&head),
-        }
-    }
-}
-
-struct SettleUndo {
-    head: VisitId,
-    reopen: VisitId,
+enum SettleUndo {
+    Tree {
+        tree: TreeId,
+        reopen: VisitId,
+    },
+    Branches {
+        batch: BranchBatch,
+        reopen: Option<VisitId>,
+    },
 }
 
 struct Hidden {
@@ -1158,7 +1144,8 @@ impl Pages {
                     }
                     result
                 }
-                Command::Settle(target) => self.settle(target),
+                Command::Settle(tree, away) => self.settle_tree(tree, away),
+                Command::PutAway(head) => self.put_away_branch(head),
                 Command::Dismiss(head, done) => self.dismiss_with(head, done),
                 Command::DropLater(id, done) => self.drop_later(id, done),
                 Command::MoveBranch { head, to } => self.move_branch(head, to),
@@ -2072,10 +2059,8 @@ impl Pages {
             .any(|s| s.root == tree && s.spot.place().is_tab());
         if tab {
             match to {
-                Move::History => return self.settle(SettleTarget::Tree(tree, Away::History)),
-                Move::Shelf(slot) => {
-                    return self.settle(SettleTarget::Tree(tree, Away::Shelf(slot)))
-                }
+                Move::History => return self.settle_tree(tree, Away::History),
+                Move::Shelf(slot) => return self.settle_tree(tree, Away::Shelf(slot)),
                 _ => {}
             }
         }
@@ -2136,7 +2121,8 @@ impl Pages {
                     Go::Tree(t) => !record.holds(t.root()),
                     _ => true,
                 },
-                Command::Settle(t) => !record.holds(t.head()),
+                Command::Settle(tree, _) => !record.holds(tree.root()),
+                Command::PutAway(head) => !record.holds(*head),
                 Command::Dismiss(v, done) | Command::DropLater(v, done) if record.holds(*v) => {
                     canceled.extend(done.take());
                     false
@@ -2252,7 +2238,7 @@ impl Pages {
                 .settle_undo
                 .borrow()
                 .as_ref()
-                .is_some_and(|u| record.holds(u.head) || record.holds(u.reopen))
+                .is_some_and(|u| matches!(u, SettleUndo::Tree { tree, reopen } if record.holds(tree.root()) || record.holds(*reopen)))
             {
                 self.settle_undo.borrow_mut().take();
             }
@@ -2302,16 +2288,80 @@ impl Pages {
         self.deleted.borrow_mut().take();
     }
 
-    pub fn settle_branch(&self, head: VisitId) -> Result<()> {
-        self.settle(SettleTarget::Branch(head))
+    pub fn put_away_branch(&self, head: VisitId) -> Result<()> {
+        self.answer_form_return(false);
+        if self.busy() {
+            self.commands.borrow_mut().push_back(Command::PutAway(head));
+            self.end_hold();
+            return Ok(());
+        }
+        let result = self.browser.borrow_mut().put_away_branches(&[head])?;
+        let Some(result) = result else { return Ok(()) };
+        let (name, reopen) = self.read(|b| -> Result<_> {
+            let snapshot = b.snapshot()?;
+            Ok((
+                b.visit(head)?.label().to_owned(),
+                snapshot
+                    .current
+                    .filter(|id| result.affected.contains(id))
+                    .unwrap_or(head),
+            ))
+        })?;
+        self.finish_put_away(result, Some(reopen), format!("Put away ‘{name}’"))
+    }
+
+    fn finish_put_away(
+        &self,
+        action: PutAway,
+        reopen: Option<VisitId>,
+        message: String,
+    ) -> Result<()> {
+        let contains = |id| action.affected.contains(&id);
+        self.clear_settled_work(contains);
+        let pending = self
+            .branches
+            .candidate
+            .borrow()
+            .as_ref()
+            .and_then(|p| p.pending_anchor());
+        if pending.is_some_and(contains) {
+            self.cancel_candidate();
+        }
+        self.release_settled_views(contains);
+        *self.settle_undo.borrow_mut() = Some(SettleUndo::Branches {
+            batch: action.batch,
+            reopen,
+        });
+        self.receive(PageEvent::Settled(message));
+        self.receive(PageEvent::Changed);
+        self.land(action.landing)
     }
 
     pub fn undo_settle(&self) -> Result<()> {
-        let undo = self.settle_undo.borrow_mut().take();
-        if let Some(undo) = undo {
-            self.browser.borrow_mut().undo_settle(undo.head)?;
-            self.receive(PageEvent::Changed);
-            self.go(Go::Visit(undo.reopen))?;
+        let reopen = {
+            let undo = self.settle_undo.borrow();
+            match undo.as_ref() {
+                None => return Ok(()),
+                Some(SettleUndo::Tree { tree, reopen }) => {
+                    self.browser
+                        .borrow_mut()
+                        .place_tree(*tree, crate::browser::Move::Open)?;
+                    Some(*reopen)
+                }
+                Some(SettleUndo::Branches { batch, reopen }) => {
+                    let restored = self.browser.borrow_mut().undo_put_away(batch)?;
+                    if restored.is_empty() {
+                        None
+                    } else {
+                        *reopen
+                    }
+                }
+            }
+        };
+        self.settle_undo.borrow_mut().take();
+        self.receive(PageEvent::Changed);
+        if let Some(id) = reopen {
+            self.go(Go::Visit(id))?;
         }
         Ok(())
     }
@@ -2423,68 +2473,26 @@ impl Pages {
             MoveOutcome::Unchanged => {}
             MoveOutcome::TabReordered => self.receive(PageEvent::Changed),
             MoveOutcome::BranchMoved { .. } => {
-                self.settle_undo.borrow_mut().take();
+                if matches!(*self.settle_undo.borrow(), Some(SettleUndo::Tree { .. })) {
+                    self.settle_undo.borrow_mut().take();
+                }
                 self.receive(PageEvent::BranchMoved);
             }
         }
         Ok(())
     }
 
-    fn settle(&self, target: SettleTarget) -> Result<()> {
+    fn settle_tree(&self, tree: TreeId, away: Away) -> Result<()> {
         self.answer_form_return(false);
         anyhow::ensure!(self.branches.live.borrow().is_some(), "No selected page.");
         let forest =
             self.read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))?;
-        if let SettleTarget::Branch(head) = target {
-            anyhow::ensure!(
-                forest.visit(head).and_then(|v| v.parent).is_some(),
-                "A root is settled as a tree."
-            );
-            if forest.is_settled(head) {
-                return Ok(());
-            }
-        }
-        let candidate = self.branches.candidate.borrow().clone();
-        if candidate
-            .as_ref()
-            .and_then(|p| p.background_visit())
-            .is_some_and(|v| target.contains(&forest, v))
-        {
-            if let Some(page) = self.branches.candidate.borrow_mut().take() {
-                page.cancel();
-            }
-        }
-        self.branches
-            .queued
-            .borrow_mut()
-            .retain(|(_, v)| !target.contains(&forest, *v));
-        let removed: Vec<_> = self
-            .branches
-            .background
-            .borrow()
-            .iter()
-            .filter(|h| {
-                h.page
-                    .background_visit()
-                    .is_some_and(|v| target.contains(&forest, v))
-            })
-            .map(|h| h.page.view())
-            .collect();
-        for view in removed {
-            self.drop_background(view);
-        }
-        let selected = self.branches.live.borrow().clone();
-        if let Some(page) = selected.filter(|page| {
-            page.current_visit()
-                .is_some_and(|visit| target.contains(&forest, visit))
-        }) {
-            page.retire();
-            self.receive(PageEvent::Login(LoginEvent::NewDocument));
-        }
+        let contains = |id| forest.tree_of(id) == Some(tree);
+        self.clear_settled_work(contains);
         if self.busy() {
             self.commands
                 .borrow_mut()
-                .push_back(Command::Settle(target));
+                .push_back(Command::Settle(tree, away));
             self.end_hold();
             return Ok(());
         }
@@ -2495,13 +2503,72 @@ impl Pages {
             .borrow()
             .as_ref()
             .and_then(|p| p.pending_anchor());
-        if candidate_target.is_some_and(|visit| target.contains(&forest, visit)) {
+        if candidate_target.is_some_and(|visit| contains(visit)) {
             self.cancel_candidate();
         }
-        let belongs = |page: &LivePage| {
-            page.current_visit()
-                .is_some_and(|visit| target.contains(&forest, visit))
-        };
+        self.release_settled_views(contains);
+        let summary = forest.tree(tree);
+        let name = summary.map(|t| t.title.as_str()).unwrap_or_default();
+        let waiting = self
+            .read(|b| b.snapshot())?
+            .visits
+            .iter()
+            .filter(|v| v.opened_at.is_none() && v.dismissed_at.is_none() && contains(v.id))
+            .count();
+        let landing = self.browser.borrow_mut().place_tree(tree, away.to_move())?;
+        if matches!(away, Away::Shelf(_)) {
+            self.receive(PageEvent::Saved(format!("Saved ‘{name}’ for later")));
+        } else {
+            let reopen = forest
+                .current()
+                .filter(|id| contains(*id))
+                .unwrap_or_else(|| summary.map_or(tree.root(), |t| t.last_visit));
+            *self.settle_undo.borrow_mut() = Some(SettleUndo::Tree { tree, reopen });
+            self.receive(PageEvent::Settled(format!(
+                "Settled ‘{name}’ · {waiting} waiting kept"
+            )));
+        }
+        self.receive(PageEvent::Changed);
+        self.land(landing)
+    }
+
+    fn clear_settled_work(&self, contains: impl Fn(VisitId) -> bool) {
+        let candidate = self.branches.candidate.borrow().clone();
+        if candidate
+            .as_ref()
+            .and_then(|p| p.background_visit())
+            .is_some_and(|v| contains(v))
+        {
+            if let Some(page) = self.branches.candidate.borrow_mut().take() {
+                page.cancel();
+            }
+        }
+        self.branches
+            .queued
+            .borrow_mut()
+            .retain(|(_, v)| !contains(*v));
+        let removed: Vec<_> = self
+            .branches
+            .background
+            .borrow()
+            .iter()
+            .filter(|h| h.page.background_visit().is_some_and(|v| contains(v)))
+            .map(|h| h.page.view())
+            .collect();
+        for view in removed {
+            self.drop_background(view);
+        }
+        let selected = self.branches.live.borrow().clone();
+        if let Some(page) =
+            selected.filter(|page| page.current_visit().is_some_and(|visit| contains(visit)))
+        {
+            page.retire();
+            self.receive(PageEvent::Login(LoginEvent::NewDocument));
+        }
+    }
+
+    fn release_settled_views(&self, contains: impl Fn(VisitId) -> bool) {
+        let belongs = |page: &LivePage| page.current_visit().is_some_and(|visit| contains(visit));
         let mut removed = Vec::new();
         self.branches.hidden.borrow_mut().retain(|hidden| {
             if belongs(&hidden.page) {
@@ -2540,56 +2607,6 @@ impl Pages {
                 pages.drain_commands();
             });
         }
-        let head = target.head();
-        let name = match target {
-            SettleTarget::Tree(tree, _) => forest
-                .trees()
-                .iter()
-                .find(|t| t.id == tree)
-                .map(|t| t.title.clone())
-                .unwrap_or_default(),
-            SettleTarget::Branch(_) => forest
-                .visit(head)
-                .map(|v| v.label().to_owned())
-                .unwrap_or_default(),
-        };
-        let waiting = self
-            .read(|b| b.snapshot())?
-            .visits
-            .iter()
-            .filter(|v| {
-                v.opened_at.is_none() && v.dismissed_at.is_none() && target.contains(&forest, v.id)
-            })
-            .count();
-        let landing = match target {
-            SettleTarget::Tree(tree, away) => {
-                self.browser.borrow_mut().place_tree(tree, away.to_move())?
-            }
-            SettleTarget::Branch(head) => self.browser.borrow_mut().settle_branch(head)?,
-        };
-        if matches!(target, SettleTarget::Tree(_, Away::Shelf(_))) {
-            self.receive(PageEvent::Saved(format!("Saved ‘{name}’ for later")));
-        } else {
-            *self.settle_undo.borrow_mut() = Some(SettleUndo {
-                head,
-                reopen: forest
-                    .current()
-                    .filter(|id| target.contains(&forest, *id))
-                    .unwrap_or_else(|| match target {
-                        SettleTarget::Tree(tree, _) => forest
-                            .trees()
-                            .iter()
-                            .find(|t| t.id == tree)
-                            .map_or(head, |t| t.last_visit),
-                        SettleTarget::Branch(_) => head,
-                    }),
-            });
-            self.receive(PageEvent::Settled(format!(
-                "Settled ‘{name}’ · {waiting} waiting kept"
-            )));
-        }
-        self.receive(PageEvent::Changed);
-        self.land(landing)
     }
 
     fn land(&self, landing: Landing) -> Result<()> {

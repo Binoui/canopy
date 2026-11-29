@@ -6,11 +6,13 @@ mod bookmarks;
 mod history;
 mod moves;
 mod page_scale;
+mod settle;
 pub use bookmarks::{Bookmark, BookmarkId, BookmarkToggle, ImportedBookmark};
 pub use history::{Arrival, ArrivalKind, LogOrder, Showings};
 pub(crate) use moves::OwnTreeMove;
 pub use moves::{MoveOutcome, MoveTo, TabPlacement};
 pub use page_scale::PageScale;
+pub use settle::{BranchBatch, PutAway};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -254,6 +256,7 @@ const MAX_TREE_NAME: usize = 80;
 
 pub struct Browser {
     connection: Connection,
+    last_branch_mark: i64,
 }
 
 fn migrate_pins(connection: &Connection) -> Result<()> {
@@ -535,7 +538,10 @@ impl Browser {
             )?;
             tx.commit()?;
         }
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            last_branch_mark: 0,
+        })
     }
 
     pub fn replace_imported(&mut self, source: &str, pages: &[ImportedPage]) -> Result<usize> {
@@ -655,51 +661,6 @@ impl Browser {
              WHERE id IN (SELECT id FROM branch) AND opened_at IS NULL",
             params![head.to_string(), now_ms()?],
         )?;
-        Ok(())
-    }
-
-    pub fn settle_branch(&mut self, head: VisitId) -> Result<Landing> {
-        let forest =
-            crate::forest::ForestProjection::from_snapshot(self.snapshot()?, self.tree_states()?)?;
-        let parent = self
-            .visit(head)?
-            .parent
-            .context("A root is settled as a tree.")?;
-        let landing = if forest
-            .current()
-            .is_some_and(|id| forest.path(id).contains(&head))
-        {
-            let ancestor = forest
-                .path(parent)
-                .into_iter()
-                .rev()
-                .find(|id| !forest.is_settled(*id))
-                .context("No unsettled ancestor.")?;
-            Landing::Restore(ancestor)
-        } else {
-            Landing::Unchanged
-        };
-        self.connection.execute(
-            "UPDATE visits SET branch_settled_at=COALESCE(branch_settled_at,?2) WHERE id=?1",
-            params![head.to_string(), now_ms()?],
-        )?;
-        Ok(landing)
-    }
-
-    pub fn undo_settle(&mut self, head: VisitId) -> Result<()> {
-        let tx = self.connection.transaction()?;
-        tx.execute(
-            "UPDATE visits SET branch_settled_at=NULL WHERE id=?1",
-            [head.to_string()],
-        )?;
-        if tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM tree_state WHERE root_id=?1)",
-            [head.to_string()],
-            |r| r.get::<_, bool>(0),
-        )? {
-            places::place_in(&tx, TreeId(head), Move::Open, now_ms()?)?;
-        }
-        tx.commit()?;
         Ok(())
     }
 
@@ -1954,7 +1915,7 @@ mod tests {
         let load = b.restore(a).unwrap();
         b.started(load.clone()).unwrap();
         b.committed(load).unwrap();
-        b.settle_branch(hidden).unwrap();
+        b.put_away_branches(&[hidden]).unwrap();
         let c = follow_child(&mut b, "c");
         let other = follow(&mut b, "other", NavigationTarget::Root);
         let load = b.restore(c).unwrap();
@@ -2230,7 +2191,7 @@ mod tests {
             b.forward(&forest, root).unwrap()
         };
         assert_eq!(next(&b), Some(closed));
-        b.settle_branch(closed).unwrap();
+        b.put_away_branches(&[closed]).unwrap();
         assert_eq!(next(&b), Some(kept));
     }
 
@@ -4402,6 +4363,72 @@ mod tests {
     }
 
     #[test]
+    fn putting_away_a_batch_keeps_nested_and_existing_marks_distinct() {
+        let mut b = memory();
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let head = follow_child(&mut b, "head");
+        let nested = follow_child(&mut b, "nested");
+        let other = follow(&mut b, "other", NavigationTarget::ChildOf(root));
+        let old = follow(&mut b, "old", NavigationTarget::ChildOf(head));
+        let first = b.put_away_at(&[old], 100).unwrap().unwrap();
+        assert_eq!(first.batch.heads(), &[old]);
+        assert_eq!(first.landing, Landing::Restore(head));
+
+        let second = b
+            .put_away_at(&[nested, head, old, other, head], 100)
+            .unwrap()
+            .unwrap();
+        assert_eq!(second.batch.heads(), &[head, other]);
+        assert_ne!(first.batch.mark(), second.batch.mark());
+        assert_eq!(
+            b.visit(head).unwrap().branch_settled_at,
+            Some(second.batch.mark())
+        );
+        assert_eq!(
+            b.visit(other).unwrap().branch_settled_at,
+            Some(second.batch.mark())
+        );
+        assert_eq!(
+            b.visit(old).unwrap().branch_settled_at,
+            Some(first.batch.mark())
+        );
+        assert_eq!(b.visit(nested).unwrap().branch_settled_at, None);
+        assert!(b.put_away_at(&[nested, old], 100).unwrap().is_none());
+        assert_eq!(b.undo_put_away(&second.batch).unwrap(), [head, other]);
+        assert!(b.undo_put_away(&second.batch).unwrap().is_empty());
+        assert_eq!(
+            b.visit(old).unwrap().branch_settled_at,
+            Some(first.batch.mark())
+        );
+    }
+
+    #[test]
+    fn undo_skips_reopened_and_newly_put_away_heads() {
+        let mut b = memory();
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let reopened = follow(&mut b, "reopened", NavigationTarget::ChildOf(root));
+        let put_away_again = follow(&mut b, "again", NavigationTarget::ChildOf(root));
+        let left_alone = follow(&mut b, "other", NavigationTarget::ChildOf(root));
+        let original = b
+            .put_away_at(&[reopened, put_away_again, left_alone], 100)
+            .unwrap()
+            .unwrap();
+        for id in [reopened, put_away_again] {
+            let u = b.restore(id).unwrap();
+            b.started(u.clone()).unwrap();
+            b.committed(u).unwrap();
+        }
+        let newer = b.put_away_at(&[put_away_again], 100).unwrap().unwrap();
+        assert_eq!(b.undo_put_away(&original.batch).unwrap(), [left_alone]);
+        assert_eq!(b.visit(reopened).unwrap().branch_settled_at, None);
+        assert_eq!(
+            b.visit(put_away_again).unwrap().branch_settled_at,
+            Some(newer.batch.mark())
+        );
+        assert_eq!(b.visit(left_alone).unwrap().branch_settled_at, None);
+    }
+
+    #[test]
     fn opening_clears_dismissal_and_all_settled_ancestors() {
         let mut b = TestBrowser::with_connection(Connection::open_in_memory().unwrap()).unwrap();
         let root = follow(&mut b, "root", NavigationTarget::Root);
@@ -4413,8 +4440,11 @@ mod tests {
         b.dismiss(head).unwrap();
         b.dismiss(head).unwrap();
         assert!(b.visit(waiting).unwrap().dismissed_at.is_some());
-        b.settle_branch(child).unwrap();
-        assert_eq!(b.settle_branch(head).unwrap(), Landing::Restore(root));
+        b.put_away_branches(&[child]).unwrap();
+        assert_eq!(
+            b.put_away_branches(&[head]).unwrap().unwrap().landing,
+            Landing::Restore(root)
+        );
         b.restore(waiting).unwrap();
         let u = b.visit(waiting).unwrap().url;
         b.started(u.clone()).unwrap();
@@ -4452,7 +4482,7 @@ mod tests {
         let waiting = b
             .queue_link(leaf, url("waiting"), source("queued"))
             .unwrap();
-        b.settle_branch(head).unwrap();
+        b.put_away_branches(&[head]).unwrap();
         let u = b.back().unwrap().unwrap();
         b.started(u.clone()).unwrap();
         b.committed(u).unwrap();
@@ -4595,7 +4625,7 @@ mod tests {
         let waiting = b.queue_link(a, url("waiting"), source("waiting")).unwrap();
         let t = follow(&mut b, "t", NavigationTarget::Root);
         let settled = follow_child(&mut b, "settled");
-        b.settle_branch(settled).unwrap();
+        b.put_away_branches(&[settled]).unwrap();
         let put_away = follow(&mut b, "put-away", NavigationTarget::Root);
         b.place_tree(TreeId(put_away), Move::History).unwrap();
         let shelf = follow(&mut b, "shelf", NavigationTarget::Root);

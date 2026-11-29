@@ -439,8 +439,8 @@ fn main() -> Result<()> {
         "PASS 9 and 11. Live tiles have one still-open dot; filter matches short names and site."
     );
     key("Escape")?;
-    ui.pages.settle_branch(ids[5])?;
-    ui.pages.settle_branch(ids[1])?;
+    ui.pages.put_away_branch(ids[5])?;
+    ui.pages.put_away_branch(ids[1])?;
     pump(200);
     key("ctrl+shift+e")?;
     wait("settled branch starts folded", || {
