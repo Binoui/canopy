@@ -149,7 +149,9 @@ impl<'a> Strip<'a> {
             count_width(self.other_read) + GAP
         };
         let room = width.saturating_sub(PADDING * 2 + self.pins.reserved_width() + steps + count);
-        StripFit::new(&self.later, room)
+        let mut fit = StripFit::new(&self.later, room);
+        fit.other_read = self.other_read;
+        fit
     }
 }
 
@@ -176,9 +178,24 @@ pub(super) fn stylesheet() -> String {
 pub(super) struct StripFit {
     visible: usize,
     named: usize,
+    other_read: usize,
+    step_width: usize,
+    current_width: usize,
+    named_width: usize,
 }
 
 impl StripFit {
+    fn baseline() -> Self {
+        Self {
+            visible: 0,
+            named: 0,
+            other_read: 0,
+            step_width: STEP,
+            current_width: CURRENT,
+            named_width: NAMED,
+        }
+    }
+
     fn new(later: &Later, room: usize) -> Self {
         let total = later.len();
         let footprint = |visible| {
@@ -193,13 +210,17 @@ impl StripFit {
             return Self {
                 visible: total,
                 named: total.min((room - footprint(total)) / (NAMED - ICON)),
+                ..Self::baseline()
             };
         }
         let visible = (0..total.min(room / (ICON + GAP) + 1))
             .rev()
             .find(|&visible| footprint(visible) + count_width(total - visible) + GAP <= room)
             .unwrap_or(0);
-        Self { visible, named: 0 }
+        Self {
+            visible,
+            ..Self::baseline()
+        }
     }
 
     pub(super) fn visible(&self) -> usize {
@@ -357,6 +378,70 @@ mod tests {
             Some(ids[3])
         );
         assert_eq!(SwitchChoices::of(&strip, vec![]).first(), None);
+    }
+
+    #[test]
+    fn narrow_strip_reserves_later_count_before_other_read_count() {
+        let (forest, ids) = fixture();
+        let reading = Reading {
+            here: ids[1],
+            committed: Some(ids[1]),
+            previous: Some(Previous::Page(ids[0])),
+            next: Some(ids[2]),
+            can_keep: true,
+        };
+        let mut strip = Strip::from_reading(&forest, Some(&reading));
+        strip.pins.zoom = true;
+        let fit = strip.fit(390);
+        let hidden = strip.later.len() - fit.visible();
+        assert!(hidden > 0);
+        assert_eq!(fit.other_read, 0, "the other-read count yields to Later");
+        assert!(
+            PADDING * 2
+                + strip.pins.reserved_width()
+                + fit.step_width * 2
+                + fit.current_width
+                + (3 + fit.visible()) * GAP
+                + fit.visible() * ICON
+                + count_width(hidden)
+                <= 390,
+            "the Later count fits alongside all three steps and the tree button"
+        );
+    }
+
+    #[test]
+    fn named_later_tabs_keep_readable_step_slots() {
+        let (forest, ids) = fixture();
+        let reading = Reading {
+            here: ids[1],
+            committed: Some(ids[1]),
+            previous: Some(Previous::Page(ids[0])),
+            next: Some(ids[2]),
+            can_keep: true,
+        };
+        let strip = Strip::from_reading(&forest, Some(&reading));
+        let fit = strip.fit(840);
+        assert!(fit.named() > 0);
+        assert!(fit.step_width >= 132 && fit.current_width >= 240);
+    }
+
+    #[test]
+    fn named_later_tabs_share_room_up_to_two_hundred_pixels() {
+        let (forest, ids) = fixture();
+        let reading = Reading {
+            here: ids[1],
+            committed: Some(ids[1]),
+            previous: None,
+            next: None,
+            can_keep: true,
+        };
+        let mut strip = Strip::from_reading(&forest, Some(&reading));
+        strip.later.below.truncate(1);
+        strip.later.elsewhere.truncate(2);
+        strip.pins.zoom = true;
+        let fit = strip.fit(1240);
+        assert_eq!(fit.named(), 3);
+        assert_eq!(fit.named_width, 200);
     }
 
     #[test]
