@@ -194,7 +194,7 @@ fn main() -> Result<()> {
     };
     // /next's child is the /long#end fragment page, shown earlier in this run.
     wait(
-        "Back names the parent and Forward the child shown last",
+        "Previous names the parent and Next the child shown last",
         || {
             nav(".strip-previous button").is_ok_and(|v| v == json!("Back: Long page"))
                 && nav(".strip-next button").is_ok_and(|v| v == json!("Forward: Long page"))
@@ -202,30 +202,28 @@ fn main() -> Result<()> {
     )?;
     click_chrome(&reopened, ".strip-previous button")?;
     assert_eq!(arrived(&reopened, "/long")?, long);
-    wait(
-        "on the root, Back is off and Forward names the page just left",
-        || {
-            nav(".strip-next button").is_ok_and(|v| v == json!("Forward: Next page"))
-                && nav(".strip-previous button").is_ok_and(|v| v == json!(null))
-        },
-    )?;
+    wait("at the root, only Next names the page just left", || {
+        nav(".strip-next button").is_ok_and(|v| v == json!("Forward: Next page"))
+            && nav(".strip-previous button").is_ok_and(|v| v == json!(null))
+    })?;
     click_chrome(&reopened, ".strip-next button")?;
     assert_eq!(arrived(&reopened, "/next")?, next);
     assert_eq!(reopened.snapshot()?.visits.len(), 4);
 
     // A second branch from the root, opened from /next: Back returns through WebKit's
-    // history to /next, not to the root, and the button says so.
+    // history to /next, which is named on the Previous tab.
     reopened
         .pages
         .selected_page()
         .navigate(server.url("/side")?, NavigationTarget::ChildOf(long))?;
     arrived(&reopened, "/side")?;
-    wait("Back names the page WebKit's history returns to", || {
-        nav(".strip-previous button").is_ok_and(|v| v == json!("Back: Next page"))
-    })?;
+    wait(
+        "Previous names the page WebKit's history returns to",
+        || nav(".strip-previous button").is_ok_and(|v| v == json!("Back: Next page")),
+    )?;
     click_chrome(&reopened, ".strip-previous button")?;
     assert_eq!(arrived(&reopened, "/next")?, next);
-    println!("PASS the Back and Forward buttons name their pages and go where Alt+Left and Alt+Right go.");
+    println!("PASS Previous and Next name their pages and go where Alt+Left and Alt+Right go.");
     reopened.window.close();
     Ok(())
 }

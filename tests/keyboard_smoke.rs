@@ -329,25 +329,11 @@ fn main() -> Result<()> {
         ui.window.resize(820, 800);
         settle(&ui)?;
         key("F6")?;
-        focus(&ui, "#zoom-pin")?;
-        key("Return")?;
-        wait("outline focus", || {
-            chrome(
-                &ui,
-                "document.activeElement.getAttribute('role') === 'treeitem'",
-            )
-            .is_ok_and(|v| v == true)
-        })?;
-        check(&ui, "document.activeElement.getAttribute('aria-current') === 'page' && document.activeElement.getAttribute('aria-level') === '3'")?;
-        capture(&shots, "outline", theme)?;
-        key("Escape")?;
-        check(&ui, "document.activeElement.id === 'zoom-pin'")?;
         focus(&ui, "#forest-button")?;
         key("Return")?;
-        check(
-            &ui,
-            "document.activeElement.matches('.canopy-item[data-current=true][data-page]')",
-        )?;
+        wait("the Canopy map focuses the current page", || {
+            chrome_focused(&ui, ".canopy-item[data-current=true][data-page]")
+        })?;
         key("shift+Tab")?;
         check(&ui, "document.activeElement.closest('#forest') !== null")?;
         capture(&shots, "forest", theme)?;

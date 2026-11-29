@@ -241,17 +241,19 @@ fn main() -> Result<()> {
     chrome(&ui, "(() => { globalThis.__images=[...document.querySelectorAll('.fav img')]; globalThis.__sources=__images.map(i=>i.src); globalThis.__address=new URL(__images[0].src).searchParams.get('u'); canopy.icons(__address,12345); return true; })()")?;
     assert_eq!(chrome(&ui, "__images.every((img,i)=>(img.src!==__sources[i]) === (iconSite(new URL(__sources[i]).searchParams.get('u'))===iconSite(__address)))")?, true);
     println!("PASS favicon revision changes only matching sites.");
-    chrome(&ui, "(() => { canopy.toggleTree(); return true; })()")?;
-    wait("zoomed tree", || visible(&ui, "#tree-sheet"))?;
-    chrome(&ui, "(() => { globalThis.__sheetImage=document.querySelector('#tree-sheet .fav img'); globalThis.__sheetURL=new URL(__sheetImage.src).searchParams.get('u'); canopy.icons(__sheetURL,12346); return true; })()")?;
+    key("ctrl+shift+e")?;
+    wait("focused column", || {
+        chrome_focused(&ui, "#tree-column [aria-current=page]")
+    })?;
+    chrome(&ui, "(() => { globalThis.__columnImage=document.querySelector('#tree-column .fav img'); globalThis.__columnURL=new URL(__columnImage.src).searchParams.get('u'); canopy.icons(__columnURL,12346); return true; })()")?;
     assert_eq!(
         chrome(
             &ui,
-            "new URL(__sheetImage.src).searchParams.get('r') === '12346'"
+            "new URL(__columnImage.src).searchParams.get('r') === '12346'"
         )?,
         true
     );
-    println!("PASS open zoomed-tree icon updates immediately.");
+    println!("PASS open column icon updates immediately.");
     chrome(&ui, "(() => { canopy.toggleForest(); return true; })()")?;
     wait("on-demand forest", || {
         chrome(&ui, "S.forest?.view === 'canopy'").is_ok_and(|v| v == true)
@@ -284,7 +286,7 @@ fn main() -> Result<()> {
     })?;
     println!("PASS forest is requested on open, follows changes, and leaves closed frames.");
 
-    for (index, surface) in ["strip", "tree", "forest"].into_iter().enumerate() {
+    for (index, surface) in ["strip", "column", "forest"].into_iter().enumerate() {
         chrome(&ui, "(() => { uncover(); return true; })()")?;
         release_icon.store(false, Ordering::SeqCst);
         let origin = format!("http://127.0.0.{}:{}", index + 2, address.port());
@@ -322,8 +324,11 @@ fn main() -> Result<()> {
         )?;
         rename(&ui, gamma, "Icon fixture refresh");
         match surface {
-            "tree" => {
-                chrome(&ui, "(() => { canopy.toggleTree(); return true; })()")?;
+            "column" => {
+                key("ctrl+shift+e")?;
+                wait("focused column", || {
+                    chrome_focused(&ui, "#tree-column [aria-current=page]")
+                })?;
             }
             "forest" => {
                 chrome(&ui, "(() => { canopy.toggleForest(); return true; })()")?;
@@ -335,7 +340,7 @@ fn main() -> Result<()> {
         release_icon.store(true, Ordering::SeqCst);
         let selector = match surface {
             "strip" => "#strip-track",
-            "tree" => "#tree-sheet",
+            "column" => "#tree-column",
             _ => "#forest-canopy",
         };
         let check = format!("(() => {{ const shown=[...document.querySelectorAll('{selector} .fav img')]; const images=[...document.querySelectorAll('.fav img')].filter(i=>new URL(i.src).searchParams.get('u').startsWith('{origin}/')); return shown.length >= 3 && images.length >= 3 && images.every(i=>i.complete && i.naturalWidth>0 && i.style.visibility!=='hidden'); }})()");

@@ -200,18 +200,8 @@ fn paste(ui: &Ui, clipboard: &gtk::Clipboard) -> Result<()> {
 
 fn chrome_paste(ui: &Ui) -> Result<()> {
     let before = eval(ui, "JSON.stringify(events)")?;
-    for (shortcut, input) in [
-        ("ctrl+k", "#palette-input"),
-        ("ctrl+f", "#find-input"),
-        ("#zoom-pin", "#tree-filter"),
-    ] {
-        if input == "#tree-filter" {
-            click_chrome(ui, shortcut)?;
-            wait("workbench filter", || visible(ui, input))?;
-            click_chrome(ui, input)?;
-        } else {
-            key(shortcut)?;
-        }
+    for (shortcut, input) in [("ctrl+k", "#palette-input"), ("ctrl+f", "#find-input")] {
+        key(shortcut)?;
         wait(input, || chrome_focused(ui, input))?;
         key(PASTE)?;
         wait(
@@ -219,12 +209,9 @@ fn chrome_paste(ui: &Ui) -> Result<()> {
             || chrome(ui, "document.activeElement.value").is_ok_and(|v| v == "CLIP"),
         )?;
         key("Escape")?;
-        if input == "#tree-filter" {
-            key("Escape")?;
-        }
     }
     assert_eq!(eval(ui, "JSON.stringify(events)")?, before);
-    println!("PASS the palette, find bar and workbench filter keep their native plain-text paste.");
+    println!("PASS the palette and find bar keep their native plain-text paste.");
     Ok(())
 }
 

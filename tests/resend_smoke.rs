@@ -168,13 +168,17 @@ fn main() -> Result<()> {
     question(&ui)?;
     // The chrome remains actionable above the scrim.
     assert_eq!(ui.snapshot()?.current, Some(root));
-    click_chrome(&ui, "#zoom-pin")?;
+    click_chrome(&ui, "#forest-button")?;
     wait("chrome input closes question", || {
         !visible(&ui, "#form-return")
     })?;
-    wait("continuation tree", || visible(&ui, "#tree-sheet"))?;
-    click_chrome(&ui, "[data-side=list]")?;
-    click_chrome(&ui, &format!(".tree-row[data-id='{next}']"))?;
+    wait("Canopy opens after cancelling the question", || {
+        visible(&ui, "#forest-canopy")
+    })?;
+    click_chrome(&ui, "#canopy-zoom [data-level=near]")?;
+    let row = format!("#forest-canopy [data-page='{next}']");
+    wait("continuation in Canopy", || visible(&ui, &row))?;
+    click_chrome(&ui, &row)?;
     assert_eq!(arrived(&ui, "/next")?, next);
     assert_eq!(server.hits("POST /post"), posts);
     println!("PASS a link in the chrome cancels the held decision and navigates");

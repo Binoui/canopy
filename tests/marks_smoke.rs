@@ -302,27 +302,21 @@ fn marks_share_surfaces_without_moving_nodes() -> Result<()> {
         )?;
         common::pump(400);
         shot(&f, &format!("{theme}-strip"))?;
-        common::chrome(&f.ui, "(canopy.toggleTree(),true)")?;
-        common::wait("sheet live mark", || {
-            common::visible(&f.ui, &format!(".tree-tile[data-id='{root}'] .live-dot"))
+        common::key("ctrl+shift+e")?;
+        common::wait("column live mark", || {
+            common::visible(&f.ui, &format!("[data-column-page='{root}'] .live-dot"))
         })?;
-        shot(&f, &format!("{theme}-tree"))?;
-        common::chrome(
-            &f.ui,
-            "(document.querySelector('#tree-side [data-side=list]').click(),true)",
-        )?;
-        common::wait("list live mark", || {
-            common::visible(&f.ui, &format!(".tree-row[data-id='{root}'] .live-dot"))
-        })?;
-        assert!(
-            common::text(&f.ui, &format!(".tree-row[data-id='{root}'] .menu-detail"))
-                .contains("Still open")
+        assert_eq!(
+            common::chrome(
+                &f.ui,
+                &format!(
+                    "document.querySelectorAll(\"[data-column-page='{root}'] .live-dot\").length"
+                )
+            )?,
+            1
         );
-        shot(&f, &format!("{theme}-list"))?;
-        common::chrome(
-            &f.ui,
-            "(document.querySelector('#tree-side [data-side=tree]').click(),canopy.toggleTree(),true)",
-        )?;
+        shot(&f, &format!("{theme}-column"))?;
+        common::key("Escape")?;
     }
     Ok(())
 }

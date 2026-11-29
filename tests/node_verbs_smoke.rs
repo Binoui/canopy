@@ -318,24 +318,14 @@ fn main() -> Result<()> {
         })?;
         assert!(common::chrome(&f.ui, "document.getElementById('toast').getBoundingClientRect().top > document.getElementById('strip-track').getBoundingClientRect().bottom")? == true);
         f.shot("settled-toast", theme)?;
-        common::click_chrome(&f.ui, "#zoom-pin")?;
-        common::wait("tree sheet", || {
-            common::visible(&f.ui, "#tree-list") || common::visible(&f.ui, "#tree-board")
+        common::key("ctrl+shift+e")?;
+        let group = format!("[data-column-away='{d}']");
+        common::wait("put-away row grouped under its parent", || {
+            common::visible(&f.ui, &group)
         })?;
-        common::click_chrome(&f.ui, "#tree-side [data-side='tree']")?;
-        assert!(common::text(&f.ui, "#tree-nodes").contains("pages put away"));
-        f.shot("settled-tree", theme)?;
-        f.menu(&format!("#tree-nodes [data-id='{e}']"))?;
-        assert!(!common::visible(
-            &f.ui,
-            "[data-node-action='put-away-branch']"
-        ));
-        assert!(common::chrome(&f.ui, "document.getElementById('toast').getBoundingClientRect().top > document.querySelector('.sheet-head').getBoundingClientRect().bottom")? == true);
-        f.shot("settled-tile-menu", theme)?;
-        common::key("Escape")?;
-        common::click_chrome(&f.ui, "#tree-side [data-side='list']")?;
-        f.shot("settled-list", theme)?;
-        f.menu(&format!("#tree-list [data-id='{e}']"))?;
+        f.shot("put-away-group", theme)?;
+        common::click_chrome(&f.ui, &group)?;
+        f.menu(&format!("[data-column-page='{e}']"))?;
         assert!(!common::visible(
             &f.ui,
             "[data-node-action='put-away-branch']"
@@ -362,7 +352,9 @@ fn main() -> Result<()> {
         f.ui.snapshot().is_ok_and(|s| s.current == Some(waiting))
     })?;
     assert!(f.ui.pages.read(|b| b.visit(d))?.branch_settled_at.is_none());
-    println!("PASS node menus on strip and tree rows, settled stubs on both tree sides, and palette reopening.");
+    println!(
+        "PASS node menus on strip and column rows, the put-away group, and palette reopening."
+    );
     f.select(e)?;
     f.ui.pages.inject_recent_memory_sample(0);
     let waiting = f.queue("/remaining")?;
@@ -397,14 +389,10 @@ fn main() -> Result<()> {
     })?;
     for theme in ["dark", "light"] {
         common::chrome(&f.ui, &format!("intent('theme', {{mode:'{theme}'}})"))?;
-        common::click_chrome(&f.ui, "#zoom-pin")?;
-        common::wait("tree overlay", || common::visible(&f.ui, "#tree-side"))?;
-        common::click_chrome(&f.ui, "#tree-side [data-side='tree']")?;
-        common::wait("dismissed in tree", || {
-            common::visible(
-                &f.ui,
-                &format!("#tree-nodes [data-id='{skipped}'].dismissed"),
-            )
+        common::key("ctrl+shift+e")?;
+        common::wait("dismissed page is absent from the column", || {
+            common::chrome_focused(&f.ui, "#tree-column [aria-current=page]")
+                && !common::visible(&f.ui, &format!("[data-column-page='{skipped}']"))
         })?;
         f.shot("dismissed", theme)?;
         common::key("Escape")?;
