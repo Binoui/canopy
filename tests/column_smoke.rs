@@ -904,9 +904,10 @@ fn keyboard_and_drag(ui: &Ui, base: &str) -> Result<()> {
                 column_width(ui, width).is_ok(),
                 format!("Enter closes the {rest} overlay"),
             )?;
-            key("k")?;
+            let page_key = if rest == "rail" { "k" } else { "j" };
+            key(page_key)?;
             check(
-                eval(ui, "JSON.stringify(pageKeys.at(-1) || '')")? == "k",
+                eval(ui, "JSON.stringify(pageKeys.at(-1) || '')")? == page_key,
                 format!("Enter sends the keyboard to the page in {rest}"),
             )?;
         }
