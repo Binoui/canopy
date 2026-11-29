@@ -50,6 +50,7 @@
   border-radius: inherit;
 }
 .strip-page > * { pointer-events: none; }
+.strip-page img { -webkit-user-drag: none; }
 .strip-page:focus-visible, .strip-keep:focus-visible, .strip-count:focus-visible {
   outline: 2px solid var(--text);
   outline-offset: -2px;

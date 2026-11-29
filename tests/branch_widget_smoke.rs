@@ -856,7 +856,7 @@ fn overlay_pixels() -> Result<()> {
     pump(1200);
     key("ctrl+e")?;
     pump(250);
-    let pending = chrome(&u.ui, "S.frame.waiting.ids[0]")?;
+    let pending = chrome(&u.ui, "canopy.state().waiting[0]")?;
     key("Escape")?;
     if let Some(id) = pending.as_str() {
         u.ui.pages.go(Go::Visit(id.parse()?))?;
