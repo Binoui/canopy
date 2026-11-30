@@ -231,6 +231,8 @@ fn main() -> Result<()> {
     wait("start data", || {
         chrome(&ui, "!!S.frame.start?.bookmarks").is_ok_and(|v| v == true)
     })?;
+    assert!(visible(&ui, "#tab-row .tab[aria-selected=false] .tab-sub"));
+    assert_eq!(text(&ui, "#tab-row .tab-sub"), "127.0.0.1");
     assert!(chrome(&ui, "(() => {const b=S.frame.start.bookmarks;b.folders=[{name:'Research',count:1,rows:[]}];renderStart();openPopover('folder',document.querySelector('.folder-chip'),{folder:'Research'});renderStart();return !S.popover.anchor.hasAttribute('title');})()")? == true);
     chrome(&ui, "(closePopover(false), true)")?;
     assert_eq!(
