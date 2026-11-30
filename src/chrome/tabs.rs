@@ -14,13 +14,20 @@ pub(super) enum RestLine {
     Site(String),
 }
 
-pub(super) fn rest(forest: &ForestProjection, tree: &TreeSummary) -> Rest {
-    // The projected current page can be a requested visit that hasn't committed yet.
-    let id = forest
-        .current()
+pub(crate) fn resting_visit<'a>(
+    forest: &'a ForestProjection,
+    tree: &TreeSummary,
+    reading: Option<VisitId>,
+) -> &'a Visit {
+    let id = reading
         .filter(|&id| forest.tree_of(id) == Some(tree.id))
         .unwrap_or(tree.last_visit);
-    let visit = forest.visit(id).unwrap();
+    forest.visit(id).unwrap()
+}
+
+pub(super) fn rest(forest: &ForestProjection, tree: &TreeSummary) -> Rest {
+    let visit = resting_visit(forest, tree, forest.current());
+    let id = visit.id;
     let root = forest.visit(tree.id.root()).unwrap();
     let host = super::view::short_host(&visit.url);
     let line = match distinct_page(visit, tree) {

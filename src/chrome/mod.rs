@@ -24,7 +24,7 @@ mod sender_logos;
 mod start;
 pub(crate) mod strip;
 mod switcher;
-mod tabs;
+pub(crate) mod tabs;
 mod tree_card;
 mod view;
 mod waiting;
@@ -147,6 +147,7 @@ pub enum ChromeIntent {
     },
     Stop,
     SelectTree(TreeId),
+    SelectTab(TreeId),
     PlaceTree {
         tree: TreeId,
         to: crate::browser::Move,
@@ -1192,7 +1193,13 @@ impl Inner {
                     frame
                         .as_ref()
                         .and_then(|f| f.forest.tree(tree))
-                        .and_then(|t| tree_card::intent(t, act))
+                        .and_then(|t| {
+                            if t.place.is_tab() && matches!(act, tree_card::Act::Open) {
+                                Some(ChromeIntent::SelectTab(tree))
+                            } else {
+                                tree_card::intent(t, act)
+                            }
+                        })
                 };
                 if let (Some(intent), Some(host)) = (intent, self.host()) {
                     host.dispatch(intent);

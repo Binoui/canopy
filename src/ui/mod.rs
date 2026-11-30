@@ -798,7 +798,7 @@ impl Ui {
             Shortcut::Tree(index) => {
                 let tree = self.chrome.tab(index);
                 if let Some(tree) = tree {
-                    self.dispatch(ChromeIntent::SelectTree(tree));
+                    self.dispatch(ChromeIntent::SelectTab(tree));
                 }
             }
             Shortcut::Forward => {
@@ -917,6 +917,7 @@ impl ChromeHost for Ui {
                 | ChromeIntent::Back
                 | ChromeIntent::Forward
                 | ChromeIntent::SelectTree(_)
+                | ChromeIntent::SelectTab(_)
                 | ChromeIntent::OpenCitation(_)
                 | ChromeIntent::OpenSaved(_)
         ) {
@@ -931,6 +932,7 @@ impl ChromeHost for Ui {
                 | ChromeIntent::Restore(_)
                 | ChromeIntent::RestorePendingStep { .. }
                 | ChromeIntent::SelectTree(_)
+                | ChromeIntent::SelectTab(_)
                 | ChromeIntent::OpenCitation(_)
                 | ChromeIntent::OpenSaved(_)
                 | ChromeIntent::BranchFromQueued(_)
@@ -1035,6 +1037,7 @@ impl ChromeHost for Ui {
                 self.pages.undo_settle(crate::pages::UndoTarget::Toast(id))
             }
             ChromeIntent::SelectTree(tree) => self.pages.go(Go::Tree(tree)),
+            ChromeIntent::SelectTab(tree) => self.pages.go(Go::OpenTab(tree)),
             ChromeIntent::Restore(visit) => self.pages.go(Go::Visit(visit)),
             ChromeIntent::RestorePendingStep { shown, target } => {
                 if self.pages.pending_target() == Some(crate::browser::PendingTarget::Visit(shown))

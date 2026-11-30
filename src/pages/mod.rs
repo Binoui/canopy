@@ -45,6 +45,7 @@ pub enum Go {
     Forward,
     Sibling { next: bool },
     Tree(TreeId),
+    OpenTab(TreeId),
     Address { url: Url, target: NavigationTarget },
     AddressFromChrome { url: Url, target: NavigationTarget },
     Citation(VisitId),
@@ -1814,7 +1815,7 @@ impl Pages {
     pub fn go(&self, go: Go) -> Result<()> {
         let target = match &go {
             Go::Visit(v) | Go::Citation(v) => Some(*v),
-            Go::Tree(t) => Some(t.root()),
+            Go::Tree(t) | Go::OpenTab(t) => Some(t.root()),
             Go::Address {
                 target: NavigationTarget::ChildOf(v),
                 ..
@@ -1956,6 +1957,15 @@ impl Pages {
                         Some(visit) => self.route(visit),
                         None => Ok(()),
                     }
+                }
+            }
+            Go::OpenTab(tree) => {
+                let forest = self
+                    .read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))?;
+                if let Some(tab) = forest.tree(tree).filter(|tab| tab.place.is_tab()) {
+                    self.route(crate::chrome::tabs::resting_visit(&forest, tab, None).id)
+                } else {
+                    Ok(())
                 }
             }
             Go::Tree(tree) => {
@@ -2166,7 +2176,7 @@ impl Pages {
                         target: NavigationTarget::ChildOf(v),
                         ..
                     } => !record.holds(*v),
-                    Go::Tree(t) => !record.holds(t.root()),
+                    Go::Tree(t) | Go::OpenTab(t) => !record.holds(t.root()),
                     _ => true,
                 },
                 Command::Settle(tree, _) => !record.holds(tree.root()),
