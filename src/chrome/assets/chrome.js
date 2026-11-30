@@ -26,7 +26,7 @@ const ICONS = {
 const $ = (id) => document.getElementById(id);
 const post = (message) => window.ipc.postMessage(JSON.stringify(message));
 /// The old GTK buttons did not take focus from the page.
-const NAVIGATES = new Set(['reload', 'back', 'forward', 'stop', 'restore', 'settle-current', 'open-suggestion', 'open-bookmark', 'open-mail', 'open-inbox', 'open-citation', 'open-saved', 'branch-queued', 'fill-login', 'save-login']);
+const NAVIGATES = new Set(['reload', 'back', 'forward', 'stop', 'restore', 'restore-tab-row', 'settle-current', 'open-suggestion', 'open-bookmark', 'open-mail', 'open-inbox', 'open-citation', 'open-saved', 'branch-queued', 'fill-login', 'save-login']);
 const intent = (kind, extra = {}, { keepFocus = false } = {}) => {
   post({ t: 'intent', kind, ...extra });
   if (!keepFocus && NAVIGATES.has(kind)) post({ t: 'focus', target: 'page' });
@@ -350,6 +350,7 @@ const tabPreview = CanopyTabPreview.mount($('tab-row'), $('tab-preview'), $('tab
   shortcut: tab => S.keyboard?.digitLabels[[...$('tab-row').children].indexOf(tab)],
   dismissStrip: () => strip.dismissPreview(),
   watch: (ticket, tree) => post({ t: 'watch-tab-preview', ticket, tree }),
+  openRow: (tree, page) => intent('restore-tab-row', { tree, page }),
 });
 
 function applyStrip(value) {

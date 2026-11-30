@@ -922,6 +922,7 @@ impl ChromeHost for Ui {
         if matches!(
             intent,
             ChromeIntent::Restore(_)
+                | ChromeIntent::RestoreTabRow { .. }
                 | ChromeIntent::RestorePendingStep { .. }
                 | ChromeIntent::Back
                 | ChromeIntent::Forward
@@ -939,6 +940,7 @@ impl ChromeHost for Ui {
             ChromeIntent::Navigate { .. }
                 | ChromeIntent::OpenPath { .. }
                 | ChromeIntent::Restore(_)
+                | ChromeIntent::RestoreTabRow { .. }
                 | ChromeIntent::RestorePendingStep { .. }
                 | ChromeIntent::SelectTree(_)
                 | ChromeIntent::SelectTab(_)
@@ -1048,6 +1050,9 @@ impl ChromeHost for Ui {
             ChromeIntent::SelectTree(tree) => self.pages.go(Go::Tree(tree)),
             ChromeIntent::SelectTab(tree) => self.pages.go(Go::OpenTab(tree)),
             ChromeIntent::Restore(visit) => self.pages.go(Go::Visit(visit)),
+            ChromeIntent::RestoreTabRow { tree, page } => {
+                self.pages.go(Go::RestoreTabRow { tree, page })
+            }
             ChromeIntent::RestorePendingStep { shown, target } => {
                 if self.pages.pending_target() == Some(crate::browser::PendingTarget::Visit(shown))
                 {

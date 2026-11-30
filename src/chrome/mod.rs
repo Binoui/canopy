@@ -149,6 +149,10 @@ pub enum ChromeIntent {
     Stop,
     SelectTree(TreeId),
     SelectTab(TreeId),
+    RestoreTabRow {
+        tree: TreeId,
+        page: VisitId,
+    },
     PlaceTree {
         tree: TreeId,
         to: crate::browser::Move,
@@ -1649,6 +1653,10 @@ impl Inner {
                 ChromeIntent::RenameTree(TreeId(id("id")?), message["name"].as_str()?.to_owned())
             }
             "restore" => ChromeIntent::Restore(id("id")?),
+            "restore-tab-row" => ChromeIntent::RestoreTabRow {
+                tree: TreeId(id("tree")?),
+                page: id("page")?,
+            },
             "open-page-in-tree" => ChromeIntent::Navigate {
                 url: frame.forest.visit(id("id")?)?.url.clone(),
                 target: NavigationTarget::Root,

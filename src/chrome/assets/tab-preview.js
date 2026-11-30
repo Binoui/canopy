@@ -180,10 +180,10 @@ const CanopyTabPreview = {
     document.addEventListener('dragover', rememberPointer, true);
     card.addEventListener('click', event => {
       const row = event.target.closest('[data-preview-page]');
-      if (phase() !== 'open' || !row || !host.openRow) return;
+      if (phase() !== 'open' || !row) return;
       const tree = state.anchor.dataset.id;
       close();
-      host.openRow?.(tree, row.dataset.previewPage);
+      host.openRow(tree, row.dataset.previewPage);
     });
     card.addEventListener('contextmenu', event => event.preventDefault());
     card.addEventListener('keydown', event => {
