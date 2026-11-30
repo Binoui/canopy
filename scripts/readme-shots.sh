@@ -22,7 +22,10 @@ crop() {
 crop card 0 0 1240 700
 crop files 0 0 1240 700
 crop column 0 0 1240 700
-crop forest 44 64
+# The map and History keep their whole panel; the filmstrip drops the tab row for the same height as the strip pictures.
+crop forest 0 0 1240 800
+crop history 0 0 1240 800
+crop switcher 0 100 1240 700
 crop palette 300 50
 crop start 300 100
 
