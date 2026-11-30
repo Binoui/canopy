@@ -7,15 +7,17 @@ use canopy::{
     browser::{MoveTo, NavigationTarget, VisitId},
     chrome::{ChromeHost, ChromeIntent},
     forest::ForestProjection,
-    pages::Go,
+    pages::{Go, ReleasePhase},
     ui::Ui,
 };
 use common::*;
 use gtk::prelude::*;
 use serde_json::json;
 use std::{
+    cell::Cell,
     io::Write,
     net::TcpListener,
+    rc::Rc,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -24,6 +26,7 @@ use std::{
 use webkit2gtk::WebViewExt;
 
 const CARD: &str = "#tab-preview[data-ready]";
+const PICTURE: &str = "#tab-preview[data-ready] .tab-preview-picture:not([hidden])";
 
 fn tab(visit: VisitId) -> String {
     format!("#tab-row [data-id='{visit}']")
@@ -73,8 +76,18 @@ fn main() -> Result<()> {
                 .unwrap_or("/")
                 .trim_matches('/');
             let body = format!(
-                "<!doctype html><title>{title}</title><a id='queued' href='/Waiting'>Queue</a>
-                 <script>window.clicks = 0; addEventListener('click', () => clicks++);</script>"
+                "<!doctype html><title>{title}</title><a id='queued' href='/Waiting' style='position:fixed;background:white'>Queue</a>
+                 <style>body {{ margin: 0; }} section {{ height: 100vh; }}</style>
+                 <section style='background: #711f33'></section>
+                 <section style='background: #17894a'></section>
+                 <script>
+                 window.clicks = 0; addEventListener('click', () => clicks++);
+                 window.painted = false;
+                 window.showGreen = () => {{
+                     scrollTo(0, innerHeight);
+                     requestAnimationFrame(() => requestAnimationFrame(() => {{ painted = true; }}));
+                 }};
+                 </script>"
             );
             let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         }
@@ -102,6 +115,11 @@ fn main() -> Result<()> {
         .find(|v| v.url.path() == "/Waiting")
         .unwrap()
         .id;
+    let resting_widget = ui.pages.selected_page().native.as_ptr() as usize;
+    eval(&ui, "(showGreen(), 'null')")?;
+    wait("green section scrolls into the painted viewport", || {
+        eval(&ui, "JSON.stringify(painted && scrollY === innerHeight)").is_ok_and(|v| v == true)
+    })?;
     let other = open(&ui, &base, "Other", None)?;
     let current = open(&ui, &base, "Current", None)?;
     wait("page ready and tab visible", || visible(&ui, &tab(tree)))?;
@@ -117,6 +135,11 @@ fn main() -> Result<()> {
     wait("confirmed preview with resting row", || {
         visible(&ui, &card(tree)) && visible(&ui, &format!("{}[aria-current=page]", row(rest)))
     })?;
+    wait("resting picture decodes", || visible(&ui, PICTURE))?;
+    let url = chrome(
+        &ui,
+        "document.querySelector('.tab-preview-picture img').src",
+    )?;
     assert!(text(&ui, ".tab-preview-head").contains("1 waiting"));
     assert!(visible(&ui, &format!("{}.dotted", row(queued))));
     assert_eq!(ui.snapshot()?.current, Some(current));
@@ -124,6 +147,69 @@ fn main() -> Result<()> {
     assert_eq!(ui.pages.selected_page().native, page);
     assert_eq!(requests.load(Ordering::Relaxed), before);
 
+    hover_chrome(&ui, &tab(current))?;
+    wait("preview closes before eviction", || !visible(&ui, CARD))?;
+    let released = Rc::new(Cell::new(false));
+    let observed = released.clone();
+    ui.pages.observe_release(move |event| {
+        if event.widget == resting_widget && event.phase == ReleasePhase::Released {
+            observed.set(true);
+        }
+    });
+    wait("resting view finishes eviction", || {
+        if released.get() {
+            return !ui.pages.hidden_visits().contains(&rest);
+        }
+        ui.pages.inject_memory_sample(Some(u64::MAX));
+        false
+    })?;
+    let before = requests.load(Ordering::Relaxed);
+    let retained = ui.pages.hidden_visits();
+    hover_chrome(&ui, &tab(tree))?;
+    wait("picture survives after its native view is released", || {
+        visible(&ui, PICTURE)
+    })?;
+    assert_eq!(
+        chrome(
+            &ui,
+            "document.querySelector('.tab-preview-picture img').src"
+        )?,
+        url
+    );
+    assert_eq!(
+        text(&ui, ".tab-preview-caption > span:last-child > b"),
+        "Resting"
+    );
+    assert_eq!(text(&ui, ".tab-preview-caption small"), "127.0.0.1");
+    assert!(
+        chrome(
+            &ui,
+            r#"(() => {
+        const img = document.querySelector('.tab-preview-picture img');
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        const [r, g, b] = ctx.getImageData(100, 60, 1, 1).data;
+        return img.naturalWidth === 300 && img.naturalHeight === 150 && g > 115 && r < 40 && b < 95;
+    })()"#
+        )? == true
+    );
+    assert_eq!(ui.pages.hidden_visits(), retained);
+    assert_eq!(requests.load(Ordering::Relaxed), before);
+    click_chrome(&ui, PICTURE)?;
+    wait("clicking the picture opens the stored rest", || {
+        ui.snapshot().is_ok_and(|s| s.current == Some(rest))
+    })?;
+    click_chrome(&ui, &tab(current))?;
+    wait("return to the current tree", || {
+        ui.snapshot().is_ok_and(|s| s.current == Some(current))
+    })?;
+    println!("PASS The picture preserves the painted scroll position through eviction and opens the resting page");
+
+    hover_chrome(&ui, &tab(tree))?;
+    wait("preview reopens before rename", || {
+        visible(&ui, &card(tree))
+    })?;
     let tree_id = ui.pages.read(|b| {
         ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?)?
             .tree_of(tree)
@@ -222,9 +308,11 @@ fn main() -> Result<()> {
     })?;
 
     hover_chrome(&ui, &tab(tree))?;
-    wait("preview before row activation", || {
-        visible(&ui, &card(tree))
-    })?;
+    wait("preview before row activation", || visible(&ui, PICTURE))?;
+    let url = chrome(
+        &ui,
+        "document.querySelector('.tab-preview-picture img').src",
+    )?;
     let (x, y, width, height) = rect(&ui, &row(queued))?;
     let (x, y) = ((x + width / 2.) as i32, (y + height / 2.) as i32);
     assert!(chrome_input(&ui).contains(x, y));
@@ -240,6 +328,22 @@ fn main() -> Result<()> {
                     && s.current_visit().is_some_and(|v| v.opened_at.is_some())
             })
     })?;
+    // A new URL forces WebKit past its decoded image cache and onto the native route.
+    chrome(
+        &ui,
+        &format!(
+            r#"(() => {{
+        const img = new Image();
+        img.src = {url} + "?after-rest-change";
+        img.decode().then(() => {{ window.oldPicture = 'decoded'; }}, () => {{ window.oldPicture = 'expired'; }});
+        return true;
+    }})()"#
+        ),
+    )?;
+    wait("request for the previous revision completes", || {
+        chrome(&ui, "!!window.oldPicture").is_ok_and(|v| v == true)
+    })?;
+    assert_eq!(chrome(&ui, "window.oldPicture")?, "expired");
     assert!(!chrome_input(&ui).contains(x, y));
     println!(
         "PASS Native preview input covers the clicked row and selection commits and clears its dot"

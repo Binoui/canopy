@@ -879,7 +879,7 @@ mod tests {
             Watch::parse(&json!({ "ticket": ticket, "tree": ids[index].to_string() })).unwrap()
         };
         let request = watch(0, "4");
-        let answer = request.answer(&frame, 9, false, false).unwrap();
+        let answer = request.answer(&frame, 9, false, false, None).unwrap();
         let card = &answer["card"];
         assert_eq!(answer["ticket"], "4");
         assert_eq!(answer["frameRevision"], "9");
@@ -909,13 +909,19 @@ mod tests {
         assert_eq!(card["sites"]["top"][3]["name"], "d.example");
         assert_eq!(card["sites"]["remaining"], 2);
         assert!(frame.forest.is_settled(ids[3]));
-        assert!(watch(10, "5").answer(&frame, 9, false, false).unwrap()["card"].is_null());
-        assert!(watch(11, "5").answer(&frame, 9, false, false).unwrap()["card"].is_null());
-        assert!(request.answer(&frame, 9, false, true).unwrap()["card"].is_null());
+        assert!(watch(10, "5")
+            .answer(&frame, 9, false, false, None)
+            .unwrap()["card"]
+            .is_null());
+        assert!(watch(11, "5")
+            .answer(&frame, 9, false, false, None)
+            .unwrap()["card"]
+            .is_null());
+        assert!(request.answer(&frame, 9, false, true, None).unwrap()["card"].is_null());
         let clear = |ticket| Watch::parse(&json!({ "ticket": ticket, "tree": null })).unwrap();
         assert!(!clear("3").accepts(Some(request)));
         assert!(clear("4").accepts(Some(request)));
-        assert!(clear("4").answer(&frame, 9, false, false).is_none());
+        assert!(clear("4").answer(&frame, 9, false, false, None).is_none());
         assert!(!request.accepts(Some(clear("4"))));
         assert!(watch(0, "5").accepts(Some(clear("4"))));
     }

@@ -388,7 +388,14 @@ fn preview_dwell_grace_and_stale_native_echo_use_a_fake_clock() {
             "retarget",
             "grace",
             "clear",
-            "motion after drag"
+            "motion after drag",
+            "list until decode",
+            "stale revision",
+            "failed decode",
+            "decoded picture",
+            "withdrawn picture",
+            "short window",
+            "picture opens tree"
         ])
     );
 }

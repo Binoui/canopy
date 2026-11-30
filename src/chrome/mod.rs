@@ -311,6 +311,7 @@ struct Inner {
     frame: RefCell<Option<ChromeFrame>>,
     frame_revision: Cell<u64>,
     tab_preview_watch: Cell<Option<tab_preview::Watch>>,
+    pages: Weak<crate::pages::Pages>,
     switcher: RefCell<switcher::Switcher>,
     tab_room: Cell<f64>,
     suggested: RefCell<Vec<crate::suggest::Suggestion>>,
@@ -333,6 +334,7 @@ impl HtmlChrome {
             None,
             &ShortcutSettings::defaults(),
             layout,
+            Weak::new(),
         )
     }
 
@@ -345,7 +347,14 @@ impl HtmlChrome {
         layout: WindowLayout,
     ) -> Result<Self> {
         let logos = origin.map(|origin| SenderLogos::new(origin, pages, data));
-        Self::mount_inner(container, pages.favicons(), logos, shortcuts, layout)
+        Self::mount_inner(
+            container,
+            pages.favicons(),
+            logos,
+            shortcuts,
+            layout,
+            Rc::downgrade(pages),
+        )
     }
 
     fn mount_inner(
@@ -354,6 +363,7 @@ impl HtmlChrome {
         logos: Option<Rc<SenderLogos>>,
         shortcuts: &ShortcutSettings,
         layout: WindowLayout,
+        pages: Weak<crate::pages::Pages>,
     ) -> Result<Self> {
         use wry::WebViewBuilderExtUnix;
         let band = layout.band();
@@ -378,6 +388,11 @@ impl HtmlChrome {
                 if request.uri().path().starts_with("/switcher-image/") {
                     let inner = pictures.lock().unwrap().get_ref().borrow().upgrade();
                     return switcher::picture_response(&request, inner.as_deref());
+                }
+                if request.uri().path().starts_with(tab_preview::IMAGE_PATH) {
+                    let inner = pictures.lock().unwrap().get_ref().borrow().upgrade();
+                    let pages = inner.and_then(|inner| inner.pages.upgrade());
+                    return tab_preview::image_response(&request, pages.as_deref());
                 }
                 let (favicons, logos) = icons.lock().unwrap().get_ref().clone();
                 serve(&request, &favicons, logos.as_ref())
@@ -426,6 +441,7 @@ impl HtmlChrome {
             frame: RefCell::new(None),
             frame_revision: Cell::new(0),
             tab_preview_watch: Cell::new(None),
+            pages,
             switcher: RefCell::default(),
             tab_room: Cell::new(0.),
             suggested: RefCell::new(Vec::new()),
@@ -996,6 +1012,7 @@ impl Inner {
             self.frame_revision.get(),
             self.start.get(),
             self.layout.get().fullscreen(),
+            self.pages.upgrade().as_deref(),
         )
     }
 
