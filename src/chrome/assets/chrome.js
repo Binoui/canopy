@@ -1,9 +1,7 @@
 // Canopy's chrome view. Rust sends state with `canopy.present` and friends; this script
-// paints it and reports input back with `post`. It decides nothing about the forest: layouts,
-// palette results and intents all come from Rust.
+// paints it and reports input back with `post`. Rust owns the browsing state and window geometry.
 'use strict';
 
-const HEADER = 42, REST = 52;
 const MONOGRAM = ['#d95c42', '#3b7ad6', '#2e9e5e', '#9c6bde', '#d9962e', '#3b99ad', '#d1547a', '#6b7380'];
 const ICONS = {
   read: '<path d="M4 10l8-5 8 5v9H4z" stroke-width="1.7"/><path d="M4 10l8 5.5 8-5.5" stroke-width="1.7"/>',
@@ -16,6 +14,7 @@ const ICONS = {
   plus: '<path d="M12 5v14M5 12h14" stroke-width="1.9"/>',
   search: '<circle cx="11" cy="11" r="6.5" stroke-width="1.9"/><path d="M20 20l-4.2-4.2" stroke-width="1.9"/>',
   spark: '<path d="M11 2.5l1.9 5.6 5.6 1.9-5.6 1.9L11 17.5l-1.9-5.6L3.5 10l5.6-1.9z" fill="currentColor" stroke="none"/><path d="M18.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9z" fill="currentColor" stroke="none" opacity=".7"/>',
+  column: '<rect x="3" y="4" width="18" height="16" rx="2" stroke-width="1.8"/><path d="M10 4v16" stroke-width="1.8"/>',
   forest: '<circle cx="4.5" cy="12" r="2" stroke-width="1.8"/><circle cx="19.5" cy="5.5" r="2" stroke-width="1.8"/><circle cx="19.5" cy="12" r="2" stroke-width="1.8"/><circle cx="19.5" cy="18.5" r="2" stroke-width="1.8"/><path d="M6.5 12h11M10 12c2.5 0 3-6.5 7.5-6.5M10 12c2.5 0 3 6.5 7.5 6.5" stroke-width="1.8"/>',
   chevron: '<path d="M7 10l5 5 5-5" stroke-width="2"/>',
   back: '<path d="M19 12H5M11 6l-6 6 6 6" stroke-width="1.9"/>',
@@ -69,7 +68,7 @@ const S = {
   errors: { recent: [], toast: null, unread: false },
   forest: null,
   forestWants: 'canopy',
-  reported: '',
+  layout: null,
 };
 
 const shortcut = (id, style = 'text') => S.keyboard?.labels[id]?.[style] ?? '';
@@ -140,10 +139,10 @@ const visitFav = (v, size) => fav(v.url, waitState(v) !== 'unloaded', size);
 /// A page playing sound wears a speaker on its icon wherever the icon is drawn.
 const playingMark = (on) => on ? `<i class="playing-mark" aria-hidden="true">${icon('sound')}</i>` : '';
 const playingFav = (html, on) => on ? `<span class="mk">${html}${playingMark(true)}</span>` : html;
-const markedFav = (v, size, live = v.live) => {
+const markedFav = (v, size, live = v.live, files = '') => {
   return `<span class="mk">${visitFav(v, size)}`
     + (live ? '<i class="live-dot"></i>' : '') + playingMark(v.playing)
-    + (v.dot ? `<i class="pending-dot${v.loaded ? ' loaded' : ''}"></i>` : '') + '</span>';
+    + (v.dot ? `<i class="pending-dot${v.loaded ? ' loaded' : ''}"></i>` : '') + files + '</span>';
 };
 
 // ---------- timers and layers, as the GTK chrome's presentation state machine ----------
@@ -155,35 +154,40 @@ function setLayer(layer) {
   syncLayer();
 }
 
-/// Tells Rust which layer the chrome can close and how far down its view must reach.
-/// Below the view, the page gets the pointer.
+let lastLayerReport;
 function syncLayer() {
-  const surfaces = { formReturn: !!S.formReturn, shortcuts: !!S.keyboard?.editor, reader: !!S.reader, palette: !!S.palette, popover: !!S.popover,
-    treeFilters: S.overlay === 'tree' && !!(S.frame.treeView.query || S.frame.treeView.waitingOnly),
-    overlay: !!S.overlay, start: S.surface !== 'reading' && !!current() };
-  let height = HEADER + REST;
-  if (surfaces.shortcuts || S.formReturn || S.palette || S.reader || S.overlay || S.switcher || S.surface !== 'reading') {
-    height = null;
-  } else {
-    for (const el of [S.popover && $('popover')]) {
-      if (!el) continue;
-      const bottom = el.hidden ? HEADER + REST + 420 : el.getBoundingClientRect().bottom;
-      height = Math.max(height, bottom + 30);
-    }
-    height = Math.ceil(height);
-  }
+  if (!S.layout) return;
+  const escape = S.formReturn ? 'formReturn' : S.keyboard?.editor ? 'shortcuts'
+    : S.reader ? 'reader' : S.palette ? 'palette' : S.popover ? 'popover'
+    : S.overlay === 'tree' && (S.frame.treeView.query || S.frame.treeView.waitingOnly) ? 'treeFilters'
+    : S.overlay ? 'overlay' : S.surface !== 'reading' && current() ? 'start' : null;
   const toast = $('toast');
   if (!toast.hidden && toast.dataset.waiting && laterVisible(toast.dataset.waiting)) toast.hidden = true;
-  const toastRects = toast.hidden ? [] : [...document.querySelectorAll('#toast:not([hidden]) button')].map((button) => {
-    const r = button.getBoundingClientRect();
-    return [Math.floor(r.x), Math.floor(r.y), Math.ceil(r.width), Math.ceil(r.height)];
-  });
-  const card = $('strip-preview');
-  const paintBottom = card.hidden ? HEADER + REST : Math.ceil(card.getBoundingClientRect().bottom + 24);
-  const report = `${height}/${paintBottom}/${JSON.stringify(surfaces)}/${JSON.stringify(toastRects)}`;
-  if (report !== S.reported) {
-    S.reported = report;
-    post({ t: 'layer', height, paintBottom, surfaces, toastRects });
+  const pageInteractive = !S.keyboard?.editor && !S.formReturn && !S.palette && !S.reader && !S.overlay && !S.switcher && S.surface === 'reading';
+  column.setInteractive(pageInteractive);
+  let input = { kind: 'window' };
+  if (pageInteractive) {
+    const rects = [];
+    let paintBottom = S.layout.band[3];
+    const add = (el, shadow = 0) => {
+      const r = el.getBoundingClientRect();
+      rects.push([r.x, r.y, r.width, r.height]);
+      paintBottom = Math.max(paintBottom, r.bottom + shadow);
+    };
+    if (!$('popover').hidden) add($('popover'), 30);
+    if (!toast.hidden) {
+      for (const button of toast.querySelectorAll('button')) add(button);
+      paintBottom = Math.max(paintBottom, toast.getBoundingClientRect().bottom + 24);
+    }
+    const card = $('strip-preview');
+    if (!card.hidden) paintBottom = Math.max(paintBottom, card.getBoundingClientRect().bottom + 24);
+    input = { kind: 'floating', rects, paintBottom };
+  }
+  const focus = document.activeElement?.closest('#tree-column') ? 'column' : 'other';
+  const report = JSON.stringify({ t: 'layer', layoutId: S.layout.id, input, escape, focus });
+  if (report !== lastLayerReport) {
+    lastLayerReport = report;
+    window.ipc.postMessage(report);
   }
 }
 
@@ -324,10 +328,19 @@ const strip = CanopyStrip.mount($('strip-track'), $('strip-preview'), {
   requestPreview: (id, seq) => post({ t: 'preview', id, seq }),
 });
 
+const column = CanopyColumn.mount($('tree-column'), {
+  esc, icon, intent, activate, patchChildren,
+  pageIcon(face, foldDot) {
+    const dot = face.state === 'queued' || face.state === 'kept' ? face.state : null;
+    const files = face.files === 'none' ? '' : `<i class="column-file-mark ${face.files}" aria-hidden="true">${icon('file')}</i>`;
+    return markedFav({ ...face, dot }, 16, face.live, files + foldDot);
+  },
+});
+
 function applyStrip(value) {
   S.strip = value;
   if (S.frame) S.frame.strip = value;
-  strip.present(value);
+  strip.present(value, S.layout?.column);
   const memory = $('memory-dot');
   if (memory) {
     memory.classList.toggle('on', !!S.frame?.captureEnabled);
@@ -1088,6 +1101,7 @@ function renderPopover() {
     $('password-bitwarden').onclick = () => intent('password-bitwarden');
   } else if (kind === 'settings') {
     const theme = S.frame?.theme ?? 'dark';
+    const rest = S.layout?.column.rest ?? 'rail';
     const page = current();
     const blocking = S.frame?.blocking;
     const site = pageShows() ? blocking?.site : null;
@@ -1119,6 +1133,8 @@ function renderPopover() {
       + '<div class="menu-separator" data-key="settings-separator"></div><div class="menu-heading" data-key="title">Settings</div>'
       + '<div class="menu-heading" data-key="theme-title">Theme</div><div class="segmented" id="theme-mode" data-key="theme">'
       + ['dark', 'light', 'system'].map((mode) => `<button data-mode="${mode}" aria-pressed="${mode === theme}">${mode[0].toUpperCase()}${mode.slice(1)}</button>`).join('')
+      + '</div><div class="menu-heading" data-key="column-title">Column</div><div class="segmented" id="column-mode" data-key="column">'
+      + ['Hidden', 'Rail', 'Open'].map((name) => `<button data-column-rest="${name.toLowerCase()}" aria-pressed="${name.toLowerCase() === rest}">${name}</button>`).join('')
       + '</div><div class="menu-separator" data-key="capture-separator"></div>'
       + '<button class="menu-row" role="menuitem" id="menu-shortcuts" data-key="shortcuts" aria-haspopup="dialog"><span class="grow">Keyboard shortcuts</span></button>'
       + `<button class="menu-row" role="menuitem" id="menu-passwords" data-key="passwords" aria-haspopup="dialog"${S.passwordSettings ? '' : ' disabled'}><span class="grow">Passwords</span><span class="menu-detail">${esc(S.passwordSettings?.active ?? 'Unavailable')}</span></button>`
@@ -1149,6 +1165,9 @@ function renderPopover() {
     if (site) act('site-blocking', () => intent('block-site', {
       on: !site.on, origin: site.origin, document: site.document,
     }));
+    for (const button of popover.querySelectorAll('[data-column-rest]')) {
+      button.onclick = () => intent('set-column-rest', { rest: button.dataset.columnRest });
+    }
     popover.querySelectorAll('[data-mode]').forEach((button) => button.onclick = () => {
       S.frame.theme = button.dataset.mode;
       applyTheme();
@@ -1503,7 +1522,10 @@ function requestForest() {
   }
 }
 window.addEventListener('resize', requestForest);
-window.addEventListener('resize', keepPopoverInside);
+window.addEventListener('resize', () => {
+  keepPopoverInside();
+  syncLayer();
+});
 
 function canFocus(el) {
   if (!el?.isConnected || el.disabled || (el.tabIndex < 0 && !el.hasAttribute("data-strip-tab")) || el.closest('[hidden], [inert]')) return false;
@@ -1920,6 +1942,9 @@ let nextMoveRequest = 0;
 
 window.canopy = {
   navigated() { uncover(); },
+  pagePress() { closePopover(false); },
+  focusColumn() { column.focusCurrent(); syncLayer(); },
+  forgetColumnFolds(removed, trees) { column.forget(removed, trees); },
   branchMoveChoices(reply) {
     if (pagePress?.request === reply.request && pagePress.head === reply.head) {
       pagePress.choices = { parents: new Set(reply.parents), trees: new Set(reply.trees.map(tree => tree.id)), ownTree: reply.ownTree, warning: reply.warning };
@@ -1934,7 +1959,21 @@ window.canopy = {
     syncLayer();
   },
   pageScale(value) { S.pageScale = value; renderPageScale(); if (S.popover?.kind === 'settings') refreshPopover(); },
-  viewport(height) { S.windowHeight = height; document.documentElement.style.setProperty('--window-height', `${height}px`); syncLayer(); },
+  layout(layout) {
+    const restChanged = S.layout?.column.rest !== layout.column.rest;
+    S.layout = layout;
+    S.windowHeight = layout.window[3];
+    const style = document.documentElement.style;
+    style.setProperty('--window-height', `${S.windowHeight}px`);
+    style.setProperty('--band-height', `${layout.band[3]}px`);
+    for (const [i, key] of ['x', 'y', 'width', 'height'].entries()) {
+      style.setProperty(`--page-${key}`, `${layout.content[i]}px`);
+    }
+    strip.columnPlacement(layout.column);
+    column.present(S.frame?.column, layout.column);
+    if (restChanged && S.popover?.kind === 'settings') refreshPopover();
+    syncLayer();
+  },
   start(value, initial = false) {
     if (!S.frame || S.surface !== 'start') return;
     S.frame.start = value.start;
@@ -2003,6 +2042,7 @@ window.canopy = {
     renderPlaceholder();
     renderForest();
     renderSheet(false);
+    column.present(frame.column, S.layout?.column);
     if (S.popover) refreshPopover();
     flushQueuedPulses();
     renderPaletteContext();
@@ -2284,7 +2324,7 @@ window.canopy = {
       buttons: refresh.buttons, start: S.frame?.start, deferred: [...refresh.pending.keys()],
       surface: S.surface, overlay: S.overlay, treeSide: S.treeSide, layer: S.layer, palette: !!S.palette,
       pageScale: S.pageScale,
-      reader: !!S.reader, popover: S.popover?.kind ?? null, reported: S.reported, logins: loginNames(), save: S.save, locked: S.locked,
+      reader: !!S.reader, popover: S.popover?.kind ?? null, logins: loginNames(), save: S.save, locked: S.locked,
       dark: document.documentElement.classList.contains('dark'),
       nodes: [...$('strip-track').querySelectorAll('[data-strip-tab]')].map(el => el.dataset.id), rows: S.palette?.rows ?? [],
       waiting: [...(S.strip?.later.below ?? []), ...(S.strip?.later.elsewhere ?? [])], pins: [...$('pins').children].filter(el => !el.hidden).map(el => el.dataset.pin),
@@ -2654,6 +2694,7 @@ document.addEventListener('mousedown', (event) => {
   if (S.popover && !$('popover').contains(event.target) && !S.popover.anchor.contains(event.target)) closePopover();
 });
 
+document.addEventListener('focusin', syncLayer);
 new ResizeObserver(() => fitTabs()).observe($('tabs'));
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 

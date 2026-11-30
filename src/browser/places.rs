@@ -378,6 +378,9 @@ impl Deleted {
     pub fn pages(&self) -> usize {
         self.visits.len()
     }
+    pub(crate) fn visits(&self) -> impl Iterator<Item = VisitId> + '_ {
+        self.visits.iter().copied()
+    }
     pub fn holds(&self, id: VisitId) -> bool {
         self.visits.contains(&id)
     }

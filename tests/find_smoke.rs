@@ -154,10 +154,11 @@ fn highlighted(ui: &Ui, id: &str, on: bool) -> Result<()> {
         let (Some(x), Some(y)) = (corner[0].as_f64(), corner[1].as_f64()) else {
             return false;
         };
+        let page = ui.pages.selected_page().native.allocation();
         let pixel = ui
             .window
             .window()
-            .and_then(|window| window.pixbuf(x as i32, y as i32 + 94, 1, 1));
+            .and_then(|window| window.pixbuf(x as i32 + page.x(), y as i32 + page.y(), 1, 1));
         pixel.is_some_and(|pixel| (pixel.read_pixel_bytes()[2] < 128) == on)
     })
 }
@@ -193,7 +194,12 @@ fn open_and_type(ui: &Ui) -> Result<()> {
         "the bar sits in the 42 px header"
     );
     assert!(x >= pill + pill_width, "the bar follows the search pill");
-    assert_eq!(cover(ui), Some(94), "the chrome keeps its 94 px band");
+    let input = chrome_input(ui);
+    assert!(input.contains(300, 93));
+    assert!(
+        !input.contains(300, 94),
+        "the find bar leaves page input alone"
+    );
     println!("PASS Ctrl+F opens the bar in the header, the first letters land in it, and the first match shows as 1 of 12.");
     Ok(())
 }

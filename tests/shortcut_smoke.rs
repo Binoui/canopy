@@ -137,7 +137,9 @@ fn forest_popin(ui: &Ui) -> Result<()> {
     assert!(visible(ui, ".tabs-divider"));
     for dismiss in ["shortcut", "button", "escape", "close", "scrim"] {
         forest_open(ui)?;
-        assert_eq!(cover(ui), None);
+        let input = chrome_input(ui);
+        assert_eq!(input.input, vec![input.allocation]);
+        assert_eq!(input.allocation.height, ui.window.allocated_height());
         assert_eq!(rect(ui, "#forest > .scrim")?.1, 42.);
         let (left, _, width, _) = rect(ui, ".forest-pop")?;
         let window = chrome(ui, "innerWidth")?.as_f64().unwrap();

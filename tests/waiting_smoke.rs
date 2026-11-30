@@ -234,12 +234,12 @@ fn main() -> Result<()> {
     key("Escape")?;
     prove_tree_sheet(&ui)?;
     click_chrome(&ui, "[data-key=more-later]")?;
-    wait("Later count opens the tree sheet", || {
-        visible(&ui, "#tree-sheet")
+    wait("Later count focuses the current column row", || {
+        chrome_focused(&ui, "#tree-column [aria-current=page]")
     })?;
     key("Escape")?;
-    wait("sheet gives focus back to the count", || {
-        chrome_focused(&ui, "[data-key=more-later]")
+    wait("the column gives focus back to the page", || {
+        ui.pages.selected_page().native.has_focus()
     })?;
     let next = waiting(&ui)?[0].clone();
     let tab = node(&next);
@@ -851,7 +851,9 @@ fn prove_tree_sheet(ui: &Ui) -> Result<()> {
     assert!(visible(ui, "#zoom-pin[aria-pressed=true]"));
     assert_eq!(rect(ui, ".sheet-box")?.1, 42.);
     assert!(rect(ui, ".sheet-box")?.3 > 52.);
-    assert_eq!(cover(ui), None);
+    let input = chrome_input(ui);
+    assert_eq!(input.input, vec![input.allocation]);
+    assert_eq!(input.allocation.height, ui.window.allocated_height());
     assert!(visible(ui, "#tree-sheet > .scrim"));
     assert!(chrome(ui, "document.querySelector('#tree-title').textContent === S.frame.treeView.title && document.querySelector('#tree-detail').textContent === S.frame.treeView.detail")? == true);
     assert!(chrome(ui, "document.querySelectorAll('.tree-tile').length === S.frame.treeView.tiles.length && document.querySelectorAll('.tree-tile[aria-current=page]').length === 1 && !!document.querySelector('.tree-tile.pending .pending-dot')")? == true);

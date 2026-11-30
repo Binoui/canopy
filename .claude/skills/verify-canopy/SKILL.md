@@ -45,7 +45,7 @@ $V key ctrl+k                     # xdotool key names: ctrl+shift+e, alt+Left, R
 $V type "http://wiki.localhost:PORT/p/Repotting"
 $V drag 150 26 350 26            # stepped native tab drag
 $V wheel 500 350 up 5            # native wheel notches in the map
-$V click 390 328 [left|middle|right]
+$V click 434 328 [left|middle|right]
 $V hover 70 68 [seconds]          # rests the pointer, 1.2 s by default
 $V url Repotting                  # fixture address for a page title; CANOPY_HOST=wiki picks the host
 $V open "$($V url Something)"     # hands an address to the running window like another app would
@@ -57,14 +57,15 @@ Each drive command focuses the Canopy window first and waits a moment after acti
 
 The fixture site answers any `*.localhost` host and any `/p/<Title_with_underscores>` path with a page titled from the path, plus eight links named "A linked page number N". A child page's title is its parent's title plus ` N`.
 
-Pointer positions in the default 1240x800 window, measured on `78dbbd1`. Check against a screenshot before relying on them.
+Pointer positions in the default 1240 × 800 window with the Column set to Rail. Check against a screenshot before relying on them.
 
 | Target | x, y |
 | --- | --- |
 | Tab row | y 26. Forest button at 48, search pill at 1100, settings gear at 1218 |
 | Page strip | y 68. Read the current tab positions from a screenshot |
-| Zoomed-tree button | 1217, 68 |
-| Fixture page link N | 390, 328 + 25.7 × (N − 1), so 328, 354, 379, 405 |
+| Tree workbench button | 1217, 68 |
+| Rail | x 0–43, below y 94 |
+| Fixture page link N | 434, 328 + 25.7 × (N − 1), so 328, 354, 379, 405 |
 
 ## Evidence
 
@@ -87,7 +88,7 @@ The forest schema is version 18. Older installed builds refuse it. Tables you wi
 $V cleanup
 ```
 
-Kills only the Canopy, fixture site and Xvfb processes this run started (by recorded pid), copies `canopy.log` into the evidence folder, and deletes the run folder. Run it after every run, failed ones included. Evidence stays in `.cache/verify/<run id>/`.
+Kills only the Canopy, fixture site and Xvfb processes this run started (by recorded pid), copies `canopy.log` and any fixture log into the evidence folder, and deletes the run folder. Run it after every run, failed ones included. Evidence stays in `.cache/verify/<run id>/`.
 
 ## Full check
 

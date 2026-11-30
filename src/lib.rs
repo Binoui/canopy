@@ -22,6 +22,8 @@ pub mod pages;
 pub mod shortcuts;
 #[cfg(feature = "desktop")]
 pub mod ui;
+#[cfg(feature = "desktop")]
+mod window_layout;
 
 pub mod cookies;
 mod key_store;

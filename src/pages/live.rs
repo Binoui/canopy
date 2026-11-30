@@ -287,6 +287,9 @@ impl LivePage {
     pub(super) fn pending_anchor(&self) -> Option<VisitId> {
         self.state.navigation.borrow().pending_anchor()
     }
+    pub(super) fn is_fragment_navigation(&self, url: &Url) -> bool {
+        self.state.is_fragment_navigation(url)
+    }
     pub(super) fn pending_target(&self) -> Option<crate::browser::PendingTarget> {
         self.state.navigation.borrow().pending_target()
     }
@@ -1845,6 +1848,16 @@ impl NativeState {
         }
     }
 
+    fn is_fragment_navigation(&self, url: &Url) -> bool {
+        self.navigation.borrow().current.is_some()
+            && !self.native.is_loading()
+            && self
+                .native
+                .uri()
+                .and_then(|uri| web_url(&uri).ok())
+                .is_some_and(|current| current != *url && same_resource(&current, url))
+    }
+
     fn load(self: &Rc<Self>, url: Url) {
         self.foreground_requested();
         self.end_response();
@@ -1905,11 +1918,7 @@ impl NativeState {
                         ticket: requested,
                         decided: false,
                     };
-                    let current = state.native.uri().and_then(|uri| web_url(&uri).ok());
-                    let same_document = state.navigation.borrow().current.is_some()
-                        && !state.native.is_loading()
-                        && current
-                            .is_some_and(|current| current != url && same_resource(&current, &url));
+                    let same_document = state.is_fragment_navigation(&url);
                     if same_document {
                         *state.same_document_request.borrow_mut() = Some(url.clone());
                     } else {
@@ -2677,12 +2686,8 @@ impl NativeState {
         };
         if self.ticket().is_some_and(|ticket| ticket.visit == visit) {
             self.pending_scroll.set(None);
-            let (width, height) = self.owner().viewport.get();
-            let viewport = format!(
-                "[{},{}]",
-                width.max(1),
-                (height - super::CHROME_HEIGHT as i32).max(1)
-            );
+            let viewport = self.owner().content_rect_for(self.native.widget());
+            let viewport = format!("[{},{}]", viewport.width, viewport.height);
             let script = format!(
                 "JSON.stringify(globalThis.__canopyMemory?.restoreScroll({y}, {viewport}) ?? null)"
             );

@@ -115,10 +115,19 @@ fn main() -> Result<()> {
     assert_eq!(text(&ui, "[data-key=other-read]"), "+1");
     assert!(!visible(&ui, &node(other)));
     click_chrome(&ui, "[data-key=other-read]")?;
-    wait("other read count opens tree sheet", || {
-        visible(&ui, "#tree-sheet")
+    wait("other read count opens the column", || {
+        chrome_focused(&ui, "#tree-column [aria-current=page]")
     })?;
-    key("Escape")?;
+    eval(&ui, "window.countPageClicks=0; addEventListener('click', () => countPageClicks++); JSON.stringify(true)")?;
+    let (x, y) = page_point(&ui, 320, 235)?;
+    click_at(x, y)?;
+    wait(
+        "page press closes the requested rail and reaches the page",
+        || {
+            !chrome_input(&ui).contains(50, 200)
+                && eval(&ui, "JSON.stringify(countPageClicks)").is_ok_and(|count| count == 1)
+        },
+    )?;
     click_chrome(&ui, ".strip-next .strip-page")?;
     wait("Forward visits kept child and clears dot", || {
         ui.snapshot().is_ok_and(|s| {
@@ -141,6 +150,10 @@ fn main() -> Result<()> {
             .is_some()
     })?;
     ui.pages.go(Go::Visit(other))?;
+    wait("read sibling is selected and loaded", || {
+        ui.snapshot().is_ok_and(|s| s.current == Some(other))
+            && !ui.pages.selected_page().native.is_loading()
+    })?;
     wait("kept sibling is in Later", || {
         visible(&ui, &format!(".strip-later[data-page='{kept}']"))
     })?;
@@ -223,7 +236,9 @@ fn main() -> Result<()> {
         "at 390 px the Later count is entirely visible with Previous and Next"
     );
     click_chrome(&ui, "[data-key=more-later]")?;
-    wait("Later count opens sheet", || visible(&ui, "#tree-sheet"))?;
+    wait("Later count opens the column", || {
+        chrome_focused(&ui, "#tree-column [aria-current=page]")
+    })?;
     key("Escape")?;
     key("ctrl+Tab")?;
     wait("Ctrl+Tab opens newest descendant", || {
@@ -239,6 +254,6 @@ fn main() -> Result<()> {
             ui.snapshot()?.current.unwrap()
         )
     ));
-    println!("PASS Later loses names, ends in a tree sheet count, and Ctrl+Tab opens the first page in the complete group.");
+    println!("PASS Later loses names, ends in a column count, and Ctrl+Tab opens the first page in the complete group.");
     Ok(())
 }

@@ -1,5 +1,6 @@
 mod appearance;
 mod canopy_layout;
+mod column;
 mod logins;
 mod mail_popup;
 mod save_watch;
@@ -26,7 +27,12 @@ use crate::{
     logins::{Login, LoginProvider, SavedLogin},
     pages::{DownloadEvent, FindAction, FindTarget, Go, PageEvent, Pages},
     shortcuts::{is_modifier_key, EditorKey, EditorUpdate, KeyCombo, Shortcut, ShortcutSettings},
+    window_layout::{LayoutStamp, Size, WindowLayout},
 };
+
+pub use crate::window_layout::ColumnRest;
+pub use column::ColumnIntent;
+use column::{ColumnFocus, NativeColumnEvent, WindowColumn};
 
 pub struct Ui {
     pub window: gtk::Window,
@@ -37,6 +43,9 @@ pub struct Ui {
     desktop: Rc<appearance::Desktop>,
     canopy_layout: canopy_layout::Setting,
     mail_popup: mail_popup::Setting,
+    column: RefCell<WindowColumn>,
+    layout: Cell<WindowLayout>,
+    layout_stamp: Cell<LayoutStamp>,
     refresh_scheduled: Cell<bool>,
     shortcuts: RefCell<ShortcutSettings>,
     shortcut_clicks: gtk::GestureMultiPress,
@@ -83,14 +92,29 @@ impl Ui {
         let fixed = crate::pages::stack::Stack::fixed();
         scroller.add(&fixed);
         window.add(&scroller);
-        let pages = Pages::mount(&fixed, browser, data_dir)?;
+        let column = WindowColumn::load(data_dir, fixed.allocated_width());
+        let layout = WindowLayout::new(
+            Size {
+                width: fixed.allocated_width(),
+                height: fixed.allocated_height(),
+            },
+            column.rest(),
+            column.placement(),
+        );
+        let pages = Pages::mount_in_window(&fixed, browser, data_dir, layout)?;
         let mail_origin = crate::mail::Origin::configured();
         let (shortcuts, shortcuts_problem) = ShortcutSettings::load(data_dir);
         let shortcut_clicks = gtk::GestureMultiPress::new(&window);
         shortcut_clicks.set_button(0);
         shortcut_clicks.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let chrome =
-            HtmlChrome::mount_with_mail(&fixed, &pages, mail_origin.clone(), data_dir, &shortcuts)?;
+        let chrome = HtmlChrome::mount_with_mail(
+            &fixed,
+            &pages,
+            mail_origin.clone(),
+            data_dir,
+            &shortcuts,
+            layout,
+        )?;
         pages.set_chrome(chrome.native().upcast_ref());
         {
             let confined = pages.sandbox_enabled() && chrome.sandbox_enabled();
@@ -133,6 +157,9 @@ impl Ui {
                 window,
                 pages,
                 chrome,
+                column: RefCell::new(column),
+                layout: Cell::new(layout),
+                layout_stamp: Cell::default(),
                 refresh_scheduled: Cell::new(false),
                 shortcuts: RefCell::new(shortcuts),
                 shortcut_clicks,
@@ -169,13 +196,10 @@ impl Ui {
         let weak = Rc::downgrade(&ui);
         scroller.connect_size_allocate(move |_, allocation| {
             if let Some(ui) = weak.upgrade() {
-                let (width, height) = (
-                    f64::from(allocation.width()),
-                    f64::from(allocation.height()),
-                );
-                ui.pages.resize(width, height);
-                ui.chrome.resize(width, height);
-                ui.chrome.raise();
+                ui.apply_window_layout(Size {
+                    width: allocation.width(),
+                    height: allocation.height(),
+                });
             }
         });
         let weak = Rc::downgrade(&ui);
@@ -198,7 +222,11 @@ impl Ui {
                 PageEvent::Changed | PageEvent::Loading(false) => ui.schedule_refresh(),
                 PageEvent::Loading(true) | PageEvent::BlockingStoreReady => {}
                 PageEvent::LoadState(value) => {
-                    if ui.pages.pending_target() != *ui.shown_pending.borrow() {
+                    let pending = ui.pages.pending_target();
+                    if pending != *ui.shown_pending.borrow() {
+                        if matches!(pending, Some(crate::browser::PendingTarget::NewTree(_))) {
+                            ui.column_event(NativeColumnEvent::TreeAvailable(true));
+                        }
                         ui.schedule_refresh();
                     }
                     ui.chrome.loading(value);
@@ -213,14 +241,14 @@ impl Ui {
                     label,
                 } => ui.chrome.waiting(parent, child, &label),
                 PageEvent::Saved(message) => ui.chrome.toast(Toast::Info(message)),
-                PageEvent::Deleted { id, text } => {
+                PageEvent::Deleted { id, text, visits } => {
                     if let Ok(forest) = ui
                         .pages
                         .read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))
                     {
                         ui.chrome.rerank_suggestions(&forest);
                     }
-                    ui.chrome.deleted(id, text);
+                    ui.chrome.deleted(id, text, &visits);
                     ui.refresh();
                     ui.schedule_refresh();
                 }
@@ -241,15 +269,25 @@ impl Ui {
                 PageEvent::Find(update) => ui.chrome.find(update),
                 PageEvent::Fullscreen(true) => {
                     ui.dismiss_shortcut_editor();
-                    ui.chrome.set_fullscreen(true);
+                    ui.column_event(NativeColumnEvent::Fullscreen(true));
                     ui.pages.focus();
                 }
-                PageEvent::Fullscreen(false) => ui.chrome.set_fullscreen(false),
+                PageEvent::Fullscreen(false) => {
+                    ui.column_event(NativeColumnEvent::Fullscreen(false));
+                }
             }
         });
         let weak = Rc::downgrade(&ui);
-        ui.shortcut_clicks.connect_pressed(move |_, _, _, _| {
+        ui.shortcut_clicks.connect_pressed(move |gesture, _, _, _| {
             if let Some(ui) = weak.upgrade() {
+                if gesture
+                    .last_event(gesture.last_updated_sequence().as_ref())
+                    .and_then(|mut event| gtk::event_widget(&mut event))
+                    .is_some_and(|widget| ui.pages.is_selected_page_target(&widget))
+                {
+                    ui.chrome.page_press();
+                    ui.column_event(NativeColumnEvent::PagePress);
+                }
                 let update = ui.shortcuts.borrow_mut().editor_pointer_press();
                 ui.update_shortcut_editor(Ok(update));
             }
@@ -268,6 +306,19 @@ impl Ui {
                 ui.chrome.release_switcher_modifier(event.keyval());
             }
             // Page scale also listens for Control's release on this window.
+            glib::Propagation::Proceed
+        });
+        ui.window.add_events(gdk::EventMask::LEAVE_NOTIFY_MASK);
+        let weak = Rc::downgrade(&ui);
+        ui.window.connect_leave_notify_event(move |window, event| {
+            if event.window() == window.window()
+                && event.mode() == gdk::CrossingMode::Normal
+                && event.detail() != gdk::NotifyType::Inferior
+            {
+                if let Some(ui) = weak.upgrade() {
+                    ui.column_event(NativeColumnEvent::PointerLeftWindow);
+                }
+            }
             glib::Propagation::Proceed
         });
         let weak = Rc::downgrade(&ui);
@@ -304,6 +355,61 @@ impl Ui {
             ui.report_error(&problem);
         }
         Ok(ui)
+    }
+
+    fn apply_window_layout(&self, size: Size) {
+        let (layout, rail_session) = {
+            let mut column = self.column.borrow_mut();
+            column.resize(size.width);
+            (
+                WindowLayout::new(size, column.rest(), column.placement()),
+                column.rail_session(),
+            )
+        };
+        let stamp = self.layout_stamp.get();
+        if self.layout.replace(layout) != layout || stamp.rail_session != rail_session {
+            let stamp = LayoutStamp {
+                id: stamp.id.wrapping_add(1),
+                rail_session,
+            };
+            self.layout_stamp.set(stamp);
+            self.pages.set_layout(layout);
+            self.chrome.set_layout(layout, stamp);
+        }
+    }
+
+    fn column_command(&self, intent: ColumnIntent) -> Result<()> {
+        let focus = self.column.borrow_mut().command(intent)?;
+        self.apply_column_change(focus);
+        Ok(())
+    }
+
+    fn column_event(&self, event: NativeColumnEvent) -> bool {
+        let focus = self.column.borrow_mut().native_event(event);
+        if let Some(focus) = focus {
+            self.apply_column_change(focus);
+            return true;
+        }
+        false
+    }
+
+    fn apply_column_change(&self, focus: ColumnFocus) {
+        let previous = self.layout.get();
+        self.apply_window_layout(previous.window().size());
+        match focus {
+            ColumnFocus::CurrentRow if self.layout.get().column().is_some() => {
+                self.chrome.focus_column()
+            }
+            ColumnFocus::Page => self.pages.focus(),
+            ColumnFocus::Keep
+                if self.layout.get().column().map_or(0, |rect| rect.width)
+                    < previous.column().map_or(0, |rect| rect.width)
+                    && self.chrome.column_focused() =>
+            {
+                self.pages.focus()
+            }
+            _ => {}
+        }
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {
@@ -422,19 +528,25 @@ impl Ui {
         self.pages.read(|browser| {
             let forest =
                 ForestProjection::from_snapshot(browser.snapshot()?, browser.tree_states()?)?;
-            // Only the current tree is drawn with its files, so only those are looked for on disk.
-            let tree = forest.current().and_then(|id| forest.tree_of(id));
+            let reading =
+                crate::chrome::strip::Reading::of(&forest, browser, back, pending.as_ref())?;
+            let committed_tree = forest.current().and_then(|id| forest.tree_of(id));
+            let reading_tree = reading
+                .as_ref()
+                .and_then(|reading| forest.tree_of(reading.here));
             let files = browser
                 .downloads()?
                 .into_iter()
-                .filter(|download| tree.is_some() && forest.tree_of(download.visit) == tree)
+                .filter(|download| {
+                    forest.tree_of(download.visit).is_some_and(|tree| {
+                        Some(tree) == committed_tree || Some(tree) == reading_tree
+                    })
+                })
                 .map(|download| PageFile {
                     missing: !download.path.exists(),
                     download,
                 })
                 .collect();
-            let reading =
-                crate::chrome::strip::Reading::of(&forest, browser, back, pending.as_ref())?;
             let mail_popup = self.mail_popup.get();
             Ok(ChromeFrame {
                 shown: browser.showings()?,
@@ -499,6 +611,9 @@ impl Ui {
                         |v| format!("{} · Canopy", v.label()),
                     );
                 self.window.set_title(&title);
+                self.column_event(NativeColumnEvent::TreeAvailable(
+                    frame.pending.is_some() || frame.forest.current().is_some(),
+                ));
                 self.shown_pending.replace(frame.pending.clone());
                 if let Some(visit) = frame.forest.current().and_then(|id| frame.forest.visit(id)) {
                     self.mail.notice_page(&visit.url, &visit.title);
@@ -684,11 +799,23 @@ impl Ui {
             Shortcut::FindNext => self.pages.find(FindTarget::Selected, FindAction::Next),
             Shortcut::FindPrevious => self.pages.find(FindTarget::Selected, FindAction::Previous),
             Shortcut::Escape if self.chrome.escape() => {}
+            Shortcut::Escape
+                if self.column_event(NativeColumnEvent::Escape {
+                    column_focused: self.chrome.column_focused(),
+                }) => {}
             Shortcut::Escape if self.pages.stop() => {}
             Shortcut::Escape => return glib::Propagation::Proceed,
         }
         glib::Propagation::Stop
     }
+}
+
+pub(crate) fn standalone_layout(width: i32, height: i32) -> WindowLayout {
+    WindowLayout::new(
+        Size { width, height },
+        ColumnRest::Rail,
+        crate::window_layout::ColumnPlacement::Unavailable,
+    )
 }
 
 impl ChromeHost for Ui {
@@ -722,6 +849,10 @@ impl ChromeHost for Ui {
     fn dispatch(&self, intent: ChromeIntent) {
         let Some(ui) = self.me.upgrade() else { return };
         match intent {
+            ChromeIntent::Column(intent) => {
+                self.report(self.column_command(intent));
+                return;
+            }
             ChromeIntent::Shortcuts(intent) => {
                 if !self.pages.is_fullscreen() && !self.pages.has_form_return() {
                     let update = self.shortcuts.borrow_mut().editor_input(intent);
@@ -790,7 +921,8 @@ impl ChromeHost for Ui {
             self.schedule_refresh();
         }
         let result = match intent {
-            ChromeIntent::Shortcuts(_)
+            ChromeIntent::Column(_)
+            | ChromeIntent::Shortcuts(_)
             | ChromeIntent::AnswerFormReturn { .. }
             | ChromeIntent::Mail(_)
             | ChromeIntent::MailOpened
@@ -875,10 +1007,6 @@ impl ChromeHost for Ui {
             ChromeIntent::DropLater(id) => self
                 .pages
                 .drop_later(id, self.chrome.dismiss_completion(id)),
-            ChromeIntent::ShowColumn => {
-                self.chrome.toggle_tree();
-                Ok(())
-            }
             ChromeIntent::SettleBranch(head) => self.pages.settle_branch(head),
             ChromeIntent::MoveBranch { head, to } => self.pages.move_branch(head, to),
             ChromeIntent::UndoSettle => self.pages.undo_settle(),
@@ -901,7 +1029,9 @@ impl ChromeHost for Ui {
             }
             ChromeIntent::BranchFromQueued(visit) => self.pages.branch_from_queued(visit),
             ChromeIntent::OpenCitation(child) => self.pages.go(Go::Citation(child)),
-            ChromeIntent::Navigate { url, target } => self.pages.go(Go::Address { url, target }),
+            ChromeIntent::Navigate { url, target } => {
+                self.pages.go(Go::AddressFromChrome { url, target })
+            }
             ChromeIntent::ReadCapture(id) => ui.read_capture(id),
             ChromeIntent::ReadCaptures(visit) => ui.read_captures(visit),
             ChromeIntent::OpenSaved(id) => self.pages.go(Go::Saved(id)),

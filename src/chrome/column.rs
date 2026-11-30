@@ -1,0 +1,149 @@
+use super::ChromeFrame;
+use crate::{
+    browser::{Showings, TreeId, VisitId},
+    forest::ForestProjection,
+};
+
+pub(super) struct ColumnTree {
+    pub(super) tree: TreeId,
+    pub(super) here: VisitId,
+    pub(super) nodes: Vec<ColumnNode>,
+}
+
+pub(super) struct ColumnNode {
+    pub(super) id: VisitId,
+    pub(super) depth: usize,
+    pub(super) shown_rank: Option<u32>,
+    pub(super) children: Vec<VisitId>,
+}
+
+impl ColumnTree {
+    pub(super) fn of(frame: &ChromeFrame) -> Option<Self> {
+        Self::project(&frame.forest, &frame.shown, frame.reading.as_ref()?.here)
+    }
+
+    fn project(forest: &ForestProjection, shown: &Showings, here: VisitId) -> Option<Self> {
+        let tree = forest.tree_of(here)?;
+        let root = tree.root();
+        let mut stack = vec![(root, None::<usize>, 0)];
+        let mut nodes: Vec<ColumnNode> = Vec::new();
+        let mut ranks = Vec::new();
+        while let Some((id, parent, depth)) = stack.pop() {
+            if forest.is_settled(id) {
+                continue;
+            }
+            let visit = forest.visit(id).unwrap();
+            let parent = if id == root || visit.dismissed_at.is_none() {
+                let index = nodes.len();
+                if let Some(parent) = parent {
+                    nodes[parent].children.push(id);
+                }
+                nodes.push(ColumnNode {
+                    id,
+                    depth,
+                    shown_rank: None,
+                    children: Vec::new(),
+                });
+                if let Some(rank) = shown.last_shown(id) {
+                    ranks.push((rank, index));
+                }
+                Some(index)
+            } else {
+                parent
+            };
+            stack.extend(
+                forest
+                    .children(id)
+                    .iter()
+                    .rev()
+                    .map(|&child| (child, parent, depth + 1)),
+            );
+        }
+        ranks.sort_unstable();
+        for ((_, index), rank) in ranks.into_iter().zip(0..) {
+            nodes[index].shown_rank = Some(rank);
+        }
+        (!nodes.is_empty()).then_some(Self { tree, here, nodes })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::browser::{Snapshot, Spot, TreeState, Visit, VisitState};
+
+    #[test]
+    fn slice_keeps_creation_order_through_dismissed_ancestors_and_stops_at_put_away_heads() {
+        let ids: [VisitId; 8] =
+            std::array::from_fn(|i| ulid::Ulid::from(i as u128 + 1).to_string().parse().unwrap());
+        let visits = [
+            (None, true, false),
+            (Some(0), true, false),
+            (Some(0), false, false),
+            (Some(2), false, true),
+            (Some(1), false, false),
+            (Some(3), false, false),
+            (Some(4), false, false),
+            (Some(0), false, false),
+        ]
+        .into_iter()
+        .enumerate()
+        .rev()
+        .map(|(i, (parent, dismissed, settled))| Visit {
+            id: ids[i],
+            parent: parent.map(|p| ids[p]),
+            title: format!("Page {i}"),
+            url: url::Url::parse("https://example.org").unwrap(),
+            created_at: i as i64,
+            opened_at: (!dismissed).then_some(i as i64),
+            dismissed_at: dismissed.then_some(i as i64),
+            later_at: None,
+            branch_settled_at: settled.then_some(i as i64),
+            state: if dismissed {
+                VisitState::Queued
+            } else {
+                VisitState::Opened
+            },
+            source: None,
+        })
+        .collect();
+        let forest = ForestProjection::from_snapshot(
+            Snapshot {
+                visits,
+                current: Some(ids[4]),
+            },
+            vec![TreeState {
+                root: TreeId(ids[0]),
+                spot: Spot::Tab {
+                    position: 0,
+                    pinned: false,
+                },
+                last_visit: ids[4],
+                last_event_at: None,
+                name: None,
+            }],
+        )
+        .unwrap();
+        let shown = Showings::default();
+        let column = ColumnTree::project(&forest, &shown, ids[2]).unwrap();
+        assert_eq!(column.tree.root(), ids[0]);
+        assert_eq!(
+            column.here, ids[2],
+            "follows the shown target even before commit"
+        );
+        assert_eq!(
+            column.nodes.iter().map(|n| n.id).collect::<Vec<_>>(),
+            [ids[0], ids[4], ids[6], ids[2], ids[7]]
+        );
+        assert_eq!(column.nodes[0].children, [ids[4], ids[2], ids[7]]);
+        assert_eq!(
+            column.nodes[1].depth, 2,
+            "keeps the surviving page's actual depth"
+        );
+        assert_eq!(column.nodes[1].children, [ids[6]]);
+        assert!(
+            column.nodes[3].children.is_empty(),
+            "put away heads and descendants are absent"
+        );
+    }
+}

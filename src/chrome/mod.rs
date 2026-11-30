@@ -2,11 +2,10 @@
 //! and the saved-text reader, drawn in HTML by a transparent web view over the page.
 //!
 //! Rust owns the state and every decision: layouts, palette results, intents. The view paints
-//! what `view` serializes and reports input over IPC. At rest the view covers only the top
-//! 94 px. It grows down to whatever is open over the page (an attached list or a menu)
-//! and covers the window only for the palette, the reader and the full-page surfaces, so the
-//! page keeps its clicks everywhere else.
+//! what `view` serializes and reports floating input over IPC. GTK gives the page
+//! everything outside the chrome's native hit region.
 
+mod column;
 mod days;
 mod favicon;
 mod feedback;
@@ -14,6 +13,7 @@ mod find;
 mod forest_pane;
 pub use forest_pane::View as ForestView;
 pub(crate) mod graph;
+mod layer;
 mod loading;
 mod page_scale;
 mod palette;
@@ -47,6 +47,7 @@ use wry::{
 };
 
 pub use favicon::{FaviconSource, Favicons};
+use layer::{Coverage, EscapeSurface, FocusScope, LayerReport};
 use palette::{Group, PaletteItem};
 use sender_logos::SenderLogos;
 
@@ -57,10 +58,8 @@ use crate::{
     },
     forest::ForestProjection,
     shortcuts::ShortcutSettings,
+    window_layout::{LayoutStamp, Rect as LayoutRect, WindowLayout},
 };
-
-/// The tab row and the resting strip.
-pub const CHROME_HEIGHT: f64 = 94.;
 
 const INDEX: &str = include_str!("assets/index.html");
 const CSS: &str = include_str!("assets/chrome.css");
@@ -94,7 +93,7 @@ pub struct ChromeFrame {
     pub trees_help: bool,
     pub theme: ThemeMode,
     pub declined: std::collections::HashSet<crate::suggest::SuggestionKey>,
-    /// The files downloaded from the current tree's pages, oldest first.
+    /// Files downloaded from the committed or shown tree, oldest first.
     pub files: Vec<PageFile>,
     /// The shown page and the targets used by the strip.
     pub reading: Option<Reading>,
@@ -160,7 +159,7 @@ pub enum ChromeIntent {
     Dismiss(VisitId),
     SetLater(VisitId, bool),
     DropLater(VisitId),
-    ShowColumn,
+    Column(crate::ui::ColumnIntent),
     SettleBranch(VisitId),
     MoveBranch {
         head: VisitId,
@@ -280,17 +279,6 @@ pub struct HtmlChrome {
     inner: Rc<Inner>,
 }
 
-const ESCAPE_SURFACES: [&str; 8] = [
-    "formReturn",
-    "shortcuts",
-    "reader",
-    "palette",
-    "popover",
-    "treeFilters",
-    "overlay",
-    "start",
-];
-
 struct Inner {
     view: WebView,
     container: gtk::Fixed,
@@ -303,15 +291,13 @@ struct Inner {
     ready: Cell<bool>,
     /// Calls made before the view loaded, replayed once it reports ready.
     queue: RefCell<Vec<String>>,
-    size: Cell<(f64, f64)>,
-    /// How far down the view reaches, or `None` to cover the window.
-    cover: Cell<Option<f64>>,
-    paint_bottom: Cell<f64>,
-    toast_rects: RefCell<Vec<[i32; 4]>>,
+    layout: Cell<WindowLayout>,
+    layout_stamp: Cell<LayoutStamp>,
+    layer: RefCell<LayerReport>,
+    #[cfg(feature = "gui-smoke")]
+    applied_input: RefCell<Vec<LayoutRect>>,
     errors: RefCell<feedback::Errors>,
     waiting: RefCell<Option<(VisitId, std::time::Instant, usize)>>,
-    /// Something is open that Escape closes.
-    escape_surface: Cell<Option<&'static str>>,
     /// The find session the bar shows. Escape closes it even before the view reports.
     find: Cell<Option<crate::pages::FindId>>,
     frame: RefCell<Option<ChromeFrame>>,
@@ -324,15 +310,21 @@ struct Inner {
     /// The last palette results, so Enter runs exactly the row the view showed.
     palette: RefCell<Option<ShownPalette>>,
     workbench: RefCell<tree_view::Workbench>,
-    /// A page covers the window; the chrome and its toasts stay hidden.
-    fullscreen: Cell<bool>,
     pinch: gtk::GestureZoom,
 }
 
 impl HtmlChrome {
-    /// Adds the chrome view to `container`, above the page already in it.
     pub fn mount(container: &gtk::Fixed, favicons: Rc<Favicons>) -> Result<Self> {
-        Self::mount_inner(container, favicons, None, &ShortcutSettings::defaults())
+        use gtk::prelude::WidgetExt;
+        let layout =
+            crate::ui::standalone_layout(container.allocated_width(), container.allocated_height());
+        Self::mount_inner(
+            container,
+            favicons,
+            None,
+            &ShortcutSettings::defaults(),
+            layout,
+        )
     }
 
     pub(crate) fn mount_with_mail(
@@ -341,9 +333,10 @@ impl HtmlChrome {
         origin: Option<crate::mail::Origin>,
         data: &std::path::Path,
         shortcuts: &ShortcutSettings,
+        layout: WindowLayout,
     ) -> Result<Self> {
         let logos = origin.map(|origin| SenderLogos::new(origin, pages, data));
-        Self::mount_inner(container, pages.favicons(), logos, shortcuts)
+        Self::mount_inner(container, pages.favicons(), logos, shortcuts, layout)
     }
 
     fn mount_inner(
@@ -351,8 +344,10 @@ impl HtmlChrome {
         favicons: Rc<Favicons>,
         logos: Option<Rc<SenderLogos>>,
         shortcuts: &ShortcutSettings,
+        layout: WindowLayout,
     ) -> Result<Self> {
         use wry::WebViewBuilderExtUnix;
+        let band = layout.band();
 
         // Wry requires a Send + Sync handler, but WebKitGTK calls it on the GTK thread.
         let icons = Mutex::new(glib::thread_guard::ThreadGuard::new((
@@ -364,7 +359,12 @@ impl HtmlChrome {
         let pictures = Mutex::new(glib::thread_guard::ThreadGuard::new(slot.clone()));
         let view = WebViewBuilder::new()
             .with_transparent(true)
-            .with_bounds(rect(0., 0., 1., CHROME_HEIGHT))
+            .with_bounds(rect(
+                0.,
+                0.,
+                f64::from(band.width),
+                f64::from(band.height.max(1)),
+            ))
             .with_custom_protocol("canopy".into(), move |_, request| {
                 if request.uri().path().starts_with("/switcher-image/") {
                     let inner = pictures.lock().unwrap().get_ref().borrow().upgrade();
@@ -406,13 +406,13 @@ impl HtmlChrome {
             _logos: logos.clone(),
             ready: Cell::new(false),
             queue: RefCell::new(Vec::new()),
-            size: Cell::new((1., 1.)),
-            cover: Cell::new(Some(CHROME_HEIGHT)),
-            paint_bottom: Cell::new(CHROME_HEIGHT),
-            toast_rects: RefCell::new(Vec::new()),
+            layout: Cell::new(layout),
+            layout_stamp: Cell::default(),
+            layer: RefCell::default(),
+            #[cfg(feature = "gui-smoke")]
+            applied_input: RefCell::default(),
             errors: RefCell::new(feedback::Errors::default()),
             waiting: RefCell::new(None),
-            escape_surface: Cell::new(None),
             find: Cell::new(None),
             frame: RefCell::new(None),
             switcher: RefCell::default(),
@@ -423,7 +423,6 @@ impl HtmlChrome {
             palette_scope: Cell::new(None),
             palette: RefCell::new(None),
             workbench: RefCell::default(),
-            fullscreen: Cell::new(false),
             pinch,
         });
         {
@@ -436,7 +435,7 @@ impl HtmlChrome {
                 .connect_query_tooltip(move |view, _, _, _, _| {
                     if weak
                         .upgrade()
-                        .is_some_and(|inner| inner.escape_surface.get().is_some())
+                        .is_some_and(|inner| inner.layer.borrow().escape.is_some())
                     {
                         // WebKit caches title text on pointer motion, before a menu may open.
                         view.stop_signal_emission_by_name("query-tooltip");
@@ -444,6 +443,19 @@ impl HtmlChrome {
                     false
                 });
         }
+        {
+            use gtk::prelude::WidgetExt;
+            let weak = Rc::downgrade(&inner);
+            inner.view.webview().connect_map(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    inner.apply_bounds();
+                }
+            });
+        }
+        inner.call(
+            "layout",
+            &[view::layout_value(layout, inner.layout_stamp.get())],
+        );
         inner.call("shortcuts", &[view::shortcuts(shortcuts.presentation())]);
         pinch::connect(&inner);
         *slot.borrow_mut() = Rc::downgrade(&inner);
@@ -478,8 +490,7 @@ impl HtmlChrome {
         let inner = &self.inner;
         if update == EditorUpdate::Open {
             inner.finish_switcher(false);
-            inner.cover.set(None);
-            inner.apply_bounds();
+            inner.cover_window();
             let _ = inner.view.focus();
         }
         let mut value = view::shortcuts(presentation);
@@ -501,7 +512,7 @@ impl HtmlChrome {
         let mut value = view::frame(
             &frame,
             &inner.suggested.borrow(),
-            inner.size.get(),
+            inner.layout.get(),
             &inner.workbench.borrow(),
             view::Surfaces {
                 start: inner.start.get(),
@@ -511,6 +522,18 @@ impl HtmlChrome {
         value["tabFit"] = tabs::layout(&frame.forest, inner.tab_room.get(), inner.start.get());
         // The page the window really shows, while `current` may already name the one opening.
         value["committed"] = json!(committed.map(|id| id.to_string()));
+        let removed_trees: Vec<_> = inner
+            .frame
+            .borrow()
+            .as_ref()
+            .into_iter()
+            .flat_map(|previous| previous.forest.trees())
+            .filter(|tree| frame.forest.tree(tree.id).is_none())
+            .map(|tree| tree.id.root().to_string())
+            .collect();
+        if !removed_trees.is_empty() {
+            inner.call("forgetColumnFolds", &[json!([]), json!(removed_trees)]);
+        }
         let reply = inner.forest.borrow_mut().present(&frame);
         inner.call("present", &[value]);
         inner.forest_reply(reply);
@@ -519,17 +542,42 @@ impl HtmlChrome {
         inner.present_error();
     }
 
-    /// Follows the window: the page sits below `CHROME_HEIGHT`, the view on top.
+    /// Sizes a chrome view mounted without a page window.
     pub fn resize(&self, width: f64, height: f64) {
+        let layout = crate::ui::standalone_layout(width.round() as i32, height.round() as i32);
+        let stamp = self.inner.layout_stamp.get();
+        self.set_layout(
+            layout,
+            LayoutStamp {
+                id: stamp.id.wrapping_add(1),
+                ..stamp
+            },
+        );
+    }
+
+    pub(crate) fn set_layout(&self, layout: WindowLayout, stamp: LayoutStamp) {
+        use gtk::prelude::WidgetExt;
+        use wry::WebViewExtUnix;
         let inner = &self.inner;
-        let previous = inner.size.replace((width, height));
+        let previous = inner.layout.replace(layout);
+        inner.layout_stamp.set(stamp);
+        if previous.fullscreen() != layout.fullscreen() {
+            if layout.fullscreen() {
+                inner.finish_switcher(false);
+            }
+            inner.view.webview().set_visible(!layout.fullscreen());
+        }
         inner.apply_bounds();
-        inner.call("viewport", &[json!(height)]);
-        inner.relayout_switcher();
-        inner.present_error();
-        if previous.0 != width {
+        inner.call("layout", &[view::layout_value(layout, stamp)]);
+        if previous.window() != layout.window() || previous.content() != layout.content() {
+            inner.relayout_switcher();
+            inner.present_error();
+        }
+        if previous.window().width != layout.window().width
+            || previous.shows_column_button() != layout.shows_column_button()
+        {
             if let Some(frame) = inner.frame.borrow().as_ref() {
-                inner.call("strip", &[view::strip(frame, width)]);
+                inner.call("strip", &[view::strip(frame, layout)]);
             }
         }
     }
@@ -593,7 +641,17 @@ impl HtmlChrome {
         self.inner.forest.borrow().is_open()
     }
     /// The forest shows a delete's Undo while it is open; otherwise a toast does.
-    pub fn deleted(&self, id: Option<crate::browser::DeleteId>, text: String) {
+    pub(crate) fn deleted(
+        &self,
+        id: Option<crate::browser::DeleteId>,
+        text: String,
+        visits: &[VisitId],
+    ) {
+        if !visits.is_empty() {
+            let removed: Vec<_> = visits.iter().map(ToString::to_string).collect();
+            self.inner
+                .call("forgetColumnFolds", &[json!(removed), json!([])]);
+        }
         if self.forest_open() {
             self.inner.forest.borrow_mut().deleted(id, text);
         } else if let Some(id) = id {
@@ -610,14 +668,32 @@ impl HtmlChrome {
         }
     }
     pub fn settle_current(&self) {
-        match self.inner.escape_surface.get() {
+        let surface = self.inner.layer.borrow().escape;
+        match surface {
             None => {
                 if let Some(host) = self.inner.host() {
                     host.dispatch(ChromeIntent::SettleCurrent);
                     host.focus_page();
                 }
             }
-            Some(surface) => self.inner.call("escape", &[json!(surface)]),
+            Some(surface) => self.inner.call("escape", &[json!(surface.name())]),
+        }
+    }
+
+    pub(crate) fn focus_column(&self) {
+        self.inner.layer.borrow_mut().focus = FocusScope::Column;
+        let _ = self.inner.view.focus();
+        self.inner.call("focusColumn", &[]);
+    }
+
+    pub(crate) fn column_focused(&self) -> bool {
+        use gtk::prelude::WidgetExt;
+        self.native().has_focus() && self.inner.layer.borrow().focus == FocusScope::Column
+    }
+
+    pub(crate) fn page_press(&self) {
+        if self.inner.layer.borrow().escape == Some(EscapeSurface::Popover) {
+            self.inner.call("pagePress", &[]);
         }
     }
 
@@ -744,13 +820,9 @@ impl HtmlChrome {
     pub fn escape(&self) -> bool {
         use gtk::prelude::WidgetExt;
         use wry::WebViewExtUnix;
-        if let Some(surface) = self
-            .inner
-            .escape_surface
-            .get()
-            .filter(|&kind| kind != "shortcuts")
-        {
-            if surface == "overlay" {
+        let surface = self.inner.layer.borrow().escape;
+        if let Some(surface) = surface.filter(|&kind| kind != EscapeSurface::Shortcuts) {
+            if surface == EscapeSurface::Overlay {
                 if let Some(frame) = self.inner.frame.borrow().as_ref() {
                     let reply = self
                         .inner
@@ -763,7 +835,7 @@ impl HtmlChrome {
                     }
                 }
             }
-            self.inner.call("escape", &[json!(surface)]);
+            self.inner.call("escape", &[json!(surface.name())]);
             return true;
         }
         if let Some(session) = self.inner.find.get() {
@@ -811,27 +883,6 @@ impl HtmlChrome {
         self.inner.present_error();
     }
 
-    /// Hides the chrome while a page is fullscreen, and brings it back after.
-    pub fn set_fullscreen(&self, on: bool) {
-        use gtk::prelude::WidgetExt;
-        use wry::WebViewExtUnix;
-        let inner = &self.inner;
-        if inner.fullscreen.replace(on) == on {
-            return;
-        }
-        if on {
-            inner.finish_switcher(false);
-        }
-        inner.view.webview().set_visible(!on);
-        if on {
-            if let Some(error) = inner.error_view.borrow().as_ref() {
-                error.bounds(inner.size.get(), false);
-            }
-        } else {
-            inner.apply_bounds();
-        }
-    }
-
     /// Puts the chrome back above the page, after the page moved or took focus.
     pub fn raise(&self) {
         self.inner.raise();
@@ -867,8 +918,39 @@ impl HtmlChrome {
             .map(|v| v.view.webview())
     }
 
+    #[cfg(feature = "gui-smoke")]
+    pub fn applied_input(&self) -> ChromeInput {
+        use gtk::prelude::WidgetExt;
+        let allocation = self.native().allocation();
+        ChromeInput {
+            allocation: LayoutRect {
+                x: allocation.x(),
+                y: allocation.y(),
+                width: allocation.width(),
+                height: allocation.height(),
+            },
+            input: self.inner.applied_input.borrow().clone(),
+        }
+    }
+
     pub fn is_ready(&self) -> bool {
         self.inner.ready.get()
+    }
+}
+
+#[cfg(feature = "gui-smoke")]
+pub struct ChromeInput {
+    pub allocation: LayoutRect,
+    pub input: Vec<LayoutRect>,
+}
+
+#[cfg(feature = "gui-smoke")]
+impl ChromeInput {
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        self.input.iter().any(|rect| {
+            (rect.x..rect.x + rect.width).contains(&x)
+                && (rect.y..rect.y + rect.height).contains(&y)
+        })
     }
 }
 
@@ -883,52 +965,78 @@ impl Inner {
         }
     }
 
+    fn cover_window(&self) {
+        self.layer.borrow_mut().coverage = Coverage::Window;
+        self.apply_bounds();
+    }
+
     fn apply_bounds(&self) {
-        let (width, height) = self.size.get();
-        let height = if !self.toast_rects.borrow().is_empty() {
-            height
-        } else {
-            self.cover.get().map_or(height, |cover| {
-                cover.max(self.paint_bottom.get()).min(height)
-            })
+        use gtk::{
+            cairo::{RectangleInt, Region},
+            prelude::WidgetExt,
         };
-        use gtk::prelude::WidgetExt;
         use wry::WebViewExtUnix;
-        self.view
-            .webview()
-            .set_size_request(width.round() as i32, height.round() as i32);
-        let _ = self.view.set_bounds(rect(0., 0., width, height));
-        // wry recognizes GtkFixed by exact type name, so its bounds setter skips
-        // allocation for our Fixed subclass. Keep chrome's allocation with its request.
-        self.view.webview().size_allocate(&gtk::Allocation::new(
-            0,
-            0,
-            width.round() as i32,
-            height.round() as i32,
-        ));
-        if let Some(window) = self.view.webview().window() {
-            let region = self.cover.get().map(|cover| {
-                let region = gtk::cairo::Region::create_rectangle(&gtk::cairo::RectangleInt::new(
-                    0,
-                    0,
-                    width.ceil() as i32,
-                    cover.ceil() as i32,
-                ));
-                for r in self.toast_rects.borrow().iter() {
-                    let _ = region
-                        .union_rectangle(&gtk::cairo::RectangleInt::new(r[0], r[1], r[2], r[3]));
+
+        let layout = self.layout.get();
+        let region = Region::create();
+        let union = |r: LayoutRect| {
+            let _ = region.union_rectangle(&RectangleInt::new(r.x, r.y, r.width, r.height));
+        };
+        let native = self.view.webview();
+        let window = layout.window();
+        if !layout.fullscreen() {
+            let layer = self.layer.borrow();
+            let height = match &layer.coverage {
+                Coverage::Window => {
+                    union(window);
+                    window.height
                 }
-                region
-            });
-            let region = region.unwrap_or_else(|| {
-                gtk::cairo::Region::create_rectangle(&gtk::cairo::RectangleInt::new(
-                    0,
-                    0,
-                    width.ceil() as i32,
-                    height.ceil() as i32,
-                ))
-            });
+                Coverage::Floating {
+                    input,
+                    paint_bottom,
+                } => {
+                    let mut height = layout.band().height;
+                    union(layout.band());
+                    if let Some(column) = layout.column() {
+                        union(column);
+                        height = window.height;
+                    }
+                    if layer.layout_id == self.layout_stamp.get().id {
+                        height = height.max(*paint_bottom);
+                        for &rect in input {
+                            union(rect);
+                            height = height.max(rect.y + rect.height);
+                        }
+                    }
+                    height.max(1)
+                }
+            };
+            drop(layer);
+            if native.size_request() != (window.width, height) {
+                native.set_size_request(window.width, height);
+            }
+            // Wry's bounds setter only recognizes a GtkFixed by its exact type name.
+            let allocation = gtk::Allocation::new(0, 0, window.width, height);
+            if native.allocation() != allocation {
+                native.size_allocate(&allocation);
+            }
+        }
+        if let Some(window) = native.window() {
             window.input_shape_combine_region(&region, 0, 0);
+            #[cfg(feature = "gui-smoke")]
+            {
+                *self.applied_input.borrow_mut() = (0..region.num_rectangles())
+                    .map(|i| {
+                        let r = region.rectangle(i);
+                        LayoutRect {
+                            x: r.x(),
+                            y: r.y(),
+                            width: r.width(),
+                            height: r.height(),
+                        }
+                    })
+                    .collect();
+            }
         }
         self.raise();
     }
@@ -941,8 +1049,7 @@ impl Inner {
             window.raise();
         }
         if let Some(error) = self.error_view.borrow().as_ref() {
-            let showing = self.errors.borrow().showing() && !self.fullscreen.get();
-            error.bounds(self.size.get(), showing);
+            self.place_error(error);
         }
     }
 
@@ -970,10 +1077,18 @@ impl Inner {
             let _ = error.view.evaluate_script(&format!(
                 "canopy.present({}, {}, {})",
                 self.errors.borrow().value()["toast"],
-                self.size.get().0,
+                self.layout.get().content().width,
                 dark
             ));
         }
+    }
+
+    fn place_error(&self, error: &feedback::ErrorView) {
+        let layout = self.layout.get();
+        error.bounds(
+            layout.content(),
+            self.errors.borrow().showing() && !layout.fullscreen(),
+        );
     }
 
     fn errors_changed(&self) {
@@ -986,7 +1101,7 @@ impl Inner {
         self.call("errors", &[self.errors.borrow().value()]);
         self.present_error();
         if let Some(error) = self.error_view.borrow().as_ref() {
-            error.bounds(self.size.get(), self.errors.borrow().showing());
+            self.place_error(error);
         }
     }
 
@@ -1147,7 +1262,7 @@ impl Inner {
                     ));
                     *error.buttons.borrow_mut() =
                         serde_json::from_value(message["buttons"].clone())?;
-                    error.bounds(self.size.get(), self.errors.borrow().showing());
+                    self.place_error(error);
                 }
             }
             "errors" => {
@@ -1163,20 +1278,19 @@ impl Inner {
             }
             "switcher" => self.switcher_pointer(&message),
             "layer" => {
-                self.escape_surface.set(
-                    ESCAPE_SURFACES
-                        .into_iter()
-                        .find(|surface| message["surfaces"][surface].as_bool() == Some(true)),
-                );
-                let cover = message["height"].as_f64().map(|h| h.max(CHROME_HEIGHT));
-                let toast_rects =
-                    serde_json::from_value::<Vec<[i32; 4]>>(message["toastRects"].clone())?;
-                let changed = *self.toast_rects.borrow() != toast_rects;
-                *self.toast_rects.borrow_mut() = toast_rects;
-                let paint_bottom = message["paintBottom"].as_f64().unwrap_or(CHROME_HEIGHT);
-                let paint_changed = self.paint_bottom.replace(paint_bottom) != paint_bottom;
-                if self.cover.replace(cover) != cover || changed || paint_changed {
-                    self.apply_bounds();
+                if let Some(report) = LayerReport::parse(&message, self.layout.get().window()) {
+                    if report.coverage == Coverage::Window
+                        || report.layout_id == self.layout_stamp.get().id
+                    {
+                        let mut previous = self.layer.borrow_mut();
+                        let changed = previous.coverage != report.coverage
+                            || previous.layout_id != report.layout_id;
+                        *previous = report;
+                        drop(previous);
+                        if changed {
+                            self.apply_bounds();
+                        }
+                    }
                 }
             }
             "workbench" => {
@@ -1203,7 +1317,7 @@ impl Inner {
                         &[view::tree_view_value(
                             &frame.forest,
                             &state,
-                            self.size.get(),
+                            self.layout.get(),
                         )],
                     );
                 }
@@ -1374,7 +1488,7 @@ impl Inner {
                 view::frame(
                     frame,
                     &self.suggested.borrow(),
-                    self.size.get(),
+                    self.layout.get(),
                     &self.workbench.borrow(),
                     view::Surfaces {
                         start: true,
@@ -1427,7 +1541,16 @@ impl Inner {
             "dismiss" => ChromeIntent::Dismiss(id("id")?),
             "drop-later" => ChromeIntent::DropLater(id("id")?),
             "set-kept" => ChromeIntent::SetLater(id("id")?, message["kept"].as_bool()?),
-            "show-column" => ChromeIntent::ShowColumn,
+            "column-row-activated" => ChromeIntent::Column(crate::ui::ColumnIntent::RowActivated),
+            "show-column" => ChromeIntent::Column(crate::ui::ColumnIntent::Show),
+            "toggle-hidden-column" => ChromeIntent::Column(crate::ui::ColumnIntent::ToggleHidden),
+            "rail-presence" => ChromeIntent::Column(crate::ui::ColumnIntent::RailPresence {
+                inside: message["inside"].as_bool()?,
+                session: message["session"].as_str()?.parse().ok()?,
+            }),
+            "set-column-rest" => ChromeIntent::Column(crate::ui::ColumnIntent::SetRest(
+                crate::ui::ColumnRest::parse(message["rest"].as_str()?)?,
+            )),
             "keep-for-later" => ChromeIntent::SetLater(id("id")?, true),
             "remove-dot" => ChromeIntent::SetLater(id("id")?, false),
             "settle-branch" => ChromeIntent::SettleBranch(id("id")?),
@@ -1562,6 +1685,21 @@ impl Inner {
 /// The chrome's own files, its font, and page icons, on the `canopy://` scheme. Only the
 /// chrome view registers it, so pages cannot read it.
 const CHROME_ASSETS: &[(&str, &str, &[u8])] = &[
+    (
+        "/column.js",
+        "text/javascript",
+        include_bytes!("assets/column.js"),
+    ),
+    (
+        "/column-outline.js",
+        "text/javascript",
+        include_bytes!("assets/column-outline.js"),
+    ),
+    (
+        "/column.css",
+        "text/css",
+        include_bytes!("assets/column.css"),
+    ),
     (
         "/strip.js",
         "text/javascript",

@@ -211,7 +211,7 @@ fn main() -> Result<()> {
     hover_preview(&ui, &node(c))?;
     let (x, y, _, _) = rect(&ui, "#strip-preview")?;
     assert_eq!(strip_height(&ui), 52);
-    assert_eq!(cover(&ui), Some(94));
+    assert!(!chrome_input(&ui).contains(300, 95));
     let (x, y) = screen_point(&ui, &ui.chrome.native(), x as i32 + 30, y as i32 + 26)?;
     move_to(x, y)?;
     wait("hover preview closes", || !visible(&ui, "#strip-preview"))?;
@@ -316,7 +316,7 @@ fn main() -> Result<()> {
     })?;
     key("ctrl+w")?;
     wait("Ctrl+W closes palette", || {
-        !visible(&ui, "#palette") && ui.chrome.native().allocated_height() == 94
+        !visible(&ui, "#palette") && !chrome_input(&ui).contains(300, 95)
     })?;
     assert!(visible(&ui, "#error-toast"));
     key("ctrl+w")?;
@@ -379,10 +379,9 @@ fn main() -> Result<()> {
     assert_eq!(error_chrome(&ui, "(() => { const more=$('toast-more').getBoundingClientRect(), close=$('toast-close').getBoundingClientRect(), box=$('error-toast').getBoundingClientRect(); return Math.abs(more.top - close.top) < 1 && Math.abs(close.right - (box.right - 14)) < 1 && close.bottom <= box.bottom - 7; })()")?, true, "{:?}", error_chrome(&ui, "['error-toast','toast-more','toast-close'].map(id => {const r=$(id).getBoundingClientRect(); return [id,r.x,r.y,r.width,r.height]})"));
     let (left, top, _, height) = rect(&ui, "#error-toast")?;
     assert!(height > 40.);
-    assert_eq!(
-        ui.chrome.native().allocated_height(),
-        94,
-        "persistent errors leave the chrome at rest"
+    assert!(
+        !chrome_input(&ui).contains(300, 95),
+        "persistent errors leave the page clickable"
     );
     let error_view = ui.chrome.error_native().unwrap();
     assert_eq!(error_view.allocated_height(), height.ceil() as i32 + 32);

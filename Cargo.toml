@@ -321,3 +321,8 @@ required-features = ["gui-smoke"]
 name = "shortcut_editor_smoke"
 harness = false
 required-features = ["gui-smoke"]
+
+[[test]]
+name = "column_smoke"
+harness = false
+required-features = ["gui-smoke"]

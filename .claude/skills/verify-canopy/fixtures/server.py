@@ -6,6 +6,7 @@ Listens on [::] so *.localhost (which resolves to ::1) and 127.0.0.1 both work.
 Usage: server.py PORT (0 picks a free port). Prints the bound port on its first line.
 """
 import html
+import json
 import socket
 import sys
 import time
@@ -13,9 +14,57 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
 
+COLUMN_PROOF = """<style>
+#column-proof { position: fixed; right: 16px; top: 12px; padding: 8px 12px; background: #fff;
+                border: 1px solid #dedbd2; border-radius: 8px; font: 13px system-ui; }
+#column-pulse { display: inline-block; width: 16px; height: 16px; margin-right: 8px;
+                background: #2f9e5f; vertical-align: middle; animation: pulse 1.6s linear infinite; }
+@keyframes pulse { to { transform: rotate(180deg); } }
+</style>
+<aside id="column-proof"><i id="column-pulse"></i><output id="column-state"></output>
+<button id="column-fullscreen" onclick="document.body.requestFullscreen()">Fullscreen</button></aside>
+<p style="min-height:2200px">Scroll this page to test where it reopens.</p>
+<script>
+  const state = document.getElementById('column-state');
+  let clicks = 0;
+  let scrollTimer;
+  function report(event, details = {}) {
+    const size = { width: innerWidth, height: innerHeight, scroll: Math.round(scrollY) };
+    state.textContent = `${size.width} × ${size.height}, scroll ${size.scroll}, clicks ${clicks} `;
+    fetch('/column-proof-event', { method: 'POST', keepalive: true,
+      body: JSON.stringify({ event, ...size, ...details }) }).catch(() => {});
+  }
+  addEventListener('load', () => report('load'));
+  addEventListener('resize', () => report('resize'));
+  addEventListener('scroll', () => {
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(() => report('scroll'), 160);
+  }, { passive: true });
+  addEventListener('click', event => report('click', { x: event.clientX, y: event.clientY, clicks: ++clicks }));
+  document.addEventListener('fullscreenchange', () => report('fullscreen', { on: !!document.fullscreenElement }));
+</script>"""
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def do_POST(self):
+        if self.path != '/column-proof-event':
+            self.send_error(404)
+            return
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 0 < length <= 1024:
+                self.send_error(400)
+                return
+            event = json.loads(self.rfile.read(length))
+        except ValueError:
+            self.send_error(400)
+            return
+        print(json.dumps(event), file=sys.stderr, flush=True)
+        self.send_response(204)
+        self.end_headers()
 
     def do_GET(self):
         if self.path.startswith('/slow/'):
@@ -36,14 +85,15 @@ class Handler(BaseHTTPRequestHandler):
                 '''<p><button onclick="history.pushState({}, '', '#step'); this.textContent='History step added'">Add a history step</button></p>'''
                 '<p><a href="/slow/Slow_Later">Slow Later</a></p>'
             )
+        proof = COLUMN_PROOF if self.path == '/p/Column_proof' else ''
         body = f"""<!doctype html><meta charset="utf-8"><title>{html.escape(title)}</title>
 <style>body{{font:16px/1.6 system-ui,sans-serif;margin:0;background:#f6f4ee;color:#23221f}}
 header{{padding:14px 28px;border-bottom:1px solid #dedbd2;background:#fff;font-weight:600}}
 main{{max-width:720px;margin:36px auto;padding:0 24px}}h1{{font:600 34px/1.2 Georgia,serif}}</style>
 <header>{html.escape(host)}</header><main><h1>{html.escape(title)}</h1>
 <p>A fixture page. Its only job is to give the chrome above it something to sit on.
-The tree strip, the tabs and the zoomed tree are what this run looks at.</p>{tools}<ul>{links}</ul>
-<p>{'Filler paragraph for scrolling. ' * 60}</p></main>"""
+Use the tabs, strip and column to move between its pages.</p>{tools}<ul>{links}</ul>
+<p>{'Filler paragraph for scrolling. ' * 60}</p>{proof}</main>"""
         data = body.encode()
         self.send_response(200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')

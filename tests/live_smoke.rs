@@ -760,7 +760,7 @@ fn redirect_loop_commands() -> Result<()> {
             }
             "settle" => common::key("ctrl+w")?,
             "middle" => {
-                let (x, y) = common::page_point(&f.ui, 50, 130)?;
+                let (x, y) = common::element_point(&f.ui, "link")?;
                 common::move_to(x, y)?;
                 common::xdo(&["click", "2"])?;
             }

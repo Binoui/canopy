@@ -2,13 +2,14 @@
 //! HTML view only paints them and reports input back.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::{json, Value};
 
 use super::{
+    column::ColumnTree,
     days::{Calendar, Civil, LocalCalendar},
     graph::{self, EdgeKind},
     palette::{Group, PaletteItem},
@@ -22,6 +23,7 @@ use crate::{
     browser::{Capture, CaptureKind, ThemeMode, Visit, VisitId, VisitPreview, VisitState},
     forest::{Dot, ForestProjection},
     shortcuts::{CommandId, Presentation},
+    window_layout::{LayoutStamp, Rect, WindowLayout},
 };
 
 #[derive(Clone, Copy, Default)]
@@ -56,11 +58,10 @@ pub(crate) fn shortcuts(presentation: Presentation) -> Value {
 pub(crate) fn frame(
     frame: &ChromeFrame,
     suggested: &[crate::suggest::Suggestion],
-    viewport: (f64, f64),
+    layout: WindowLayout,
     workbench: &tree_view::Workbench,
     surfaces: Surfaces,
 ) -> Value {
-    let width = viewport.0;
     let forest = &frame.forest;
     let current = forest.current();
     let active = current.and_then(|id| forest.tree_of(id));
@@ -143,8 +144,9 @@ pub(crate) fn frame(
         "newTree": new_tree,
         "tabs": tabs,
         "visits": visits,
-        "strip": strip(frame, width),
-        "treeView": tree_view_value(forest, workbench, viewport),
+        "strip": strip(frame, layout),
+        "column": column_value(frame, ColumnTree::of(frame).as_ref()),
+        "treeView": tree_view_value(forest, workbench, layout),
         "files": files_value(&frame.files),
         "captureEnabled": frame.capture_enabled,
         "blocking": {
@@ -179,10 +181,31 @@ pub(crate) fn frame(
     })
 }
 
+pub(super) fn layout_value(layout: WindowLayout, stamp: LayoutStamp) -> Value {
+    let rect = |Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                }| [x, y, width, height];
+    json!({
+        "id": stamp.id.to_string(),
+        "window": rect(layout.window()),
+        "band": rect(layout.band()),
+        "content": rect(layout.content()),
+        "column": {
+            "rest": layout.rest().as_str(),
+            "placement": layout.placement().name(),
+            "rect": layout.column().map(rect),
+            "session": stamp.rail_session.to_string(),
+        }
+    })
+}
+
 pub(crate) fn tree_view_value(
     forest: &ForestProjection,
     state: &tree_view::Workbench,
-    viewport: (f64, f64),
+    layout: WindowLayout,
 ) -> Value {
     let Some(view) = tree_view::workbench(forest, state) else {
         return Value::Null;
@@ -194,7 +217,7 @@ pub(crate) fn tree_view_value(
     json!({
         "title": tree.title,
         "query": state.query, "waitingOnly": state.waiting_only,
-        "overflows": view.width > viewport.0 || view.height > viewport.1 - super::CHROME_HEIGHT - 42. - 48.,
+        "overflows": view.width > f64::from(layout.window().width) || view.height > f64::from(layout.content().height) - 42. - 48.,
         "detail": format!("{} · {} waiting", plural(tree.page_count, "page"), tree.dot_count),
         "width": view.width, "height": view.height,
         "tiles": view.tiles.iter().map(|t| json!({"id": t.id.to_string(), "x": t.rect.x, "y": t.rect.y, "w": t.rect.w, "s": t.rect.s, "path": t.on_path})).collect::<Vec<_>>(),
@@ -237,9 +260,9 @@ pub(crate) fn tree_view_value(
 }
 
 /// Pages playing sound, the one shown most recently first.
-pub(crate) fn strip(frame: &ChromeFrame, width: f64) -> Value {
+pub(crate) fn strip(frame: &ChromeFrame, layout: WindowLayout) -> Value {
     let strip = Strip::of(frame);
-    let fit = strip.fit(width.max(0.) as usize);
+    let fit = strip.fit(layout.window().width as usize, layout.shows_column_button());
     let forest = &frame.forest;
     let id = |id: VisitId| id.to_string();
     let steps = strip.reading.map(|reading| json!({
@@ -262,30 +285,7 @@ pub(crate) fn strip(frame: &ChromeFrame, width: f64) -> Value {
     });
     let pages: serde_json::Map<_, _> = step_ids
         .chain(strip.later.ids())
-        .filter_map(|page| {
-            let visit = forest.visit(page)?;
-            let (state, loaded) = match forest.dot(page) {
-                Some(Dot::Queued { .. }) => ("queued", frame.loaded.contains(&page)),
-                Some(Dot::Kept { .. }) => (
-                    "kept",
-                    frame.live.contains(&page)
-                        || strip.reading.and_then(|r| r.committed) == Some(page),
-                ),
-                None => ("read", true),
-            };
-            Some((
-                id(page),
-                json!({
-                    "title": visit.label(),
-                    "shortName": graph::short_name(forest, page),
-                    "site": site_line(visit),
-                    "url": visit.url.as_str(),
-                    "state": state,
-                    "loaded": loaded,
-                    "playing": frame.playing.contains(&page),
-                }),
-            ))
-        })
+        .filter_map(|page| Some((id(page), page_face(frame, forest.visit(page)?))))
         .collect();
     json!({
         "steps": steps,
@@ -307,6 +307,67 @@ pub(crate) fn strip(frame: &ChromeFrame, width: f64) -> Value {
             "zoom": strip.pins.zoom,
         },
         "pages": pages,
+    })
+}
+
+fn page_face(frame: &ChromeFrame, visit: &Visit) -> Value {
+    let page = visit.id;
+    let (state, loaded) = match frame.forest.dot(page) {
+        Some(Dot::Queued { .. }) => ("queued", frame.loaded.contains(&page)),
+        Some(Dot::Kept { .. }) => (
+            "kept",
+            frame.live.contains(&page)
+                || frame.reading.as_ref().and_then(|r| r.committed) == Some(page),
+        ),
+        None => ("read", true),
+    };
+    json!({
+        "title": visit.label(),
+        "shortName": graph::short_name(&frame.forest, page),
+        "site": site_line(visit),
+        "url": visit.url.as_str(),
+        "state": state,
+        "loaded": loaded,
+        "playing": frame.playing.contains(&page),
+    })
+}
+
+pub(super) fn column_value(frame: &ChromeFrame, column: Option<&ColumnTree>) -> Value {
+    let Some(column) = column else {
+        return Value::Null;
+    };
+    let mut has_files = HashMap::new();
+    for file in &frame.files {
+        *has_files.entry(file.download.visit).or_insert(false) |= !file.missing;
+    }
+    let nodes: Vec<_> = column
+        .nodes
+        .iter()
+        .map(|node| {
+            let visit = frame.forest.visit(node.id).unwrap();
+            let mut face = page_face(frame, visit);
+            if visit.dismissed_at.is_some() {
+                face["state"] = json!("dismissed");
+            }
+            face["live"] = json!(frame.live.contains(&node.id));
+            face["files"] = json!(match has_files.get(&node.id) {
+                None => "none",
+                Some(true) => "present",
+                Some(false) => "missing",
+            });
+            json!({
+                "id": node.id.to_string(),
+                "depth": node.depth,
+                "shownRank": node.shown_rank,
+                "children": node.children.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                "face": face,
+            })
+        })
+        .collect();
+    json!({
+        "tree": column.tree.root().to_string(),
+        "here": column.here.to_string(),
+        "nodes": nodes,
     })
 }
 
@@ -666,7 +727,10 @@ pub(crate) fn ago(timestamp_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     fn strip_at(frame: &ChromeFrame, width: f64) -> Value {
-        strip(frame, width)
+        strip(
+            frame,
+            crate::ui::standalone_layout(width.round() as i32, 800),
+        )
     }
 
     fn frame_of(forest: ForestProjection) -> ChromeFrame {
@@ -760,17 +824,28 @@ mod tests {
     #[test]
     fn the_frame_carries_the_current_tree_view() {
         let (forest, _) = chain();
-        let view = tree_view_value(&forest, &tree_view::Workbench::default(), (820., 800.));
+        let view = tree_view_value(
+            &forest,
+            &tree_view::Workbench::default(),
+            crate::ui::standalone_layout(820, 800),
+        );
         assert_eq!(view["detail"], "3 pages · 1 waiting");
         assert_eq!(view["tiles"].as_array().unwrap().len(), 3);
         let fits = view["height"].as_f64().unwrap() + 42. + 52. + 42. + 48.;
         assert_eq!(
-            tree_view_value(&forest, &tree_view::Workbench::default(), (820., fits))["overflows"],
+            tree_view_value(
+                &forest,
+                &tree_view::Workbench::default(),
+                crate::ui::standalone_layout(820, fits.ceil() as i32)
+            )["overflows"],
             false
         );
         assert_eq!(
-            tree_view_value(&forest, &tree_view::Workbench::default(), (820., fits - 1.))
-                ["overflows"],
+            tree_view_value(
+                &forest,
+                &tree_view::Workbench::default(),
+                crate::ui::standalone_layout(820, fits.ceil() as i32 - 1)
+            )["overflows"],
             true
         );
         let empty = ForestProjection::from_snapshot(
@@ -781,7 +856,12 @@ mod tests {
             vec![],
         )
         .unwrap();
-        assert!(tree_view_value(&empty, &tree_view::Workbench::default(), (820., 800.)).is_null());
+        assert!(tree_view_value(
+            &empty,
+            &tree_view::Workbench::default(),
+            crate::ui::standalone_layout(820, 800)
+        )
+        .is_null());
     }
 
     #[test]
@@ -829,7 +909,7 @@ mod tests {
         let closed = super::frame(
             &frame,
             &[],
-            (1240., 800.),
+            crate::ui::standalone_layout(1240, 800),
             &tree_view::Workbench::default(),
             Surfaces::default(),
         );
@@ -839,7 +919,7 @@ mod tests {
         let scoped = super::frame(
             &frame,
             &[],
-            (1240., 800.),
+            crate::ui::standalone_layout(1240, 800),
             &tree_view::Workbench::default(),
             Surfaces {
                 palette: Some(roots[1]),
@@ -850,7 +930,7 @@ mod tests {
         let start = super::frame(
             &frame,
             &[],
-            (1240., 800.),
+            crate::ui::standalone_layout(1240, 800),
             &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
@@ -886,7 +966,7 @@ mod tests {
         let value = super::frame(
             &frame,
             &[],
-            (800., 800.),
+            crate::ui::standalone_layout(800, 800),
             &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
@@ -903,7 +983,7 @@ mod tests {
         let value = super::frame(
             &frame,
             &[],
-            (800., 800.),
+            crate::ui::standalone_layout(800, 800),
             &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
@@ -1005,7 +1085,7 @@ mod tests {
         let value = super::frame(
             &frame,
             &[],
-            (1240., 800.),
+            crate::ui::standalone_layout(1240, 800),
             &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
@@ -1043,7 +1123,7 @@ mod tests {
         let value = super::frame(
             &frame,
             &[],
-            (1240., 800.),
+            crate::ui::standalone_layout(1240, 800),
             &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
@@ -1061,7 +1141,7 @@ mod tests {
         let value = super::frame(
             &frame,
             &[],
-            (1240., 800.),
+            crate::ui::standalone_layout(1240, 800),
             &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
@@ -1138,7 +1218,7 @@ mod tests {
         let value = super::frame(
             &frame,
             &[],
-            (1240., 800.),
+            crate::ui::standalone_layout(1240, 800),
             &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
@@ -1237,7 +1317,7 @@ mod tests {
         let value = super::frame(
             &frame,
             &[],
-            (800., 800.),
+            crate::ui::standalone_layout(800, 800),
             &tree_view::Workbench::default(),
             Surfaces {
                 start: true,

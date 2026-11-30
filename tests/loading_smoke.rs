@@ -332,7 +332,7 @@ fn main() -> Result<()> {
 
     let queued_count = ui.snapshot()?.visits.len();
     eval(&ui, "document.body.insertAdjacentHTML('beforeend', '<a id=queue href=/hold-background style=position:fixed;top:100px;left:20px>Queue</a>'); JSON.stringify(true)")?;
-    let (x, y) = page_point(&ui, 40, 94 + 110)?;
+    let (x, y) = element_point(&ui, "queue")?;
     move_to(x, y)?;
     xdo(&["click", "2"])?;
     wait("waiting visit", || {

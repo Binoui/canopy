@@ -136,8 +136,9 @@ impl<'a> Strip<'a> {
         }
     }
 
-    pub(super) fn fit(&self, width: usize) -> StripFit {
-        StripFit::new(self, width)
+    pub(super) fn fit(&self, width: usize, column_button: bool) -> StripFit {
+        let opener = usize::from(column_button) * (COLUMN_BUTTON + GAP);
+        StripFit::new(self, width.saturating_sub(opener))
     }
 }
 
@@ -153,6 +154,7 @@ const NAMED_MIN: usize = 116;
 const NAMED_MAX: usize = 200;
 const ICON: usize = 32;
 const DIVIDER: usize = 7;
+const COLUMN_BUTTON: usize = 30;
 const COUNT_BASE: usize = 27;
 const COUNT_DIGIT: usize = 8;
 
@@ -170,7 +172,7 @@ fn count_slot(n: usize) -> usize {
 
 pub(super) fn stylesheet() -> String {
     format!(
-        "#strip{{--strip-padding:{PADDING}px;--strip-gap:{GAP}px;--later-icon:{ICON}px;--later-divider:{DIVIDER}px;--count-base:{COUNT_BASE}px;--count-digit:{COUNT_DIGIT}px}}"
+        "#strip{{--strip-padding:{PADDING}px;--strip-gap:{GAP}px;--later-icon:{ICON}px;--later-divider:{DIVIDER}px;--column-button:{COLUMN_BUTTON}px;--count-base:{COUNT_BASE}px;--count-digit:{COUNT_DIGIT}px}}"
     )
 }
 
@@ -430,7 +432,7 @@ mod tests {
         };
         let mut strip = Strip::from_reading(&forest, Some(&reading));
         strip.pins.zoom = true;
-        let fit = strip.fit(390);
+        let fit = strip.fit(390, false);
         let hidden = strip.later.len() - fit.visible;
         assert!(hidden > 0);
         assert_eq!(fit.other_read, 0, "the other-read count yields to Later");
@@ -458,12 +460,12 @@ mod tests {
             can_keep: true,
         };
         let mut strip = Strip::from_reading(&forest, Some(&reading));
-        let fit = strip.fit(840);
+        let fit = strip.fit(840, false);
         assert!(fit.named > 0);
         assert!(fit.step_width >= 132 && fit.current_width >= 240);
 
         strip.later.elsewhere.resize(28, ids[8]);
-        let fit = strip.fit(1240);
+        let fit = strip.fit(1240, false);
         assert!(fit.visible < strip.later.len());
         assert_eq!(fit.named, 0);
         assert!(fit.step_width >= 88 && fit.current_width >= 200);
@@ -483,7 +485,7 @@ mod tests {
         strip.later.below.truncate(1);
         strip.later.elsewhere.truncate(2);
         strip.pins.zoom = true;
-        let fit = strip.fit(1240);
+        let fit = strip.fit(1240, false);
         assert_eq!(fit.named, 3);
         assert_eq!(fit.named_width, 200);
     }
@@ -508,7 +510,7 @@ mod tests {
             pins: PinSlots::default(),
         };
         let fit = |width| {
-            let fit = strip.fit(width);
+            let fit = strip.fit(width, false);
             (fit.visible, fit.named)
         };
         assert_eq!(fit(752), (4, 4));
@@ -516,5 +518,7 @@ mod tests {
         assert_eq!(fit(380), (4, 0));
         assert_eq!(fit(379), (2, 0));
         assert_eq!(fit(192), (0, 0));
+        assert_eq!(strip.fit(380, true).visible, 2);
+        assert_eq!(strip.fit(380 + COLUMN_BUTTON + GAP, true).visible, 4);
     }
 }

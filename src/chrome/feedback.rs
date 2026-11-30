@@ -1,6 +1,8 @@
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 
+use crate::window_layout::Rect;
+
 #[derive(Default)]
 pub(super) struct Errors {
     recent: VecDeque<(String, i64)>,
@@ -89,7 +91,7 @@ impl ErrorView {
         })
     }
 
-    pub fn bounds(&self, window: (f64, f64), showing: bool) {
+    pub fn bounds(&self, content: Rect, showing: bool) {
         use gtk::prelude::*;
         use wry::WebViewExtUnix;
         let native = self.view.webview();
@@ -99,9 +101,10 @@ impl ErrorView {
             return;
         }
         // Leave room for the shadow inside this view and for the page scrollbar outside it.
-        let (width, height) = (width + 32, height + 32);
-        let x = ((window.0 - width as f64) / 2.).round() as i32;
-        let y = (window.1 - height as f64 - 2.).round() as i32;
+        let width = (width + 32).min(content.width);
+        let height = (height + 32).min(content.height);
+        let x = content.x + (content.width - width + 1) / 2;
+        let y = content.y + (content.height - height - 2).max(0);
         native.show();
         let allocation = gtk::Allocation::new(x, y, width, height);
         if native.allocation() != allocation {

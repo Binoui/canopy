@@ -320,14 +320,15 @@ fn main() -> Result<()> {
         key("Tab")?;
         assert!(chrome_focused(&ui, "[data-key=more-later]"));
         key("Return")?;
-        wait("tree sheet from Later count", || {
-            visible(&ui, "#tree-sheet")
+        wait("current row focused from Later count", || {
+            chrome_focused(&ui, "#tree-column [aria-current=page]")
         })?;
         capture(&shots, "waiting", theme)?;
         key("Escape")?;
-        assert!(chrome_focused(&ui, "[data-key=more-later]"));
+        assert!(ui.pages.selected_page().native.has_focus());
         ui.window.resize(820, 800);
         settle(&ui)?;
+        key("F6")?;
         focus(&ui, "#zoom-pin")?;
         key("Return")?;
         wait("outline focus", || {
@@ -460,11 +461,11 @@ fn main() -> Result<()> {
         key("Tab")?;
         assert!(chrome_focused(&ui, "[data-key=other-read]"));
         key("Return")?;
-        wait("tree sheet from other read count", || {
-            visible(&ui, "#tree-sheet")
+        wait("current row focused from other read count", || {
+            chrome_focused(&ui, "#tree-column [aria-current=page]")
         })?;
         key("Escape")?;
-        assert!(chrome_focused(&ui, "[data-key=other-read]"));
+        assert!(ui.pages.selected_page().native.has_focus());
         let files_page = trees[0].1[3];
         ui.pages.go(Go::Visit(files_page))?;
         wait("page with files", || {
