@@ -50,13 +50,17 @@ impl Node {
         if self.settled {
             return None;
         }
-        match self.visit.state {
-            VisitState::Queued if self.visit.dismissed_at.is_none() => Some(Dot::Queued {
-                since: self.visit.created_at,
-            }),
-            VisitState::Queued => None,
-            VisitState::Opened => self.visit.later_at.map(|since| Dot::Kept { since }),
-        }
+        stored_dot(&self.visit)
+    }
+}
+
+pub(crate) fn stored_dot(visit: &Visit) -> Option<Dot> {
+    match visit.state {
+        VisitState::Queued if visit.dismissed_at.is_none() => Some(Dot::Queued {
+            since: visit.created_at,
+        }),
+        VisitState::Queued => None,
+        VisitState::Opened => visit.later_at.map(|since| Dot::Kept { since }),
     }
 }
 

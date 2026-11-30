@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::ChromeFrame;
 use crate::{
     browser::{Showings, TreeId, VisitId},
@@ -8,6 +10,7 @@ pub(super) struct ColumnTree {
     pub(super) tree: TreeId,
     pub(super) here: VisitId,
     pub(super) nodes: Vec<ColumnNode>,
+    pub(super) preview: bool,
 }
 
 pub(super) struct ColumnNode {
@@ -26,18 +29,43 @@ pub(super) struct PutAwayHead {
 
 impl ColumnTree {
     pub(super) fn of(frame: &ChromeFrame) -> Option<Self> {
-        Self::project(&frame.forest, &frame.shown, frame.reading.as_ref()?.here)
+        Self::project(
+            &frame.forest,
+            &frame.shown,
+            frame.reading.as_ref()?.here,
+            false,
+        )
     }
 
-    fn project(forest: &ForestProjection, shown: &Showings, here: VisitId) -> Option<Self> {
+    pub(super) fn for_rest(frame: &ChromeFrame, rest: VisitId) -> Option<Self> {
+        Self::project(&frame.forest, &frame.shown, rest, true)
+    }
+
+    fn project(
+        forest: &ForestProjection,
+        shown: &Showings,
+        here: VisitId,
+        preview: bool,
+    ) -> Option<Self> {
+        let reopened: HashSet<_> = if preview {
+            forest.path(here).into_iter().collect()
+        } else {
+            HashSet::new()
+        };
         let tree = forest.tree_of(here)?;
         let root = tree.root();
         let mut stack = vec![(root, None::<usize>, 0)];
         let mut nodes: Vec<ColumnNode> = Vec::new();
         let mut ranks = Vec::new();
         while let Some((id, parent, depth)) = stack.pop() {
-            if forest.is_settled(id) {
-                if let Some(parent) = parent {
+            let visit = forest.visit(id).unwrap();
+            let put_away = if preview {
+                visit.branch_settled_at.is_some() && !reopened.contains(&id)
+            } else {
+                forest.is_settled(id)
+            };
+            if put_away {
+                if let Some(parent) = parent.filter(|_| !preview) {
                     nodes[parent].put_away.push(PutAwayHead {
                         id,
                         depth,
@@ -46,8 +74,7 @@ impl ColumnTree {
                 }
                 continue;
             }
-            let visit = forest.visit(id).unwrap();
-            let parent = if id == root || visit.dismissed_at.is_none() {
+            let parent = if id == root || visit.dismissed_at.is_none() || (preview && id == here) {
                 let index = nodes.len();
                 if let Some(parent) = parent {
                     nodes[parent].children.push(id);
@@ -78,7 +105,12 @@ impl ColumnTree {
         for ((_, index), rank) in ranks.into_iter().zip(0..) {
             nodes[index].shown_rank = Some(rank);
         }
-        (!nodes.is_empty()).then_some(Self { tree, here, nodes })
+        (!nodes.is_empty()).then_some(Self {
+            tree,
+            here,
+            nodes,
+            preview,
+        })
     }
 }
 
@@ -156,7 +188,7 @@ mod tests {
         )
         .unwrap();
         let shown = Showings::default();
-        let column = ColumnTree::project(&forest, &shown, ids[2]).unwrap();
+        let column = ColumnTree::project(&forest, &shown, ids[2], false).unwrap();
         assert_eq!(column.tree.root(), ids[0]);
         assert_eq!(
             column.here, ids[2],

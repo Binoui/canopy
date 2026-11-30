@@ -261,8 +261,12 @@ pub(crate) fn strip(frame: &ChromeFrame, layout: WindowLayout) -> Value {
 }
 
 fn page_face(frame: &ChromeFrame, visit: &Visit) -> Value {
+    page_face_with_dot(frame, visit, frame.forest.dot(visit.id))
+}
+
+fn page_face_with_dot(frame: &ChromeFrame, visit: &Visit, dot: Option<Dot>) -> Value {
     let page = visit.id;
-    let (state, loaded) = match frame.forest.dot(page) {
+    let (state, loaded) = match dot {
         Some(Dot::Queued { .. }) => ("queued", frame.loaded.contains(&page)),
         Some(Dot::Kept { .. }) => (
             "kept",
@@ -287,15 +291,19 @@ pub(super) fn column_value(frame: &ChromeFrame, column: Option<&ColumnTree>) -> 
         return Value::Null;
     };
     let mut has_files = HashMap::new();
-    for file in &frame.files {
+    for file in frame.files.iter().filter(|_| !column.preview) {
         *has_files.entry(file.download.visit).or_insert(false) |= !file.missing;
     }
     let face = |id, put_away| {
         let visit = frame.forest.visit(id).unwrap();
-        let mut face = page_face(frame, visit);
+        let mut face = if column.preview {
+            page_face_with_dot(frame, visit, crate::forest::stored_dot(visit))
+        } else {
+            page_face(frame, visit)
+        };
         if put_away {
             face["state"] = json!("putAway");
-        } else if visit.dismissed_at.is_some() {
+        } else if visit.dismissed_at.is_some() && (!column.preview || id != column.here) {
             face["state"] = json!("dismissed");
         }
         face["live"] = json!(frame.live.contains(&id));
@@ -332,12 +340,22 @@ pub(super) fn column_value(frame: &ChromeFrame, column: Option<&ColumnTree>) -> 
             })
         })
         .collect();
-    json!({
+    let mut value = json!({
         "tree": column.tree.root().to_string(),
         "here": column.here.to_string(),
-        "tidyPages": crate::browser::tidy_page_count(&frame.forest, crate::browser::TidyScope { tree: column.tree, here: column.here }, &frame.playing),
         "nodes": nodes,
-    })
+    });
+    if !column.preview {
+        value["tidyPages"] = json!(crate::browser::tidy_page_count(
+            &frame.forest,
+            crate::browser::TidyScope {
+                tree: column.tree,
+                here: column.here
+            },
+            &frame.playing,
+        ));
+    }
+    value
 }
 
 fn files_value(files: &[PageFile]) -> Value {

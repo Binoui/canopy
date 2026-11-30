@@ -24,6 +24,7 @@ mod sender_logos;
 mod start;
 pub(crate) mod strip;
 mod switcher;
+mod tab_preview;
 pub(crate) mod tabs;
 mod tree_card;
 mod view;
@@ -304,6 +305,8 @@ struct Inner {
     /// The find session the bar shows. Escape closes it even before the view reports.
     find: Cell<Option<crate::pages::FindId>>,
     frame: RefCell<Option<ChromeFrame>>,
+    frame_revision: Cell<u64>,
+    tab_preview_watch: Cell<Option<tab_preview::Watch>>,
     switcher: RefCell<switcher::Switcher>,
     tab_room: Cell<f64>,
     suggested: RefCell<Vec<crate::suggest::Suggestion>>,
@@ -417,6 +420,8 @@ impl HtmlChrome {
             waiting: RefCell::new(None),
             find: Cell::new(None),
             frame: RefCell::new(None),
+            frame_revision: Cell::new(0),
+            tab_preview_watch: Cell::new(None),
             switcher: RefCell::default(),
             tab_room: Cell::new(0.),
             suggested: RefCell::new(Vec::new()),
@@ -535,6 +540,10 @@ impl HtmlChrome {
             inner.call("forgetColumnFolds", &[json!([]), json!(removed_trees)]);
         }
         let reply = inner.forest.borrow_mut().present(&frame);
+        inner.frame_revision.set(inner.frame_revision.get() + 1);
+        if let Some(preview) = inner.tab_preview(&frame) {
+            value["tabPreview"] = preview;
+        }
         inner.call("present", &[value]);
         inner.forest_reply(reply);
         inner.switcher_frame_changed(&frame);
@@ -961,6 +970,15 @@ impl ChromeInput {
 }
 
 impl Inner {
+    fn tab_preview(&self, frame: &ChromeFrame) -> Option<Value> {
+        self.tab_preview_watch.get()?.answer(
+            frame,
+            self.frame_revision.get(),
+            self.start.get(),
+            self.layout.get().fullscreen(),
+        )
+    }
+
     fn call(&self, function: &str, arguments: &[Value]) {
         let arguments: Vec<String> = arguments.iter().map(Value::to_string).collect();
         let script = format!("canopy.{function}({})", arguments.join(","));
@@ -1393,6 +1411,21 @@ impl Inner {
                 };
                 if let (Some(intent), Some(host)) = (intent, self.host()) {
                     host.dispatch(intent);
+                }
+            }
+            "watch-tab-preview" => {
+                if let Some(watch) = tab_preview::Watch::parse(&message)
+                    .filter(|watch| watch.accepts(self.tab_preview_watch.get()))
+                {
+                    self.tab_preview_watch.set(Some(watch));
+                    if let Some(preview) = self
+                        .frame
+                        .borrow()
+                        .as_ref()
+                        .and_then(|frame| self.tab_preview(frame))
+                    {
+                        self.call("tabPreviewResult", &[preview]);
+                    }
                 }
             }
             "preview" => {
