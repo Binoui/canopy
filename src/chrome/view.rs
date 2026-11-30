@@ -63,15 +63,28 @@ pub(crate) fn frame(
     let forest = &frame.forest;
     let current = forest.current();
     let active = current.and_then(|id| forest.tree_of(id));
+    let mut visible = HashSet::new();
     let tabs: Vec<Value> = forest
         .tabs()
         .iter()
         .map(|tree| {
+            let rest = super::tabs::rest(forest, tree);
+            visible.insert(tree.id.root());
+            visible.extend(rest.other_site);
+            let (line, kind, on_page) = match rest.line {
+                super::tabs::RestLine::Page(line) => {
+                    let on_page = format!(", on {line}");
+                    (line, "page", on_page)
+                }
+                super::tabs::RestLine::Site(line) => (line, "site", String::new()),
+            };
             json!({
                 "id": tree.id.root().to_string(),
                 "title": tree.title,
-                "subtitle": super::tabs::subtitle(forest, tree),
-                "name": format!("{}, {}{}{}{}", tree.title, plural(tree.page_count, "page"), if tree.dot_count > 0 { format!(", {} waiting", tree.dot_count) } else { String::new() }, if tree.place.pinned() { ", pinned" } else { "" }, if frame.live.contains(&tree.last_visit) { ", still open" } else { "" }),
+                "line": line,
+                "lineKind": kind,
+                "otherSite": rest.other_site.map(|id| id.to_string()),
+                "name": format!("{}{on_page}, {}{}{}{}", tree.title, plural(tree.page_count, "page"), if tree.dot_count > 0 { format!(", {} waiting", tree.dot_count) } else { String::new() }, if tree.place.pinned() { ", pinned" } else { "" }, if frame.live.contains(&tree.last_visit) { ", still open" } else { "" }),
                 "pages": tree.page_count,
                 "live": frame.live.contains(&tree.last_visit),
                 "playing": frame.playing.iter().any(|id| forest.tree_of(*id) == Some(tree.id)),
@@ -86,7 +99,6 @@ pub(crate) fn frame(
         .start
         .then(|| super::start::value(frame, suggested));
     let reading_tree = frame.reading.as_ref().and_then(|r| forest.tree_of(r.here));
-    let mut visible = HashSet::new();
     for tree in forest.trees() {
         if Some(tree.id) == active || Some(tree.id) == reading_tree {
             let mut stack = vec![tree.id.root()];
@@ -98,7 +110,6 @@ pub(crate) fn frame(
     }
     visible.extend(surfaces.palette);
     visible.extend(frame.playing.iter().copied());
-    visible.extend(forest.tabs().iter().map(|t| t.id.root()));
     if let Some(start) = &start {
         for mini in start["shelf"]
             .as_array()
@@ -904,6 +915,98 @@ mod tests {
         assert_eq!(value["visits"][ids[0].to_string()]["loaded"], false);
         assert_eq!(value["visits"][ids[0].to_string()]["dot"], Value::Null);
         assert_ne!(value["visits"][ids[0].to_string()]["when"], "loaded");
+    }
+
+    #[test]
+    fn tabs_describe_inactive_trees_and_follow_the_requested_page() {
+        let ids: Vec<VisitId> = (0..4)
+            .map(|_| ulid::Ulid::new().to_string().parse().unwrap())
+            .collect();
+        let visits = [
+            (None, "https://www.example.org/start", "Tutorial"),
+            (
+                Some(ids[0]),
+                "https://docs.example.net/async",
+                "Tutorial · Async",
+            ),
+            (None, "https://elsewhere.org/", "Elsewhere"),
+            (
+                Some(ids[0]),
+                "https://example.org/install",
+                "Tutorial · Install",
+            ),
+        ]
+        .into_iter()
+        .zip(&ids)
+        .map(|((parent, url, title), &id)| Visit {
+            id,
+            parent,
+            url: url::Url::parse(url).unwrap(),
+            title: title.into(),
+            created_at: 0,
+            opened_at: Some(0),
+            state: VisitState::Opened,
+            dismissed_at: None,
+            branch_settled_at: None,
+            later_at: None,
+            source: None,
+        })
+        .collect();
+        let forest = ForestProjection::from_snapshot(
+            Snapshot {
+                visits,
+                current: Some(ids[2]),
+            },
+            [(ids[0], ids[1], "Tutorial"), (ids[2], ids[2], "Elsewhere")]
+                .into_iter()
+                .enumerate()
+                .map(|(position, (root, last_visit, name))| TreeState {
+                    root: TreeId(root),
+                    last_visit,
+                    name: Some(name.into()),
+                    spot: Spot::Tab {
+                        pinned: false,
+                        position: position as _,
+                    },
+                    last_event_at: None,
+                })
+                .collect(),
+        )
+        .unwrap();
+        let mut chrome = frame_of(forest);
+        let render = |chrome: &ChromeFrame, start| {
+            super::frame(
+                chrome,
+                &[],
+                crate::ui::standalone_layout(1240, 800),
+                Surfaces {
+                    start,
+                    palette: None,
+                },
+            )
+        };
+        for start in [false, true] {
+            let value = render(&chrome, start);
+            let inactive = &value["tabs"][0];
+            assert_eq!(inactive["active"], false);
+            assert_eq!(inactive["line"], "Async");
+            assert_eq!(inactive["lineKind"], "page");
+            assert_eq!(inactive["otherSite"], ids[1].to_string());
+            assert_eq!(inactive["name"], "Tutorial, on Async, 3 pages");
+            assert_eq!(
+                value["visits"][ids[1].to_string()]["url"],
+                "https://docs.example.net/async"
+            );
+            assert_eq!(value["tabs"][1]["line"], "elsewhere.org");
+            assert_eq!(value["tabs"][1]["lineKind"], "site");
+            assert_eq!(value["tabs"][1]["otherSite"], Value::Null);
+            assert_eq!(value["tabs"][1]["name"], "Elsewhere, 1 page");
+        }
+        chrome.forest.show_current(ids[3]);
+        let value = render(&chrome, false);
+        assert_eq!(value["tabs"][0]["active"], true);
+        assert_eq!(value["tabs"][0]["line"], "Install");
+        assert_eq!(value["tabs"][0]["otherSite"], Value::Null);
     }
 
     #[test]

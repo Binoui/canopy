@@ -1,17 +1,40 @@
-use crate::forest::{ForestProjection, TreeSummary};
+use crate::{
+    browser::{Visit, VisitId},
+    forest::{ForestProjection, TreeSummary},
+};
 use serde_json::{json, Value};
 
-/// The page the active tree is on, named the way the strip names it, when that differs
-/// from the tree's own name. A YouTube tree shows the video being watched under "YouTube".
-pub(super) fn subtitle(forest: &ForestProjection, tree: &TreeSummary) -> Option<String> {
-    let current = forest.current()?;
-    if forest.tree_of(current) != Some(tree.id) {
-        return None;
+pub(super) struct Rest {
+    pub line: RestLine,
+    pub other_site: Option<VisitId>,
+}
+
+pub(super) enum RestLine {
+    Page(String),
+    Site(String),
+}
+
+pub(super) fn rest(forest: &ForestProjection, tree: &TreeSummary) -> Rest {
+    // The projected current page can be a requested visit that hasn't committed yet.
+    let id = forest
+        .current()
+        .filter(|&id| forest.tree_of(id) == Some(tree.id))
+        .unwrap_or(tree.last_visit);
+    let visit = forest.visit(id).unwrap();
+    let root = forest.visit(tree.id.root()).unwrap();
+    let host = super::view::short_host(&visit.url);
+    let line = match distinct_page(visit, tree) {
+        Some(name) if id != root.id => RestLine::Page(name),
+        _ => RestLine::Site(host.to_owned()),
+    };
+    Rest {
+        line,
+        other_site: (host != super::view::short_host(&root.url)).then_some(id),
     }
-    let visit = forest.visit(current)?;
+}
+
+fn distinct_page(visit: &Visit, tree: &TreeSummary) -> Option<String> {
     let name = crate::naming::page_name(&visit.title, &visit.url);
-    // "Tokio tutorial · Async in depth" under "Tokio tutorial · Getting started" reads
-    // "Async in depth".
     let name = super::graph::distinct_name(&name, &tree.title);
     (!name.is_empty() && name != tree.title).then_some(name)
 }
@@ -163,8 +186,12 @@ pub(super) fn layout(forest: &ForestProjection, room: f64, start: bool) -> Value
         active
             .map(|i| {
                 let tree = &forest.tabs()[i];
-                let sub =
-                    subtitle(forest, tree).map_or(0., |s| super::view::text_width(&s, 11., 0.53));
+                // Size from the page name as before, even when the tab now shows a host.
+                let sub = forest
+                    .current()
+                    .and_then(|id| forest.visit(id))
+                    .and_then(|visit| distinct_page(visit, tree))
+                    .map_or(0., |s| super::view::text_width(&s, 11., 0.53));
                 let title = super::view::text_width(&tree.title, 12.5, 0.56).max(sub) + 64.;
                 // The pin mark after a pinned tree's name.
                 title + if tree.place.pinned() { 17. } else { 0. }
@@ -183,6 +210,69 @@ pub(super) fn layout(forest: &ForestProjection, room: f64, start: bool) -> Value
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::browser::{Snapshot, Spot, TreeId, TreeState, VisitState};
+
+    #[test]
+    fn resting_tab_names_the_page_or_site_and_marks_a_site_change() {
+        let ids: Vec<VisitId> = (0..4)
+            .map(|_| ulid::Ulid::new().to_string().parse().unwrap())
+            .collect();
+        let visits: Vec<_> = [
+            ("https://www.example.org/", "Guide home"),
+            ("https://example.org/setup", "Guide · Setup"),
+            ("https://example.net/tuning", "Guide · Tuning"),
+            ("https://example.net/", "Guide"),
+        ]
+        .into_iter()
+        .zip(&ids)
+        .map(|((url, title), &id)| Visit {
+            id,
+            parent: (id != ids[0]).then_some(ids[0]),
+            url: url::Url::parse(url).unwrap(),
+            title: title.into(),
+            created_at: 0,
+            opened_at: Some(0),
+            state: VisitState::Opened,
+            dismissed_at: None,
+            branch_settled_at: None,
+            later_at: None,
+            source: None,
+        })
+        .collect();
+        let root = TreeId(ids[0]);
+        for (index, expected_line, is_page, other_site) in [
+            (0, "example.org", false, false),
+            (1, "Setup", true, false),
+            (2, "Tuning", true, true),
+            (3, "example.net", false, true),
+        ] {
+            let last_visit = ids[index];
+            let forest = ForestProjection::from_snapshot(
+                Snapshot {
+                    visits: visits.clone(),
+                    current: None,
+                },
+                vec![TreeState {
+                    root,
+                    last_visit,
+                    name: Some("Guide".into()),
+                    spot: Spot::Tab {
+                        pinned: false,
+                        position: 0,
+                    },
+                    last_event_at: None,
+                }],
+            )
+            .unwrap();
+            let rest = rest(&forest, &forest.tabs()[0]);
+            let (line, page) = match rest.line {
+                RestLine::Page(line) => (line, true),
+                RestLine::Site(line) => (line, false),
+            };
+            assert_eq!((line.as_str(), page), (expected_line, is_page));
+            assert_eq!(rest.other_site, other_site.then_some(last_visit));
+        }
+    }
 
     #[test]
     fn pinned_icons_stay_first_and_current_survives_pin_overflow() {

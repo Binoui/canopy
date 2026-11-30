@@ -80,6 +80,10 @@ svg.icon { width: 14px; height: 14px; flex: none; fill: none; stroke: currentCol
 .tab-title.two-line { display: flex; flex-direction: column; line-height: 14px; }
 .tab-title.two-line > span { overflow: hidden; text-overflow: ellipsis; }
 .tab-sub { font-size: 11px; line-height: 13px; font-weight: 400; color: var(--muted); }
+.tab .mk:has(.tab-rest-icon) { margin-right: 3px; }
+.tab-rest-icon { position: absolute; right: -6px; bottom: -5px; display: grid; border-radius: 3px; box-shadow: 0 0 0 1.5px var(--chrome); }
+.tab:hover .tab-rest-icon { box-shadow: 0 0 0 1.5px var(--hover), 0 0 0 1.5px var(--chrome); }
+.tab[aria-selected="true"] .tab-rest-icon { box-shadow: 0 0 0 1.5px var(--bg); }
 .count { font-size: 10.5px; font-weight: 600; color: var(--green-ink); background: var(--green-soft); border-radius: 5px; padding: 0 5px; line-height: 16px; }
 .icon-button {
   width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 8px; color: var(--muted);
@@ -423,6 +427,7 @@ body[data-find] #search-pill :is(span, kbd) { display: none; }
 .playing-mark { position: absolute; right: -5px; bottom: -5px; width: 13px; height: 13px; display: grid; place-items: center; border-radius: 50%; background: var(--playing); color: #fff; box-shadow: 0 0 0 1.5px var(--chrome); pointer-events: none; }
 .playing-mark svg.icon { width: 9px; height: 9px; }
 :where(#tabs) .tab.playing .mk .playing-mark { right: -4px; bottom: -4px; width: 11px; height: 11px; }
+:where(#tabs) .tab.playing .mk:has(.tab-rest-icon) .playing-mark { right: auto; left: -4px; }
 :where(#tabs) .tab.playing .mk .playing-mark svg.icon { width: 8px; height: 8px; }
 :where(#tabs) .tab[aria-selected="true"] .playing-mark { box-shadow: 0 0 0 1.5px var(--bg); }
 
