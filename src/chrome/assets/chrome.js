@@ -170,7 +170,8 @@ function syncLayer() {
     if (preview?.geometry) {
       const rect = preview.geometry.bounds;
       rects.push(rect);
-      paintBottom = Math.max(paintBottom, rect[1] + rect[3] + 36);
+      // As far as the card's shadow reaches: 14 px offset plus 36 px blur.
+      paintBottom = Math.max(paintBottom, rect[1] + rect[3] + 52);
     }
     if (!$('popover').hidden) add($('popover'), 30);
     if (!toast.hidden) {
@@ -324,7 +325,8 @@ const strip = CanopyStrip.mount($('strip-track'), $('strip-preview'), {
   esc, icon, patchChildren, intent, activate, syncLayer,
   focusPage: () => post({ t: 'focus', target: 'page' }),
   pageIcon: (page) => markedFav({ ...page, dot: page.state === 'read' ? null : page.state }, 16, false),
-  canPreview: () => !nativeDrag && !tabPreview.busy() && S.layer === 'none' && pageShows(),
+  // Arming ignores a tab card: it starts leaving on this same move and is gone before the strip card's delay ends.
+  canPreview: (arming = false) => !nativeDrag && (arming || !tabPreview.busy()) && S.layer === 'none' && pageShows(),
   requestPreview: (id, seq) => post({ t: 'preview', id, seq }),
 });
 

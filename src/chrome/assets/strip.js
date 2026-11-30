@@ -128,7 +128,7 @@ const CanopyStrip = {
       const el = event.target.closest('[data-strip-tab]');
       if (hovered?.el === el) return;
       dismissPreview();
-      if (!el || event.buttons || !host.canPreview()) return;
+      if (!el || event.buttons || !host.canPreview(true)) return;
       const target = hovered = { el, id: el.dataset.id, seq: ++sequence };
       timer = setTimeout(() => showPreview(target), 300);
     });

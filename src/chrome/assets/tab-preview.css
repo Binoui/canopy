@@ -50,6 +50,7 @@
 #tab-preview .column-fold { margin-inline-start: auto; margin-inline-end: 0; }
 #tab-preview .column-fold-dot { display: none; }
 #tab-preview .column-page[role="group"] { cursor: default; }
+#tab-preview .column-row:has(> [role="group"]):hover { background: none; }
 .tab-preview-cut {
   height: var(--column-row-height);
   display: flex;

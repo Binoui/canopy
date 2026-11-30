@@ -307,7 +307,7 @@ pub(super) fn column_value(frame: &ChromeFrame, column: Option<&ColumnTree>) -> 
         } else if visit.dismissed_at.is_some() && (!column.preview || id != column.here) {
             face["state"] = json!("dismissed");
         }
-        face["live"] = json!(frame.live.contains(&id));
+        face["live"] = json!(frame.live.contains(&id) && !(column.preview && id == column.here));
         face["files"] = json!(match has_files.get(&id) {
             None => "none",
             Some(true) => "present",
@@ -874,7 +874,7 @@ mod tests {
         .unwrap();
         let mut frame = frame_of(forest);
         frame.playing.insert(ids[8]);
-        frame.live.insert(ids[3]);
+        frame.live.extend([ids[1], ids[3]]);
         let watch = |index: usize, ticket: &str| {
             Watch::parse(&json!({ "ticket": ticket, "tree": ids[index].to_string() })).unwrap()
         };
@@ -893,7 +893,11 @@ mod tests {
             [0, 1, 3, 4, 7, 8, 9].map(|i| ids[i].to_string())
         );
         assert_eq!(card["waiting"], 1);
-        assert_eq!(nodes[2]["face"]["live"], true);
+        assert_eq!(nodes[1]["face"]["live"], true);
+        assert_eq!(
+            nodes[2]["face"]["live"], false,
+            "the resting row is drawn as the current row"
+        );
         assert_eq!(nodes[3]["face"]["state"], "queued");
         assert_eq!(nodes[4]["face"]["state"], "kept");
         assert_eq!(nodes[5]["face"]["playing"], true);
