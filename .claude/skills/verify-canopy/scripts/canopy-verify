@@ -25,10 +25,17 @@ app_env() {
 xdo() { app_env xdotool "$@"; }
 
 window() {
-  local id
-  id=$(xdo search --onlyvisible --name Canopy 2>/dev/null | head -1 || true)
-  [ -n "$id" ] || die "no visible Canopy window on $DISPLAY_NUM"
-  echo "$id"
+  # After a drag GDK leaves 1x1 helper windows with the same name, so take the largest.
+  local id best="" area=0 WIDTH HEIGHT
+  for id in $(xdo search --onlyvisible --name Canopy 2>/dev/null || true); do
+    eval "$(xdo getwindowgeometry --shell "$id" 2>/dev/null | grep -E '^(WIDTH|HEIGHT)=[0-9]+$')" || continue
+    if [ $((WIDTH * HEIGHT)) -gt "$area" ]; then
+      area=$((WIDTH * HEIGHT))
+      best=$id
+    fi
+  done
+  [ -n "$best" ] || die "no visible Canopy window on $DISPLAY_NUM"
+  echo "$best"
 }
 
 wait_for() {
