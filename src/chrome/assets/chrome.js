@@ -150,9 +150,10 @@ function setLayer(layer) {
 let lastLayerReport;
 function syncLayer() {
   if (!S.layout) return;
+  const preview = tabPreview.reconcile();
   const escape = S.formReturn ? 'formReturn' : S.keyboard?.editor ? 'shortcuts'
     : S.reader ? 'reader' : S.palette ? 'palette' : S.popover ? 'popover'
-    : S.overlay ? 'overlay' : S.surface !== 'reading' && current() ? 'start' : null;
+    : S.overlay ? 'overlay' : preview ? 'tabPreview' : S.surface !== 'reading' && current() ? 'start' : null;
   const toast = $('toast');
   if (!toast.hidden && toast.dataset.waiting && laterVisible(toast.dataset.waiting)) toast.hidden = true;
   const pageInteractive = !S.keyboard?.editor && !S.formReturn && !S.palette && !S.reader && !S.overlay && !S.switcher && S.surface === 'reading';
@@ -166,6 +167,11 @@ function syncLayer() {
       rects.push([r.x, r.y, r.width, r.height]);
       paintBottom = Math.max(paintBottom, r.bottom + shadow);
     };
+    if (preview?.geometry) {
+      const rect = preview.geometry.bounds;
+      rects.push(rect);
+      paintBottom = Math.max(paintBottom, rect[1] + rect[3] + 36);
+    }
     if (!$('popover').hidden) add($('popover'), 30);
     if (!toast.hidden) {
       for (const button of toast.querySelectorAll('button')) add(button);
@@ -176,7 +182,7 @@ function syncLayer() {
     input = { kind: 'floating', rects, paintBottom };
   }
   const focus = document.activeElement?.closest('#tree-column') ? 'column' : 'other';
-  const report = JSON.stringify({ t: 'layer', layoutId: S.layout.id, input, escape, focus });
+  const report = JSON.stringify({ t: 'layer', layoutId: S.layout.id, input, escape, focus, previewGeometry: preview?.geometry?.serial });
   if (report !== lastLayerReport) {
     lastLayerReport = report;
     window.ipc.postMessage(report);
@@ -266,7 +272,6 @@ function renderTabs() {
       tab.classList.toggle('pinned', tree.pinned);
       tab.classList.toggle('playing', !!tree.playing);
       tab.setAttribute('aria-selected', String(active));
-      setTooltip(tab, fresh.title);
       tab.setAttribute('aria-label', fresh.getAttribute('aria-label'));
       const settle = tab.querySelector('[data-settle]');
       const freshSettle = fresh.querySelector('[data-settle]');
@@ -274,6 +279,8 @@ function renderTabs() {
       freshSettle.replaceWith(settle);
       tab.replaceChildren(...fresh.childNodes);
     }
+    setTooltip(tab, active ? fresh.title : null);
+    if (!active) tab.querySelector('[data-settle]').removeAttribute('title');
     return tab;
   });
   [...row.children].filter((tab) => !nodes.includes(tab)).forEach((tab) => tab.remove());
@@ -317,7 +324,7 @@ const strip = CanopyStrip.mount($('strip-track'), $('strip-preview'), {
   esc, icon, patchChildren, intent, activate, syncLayer,
   focusPage: () => post({ t: 'focus', target: 'page' }),
   pageIcon: (page) => markedFav({ ...page, dot: page.state === 'read' ? null : page.state }, 16, false),
-  canPreview: () => !nativeDrag && S.layer === 'none' && pageShows(),
+  canPreview: () => !nativeDrag && !tabPreview.busy() && S.layer === 'none' && pageShows(),
   requestPreview: (id, seq) => post({ t: 'preview', id, seq }),
 });
 
@@ -333,6 +340,16 @@ const column = CanopyColumn.mount($('tree-column'), {
   activate(id, options) {
     if (id !== current() || !options.keepFocus) activate(id, options);
   },
+});
+
+const tabPreview = CanopyTabPreview.mount($('tab-row'), $('tab-preview'), $('tab-preview-status'), {
+  esc, fav, rowView, patchChildren, syncLayer,
+  layout: () => S.layout,
+  eligible: tab => !nativeDrag && !S.layout?.fullscreen && tab.getAttribute('aria-selected') !== 'true'
+    && !S.formReturn && !S.keyboard?.editor && !S.reader && !S.palette && !S.popover && !S.overlay && !S.switcher,
+  shortcut: tab => S.keyboard?.digitLabels[[...$('tab-row').children].indexOf(tab)],
+  dismissStrip: () => strip.dismissPreview(),
+  watch: (ticket, tree) => post({ t: 'watch-tab-preview', ticket, tree }),
 });
 
 function applyStrip(value) {
@@ -1371,6 +1388,7 @@ function closeOverlay() {
 }
 
 function uncover() {
+  tabPreview.close();
   closeReader(false);
   closePalette(false);
   closePopover(false);
@@ -1765,10 +1783,11 @@ let nextMoveRequest = 0;
 
 window.canopy = {
   navigated() { uncover(); },
-  pagePress() { closePopover(false); },
-  tabPreviewPointerLeftWindow() {},
-  tabPreviewPointerLeftChrome() {},
-  tabPreviewBoundsApplied() {},
+  pagePress() { tabPreview.close(); closePopover(false); },
+  tabPreviewPointerLeftWindow() { tabPreview.leftWindow(); },
+  tabPreviewPointerLeftChrome() { tabPreview.leave(); },
+  tabPreviewBoundsApplied(layout, serial) { tabPreview.boundsApplied(layout, serial); },
+  tabPreviewResult(update) { tabPreview.receive(update); },
   focusColumn(keyboard) { uncover(); column.focusCurrent(keyboard); syncLayer(); },
   forgetColumnFolds(removed, trees) { column.forget(removed, trees); },
   branchMoveChoices(reply) {
@@ -1798,7 +1817,7 @@ window.canopy = {
     strip.columnPlacement(layout.column);
     column.present(S.frame?.column, layout.column);
     if (restChanged && S.popover?.kind === 'settings') refreshPopover();
-    syncLayer();
+    tabPreview.position();
   },
   start(value, initial = false) {
     if (!S.frame || S.surface !== 'start') return;
@@ -1843,6 +1862,7 @@ window.canopy = {
     if (frame.current !== previous) {
       strip.dismissPreview();
       const sameTree = previousTree && previousTree === frame.tabs.find((tab) => tab.active)?.id;
+      if (!sameTree) tabPreview.close();
       if (S.surface !== 'reading' && !(S.surface === 'start' && sameTree)) setSurface('reading');
     }
     if (S.leaveStart) {
@@ -1870,6 +1890,7 @@ window.canopy = {
     if (S.popover) refreshPopover();
     flushQueuedPulses();
     renderPaletteContext();
+    if (frame.tabPreview) tabPreview.receive(frame.tabPreview);
     syncLayer();
   },
   tabsFit(layout) {
@@ -1889,6 +1910,7 @@ window.canopy = {
       for (const tab of tabs) tab.tabIndex = tab === stop ? 0 : -1;
     }
     if (S.popover?.kind === 'trees') refreshPopover();
+    tabPreview.position();
   },
   strip(value) { applyStrip(value); paintLoading(); fitTabs(); },
   icons(url, revision, mailSites) {
@@ -2054,6 +2076,7 @@ window.canopy = {
       case 'palette': closePalette(); break;
       case 'popover': closePopover(); break;
       case 'overlay': closeOverlay(); break;
+      case 'tabPreview': tabPreview.close(true); break;
       case 'start':
         // Leaving a new tree that is still loading gives it up.
         if (S.frame?.newTree) intent('stop');
@@ -2180,7 +2203,7 @@ function releaseRefresh() {
     flushQueuedPulses();
   });
 }
-for (const kind of ['present', 'strip', 'icons', 'start', 'forest', 'logins', 'loginsLocked', 'saveLogin', 'paletteResults', 'previewResult', 'reader', 'readerList']) {
+for (const kind of ['present', 'strip', 'icons', 'start', 'forest', 'logins', 'loginsLocked', 'saveLogin', 'paletteResults', 'previewResult', 'tabPreviewResult', 'reader', 'readerList']) {
   const apply = window.canopy[kind].bind(window.canopy);
   window.canopy[kind] = (...args) => rebuild(kind, apply, args);
 }
@@ -2440,6 +2463,7 @@ $('tab-row').addEventListener('focusin', (event) => {
   for (const tab of $('tab-row').children) tab.tabIndex = tab === event.target ? 0 : -1;
 });
 $('tab-row').addEventListener('keydown', (event) => {
+  if (tabPreview.fromTabKey(event)) return;
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
   const tabs = [...$('tab-row').children].filter((tab) => !tab.hidden);
   const index = tabs.indexOf(document.activeElement);

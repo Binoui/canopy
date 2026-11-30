@@ -1749,6 +1749,16 @@ impl Inner {
 /// chrome view registers it, so pages cannot read it.
 const CHROME_ASSETS: &[(&str, &str, &[u8])] = &[
     (
+        "/tab-preview.js",
+        "text/javascript",
+        include_bytes!("assets/tab-preview.js"),
+    ),
+    (
+        "/tab-preview.css",
+        "text/css",
+        include_bytes!("assets/tab-preview.css"),
+    ),
+    (
         "/column-rows.js",
         "text/javascript",
         include_bytes!("assets/column-rows.js"),

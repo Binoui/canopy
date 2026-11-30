@@ -1,6 +1,17 @@
 'use strict';
 
 const CanopyColumnOutline = {
+  windowAroundCurrent(rows, budget) {
+    if (rows.length <= budget) return { above: 0, shown: rows, below: 0 };
+    const at = rows.findIndex(row => row.current);
+    if (at < budget - 1) {
+      return { above: 0, shown: rows.slice(0, budget - 1), below: rows.length - budget + 1 };
+    }
+    const end = Math.min(rows.length, at + (budget > 3 || at + 2 >= rows.length ? 2 : 1));
+    const below = rows.length - end;
+    const above = end - budget + 1 + Number(below > 0);
+    return { above, shown: rows.slice(above, end), below };
+  },
   outline(tree, budget, { branches = new Set(), earlier = false, away = new Set() } = {}) {
     const nodes = tree.nodes;
     const index = new Map(nodes.map((node, i) => [node.id, i]));
