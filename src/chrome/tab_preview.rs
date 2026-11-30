@@ -34,6 +34,10 @@ impl Watch {
         }
     }
 
+    pub(super) fn active(self) -> bool {
+        self.tree.is_some()
+    }
+
     pub(super) fn answer(
         self,
         frame: &ChromeFrame,

@@ -199,6 +199,7 @@ pub(super) fn layout_value(layout: WindowLayout, stamp: LayoutStamp) -> Value {
     json!({
         "id": stamp.id.to_string(),
         "window": rect(layout.window()),
+        "fullscreen": layout.fullscreen(),
         "band": rect(layout.band()),
         "content": rect(layout.content()),
         "column": {

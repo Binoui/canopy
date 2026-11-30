@@ -701,9 +701,25 @@ impl HtmlChrome {
     }
 
     pub(crate) fn page_press(&self) {
-        if self.inner.layer.borrow().escape == Some(EscapeSurface::Popover) {
+        if matches!(
+            self.inner.layer.borrow().escape,
+            Some(EscapeSurface::Popover | EscapeSurface::TabPreview)
+        ) || self
+            .inner
+            .tab_preview_watch
+            .get()
+            .is_some_and(tab_preview::Watch::active)
+        {
             self.inner.call("pagePress", &[]);
         }
+    }
+
+    pub(crate) fn pointer_left_window(&self) {
+        self.inner.call("tabPreviewPointerLeftWindow", &[]);
+    }
+
+    pub(crate) fn pointer_left_chrome(&self) {
+        self.inner.call("tabPreviewPointerLeftChrome", &[]);
     }
 
     pub fn uncover(&self) {
@@ -1315,10 +1331,26 @@ impl Inner {
                         let mut previous = self.layer.borrow_mut();
                         let changed = previous.coverage != report.coverage
                             || previous.layout_id != report.layout_id;
+                        let stamp = self.layout_stamp.get().id;
+                        let preview = report.preview_geometry.filter(|_| {
+                            report.layout_id == stamp
+                                && !self.layout.get().fullscreen()
+                                && (changed || previous.preview_geometry != report.preview_geometry)
+                        });
                         *previous = report;
                         drop(previous);
-                        if changed {
+                        if changed || preview.is_some() {
                             self.apply_bounds();
+                        }
+                        if let Some(serial) = preview {
+                            use gtk::prelude::WidgetExt;
+                            use wry::WebViewExtUnix;
+                            if self.view.webview().window().is_some() {
+                                self.call(
+                                    "tabPreviewBoundsApplied",
+                                    &[json!(stamp.to_string()), json!(serial.to_string())],
+                                );
+                            }
                         }
                     }
                 }

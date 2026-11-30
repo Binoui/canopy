@@ -1766,6 +1766,9 @@ let nextMoveRequest = 0;
 window.canopy = {
   navigated() { uncover(); },
   pagePress() { closePopover(false); },
+  tabPreviewPointerLeftWindow() {},
+  tabPreviewPointerLeftChrome() {},
+  tabPreviewBoundsApplied() {},
   focusColumn(keyboard) { uncover(); column.focusCurrent(keyboard); syncLayer(); },
   forgetColumnFolds(removed, trees) { column.forget(removed, trees); },
   branchMoveChoices(reply) {

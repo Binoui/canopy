@@ -318,6 +318,7 @@ impl Ui {
             {
                 if let Some(ui) = weak.upgrade() {
                     ui.column_event(NativeColumnEvent::PointerLeftColumn);
+                    ui.chrome.pointer_left_chrome();
                 }
             }
             glib::Propagation::Proceed
@@ -331,6 +332,14 @@ impl Ui {
             {
                 if let Some(ui) = weak.upgrade() {
                     ui.column_event(NativeColumnEvent::PointerLeftColumn);
+                    let (x, y) = event.position();
+                    if x < 0.
+                        || y < 0.
+                        || x >= f64::from(window.allocated_width())
+                        || y >= f64::from(window.allocated_height())
+                    {
+                        ui.chrome.pointer_left_window();
+                    }
                 }
             }
             glib::Propagation::Proceed
