@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use crate::forest::{ForestProjection, TreeSummary};
 
 use super::{
-    tree_view::{self, Fit},
+    miniature::{self, Fit},
     view::{ago, plural},
 };
 
@@ -114,7 +114,7 @@ pub(super) fn card(forest: &ForestProjection, tree: &TreeSummary, current: bool)
         "name":format!("{}, {}{}",tree.title,pages,if tree.place.pinned() {", pinned"}else{""}),"current":current,
         "badge":tree.place.pinned().then_some("Pinned"),"page":super::graph::short_name(forest,tree.last_visit),
         "waiting":tree.dot_count,"waitingTip":format!("{} waiting",tree.dot_count),"meta":format!("{pages} · {}",sites_line(&sites,2)),
-        "mini":mini_value(forest,&tree_view::miniature(forest,tree,Fit::CARD)),"menu":menu(tree)})
+        "mini":mini_value(forest,&miniature::miniature(forest,tree,Fit::CARD)),"menu":menu(tree)})
 }
 pub(super) fn shelf_card(forest: &ForestProjection, tree: &TreeSummary) -> Value {
     let mut value = card(forest, tree, false);
@@ -164,11 +164,11 @@ pub(super) fn sites_line(sites: &[Site], names: usize) -> String {
 
 pub(super) fn mini_value(
     forest: &crate::forest::ForestProjection,
-    mini: &tree_view::Miniature,
+    mini: &miniature::Miniature,
 ) -> Value {
     json!({ "w": mini.width, "h": mini.height, "s": mini.icon, "cut": mini.cut,
         "nodes": mini.nodes.iter().map(|n| json!({"id": n.id.to_string(), "url": forest.visit(n.id).map(|v| v.url.as_str()), "x": n.x, "y": n.y, "last": n.last, "waiting": n.waiting})).collect::<Vec<_>>(),
-        "edges": mini.edges.iter().map(|e| json!({"c": e.curve, "wait": e.kind == super::graph::EdgeKind::Pending})).collect::<Vec<_>>() })
+        "edges": mini.edges.iter().map(|e| json!({"c": e.curve, "wait": e.edge.kind == super::graph::EdgeKind::Pending})).collect::<Vec<_>>() })
 }
 
 #[cfg(test)]

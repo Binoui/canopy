@@ -22,12 +22,12 @@ Ctrl+F opens a find bar at the right of the tab row, inside the 42 px header. Ty
 Preconditions:
 
 - A fresh stress launch and a clean doctor. Canopy opens on "Tokio tutorial · Async in depth". The fixture page has 8 links named "A linked page number N", so "linked" matches 8 times, and 60 copies of "Filler paragraph for scrolling".
-- `$S` below is a shot that repaints first: resize the window by one pixel and back with `xdotool windowsize`, then `$V shot`. See Gotchas.
+- `$S` below is a shot that repaints first: resize the window to 1240 × 799 and back with `$V resize`, then `$V shot`. See Gotchas.
 
 - **Open and count.** Run `$V db "SELECT count(*) FROM visits" find-before`, `$V key ctrl+f`, `$V type linked`, `$V key F6`, `$S find-open`. The search pill shrinks to its icon, the bar reads "linked · 1 of 8", and the eight words are yellow in the page.
 - **Step and wrap.** Run `$V key ctrl+f`, then `$V key Return` twice and `$V key F6`, `$S find-step`. The bar reads "3 of 8" and the third link's word carries the selection. `$V key shift+F3` three times reads "8 of 8"; `$V key F3` reads "1 of 8".
 - **No matches.** Run `$V key ctrl+f`, `$V type zebra`, `$V key F6`, `$S find-none`. The bar reads "No matches" and its arrows are grey.
-- **Close.** Run `$V key Escape`, `$S find-closed`. The bar is gone, the pill is back and no word is yellow. `$V db "SELECT count(*) FROM visits" find-after` returns the count from `find-before`: find adds no visit.
+- **Close.** Run `$V key Escape`, `$S find-closed`. The bar is gone, the search pill returns to its full width and no word is yellow. `$V db "SELECT count(*) FROM visits" find-after` returns the count from `find-before`: find adds no visit.
 - **Switch closes.** Run `$V key ctrl+f`, `$V type linked`, `$V key ctrl+2`, `sleep 3`, `$S find-switch`. Tree 2 is shown and the bar is closed.
 
 ## Gotchas

@@ -165,6 +165,7 @@
 
 #memory-dot { flex: none; position: relative; }
 #pins { margin-inline-start: auto; display: flex; align-items: center; gap: var(--strip-gap); }
+#pins:not(:has(.pin:not([hidden]))) { display: none; }
 .pin { width: var(--pin-icon); height: var(--pin-icon); }
 #playing-pin { width: var(--pin-playing); }
 #playing-pin:has(.count) { width: calc(var(--pin-playing-counted) + var(--pin-digit) * var(--digits)); }

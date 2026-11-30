@@ -431,7 +431,7 @@ mod tests {
             can_keep: true,
         };
         let mut strip = Strip::from_reading(&forest, Some(&reading));
-        strip.pins.zoom = true;
+        strip.pins.unread_mail = Some(0);
         let fit = strip.fit(390, false);
         let hidden = strip.later.len() - fit.visible;
         assert!(hidden > 0);
@@ -445,7 +445,7 @@ mod tests {
                 + fit.visible * ICON
                 + count_width(hidden)
                 <= 390,
-            "the Later count fits alongside all three steps and the tree button"
+            "the Later count fits alongside all three steps and the mail pin"
         );
     }
 
@@ -484,7 +484,7 @@ mod tests {
         let mut strip = Strip::from_reading(&forest, Some(&reading));
         strip.later.below.truncate(1);
         strip.later.elsewhere.truncate(2);
-        strip.pins.zoom = true;
+        strip.pins.unread_mail = Some(0);
         let fit = strip.fit(1240, false);
         assert_eq!(fit.named, 3);
         assert_eq!(fit.named_width, 200);

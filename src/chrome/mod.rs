@@ -1,4 +1,4 @@
-//! Tabs, the tree strip, the palette, attached lists, menus, the new-tree page, the forest
+//! Tabs, the tree strip, the palette, menus, the new-tree page, the forest
 //! and the saved-text reader, drawn in HTML by a transparent web view over the page.
 //!
 //! Rust owns the state and every decision: layouts, palette results, intents. The view paints
@@ -15,6 +15,7 @@ pub use forest_pane::View as ForestView;
 pub(crate) mod graph;
 mod layer;
 mod loading;
+mod miniature;
 mod page_scale;
 mod palette;
 mod pinch;
@@ -25,7 +26,6 @@ pub(crate) mod strip;
 mod switcher;
 mod tabs;
 mod tree_card;
-mod tree_view;
 mod view;
 mod waiting;
 
@@ -311,7 +311,6 @@ struct Inner {
     palette_scope: Cell<Option<VisitId>>,
     /// The last palette results, so Enter runs exactly the row the view showed.
     palette: RefCell<Option<ShownPalette>>,
-    workbench: RefCell<tree_view::Workbench>,
     pinch: gtk::GestureZoom,
 }
 
@@ -424,7 +423,6 @@ impl HtmlChrome {
             forest: RefCell::new(forest_pane::ForestPane::default()),
             palette_scope: Cell::new(None),
             palette: RefCell::new(None),
-            workbench: RefCell::default(),
             pinch,
         });
         {
@@ -515,7 +513,6 @@ impl HtmlChrome {
             &frame,
             &inner.suggested.borrow(),
             inner.layout.get(),
-            &inner.workbench.borrow(),
             view::Surfaces {
                 start: inner.start.get(),
                 palette: inner.palette_scope.get(),
@@ -1294,35 +1291,6 @@ impl Inner {
                     }
                 }
             }
-            "workbench" => {
-                if let Some(frame) = self.frame.borrow().as_ref() {
-                    let mut state = self.workbench.borrow_mut();
-                    if let Some(query) = message["query"].as_str() {
-                        state.query = query.to_owned();
-                    }
-                    if let Some(waiting) = message["waiting"].as_bool() {
-                        state.waiting_only = waiting;
-                    }
-                    if let Some(id) = message["id"].as_str().and_then(|id| id.parse().ok()) {
-                        if frame.forest.visit(id).is_some() {
-                            let folded = message["folded"]
-                                .as_bool()
-                                .unwrap_or(!state.folded(&frame.forest, id));
-                            let settled_at =
-                                frame.forest.visit(id).and_then(|v| v.branch_settled_at);
-                            state.folds.insert((id, settled_at), folded);
-                        }
-                    }
-                    self.call(
-                        "workbench",
-                        &[view::tree_view_value(
-                            &frame.forest,
-                            &state,
-                            self.layout.get(),
-                        )],
-                    );
-                }
-            }
             "copy" => {
                 if let Some(text) = message["text"].as_str() {
                     gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).set_text(text);
@@ -1490,7 +1458,6 @@ impl Inner {
                     frame,
                     &self.suggested.borrow(),
                     self.layout.get(),
-                    &self.workbench.borrow(),
                     view::Surfaces {
                         start: true,
                         palette: self.palette_scope.get(),

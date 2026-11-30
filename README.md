@@ -19,11 +19,11 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/shots/fork.webp" width="880" alt="A repotting tree grows through a forum thread. Three links are left waiting, another is followed, then an attached list names the thread and its other branches">
+  <img src="docs/assets/shots/fork.webp" width="880" alt="A repotting tree grows through a forum thread. Three links are left waiting, another is followed, then the column shows the whole tree">
 </p>
 
 <p align="center">
-  <sub>One tree growing: a link followed, three left waiting for later, another followed, then a named list opened under the parent.</sub>
+  <sub>One tree growing: a link followed, three left waiting for later, another followed, then the whole tree opened in the column.</sub>
 </p>
 
 <p align="center">
@@ -63,7 +63,7 @@
    cargo run --locked
    ```
 
-3. **Grow a fork.** Press **Ctrl+K**, type an address and press **Enter**. Follow a link. Click the first page in the strip under the tabs, then follow a different link. Both pages now hang under the first one, and neither is lost.
+3. **Grow a fork.** Press **Ctrl+K**, type an address and press **Enter**. Follow a link. Click the Previous tab in the strip, then follow a different link. Both pages now hang under the first one, and neither is lost.
 
 Good to know:
 
@@ -77,7 +77,7 @@ Good to know:
 
 A tab bar is a flat list. It forgets which page led to which, and going back to try another link throws away where you had been. Canopy keeps that shape. Each visit records its parent, and the tabs at the top are whole trees. An address or search in the current page's palette grows a child. **Ctrl+T** opens a selected **New tree** tab with an empty strip. An address or search there, or **Alt+Enter** in the palette, starts a new tree.
 
-Under the tabs, a fixed-height strip shows the path to the current page. Same-site runs fold into counted capsules, the parent keeps its name, and counts mark other branches. Rest the pointer on an item, or focus it with the keyboard, to open its named list. Click a row to return to that page.
+The strip under the tree tabs shows Previous, Current, Next, and pages marked for Later. The column on the left shows the whole tree. Close a branch to put it away and keep your place. Open it again from the column when you need it.
 
 A tree is also a place to keep things. Links you open with a middle click wait in the tree until you read them. Files you download hang as leaves on the page they came from. The text of the pages you read is saved, so a few remembered words find the page again, along with the comment that linked to it.
 
@@ -93,16 +93,16 @@ Every picture here is the real window, taken by the test suite while it browses 
     <td width="50%" align="center">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/assets/shots/card-dark.webp">
-        <img src="docs/assets/shots/card-light.webp" width="418" alt="The strip shows a folded run, a named parent and the current page. An attached list names the parent and its other branches beneath the tab row">
+        <img src="docs/assets/shots/card-light.webp" width="418" alt="Previous, Current and Later tabs with a preview of the previous page">
       </picture>
-      <br><sub><b>The strip.</b> Folded runs and a named parent keep the path readable. One attached list names the other branches.</sub>
+      <br><sub><b>The strip.</b> See where Back takes you and which pages are waiting for later.</sub>
     </td>
     <td width="50%" align="center">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/shots/tree-dark.webp">
-        <img src="docs/assets/shots/tree-light.webp" width="418" alt="The current tree on the List side of the workbench, with path highlighting, waiting pages, folding controls and a page menu">
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/shots/column-dark.webp">
+        <img src="docs/assets/shots/column-light.webp" width="418" alt="The tree column with the current path highlighted and Later pages marked with green dots">
       </picture>
-      <br><sub><b>The workbench.</b> Fold, filter and act on a page or branch from the List or Tree side.</sub>
+      <br><sub><b>The column.</b> Open a page or put a branch away.</sub>
     </td>
   </tr>
   <tr>
@@ -116,9 +116,9 @@ Every picture here is the real window, taken by the test suite while it browses 
     <td width="50%" align="center">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/assets/shots/start-dark.webp">
-        <img src="docs/assets/shots/start-light.webp" width="418" alt="The new-tree page: a search field, three pinned trees drawn as small trees, twelve bookmarks, and suggestions from history with the reason under each">
+        <img src="docs/assets/shots/start-light.webp" width="418" alt="The new-tree page: a search field, two saved trees drawn as small trees, twelve bookmarks, and suggestions from history with the reason under each">
       </picture>
-      <br><sub><b>A new tree.</b> Pinned trees reopen where you left them, above bookmarks and suggestions from your habits.</sub>
+      <br><sub><b>A new tree.</b> Saved trees reopen where you left them, above bookmarks and suggestions from your habits.</sub>
     </td>
   </tr>
   <tr>
@@ -132,7 +132,7 @@ Every picture here is the real window, taken by the test suite while it browses 
     <td width="50%" align="center">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/assets/shots/files-dark.webp">
-        <img src="docs/assets/shots/files-light.webp" width="418" alt="A green leaf on the current page in the strip, opened into a list of the two files downloaded from that page, with their sizes">
+        <img src="docs/assets/shots/files-light.webp" width="418" alt="The current page’s Downloads menu shows its two files and their sizes">
       </picture>
       <br><sub><b>Downloads are leaves.</b> A file stays attached to the page it came from.</sub>
     </td>
@@ -146,16 +146,16 @@ Each heading links to its part of the [guide](docs/guide.md).
 ### [Trees instead of tabs](docs/guide.md#find-your-way-around)
 
 - One tab per tree, named after what you searched for or after its first page. Right-click to rename it.
-- The strip folds same-site runs and names the parent. Hover or focus an item to list its pages and other branches.
-- **New branch here** starts from the page named in the list without loading it. Right-click a page, or press **Shift+F10** to open its page and branch actions.
-- **Ctrl+Shift+E** shows the tree column and focuses the current row. Use the button at the end of the strip for the workbench.
+- Hover over a strip tab for its title, site, and any saved excerpt.
+- **New branch here** starts from a page in the strip or column. Right-click a page, or press **Shift+F10** to open its page and branch actions.
+- **Ctrl+Shift+E** shows the tree column and focuses the current row. Choose Rail, Hidden or Open in Settings.
 - **Ctrl+E** opens Canopy on the current tree. Zoom out to see the other open trees.
-- **Ctrl+W** settles the current tree. It leaves the tabs and keeps every page. On the **New tree** tab, **Ctrl+W** closes that tab and returns to your page. **Undo** or **Ctrl+Shift+T** reopens it. Pinned trees stay on the new-tree page.
+- **Ctrl+W** settles the current tree. It leaves the tabs and keeps every page. On the **New tree** tab, **Ctrl+W** closes that tab and returns to your page. **Undo** or **Ctrl+Shift+T** reopens it.
 
 ### [Read now, read later](docs/guide.md#resume-reading)
 
 - **Ctrl+click** or **middle-click** a link and its page waits in the tree, with the comment or passage it was linked from.
-- Waiting pages appear as tabs after the current page in the strip. **Ctrl+Tab** opens the first one. With nothing waiting it goes back to the page you read before, and holding **Ctrl** lists both to pick from.
+- Queued links and pages you keep appear in Later. **Ctrl+Tab** opens the first Later tab, or the most recent read page if Later is empty. Keep holding **Ctrl** to choose a page in the filmstrip.
 - Canopy saves the text of the pages you read, or only the passage you select with **Ctrl+S**. Form fields are left out, and a page showing a password form is not saved automatically.
 - **Ctrl+K** searches titles, addresses and saved text. A saved passage opens offline, with a way back to its source.
 
@@ -202,12 +202,12 @@ Each heading links to its part of the [guide](docs/guide.md).
 | **Ctrl+W** | Close the New tree tab, or settle the current tree while reading. |
 | **Ctrl+E** | Canopy, the map of open trees. |
 | **Ctrl+Shift+E** | Show the tree column and focus its current row. |
-| **Alt+Left**, **Alt+Right** | Back to the parent, or forward to the child shown most recently. Mouse Back and Forward, and the arrows at the left of the strip, do the same. |
+| **Alt+Left**, **Alt+Right** | Go back or forward. Previous and Next show the same destinations. |
 | **Alt+Up**, **Alt+Down** | Previous or next sibling. |
 | **Ctrl+Shift+Tab** | Switch to the previously shown open tree. |
 | **Ctrl+Shift+T** | Reopen the most recently settled tree or branch. |
-| **Ctrl+Tab** | Next waiting page of this tree, or the page read before it when nothing waits. Hold **Ctrl** and press **Tab** again to pick from the waiting and read pages. |
-| **F6** | Move the keyboard between the page and the strip. **Left** and **Right** walk the path. **Down** or **Enter** opens its list. |
+| **Ctrl+Tab** | Open the first Later tab, or the last read page when Later is empty. Hold **Ctrl** and press **Tab** again to pick a page. |
+| **F6** | Move the keyboard between the page and the strip. **Left** and **Right** move between tabs. **Enter** opens the focused tab. |
 | **Shift+F10**, **Menu** | Open the focused page, tab, pinned-card or bookmark menu. |
 | **Ctrl+D** | Bookmark the page, or remove its bookmark. |
 | **Ctrl+S** | Remember the selected passage. |
@@ -257,7 +257,7 @@ The GUI suites drive the real window with pointer and keyboard input under Xvfb,
 
 ## How it is built
 
-Canopy is one Rust program. WebKitGTK shows the pages, one live web view per branch you keep open. The chrome (tabs, strip, palette, lists, forest) is HTML drawn by a transparent web view over the page. SQLite holds the forest, and one module is its only writer.
+Canopy is one Rust program. WebKitGTK shows the pages, one live web view per branch you keep open. The chrome (tabs, strip, column, palette, forest) is HTML drawn by a transparent web view over the page. SQLite holds the forest, and one module is its only writer.
 
 The design notes explain the choices and what was rejected:
 

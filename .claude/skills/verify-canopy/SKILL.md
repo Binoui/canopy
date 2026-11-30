@@ -5,7 +5,7 @@ description: Drive a private Canopy window on its own Xvfb display and prove a c
 
 # Verify Canopy
 
-Canopy is a GTK and WebKitGTK desktop browser. Its chrome (tabs, tree strip, palette, forest) is an HTML view with no DevTools port, so you prove behavior with real keyboard and pointer input through `xdotool`, screenshots, and read-only queries on the run's own `forest.sqlite3`.
+Canopy is a GTK and WebKitGTK desktop browser. Its chrome (tabs, strip, column, palette, forest) is an HTML view with no DevTools port, so you prove behavior with real keyboard and pointer input through `xdotool`, screenshots, and read-only queries on the run's own `forest.sqlite3`.
 
 Every command below goes through one script. Run it from the repository root:
 
@@ -20,7 +20,6 @@ Shell variables do not survive between tool calls in most agent harnesses, so ei
 ```sh
 $V launch                 # builds target/debug/canopy, seeds the stress trees
 $V launch --seed empty    # first-run state, no trees
-$V launch --bin ~/.local/bin/canopy   # the installed build instead of the checkout
 ```
 
 `launch` creates a run folder `~/.cache/canopy-test-rt/v-<id>/` with a private `XDG_RUNTIME_DIR` (`rt/`) and data folder (`data/`), picks a free X display from `:200` up, starts the fixture site on a free port, and starts Canopy. With `--seed stress` (the default) it starts Canopy once to create the database, quits it with Ctrl+Q, runs `fixtures/seed.py`, and starts it again. Ready means the Canopy window is visible on the run's display, 2 s after it first appears. The run is recorded in `.cache/verify/current`, so later commands find it without arguments. Set `CANOPY_RUN=<run folder>` to address a different run.
@@ -34,7 +33,7 @@ The stress seed is 129 pages in 16 Tabs and 3 History trees. The pinned Ask HN a
 $V doctor
 ```
 
-Read-only. It prints one `ok` or `FAIL` line per check: Xvfb owns the display, the fixture site answers, the Canopy process runs the recorded binary on the run's data folder, the instance socket exists, the window is visible, the database reads, and the binary is newer than the last commit. Run it before the first drive and again after any drive that surprised you. A failed doctor means relaunch, not retry: `$V cleanup && $V launch`.
+Read-only. It prints one `ok` or `FAIL` line per check: Xvfb owns the display, the fixture site answers, the Canopy process runs the recorded binary on the run's data folder, the instance socket exists, the window is visible, the database reads, and the binary is newer than the last commit. Run it before the first drive and again after any drive that surprised you. A failed doctor means relaunch with `$V cleanup && $V launch`. If you build again while the instance is open, launch from a copy of the checkout binary with `$V launch --bin PATH`. On a runner that stops background processes when a tool call ends, keep the launch shell open for the whole drive.
 
 ## Drive
 
@@ -61,11 +60,11 @@ Pointer positions in the default 1240 × 800 window with the Column set to Rail.
 
 | Target | x, y |
 | --- | --- |
-| Tab row | y 26. Forest button at 48, search pill at 1100, settings gear at 1218 |
+| Tab row | y 20. Canopy button at 48, search pill near 1100, settings gear at 1218 |
 | Page strip | y 68. Read the current tab positions from a screenshot |
-| Tree workbench button | 1217, 68 |
+| Show the tree button in Hidden | 22, 68 |
 | Rail | x 0–43, below y 94 |
-| Fixture page link N | 434, 328 + 25.7 × (N − 1), so 328, 354, 379, 405 |
+| Standard fixture page link N in Rail | 434, 328 + 25.7 × (N − 1), so 328, 354, 379, 405. Pages with extra controls put the links lower. |
 
 ## Evidence
 
@@ -80,7 +79,7 @@ $V session [--json] [--text]                # read the run's open and saved tree
 
 `session` prints the shown page and trees to stdout. Use `--json` for JSON and `--text` to include the shown page's visible text.
 
-The forest schema is version 18. Older installed builds refuse it. Tables you will read most: `visits(id, parent_id, url, title, created_at, opened_at, later_at)`. Queued pages have a NULL `opened_at`. Opened pages kept for later have a `later_at` timestamp. Other tables include `tree_state(root_id, last_visit_id, name, place, position, pinned, placed_at)`, `session(current_id)`.
+The forest schema is version 18. Tables you will read most: `visits(id, parent_id, url, title, created_at, opened_at, later_at)`. Queued pages have a NULL `opened_at`. Opened pages kept for later have a `later_at` timestamp. Other tables include `tree_state(root_id, last_visit_id, name, place, position, pinned, placed_at)`, `session(current_id)`.
 
 ## Cleanup
 

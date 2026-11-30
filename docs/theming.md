@@ -1,6 +1,6 @@
 # Themes an agent can write
 
-A theme restyles Canopy's chrome: the tabs, the strip, the palette, the cards, the menus, the start page, the forest view and the reader. It never touches the pages themselves. A theme is one JSON file, and an agent writes it with two tools: one reads a guide, the other applies the theme and returns a picture of the result.
+A theme restyles Canopy's chrome, including the tree tabs, strip, column, palette, cards, menus, start page, forest view and reader. It never touches the pages themselves. A theme is one JSON file, and an agent writes it with two tools: one reads a guide, the other applies the theme and returns a picture of the result.
 
 The design follows T3 Code's themes, which work the same way. Agents write those well because the contract is small, written down and enforced: two colors give a full palette, named roles override single colors, CSS is an optional extra, and only a short list of selectors is promised to stay stable.
 
@@ -35,7 +35,7 @@ The roles are today's tokens in `src/chrome/assets/chrome.css`, renamed so that 
 | Role | Today | Used for |
 |---|---|---|
 | `bg` | `--bg` | page surfaces, active tab, popovers |
-| `chrome` | `--chrome` | tab row, badges |
+| `chrome` | `--chrome` | tab row, strip, column, badges |
 | `border` | `--border` | hairlines between areas |
 | `text` | `--text` | main text |
 | `muted` | `--muted` | secondary text, idle icons |
@@ -45,7 +45,7 @@ The roles are today's tokens in `src/chrome/assets/chrome.css`, renamed so that 
 | `tile-border` | `--tile-border` | tile outlines |
 | `line` | `--line` | tree edges, switch track |
 | `accent` | `--green` | the current path, focus, on states |
-| `accent-soft` | `--green-soft` | pill ring, tags, selection |
+| `accent-soft` | `--green-soft` | current column row, tags, selection |
 | `accent-ink` | `--green-ink` | text on `accent-soft` |
 | `scrim` | `--scrim` | behind the palette and full surfaces |
 | `shadow` | `--shadow` | popover and card shadows |
@@ -62,7 +62,7 @@ Two tests hold the derivation to the current look:
 
 A theme can rely on two things: the role variables, and `data-slot` attributes on the parts of the chrome worth styling. Class names and ids stay private and can change in any release.
 
-The first set of slots: `tab-row`, `tab`, `count`, `search-pill`, `strip`, `node`, `pill`, `bud`, `leaves`, `popover`, `menu-row`, `card`, `tag`, `palette`, `palette-input`, `palette-item`, `start`, `shortcut-tile`, `forest`, `forest-node`, `reader`, `toast`. States are attributes on the same elements (`data-state="current|pending|settled"`, `data-on`), so a theme never has to know the classes `.on`, `.pending` or `.settled`.
+The first set of slots: `tab-row`, `tab`, `count`, `search-pill`, `strip`, `strip-tab`, `column`, `column-row`, `popover`, `menu-row`, `card`, `tag`, `palette`, `palette-input`, `palette-item`, `start`, `shortcut-tile`, `forest`, `forest-node`, `reader`, `toast`. States are attributes on the same elements (`data-state="current|pending|settled"`, `data-on`), so a theme never has to know the classes `.on`, `.pending` or `.settled`.
 
 A test reads every `data-slot` in `index.html` and `chrome.js` and compares the list with the guide. Adding, renaming or removing a slot fails the test until the guide says the same thing. This is what keeps the guide true.
 
@@ -102,7 +102,7 @@ Both tools reach the running Canopy through `instance.sock`, the same way a seco
 - warnings: contrast failures, CSS that was refused, overrides that equal the derived value;
 - two screenshots of the chrome in the new theme, one per appearance.
 
-The screenshots are the part T3 Code lacks: its agents are told they cannot see the result and must ask. Canopy renders a hidden chrome view from the fixture frames in `src/chrome/testdata` (the strip open with a current pill, a pending bud, a card and the palette), then takes a WebKit snapshot of it. The fixtures keep the picture the same from one call to the next, and keep the user's real browsing out of it.
+The screenshots are the part T3 Code lacks: its agents are told they cannot see the result and must ask. Canopy renders a hidden chrome view from the fixture frames in `src/chrome/testdata` (the Previous, Current, Next, and Later tabs, the column with the current row, a card, and the palette), then takes a WebKit snapshot of it. The fixtures keep the picture the same from one call to the next, and keep the user's real browsing out of it.
 
 ## Undo is a switch
 

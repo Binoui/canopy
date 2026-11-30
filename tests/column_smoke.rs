@@ -596,7 +596,7 @@ fn actions(ui: &Ui, base: &str) -> Result<()> {
             .is_ok_and(|v| v.later_at.is_some())
     })?;
     restore(ui, child)?;
-    queue_from_page(ui, "queue", "/Queued")?;
+    let nested = queue_from_page(ui, "queue", "/Queued")?;
     restore(ui, root)?;
     assert!(!visible(ui, &format!("[data-column-close='{root}']")));
     close_row(ui, read)?;
@@ -638,8 +638,10 @@ fn actions(ui: &Ui, base: &str) -> Result<()> {
         visible(ui, "[data-column-away]")
     })?;
     click_chrome(ui, "[data-column-away]")?;
+    let head = column_page(read);
     wait("group lists the head with its descendant count", || {
-        text(ui, &column_page(read)).contains("+3 reopen")
+        text(ui, &format!("{head} .column-name")) == "Branch-head"
+            && text(ui, &format!("{head} .column-reopen")) == "+3 reopen"
     })?;
     click_chrome(ui, ".column-away-all")?;
     wait("header closes all groups", || {
@@ -665,6 +667,7 @@ fn actions(ui: &Ui, base: &str) -> Result<()> {
         mark(ui, read).is_none()
             && ui.snapshot().is_ok_and(|s| s.current == Some(read))
             && visible(ui, &column_page(child))
+            && visible(ui, &column_page(nested))
     })?;
     println!("PASS Row crosses put away a read branch, return from a closed ancestor, and offer Undo. Groups disclose and reopen it.");
 
@@ -744,6 +747,7 @@ fn actions(ui: &Ui, base: &str) -> Result<()> {
                 && ui.pages.playing_visits().contains(&playing)
         },
     )?;
+    assert!(visible(ui, &format!("{} .pending-dot", column_page(kept))));
     click_chrome(ui, ".column-tidy")?;
     wait(
         "one Tidy marks both eligible heads and disables the button",
@@ -890,6 +894,32 @@ fn keyboard_and_drag(ui: &Ui, base: &str) -> Result<()> {
             wait("menu Escape returns to its row", || {
                 chrome_focused(ui, &column_page(second))
             })?;
+            chrome(ui, "canopy.present(S.frame)")?;
+            assert!(chrome_focused(ui, &column_page(second)));
+            key("shift+F10")?;
+            wait("Shift+F10 focuses the first page action", || {
+                chrome_focused(ui, "[data-node-action='open']")
+            })?;
+            assert_eq!(chrome(ui, "(() => {const r=$('popover').getBoundingClientRect();return r.top>=0 && r.bottom<=innerHeight && r.right<=innerWidth})()")?, true);
+            key("Down")?;
+            assert!(chrome_focused(ui, "[data-node-action='new-tree']"));
+            key("End")?;
+            assert!(chrome_focused(ui, "#popover button:last-child"));
+            key("Home")?;
+            assert!(chrome_focused(ui, "[data-node-action='open']"));
+            key("Down")?;
+            key("Down")?;
+            key("Down")?;
+            assert!(chrome_focused(ui, "[data-node-action='copy']"));
+            key("Return")?;
+            wait("Copy address returns focus to its column row", || {
+                chrome_focused(ui, &column_page(second))
+            })?;
+            let copied = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).wait_for_text();
+            assert_eq!(
+                copied.as_deref(),
+                Some(format!("{base}/Second-row").as_str())
+            );
             key("Delete")?;
             wait("Delete puts away that row", || mark(ui, second).is_some())?;
             let row = column_page(first);
@@ -899,6 +929,27 @@ fn keyboard_and_drag(ui: &Ui, base: &str) -> Result<()> {
                 text(ui, "#popover .node-menu-title > span:last-child") == "First-row"
             })?;
             key("Escape")?;
+            let queued = queue_from_page(ui, "queue", "/Queued")?;
+            key("ctrl+shift+e")?;
+            wait("focus returns to the current row", || {
+                chrome_focused(ui, &row)
+            })?;
+            key("Down")?;
+            wait("Down focuses the queued page", || {
+                chrome_focused(ui, &column_page(queued))
+            })?;
+            key("Delete")?;
+            wait(
+                "Delete dismisses the queued page and keeps column focus",
+                || {
+                    ui.pages
+                        .read(|b| b.visit(queued))
+                        .is_ok_and(|visit| visit.dismissed_at.is_some())
+                        && !visible(ui, &column_page(queued))
+                        && chrome(ui, "!!document.activeElement.closest('#tree-column')")
+                            .is_ok_and(|v| v == true)
+                },
+            )?;
         } else {
             check(
                 column_width(ui, width).is_ok(),

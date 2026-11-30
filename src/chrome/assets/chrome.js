@@ -7,8 +7,6 @@ const ICONS = {
   read: '<path d="M4 10l8-5 8 5v9H4z" stroke-width="1.7"/><path d="M4 10l8 5.5 8-5.5" stroke-width="1.7"/>',
   mail: '<path d="M4 6h16v12H4z" stroke-width="1.7"/><path d="M4 7l8 6 8-6" stroke-width="1.7"/>',
   bookmark: '<path d="M6 3h12v18l-6-4-6 4z" stroke-width="1.7"/>',
-  expand: '<path d="M9 4H4v5M15 4h5v5M4 15v5h5M20 15v5h-5" stroke-width="1.7"/>',
-  collapse: '<path d="M4 9h5V4M20 9h-5V4M9 20v-5H4M15 20v-5h5" stroke-width="1.7"/>',
   sound: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" stroke-width="1.6"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18.3 6.5a8 8 0 0 1 0 11" stroke-width="1.9"/>',
   pinned: '<path d="M9 3h6l-1 7 4 4v2H6v-2l4-4zM12 16v6" stroke-width="1.6"/>',
   plus: '<path d="M12 5v14M5 12h14" stroke-width="1.9"/>',
@@ -17,8 +15,6 @@ const ICONS = {
   column: '<rect x="3" y="4" width="18" height="16" rx="2" stroke-width="1.8"/><path d="M10 4v16" stroke-width="1.8"/>',
   forest: '<circle cx="4.5" cy="12" r="2" stroke-width="1.8"/><circle cx="19.5" cy="5.5" r="2" stroke-width="1.8"/><circle cx="19.5" cy="12" r="2" stroke-width="1.8"/><circle cx="19.5" cy="18.5" r="2" stroke-width="1.8"/><path d="M6.5 12h11M10 12c2.5 0 3-6.5 7.5-6.5M10 12c2.5 0 3 6.5 7.5 6.5" stroke-width="1.8"/>',
   chevron: '<path d="M7 10l5 5 5-5" stroke-width="2"/>',
-  back: '<path d="M19 12H5M11 6l-6 6 6 6" stroke-width="1.9"/>',
-  forward: '<path d="M5 12h14M13 6l6 6-6 6" stroke-width="1.9"/>',
   globe: '<circle cx="12" cy="12" r="8.5" stroke-width="1.7"/><path d="M3.5 12h17M12 3.5c2.6 2.6 2.6 14.4 0 17M12 3.5c-2.6 2.6-2.6 14.4 0 17" stroke-width="1.7"/>',
   close: '<path d="M6 6l12 12M18 6L6 18" stroke-width="1.9"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" stroke-width="1.7"/><path d="M14 3v5h5" stroke-width="1.7"/>',
@@ -54,8 +50,6 @@ const S = {
   surface: 'reading',
   overlay: null,
   formReturn: false,
-  treeSide: 'tree',
-  treePreference: 'tree',
   layer: 'none',
   popover: null,
   switcher: null,
@@ -134,7 +128,6 @@ function fav(url, opened, size) {
     + `<img src="${src}" alt="" onload="this.style.visibility='';this.parentNode.style.background='none';this.previousSibling.style.visibility='hidden'" onerror="this.style.visibility='hidden'"></span>`;
 }
 const waitState = (v) => v.dot === 'queued' ? (v.loaded ? 'loaded' : 'unloaded') : null;
-const markClass = (v) => v.dismissed ? ' dismissed' : waitState(v) === 'loaded' ? ' pending loaded' : waitState(v) ? ' pending' : '';
 const visitFav = (v, size) => fav(v.url, waitState(v) !== 'unloaded', size);
 /// A page playing sound wears a speaker on its icon wherever the icon is drawn.
 const playingMark = (on) => on ? `<i class="playing-mark" aria-hidden="true">${icon('sound')}</i>` : '';
@@ -159,7 +152,6 @@ function syncLayer() {
   if (!S.layout) return;
   const escape = S.formReturn ? 'formReturn' : S.keyboard?.editor ? 'shortcuts'
     : S.reader ? 'reader' : S.palette ? 'palette' : S.popover ? 'popover'
-    : S.overlay === 'tree' && (S.frame.treeView.query || S.frame.treeView.waitingOnly) ? 'treeFilters'
     : S.overlay ? 'overlay' : S.surface !== 'reading' && current() ? 'start' : null;
   const toast = $('toast');
   if (!toast.hidden && toast.dataset.waiting && laterVisible(toast.dataset.waiting)) toast.hidden = true;
@@ -352,7 +344,6 @@ function applyStrip(value) {
   }
   if (S.popover?.anchor && !S.popover.anchor.isConnected) closePopover(false);
   $('pins').toggleAttribute('data-compact', value.fit.compactPins);
-  $('zoom-pin').hidden = !value.pins.zoom;
   renderPlayingPin();
   renderMailPin();
   syncLayer();
@@ -621,8 +612,7 @@ function positionPopover(anchor, below) {
   const width = popover.offsetWidth;
   popover.style.left = `${clamp(a.left, 8, window.innerWidth - width - 8)}px`;
   const windowHeight = S.windowHeight ?? window.innerHeight;
-  const bottom = S.overlay === 'tree' ? Math.min(windowHeight, $('tree-sheet').querySelector('.sheet-box').getBoundingClientRect().bottom) : windowHeight;
-  const belowRoom = bottom - b.bottom - 14;
+  const belowRoom = windowHeight - b.bottom - 14;
   const above = belowRoom < 200 && a.top > belowRoom;
   popover.style.maxHeight = `${Math.max(40, above ? a.top - 20 : belowRoom - 14)}px`;
   popover.style.top = `${above ? Math.max(8, a.top - popover.offsetHeight - 6) : b.bottom + 6}px`;
@@ -642,9 +632,6 @@ function closePopover(restoreFocus = true) {
   S.popover = null;
   setTooltip(anchor, title);
   $('popover').hidden = true;
-  if (!restoreFocus && S.overlay === 'tree' && canFocus(anchor)) {
-    anchor.focus({ preventScroll: true });
-  }
   if (S.layer === 'menu') setLayer(restingLayer());
   if (restoreFocus && parent) {
     openPopover(parent.kind, parent.anchor, parent.data);
@@ -1316,161 +1303,8 @@ $('palette-results').addEventListener('click', (event) => {
 });
 $('palette').querySelector('.scrim').addEventListener('mousedown', () => closePalette());
 
-// ---------- current-tree sheet ----------
-
-function renderSheet(reveal) {
-  if (S.overlay !== 'tree') return;
-  const focused = document.activeElement?.closest('#tree-sheet [data-id]');
-  const focusedIndex = focused ? [...focused.parentElement.children].indexOf(focused) : -1;
-  const view = S.frame?.treeView;
-  if (!view) { closeOverlay(); return; }
-  $('tree-title').textContent = view.title;
-  $('tree-detail').textContent = view.detail;
-  $('tree-layer').style.width = `${view.width}px`;
-  $('tree-layer').style.height = `${view.height}px`;
-  $('tree-edges').setAttribute('width', view.width);
-  $('tree-edges').setAttribute('height', view.height);
-  $('tree-edges').innerHTML = view.edges.map((e) => `<path class="${e.kind}" d="M${e.c[0]} C${e.c[1]} ${e.c[2]} ${e.c[3]}"/>`).join('');
-  const rows = new Map(view.rows.map((r) => [r.id, r]));
-  for (const [container, items, tile] of [[$('tree-nodes'), view.tiles, true], [$('tree-list'), view.rows, false]]) {
-    const kept = new Map([...container.children].map((el) => [el.dataset.id, el]));
-    let cursor = container.firstElementChild;
-    for (const item of items) {
-      const r = rows.get(item.id), v = visit(item.id);
-      const el = kept.get(item.id) || document.createElement('button');
-      kept.delete(item.id);
-      el.dataset.id = item.id;
-      el.className = `${tile ? 'tree-tile' : 'tree-row'}${r.path ? ' path' : ''}${markClass(v)}`;
-      el.title = v.label;
-      el.setAttribute('aria-current', item.id === current() ? 'page' : 'false');
-      el.setAttribute('role', 'treeitem');
-      el.setAttribute('aria-label', `${v.name}${r.summary ? ', ' + r.summary : ''}`);
-      el.setAttribute('aria-level', r.level);
-      if (r.branch) el.setAttribute('aria-expanded', String(!r.folded));
-      else el.removeAttribute('aria-expanded');
-      el.style.cssText = tile
-        ? `left:${item.x-item.w/2}px;top:${item.y-item.s/2}px;width:${item.w}px;height:${item.s}px`
-        : `padding-left:${8+r.depth*22}px`;
-      const html = `<span data-fold="${r.branch ? item.id : ''}" class="tree-fold">${r.branch ? (r.folded ? '▸' : '▾') : ''}</span>${markedFav(v, 16)}<span class="${tile ? 't' : 'grow'}">${esc(tile ? r.tileTitle : r.title)}${r.summary ? `<small>${esc(r.summary)}</small>` : ''}</span>${!tile ? `<span class="menu-detail">${esc(v.dot === 'queued' ? v.detail : v.when)}${v.live ? ' · Still open' : ''}</span>` : ''}`;
-      if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
-      if (el !== cursor) container.insertBefore(el, cursor);
-      cursor = el.nextElementSibling;
-    }
-    for (const el of kept.values()) el.remove();
-  }
-  $('tree-waiting').setAttribute('aria-pressed', String(view.waitingOnly));
-  $('tree-empty').hidden = view.rows.length !== 0;
-  if (document.activeElement !== $('tree-filter')) $('tree-filter').value = view.query;
-  setTreeSide(S.treeSide, reveal);
-  if (focused && !focused.isConnected) focusTree(view.rows[Math.min(focusedIndex, view.rows.length - 1)]?.id);
-}
-
-function setTreeSide(side, reveal = true, target = current()) {
-  S.treeSide = side;
-  $('tree-board').hidden = side !== 'tree';
-  $('tree-list').hidden = side !== 'list';
-  for (const button of $('tree-side').children) {
-    const selected = button.dataset.side === side;
-    button.setAttribute('aria-pressed', String(selected));
-  }
-  if (reveal) {
-    const body = $(side === 'tree' ? 'tree-board' : 'tree-list');
-    const selected = body.querySelector(`[data-id="${target}"]`);
-    if (selected) {
-      const a = selected.getBoundingClientRect(), b = body.getBoundingClientRect();
-      body.scrollLeft += a.left - b.left - (b.width-a.width)/2;
-      body.scrollTop += a.top - b.top - (b.height-a.height)/2;
-    }
-  }
-}
-
-$('tree-side').addEventListener('click', (event) => {
-  const button = event.target.closest('[data-side]');
-  if (button) { S.treePreference = button.dataset.side; setTreeSide(button.dataset.side); focusTree(current()); }
-});
-$('tree-sheet').addEventListener('click', (event) => {
-  const page = event.target.closest('[data-id]');
-  if (event.target.closest('[data-fold]')?.dataset.fold) post({ t: 'workbench', id: page.dataset.id });
-  else if (page) activate(page.dataset.id);
-});
-$('tree-filter').addEventListener('input', () => post({ t: 'workbench', query: $('tree-filter').value }));
-$('tree-waiting').addEventListener('click', () => post({ t: 'workbench', waiting: !S.frame.treeView.waitingOnly }));
-$('tree-board').addEventListener('wheel', (event) => {
-  if (event.ctrlKey || !event.shiftKey || event.deltaX || !event.deltaY) return;
-  event.preventDefault();
-  $('tree-board').scrollLeft += event.deltaY;
-}, { passive: false });
-function focusTree(id) {
-  for (const el of $('tree-sheet').querySelectorAll('.keyboard-focus')) el.classList.remove('keyboard-focus');
-  const body = $(S.treeSide === 'tree' ? 'tree-nodes' : 'tree-list');
-  const el = body.querySelector(`[data-id="${id}"]`) || body.querySelector('[data-id]');
-  (el || $('tree-filter')).focus({ preventScroll: true });
-  el?.classList.add('keyboard-focus');
-  el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-}
-$('tree-sheet').addEventListener('pointerdown', () => {
-  for (const el of $('tree-sheet').querySelectorAll('.keyboard-focus')) el.classList.remove('keyboard-focus');
-});
-$('tree-sheet').addEventListener('keydown', (event) => {
-  if (S.popover || event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
-  const field = event.target === $('tree-filter');
-  const rows = S.frame.treeView.rows;
-  const id = event.target.closest('[data-id]')?.dataset.id;
-  const index = rows.findIndex((r) => r.id === id);
-  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-    const next = field ? 0 : clamp(index + (event.key === 'ArrowDown' ? 1 : -1), 0, rows.length - 1);
-    focusTree(rows[next]?.id);
-  } else if (!field && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
-    if (rows[index]?.branch) post({ t: 'workbench', id, folded: event.key === 'ArrowLeft' });
-  } else if (!field && event.key === 'Enter' && id) activate(id);
-  else if (!field && event.key === 'Delete' && id) {
-    if (visit(id).nodeMenu.some((r) => r.kind === 'dismiss')) intent('dismiss', { id });
-  } else if (!field && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) && id) {
-    openPopover('node', event.target.closest('[data-id]'), id);
-  } else if (!field && event.key === ' ') {
-    event.preventDefault();
-    return;
-  } else if (!field && event.key.length === 1) {
-    $('tree-filter').focus();
-    $('tree-filter').value += event.key;
-    post({ t: 'workbench', query: $('tree-filter').value });
-  } else if (tabKey(event)) {
-    const controls = [...$('tree-sheet').querySelectorAll('button, input')].filter((el) => el.getClientRects().length);
-    const index = controls.indexOf(document.activeElement);
-    controls[(index + (event.shiftKey ? controls.length - 1 : 1)) % controls.length]?.focus();
-  } else return;
-  event.preventDefault();
-});
-$('tree-sheet').querySelector('.scrim').addEventListener('mousedown', closeOverlay);
-$('zoom-pin').innerHTML = icon('expand') + icon('collapse');
-$('zoom-pin').addEventListener('click', (event) => {
-  toggleOverlay('tree');
-  if (event.detail && S.overlay === 'tree') rememberFocus('overlay', document.body);
-});
-
 // ---------- surfaces ----------
 
-const OVERLAYS = {
-  tree: {
-    el: 'tree-sheet', button: 'zoom-pin', leavesStart: true,
-    available: () => !!S.frame?.treeView,
-    show(reveal) {
-      renderSheet(false);
-      if (reveal) requestAnimationFrame(() => {
-        if (S.overlay !== 'tree') return;
-        const view = S.frame.treeView;
-        setTreeSide(view.overflows ? 'list' : S.treePreference, true);
-        post({ t: 'focus', target: 'chrome' });
-        focusTree(current());
-      });
-    },
-  },
-  forest: {
-    el: 'forest', button: 'forest-button',
-    available: () => !!S.frame,
-    show() { renderForest(); },
-  },
-};
 const restingLayer = () => (S.palette || S.overlay || S.surface !== 'reading') ? 'palette' : 'none';
 const pageShows = () => S.surface === 'reading' && !S.overlay;
 const laterVisible = (id) => pageShows() && strip.pulseTarget(id)?.getClientRects().length;
@@ -1490,33 +1324,23 @@ function setSurface(surface) {
 
 function setOverlay(kind) {
   if (S.overlay === kind) return;
-  const previous = OVERLAYS[S.overlay];
-  if (S.overlay === 'tree') post({ t: 'workbench', query: '', waiting: false });
-  if (previous) {
-    $(previous.el).hidden = true;
-    $(previous.button).setAttribute('aria-pressed', 'false');
-  }
-  if (kind && !S.overlay) rememberFocus('overlay');
-  const forestChanged = (S.overlay === 'forest') !== (kind === 'forest');
+  if (kind) rememberFocus('overlay');
   S.overlay = kind;
-
-  document.body.dataset.overlay = kind ?? '';
-  const overlay = OVERLAYS[kind];
-  if (overlay) {
-    if (overlay.leavesStart) setSurface('reading');
+  const forest = $('forest');
+  if (kind) {
     strip.dismissPreview();
     closePopover(false);
-    $(overlay.el).hidden = false;
-    if (kind === 'forest') { $('forest').dataset.pending = ''; $('forest-canopy').hidden = S.forestWants !== 'canopy'; $('canopy-legend').hidden = S.forestWants !== 'canopy'; $('forest-history').hidden = S.forestWants !== 'history'; }
-    $(overlay.button).setAttribute('aria-pressed', 'true');
-    if (kind !== 'forest') overlay.show(true);
+    forest.dataset.pending = '';
+    $('forest-canopy').hidden = S.forestWants !== 'canopy';
+    $('canopy-legend').hidden = S.forestWants !== 'canopy';
+    $('forest-history').hidden = S.forestWants !== 'history';
   }
+  forest.hidden = !kind;
+  $('forest-button').setAttribute('aria-pressed', String(!!kind));
   setLayer(restingLayer());
   syncLayer();
-  if (forestChanged) {
-    if (kind === 'forest') requestForest();
-    else { resetCanopy(); S.forest = null; post({ t: 'forest', do: 'close' }); }
-  }
+  if (kind) requestForest();
+  else { resetCanopy(); S.forest = null; post({ t: 'forest', do: 'close' }); }
 }
 
 function requestForest() {
@@ -1541,14 +1365,6 @@ function canFocus(el) {
 function closeOverlay() {
   setOverlay(null);
   returnFocus('overlay');
-}
-
-function toggleOverlay(kind) {
-  if (S.overlay === kind) { closeOverlay(); return; }
-  if (!OVERLAYS[kind].available()) return;
-  intent('cancel');
-  closePalette(false);
-  setOverlay(kind);
 }
 
 function uncover() {
@@ -1663,6 +1479,7 @@ function helpDrawing(kind) {
   if (kind === 'waiting') return markedFav({ ...page, dot: 'queued' }, 16);
   if (kind === 'unread') return markedFav({ ...page, dot: 'queued', loaded: true }, 16);
   if (kind === 'live') return markedFav({ ...page, live: true }, 16);
+  if (kind === 'column') return icon('column');
   if (kind === 'menu') return icon('file');
   if (kind === 'settle') return icon('close');
   return miniHtml({ w: 62, h: 22, s: 14, cut: false,
@@ -2010,14 +1827,11 @@ window.canopy = {
     const previous = current();
     const previousTree = S.frame?.tabs.find((tab) => tab.active)?.id;
     const previousNewTree = S.frame?.newTree?.url ?? null;
-    const previousCommitted = S.frame?.committed ?? null;
     S.frame = { ...frame, start: frame.start ?? S.frame?.start };
     visibleMailAccounts(S.frame.mail);
     applyStrip(frame.strip);
     paintLoading();
     applyTheme();
-    // Overlays stay over the old page until the new one commits, as they always have.
-    if (frame.committed !== previousCommitted && !['tree', 'forest'].includes(S.overlay)) setOverlay(null);
     if (frame.current !== previous) {
       strip.dismissPreview();
       const sameTree = previousTree && previousTree === frame.tabs.find((tab) => tab.active)?.id;
@@ -2044,7 +1858,6 @@ window.canopy = {
     renderStart();
     renderPlaceholder();
     renderForest();
-    renderSheet(false);
     column.present(frame.column, S.layout?.column);
     if (S.popover) refreshPopover();
     flushQueuedPulses();
@@ -2158,16 +1971,7 @@ window.canopy = {
     focusStart();
     syncLayer();
   },
-  toggleTree(fromChrome = true) { toggleOverlay('tree'); if (!fromChrome && S.overlay === 'tree') rememberFocus('overlay', document.body); },
   toggleForest(view = 'canopy', fromChrome = true) { toggleForest(view, fromChrome); },
-  workbench(view) {
-    if (!S.frame) return;
-    const id = document.activeElement?.closest('[data-id]')?.dataset.id;
-    S.frame.treeView = view;
-    renderSheet(false);
-    if (id && !document.activeElement?.closest('[data-id]')) focusTree(id);
-    syncLayer();
-  },
   tabSelected() { closePopover(false); setOverlay(null); },
   errors(value) {
     S.errors = value;
@@ -2241,10 +2045,6 @@ window.canopy = {
       case 'reader': closeReader(); break;
       case 'palette': closePalette(); break;
       case 'popover': closePopover(); break;
-      case 'treeFilters':
-        $('tree-filter').value = '';
-        post({ t: 'workbench', query: '', waiting: false });
-        break;
       case 'overlay': closeOverlay(); break;
       case 'start':
         // Leaving a new tree that is still loading gives it up.
@@ -2325,7 +2125,7 @@ window.canopy = {
       mail: S.frame?.mail ?? null,
       loading: S.loading,
       buttons: refresh.buttons, start: S.frame?.start, deferred: [...refresh.pending.keys()],
-      surface: S.surface, overlay: S.overlay, treeSide: S.treeSide, layer: S.layer, palette: !!S.palette,
+      surface: S.surface, overlay: S.overlay, layer: S.layer, palette: !!S.palette,
       pageScale: S.pageScale,
       reader: !!S.reader, popover: S.popover?.kind ?? null, logins: loginNames(), save: S.save, locked: S.locked,
       dark: document.documentElement.classList.contains('dark'),
@@ -2732,11 +2532,11 @@ document.addEventListener('focusin', (event) => {
   }
 }, true);
 
-const NODE_TARGETS = '[data-page-menu], #tree-nodes [data-id], #tree-list [data-id], #forest-canopy [data-page]';
+const NODE_TARGETS = '[data-page-menu], #forest-canopy [data-page]';
 document.addEventListener('keydown', (event) => {
   if (event.defaultPrevented || S.popover || !(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return;
   const el = event.target.closest(NODE_TARGETS);
-  const id = el?.dataset.pageMenu || el?.dataset.page || el?.dataset.id;
+  const id = el?.dataset.pageMenu || el?.dataset.page;
   if (!id || !visit(id)) return;
   event.preventDefault();
   openPopover('node', el, id);
@@ -2748,7 +2548,7 @@ document.addEventListener('contextmenu', (event) => {
   if (event.defaultPrevented) return;
   event.preventDefault();
   const el = event.target.closest(NODE_TARGETS);
-  const id = el?.dataset.pageMenu || el?.dataset.page || el?.dataset.id;
+  const id = el?.dataset.pageMenu || el?.dataset.page;
   if (!id || !visit(id)) return;
   openPopover('node', el, id);
 });

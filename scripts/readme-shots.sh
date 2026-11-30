@@ -3,19 +3,14 @@
 # Needs Xvfb, xdotool and ffmpeg. Writes docs/assets/shots/.
 set -eu
 cd "$(dirname "$0")/.."
-mkdir -p .cache/tmp "$HOME/.cache/canopy-test-rt"
+mkdir -p .cache/tmp
 export TMPDIR="$PWD/.cache/tmp"
-XDG_RUNTIME_DIR=$(mktemp -d -p "$HOME/.cache/canopy-test-rt" XXXXXX)
-chmod 700 "$XDG_RUNTIME_DIR"
-export XDG_RUNTIME_DIR
-trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
 raw=.cache/readme-shots/raw
 out=docs/assets/shots
 rm -rf "$raw"
 mkdir -p "$raw" "$out"
-CANOPY_README_SHOTS="$PWD/$raw" env -u WAYLAND_DISPLAY GDK_BACKEND=x11 \
-  xvfb-run -a -s '-screen 0 1440x1000x24' \
-  cargo test --locked --features gui-smoke --test readme_shots
+CANOPY_README_SHOTS="$PWD/$raw" \
+  .claude/skills/verify-canopy/scripts/check.sh "$PWD" readme_shots
 
 # Chrome pictures keep the full tab row and the complete open menu.
 crop() {
@@ -26,7 +21,7 @@ crop() {
 }
 crop card 0 0 1240 700
 crop files 0 0 1240 700
-crop tree 0 0 1240 700
+crop column 0 0 1240 700
 crop forest 44 64
 crop palette 300 50
 crop start 300 100

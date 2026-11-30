@@ -5,7 +5,6 @@ use crate::browser::VisitId;
 pub(super) struct PinSlots {
     pub playing: Vec<VisitId>,
     pub unread_mail: Option<u32>,
-    pub zoom: bool,
 }
 
 const ICON: usize = 28;
@@ -33,15 +32,13 @@ impl PinSlots {
         Self {
             playing,
             unread_mail: (!frame.mail.accounts.is_empty()).then(|| frame.mail.unread()),
-            zoom: here.is_some(),
         }
     }
 
     pub(super) fn reserved_width(&self, compact: bool) -> usize {
         if compact {
-            let count = usize::from(!self.playing.is_empty())
-                + usize::from(self.unread_mail.is_some())
-                + usize::from(self.zoom);
+            let count =
+                usize::from(!self.playing.is_empty()) + usize::from(self.unread_mail.is_some());
             return count * COMPACT + count.saturating_sub(1) * COMPACT_GAP + GAP;
         }
         let playing = match self.playing.len() {
@@ -54,7 +51,7 @@ impl PinSlots {
             Some(0) => ICON + GAP,
             Some(n) => MAIL_COUNTED + DIGIT * (n.ilog10() as usize + 1) + GAP,
         };
-        playing + mail + usize::from(self.zoom) * (ICON + GAP)
+        playing + mail
     }
 }
 

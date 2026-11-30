@@ -9,7 +9,6 @@ pub(super) enum EscapeSurface {
     Reader,
     Palette,
     Popover,
-    TreeFilters,
     Overlay,
     Start,
 }
@@ -22,7 +21,6 @@ impl EscapeSurface {
             Self::Reader => "reader",
             Self::Palette => "palette",
             Self::Popover => "popover",
-            Self::TreeFilters => "treeFilters",
             Self::Overlay => "overlay",
             Self::Start => "start",
         }
@@ -35,7 +33,6 @@ impl EscapeSurface {
             Self::Reader,
             Self::Palette,
             Self::Popover,
-            Self::TreeFilters,
             Self::Overlay,
             Self::Start,
         ]

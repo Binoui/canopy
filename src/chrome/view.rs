@@ -11,11 +11,10 @@ use serde_json::{json, Value};
 use super::{
     column::ColumnTree,
     days::{Calendar, Civil, LocalCalendar},
-    graph::{self, EdgeKind},
+    graph,
     palette::{Group, PaletteItem},
     start,
     strip::{Previous, Strip},
-    tree_view,
     waiting::WaitState,
     ChromeFrame, PageFile,
 };
@@ -59,7 +58,6 @@ pub(crate) fn frame(
     frame: &ChromeFrame,
     suggested: &[crate::suggest::Suggestion],
     layout: WindowLayout,
-    workbench: &tree_view::Workbench,
     surfaces: Surfaces,
 ) -> Value {
     let forest = &frame.forest;
@@ -146,7 +144,6 @@ pub(crate) fn frame(
         "visits": visits,
         "strip": strip(frame, layout),
         "column": column_value(frame, ColumnTree::of(frame).as_ref()),
-        "treeView": tree_view_value(forest, workbench, layout),
         "files": files_value(&frame.files),
         "captureEnabled": frame.capture_enabled,
         "blocking": {
@@ -202,63 +199,6 @@ pub(super) fn layout_value(layout: WindowLayout, stamp: LayoutStamp) -> Value {
     })
 }
 
-pub(crate) fn tree_view_value(
-    forest: &ForestProjection,
-    state: &tree_view::Workbench,
-    layout: WindowLayout,
-) -> Value {
-    let Some(view) = tree_view::workbench(forest, state) else {
-        return Value::Null;
-    };
-    let current_tree = forest.current().and_then(|id| forest.tree_of(id));
-    let Some(tree) = forest.trees().iter().find(|t| Some(t.id) == current_tree) else {
-        return Value::Null;
-    };
-    json!({
-        "title": tree.title,
-        "query": state.query, "waitingOnly": state.waiting_only,
-        "overflows": view.width > f64::from(layout.window().width) || view.height > f64::from(layout.content().height) - 42. - 48.,
-        "detail": format!("{} · {} waiting", plural(tree.page_count, "page"), tree.dot_count),
-        "width": view.width, "height": view.height,
-        "tiles": view.tiles.iter().map(|t| json!({"id": t.id.to_string(), "x": t.rect.x, "y": t.rect.y, "w": t.rect.w, "s": t.rect.s, "path": t.on_path})).collect::<Vec<_>>(),
-        "edges": view.edges.iter().map(|e| json!({"from": e.from.to_string(), "to": e.to.to_string(), "kind": match e.kind { EdgeKind::Path => "path", EdgeKind::Pending => "pending", EdgeKind::Plain => "plain" }, "c": e.curve})).collect::<Vec<_>>(),
-        "rows": view.rows.iter().map(|r| {
-            let visit = forest.visit(r.id).unwrap();
-            let settled = visit.branch_settled_at.is_some();
-            let folded = state.query.is_empty() && !state.waiting_only && state.folded(forest, r.id);
-            let short_name = graph::short_name(forest, r.id);
-            let siblings = forest.siblings(r.id);
-            let related = siblings.iter().filter(|&&id| id != r.id).map(|&id| graph::short_name(forest, id))
-                .max_by_key(|other| short_name.chars().zip(other.chars()).take_while(|(a, b)| a == b).count());
-            let tile_title = related.map_or_else(|| short_name.clone(), |other| {
-                let distinct = graph::distinct_name(&short_name, &other);
-                if distinct != short_name { return distinct; }
-                let common = short_name.chars().zip(other.chars()).take_while(|(a, b)| a == b).filter(|(c, _)| c.is_whitespace()).count();
-                if common == 0 { return short_name.clone(); }
-                let words: Vec<_> = short_name.split_whitespace().collect();
-                if words.len() <= 3 { return short_name.clone(); }
-                format!("…{}", words[words.len()-3..].join(" "))
-            });
-            let branch = !forest.children(r.id).is_empty();
-            let mut waiting = 0;
-            let mut stack = if folded { vec![r.id] } else { Vec::new() };
-            while let Some(id) = stack.pop() {
-                let v = forest.visit(id).unwrap();
-                waiting += usize::from(forest.dot(id).is_some()
-                    || (settled && v.state == VisitState::Queued && v.dismissed_at.is_none()));
-                stack.extend(forest.children(id));
-            }
-            json!({"id": r.id.to_string(), "depth": r.depth, "level": forest.path(r.id).len(), "path": r.on_path,
-                "title": if folded && settled { format!("{} pages put away", forest.descendant_count(r.id).unwrap_or(0) + 1) } else { short_name },
-                "tileTitle": if folded && settled { format!("{} pages put away", forest.descendant_count(r.id).unwrap_or(0) + 1) } else { tile_title },
-                "branch": branch, "folded": folded,
-                "summary": if folded && settled { format!(" · {waiting} waiting") }
-                    else if folded && branch { format!("{} pages · {} waiting", forest.descendant_count(r.id).unwrap_or(0) + 1, waiting) }
-                    else if settled { "put away".to_owned() } else { String::new() }})
-        }).collect::<Vec<_>>(),
-    })
-}
-
 /// Pages playing sound, the one shown most recently first.
 pub(crate) fn strip(frame: &ChromeFrame, layout: WindowLayout) -> Value {
     let strip = Strip::of(frame);
@@ -304,7 +244,6 @@ pub(crate) fn strip(frame: &ChromeFrame, layout: WindowLayout) -> Value {
         "pins": {
             "playing": strip.pins.playing.iter().copied().map(id).collect::<Vec<_>>(),
             "unreadMail": strip.pins.unread_mail,
-            "zoom": strip.pins.zoom,
         },
         "pages": pages,
     })
@@ -408,7 +347,7 @@ fn files_value(files: &[PageFile]) -> Value {
             "id": download.id,
             "name": download.name(),
             "detail": detail,
-            "folder": folder,
+                "folder": folder,
             "missing": file.missing,
         });
         if let Value::Array(entries) = pages
@@ -491,16 +430,6 @@ pub(super) fn visit_value(
             "citation": forest.citation_parent_matches(visit.id),
         })
     });
-    let detail = visit
-        .source
-        .as_ref()
-        .map(|source| source.link_text.as_str())
-        .filter(|text| !text.is_empty())
-        .unwrap_or(if wait == Some(WaitState::Loaded) {
-            "loaded"
-        } else {
-            ""
-        });
     json!({
         "id": visit.id.to_string(),
         "parent": visit.parent.map(|id| id.to_string()),
@@ -508,16 +437,12 @@ pub(super) fn visit_value(
         "label": visit.label(),
         "shortName": graph::short_name(forest, visit.id),
         "name": format!("{}{}", visit.label(), a11y_state),
-        "a11yState": a11y_state,
         "site": site_line(visit),
         "dot": dot_name,
-        "dismissed": visit.dismissed_at.is_some(),
-        "stub": if visit.branch_settled_at.is_some() { format!("{} pages put away", forest.descendant_count(visit.id).unwrap_or(0)+1) } else { String::new() },
         "nodeMenu": node_menu(forest, visit),
         "loaded": dot_loaded,
         "live": live.contains(&visit.id),
         "playing": playing.contains(&visit.id),
-        "detail": detail,
         "when": match wait { Some(WaitState::NotLoaded) => String::new(), Some(WaitState::Loaded) => "loaded".into(), None => ago(visit.opened_at.unwrap_or(visit.created_at)) },
         "source": source,
     })
@@ -701,7 +626,6 @@ pub(crate) fn captures(captures: &[Capture]) -> Value {
     )
 }
 
-/// The current-page pill fits its title or site line, whichever is wider, plus the dot.
 pub(super) fn text_width(text: &str, size: f64, em: f64) -> f64 {
     text.chars().count() as f64 * size * em
 }
@@ -844,49 +768,6 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_carries_the_current_tree_view() {
-        let (forest, _) = chain();
-        let view = tree_view_value(
-            &forest,
-            &tree_view::Workbench::default(),
-            crate::ui::standalone_layout(820, 800),
-        );
-        assert_eq!(view["detail"], "3 pages · 1 waiting");
-        assert_eq!(view["tiles"].as_array().unwrap().len(), 3);
-        let fits = view["height"].as_f64().unwrap() + 42. + 52. + 42. + 48.;
-        assert_eq!(
-            tree_view_value(
-                &forest,
-                &tree_view::Workbench::default(),
-                crate::ui::standalone_layout(820, fits.ceil() as i32)
-            )["overflows"],
-            false
-        );
-        assert_eq!(
-            tree_view_value(
-                &forest,
-                &tree_view::Workbench::default(),
-                crate::ui::standalone_layout(820, fits.ceil() as i32 - 1)
-            )["overflows"],
-            true
-        );
-        let empty = ForestProjection::from_snapshot(
-            Snapshot {
-                visits: vec![],
-                current: None,
-            },
-            vec![],
-        )
-        .unwrap();
-        assert!(tree_view_value(
-            &empty,
-            &tree_view::Workbench::default(),
-            crate::ui::standalone_layout(820, 800)
-        )
-        .is_null());
-    }
-
-    #[test]
     fn closed_surfaces_omit_history_and_open_surfaces_include_their_pages() {
         let dir = tempfile::tempdir().unwrap();
         let mut browser = crate::browser::Browser::open(&dir.path().join("db")).unwrap();
@@ -932,7 +813,6 @@ mod tests {
             &frame,
             &[],
             crate::ui::standalone_layout(1240, 800),
-            &tree_view::Workbench::default(),
             Surfaces::default(),
         );
         assert!(closed["forest"].is_null());
@@ -942,7 +822,6 @@ mod tests {
             &frame,
             &[],
             crate::ui::standalone_layout(1240, 800),
-            &tree_view::Workbench::default(),
             Surfaces {
                 palette: Some(roots[1]),
                 ..Surfaces::default()
@@ -953,7 +832,6 @@ mod tests {
             &frame,
             &[],
             crate::ui::standalone_layout(1240, 800),
-            &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
                 palette: None,
@@ -989,37 +867,35 @@ mod tests {
             &frame,
             &[],
             crate::ui::standalone_layout(800, 800),
-            &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
                 palette: None,
             },
         );
         assert_eq!(value["visits"][ids[2].to_string()]["when"], "");
-        assert_eq!(
-            value["visits"][ids[2].to_string()]["a11yState"],
-            ", waiting"
-        );
+        assert!(value["visits"][ids[2].to_string()]["name"]
+            .as_str()
+            .unwrap()
+            .ends_with(", waiting"));
         frame.live.insert(ids[0]);
         frame.loaded.extend(ids.iter().copied());
         let value = super::frame(
             &frame,
             &[],
             crate::ui::standalone_layout(800, 800),
-            &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
                 palette: None,
             },
         );
-        assert_eq!(
-            value["visits"][ids[2].to_string()]["a11yState"],
-            ", waiting, loaded"
-        );
-        assert_eq!(
-            value["visits"][ids[0].to_string()]["a11yState"],
-            ", still open"
-        );
+        assert!(value["visits"][ids[2].to_string()]["name"]
+            .as_str()
+            .unwrap()
+            .ends_with(", waiting, loaded"));
+        assert!(value["visits"][ids[0].to_string()]["name"]
+            .as_str()
+            .unwrap()
+            .ends_with(", still open"));
         assert!(!value.to_string().to_lowercase().contains("memory"));
         assert_eq!(value["strip"], strip_at(&frame, 800.));
         assert_eq!(value["visits"][ids[2].to_string()]["loaded"], true);
@@ -1028,34 +904,6 @@ mod tests {
         assert_eq!(value["visits"][ids[0].to_string()]["loaded"], false);
         assert_eq!(value["visits"][ids[0].to_string()]["dot"], Value::Null);
         assert_ne!(value["visits"][ids[0].to_string()]["when"], "loaded");
-    }
-
-    #[test]
-    fn waiting_detail_uses_link_text_then_loaded_or_nothing() {
-        let (forest, ids) = chain();
-        let mut visit = forest.visit(ids[2]).unwrap().clone();
-        let loaded = HashSet::from([visit.id]);
-        let empty = HashSet::new();
-        assert_eq!(
-            visit_value(&forest, &visit, &empty, &empty, &empty)["detail"],
-            ""
-        );
-        assert_eq!(
-            visit_value(&forest, &visit, &loaded, &empty, &empty)["detail"],
-            "loaded"
-        );
-        visit.source = Some(crate::browser::SourceContext {
-            page_url: visit.url.clone(),
-            citation_url: None,
-            link_text: "Why this link matters".into(),
-            excerpt: String::new(),
-        });
-        for state in [&empty, &loaded] {
-            assert_eq!(
-                visit_value(&forest, &visit, state, &empty, &empty)["detail"],
-                "Why this link matters"
-            );
-        }
     }
 
     #[test]
@@ -1108,7 +956,6 @@ mod tests {
             &frame,
             &[],
             crate::ui::standalone_layout(1240, 800),
-            &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
                 palette: None,
@@ -1146,7 +993,6 @@ mod tests {
             &frame,
             &[],
             crate::ui::standalone_layout(1240, 800),
-            &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
                 palette: None,
@@ -1164,7 +1010,6 @@ mod tests {
             &frame,
             &[],
             crate::ui::standalone_layout(1240, 800),
-            &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
                 palette: None,
@@ -1241,7 +1086,6 @@ mod tests {
             &frame,
             &[],
             crate::ui::standalone_layout(1240, 800),
-            &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
                 palette: None,
@@ -1285,7 +1129,7 @@ mod tests {
     }
 
     #[test]
-    fn inactive_pages_agree_in_counts_menus_strip_palette_and_zoomed_tree() {
+    fn inactive_pages_stay_out_of_the_waiting_count_strip_and_palette() {
         let (original, ids) = chain();
         let mut visits: Vec<_> = ids
             .iter()
@@ -1296,7 +1140,6 @@ mod tests {
         dismissed.id = ulid::Ulid::new().to_string().parse().unwrap();
         dismissed.parent = Some(ids[0]);
         dismissed.dismissed_at = Some(100);
-        let skipped = dismissed.id;
         visits.push(dismissed);
         let forest = ForestProjection::from_snapshot(
             Snapshot {
@@ -1340,7 +1183,6 @@ mod tests {
             &frame,
             &[],
             crate::ui::standalone_layout(800, 800),
-            &tree_view::Workbench::default(),
             Surfaces {
                 start: true,
                 palette: None,
@@ -1348,17 +1190,6 @@ mod tests {
         );
         assert_eq!(value["visits"][ids[2].to_string()]["dot"], Value::Null);
         assert_eq!(value["visits"][ids[2].to_string()]["loaded"], false);
-        assert_eq!(value["visits"][skipped.to_string()]["dismissed"], true);
-        assert_eq!(
-            value["visits"][ids[1].to_string()]["stub"],
-            "2 pages put away"
-        );
-        assert_eq!(value["treeView"]["tiles"].as_array().unwrap().len(), 3);
-        assert!(!value["treeView"]["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["id"] == ids[2].to_string()));
         assert_eq!(value["strip"]["later"]["below"], json!([]));
         assert_eq!(value["strip"]["later"]["elsewhere"], json!([]));
         let scope = super::super::PaletteScope::NewTree;

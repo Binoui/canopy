@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context, Result};
 use canopy::{
     address::web_url,
-    browser::{NavigationTarget, VisitId},
+    browser::{Move, NavigationTarget, Slot, TreeId, VisitId},
     ui::Ui,
 };
 use gtk::prelude::*;
@@ -49,7 +49,7 @@ fn main() -> Result<()> {
         .context("data manager")?
         .set_network_proxy_settings(webkit2gtk::NetworkProxyMode::Custom, Some(&mut settings));
     let film = Film::new(&format!("{folder}/fork"))?;
-    build(&ui, &film)?;
+    let shelf = build(&ui, &film)?;
     for theme in ["dark", "light"] {
         chrome(&ui, &format!("(intent('theme', {{mode:'{theme}'}}), true)"))?;
         wait("theme", || {
@@ -76,16 +76,12 @@ fn main() -> Result<()> {
         shot("files")?;
         key("Escape")?;
         rest(&ui)?;
-        click_chrome(&ui, "#zoom-pin")?;
-        wait("tree view", || visible(&ui, "#tree-sheet"))?;
-        chrome(&ui, "(setTreeSide('list'), true)")?;
-        let row = format!("#tree-list [data-id='{thread}']");
-        hover_chrome(&ui, &row)?;
-        xdo(&["click", "3"])?;
-        wait("node menu", || visible(&ui, "#popover [data-node-action]"))?;
+        key("ctrl+shift+e")?;
+        wait("current page focused in the column", || {
+            chrome_focused(&ui, "#tree-column [aria-current=page]")
+        })?;
         pump(400);
-        shot("tree")?;
-        key("Escape")?;
+        shot("column")?;
         key("Escape")?;
         key("ctrl+e")?;
         wait("forest", || visible(&ui, "#forest"))?;
@@ -98,11 +94,26 @@ fn main() -> Result<()> {
         pump(700);
         shot("palette")?;
         key("Escape")?;
+    }
+    for tree in shelf {
+        ui.pages.place_tree(tree, Move::Shelf(Slot::End))?;
+    }
+    for theme in ["dark", "light"] {
+        chrome(&ui, &format!("(intent('theme', {{mode:'{theme}'}}), true)"))?;
+        wait("start theme", || {
+            chrome(&ui, "canopy.state().dark").is_ok_and(|v| v == (theme == "dark"))
+        })?;
         key("ctrl+t")?;
         wait("new-tree page", || visible(&ui, "#start"))?;
+        if visible(&ui, "#trees-help-dismiss") {
+            click_chrome(&ui, "#trees-help-dismiss")?;
+        }
+        wait("saved tree miniatures", || {
+            visible(&ui, "#start .tree-card .mt-node")
+        })?;
         rest(&ui)?;
         pump(500);
-        shot("start")?;
+        save_window(&ui, &format!("{folder}/start-{theme}.png"))?;
         key("Escape")?;
         pump(200);
     }
@@ -110,11 +121,10 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Parks the pointer over the page and waits for the strip to close.
 fn rest(ui: &Ui) -> Result<()> {
     let (x, y) = page_point(ui, 900, 640)?;
     move_to(x, y)?;
-    wait("strip closed", || strip_height(ui) == 52)?;
+    wait("strip ready", || strip_height(ui) == 52)?;
     pump(350);
     Ok(())
 }
@@ -153,7 +163,7 @@ fn download(ui: &Ui, link: &str) -> Result<()> {
     Ok(())
 }
 
-fn name_tree(ui: &Ui, root: VisitId, name: &str, pin: bool) -> Result<()> {
+fn name_tree(ui: &Ui, root: VisitId, name: &str, pin: bool) -> Result<TreeId> {
     let tree = ui
         .pages
         .read(|b| b.tree_states())?
@@ -166,15 +176,15 @@ fn name_tree(ui: &Ui, root: VisitId, name: &str, pin: bool) -> Result<()> {
         ui.pages
             .place_tree(tree, canopy::browser::Move::Pin(true))?;
     }
-    Ok(())
+    Ok(tree)
 }
 
 /// Browses the made-up sites the way a person would: three trees, forks, waiting pages, files.
-fn build(ui: &Ui, film: &Film) -> Result<()> {
+fn build(ui: &Ui, film: &Film) -> Result<[TreeId; 2]> {
     go(ui, "http://ferrous.example/book/iterators", None)?;
     let rust = current(ui)?;
     go(ui, "http://ferrous.example/book/closures", Some(rust))?;
-    name_tree(ui, rust, "Iterators", true)?;
+    let rust = name_tree(ui, rust, "Iterators", true)?;
 
     go(ui, "http://slowrail.example/routes/tokyo-kyoto", None)?;
     let trip = current(ui)?;
@@ -195,7 +205,7 @@ fn build(ui: &Ui, film: &Film) -> Result<()> {
         "http://templegardens.example/kyoto/omiya-bonsai",
         Some(gardens),
     )?;
-    name_tree(ui, trip, "Kyoto in November", true)?;
+    let trip = name_tree(ui, trip, "Kyoto in November", true)?;
 
     go(ui, "http://bonsaiwiki.example/wiki/Repotting", None)?;
     let root = current(ui)?;
@@ -243,7 +253,13 @@ fn build(ui: &Ui, film: &Film) -> Result<()> {
     film.hold(ui, 1300)?;
     let (x, y) = chrome_point(ui, &node(thread))?;
     film.glide(ui, x, y)?;
-    film.hold(ui, 2600)?;
+    film.hold(ui, 1400)?;
+    key("ctrl+shift+e")?;
+    wait("film shows the current row in the column", || {
+        chrome_focused(ui, "#tree-column [aria-current=page]")
+    })?;
+    film.hold(ui, 1600)?;
+    key("Escape")?;
     rest(ui)?;
     eval(ui, "document.getElementById('calendar').scrollIntoView({block:'center'}); JSON.stringify(true)")?;
     pump(100);
@@ -268,7 +284,7 @@ fn build(ui: &Ui, film: &Film) -> Result<()> {
         ui.pages.bookmark(&web_url(address)?, title)?;
     }
     wait("toasts gone", || !visible(ui, "#toast"))?;
-    Ok(())
+    Ok([rust, trip])
 }
 
 /// Loads `address` as a new tree, or under `parent`, and waits for it.

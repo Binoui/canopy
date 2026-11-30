@@ -110,15 +110,10 @@ fn main() -> Result<()> {
         chrome(&ui, "canopy.state().overlay")?,
         serde_json::Value::Null
     );
-    assert!(!visible(&ui, "#zoom-pin"));
     ui.pages
         .selected_page()
         .navigate(web_url(&format!("{base}/source"))?, NavigationTarget::Root)?;
     loaded(&ui, "/source")?;
-    click_chrome(&ui, "#zoom-pin")?;
-    wait("zero-waiting sheet", || visible(&ui, "#tree-sheet"))?;
-    assert_eq!(text(&ui, "#tree-detail"), "1 page · 0 waiting");
-    key("Escape")?;
     prove_delivery(&ui)?;
     key("F6")?;
     assert!(!visible(&ui, ".strip-later"));
@@ -222,17 +217,6 @@ fn main() -> Result<()> {
     println!("PASS Later icons and the hidden count fit across five window widths.");
     ui.window.resize(1240, 800);
     pump(400);
-    click_chrome(&ui, "#zoom-pin")?;
-    wait("sheet from resting chrome", || visible(&ui, "#tree-sheet"))?;
-    assert_eq!(chrome(&ui, "S.treeSide")?, "list");
-    assert_eq!(chrome(&ui, "(() => {const a=document.querySelector('.tree-row[aria-current=page]').getBoundingClientRect(),b=$('tree-list').getBoundingClientRect();return a.top >= b.top && a.bottom <= b.bottom;})()")?, true);
-    chrome(&ui, "(setTreeSide('tree'), true)")?;
-    wait("current tile revealed", || {
-        chrome(&ui, "(() => {const a=document.querySelector('.tree-tile[aria-current=page]').getBoundingClientRect(),b=$('tree-board').getBoundingClientRect();return $('tree-board').scrollHeight > $('tree-board').clientHeight && a.left >= b.left && a.right <= b.right && a.top >= b.top && a.bottom <= b.bottom;})()").is_ok_and(|v| v == true)
-    })?;
-    println!("PASS first sheet open selects List for a tall tree and reveals the current page on both sides.");
-    key("Escape")?;
-    prove_tree_sheet(&ui)?;
     click_chrome(&ui, "[data-key=more-later]")?;
     wait("Later count focuses the current column row", || {
         chrome_focused(&ui, "#tree-column [aria-current=page]")
@@ -321,10 +305,7 @@ fn main() -> Result<()> {
         read.push(next);
     }
     assert!(!visible(&ui, ".strip-later"));
-    assert_eq!(
-        chrome(&ui, "canopy.state().pins")?,
-        serde_json::json!(["zoom"])
-    );
+    assert_eq!(chrome(&ui, "canopy.state().pins")?, serde_json::json!([]));
     switch_read_pages(&ui, &read)?;
     dismiss_tabs(&ui, &base)?;
     for theme in ["dark", "light"] {
@@ -334,8 +315,7 @@ fn main() -> Result<()> {
         )?;
         shots(&ui, &format!("{theme}-empty"))?;
     }
-    println!("PASS counter hides and only the zoom pin reserves room at zero; empty shortcut shows toast.");
-    small_tree_shots(&ui, &base)?;
+    println!("PASS Later and unused pins leave the strip empty of waiting UI; the empty shortcut shows a toast.");
     ui.window.close();
     rebound_filmstrip(&base)?;
     kept_tab_survives_restart(&base)?;
@@ -776,8 +756,6 @@ fn activated(ui: &Ui, id: &str) -> Result<()> {
     Ok(())
 }
 fn room_check(ui: &Ui) -> Result<()> {
-    let (x, _, width, _) = rect(ui, "#zoom-pin")?;
-    assert!(x + width <= f64::from(ui.window.allocated_width()) - 7.5);
     assert_eq!(
         chrome(
             ui,
@@ -835,146 +813,6 @@ fn prove_delivery(ui: &Ui) -> Result<()> {
             key("Escape")?;
         }
     }
-    Ok(())
-}
-
-fn prove_tree_sheet(ui: &Ui) -> Result<()> {
-    let original = ui.snapshot()?.current.unwrap();
-    let pin = rect(ui, "#zoom-pin")?;
-    assert!(pin.0 + pin.2 <= f64::from(ui.window.allocated_width()) - 7.5);
-    key("ctrl+t")?;
-    click_chrome(ui, "#zoom-pin")?;
-    wait("tree sheet from start", || visible(ui, "#tree-sheet"))?;
-    assert_eq!(chrome(ui, "canopy.state().surface")?, "reading");
-    assert_eq!(chrome(ui, "canopy.state().overlay")?, "tree");
-    assert_eq!(rect(ui, "#zoom-pin")?, pin);
-    assert!(visible(ui, "#zoom-pin[aria-pressed=true]"));
-    assert_eq!(rect(ui, ".sheet-box")?.1, 42.);
-    assert!(rect(ui, ".sheet-box")?.3 > 52.);
-    let input = chrome_input(ui);
-    assert_eq!(input.input, vec![input.allocation]);
-    assert_eq!(input.allocation.height, ui.window.allocated_height());
-    assert!(visible(ui, "#tree-sheet > .scrim"));
-    assert!(chrome(ui, "document.querySelector('#tree-title').textContent === S.frame.treeView.title && document.querySelector('#tree-detail').textContent === S.frame.treeView.detail")? == true);
-    assert!(chrome(ui, "document.querySelectorAll('.tree-tile').length === S.frame.treeView.tiles.length && document.querySelectorAll('.tree-tile[aria-current=page]').length === 1 && !!document.querySelector('.tree-tile.pending .pending-dot')")? == true);
-    assert!(chrome(ui, "(() => {const a=document.querySelector('.tree-tile[aria-current=page]').getBoundingClientRect(),b=document.querySelector('#tree-board').getBoundingClientRect();return a.left>=b.left && a.right<=b.right && a.top>=b.top && a.bottom<=b.bottom})()")? == true);
-    hover_chrome(ui, ".sheet-head")?;
-    pump(400);
-    assert_eq!(strip_height(ui), 52);
-    assert!(!visible(ui, "#strip-preview"));
-    for theme in ["dark", "light"] {
-        chrome(ui, &format!("(intent('theme', {{mode:'{theme}'}}), true)"))?;
-        wait("sheet theme", || {
-            chrome(ui, "canopy.state().dark").is_ok_and(|v| v == (theme == "dark"))
-        })?;
-        chrome(ui, "(setTreeSide('tree'), true)")?;
-        pump(100);
-        tree_shot(ui, &format!("tall-{theme}-tree"))?;
-        click_chrome(ui, "[data-side=list]")?;
-        assert!(chrome(ui, "document.querySelectorAll('.tree-row').length === S.frame.treeView.rows.length && !!document.querySelector('.tree-row[aria-current=page]') && [...document.querySelectorAll('.tree-row.pending')].every(r=>r.querySelector('.menu-detail').textContent === S.frame.visits[r.dataset.id].detail)")? == true);
-        assert!(chrome(ui, "document.querySelector('#tree-list').scrollHeight > document.querySelector('#tree-list').clientHeight")? == true);
-        tree_shot(ui, &format!("tall-{theme}-list"))?;
-    }
-    key("Escape")?;
-    wait("sheet escape", || !visible(ui, "#tree-sheet"))?;
-    click_chrome(ui, "#zoom-pin")?;
-    wait("remember list", || visible(ui, "#tree-list"))?;
-    assert_eq!(chrome(ui, "canopy.state().treeSide")?, "list");
-    click_chrome(ui, "#zoom-pin")?;
-    wait("sheet button toggles closed", || {
-        !visible(ui, "#tree-sheet")
-    })?;
-    click_chrome(ui, "#zoom-pin")?;
-    wait("sheet button opens", || visible(ui, "#tree-sheet"))?;
-    click_chrome(ui, "#zoom-pin")?;
-    wait("sheet button closes", || !visible(ui, "#tree-sheet"))?;
-    click_chrome(ui, "#zoom-pin")?;
-    wait("sheet for scrim", || visible(ui, "#tree-sheet"))?;
-    let (x, y) = chrome_point(ui, "#tree-sheet > .scrim")?;
-    let (_, top, _, h) = rect(ui, ".sheet-box")?;
-    click_at(x, y.max((top + h + 20.) as i32))?;
-    wait("sheet scrim closes", || !visible(ui, "#tree-sheet"))?;
-    click_chrome(ui, "#zoom-pin")?;
-    click_chrome(ui, "[data-side=tree]")?;
-    click_chrome(ui, ".tree-tile[aria-current=page]")?;
-    wait("current tile closes", || !visible(ui, "#tree-sheet"))?;
-    let target = chrome(ui, "S.frame.treeView.rows[0].id")?
-        .as_str()
-        .unwrap()
-        .to_owned();
-    click_chrome(ui, "#zoom-pin")?;
-    click_chrome(ui, "[data-side=list]")?;
-    chrome(
-        ui,
-        "(document.querySelector('#tree-list').scrollTop=0,true)",
-    )?;
-    click_chrome(ui, &format!(".tree-row[data-id='{target}']"))?;
-    wait("list opens selected page", || {
-        ui.snapshot().unwrap().current.unwrap().to_string() == target && !visible(ui, "#tree-sheet")
-    })?;
-    ui.pages.selected_page().restore(original)?;
-    wait("restore sheet fixture", || {
-        ui.snapshot().unwrap().current == Some(original)
-            && !ui.pages.selected_page().native.is_loading()
-    })?;
-    println!("PASS tree sheet pins, header, marks, native scrolling, side memory, start-page shortcut, tile/list activation, all close paths and hover suppression.");
-    Ok(())
-}
-fn tree_shot(ui: &Ui, name: &str) -> Result<()> {
-    if let Ok(folder) = std::env::var("CANOPY_TREE_SHOTS") {
-        std::fs::create_dir_all(&folder)?;
-        save_window(ui, &format!("{folder}/{name}.png"))?;
-        let status = std::process::Command::new("import")
-            .args(["-window", "root", &format!("{folder}/{name}-composed.png")])
-            .status()?;
-        assert!(status.success());
-    }
-    Ok(())
-}
-
-fn small_tree_shots(ui: &Ui, base: &str) -> Result<()> {
-    ui.pages.selected_page().navigate(
-        web_url(&format!("{base}/sheet-root"))?,
-        NavigationTarget::Root,
-    )?;
-    loaded(ui, "/sheet-root")?;
-    let root = ui.snapshot()?.current.unwrap();
-    ui.pages.selected_page().navigate(
-        web_url(&format!("{base}/sheet-branch"))?,
-        NavigationTarget::ChildOf(root),
-    )?;
-    loaded(ui, "/sheet-branch")?;
-    queue(ui, "link0")?;
-    queue(ui, "link1")?;
-    let branch = ui.snapshot()?.current.unwrap();
-    ui.pages.selected_page().restore(root)?;
-    loaded(ui, "/sheet-root")?;
-    queue(ui, "link2")?;
-    ui.pages.go(canopy::pages::Go::Visit(branch))?;
-    loaded(ui, "/sheet-branch")?;
-    ui.pages.selected_page().navigate(
-        web_url(&format!("{base}/sheet-current"))?,
-        NavigationTarget::ChildOf(branch),
-    )?;
-    loaded(ui, "/sheet-current")?;
-    click_chrome(ui, "#zoom-pin")?;
-    wait("small screenshot sheet", || visible(ui, "#tree-sheet"))?;
-    wait("old toast gone", || !visible(ui, "#toast"))?;
-    for theme in ["dark", "light"] {
-        chrome(ui, &format!("(intent('theme', {{mode:'{theme}'}}), true)"))?;
-        wait("sheet theme", || {
-            chrome(ui, "canopy.state().dark").is_ok_and(|v| v == (theme == "dark"))
-        })?;
-        chrome(ui, "(setTreeSide('tree'), true)")?;
-        pump(100);
-        tree_shot(ui, &format!("{theme}-tree"))?;
-        click_chrome(ui, "[data-side=list]")?;
-        tree_shot(ui, &format!("{theme}-list"))?;
-    }
-    key("Escape")?;
-    println!(
-        "PASS screenshots use a short path, side branches at two path pages and waiting pages."
-    );
     Ok(())
 }
 

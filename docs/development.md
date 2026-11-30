@@ -70,7 +70,7 @@ Only `src/pages/engine/webkit/`, `src/chrome/` (the chrome's own WebKit view) an
 | `src/browser.rs`, `src/browser/` | The forest: visits, trees, bookmarks, history and saved text, in SQLite. The only writer of the database. |
 | `src/pages/` | The web views that show pages, one per live branch, and what Canopy reads from them. |
 | `src/pages/engine/` | The web engine behind the pages, in engine-neutral types: the shared profile (`Engine`), each view (`EngineView`), its events (`ViewEvent`) and the content rule store. WebKitGTK lives in `src/pages/engine/webkit/`. |
-| `src/chrome/` | The chrome, drawn in HTML over the page: tabs, strip, palette, cards, new-tree page, forest view. |
+| `src/chrome/` | The chrome, drawn in HTML over the page: tabs, strip, column, palette, cards, new-tree page, forest view. |
 | `src/ui/` | The window, the keyboard shortcuts and the glue between pages and chrome. |
 | `src/suggest.rs`, `src/naming.rs` | Suggestions from your history, and automatic tree names. |
 | `src/logins.rs`, `src/login_helper.rs`, `helpers/` | The login vault, and the helpers that reach a password manager. |

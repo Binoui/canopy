@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 
 use super::{
-    tree_view::{self, Fit},
+    miniature::{self, Fit},
     ChromeFrame,
 };
 
@@ -261,7 +261,7 @@ pub(super) fn chip(
                 "tree",
                 t.title.clone(),
                 format!("{}\n{}", t.title, forest.visit(tree.root()).unwrap().url),
-                json!({"mini":super::tree_card::mini_value(forest, &tree_view::miniature(forest,t,Fit::CHIP))}),
+                json!({"mini":super::tree_card::mini_value(forest, &miniature::miniature(forest,t,Fit::CHIP))}),
             )
         }
         Suggestion::Path { first, second, .. } => (
@@ -311,6 +311,12 @@ pub(super) fn help(keys: &crate::shortcuts::Presentation) -> Value {
 
     let switch = keys.text(CommandId::Switch);
     let undo = keys.text(CommandId::UndoSettle);
+    let show_tree = keys.text(CommandId::ShowTree);
+    let column = if show_tree.is_empty() {
+        "The column on the left shows the whole tree.".to_owned()
+    } else {
+        format!("The column on the left shows the whole tree. {show_tree} focuses the current page there.")
+    };
     let mut waiting =
         "Middle-click a link to add it to Later. Press Later on the current tab to keep that page too.".to_owned();
     if !switch.is_empty() {
@@ -329,15 +335,16 @@ pub(super) fn help(keys: &crate::shortcuts::Presentation) -> Value {
     json!({
         "title": "How trees work",
         "lines": [
-            {"mark": "tree", "text": "Every link you follow grows the tree. The strip shows where Back and Forward go."},
+            {"mark": "tree", "text": "Each link you follow grows the tree. The strip shows Previous, Current, Next, and Later."},
+            {"mark": "column", "text": column},
             {"mark": "waiting", "text": waiting},
-            {"mark": "menu", "text": "Hover over a tab for a preview. Right-click a page to dismiss it, settle its branch, or move it to another tree."},
+            {"mark": "menu", "text": "Hover over a tab for a preview. Right-click a page to dismiss it, put its branch away, or move it to another tree."},
             {"mark": "settle", "text": settle}
         ],
         "legend": [
             [{"mark": "unread", "text": "to visit later"}],
             [{"mark": "waiting", "text": "to visit later, not in memory"}],
-            [{"mark": "live", "text": "still open in the tree view"}]
+            [{"mark": "live", "text": "still open"}]
         ]
     })
 }
