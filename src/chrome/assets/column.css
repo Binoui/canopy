@@ -73,7 +73,9 @@
   text-align: start;
   cursor: pointer;
 }
-.column-page:focus-visible, .column-fold:focus-visible { outline-offset: -2px; }
+.column-page:focus-visible,
+#tree-column[data-keyboard-focus] .column-page:focus { outline: 2px solid var(--text); outline-offset: -2px; }
+.column-fold:focus-visible { outline-offset: -2px; }
 .column-page.dotted { color: var(--text); }
 .column-row:not([data-path]) .column-page:not(.dotted) .fav { opacity: .75; }
 .column-page .fav img { -webkit-user-drag: none; }
@@ -133,6 +135,13 @@
 .column-file-mark .icon { width: 8px; height: 8px; }
 #tree-column[data-placement="rail"] :is(.column-name, .column-heading span, .column-fold, .column-guide) { display: none; }
 #tree-column[data-placement="rail"] .column-page { justify-content: center; padding: 0; }
+.column-closed-folder, #tree-column[data-placement="rail"] .column-closed .fav { display: none; }
+#tree-column[data-placement="rail"] .column-closed-folder {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
 #tree-column[data-placement="rail"] .column-row:has(.column-fold) .fav { box-shadow: 3px 3px 0 -1px var(--line); }
 
 .column-heading button {
@@ -144,6 +153,26 @@
 }
 .column-heading button:hover:not(:disabled) { color: var(--text); background: var(--hover); }
 .column-heading button:disabled { opacity: .5; cursor: default; }
+:root:not(.dark) .column-tidy:disabled { opacity: .85; }
+#column-tidy-preview {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: 34px;
+  inset-inline-end: 10px;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--tile);
+  font-size: 11px;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+.column-heading:has(.column-tidy:is(:hover, :focus-visible)) + #column-tidy-preview {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity .1s .45s;
+}
 .column-away-all { margin-inline-start: auto; }
 .column-away-all[hidden] + .column-tidy { margin-inline-start: auto; }
 .column-away, .column-closed { color: var(--muted); }

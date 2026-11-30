@@ -5,6 +5,7 @@ use canopy::{
     ui::Ui,
 };
 use gtk::prelude::*;
+use serde_json::json;
 use std::{
     io::{Read, Write},
     net::TcpListener,
@@ -28,12 +29,18 @@ fn main() -> Result<()> {
             };
             let request = String::from_utf8_lossy(&request[..len]);
             let path = request.split_whitespace().nth(1).unwrap_or("/");
-            let title = path.trim_matches('/');
+            let title = match path {
+                "/parts" => "Part 1 · Part 2 · Part 3",
+                "/part-1" => "Reading notes for the long winter break · Part 1",
+                "/part-2" => "Reading notes for the long winter break · Part 2",
+                "/part-3" => "Reading notes for the long winter break · Part 3",
+                _ => path.trim_matches('/'),
+            };
             let links: String = (1..=9)
                 .map(|i| format!("<p><a id='later-{i}' href='/queued-{i}'>Later page {i}</a></p>"))
                 .collect();
             let body = format!("<!doctype html><title>{title}</title><h1>{title}</h1>{links}");
-            let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         }
     });
     let ui = Ui::new(directory.path())?;
@@ -53,6 +60,42 @@ fn main() -> Result<()> {
         })?;
         ui.snapshot()?.current.context("missing current page")
     };
+
+    let parts = go("parts", None)?;
+    for part in 1..=3 {
+        go(&format!("part-{part}"), Some(parts))?;
+        click_chrome(&ui, ".strip-keep")?;
+        wait("part is kept for later", || {
+            ui.snapshot()
+                .is_ok_and(|s| s.current_visit().is_some_and(|v| v.later_at.is_some()))
+        })?;
+    }
+    ui.window.resize(850, 800);
+    ui.pages.go(Go::Visit(parts))?;
+    wait("Next and two Later tabs are named at 850 px", || {
+        ui.window.allocated_width() == 850
+            && visible(&ui, ".strip-next .strip-name")
+            && chrome(
+                &ui,
+                "document.querySelectorAll('.strip-later .strip-name').length",
+            )
+            .is_ok_and(|count| count == 2)
+    })?;
+    let labels = chrome(
+        &ui,
+        "[...document.querySelectorAll('.strip-next .strip-name, .strip-later .strip-name')].map(el => el.textContent)",
+    )?;
+    anyhow::ensure!(
+        labels == json!(["3", "2", "1"]),
+        "Next and Later show the differing words at 850 px, got {labels}"
+    );
+    assert_eq!(
+        chrome(&ui, "[...document.querySelectorAll('.strip-next .strip-name, .strip-later .strip-name')].every(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth)")?,
+        true,
+        "the differing words fit without clipping"
+    );
+    println!("PASS Next and Later show the differing words without clipping at 850 px.");
+    ui.window.resize(1240, 800);
 
     let root = go("origin", None)?;
     wait("root strip", || {
@@ -171,7 +214,13 @@ fn main() -> Result<()> {
         move_to(x, y)?;
         xdo(&["click", "2"])?;
         wait("queued page stored", || {
-            ui.snapshot().is_ok_and(|s| s.visits.len() == 6 + i)
+            ui.snapshot().is_ok_and(|s| {
+                s.visits
+                    .iter()
+                    .filter(|v| v.parent == Some(other) && v.opened_at.is_none())
+                    .count()
+                    == i
+            })
         })?;
     }
     wait(

@@ -6,6 +6,7 @@ const CanopyColumn = {
     const size = heading.querySelector('b');
     const awayAll = heading.querySelector('.column-away-all');
     const tidy = heading.querySelector('.column-tidy');
+    const tidyPreview = root.querySelector('#column-tidy-preview');
     const viewport = root.querySelector('.column-rows');
     const openedBranches = new Set();
     const openedEarlier = new Set();
@@ -15,13 +16,13 @@ const CanopyColumn = {
     let pointerInside = false;
     let menuOpen = false;
     let currentIndex = -1;
-    let clickedCross = false;
+    let lastCrossPoint = null;
 
     heading.insertAdjacentHTML('afterbegin', icon('forest'));
 
     const foldDot = '<i class="pending-dot loaded column-fold-dot" aria-hidden="true"></i>';
 
-    function rowHtml(row) {
+    function rowHtml(row, name) {
       const indent = depth => Math.min(depth, 8);
       const guide = (kind, depth) => `<i class="column-guide ${kind}" data-key="${kind}-${depth}" style="--level:${indent(depth)}" aria-hidden="true"></i>`;
       const guides = row.through.map(depth => guide('through', depth)).join('')
@@ -56,6 +57,7 @@ const CanopyColumn = {
         ? `<button class="column-fold${row.dotted ? ' dotted' : ''}" data-key="fold" data-column-fold="${row.id}" aria-label="Show all ${row.count + 1} pages in this branch">+${row.count}</button>`
         : '';
       const closed = row.kind === 'putAway';
+      const folder = closed ? `<span class="column-closed-folder" aria-hidden="true">${icon('folder')}</span>` : '';
       const reopen = closed ? `<span class="column-reopen">${row.count ? `+${row.count} ` : ''}reopen</span>` : '';
       const drag = `data-drop-page="${row.page}" draggable="true" data-drag-source="${row.page}"`;
       const head = pages.get(row.id);
@@ -66,7 +68,7 @@ const CanopyColumn = {
         data-expected="${dismiss ? 'dismiss' : 'putAway'}" aria-label="${esc(closeLabel)}">${icon('close')}</button>`;
       return lead + `<button class="column-page${marked ? ' dotted' : ''}${closed ? ' column-closed' : ''}" data-key="page" data-column-page="${row.page}" ${menu} ${drag} tabindex="-1"
         aria-label="${esc(face.title)}, ${state}"${row.current ? ' aria-current="page"' : ''}>
-        ${pageIcon(face, row.dotted && !marked ? foldDot : '')}<span class="column-name">${esc(face.shortName)}</span>${reopen}
+        ${pageIcon(face, (row.dotted && !marked ? foldDot : '') + folder)}<span class="column-name">${esc(name)}</span>${reopen}
       </button>${fold}${cross}</div>`;
     }
 
@@ -77,7 +79,10 @@ const CanopyColumn = {
       awayAll.hidden = count === 0;
       awayAll.textContent = `${count} put away`;
       awayAll.setAttribute('aria-expanded', String(awayParents.length > 0 && awayParents.every(node => openedAway.has(node.id))));
-      tidy.disabled = !tree.canTidy;
+      const pages = tree.tidyPages;
+      tidy.disabled = pages === 0;
+      tidyPreview.textContent = tidy.disabled ? 'Nothing to put away'
+        : `Put away ${pages} ${pages === 1 ? 'page' : 'pages'}`;
     }
 
     const currentButton = () => viewport.querySelector('[aria-current="page"]');
@@ -102,7 +107,18 @@ const CanopyColumn = {
       const active = document.activeElement;
       const activeRow = active?.closest('[data-column-row]');
       const oldIndex = activeRow ? [...viewport.children].indexOf(activeRow) : -1;
-      patchChildren(viewport, rows.map(rowHtml).join(''));
+      const siblings = new Map();
+      for (const row of rows) {
+        if (row.kind === 'earlier' || row.kind === 'away') continue;
+        if (!siblings.has(row.parent)) siblings.set(row.parent, []);
+        siblings.get(row.parent).push(row);
+      }
+      const names = new Map();
+      for (const group of siblings.values()) {
+        const labels = pageNames(group.map(row => pages.get(row.page).face));
+        group.forEach((row, i) => names.set(row.id, labels[i]));
+      }
+      patchChildren(viewport, rows.map(row => rowHtml(row, names.get(row.id))).join(''));
       renderHeading();
       if (reveal || currentIndex !== nextIndex) scrollTo(currentButton());
       if (oldIndex >= 0 && document.activeElement !== active) {
@@ -127,8 +143,11 @@ const CanopyColumn = {
       if (!root.inert && !menuOpen) reportPresence(inside);
     }
     root.addEventListener('pointerenter', () => pointerPresence(true));
-    root.addEventListener('pointermove', event => { if (!event.buttons) pointerPresence(true); });
     root.addEventListener('pointerleave', () => pointerPresence(false));
+
+    const clearKeyboardFocus = () => root.removeAttribute('data-keyboard-focus');
+    document.addEventListener('pointerdown', clearKeyboardFocus, true);
+    window.addEventListener('blur', clearKeyboardFocus);
 
     viewport.addEventListener('keydown', event => {
       const row = event.target.closest('[data-column-row]');
@@ -155,11 +174,21 @@ const CanopyColumn = {
       paint(true);
     });
     tidy.addEventListener('click', () => intent('tidy', { tree: tree.tree, here: tree.here }));
+    window.addEventListener('pointermove', event => {
+      if (!event.buttons) pointerPresence(root.contains(event.target));
+      if (lastCrossPoint && (event.clientX !== lastCrossPoint.x || event.clientY !== lastCrossPoint.y)) {
+        lastCrossPoint = null;
+      }
+    });
     viewport.addEventListener('click', event => {
       const button = event.target.closest('button');
-      if (!button || (event.detail > 1 && clickedCross)) return;
-      if (event.detail === 1) clickedCross = button.hasAttribute('data-column-close');
+      if (!button) return;
       if (button.dataset.columnClose) {
+        if (event.detail > 0) {
+          const { clientX: x, clientY: y } = event;
+          if (lastCrossPoint?.x === x && lastCrossPoint.y === y) return;
+          lastCrossPoint = { x, y };
+        }
         intent('close-column-page', { id: button.dataset.columnClose, expected: button.dataset.expected });
       } else if (button.dataset.columnAway) {
         openedAway.add(button.dataset.columnAway);
@@ -182,7 +211,10 @@ const CanopyColumn = {
       present(next, placement) {
         const rect = placement?.rect;
         const reveal = layout?.placement !== placement?.placement || tree?.here !== next?.here || tree?.tree !== next?.tree;
-        if (layout?.session !== placement?.session) presence = false;
+        if (layout?.session !== placement?.session) {
+          presence = false;
+          pointerInside = false;
+        }
         if (tree !== next) {
           if (tree?.tree !== next?.tree) openedAway.clear();
           tree = next;
@@ -199,7 +231,9 @@ const CanopyColumn = {
         size.textContent = tree.nodes.length;
         paint(reveal);
       },
-      focusCurrent() {
+      focusCurrent(keyboard) {
+        // GTK handles the shortcut before WebKit can update :focus-visible.
+        root.toggleAttribute('data-keyboard-focus', keyboard);
         const current = currentButton();
         current?.focus({ preventScroll: true });
         scrollTo(current);

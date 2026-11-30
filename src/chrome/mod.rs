@@ -679,10 +679,10 @@ impl HtmlChrome {
         }
     }
 
-    pub(crate) fn focus_column(&self) {
+    pub(crate) fn focus_column(&self, keyboard: bool) {
         self.inner.layer.borrow_mut().focus = FocusScope::Column;
         let _ = self.inner.view.focus();
-        self.inner.call("focusColumn", &[]);
+        self.inner.call("focusColumn", &[json!(keyboard)]);
     }
 
     pub(crate) fn column_focused(&self) -> bool {
@@ -827,9 +827,16 @@ impl HtmlChrome {
                         .forest
                         .borrow_mut()
                         .input(forest_pane::Input::Escape, frame);
-                    if !matches!(reply, forest_pane::Reply::Unchanged) {
-                        self.inner.forest_reply(reply);
-                        return true;
+                    match reply {
+                        forest_pane::Reply::Show(value) => {
+                            self.inner.call("forest", &[value, json!(true)]);
+                            return true;
+                        }
+                        forest_pane::Reply::Unchanged => {}
+                        reply => {
+                            self.inner.forest_reply(reply);
+                            return true;
+                        }
                     }
                 }
             }
@@ -1510,7 +1517,9 @@ impl Inner {
             "drop-later" => ChromeIntent::DropLater(id("id")?),
             "set-kept" => ChromeIntent::SetLater(id("id")?, message["kept"].as_bool()?),
             "column-row-activated" => ChromeIntent::Column(crate::ui::ColumnIntent::RowActivated),
-            "show-column" => ChromeIntent::Column(crate::ui::ColumnIntent::Show),
+            "show-column" => ChromeIntent::Column(crate::ui::ColumnIntent::Show {
+                keyboard: message["keyboard"].as_bool()?,
+            }),
             "toggle-hidden-column" => ChromeIntent::Column(crate::ui::ColumnIntent::ToggleHidden),
             "rail-presence" => ChromeIntent::Column(crate::ui::ColumnIntent::RailPresence {
                 inside: message["inside"].as_bool()?,
@@ -1681,6 +1690,11 @@ const CHROME_ASSETS: &[(&str, &str, &[u8])] = &[
         "/column.css",
         "text/css",
         include_bytes!("assets/column.css"),
+    ),
+    (
+        "/page-names.js",
+        "text/javascript",
+        include_bytes!("assets/page-names.js"),
     ),
     (
         "/strip.js",
@@ -1879,7 +1893,7 @@ mod forest_asset_tests {
         assert!(SCRIPT
             .contains("document.addEventListener('DOMContentLoaded', () => post({ t: 'ready' }))"));
         assert!(
-            SCRIPT.find("  forest(value)").unwrap()
+            SCRIPT.find("  forest(value").unwrap()
                 < SCRIPT.find("for (const kind of ['present'").unwrap()
         );
     }

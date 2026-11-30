@@ -114,7 +114,7 @@ const CanopyColumnOutline = {
     for (let i = 0; i < nodes.length; i = visibleFrom(i + 1)) {
       const { id, putAway } = nodes[i];
       const { depth, elbow, through, parent } = info[i];
-      const geometry = { id, depth, elbow, through, chain: parent >= 0 && !elbow, onPath: onPath.has(i) };
+      const geometry = { id, parent, depth, elbow, through, chain: parent >= 0 && !elbow, onPath: onPath.has(i) };
       const fold = folds.get(i);
       if (fold) {
         rows.push({ ...geometry, ...fold });
@@ -122,7 +122,7 @@ const CanopyColumnOutline = {
       }
       rows.push({ ...geometry, kind: 'page', page: id, current: id === tree.here });
       if (!putAway?.length) continue;
-      const group = { depth: depth + 1, through: elbow === 'mid' ? [...through, depth] : through };
+      const group = { parent: i, depth: depth + 1, through: elbow === 'mid' ? [...through, depth] : through };
       if (away.has(id)) {
         for (const head of putAway) {
           rows.push({ ...group, id: head.id, kind: 'putAway', page: head.id, count: head.descendants });

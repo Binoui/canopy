@@ -161,6 +161,11 @@ fn main() -> Result<()> {
         )
         .is_ok_and(|v| v == true)
     })?;
+    // A page frame can arrive before Rust commits the first keystroke's query.
+    chrome(
+        &ui,
+        "($('forest').addEventListener('keydown', () => canopy.present(S.frame), {once:true}), true)",
+    )?;
     key("p")?;
     type_text("roject")?;
     let found = wait("Find starts at the first result", || {

@@ -47,8 +47,9 @@
   <div class="column-heading">
     <span>This tree <b></b></span>
     <button class="column-away-all" aria-controls="column-rows" hidden></button>
-    <button class="column-tidy">Tidy</button>
+    <button class="column-tidy" aria-describedby="column-tidy-preview">Tidy</button>
   </div>
+  <span id="column-tidy-preview" role="tooltip"></span>
   <div id="column-rows" class="column-rows"></div>
 </aside>
 <div id="strip-preview" role="tooltip" hidden></div>
@@ -138,6 +139,7 @@
 <div id="toast" hidden></div>
 <div id="toast-status" class="live-region" role="status" aria-atomic="true"></div>
 
+<script src="page-names.js"></script>
 <script src="strip.js"></script>
 <script src="column-outline.js"></script>
 <script src="column.js"></script>

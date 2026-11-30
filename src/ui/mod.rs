@@ -308,6 +308,20 @@ impl Ui {
             // Page scale also listens for Control's release on this window.
             glib::Propagation::Proceed
         });
+        let chrome_widget = ui.chrome.native();
+        chrome_widget.add_events(gdk::EventMask::LEAVE_NOTIFY_MASK);
+        let weak = Rc::downgrade(&ui);
+        chrome_widget.connect_leave_notify_event(move |widget, event| {
+            if event.window() == widget.window()
+                && event.mode() == gdk::CrossingMode::Normal
+                && event.detail() != gdk::NotifyType::Inferior
+            {
+                if let Some(ui) = weak.upgrade() {
+                    ui.column_event(NativeColumnEvent::PointerLeftColumn);
+                }
+            }
+            glib::Propagation::Proceed
+        });
         ui.window.add_events(gdk::EventMask::LEAVE_NOTIFY_MASK);
         let weak = Rc::downgrade(&ui);
         ui.window.connect_leave_notify_event(move |window, event| {
@@ -316,7 +330,7 @@ impl Ui {
                 && event.detail() != gdk::NotifyType::Inferior
             {
                 if let Some(ui) = weak.upgrade() {
-                    ui.column_event(NativeColumnEvent::PointerLeftWindow);
+                    ui.column_event(NativeColumnEvent::PointerLeftColumn);
                 }
             }
             glib::Propagation::Proceed
@@ -397,8 +411,8 @@ impl Ui {
         let previous = self.layout.get();
         self.apply_window_layout(previous.window().size());
         match focus {
-            ColumnFocus::CurrentRow if self.layout.get().column().is_some() => {
-                self.chrome.focus_column()
+            ColumnFocus::CurrentRow { keyboard } if self.layout.get().column().is_some() => {
+                self.chrome.focus_column(keyboard)
             }
             ColumnFocus::Page => self.pages.focus(),
             ColumnFocus::Keep
@@ -757,7 +771,9 @@ impl Ui {
             Shortcut::Bookmark => self.toggle_bookmark(),
             Shortcut::NewTree => self.chrome.new_tree(),
             Shortcut::Forest(view) => self.chrome.toggle_forest(view),
-            Shortcut::ShowTree => self.report(self.column_command(ColumnIntent::Show)),
+            Shortcut::ShowTree => {
+                self.report(self.column_command(ColumnIntent::Show { keyboard: true }))
+            }
             Shortcut::MoveTree { next } => {
                 self.report(self.pages.move_current_tree(next));
                 self.schedule_refresh();

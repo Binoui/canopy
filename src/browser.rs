@@ -12,7 +12,7 @@ pub use history::{Arrival, ArrivalKind, LogOrder, Showings};
 pub(crate) use moves::OwnTreeMove;
 pub use moves::{MoveOutcome, MoveTo, TabPlacement};
 pub use page_scale::PageScale;
-pub use settle::{can_tidy, BranchBatch, PutAway, TidyScope};
+pub use settle::{tidy_page_count, BranchBatch, PutAway, TidyScope};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -4381,7 +4381,8 @@ mod tests {
             tree: TreeId(root),
             here,
         };
-        let enabled = |b: &Browser| can_tidy(&forest_on(&b.connection).unwrap(), scope, &playing);
+        let enabled =
+            |b: &Browser| tidy_page_count(&forest_on(&b.connection).unwrap(), scope, &playing) > 0;
 
         assert!(enabled(&b));
         let stale = TidyScope {
