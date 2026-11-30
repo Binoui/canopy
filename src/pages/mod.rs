@@ -45,6 +45,8 @@ pub enum Go {
     Forward,
     Sibling { next: bool },
     Tree(TreeId),
+    OpenTab(TreeId),
+    RestoreTabRow { tree: TreeId, page: VisitId },
     Address { url: Url, target: NavigationTarget },
     AddressFromChrome { url: Url, target: NavigationTarget },
     Citation(VisitId),
@@ -869,6 +871,10 @@ impl Pages {
     }
 
     fn route(&self, visit: VisitId) -> Result<()> {
+        self.route_with_retry(visit, Go::Visit(visit))
+    }
+
+    fn route_with_retry(&self, visit: VisitId, retry: Go) -> Result<()> {
         let retiring = self
             .retiring
             .borrow()
@@ -894,11 +900,9 @@ impl Pages {
         };
         if retiring || target_retired {
             self.cancel_candidate();
-            self.commands.borrow_mut().push_back(Command::Go(
-                Box::new(Go::Visit(visit)),
-                None,
-                false,
-            ));
+            self.commands
+                .borrow_mut()
+                .push_back(Command::Go(Box::new(retry), None, false));
             return Ok(());
         }
         let candidate = self.branches.candidate.borrow().clone();
@@ -1813,8 +1817,8 @@ impl Pages {
 
     pub fn go(&self, go: Go) -> Result<()> {
         let target = match &go {
-            Go::Visit(v) | Go::Citation(v) => Some(*v),
-            Go::Tree(t) => Some(t.root()),
+            Go::Visit(v) | Go::Citation(v) | Go::RestoreTabRow { page: v, .. } => Some(*v),
+            Go::Tree(t) | Go::OpenTab(t) => Some(t.root()),
             Go::Address {
                 target: NavigationTarget::ChildOf(v),
                 ..
@@ -1957,6 +1961,48 @@ impl Pages {
                         None => Ok(()),
                     }
                 }
+            }
+            Go::OpenTab(tree) => {
+                let forest = self
+                    .read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))?;
+                if let Some(tab) = forest.tree(tree).filter(|tab| tab.place.is_tab()) {
+                    self.route_with_retry(
+                        crate::chrome::tabs::resting_visit(&forest, tab, None).id,
+                        go,
+                    )
+                } else {
+                    Ok(())
+                }
+            }
+            Go::RestoreTabRow { tree, page } => {
+                let forest = self
+                    .read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))?;
+                let Some(tab) = forest
+                    .tree(tree)
+                    .filter(|tab| tab.place.is_tab() && forest.tree_of(page) == Some(tree))
+                else {
+                    return Ok(());
+                };
+                let rest = crate::chrome::tabs::resting_visit(&forest, tab, None).id;
+                if page != rest
+                    && forest
+                        .visit(page)
+                        .is_some_and(|visit| visit.dismissed_at.is_some())
+                {
+                    return Ok(());
+                }
+                if forest.is_settled(page) {
+                    let reopened = forest.path(rest);
+                    if forest.path(page).iter().any(|id| {
+                        forest
+                            .visit(*id)
+                            .is_some_and(|visit| visit.branch_settled_at.is_some())
+                            && !reopened.contains(id)
+                    }) {
+                        return Ok(());
+                    }
+                }
+                self.route_with_retry(page, go)
             }
             Go::Tree(tree) => {
                 self.browser
@@ -2166,7 +2212,10 @@ impl Pages {
                         target: NavigationTarget::ChildOf(v),
                         ..
                     } => !record.holds(*v),
-                    Go::Tree(t) => !record.holds(t.root()),
+                    Go::Tree(t) | Go::OpenTab(t) => !record.holds(t.root()),
+                    Go::RestoreTabRow { tree, page } => {
+                        !record.holds(tree.root()) && !record.holds(*page)
+                    }
                     _ => true,
                 },
                 Command::Settle(tree, _) => !record.holds(tree.root()),

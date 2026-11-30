@@ -266,3 +266,129 @@ fn folded_branch_description_speaks_its_size_dot_and_own_depth() {
         ]
     );
 }
+
+fn evaluate_assets(script: &str) -> Value {
+    let context = Context::new();
+    for source in [
+        include_str!("../src/chrome/assets/page-names.js"),
+        include_str!("../src/chrome/assets/column-outline.js"),
+        include_str!("../src/chrome/assets/column-rows.js"),
+        include_str!("../src/chrome/assets/tab-preview.js"),
+    ] {
+        context.evaluate(source);
+    }
+    let result = context.evaluate(script);
+    if let Some(error) = context.exception() {
+        panic!("{}", error.message().unwrap_or_default());
+    }
+    serde_json::from_str(&result.unwrap().to_json(0).unwrap()).unwrap()
+}
+
+#[test]
+fn preview_cut_keeps_the_rest_and_counts_each_omission_within_the_budget() {
+    let cases = [(10, 9), (10, 14), (7, 22), (3, 14), (10, 29)];
+    let values = evaluate_assets(&format!(
+        r#"{}.map(([budget, rest]) => {{
+            const rows = Array.from({{length: 30}}, (_, i) => ({{i, current: i === rest, through: [i]}}));
+            const {{above, shown, below}} = CanopyColumnOutline.windowAroundCurrent(rows, budget);
+            return [above, shown[0].i, shown.at(-1).i, below,
+                shown.includes(rows[rest]), shown.every(row => row === rows[row.through[0]]),
+                shown.length + Number(above > 0) + Number(below > 0)];
+        }})"#,
+        json!(cases)
+    ));
+    assert_eq!(
+        values,
+        json!([
+            [3, 3, 10, 19, true, true, 10],
+            [8, 8, 15, 14, true, true, 10],
+            [19, 19, 23, 6, true, true, 7],
+            [14, 14, 14, 15, true, true, 3],
+            [21, 21, 29, 0, true, true, 10]
+        ])
+    );
+    assert_eq!(
+        evaluate_assets("CanopyColumnOutline.windowAroundCurrent([{current:true}], 3)"),
+        json!({"above":0, "shown":[{"current":true}], "below":0})
+    );
+}
+
+#[test]
+fn preview_and_column_rows_share_names_marks_guides_and_spoken_labels() {
+    let pair = evaluate_assets(
+        r#"(() => {
+            const view = CanopyColumnRows.mount({
+                esc: text => text.replace('&', '&amp;'),
+                icon: type => type,
+                pageIcon: (face, extra) => '<i>' + (face.playing ? 'playing ' : '')
+                    + face.state + (face.live ? ' live' : '') + '</i>' + extra,
+            });
+            const face = (title, state, playing = false) => ({title, shortName: title, site: 'example.test', url: 'https://example.test', state, playing, live: playing});
+            const root = {id:'a', depth:0, face:face('Start', 'read')};
+            const branch = {id:'b', depth:1, face:face('A & B', 'queued', true)};
+            const tree = view.forTree({tree:'a', nodes:[root, branch]});
+            const row = {id:'b', page:'b', parent:'a', kind:'branch', through:[1], depth:2,
+                onPath:true, elbow:'mid', dotted:true, count:4, description:'5 pages, waiting, depth 1'};
+            const early = {id:'a', page:'a', kind:'earlier', depth:0, through:[], onPath:true, dotted:true, count:5};
+            const names = tree.siblingNames([early, row]);
+            return [row, early].map(item => [
+                tree.renderColumn(item, names.get(item.id)), tree.renderPreview(item, names.get(item.id))]);
+        })()"#,
+    );
+    let pairs = pair.as_array().unwrap();
+    for row in pairs {
+        let column = row[0].as_str().unwrap();
+        let preview = row[1].as_str().unwrap();
+        for part in ["data-path", "column-page", "column-name"] {
+            assert!(column.contains(part) && preview.contains(part));
+        }
+        let label = |html: &str| {
+            html.split("aria-label=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(label(column), label(preview));
+        for action in [
+            "data-column-close",
+            "data-column-fold",
+            "data-column-earlier",
+            "data-page-menu",
+            "draggable",
+        ] {
+            assert!(!preview.contains(action));
+        }
+    }
+    for part in [
+        "column-guide mid",
+        "playing queued live",
+        "column-fold dotted",
+        "A &amp; B",
+    ] {
+        assert!(pairs[0][0].as_str().unwrap().contains(part));
+        assert!(pairs[0][1].as_str().unwrap().contains(part));
+    }
+    assert!(pairs[0][1]
+        .as_str()
+        .unwrap()
+        .contains("data-preview-page=\"b\""));
+    assert!(!pairs[1][1].as_str().unwrap().contains("data-preview-page"));
+}
+
+#[test]
+fn preview_dwell_grace_and_stale_native_echo_use_a_fake_clock() {
+    assert_eq!(
+        evaluate_assets(include_str!("common/tab_preview_clock.js")),
+        json!([
+            "dwell",
+            "confirmed",
+            "retarget",
+            "grace",
+            "clear",
+            "motion after drag"
+        ])
+    );
+}

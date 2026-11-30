@@ -10,6 +10,7 @@ pub(super) enum EscapeSurface {
     Palette,
     Popover,
     Overlay,
+    TabPreview,
     Start,
 }
 
@@ -22,6 +23,7 @@ impl EscapeSurface {
             Self::Palette => "palette",
             Self::Popover => "popover",
             Self::Overlay => "overlay",
+            Self::TabPreview => "tabPreview",
             Self::Start => "start",
         }
     }
@@ -34,6 +36,7 @@ impl EscapeSurface {
             Self::Palette,
             Self::Popover,
             Self::Overlay,
+            Self::TabPreview,
             Self::Start,
         ]
         .into_iter()
@@ -69,6 +72,7 @@ pub(super) struct LayerReport {
     pub(super) coverage: Coverage,
     pub(super) escape: Option<EscapeSurface>,
     pub(super) focus: FocusScope,
+    pub(super) preview_geometry: Option<u64>,
 }
 
 impl LayerReport {
@@ -104,11 +108,16 @@ impl LayerReport {
             "other" => FocusScope::Other,
             _ => return None,
         };
+        let preview_geometry = match &raw["previewGeometry"] {
+            Value::Null => None,
+            serial => Some(serial.as_str()?.parse().ok()?),
+        };
         Some(Self {
             layout_id,
             coverage,
             escape,
             focus,
+            preview_geometry,
         })
     }
 }

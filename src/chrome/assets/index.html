@@ -6,6 +6,7 @@
 <link rel="stylesheet" href="chrome.css">
 <link rel="stylesheet" href="strip.css">
 <link rel="stylesheet" href="column.css">
+<link rel="stylesheet" href="tab-preview.css">
 <link rel="stylesheet" href="forest.css">
 <link rel="stylesheet" href="forest-canopy.css">
 <link rel="stylesheet" href="forest-history.css">
@@ -82,6 +83,11 @@
 </div>
 
 <div id="page-drag-warning" role="status" hidden></div>
+<div id="tab-preview" role="region" hidden inert>
+  <div class="tab-preview-head"></div>
+  <div class="tab-preview-rows"></div>
+</div>
+<div id="tab-preview-status" class="live-region" role="status" aria-atomic="true"></div>
 <div id="popover" tabindex="-1" role="dialog" aria-label="Actions" hidden></div>
 <div id="switcher" hidden>
   <div id="switcher-backdrop"></div>
@@ -142,7 +148,9 @@
 <script src="page-names.js"></script>
 <script src="strip.js"></script>
 <script src="column-outline.js"></script>
+<script src="column-rows.js"></script>
 <script src="column.js"></script>
+<script src="tab-preview.js"></script>
 <script src="chrome.js"></script>
 <script src="forest.js"></script>
 <script src="forest-canopy.js"></script>

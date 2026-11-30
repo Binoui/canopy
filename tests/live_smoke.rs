@@ -189,6 +189,42 @@ fn live_switch_keeps_document_and_running_script() -> Result<()> {
     assert_eq!(state[2], 800);
     Ok(())
 }
+fn open_tab_lands_on_stored_rest_after_inactive_branch_move() -> Result<()> {
+    let f = Fixture::new()?;
+    let rest = f.root("/destination")?;
+    let source = f.root("/source")?;
+    f.ui.pages.go(Go::Address {
+        url: f.url("/moved"),
+        target: canopy::browser::NavigationTarget::ChildOf(source),
+    })?;
+    common::wait("branch selected", || {
+        f.ui.snapshot()
+            .is_ok_and(|s| s.current_visit().is_some_and(|v| v.url.path() == "/moved"))
+    })?;
+    let moved = f.ui.snapshot()?.current.unwrap();
+    let active = f.root("/active")?;
+    f.ui.pages
+        .move_branch(moved, canopy::browser::MoveTo::Page(rest))?;
+    common::wait("branch moved while inactive", || {
+        f.ui.snapshot().is_ok_and(|s| {
+            s.current == Some(active)
+                && s.visits
+                    .iter()
+                    .any(|v| v.id == moved && v.parent == Some(rest))
+        })
+    })?;
+    common::click_chrome(&f.ui, &format!("#tab-row [data-id='{rest}']"))?;
+    common::wait("tab navigation committed", || {
+        f.ui.snapshot().is_ok_and(|s| s.current != Some(active))
+    })?;
+    assert_eq!(
+        f.ui.snapshot()?.current,
+        Some(rest),
+        "the tab opens on the page it names"
+    );
+    Ok(())
+}
+
 fn hidden_navigation_stays_in_its_branch_and_alert_returns() -> Result<()> {
     let f = Fixture::new()?;
     let a = f.root("/a")?;
@@ -821,7 +857,14 @@ fn main() -> Result<()> {
     if std::env::args().nth(1).as_deref() == Some("redirect-loop") {
         return redirect_loop_commands();
     }
+    if std::env::args().nth(1).as_deref() == Some("open-tab-rest") {
+        return open_tab_lands_on_stored_rest_after_inactive_branch_move();
+    }
     let cases: &[Case] = &[
+        (
+            "open_tab_lands_on_stored_rest_after_inactive_branch_move",
+            open_tab_lands_on_stored_rest_after_inactive_branch_move,
+        ),
         ("redirect_loop_commands", redirect_loop_commands),
         (
             "a_fragment_navigation_does_not_protect_a_hidden_page_from_eviction",

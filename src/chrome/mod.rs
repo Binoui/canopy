@@ -24,7 +24,8 @@ mod sender_logos;
 mod start;
 pub(crate) mod strip;
 mod switcher;
-mod tabs;
+mod tab_preview;
+pub(crate) mod tabs;
 mod tree_card;
 mod view;
 mod waiting;
@@ -147,6 +148,11 @@ pub enum ChromeIntent {
     },
     Stop,
     SelectTree(TreeId),
+    SelectTab(TreeId),
+    RestoreTabRow {
+        tree: TreeId,
+        page: VisitId,
+    },
     PlaceTree {
         tree: TreeId,
         to: crate::browser::Move,
@@ -303,6 +309,8 @@ struct Inner {
     /// The find session the bar shows. Escape closes it even before the view reports.
     find: Cell<Option<crate::pages::FindId>>,
     frame: RefCell<Option<ChromeFrame>>,
+    frame_revision: Cell<u64>,
+    tab_preview_watch: Cell<Option<tab_preview::Watch>>,
     switcher: RefCell<switcher::Switcher>,
     tab_room: Cell<f64>,
     suggested: RefCell<Vec<crate::suggest::Suggestion>>,
@@ -416,6 +424,8 @@ impl HtmlChrome {
             waiting: RefCell::new(None),
             find: Cell::new(None),
             frame: RefCell::new(None),
+            frame_revision: Cell::new(0),
+            tab_preview_watch: Cell::new(None),
             switcher: RefCell::default(),
             tab_room: Cell::new(0.),
             suggested: RefCell::new(Vec::new()),
@@ -534,6 +544,10 @@ impl HtmlChrome {
             inner.call("forgetColumnFolds", &[json!([]), json!(removed_trees)]);
         }
         let reply = inner.forest.borrow_mut().present(&frame);
+        inner.frame_revision.set(inner.frame_revision.get() + 1);
+        if let Some(preview) = inner.tab_preview(&frame) {
+            value["tabPreview"] = preview;
+        }
         inner.call("present", &[value]);
         inner.forest_reply(reply);
         inner.switcher_frame_changed(&frame);
@@ -691,9 +705,25 @@ impl HtmlChrome {
     }
 
     pub(crate) fn page_press(&self) {
-        if self.inner.layer.borrow().escape == Some(EscapeSurface::Popover) {
+        if matches!(
+            self.inner.layer.borrow().escape,
+            Some(EscapeSurface::Popover | EscapeSurface::TabPreview)
+        ) || self
+            .inner
+            .tab_preview_watch
+            .get()
+            .is_some_and(tab_preview::Watch::active)
+        {
             self.inner.call("pagePress", &[]);
         }
+    }
+
+    pub(crate) fn pointer_left_window(&self) {
+        self.inner.call("tabPreviewPointerLeftWindow", &[]);
+    }
+
+    pub(crate) fn pointer_left_chrome(&self) {
+        self.inner.call("tabPreviewPointerLeftChrome", &[]);
     }
 
     pub fn uncover(&self) {
@@ -960,6 +990,15 @@ impl ChromeInput {
 }
 
 impl Inner {
+    fn tab_preview(&self, frame: &ChromeFrame) -> Option<Value> {
+        self.tab_preview_watch.get()?.answer(
+            frame,
+            self.frame_revision.get(),
+            self.start.get(),
+            self.layout.get().fullscreen(),
+        )
+    }
+
     fn call(&self, function: &str, arguments: &[Value]) {
         let arguments: Vec<String> = arguments.iter().map(Value::to_string).collect();
         let script = format!("canopy.{function}({})", arguments.join(","));
@@ -1192,7 +1231,13 @@ impl Inner {
                     frame
                         .as_ref()
                         .and_then(|f| f.forest.tree(tree))
-                        .and_then(|t| tree_card::intent(t, act))
+                        .and_then(|t| {
+                            if t.place.is_tab() && matches!(act, tree_card::Act::Open) {
+                                Some(ChromeIntent::SelectTab(tree))
+                            } else {
+                                tree_card::intent(t, act)
+                            }
+                        })
                 };
                 if let (Some(intent), Some(host)) = (intent, self.host()) {
                     host.dispatch(intent);
@@ -1290,10 +1335,26 @@ impl Inner {
                         let mut previous = self.layer.borrow_mut();
                         let changed = previous.coverage != report.coverage
                             || previous.layout_id != report.layout_id;
+                        let stamp = self.layout_stamp.get().id;
+                        let preview = report.preview_geometry.filter(|_| {
+                            report.layout_id == stamp
+                                && !self.layout.get().fullscreen()
+                                && (changed || previous.preview_geometry != report.preview_geometry)
+                        });
                         *previous = report;
                         drop(previous);
-                        if changed {
+                        if changed || preview.is_some() {
                             self.apply_bounds();
+                        }
+                        if let Some(serial) = preview {
+                            use gtk::prelude::WidgetExt;
+                            use wry::WebViewExtUnix;
+                            if self.view.webview().window().is_some() {
+                                self.call(
+                                    "tabPreviewBoundsApplied",
+                                    &[json!(stamp.to_string()), json!(serial.to_string())],
+                                );
+                            }
                         }
                     }
                 }
@@ -1386,6 +1447,21 @@ impl Inner {
                 };
                 if let (Some(intent), Some(host)) = (intent, self.host()) {
                     host.dispatch(intent);
+                }
+            }
+            "watch-tab-preview" => {
+                if let Some(watch) = tab_preview::Watch::parse(&message)
+                    .filter(|watch| watch.accepts(self.tab_preview_watch.get()))
+                {
+                    self.tab_preview_watch.set(Some(watch));
+                    if let Some(preview) = self
+                        .frame
+                        .borrow()
+                        .as_ref()
+                        .and_then(|frame| self.tab_preview(frame))
+                    {
+                        self.call("tabPreviewResult", &[preview]);
+                    }
                 }
             }
             "preview" => {
@@ -1577,6 +1653,10 @@ impl Inner {
                 ChromeIntent::RenameTree(TreeId(id("id")?), message["name"].as_str()?.to_owned())
             }
             "restore" => ChromeIntent::Restore(id("id")?),
+            "restore-tab-row" => ChromeIntent::RestoreTabRow {
+                tree: TreeId(id("tree")?),
+                page: id("page")?,
+            },
             "open-page-in-tree" => ChromeIntent::Navigate {
                 url: frame.forest.visit(id("id")?)?.url.clone(),
                 target: NavigationTarget::Root,
@@ -1676,6 +1756,21 @@ impl Inner {
 /// The chrome's own files, its font, and page icons, on the `canopy://` scheme. Only the
 /// chrome view registers it, so pages cannot read it.
 const CHROME_ASSETS: &[(&str, &str, &[u8])] = &[
+    (
+        "/tab-preview.js",
+        "text/javascript",
+        include_bytes!("assets/tab-preview.js"),
+    ),
+    (
+        "/tab-preview.css",
+        "text/css",
+        include_bytes!("assets/tab-preview.css"),
+    ),
+    (
+        "/column-rows.js",
+        "text/javascript",
+        include_bytes!("assets/column-rows.js"),
+    ),
     (
         "/column.js",
         "text/javascript",

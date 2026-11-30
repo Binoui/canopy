@@ -199,6 +199,7 @@ pub(super) fn layout_value(layout: WindowLayout, stamp: LayoutStamp) -> Value {
     json!({
         "id": stamp.id.to_string(),
         "window": rect(layout.window()),
+        "fullscreen": layout.fullscreen(),
         "band": rect(layout.band()),
         "content": rect(layout.content()),
         "column": {
@@ -261,8 +262,12 @@ pub(crate) fn strip(frame: &ChromeFrame, layout: WindowLayout) -> Value {
 }
 
 fn page_face(frame: &ChromeFrame, visit: &Visit) -> Value {
+    page_face_with_dot(frame, visit, frame.forest.dot(visit.id))
+}
+
+fn page_face_with_dot(frame: &ChromeFrame, visit: &Visit, dot: Option<Dot>) -> Value {
     let page = visit.id;
-    let (state, loaded) = match frame.forest.dot(page) {
+    let (state, loaded) = match dot {
         Some(Dot::Queued { .. }) => ("queued", frame.loaded.contains(&page)),
         Some(Dot::Kept { .. }) => (
             "kept",
@@ -287,18 +292,22 @@ pub(super) fn column_value(frame: &ChromeFrame, column: Option<&ColumnTree>) -> 
         return Value::Null;
     };
     let mut has_files = HashMap::new();
-    for file in &frame.files {
+    for file in frame.files.iter().filter(|_| !column.preview) {
         *has_files.entry(file.download.visit).or_insert(false) |= !file.missing;
     }
     let face = |id, put_away| {
         let visit = frame.forest.visit(id).unwrap();
-        let mut face = page_face(frame, visit);
+        let mut face = if column.preview {
+            page_face_with_dot(frame, visit, crate::forest::stored_dot(visit))
+        } else {
+            page_face(frame, visit)
+        };
         if put_away {
             face["state"] = json!("putAway");
-        } else if visit.dismissed_at.is_some() {
+        } else if visit.dismissed_at.is_some() && (!column.preview || id != column.here) {
             face["state"] = json!("dismissed");
         }
-        face["live"] = json!(frame.live.contains(&id));
+        face["live"] = json!(frame.live.contains(&id) && !(column.preview && id == column.here));
         face["files"] = json!(match has_files.get(&id) {
             None => "none",
             Some(true) => "present",
@@ -332,12 +341,22 @@ pub(super) fn column_value(frame: &ChromeFrame, column: Option<&ColumnTree>) -> 
             })
         })
         .collect();
-    json!({
+    let mut value = json!({
         "tree": column.tree.root().to_string(),
         "here": column.here.to_string(),
-        "tidyPages": crate::browser::tidy_page_count(&frame.forest, crate::browser::TidyScope { tree: column.tree, here: column.here }, &frame.playing),
         "nodes": nodes,
-    })
+    });
+    if !column.preview {
+        value["tidyPages"] = json!(crate::browser::tidy_page_count(
+            &frame.forest,
+            crate::browser::TidyScope {
+                tree: column.tree,
+                here: column.here
+            },
+            &frame.playing,
+        ));
+    }
+    value
 }
 
 fn files_value(files: &[PageFile]) -> Value {
@@ -776,6 +795,129 @@ mod tests {
         )
         .unwrap();
         (forest, ids)
+    }
+
+    #[test]
+    fn watched_tab_projects_the_reopened_path_and_only_visible_sites() {
+        use crate::chrome::tab_preview::Watch;
+
+        let ids: [VisitId; 12] =
+            std::array::from_fn(|i| ulid::Ulid::from(i as u128 + 1).to_string().parse().unwrap());
+        let visits = [
+            (None, "a", false, false),
+            (Some(0), "a", false, true),
+            (Some(1), "a", true, false),
+            (Some(2), "b", false, false),
+            (Some(1), "c", true, false),
+            (Some(1), "d", false, true),
+            (Some(5), "d", false, false),
+            (Some(0), "d", false, false),
+            (Some(0), "e", false, false),
+            (Some(0), "f", false, false),
+            (None, "g", false, false),
+            (None, "h", false, false),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (parent, host, queued, settled))| Visit {
+            id: ids[i],
+            parent: parent.map(|p| ids[p]),
+            title: format!("Page {i}"),
+            url: url::Url::parse(&format!("https://{host}.example/{i}")).unwrap(),
+            created_at: i as i64,
+            opened_at: (!queued).then_some(i as i64),
+            dismissed_at: (i == 2).then_some(2),
+            later_at: (i == 7).then_some(7),
+            branch_settled_at: settled.then_some(1),
+            state: if queued {
+                VisitState::Queued
+            } else {
+                VisitState::Opened
+            },
+            source: None,
+        })
+        .collect();
+        let forest = ForestProjection::from_snapshot(
+            Snapshot {
+                visits,
+                current: Some(ids[10]),
+            },
+            [
+                (
+                    0,
+                    3,
+                    Spot::Tab {
+                        pinned: false,
+                        position: 0,
+                    },
+                ),
+                (
+                    10,
+                    10,
+                    Spot::Tab {
+                        pinned: false,
+                        position: 1,
+                    },
+                ),
+                (11, 11, Spot::History { settled_at: 1 }),
+            ]
+            .into_iter()
+            .map(|(root, rest, spot)| TreeState {
+                root: TreeId(ids[root]),
+                last_visit: ids[rest],
+                spot,
+                name: None,
+                last_event_at: None,
+            })
+            .collect(),
+        )
+        .unwrap();
+        let mut frame = frame_of(forest);
+        frame.playing.insert(ids[8]);
+        frame.live.extend([ids[1], ids[3]]);
+        let watch = |index: usize, ticket: &str| {
+            Watch::parse(&json!({ "ticket": ticket, "tree": ids[index].to_string() })).unwrap()
+        };
+        let request = watch(0, "4");
+        let answer = request.answer(&frame, 9, false, false).unwrap();
+        let card = &answer["card"];
+        assert_eq!(answer["ticket"], "4");
+        assert_eq!(answer["frameRevision"], "9");
+        assert_eq!(card["column"]["here"], ids[3].to_string());
+        let nodes = card["column"]["nodes"].as_array().unwrap();
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|node| node["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [0, 1, 3, 4, 7, 8, 9].map(|i| ids[i].to_string())
+        );
+        assert_eq!(card["waiting"], 1);
+        assert_eq!(nodes[1]["face"]["live"], true);
+        assert_eq!(
+            nodes[2]["face"]["live"], false,
+            "the resting row is drawn as the current row"
+        );
+        assert_eq!(nodes[3]["face"]["state"], "queued");
+        assert_eq!(nodes[4]["face"]["state"], "kept");
+        assert_eq!(nodes[5]["face"]["playing"], true);
+        assert!(nodes
+            .iter()
+            .all(|node| node["putAway"] == json!([]) && node["face"]["files"] == "none"));
+        assert_eq!(card["sites"]["top"][0]["name"], "a.example");
+        assert_eq!(card["sites"]["top"][0]["pages"], 2);
+        assert_eq!(card["sites"]["top"][3]["name"], "d.example");
+        assert_eq!(card["sites"]["remaining"], 2);
+        assert!(frame.forest.is_settled(ids[3]));
+        assert!(watch(10, "5").answer(&frame, 9, false, false).unwrap()["card"].is_null());
+        assert!(watch(11, "5").answer(&frame, 9, false, false).unwrap()["card"].is_null());
+        assert!(request.answer(&frame, 9, false, true).unwrap()["card"].is_null());
+        let clear = |ticket| Watch::parse(&json!({ "ticket": ticket, "tree": null })).unwrap();
+        assert!(!clear("3").accepts(Some(request)));
+        assert!(clear("4").accepts(Some(request)));
+        assert!(clear("4").answer(&frame, 9, false, false).is_none());
+        assert!(!request.accepts(Some(clear("4"))));
+        assert!(watch(0, "5").accepts(Some(clear("4"))));
     }
 
     #[test]
