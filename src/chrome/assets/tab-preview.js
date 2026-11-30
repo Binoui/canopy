@@ -2,6 +2,8 @@
 
 const CanopyTabPreview = {
   mount(tabRow, card, status, host, clock = window) {
+    const picture = card.querySelector('.tab-preview-picture');
+    const caption = picture.querySelector('.tab-preview-caption');
     const head = card.querySelector('.tab-preview-head');
     const body = card.querySelector('.tab-preview-rows');
     const tabAt = target => target?.closest('#tab-row .tab[data-id]');
@@ -23,6 +25,8 @@ const CanopyTabPreview = {
       if (state.phase === 'closed') return;
       const before = state;
       const hadFocus = card.contains(document.activeElement) || before.focus != null;
+      before.picture?.image?.remove();
+      picture.hidden = true;
       state = { phase: 'closed' };
       clock.clearTimeout(before.dwell);
       clock.clearTimeout(before.grace);
@@ -108,6 +112,27 @@ const CanopyTabPreview = {
       button?.focus({ preventScroll: true });
     }
 
+    function preparePicture() {
+      const { picture: ref, column } = state.value;
+      if (ref?.src === state.picture?.src && column.here === state.picture?.rest) return;
+      state.picture?.image?.remove();
+      state.picture = null;
+      if (!ref) return;
+      const pending = { src: ref.src, rest: column.here };
+      state.picture = pending;
+      const image = new Image();
+      image.alt = '';
+      image.draggable = false;
+      image.src = ref.src;
+      image.decode().then(() => host.applyPicture(() => {
+        if (state.picture !== pending) return;
+        pending.image = image;
+        picture.prepend(image);
+        if (!draw()) close(true);
+        else host.syncLayer();
+      }), () => {});
+    }
+
     function draw() {
       const layout = host.layout();
       if (!layout || !eligible(state.anchor)) return false;
@@ -134,7 +159,21 @@ const CanopyTabPreview = {
       card.style.left = `${left}px`;
       card.style.top = `${top}px`;
       const rowHeight = parseFloat(getComputedStyle(card).getPropertyValue('--column-row-height'));
-      const budget = Math.min(10, Math.floor((layout.window[3] - top - head.offsetHeight - 6) / rowHeight));
+      const available = layout.window[3] - top - head.offsetHeight - 6;
+      const showPicture = !!state.picture?.image && card.offsetWidth === 300 && available >= 150 + 3 * rowHeight;
+      picture.hidden = !showPicture;
+      if (showPicture) {
+        const face = column.nodes.find(node => node.id === column.here).face;
+        const site = state.value.picture.site;
+        const label = face.title;
+        picture.setAttribute('aria-label', `Open ${label}`);
+        const html = host.fav(face.url, face.loaded, 14)
+          + `<span><b>${host.esc(label)}</b><small>${host.esc(site)}</small></span>`;
+        if (caption.innerHTML !== html) caption.innerHTML = html;
+      }
+      const budget = showPicture
+        ? Math.min(7, Math.floor((available - 150) / rowHeight))
+        : Math.min(10, Math.floor(available / rowHeight));
       if (budget < 3) return false;
 
       const focus = focusedRow();
@@ -179,11 +218,17 @@ const CanopyTabPreview = {
     // WebKit can send a move at the stationary drop point when a native drag releases.
     document.addEventListener('dragover', rememberPointer, true);
     card.addEventListener('click', event => {
-      const row = event.target.closest('[data-preview-page]');
-      if (phase() !== 'open' || !row) return;
+      if (phase() !== 'open') return;
       const tree = state.anchor.dataset.id;
-      close();
-      host.openRow(tree, row.dataset.previewPage);
+      if (!picture.hidden && event.target.closest('.tab-preview-picture')) {
+        close();
+        host.openTree(tree);
+      } else {
+        const row = event.target.closest('[data-preview-page]');
+        if (!row) return;
+        close();
+        host.openRow(tree, row.dataset.previewPage);
+      }
     });
     card.addEventListener('contextmenu', event => event.preventDefault());
     card.addEventListener('keydown', event => {
@@ -241,6 +286,7 @@ const CanopyTabPreview = {
         }
         state.revision = revision;
         state.value = update.card;
+        preparePicture();
         card.dataset.tree = update.tree;
         if (!draw()) close(true);
         else host.syncLayer();

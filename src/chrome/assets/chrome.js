@@ -353,6 +353,8 @@ const tabPreview = CanopyTabPreview.mount($('tab-row'), $('tab-preview'), $('tab
   dismissStrip: () => strip.dismissPreview(),
   watch: (ticket, tree) => post({ t: 'watch-tab-preview', ticket, tree }),
   openRow: (tree, page) => intent('restore-tab-row', { tree, page }),
+  openTree: tree => treeAct(tree, 'open'),
+  applyPicture: callback => rebuild('tabPreviewPicture', callback, []),
 });
 
 function applyStrip(value) {
