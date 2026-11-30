@@ -180,6 +180,34 @@ fn switching_marks_only_the_page_left_behind() -> Result<()> {
     assert!(!strip_marked(&f, a));
     Ok(())
 }
+fn a_kept_strip_tab_shows_only_its_green_dot() -> Result<()> {
+    let f = Fixture::new()?;
+    let parent = f.root("/orchard")?;
+    f.ui.pages.inject_recent_memory_sample(0);
+    let kept = f.queue("/orchard-branch")?;
+    f.committed(kept)?;
+    f.select(kept)?;
+    common::settle(&f.ui)?;
+    common::key("ctrl+shift+k")?;
+    common::key("alt+Left")?;
+    common::wait("Back returns to parent", || {
+        f.ui.snapshot().is_ok_and(|s| s.current == Some(parent))
+    })?;
+    let tab = format!("#strip-nodes .node.tab[data-id='{kept}']");
+    common::wait("retained page appears as a kept tab", || {
+        marked(&f, kept) && common::visible(&f.ui, &format!("{tab} .pending-dot"))
+    })?;
+    assert_eq!(
+        common::chrome(
+            &f.ui,
+            &format!(r#"document.querySelectorAll("{tab} .live-dot").length"#),
+        )?,
+        0,
+        "a kept tab has no grey still-open mark"
+    );
+    Ok(())
+}
+
 fn pressure_removes_the_mark_and_reopening_restores_it() -> Result<()> {
     let f = Fixture::new()?;
     let a = f.root("/orchard")?;
@@ -253,7 +281,12 @@ fn never_seen_pages_keep_the_loaded_dot_until_opened_and_left() -> Result<()> {
     f.select(a)?;
     common::open_list(&f.ui)?;
     common::wait("seen page live in strip", || strip_marked(&f, queued))?;
-    assert!(common::chrome(&f.ui,&format!("!document.querySelector('.node[data-id=\"{queued}\"] .pending-dot') && !S.frame.visits['{queued}'].queued"))? == true);
+    assert!(
+        common::chrome(
+            &f.ui,
+            &format!("!document.querySelector('.node[data-id=\"{queued}\"] .pending-dot')")
+        )? == true
+    );
     Ok(())
 }
 fn marks_share_surfaces_without_moving_nodes() -> Result<()> {
@@ -354,6 +387,10 @@ fn main() -> Result<()> {
         (
             "switching_marks_only_the_page_left_behind",
             switching_marks_only_the_page_left_behind,
+        ),
+        (
+            "a_kept_strip_tab_shows_only_its_green_dot",
+            a_kept_strip_tab_shows_only_its_green_dot,
         ),
         (
             "pressure_removes_the_mark_and_reopening_restores_it",

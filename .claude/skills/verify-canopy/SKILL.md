@@ -79,7 +79,7 @@ $V session [--json] [--text]                # read the run's open and saved tree
 
 `session` prints the shown page and trees to stdout. Use `--json` for JSON and `--text` to include the shown page's visible text.
 
-The forest schema is version 17. Older installed builds refuse it. Tables you will read most: `visits(id, parent_id, url, title, created_at, opened_at)` with `opened_at` NULL for a waiting page, `tree_state(root_id, last_visit_id, name, place, position, pinned, placed_at)`, `session(current_id)`.
+The forest schema is version 18. Older installed builds refuse it. Tables you will read most: `visits(id, parent_id, url, title, created_at, opened_at, later_at)`. Queued pages have a NULL `opened_at`. Opened pages kept for later have a `later_at` timestamp. Other tables include `tree_state(root_id, last_visit_id, name, place, position, pinned, placed_at)`, `session(current_id)`.
 
 ## Cleanup
 

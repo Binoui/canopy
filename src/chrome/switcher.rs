@@ -11,7 +11,7 @@ use pictures::{Picture, Pixels, Sizes};
 
 use crate::{
     browser::VisitId,
-    forest::ForestProjection,
+    forest::{Dot, ForestProjection},
     shortcuts::{KeyCombo, Modifiers},
 };
 
@@ -50,7 +50,7 @@ impl SwitchChoices {
             read: recent
                 .iter()
                 .copied()
-                .filter(|id| forest.visit(*id).is_some())
+                .filter(|id| forest.visit(*id).is_some() && forest.dot(*id).is_none())
                 .take(READ_LIMIT)
                 .collect(),
             more_waiting: waiting.len().saturating_sub(WAITING_LIMIT),
@@ -306,10 +306,20 @@ impl HtmlChrome {
                 .iter()
                 .any(|row| row.id == head && row.kind == Kind::Waiting)
         {
+            let dot = inner
+                .frame
+                .borrow()
+                .as_ref()
+                .and_then(|frame| frame.forest.dot(head));
+            let intent = match dot {
+                Some(Dot::Kept { .. }) => ChromeIntent::SetLater(head, false),
+                Some(Dot::Queued { .. }) => ChromeIntent::Dismiss(head),
+                None => return true,
+            };
             opening.dismiss = Some(Dismiss::Unclaimed(head));
             drop(switcher);
             if let Some(host) = inner.host() {
-                host.dispatch(ChromeIntent::Dismiss(head));
+                host.dispatch(intent);
             }
         }
         true
@@ -340,7 +350,7 @@ impl HtmlChrome {
 
 fn survives(row: &Row, forest: &ForestProjection) -> bool {
     match row.kind {
-        Kind::Waiting => forest.is_waiting(row.id),
+        Kind::Waiting => forest.dot(row.id).is_some(),
         _ => forest.visit(row.id).is_some(),
     }
 }
@@ -647,6 +657,9 @@ impl Row {
             view::visit_value(forest, visit, &frame.loaded, &frame.live, &frame.playing);
         let caption = match self.kind {
             Kind::Here => "You are here".to_owned(),
+            Kind::Waiting if matches!(forest.dot(self.id), Some(Dot::Kept { .. })) => {
+                "Kept for later".into()
+            }
             Kind::Waiting => visit
                 .parent
                 .and_then(|parent| forest.visit(parent))

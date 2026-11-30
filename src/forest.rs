@@ -14,9 +14,23 @@ pub struct TreeSummary {
     pub title: String,
     pub root_host: String,
     pub page_count: usize,
-    pub pending_count: usize,
+    pub dot_count: usize,
     pub last_visit: VisitId,
     pub place: Place,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Dot {
+    Queued { since: i64 },
+    Kept { since: i64 },
+}
+
+impl Dot {
+    pub fn since(self) -> i64 {
+        match self {
+            Self::Queued { since } | Self::Kept { since } => since,
+        }
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -27,7 +41,23 @@ struct Node {
     descendants: usize,
     settled: bool,
     pending_below: usize,
+    dots_below: usize,
     opened_below: usize,
+}
+
+impl Node {
+    fn dot(&self) -> Option<Dot> {
+        if self.settled {
+            return None;
+        }
+        match self.visit.state {
+            VisitState::Queued if self.visit.dismissed_at.is_none() => Some(Dot::Queued {
+                since: self.visit.created_at,
+            }),
+            VisitState::Queued => None,
+            VisitState::Opened => self.visit.later_at.map(|since| Dot::Kept { since }),
+        }
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -58,6 +88,7 @@ impl ForestProjection {
                         descendants: 0,
                         settled: false,
                         pending_below: 0,
+                        dots_below: 0,
                         opened_below: 0,
                     },
                 )
@@ -98,21 +129,17 @@ impl ForestProjection {
             let node = &nodes[&id];
             if let Some(parent) = node.visit.parent {
                 let descendants = node.descendants + 1;
-                let pending = if node.settled {
-                    0
-                } else {
-                    node.pending_below
-                        + usize::from(
-                            node.visit.state == VisitState::Queued
-                                && node.visit.dismissed_at.is_none(),
-                        )
-                };
+                let dot = node.dot();
+                let pending =
+                    node.pending_below + usize::from(matches!(dot, Some(Dot::Queued { .. })));
+                let dots = node.dots_below + usize::from(dot.is_some());
                 let opened =
                     node.opened_below + usize::from(node.visit.state == VisitState::Opened);
                 let parent = nodes.get_mut(&parent).unwrap();
                 parent.descendants += descendants;
                 parent.opened_below += opened;
                 parent.pending_below += pending;
+                parent.dots_below += dots;
             }
         }
         let tree_order: HashMap<_, _> = tree_states
@@ -151,12 +178,7 @@ impl ForestProjection {
                 }),
                 root_host: node.visit.url.host_str().unwrap_or_default().to_owned(),
                 page_count: node.descendants + 1,
-                pending_count: node.pending_below
-                    + usize::from(
-                        node.visit.state == VisitState::Queued
-                            && node.visit.dismissed_at.is_none()
-                            && !node.settled,
-                    ),
+                dot_count: node.dots_below + usize::from(node.dot().is_some()),
                 last_visit,
                 place: spot.place(),
             });
@@ -188,10 +210,12 @@ impl ForestProjection {
         self.nodes.get(&id).is_some_and(|n| n.settled)
     }
 
+    pub fn dot(&self, id: VisitId) -> Option<Dot> {
+        self.nodes.get(&id).and_then(Node::dot)
+    }
+
     pub fn is_waiting(&self, id: VisitId) -> bool {
-        self.visit(id)
-            .is_some_and(|v| v.state == VisitState::Queued && v.dismissed_at.is_none())
-            && !self.is_settled(id)
+        matches!(self.dot(id), Some(Dot::Queued { .. }))
     }
 
     pub fn opened_descendant_count(&self, id: VisitId) -> usize {
@@ -288,6 +312,10 @@ impl ForestProjection {
         self.nodes.get(&id).map(|node| node.pending_below)
     }
 
+    pub fn dot_descendant_count(&self, id: VisitId) -> Option<usize> {
+        self.nodes.get(&id).map(|node| node.dots_below)
+    }
+
     pub fn tree_of(&self, id: VisitId) -> Option<TreeId> {
         self.nodes.get(&id).map(|node| node.tree)
     }
@@ -303,6 +331,7 @@ mod tests {
         Visit {
             dismissed_at: None,
             branch_settled_at: None,
+            later_at: None,
             id: Ulid::new().to_string().parse().unwrap(),
             parent,
             url: Url::parse("https://example.org/repeated").unwrap(),
@@ -312,6 +341,53 @@ mod tests {
             state,
             source: None,
         }
+    }
+
+    #[test]
+    fn dots_distinguish_queued_kept_and_read_pages() {
+        let root = visit(None, 1, VisitState::Opened);
+        let root_id = root.id;
+        let queued = visit(Some(root_id), 2, VisitState::Queued);
+        let queued_id = queued.id;
+        let mut kept = visit(Some(root_id), 3, VisitState::Opened);
+        kept.later_at = Some(7);
+        let kept_id = kept.id;
+        let mut settled = visit(Some(root_id), 4, VisitState::Opened);
+        settled.branch_settled_at = Some(8);
+        let mut hidden = visit(Some(settled.id), 5, VisitState::Opened);
+        hidden.later_at = Some(6);
+        let hidden_id = hidden.id;
+        let mut dismissed = visit(Some(root_id), 6, VisitState::Queued);
+        dismissed.dismissed_at = Some(8);
+        let dismissed_id = dismissed.id;
+        let forest = ForestProjection::from_snapshot(
+            Snapshot {
+                visits: vec![root, queued, kept, settled, hidden, dismissed],
+                current: Some(root_id),
+            },
+            vec![TreeState {
+                last_event_at: None,
+                root: TreeId(root_id),
+                last_visit: root_id,
+                name: None,
+                spot: crate::browser::Spot::Tab {
+                    pinned: false,
+                    position: 0,
+                },
+            }],
+        )
+        .unwrap();
+
+        assert_eq!(forest.dot(queued_id), Some(Dot::Queued { since: 2 }));
+        assert_eq!(forest.dot(kept_id), Some(Dot::Kept { since: 7 }));
+        for id in [root_id, hidden_id, dismissed_id] {
+            assert_eq!(forest.dot(id), None);
+        }
+        assert!(forest.is_waiting(queued_id));
+        assert!(!forest.is_waiting(kept_id));
+        assert_eq!(forest.pending_descendant_count(root_id), Some(1));
+        assert_eq!(forest.dot_descendant_count(root_id), Some(2));
+        assert_eq!(forest.tabs()[0].dot_count, 2);
     }
 
     #[test]
@@ -463,7 +539,7 @@ mod tests {
             assert_eq!(tree.title, format!("Tree {i}"));
             assert_eq!(tree.root_host, "example.org");
             assert_eq!(tree.page_count, 3);
-            assert_eq!(tree.pending_count, 2);
+            assert_eq!(tree.dot_count, 2);
             assert_eq!(tree.last_visit, tree.id.root());
             let children = [visits[i * 3 + 1].id, visits[i * 3 + 2].id];
             assert_eq!(forest.children(tree.id.root()), children);

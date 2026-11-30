@@ -2278,6 +2278,20 @@ impl Pages {
         Ok(())
     }
 
+    pub(crate) fn set_later(&self, id: VisitId, keep: bool) -> Result<()> {
+        self.browser.borrow_mut().set_later(id, keep)?;
+        self.receive(PageEvent::Changed);
+        Ok(())
+    }
+
+    pub(crate) fn toggle_later(&self) -> Result<()> {
+        let snapshot = self.read(Browser::snapshot)?;
+        if let Some(visit) = snapshot.current_visit() {
+            self.set_later(visit.id, visit.later_at.is_none())?;
+        }
+        Ok(())
+    }
+
     pub fn dismiss(&self, head: VisitId) -> Result<()> {
         self.dismiss_with(head, None)
     }

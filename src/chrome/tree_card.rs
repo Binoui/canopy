@@ -113,7 +113,7 @@ pub(super) fn card(forest: &ForestProjection, tree: &TreeSummary, current: bool)
     json!({"id":tree.id.root().to_string(),"title":tree.title,"tip":format!("{}\n{}",tree.title,forest.visit(tree.id.root()).unwrap().url),
         "name":format!("{}, {}{}",tree.title,pages,if tree.place.pinned() {", pinned"}else{""}),"current":current,
         "badge":tree.place.pinned().then_some("Pinned"),"page":super::graph::short_name(forest,tree.last_visit),
-        "waiting":tree.pending_count,"waitingTip":format!("{} waiting",tree.pending_count),"meta":format!("{pages} · {}",sites_line(&sites,2)),
+        "waiting":tree.dot_count,"waitingTip":format!("{} waiting",tree.dot_count),"meta":format!("{pages} · {}",sites_line(&sites,2)),
         "mini":mini_value(forest,&tree_view::miniature(forest,tree,Fit::CARD)),"menu":menu(tree)})
 }
 pub(super) fn shelf_card(forest: &ForestProjection, tree: &TreeSummary) -> Value {
@@ -218,7 +218,7 @@ mod tests {
                 title: "Tree".into(),
                 root_host: "example.org".into(),
                 page_count: 1,
-                pending_count: 0,
+                dot_count: 0,
                 last_visit: ulid::Ulid::new().to_string().parse().unwrap(),
                 last_event_at: None,
                 place,

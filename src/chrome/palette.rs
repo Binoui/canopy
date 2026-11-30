@@ -102,7 +102,7 @@ pub(crate) fn results(
         let tree = forest.current().and_then(|id| forest.tree_of(id));
         let mut stack: Vec<_> = tree.map(|tree| tree.root()).into_iter().collect();
         while let Some(id) = stack.pop() {
-            if forest.is_waiting(id) {
+            if forest.dot(id).is_some() && Some(id) != forest.current() {
                 items.push((Group::Pending, PaletteItem::Page(id)));
             }
             stack.extend(forest.children(id).iter().rev());
@@ -261,6 +261,7 @@ mod tests {
         let visit = |id, parent, state: VisitState, at| Visit {
             dismissed_at: None,
             branch_settled_at: None,
+            later_at: None,
             id,
             parent,
             url: Url::parse("https://example.org/page").unwrap(),

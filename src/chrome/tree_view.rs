@@ -95,7 +95,7 @@ pub(crate) fn workbench(forest: &ForestProjection, state: &Workbench) -> Option<
                 || super::view::short_host(&v.url)
                     .to_lowercase()
                     .contains(&query))
-                && (!state.waiting_only || forest.is_waiting(row.id)))
+                && (!state.waiting_only || forest.dot(row.id).is_some()))
                 || admitted.contains(&row.id)
             {
                 admitted.insert(row.id);
@@ -618,6 +618,7 @@ mod tests {
             .map(|(i, p)| Visit {
                 dismissed_at: None,
                 branch_settled_at: None,
+                later_at: None,
                 id: ids[i],
                 parent: p.map(|p| ids[p]),
                 url: url::Url::parse("https://example.org/").unwrap(),

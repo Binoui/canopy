@@ -132,7 +132,7 @@ pub(crate) fn branch_counts(forest: &ForestProjection, heads: &[VisitId]) -> Bra
             continue;
         }
         counts.pages += 1;
-        counts.waiting += usize::from(forest.is_waiting(id));
+        counts.waiting += usize::from(forest.dot(id).is_some());
         counts.read += usize::from(forest.visit(id).unwrap().state == VisitState::Opened);
         stack.extend(forest.children(id));
     }
@@ -678,6 +678,7 @@ mod tests {
             .map(|(i, p)| Visit {
                 dismissed_at: None,
                 branch_settled_at: None,
+                later_at: None,
                 id: ids[i],
                 parent: p.map(|p| ids[p]),
                 url: format!("https://{}/{i}", hosts[i % hosts.len()])

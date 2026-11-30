@@ -151,15 +151,17 @@ function fav(url, opened, size) {
     + `<b aria-hidden="true" style="font-size:${Math.round(size * 0.62)}px">${letter}</b>`
     + `<img src="${src}" alt="" onload="this.style.visibility='';this.parentNode.style.background='none';this.previousSibling.style.visibility='hidden'" onerror="this.style.visibility='hidden'"></span>`;
 }
-const waitState = (v) => v.queued ? (v.loaded ? 'loaded' : 'unloaded') : null;
+const waitState = (v) => v.dot === 'queued' ? (v.loaded ? 'loaded' : 'unloaded') : null;
 const markClass = (v) => v.dismissed ? ' dismissed' : waitState(v) === 'loaded' ? ' pending loaded' : waitState(v) ? ' pending' : '';
 const visitFav = (v, size) => fav(v.url, waitState(v) !== 'unloaded', size);
 /// A page playing sound wears a speaker on its icon wherever the icon is drawn.
 const playingMark = (on) => on ? `<i class="playing-mark" aria-hidden="true">${icon('sound')}</i>` : '';
 const playingFav = (html, on) => on ? `<span class="mk">${html}${playingMark(true)}</span>` : html;
-const markedFav = (v, size, live = v.live) => `<span class="mk">${visitFav(v, size)}`
-  + (live ? '<i class="live-dot"></i>' : '') + playingMark(v.playing)
-  + (waitState(v) ? `<i class="pending-dot${waitState(v) === 'loaded' ? ' loaded' : ''}"></i>` : '') + '</span>';
+const markedFav = (v, size, live = v.live) => {
+  return `<span class="mk">${visitFav(v, size)}`
+    + (live ? '<i class="live-dot"></i>' : '') + playingMark(v.playing)
+    + (v.dot ? `<i class="pending-dot${v.loaded ? ' loaded' : ''}"></i>` : '') + '</span>';
+};
 
 // ---------- timers and layers, as the GTK chrome's presentation state machine ----------
 
@@ -481,6 +483,11 @@ const NODE_ACTIONS = {
   },
 };
 
+function removeShelfDot(id) {
+  const dot = visit(id)?.dot;
+  if (dot) intent(dot === 'kept' ? 'remove-dot' : 'dismiss', { id });
+}
+
 function wireNode(el) {
   el.addEventListener('mouseenter', () => {
     const node = nodeAt(el);
@@ -504,7 +511,7 @@ function wireNode(el) {
     if (!node) return;
     const cross = event.target.closest('[data-act="dismiss"]');
     if (cross) {
-      if (cross === pressed && event.detail <= 1 && kindOf(node).dismiss) intent('dismiss', { id: node.page });
+      if (cross === pressed && event.detail <= 1 && kindOf(node).dismiss) removeShelfDot(node.page);
       return;
     }
     NODE_ACTIONS[kindOf(node).click](node, el, false);
@@ -513,7 +520,7 @@ function wireNode(el) {
     const node = nodeAt(el);
     if (event.button === 1 && node && kindOf(node).dismiss) {
       event.preventDefault();
-      intent('dismiss', { id: node.page });
+      removeShelfDot(node.page);
     }
   });
   el.addEventListener('keydown', walkTrunk);
@@ -567,8 +574,7 @@ function buildStrip(layout) {
     el.setAttribute('aria-expanded', String(expanded));
     setTooltip(el, stripTip(n.tip));
     const html = n.kind === 'tab'
-      ? markedFav(v, 16) + (n.named ? `<span class="item-label">${esc(n.label)}</span><span class="x" data-act="dismiss" aria-hidden="true">${icon('close')}</span>` : '')
-        + (v.live ? `<i class="live-dot${filesOf(n.page).length ? ' above-leaves' : ''}"></i>` : '')
+      ? markedFav(v, 16, false) + (n.named ? `<span class="item-label">${esc(n.label)}</span><span class="x" data-act="dismiss" aria-hidden="true">${icon('close')}</span>` : '')
       : n.kind === 'overflow' ? esc(n.label)
       : n.kind === 'after' ? `<span class="read-count">${n.read}</span>`
       : n.kind === 'earlier' ? `<span>${esc(n.label)}</span>` + playingMark(n.playing)
@@ -751,7 +757,7 @@ function walkTrunk(event) {
     if (event.repeat) return;
     const tabs = strip.target.nodes.filter(item => item.kind === 'tab');
     S.refocus = { id: node.id, index: tabs.indexOf(node) };
-    intent('dismiss', { id: node.page });
+    removeShelfDot(node.page);
     return;
   }
   if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
@@ -937,9 +943,9 @@ $('strip-list').addEventListener('click', (event) => {
   else if (action === 'stop') { intent('stop'); }
   else if (action === 'reload') { uncover(); intent('reload'); }
   else if (action === 'open') activate(item.page);
-  else if (action === 'dismiss') intent('dismiss', { id: item.page });
+  else if (action === 'dismiss' || action === 'remove-dot') intent(action, { id: item.page });
   else if (action === 'branch') {
-    if (v.queued) intent('branch-queued', { id: item.page });
+    if (v.dot === 'queued') intent('branch-queued', { id: item.page });
     else openPalette({ scope: item.page, text: '' });
   } else if (action === 'source') activate(v.parent);
   else if (action === 'comment') intent('open-citation', { id: item.page });
@@ -1342,7 +1348,7 @@ function pickLogin(index) {
 }
 
 function visitRow(v) {
-  const detail = v.queued ? 'waiting' : v.site.split(' · ').slice(1).join(' · ');
+  const detail = v.dot === 'queued' ? 'waiting' : v.site.split(' · ').slice(1).join(' · ');
   return `<button class="menu-row" data-id="${v.id}">${visitFav(v, 16)}<span class="grow">${esc(v.label)}</span><span class="menu-detail">${esc(detail)}</span></button>`;
 }
 
@@ -1626,7 +1632,7 @@ function renderPopover() {
     patchChildren(popover, `<div data-key="heading" class="pop-head"><span class="menu-heading grow">Waiting in this tree · ${ids.length}</span><span class="menu-detail">${esc(order)}</span></div>`
       + ids.map((id, i) => {
         const v = visit(id);
-        return `<button class="menu-row${i === 0 ? ' next' : ''}" data-id="${id}" aria-current="${id === current() ? 'page' : 'false'}" aria-label="${esc(v.name)}">${markedFav(v, 16)}<span class="grow">${esc(v.label)}</span><span class="menu-detail">${esc(v.detail)}</span>${i === 0 ? shortcutChip('switch-page') : ''}</button>`;
+        return `<button class="menu-row${i === 0 ? ' next' : ''}" data-id="${id}" aria-current="${id === current() ? 'page' : 'false'}" aria-label="${esc(v.name)}">${markedFav(v, 16)}<span class="grow">${esc(v.label)}</span><span class="menu-detail">${esc(v.dot === 'kept' ? 'Kept for later' : v.detail)}</span>${i === 0 ? shortcutChip('switch-page') : ''}</button>`;
       }).join(''));
     popover.querySelectorAll('[data-id]').forEach(row => { row.onclick = () => activate(row.dataset.id); });
   } else if (kind === 'save-login') {
@@ -1983,7 +1989,7 @@ function renderSheet(reveal) {
       el.style.cssText = tile
         ? `left:${item.x-item.w/2}px;top:${item.y-item.s/2}px;width:${item.w}px;height:${item.s}px`
         : `padding-left:${8+r.depth*22}px`;
-      const html = `<span data-fold="${r.branch ? item.id : ''}" class="tree-fold">${r.branch ? (r.folded ? '▸' : '▾') : ''}</span>${markedFav(v, 16)}<span class="${tile ? 't' : 'grow'}">${esc(tile ? r.tileTitle : r.title)}${r.summary ? `<small>${esc(r.summary)}</small>` : ''}</span>${!tile ? `<span class="menu-detail">${esc(v.queued ? v.detail : v.when)}${v.live ? ' · Still open' : ''}</span>` : ''}`;
+      const html = `<span data-fold="${r.branch ? item.id : ''}" class="tree-fold">${r.branch ? (r.folded ? '▸' : '▾') : ''}</span>${markedFav(v, 16)}<span class="${tile ? 't' : 'grow'}">${esc(tile ? r.tileTitle : r.title)}${r.summary ? `<small>${esc(r.summary)}</small>` : ''}</span>${!tile ? `<span class="menu-detail">${esc(v.dot === 'queued' ? v.detail : v.when)}${v.live ? ' · Still open' : ''}</span>` : ''}`;
       if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
       if (el !== cursor) container.insertBefore(el, cursor);
       cursor = el.nextElementSibling;
@@ -2287,9 +2293,9 @@ const START = {
 };
 
 function helpDrawing(kind) {
-  const page = { url: 'canopy://page', live: false, queued: false };
-  if (kind === 'waiting') return markedFav({ ...page, queued: true }, 16);
-  if (kind === 'unread') return markedFav({ ...page, queued: true, loaded: true }, 16);
+  const page = { url: 'canopy://page', live: false, dot: null };
+  if (kind === 'waiting') return markedFav({ ...page, dot: 'queued' }, 16);
+  if (kind === 'unread') return markedFav({ ...page, dot: 'queued', loaded: true }, 16);
   if (kind === 'live') return markedFav({ ...page, live: true }, 16);
   if (kind === 'leaf') return '<span class="leaf"></span>';
   if (kind === 'branches') return '<span class="branch-count help-count">3</span>';
