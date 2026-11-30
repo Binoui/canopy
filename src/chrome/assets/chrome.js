@@ -243,16 +243,17 @@ function renderTabs() {
   const kept = new Map([...row.children].map((tab) => [tab.dataset.id, tab]));
   const nodes = trees.map((tree, index) => {
     const active = tree.active && !start;
-    const sub = active ? tree.subtitle : null;
+    const sub = tree.lineKind === 'page' ? tree.line : null;
     const root = visit(tree.id);
+    const otherSite = visit(tree.otherSite);
     const pages = `${tree.pages} page${tree.pages === 1 ? '' : 's'}`;
     const pending = tree.pending ? `, ${tree.pending} waiting` : '';
     const pinned = tree.pinned ? ', pinned' : '';
     const playing = tree.playing ? ', playing sound' : '';
     const key = S.keyboard?.digitLabels[index];
-    const html = `<button class="tab${tree.pinned ? ' pinned' : ''}${tree.playing ? ' playing' : ''}" draggable="true" role="tab" tabindex="${active ? 0 : -1}" aria-selected="${active}" data-id="${tree.id}" title="${esc(keyTitle(`${tree.title}${sub ? ` · ${sub}` : ''} · ${pages}${pending}${pinned}${playing}`, key))}" aria-label="${esc((sub ? `${tree.name}, on ${sub}` : tree.name) + pending + playing)}">`
-      + (root ? `<span class="mk">${visitFav(root, 14)}${playingMark(tree.playing)}</span>` : '')
-      + `<span class="tab-title${sub ? ' two-line' : ''}"><span class="tab-name">${esc(tree.title)}</span>${sub ? `<span class="tab-sub">${esc(sub)}</span>` : ''}</span>`
+    const html = `<button class="tab${tree.pinned ? ' pinned' : ''}${tree.playing ? ' playing' : ''}" draggable="true" role="tab" tabindex="${active ? 0 : -1}" aria-selected="${active}" data-id="${tree.id}" title="${esc(keyTitle(`${tree.title}${sub ? ` · ${sub}` : ''} · ${pages}${pending}${pinned}${playing}`, key))}" aria-label="${esc(tree.name + playing)}">`
+      + (root ? `<span class="mk">${visitFav(root, 16)}${otherSite ? `<span class="tab-rest-icon" aria-hidden="true">${visitFav(otherSite, 11)}</span>` : ''}${playingMark(tree.playing)}</span>` : '')
+      + `<span class="tab-title two-line"><span class="tab-name">${esc(tree.title)}</span><span class="tab-sub">${esc(tree.line)}</span></span>`
       + (tree.pinned ? `<span class="tab-pinned-mark" aria-hidden="true">${icon('pinned')}</span>` : '')
       + (tree.pending ? '<i class="unread-dot" aria-hidden="true"></i>' : '')
       + `<span class="tab-settle" data-settle="${tree.id}" title="${esc(active ? shortcutTitle('Settle', 'settle-tree') : 'Settle')}" aria-hidden="true">${icon('close')}</span>`
@@ -1000,7 +1001,7 @@ function renderPopover() {
       const row = kept.get(tree.id) ?? document.createElement('div');
       row.className = 'overflow-tree';
       row.dataset.tree = tree.id;
-      const html = `<button class="menu-row" data-id="${tree.id}">${root ? visitFav(root, 16) : ''}<span class="grow">${esc(tree.title)}</span>`
+      const html = `<button class="menu-row" data-id="${tree.id}">${root ? visitFav(root, 16) : ''}<span class="tab-title two-line"><span class="tab-name">${esc(tree.title)}</span><span class="tab-sub">${esc(tree.line)}</span></span>`
           + (tree.pending ? `<span class="count" aria-label="${tree.pending} waiting">${tree.pending}</span>` : '') + '</button>'
         + `<button class="overflow-settle" data-settle="${tree.id}" title="Settle tree" aria-label="Settle ${esc(tree.title)}">${icon('close')}</button>`;
       if (row.dataset.html !== html) {

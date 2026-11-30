@@ -440,6 +440,11 @@ fn main() -> Result<()> {
     key("Escape")?;
     println!("PASS a target=_blank link waits in the tree; New branch here activates it without a duplicate, then anchors the palette on it.");
 
+    let first_tab = format!("#tab-row [data-id='{a}']");
+    let resting_line = format!("{first_tab} .tab-sub");
+    wait("reading tab names the branch", || {
+        text(&ui, &resting_line) == "Updated branch title"
+    })?;
     ui.pages.selected_page().navigate(
         web_url(&fixture.url("/b"))?,
         NavigationTarget::ChildOf(ui.snapshot()?.current.unwrap()),
@@ -450,14 +455,26 @@ fn main() -> Result<()> {
     loaded(&ui, "/c", 7)?;
     assert!(ui.snapshot()?.current_visit().unwrap().parent.is_none());
     println!("PASS close requests coalesce; the last new tree stays a root.");
+    wait("inactive tab names the resting branch", || {
+        visible(&ui, &resting_line) && text(&ui, &resting_line) == "Updated branch title"
+    })?;
+    assert!(
+        chrome(
+            &ui,
+            &format!(
+                r#"document.querySelector("{first_tab}").ariaLabel.includes(", on Updated branch title, ")"#
+            ),
+        )? == true
+    );
+    println!("PASS an inactive tab shows and announces the page its tree opens on.");
 
     pump(300);
-    click_chrome(&ui, &format!("#tab-row [data-id='{a}']"))?;
+    click_chrome(&ui, &first_tab)?;
     loaded(&ui, "/d", 7)?;
     assert_eq!(ui.snapshot()?.current, Some(pending.id));
     println!("PASS a tree tab restores its tree's last page.");
 
-    let tab_title = format!("#tab-row [data-id='{a}'] .tab-name");
+    let tab_title = format!("{first_tab} .tab-name");
     let automatic = text(&ui, &tab_title);
     let name_tree = |keys: &dyn Fn() -> Result<()>| -> Result<()> {
         let (x, y) = chrome_point(&ui, &tab_title)?;
@@ -507,7 +524,7 @@ fn main() -> Result<()> {
     wait("overflow list", || visible(&ui, "#popover [data-id]"))?;
     let listed: Vec<String> = chrome(
         &ui,
-        "[...document.querySelectorAll('#popover [data-id] .grow')].map((e) => e.textContent)",
+        "[...document.querySelectorAll('#popover [data-id] .tab-name')].map((e) => e.textContent)",
     )?
     .as_array()
     .unwrap()
@@ -515,6 +532,7 @@ fn main() -> Result<()> {
     .map(|v| v.as_str().unwrap().to_owned())
     .collect();
     assert_eq!(listed, hidden);
+    assert!(chrome(&ui, "[...document.querySelectorAll('#popover .overflow-tree')].every(row => row.querySelector('.tab-sub')?.textContent)")? == true);
     let hidden_root = roots
         .iter()
         .find(|root| root.label() == hidden[0])

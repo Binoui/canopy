@@ -65,6 +65,8 @@ Window shortcuts require the listed modifiers. Caps Lock and Num Lock do not aff
 
 Drag a tab in the bar to reorder it. A drop among pinned tabs pins it, a drop among other tabs unpins it, and a drop on their border keeps its pin. **Ctrl+Shift+PageUp** and **Ctrl+Shift+PageDown** move the active tab within its pinned or unpinned group. The order survives a restart.
 
+A named tab shows the tree name and the page it opens on. The second line shows the site's address when the tree rests on its first page or the page has the same name as the tree. A small second icon marks a resting page on a different site, even when the tab folds to an icon. While the tree plays sound, the violet speaker takes that corner and the second icon is hidden. The overflow list shows both lines for each hidden tree.
+
 ## Change keyboard shortcuts
 
 Open **Settings → Keyboard shortcuts**. Search by command name or key, such as

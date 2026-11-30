@@ -259,6 +259,11 @@ fn main() -> Result<()> {
         "Settling /Alpha",
         "Reopened trees retain their creation slots"
     );
+    assert_eq!(
+        text(&ui, "#tab-row .tab:first-child .tab-sub"),
+        "127.0.0.1",
+        "The inactive tree rests on its first page"
+    );
     println!("PASS Ctrl+K finds a settled page and opening it reopens its tree.");
 
     hover_chrome(&ui, &alpha)?;
