@@ -6,8 +6,10 @@ mod errand;
 pub use blocking::BlockingView;
 pub use errand::{ErrandEnd, ErrandTicket};
 mod live;
-mod switcher;
-pub(crate) use switcher::SwitcherSource;
+mod resting_pictures;
+mod snapshot;
+pub(crate) use resting_pictures::{RestImage, RestKey};
+pub(crate) use snapshot::SnapshotSource;
 pub(crate) mod stack;
 
 use crate::{
@@ -366,6 +368,7 @@ pub struct Pages {
     views: RefCell<Vec<glib::WeakRef<gtk::Widget>>>,
     scale_views: live::page_scale::Views,
     hold: RefCell<Option<Hold>>,
+    resting_pictures: RefCell<resting_pictures::RestingPictures>,
     chrome: RefCell<Option<glib::WeakRef<gtk::Widget>>>,
     commands: RefCell<std::collections::VecDeque<Command>>,
     retiring: RefCell<Vec<Rc<LivePage>>>,
@@ -448,6 +451,7 @@ impl Pages {
             views: RefCell::new(Vec::new()),
             scale_views: live::page_scale::Views::default(),
             hold: RefCell::new(None),
+            resting_pictures: RefCell::default(),
             chrome: RefCell::new(None),
             commands: RefCell::new(std::collections::VecDeque::new()),
             retiring: RefCell::new(Vec::new()),
@@ -585,6 +589,9 @@ impl Pages {
             self.drain_commands();
             self.start_background();
             return;
+        }
+        if matches!(event, PageEvent::Changed | PageEvent::BranchMoved) {
+            self.reconcile_resting_pictures();
         }
         let settled = matches!(event, PageEvent::Loading(false));
         let continuation_selected = self.continuation.borrow().as_ref().is_none_or(|c| {
@@ -1006,13 +1013,21 @@ impl Pages {
         self.promote(candidate);
     }
 
+    fn replace_selected_view(&self, incoming: &Rc<LivePage>) -> Option<Rc<LivePage>> {
+        let outgoing = self.branches.live.borrow().clone();
+        if let Some(outgoing) = &outgoing {
+            self.capture_leaving_rest(outgoing, incoming);
+        }
+        self.branches.live.borrow_mut().replace(incoming.clone())
+    }
+
     fn promote_live(&self, incoming: Rc<LivePage>) {
         self.answer_form_return(false);
         self.end_hold();
         let last_shown = self.branches.clock.get();
         self.branches.clock.set(last_shown + 1);
         incoming.last_shown.set(last_shown + 1);
-        let old = self.branches.live.borrow_mut().replace(incoming.clone());
+        let old = self.replace_selected_view(&incoming);
         let focus = old.as_ref().is_some_and(|p| p.native.widget().is_focus());
         incoming.show();
         if let Some(old) = old {
@@ -1053,7 +1068,7 @@ impl Pages {
         let last_shown = self.branches.clock.get();
         self.branches.clock.set(last_shown + 1);
         candidate.last_shown.set(last_shown + 1);
-        let old = self.branches.live.borrow_mut().replace(candidate.clone());
+        let old = self.replace_selected_view(&candidate);
         let focus = old
             .as_ref()
             .is_some_and(|page| page.native.widget().is_focus());

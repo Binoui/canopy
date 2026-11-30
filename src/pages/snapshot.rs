@@ -7,16 +7,26 @@ use crate::browser::VisitId;
 use super::{LivePage, Pages};
 
 #[derive(Clone)]
-pub(crate) struct SwitcherSource {
+pub(crate) struct SnapshotSource {
     owner: Weak<Pages>,
     page: Weak<LivePage>,
+    identity: SnapshotIdentity,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct SnapshotIdentity {
+    view: crate::browser::ViewId,
     visit: VisitId,
     epoch: u64,
     sequence: u64,
 }
 
 impl Pages {
-    fn switcher_page(&self, visit: VisitId) -> Option<Rc<LivePage>> {
+    fn snapshot_page(
+        &self,
+        visit: VisitId,
+        view: Option<crate::browser::ViewId>,
+    ) -> Option<Rc<LivePage>> {
         let live = self.branches.live.borrow();
         let hidden = self.branches.hidden.borrow();
         let background = self.branches.background.borrow();
@@ -25,32 +35,49 @@ impl Pages {
             .chain(hidden.iter().map(|h| &h.page))
             .chain(background.iter().map(|h| &h.page))
             .chain(hold.iter().map(|h| &h.outgoing))
-            .find(|page| page.current_visit() == Some(visit))
+            .find(|page| {
+                page.current_visit() == Some(visit) && view.is_none_or(|id| page.view() == id)
+            })
             .cloned()
     }
 
-    pub(crate) fn switcher_source(&self, visit: VisitId) -> Option<SwitcherSource> {
-        let page = self.switcher_page(visit)?;
+    pub(crate) fn snapshot_source(&self, visit: VisitId) -> Option<SnapshotSource> {
+        self.snapshot_source_for(&self.snapshot_page(visit, None)?)
+    }
+
+    pub(super) fn snapshot_source_for(&self, page: &Rc<LivePage>) -> Option<SnapshotSource> {
         let (document, sequence) = page.capture_document()?;
-        Some(SwitcherSource {
+        Some(SnapshotSource {
             owner: self.me.clone(),
-            page: Rc::downgrade(&page),
-            visit: document.visit,
-            epoch: document.epoch,
-            sequence,
+            page: Rc::downgrade(page),
+            identity: SnapshotIdentity {
+                view: page.view(),
+                visit: document.visit,
+                epoch: document.epoch,
+                sequence,
+            },
         })
     }
 }
 
-impl SwitcherSource {
+impl SnapshotSource {
+    pub(super) fn identity(&self) -> SnapshotIdentity {
+        self.identity
+    }
+
     fn page(&self) -> Option<Rc<LivePage>> {
         let page = self.page.upgrade()?;
-        let retained = self.owner.upgrade()?.switcher_page(self.visit)?;
+        let retained = self
+            .owner
+            .upgrade()?
+            .snapshot_page(self.identity.visit, Some(self.identity.view))?;
         if !Rc::ptr_eq(&page, &retained) {
             return None;
         }
         let (document, sequence) = page.capture_document()?;
-        (document.visit == self.visit && document.epoch == self.epoch && sequence == self.sequence)
+        (document.visit == self.identity.visit
+            && document.epoch == self.identity.epoch
+            && sequence == self.identity.sequence)
             .then_some(page)
     }
 
@@ -63,10 +90,11 @@ impl SwitcherSource {
         let widget = page.native.widget();
         let scale = widget.scale_factor();
         let rect = widget.allocation();
-        let bytes = u64::try_from(rect.width()).ok()?
-            * u64::try_from(rect.height()).ok()?
-            * (scale as u64).pow(2)
-            * 4;
+        let bytes = u64::try_from(rect.width())
+            .ok()?
+            .checked_mul(u64::try_from(rect.height()).ok()?)?
+            .checked_mul(u64::try_from(scale).ok()?.pow(2))?
+            .checked_mul(4)?;
         Some((bytes, scale))
     }
 

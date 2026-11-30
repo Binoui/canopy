@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use pictures::{Picture, Pixels, Sizes};
+use pictures::{Picture, Sizes};
 
 use crate::{
     browser::VisitId,
@@ -377,7 +377,7 @@ impl Inner {
             rows.iter()
                 .map(|row| {
                     let picture = pages
-                        .switcher_source(row.id)
+                        .snapshot_source(row.id)
                         .map_or(Picture::Unavailable, Picture::Waiting);
                     (row.id, picture)
                 })
@@ -774,7 +774,7 @@ impl Switcher {
 }
 
 impl Opening {
-    fn next_picture(&self) -> Option<(VisitId, crate::pages::SwitcherSource)> {
+    fn next_picture(&self) -> Option<(VisitId, crate::pages::SnapshotSource)> {
         let selected = self
             .rows
             .iter()
@@ -861,12 +861,12 @@ impl Inner {
                     .picture_in_flight(id, visit)
                     .then_some(surface)
                     .flatten()
-                    .and_then(Pixels::copy);
+                    .and_then(crate::pixels::Pixels::copy);
                 let Some(pixels) = pixels else {
                     inner.picture_finished(id, visit, bytes, None);
                     return;
                 };
-                let worker = gio::spawn_blocking(move || pixels.encode(sizes));
+                let worker = gio::spawn_blocking(move || pictures::encode(pixels, sizes));
                 glib::MainContext::default().spawn_local(async move {
                     let pair = worker.await.ok().flatten();
                     if let Some(inner) = weak.upgrade() {

@@ -636,6 +636,21 @@ impl Browser {
         tree_states_on(&self.connection)
     }
 
+    pub(crate) fn open_tab_rests(&self) -> Result<std::collections::HashMap<TreeId, VisitId>> {
+        let mut query = self
+            .connection
+            .prepare_cached("SELECT root_id, last_visit_id FROM tree_state WHERE place = 'tab'")?;
+        let mut rows = query.query([])?;
+        let mut rests = std::collections::HashMap::new();
+        while let Some(row) = rows.next()? {
+            rests.insert(
+                TreeId(row.get::<_, String>(0)?.parse()?),
+                row.get::<_, String>(1)?.parse()?,
+            );
+        }
+        Ok(rests)
+    }
+
     pub fn show_start(&mut self) -> Result<()> {
         self.connection
             .execute("UPDATE session SET current_id=NULL WHERE singleton=1", [])?;

@@ -1,17 +1,16 @@
 use std::borrow::Cow;
 
-use gtk::{cairo, gdk_pixbuf};
 use wry::http::{header, Method, Request, Response};
 
 use super::{BoxPx, Inner};
-use crate::{browser::VisitId, pages::SwitcherSource};
+use crate::{browser::VisitId, pages::SnapshotSource, pixels::Pixels};
 
 pub(super) const MAX_IN_FLIGHT: usize = 4;
 pub(super) const RAW_BUDGET: u64 = 36 * 1024 * 1024;
 
 pub(super) enum Picture {
     Unavailable,
-    Waiting(SwitcherSource),
+    Waiting(SnapshotSource),
     InFlight(gio::Cancellable),
     Ready(Pair),
 }
@@ -30,14 +29,6 @@ pub(super) struct Pair {
     thumb: Vec<u8>,
 }
 
-pub(super) struct Pixels {
-    bytes: Vec<u8>,
-    width: i32,
-    height: i32,
-    stride: usize,
-    alpha: bool,
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct Sizes {
     pub(super) large: Option<BoxPx>,
@@ -45,74 +36,24 @@ pub(super) struct Sizes {
     pub(super) scale: i32,
 }
 
-impl Pixels {
-    pub(super) fn copy(surface: cairo::Surface) -> Option<Self> {
-        let image = cairo::ImageSurface::try_from(surface).ok()?;
-        let width = image.width();
-        let height = image.height();
-        let stride = image.stride() as usize;
-        let alpha = match image.format() {
-            cairo::Format::ARgb32 => true,
-            cairo::Format::Rgb24 => false,
-            _ => return None,
-        };
-        let mut bytes = Vec::new();
-        image.with_data(|data| bytes.extend_from_slice(data)).ok()?;
-        Some(Self {
-            bytes,
-            width,
-            height,
-            stride,
-            alpha,
-        })
-    }
-
-    pub(super) fn encode(self, sizes: Sizes) -> Option<Pair> {
-        let Self {
-            bytes,
-            width,
-            height,
-            stride,
-            alpha,
-        } = self;
-        let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
-        for row in bytes.chunks_exact(stride).take(height as usize) {
-            for pixel in row[..width as usize * 4].chunks_exact(4) {
-                let [a, r, g, b] = u32::from_ne_bytes(pixel.try_into().unwrap()).to_be_bytes();
-                let white = if alpha { 255 - a } else { 0 };
-                rgb.extend_from_slice(&[
-                    r.saturating_add(white),
-                    g.saturating_add(white),
-                    b.saturating_add(white),
-                ]);
-            }
-        }
-        let pixbuf = gdk_pixbuf::Pixbuf::from_bytes(
-            &glib::Bytes::from_owned(rgb),
-            gdk_pixbuf::Colorspace::Rgb,
-            false,
-            8,
-            width,
-            height,
-            width * 3,
-        );
-        let jpeg = |w, h| {
-            let ratio = (f64::from(w * sizes.scale) / f64::from(width))
-                .min(f64::from(h * sizes.scale) / f64::from(height))
-                .min(1.);
-            let w = (f64::from(width) * ratio).round().max(1.) as i32;
-            let h = (f64::from(height) * ratio).round().max(1.) as i32;
-            let scaled = pixbuf.scale_simple(w, h, gdk_pixbuf::InterpType::Bilinear)?;
-            scaled.save_to_bufferv("jpeg", &[("quality", "88")]).ok()
-        };
-        Some(Pair {
-            thumb: jpeg(sizes.thumb.0, sizes.thumb.1)?,
-            large: match sizes.large {
-                Some(BoxPx(_, _, w, h)) => Some(jpeg(w, h)?),
-                None => None,
-            },
-        })
-    }
+pub(super) fn encode(pixels: Pixels, sizes: Sizes) -> Option<Pair> {
+    let pixbuf = pixels.rgb();
+    let (width, height) = (pixbuf.width(), pixbuf.height());
+    let jpeg = |w, h| {
+        let ratio = (f64::from(w * sizes.scale) / f64::from(width))
+            .min(f64::from(h * sizes.scale) / f64::from(height))
+            .min(1.);
+        let w = (f64::from(width) * ratio).round().max(1.) as i32;
+        let h = (f64::from(height) * ratio).round().max(1.) as i32;
+        crate::pixels::jpeg(&pixbuf, w, h, "88")
+    };
+    Some(Pair {
+        thumb: jpeg(sizes.thumb.0, sizes.thumb.1)?,
+        large: match sizes.large {
+            Some(BoxPx(_, _, w, h)) => Some(jpeg(w, h)?),
+            None => None,
+        },
+    })
 }
 
 pub(in crate::chrome) fn response(
