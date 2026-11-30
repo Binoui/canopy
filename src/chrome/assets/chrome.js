@@ -321,15 +321,17 @@ const strip = CanopyStrip.mount($('strip-track'), $('strip-preview'), {
   requestPreview: (id, seq) => post({ t: 'preview', id, seq }),
 });
 
-const column = CanopyColumn.mount($('tree-column'), {
-  esc, icon, intent, patchChildren,
-  activate(id, options) {
-    if (id !== current() || !options.keepFocus) activate(id, options);
-  },
+const rowView = CanopyColumnRows.mount({ esc, icon,
   pageIcon(face, foldDot) {
     const dot = face.state === 'queued' || face.state === 'kept' ? face.state : null;
     const files = face.files === 'none' ? '' : `<i class="column-file-mark ${face.files}" aria-hidden="true">${icon('file')}</i>`;
     return markedFav({ ...face, dot }, 16, face.live, files + foldDot);
+  },
+});
+const column = CanopyColumn.mount($('tree-column'), {
+  icon, intent, rowView, patchChildren,
+  activate(id, options) {
+    if (id !== current() || !options.keepFocus) activate(id, options);
   },
 });
 

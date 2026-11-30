@@ -1677,6 +1677,11 @@ impl Inner {
 /// chrome view registers it, so pages cannot read it.
 const CHROME_ASSETS: &[(&str, &str, &[u8])] = &[
     (
+        "/column-rows.js",
+        "text/javascript",
+        include_bytes!("assets/column-rows.js"),
+    ),
+    (
         "/column.js",
         "text/javascript",
         include_bytes!("assets/column.js"),
