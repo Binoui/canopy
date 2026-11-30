@@ -821,9 +821,10 @@ fn actions(ui: &Ui, base: &str) -> Result<()> {
                 && text(ui, "#toast").contains("Put away 3 pages")
         },
     )?;
+    let empty_caption = text(ui, caption);
     check(
-        visible(ui, caption) && text(ui, caption) == "Put away 0 pages",
-        "the Tidy tooltip updates while the pointer stays in place",
+        visible(ui, caption) && empty_caption == "Nothing to put away",
+        format!("disabled Tidy explains the empty state while the pointer stays in place, got {empty_caption:?}"),
     )?;
     assert!(mark(ui, kept).is_none() && mark(ui, playing).is_none());
     assert_eq!(ui.snapshot()?.current, Some(here));
