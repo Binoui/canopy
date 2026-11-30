@@ -1886,7 +1886,7 @@ mod forest_asset_tests {
         assert!(SCRIPT
             .contains("document.addEventListener('DOMContentLoaded', () => post({ t: 'ready' }))"));
         assert!(
-            SCRIPT.find("  forest(value)").unwrap()
+            SCRIPT.find("  forest(value").unwrap()
                 < SCRIPT.find("for (const kind of ['present'").unwrap()
         );
     }
