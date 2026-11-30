@@ -798,6 +798,125 @@ mod tests {
     }
 
     #[test]
+    fn watched_tab_projects_the_reopened_path_and_only_visible_sites() {
+        use crate::chrome::tab_preview::Watch;
+
+        let ids: [VisitId; 12] =
+            std::array::from_fn(|i| ulid::Ulid::from(i as u128 + 1).to_string().parse().unwrap());
+        let visits = [
+            (None, "a", false, false),
+            (Some(0), "a", false, true),
+            (Some(1), "a", true, false),
+            (Some(2), "b", false, false),
+            (Some(1), "c", true, false),
+            (Some(1), "d", false, true),
+            (Some(5), "d", false, false),
+            (Some(0), "d", false, false),
+            (Some(0), "e", false, false),
+            (Some(0), "f", false, false),
+            (None, "g", false, false),
+            (None, "h", false, false),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (parent, host, queued, settled))| Visit {
+            id: ids[i],
+            parent: parent.map(|p| ids[p]),
+            title: format!("Page {i}"),
+            url: url::Url::parse(&format!("https://{host}.example/{i}")).unwrap(),
+            created_at: i as i64,
+            opened_at: (!queued).then_some(i as i64),
+            dismissed_at: (i == 2).then_some(2),
+            later_at: (i == 7).then_some(7),
+            branch_settled_at: settled.then_some(1),
+            state: if queued {
+                VisitState::Queued
+            } else {
+                VisitState::Opened
+            },
+            source: None,
+        })
+        .collect();
+        let forest = ForestProjection::from_snapshot(
+            Snapshot {
+                visits,
+                current: Some(ids[10]),
+            },
+            [
+                (
+                    0,
+                    3,
+                    Spot::Tab {
+                        pinned: false,
+                        position: 0,
+                    },
+                ),
+                (
+                    10,
+                    10,
+                    Spot::Tab {
+                        pinned: false,
+                        position: 1,
+                    },
+                ),
+                (11, 11, Spot::History { settled_at: 1 }),
+            ]
+            .into_iter()
+            .map(|(root, rest, spot)| TreeState {
+                root: TreeId(ids[root]),
+                last_visit: ids[rest],
+                spot,
+                name: None,
+                last_event_at: None,
+            })
+            .collect(),
+        )
+        .unwrap();
+        let mut frame = frame_of(forest);
+        frame.playing.insert(ids[8]);
+        frame.live.insert(ids[3]);
+        let watch = |index: usize, ticket: &str| {
+            Watch::parse(&json!({ "ticket": ticket, "tree": ids[index].to_string() })).unwrap()
+        };
+        let request = watch(0, "4");
+        let answer = request.answer(&frame, 9, false, false).unwrap();
+        let card = &answer["card"];
+        assert_eq!(answer["ticket"], "4");
+        assert_eq!(answer["frameRevision"], "9");
+        assert_eq!(card["column"]["here"], ids[3].to_string());
+        let nodes = card["column"]["nodes"].as_array().unwrap();
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|node| node["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [0, 1, 3, 4, 7, 8, 9].map(|i| ids[i].to_string())
+        );
+        assert_eq!(card["waiting"], 1);
+        assert_eq!(nodes[2]["face"]["live"], true);
+        assert_eq!(nodes[3]["face"]["state"], "queued");
+        assert_eq!(nodes[4]["face"]["state"], "kept");
+        assert_eq!(nodes[5]["face"]["playing"], true);
+        assert!(nodes
+            .iter()
+            .all(|node| node["putAway"] == json!([]) && node["face"]["files"] == "none"));
+        assert_eq!(card["sites"]["top"][0]["name"], "a.example");
+        assert_eq!(card["sites"]["top"][0]["pages"], 2);
+        assert_eq!(card["sites"]["top"][3]["name"], "d.example");
+        assert_eq!(card["sites"]["remaining"], 2);
+        assert!(frame.forest.is_settled(ids[3]));
+        assert!(watch(10, "5").answer(&frame, 9, false, false).unwrap()["card"].is_null());
+        assert!(watch(11, "5").answer(&frame, 9, false, false).unwrap()["card"].is_null());
+        assert!(request.answer(&frame, 9, false, true).unwrap()["card"].is_null());
+        let clear = |ticket| Watch::parse(&json!({ "ticket": ticket, "tree": null })).unwrap();
+        assert!(!clear("3").accepts(Some(request)));
+        assert!(clear("4").accepts(Some(request)));
+        assert!(clear("4").answer(&frame, 9, false, false).is_none());
+        assert!(!request.accepts(Some(clear("4"))));
+        assert!(watch(0, "5").accepts(Some(clear("4"))));
+    }
+
+    #[test]
     fn closed_surfaces_omit_history_and_open_surfaces_include_their_pages() {
         let dir = tempfile::tempdir().unwrap();
         let mut browser = crate::browser::Browser::open(&dir.path().join("db")).unwrap();

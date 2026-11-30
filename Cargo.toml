@@ -320,3 +320,9 @@ required-features = ["gui-smoke"]
 name = "column_smoke"
 harness = false
 required-features = ["gui-smoke"]
+
+[[test]]
+name = "tab_preview_smoke"
+path = "tests/tab_preview_smoke.rs"
+harness = false
+required-features = ["gui-smoke"]
