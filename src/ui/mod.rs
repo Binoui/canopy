@@ -411,8 +411,8 @@ impl Ui {
         let previous = self.layout.get();
         self.apply_window_layout(previous.window().size());
         match focus {
-            ColumnFocus::CurrentRow if self.layout.get().column().is_some() => {
-                self.chrome.focus_column()
+            ColumnFocus::CurrentRow { keyboard } if self.layout.get().column().is_some() => {
+                self.chrome.focus_column(keyboard)
             }
             ColumnFocus::Page => self.pages.focus(),
             ColumnFocus::Keep
@@ -771,7 +771,9 @@ impl Ui {
             Shortcut::Bookmark => self.toggle_bookmark(),
             Shortcut::NewTree => self.chrome.new_tree(),
             Shortcut::Forest(view) => self.chrome.toggle_forest(view),
-            Shortcut::ShowTree => self.report(self.column_command(ColumnIntent::Show)),
+            Shortcut::ShowTree => {
+                self.report(self.column_command(ColumnIntent::Show { keyboard: true }))
+            }
             Shortcut::MoveTree { next } => {
                 self.report(self.pages.move_current_tree(next));
                 self.schedule_refresh();

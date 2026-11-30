@@ -144,6 +144,10 @@ const CanopyColumn = {
     root.addEventListener('pointerenter', () => pointerPresence(true));
     root.addEventListener('pointerleave', () => pointerPresence(false));
 
+    const clearKeyboardFocus = () => root.removeAttribute('data-keyboard-focus');
+    document.addEventListener('pointerdown', clearKeyboardFocus, true);
+    window.addEventListener('blur', clearKeyboardFocus);
+
     viewport.addEventListener('keydown', event => {
       const row = event.target.closest('[data-column-row]');
       if (!row || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -226,7 +230,9 @@ const CanopyColumn = {
         size.textContent = tree.nodes.length;
         paint(reveal);
       },
-      focusCurrent() {
+      focusCurrent(keyboard) {
+        // GTK handles the shortcut before WebKit can update :focus-visible.
+        root.toggleAttribute('data-keyboard-focus', keyboard);
         const current = currentButton();
         current?.focus({ preventScroll: true });
         scrollTo(current);

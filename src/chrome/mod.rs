@@ -679,10 +679,10 @@ impl HtmlChrome {
         }
     }
 
-    pub(crate) fn focus_column(&self) {
+    pub(crate) fn focus_column(&self, keyboard: bool) {
         self.inner.layer.borrow_mut().focus = FocusScope::Column;
         let _ = self.inner.view.focus();
-        self.inner.call("focusColumn", &[]);
+        self.inner.call("focusColumn", &[json!(keyboard)]);
     }
 
     pub(crate) fn column_focused(&self) -> bool {
@@ -1517,7 +1517,9 @@ impl Inner {
             "drop-later" => ChromeIntent::DropLater(id("id")?),
             "set-kept" => ChromeIntent::SetLater(id("id")?, message["kept"].as_bool()?),
             "column-row-activated" => ChromeIntent::Column(crate::ui::ColumnIntent::RowActivated),
-            "show-column" => ChromeIntent::Column(crate::ui::ColumnIntent::Show),
+            "show-column" => ChromeIntent::Column(crate::ui::ColumnIntent::Show {
+                keyboard: message["keyboard"].as_bool()?,
+            }),
             "toggle-hidden-column" => ChromeIntent::Column(crate::ui::ColumnIntent::ToggleHidden),
             "rail-presence" => ChromeIntent::Column(crate::ui::ColumnIntent::RailPresence {
                 inside: message["inside"].as_bool()?,

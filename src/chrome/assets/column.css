@@ -73,7 +73,8 @@
   text-align: start;
   cursor: pointer;
 }
-.column-page:focus { outline: 2px solid var(--text); outline-offset: -2px; }
+.column-page:focus-visible,
+#tree-column[data-keyboard-focus] .column-page:focus { outline: 2px solid var(--text); outline-offset: -2px; }
 .column-fold:focus-visible { outline-offset: -2px; }
 .column-page.dotted { color: var(--text); }
 .column-row:not([data-path]) .column-page:not(.dotted) .fav { opacity: .75; }

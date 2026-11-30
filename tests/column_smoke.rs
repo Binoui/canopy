@@ -975,6 +975,8 @@ fn keyboard_and_drag(ui: &Ui, base: &str) -> Result<()> {
     let root = open(ui, base, "Keyboard", None)?;
     let first = open(ui, base, "First-row", Some(root))?;
     let second = open(ui, base, "Second-row", Some(root))?;
+    let outline = "getComputedStyle(document.activeElement).outlineStyle";
+    let mut ring_failures = Vec::new();
     for (rest, width) in [("rail", 44), ("hidden", 0), ("open", 264)] {
         mode(ui, rest)?;
         restore(ui, root)?;
@@ -985,16 +987,44 @@ fn keyboard_and_drag(ui: &Ui, base: &str) -> Result<()> {
         wait("Show the tree puts native focus on Current", || {
             chrome_focused(ui, &column_page(root))
         })?;
-        if rest == "hidden" {
-            check(
-                chrome(ui, "getComputedStyle(document.activeElement).outlineStyle")? == "solid",
-                "Show the tree gives the current row a visible ring in Hidden",
-            )?;
+        let (x, y) = chrome_point(ui, &column_page(first))?;
+        move_to(x, y)?;
+        xdo(&["mousedown", "1"])?;
+        let pressed = wait("the pointer presses the first row", || {
+            chrome_focused(ui, &column_page(first))
+        });
+        let press_ring = chrome(ui, outline);
+        xdo(&["mouseup", "1"])?;
+        pressed?;
+        let press_ring = press_ring?;
+        wait("the pointer click opens the first row", || {
+            ui.snapshot().is_ok_and(|s| s.current == Some(first))
+        })?;
+        let click_ring = chrome(
+            ui,
+            &format!(
+                "getComputedStyle(document.querySelector({})).outlineStyle",
+                json!(column_page(first))
+            ),
+        )?;
+        restore(ui, root)?;
+        key("ctrl+shift+e")?;
+        wait("Show the tree focuses the current row again", || {
+            chrome_focused(ui, &column_page(root))
+        })?;
+        let shortcut_ring = chrome(ui, outline)?;
+        if press_ring != "none" || click_ring != "none" || shortcut_ring != "solid" {
+            ring_failures.push(format!(
+                "{rest}: press {press_ring}, click {click_ring}, shortcut {shortcut_ring}",
+            ));
         }
         key("Down")?;
         wait("Down walks to the first child", || {
             chrome_focused(ui, &column_page(first))
         })?;
+        if chrome(ui, outline)? != "solid" {
+            ring_failures.push(format!("{rest}: Down lacks a ring"));
+        }
         key("Up")?;
         wait("Up walks back to the root", || {
             chrome_focused(ui, &column_page(root))
@@ -1108,6 +1138,10 @@ fn keyboard_and_drag(ui: &Ui, base: &str) -> Result<()> {
             ui.pages.selected_page().native.has_focus()
         })?;
     }
+    check(
+        ring_failures.is_empty(),
+        format!("only keyboard focus shows a row ring in every mode: {ring_failures:?}"),
+    )?;
     println!("PASS Enter opens a row in every mode. Open keeps the keyboard on the row. Menu, Delete and Escape act on the focused row.");
 
     let target = chrome_point(ui, &format!("#tab-row .tab[data-id='{destination}']"))?;

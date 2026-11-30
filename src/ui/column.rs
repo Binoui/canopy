@@ -8,7 +8,7 @@ use crate::window_layout::{ColumnPlacement, ColumnRest};
 pub enum ColumnIntent {
     SetRest(ColumnRest),
     ToggleHidden,
-    Show,
+    Show { keyboard: bool },
     RowActivated,
     RailPresence { inside: bool, session: u64 },
 }
@@ -47,7 +47,7 @@ pub(super) enum NativeColumnEvent {
 
 pub(super) enum ColumnFocus {
     Keep,
-    CurrentRow,
+    CurrentRow { keyboard: bool },
     Page,
 }
 
@@ -147,7 +147,7 @@ impl WindowColumn {
                 }
                 ColumnFocus::Keep
             }
-            ColumnIntent::Show => {
+            ColumnIntent::Show { keyboard } => {
                 match &mut self.disclosure {
                     Disclosure::Hidden { open } => *open = true,
                     Disclosure::Rail(rail) if !matches!(rail, RailDisclosure::Hovered) => {
@@ -155,7 +155,7 @@ impl WindowColumn {
                     }
                     Disclosure::Rail(_) | Disclosure::Docked => {}
                 }
-                ColumnFocus::CurrentRow
+                ColumnFocus::CurrentRow { keyboard }
             }
             ColumnIntent::RowActivated => {
                 self.close_requested();
@@ -304,8 +304,10 @@ mod tests {
         let mut column = WindowColumn::load(dir.path(), 1240);
         column.native_event(NativeColumnEvent::TreeAvailable(true));
         assert!(matches!(
-            column.command(ColumnIntent::Show).unwrap(),
-            ColumnFocus::CurrentRow
+            column
+                .command(ColumnIntent::Show { keyboard: true })
+                .unwrap(),
+            ColumnFocus::CurrentRow { keyboard: true }
         ));
         assert_eq!(column.placement(), ColumnPlacement::RailOverlay);
         column.native_event(NativeColumnEvent::PagePress);
@@ -353,7 +355,9 @@ mod tests {
                 (page_x, width - page_x)
             );
             if width == 899 {
-                column.command(ColumnIntent::Show).unwrap();
+                column
+                    .command(ColumnIntent::Show { keyboard: true })
+                    .unwrap();
                 assert_eq!(column.placement(), ColumnPlacement::RailOverlay);
             }
         }
@@ -372,7 +376,9 @@ mod tests {
             inside: true,
             session: column.rail_session(),
         };
-        column.command(ColumnIntent::Show).unwrap();
+        column
+            .command(ColumnIntent::Show { keyboard: true })
+            .unwrap();
         column.command(enter).unwrap();
         column.command(ColumnIntent::RowActivated).unwrap();
         assert_eq!(column.placement(), ColumnPlacement::Rail);

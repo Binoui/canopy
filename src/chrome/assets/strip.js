@@ -144,7 +144,9 @@ const CanopyStrip = {
         intent(action, { id: tab.dataset.page, kept: button.getAttribute('aria-pressed') !== 'true' });
       } else if (action === 'drop-later') {
         intent(action, { id: tab.dataset.page });
-      } else if (action === 'show-column' || action === 'toggle-hidden-column') {
+      } else if (action === 'show-column') {
+        intent(action, { keyboard: event.detail === 0 });
+      } else if (action === 'toggle-hidden-column') {
         intent(action);
       } else if (button?.hasAttribute('data-strip-tab')) {
         if (tab.dataset.role === 'previous') intent('back', { shown: frame.steps.current });
