@@ -109,16 +109,32 @@ Every picture here is the real window, taken by the test suite while it browses 
     <td width="50%" align="center">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/assets/shots/forest-dark.webp">
-        <img src="docs/assets/shots/forest-light.webp" width="418" alt="A part of the forest canvas, with tree names, page counts and titled pages connected by their branches">
+        <img src="docs/assets/shots/forest-light.webp" width="418" alt="Canopy, the map of open trees: the repotting tree drawn as branches with its site folded, the page you left marked Back, and two more trees beside it">
       </picture>
-      <br><sub><b>Canopy.</b> Open trees on one map. Pan, zoom, and click a page to return to it.</sub>
+      <br><sub><b>Canopy.</b> Every open tree on one map. Pan, zoom, and click a page to return to it.</sub>
     </td>
     <td width="50%" align="center">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/shots/start-dark.webp">
-        <img src="docs/assets/shots/start-light.webp" width="418" alt="The new-tree page: a search field, two saved trees drawn as small trees, twelve bookmarks, and suggestions from history with the reason under each">
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/shots/history-dark.webp">
+        <img src="docs/assets/shots/history-light.webp" width="418" alt="History lists three settled trees under Today, with a small drawing of each, its pages and sites, and Reopen and Delete on the selected row">
       </picture>
-      <br><sub><b>A new tree.</b> Saved trees reopen where you left them, above bookmarks and suggestions from your habits.</sub>
+      <br><sub><b>History.</b> Settled trees keep every page. Find one by name, site or page and reopen it.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/shots/switcher-dark.webp">
+        <img src="docs/assets/shots/switcher-light.webp" width="418" alt="The Ctrl+Tab filmstrip: a large preview of a waiting page above thumbnails of Later pages and recently read pages">
+      </picture>
+      <br><sub><b>Hold Ctrl+Tab.</b> A filmstrip of the pages waiting for you and the ones you just read.</sub>
+    </td>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/shots/files-dark.webp">
+        <img src="docs/assets/shots/files-light.webp" width="418" alt="The current page’s Downloads menu shows its two files and their sizes">
+      </picture>
+      <br><sub><b>Downloads are leaves.</b> A file stays attached to the page it came from.</sub>
     </td>
   </tr>
   <tr>
@@ -131,10 +147,10 @@ Every picture here is the real window, taken by the test suite while it browses 
     </td>
     <td width="50%" align="center">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/shots/files-dark.webp">
-        <img src="docs/assets/shots/files-light.webp" width="418" alt="The current page’s Downloads menu shows its two files and their sizes">
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/shots/start-dark.webp">
+        <img src="docs/assets/shots/start-light.webp" width="418" alt="The new-tree page: a search field, two saved trees drawn as small trees, twelve bookmarks, and suggestions from history with the reason under each">
       </picture>
-      <br><sub><b>Downloads are leaves.</b> A file stays attached to the page it came from.</sub>
+      <br><sub><b>A new tree.</b> Saved trees reopen where you left them, above bookmarks and suggestions from your habits.</sub>
     </td>
   </tr>
 </table>
@@ -149,13 +165,14 @@ Each heading links to its part of the [guide](docs/guide.md).
 - Hover over a strip tab for its title, site, and any saved excerpt.
 - **New branch here** starts from a page in the strip or column. Right-click a page, or press **Shift+F10** to open its page and branch actions.
 - **Ctrl+Shift+E** shows the tree column and focuses the current row. Choose Rail, Hidden or Open in Settings.
-- **Ctrl+E** opens Canopy on the current tree. Zoom out to see the other open trees.
-- **Ctrl+W** settles the current tree. It leaves the tabs and keeps every page. On the **New tree** tab, **Ctrl+W** closes that tab and returns to your page. **Undo** or **Ctrl+Shift+T** reopens it.
+- **Ctrl+E** opens Canopy, a map of every open tree. Choose Flow or Islands, and zoom from whole trees to single pages.
+- **Ctrl+W** settles the current tree. It leaves the tabs for History and keeps every page. **Ctrl+H** opens History to find and reopen it. On the **New tree** tab, **Ctrl+W** closes that tab and returns to your page. **Undo** or **Ctrl+Shift+T** reopens it.
+- **Delete page**, **Delete branch** or **Delete tree** in a page menu or in History removes visits and their saved text for good. **Undo** brings back the last deletion.
 
 ### [Read now, read later](docs/guide.md#resume-reading)
 
 - **Ctrl+click** or **middle-click** a link and its page waits in the tree, with the comment or passage it was linked from.
-- Queued links and pages you keep appear in Later. **Ctrl+Tab** opens the first Later tab, or the most recent read page if Later is empty. Keep holding **Ctrl** to choose a page in the filmstrip.
+- Click **Later** or press **Ctrl+Shift+K** to keep the current page for later. Queued links and pages you keep appear in Later. **Ctrl+Tab** opens the first Later tab, or the most recent read page if Later is empty. Keep holding **Ctrl** to choose a page in the filmstrip.
 - Canopy saves the text of the pages you read, or only the passage you select with **Ctrl+S**. Form fields are left out, and a page showing a password form is not saved automatically.
 - **Ctrl+K** searches titles, addresses and saved text. A saved passage opens offline, with a way back to its source.
 
@@ -170,6 +187,17 @@ Each heading links to its part of the [guide](docs/guide.md).
 - A file is saved straight to your download folder, never over an existing file.
 - It shows as a green leaf on the page it came from. Click the leaf to open the file or its folder.
 - Move or delete the file and the leaf turns hollow.
+
+### [Fewer ads, your keys, your page size](docs/guide.md#ads-and-trackers)
+
+- Ads and trackers are blocked by default with EasyList, EasyPrivacy and Liste FR, refreshed about once a week. Turn blocking off for one site from the gear menu.
+- **Settings → Keyboard shortcuts** rebinds commands. Search by name or key, and move a key that is already taken.
+- Page size is remembered per site, from 25% to 500%.
+
+### [Unread mail at a glance](docs/guide.md#read-unread-mail)
+
+- When you are signed in to Gmail, the mail button shows your unread count. Open it for the newest messages under day headings, with sender logos and a green mark on mail that is new since you last looked.
+- Switch between accounts, group messages by sender, and mark a message read without leaving your page.
 
 ### [Logins, yours or your password manager's](docs/guide.md#sign-in-with-a-saved-login)
 
@@ -192,6 +220,8 @@ Each heading links to its part of the [guide](docs/guide.md).
 
 ## Keyboard
 
+These are the defaults. Change most of them in **Settings → Keyboard shortcuts**.
+
 | Keys | What they do |
 | --- | --- |
 | **Ctrl+K**, **Ctrl+L** | Open the palette: search your forest and saved text, or go to an address. **Ctrl+L** selects the current address. |
@@ -201,6 +231,7 @@ Each heading links to its part of the [guide](docs/guide.md).
 | **Ctrl+Shift+PageUp**, **Ctrl+Shift+PageDown** | Move the active tab left or right. |
 | **Ctrl+W** | Close the New tree tab, or settle the current tree while reading. |
 | **Ctrl+E** | Canopy, the map of open trees. |
+| **Ctrl+H** | History: settled trees, to find and reopen. |
 | **Ctrl+Shift+E** | Show the tree column and focus its current row. |
 | **Alt+Left**, **Alt+Right** | Go back or forward. Previous and Next show the same destinations. |
 | **Alt+Up**, **Alt+Down** | Previous or next sibling. |
@@ -209,11 +240,13 @@ Each heading links to its part of the [guide](docs/guide.md).
 | **Ctrl+Tab** | Open the first Later tab, or the last read page when Later is empty. Hold **Ctrl** and press **Tab** again to pick a page. |
 | **F6** | Move the keyboard between the page and the strip. **Left** and **Right** move between tabs. **Enter** opens the focused tab. |
 | **Shift+F10**, **Menu** | Open the focused page, tab, pinned-card or bookmark menu. |
+| **Ctrl+Shift+K** | Keep the current page for later. |
 | **Ctrl+D** | Bookmark the page, or remove its bookmark. |
 | **Ctrl+S** | Remember the selected passage. |
 | **Ctrl+F** | Find in the page. **Enter** and **Shift+Enter** go to the next or previous match. **Escape** closes the bar. |
 | **Ctrl+G**, **F3** | Next match. With **Shift**, the previous match. |
 | **Ctrl+Shift+L** | Fill the saved login. |
+| **Ctrl+Shift+V** | Paste plain text, even where the page blocks pasting. |
 | **Ctrl+R**, **F5** | Reload. |
 | **Ctrl+=**, **Ctrl+plus**, **Ctrl+-** | Make the page larger or smaller. Keypad Add and Subtract also work. |
 | **Ctrl+0** | Reset page size. Keypad 0 also works, and on AZERTY Ctrl+à or Ctrl+Shift+0. |

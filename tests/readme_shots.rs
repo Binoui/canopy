@@ -94,6 +94,22 @@ fn main() -> Result<()> {
         pump(700);
         shot("palette")?;
         key("Escape")?;
+        key("ctrl+h")?;
+        wait("History rows", || visible(&ui, ".forest-row"))?;
+        pump(500);
+        shot("history")?;
+        key("Escape")?;
+        wait("History gone", || !visible(&ui, "#forest"))?;
+        rest(&ui)?;
+        focus_window()?;
+        xdo(&["keydown", "ctrl"])?;
+        xdo(&["key", "Tab"])?;
+        wait("filmstrip", || visible(&ui, "#switcher"))?;
+        pump(900);
+        shot("switcher")?;
+        xdo(&["key", "Escape"])?;
+        xdo(&["keyup", "ctrl"])?;
+        wait("filmstrip gone", || !visible(&ui, "#switcher"))?;
     }
     for tree in shelf {
         ui.pages.place_tree(tree, Move::Shelf(Slot::End))?;
@@ -181,6 +197,29 @@ fn name_tree(ui: &Ui, root: VisitId, name: &str, pin: bool) -> Result<TreeId> {
 
 /// Browses the made-up sites the way a person would: three trees, forks, waiting pages, files.
 fn build(ui: &Ui, film: &Film) -> Result<[TreeId; 2]> {
+    // Earlier trees, settled at the end so History has rows.
+    let mut settled = Vec::new();
+    for (pages, name) in [
+        (
+            &[
+                "http://kilnlog.example/glazes/ash",
+                "http://kilnlog.example/",
+            ][..],
+            "Ash glazes",
+        ),
+        (
+            &["http://paperlane.example/", "http://tinytracker.example/"][..],
+            "Paper Lane",
+        ),
+        (&["http://weather.example/"][..], "Skywatch"),
+    ] {
+        go(ui, pages[0], None)?;
+        let root = current(ui)?;
+        for page in &pages[1..] {
+            go(ui, page, Some(current(ui)?))?;
+        }
+        settled.push(name_tree(ui, root, name, false)?);
+    }
     go(ui, "http://ferrous.example/book/iterators", None)?;
     let rust = current(ui)?;
     go(ui, "http://ferrous.example/book/closures", Some(rust))?;
@@ -282,6 +321,9 @@ fn build(ui: &Ui, film: &Film) -> Result<[TreeId; 2]> {
         ("http://templegardens.example/", "Temple Gardens"),
     ] {
         ui.pages.bookmark(&web_url(address)?, title)?;
+    }
+    for tree in settled {
+        ui.pages.place_tree(tree, Move::History)?;
     }
     wait("toasts gone", || !visible(ui, "#toast"))?;
     Ok([rust, trip])
