@@ -49,7 +49,13 @@ fn fixture(release: Arc<AtomicBool>) -> Result<String> {
                 let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=report.txt\r\nContent-Length: 6\r\nConnection: close\r\n\r\ncanopy");
                 continue;
             }
-            let title = path.trim_matches('/');
+            let title = match path {
+                "/Notes" => "North &middot; East &middot; West",
+                "/Notes-north" => "Reading notes &middot; North",
+                "/Notes-east" => "Reading notes &middot; East",
+                "/Notes-west" => "Reading notes &middot; West",
+                _ => path.trim_matches('/'),
+            };
             let body = format!(
                 "<!doctype html><title>{title}</title><h1>{title}</h1>
                  <style>html {{ background: #f6f4ee; color: #211f1d; }}</style>
@@ -165,6 +171,38 @@ fn main() -> Result<()> {
     ready(&ui)?;
     focus_window()?;
     move_in_window(&ui, 500, 330)?;
+    let notes = open(&ui, &base, "Notes", None)?;
+    wait("the parent title is saved", || {
+        ui.pages
+            .read(|b| b.visit(notes))
+            .is_ok_and(|visit| visit.title == "North · East · West")
+    })?;
+    let siblings = [
+        open(&ui, &base, "Notes-north", Some(notes))?,
+        open(&ui, &base, "Notes-east", Some(notes))?,
+        open(&ui, &base, "Notes-west", Some(notes))?,
+    ];
+    wait(
+        "all three sibling rows show their loaded titles in their spoken names",
+        || {
+            ["North", "East", "West"]
+                .into_iter()
+                .zip(siblings)
+                .all(|(word, id)| {
+                    attribute(&ui, &column_page(id), "aria-label").is_ok_and(|label| {
+                        label.as_str().is_some_and(|label| {
+                            label.starts_with(&format!("Reading notes · {word},"))
+                        })
+                    })
+                })
+        },
+    )?;
+    let labels = siblings.map(|id| text(&ui, &format!("{} .column-name", column_page(id))));
+    check(
+        labels == ["North", "East", "West"],
+        format!("sibling rows show the differing words, got {labels:?}"),
+    )?;
+
     let root = open(&ui, &base, "Root", None)?;
     column_width(&ui, 264)?;
     let first_width = eval(&ui, "JSON.stringify(firstWidth)")?;

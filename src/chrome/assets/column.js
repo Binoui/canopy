@@ -22,7 +22,7 @@ const CanopyColumn = {
 
     const foldDot = '<i class="pending-dot loaded column-fold-dot" aria-hidden="true"></i>';
 
-    function rowHtml(row) {
+    function rowHtml(row, name) {
       const indent = depth => Math.min(depth, 8);
       const guide = (kind, depth) => `<i class="column-guide ${kind}" data-key="${kind}-${depth}" style="--level:${indent(depth)}" aria-hidden="true"></i>`;
       const guides = row.through.map(depth => guide('through', depth)).join('')
@@ -68,7 +68,7 @@ const CanopyColumn = {
         data-expected="${dismiss ? 'dismiss' : 'putAway'}" aria-label="${esc(closeLabel)}">${icon('close')}</button>`;
       return lead + `<button class="column-page${marked ? ' dotted' : ''}${closed ? ' column-closed' : ''}" data-key="page" data-column-page="${row.page}" ${menu} ${drag} tabindex="-1"
         aria-label="${esc(face.title)}, ${state}"${row.current ? ' aria-current="page"' : ''}>
-        ${pageIcon(face, (row.dotted && !marked ? foldDot : '') + folder)}<span class="column-name">${esc(face.shortName)}</span>${reopen}
+        ${pageIcon(face, (row.dotted && !marked ? foldDot : '') + folder)}<span class="column-name">${esc(name)}</span>${reopen}
       </button>${fold}${cross}</div>`;
     }
 
@@ -106,7 +106,18 @@ const CanopyColumn = {
       const active = document.activeElement;
       const activeRow = active?.closest('[data-column-row]');
       const oldIndex = activeRow ? [...viewport.children].indexOf(activeRow) : -1;
-      patchChildren(viewport, rows.map(rowHtml).join(''));
+      const siblings = new Map();
+      for (const row of rows) {
+        if (row.kind === 'earlier' || row.kind === 'away') continue;
+        if (!siblings.has(row.parent)) siblings.set(row.parent, []);
+        siblings.get(row.parent).push(row);
+      }
+      const names = new Map();
+      for (const group of siblings.values()) {
+        const labels = pageNames(group.map(row => pages.get(row.page).face));
+        group.forEach((row, i) => names.set(row.id, labels[i]));
+      }
+      patchChildren(viewport, rows.map(row => rowHtml(row, names.get(row.id))).join(''));
       renderHeading();
       if (reveal || currentIndex !== nextIndex) scrollTo(currentButton());
       if (oldIndex >= 0 && document.activeElement !== active) {

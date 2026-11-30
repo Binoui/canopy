@@ -1690,6 +1690,11 @@ const CHROME_ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("assets/column.css"),
     ),
     (
+        "/page-names.js",
+        "text/javascript",
+        include_bytes!("assets/page-names.js"),
+    ),
+    (
         "/strip.js",
         "text/javascript",
         include_bytes!("assets/strip.js"),

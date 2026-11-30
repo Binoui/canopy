@@ -30,10 +30,10 @@ fn main() -> Result<()> {
             let request = String::from_utf8_lossy(&request[..len]);
             let path = request.split_whitespace().nth(1).unwrap_or("/");
             let title = match path {
-                "/topics" => "Moss · Soil · Pots",
-                "/moss-talk" => "Moss · Talk",
-                "/soil-talk" => "Soil · Talk",
-                "/pots-talk" => "Pots · Talk",
+                "/parts" => "Part 1 · Part 2 · Part 3",
+                "/part-1" => "Reading notes for the long winter break · Part 1",
+                "/part-2" => "Reading notes for the long winter break · Part 2",
+                "/part-3" => "Reading notes for the long winter break · Part 3",
                 _ => path.trim_matches('/'),
             };
             let links: String = (1..=9)
@@ -61,37 +61,41 @@ fn main() -> Result<()> {
         ui.snapshot()?.current.context("missing current page")
     };
 
-    let topics = go("topics", None)?;
-    let mut talks = Vec::new();
-    for topic in ["moss", "soil", "pots"] {
-        let talk = go(&format!("{topic}-talk"), Some(topics))?;
+    let parts = go("parts", None)?;
+    for part in 1..=3 {
+        go(&format!("part-{part}"), Some(parts))?;
         click_chrome(&ui, ".strip-keep")?;
-        wait("Talk page is kept for later", || {
+        wait("part is kept for later", || {
             ui.snapshot()
                 .is_ok_and(|s| s.current_visit().is_some_and(|v| v.later_at.is_some()))
         })?;
-        talks.push(talk);
     }
-    ui.pages.go(Go::Visit(topics))?;
-    wait("Topics opens before leaving for a different child", || {
-        ui.snapshot().is_ok_and(|s| s.current == Some(topics))
-    })?;
-    go("quiet", Some(topics))?;
-    let expected = json!(["Pots · Talk", "Soil · Talk", "Moss · Talk"]);
-    wait("three Talk pages have named Later tabs", || {
-        talks
-            .iter()
-            .all(|id| visible(&ui, &format!(".strip-later[data-page='{id}'] .strip-name")))
+    ui.window.resize(850, 800);
+    ui.pages.go(Go::Visit(parts))?;
+    wait("Next and two Later tabs are named at 850 px", || {
+        ui.window.allocated_width() == 850
+            && visible(&ui, ".strip-next .strip-name")
+            && chrome(
+                &ui,
+                "document.querySelectorAll('.strip-later .strip-name').length",
+            )
+            .is_ok_and(|count| count == 2)
     })?;
     let labels = chrome(
         &ui,
-        "[...document.querySelectorAll('.strip-later .strip-name')].map(el => el.textContent)",
+        "[...document.querySelectorAll('.strip-next .strip-name, .strip-later .strip-name')].map(el => el.textContent)",
     )?;
     anyhow::ensure!(
-        labels == expected,
-        "the three Talk tabs display their own titles, got {labels}"
+        labels == json!(["3", "2", "1"]),
+        "Next and Later show the differing words at 850 px, got {labels}"
     );
-    println!("PASS three Later tabs with the same short name display distinct titles.");
+    assert_eq!(
+        chrome(&ui, "[...document.querySelectorAll('.strip-next .strip-name, .strip-later .strip-name')].every(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth)")?,
+        true,
+        "the differing words fit without clipping"
+    );
+    println!("PASS Next and Later show the differing words without clipping at 850 px.");
+    ui.window.resize(1240, 800);
 
     let root = go("origin", None)?;
     wait("root strip", || {
