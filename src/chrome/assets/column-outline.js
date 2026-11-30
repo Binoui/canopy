@@ -1,20 +1,22 @@
 'use strict';
 
 const CanopyColumnOutline = {
-  outline(tree, budget, { branches = new Set(), earlier = false } = {}) {
+  outline(tree, budget, { branches = new Set(), earlier = false, away = new Set() } = {}) {
     const nodes = tree.nodes;
     const index = new Map(nodes.map((node, i) => [node.id, i]));
     const recent = new Set(nodes.filter(node => node.shownRank !== null)
       .sort((a, b) => b.shownRank - a.shownRank).slice(0, 5).map(node => node.id));
 
     const hasDot = node => node.face.state === 'queued' || node.face.state === 'kept';
-    const protectedPage = node => recent.has(node.id) || node.face.playing || branches.has(node.id);
+    const protectedPage = node => recent.has(node.id) || node.face.playing || branches.has(node.id)
+      || (node.putAway?.length > 0 && away.has(node.id));
     const info = nodes.map((node, i) => ({
       parent: -1, depth: 0, through: [], elbow: null, end: i + 1,
       newest: node.shownRank === null ? -1 : i,
       dotted: hasDot(node),
       protected: protectedPage(node),
       insideOpen: branches.has(node.id),
+      awayRows: node.putAway?.length ? (away.has(node.id) ? node.putAway.length : 1) : 0,
     }));
     for (const [i, node] of nodes.entries()) {
       const row = info[i];
@@ -43,9 +45,9 @@ const CanopyColumnOutline = {
       parent.protected ||= row.protected;
     }
 
-    let count = nodes.length;
+    let count = nodes.length + info.reduce((sum, row) => sum + row.awayRows, 0);
     const folds = new Map();
-    const next = Array.from({ length: count + 1 }, (_, i) => i);
+    const next = Array.from({ length: nodes.length + 1 }, (_, i) => i);
     // A later fold can contain an earlier one. Count only rows still visible.
     function visibleFrom(i) {
       let root = i;
@@ -65,33 +67,41 @@ const CanopyColumnOutline = {
         if (count <= budget) break;
         if (visibleFrom(i) !== i) continue;
         const row = info[i];
+        count -= row.awayRows;
         for (let child = visibleFrom(i + 1); child < row.end; child = next[child]) {
           next[child] = visibleFrom(child + 1);
-          count--;
+          count -= 1 + (folds.has(child) ? 0 : info[child].awayRows);
         }
+        const pages = row.end - i;
+        const dots = row.dotted ? 'with a dot' : 'no dots';
         folds.set(i, {
           kind: 'branch', page: nodes[row.newest < 0 ? i : row.newest].id,
-          count: row.end - i - 1, dotted: row.dotted,
+          count: pages - 1, dotted: row.dotted,
+          description: `folded branch, ${pages} pages, ${dots}, depth ${row.depth}`,
         });
       }
     }
 
     if (count > budget && !earlier) {
       const covered = [];
-      let total = 0, dotted = false;
+      let total = 0, rowsCovered = 0, dotted = false;
       for (const i of path.slice(1, -4)) {
         const branches = nodes[i].children.map(id => index.get(id)).filter(child => !onPath.has(child));
         if (protectedPage(nodes[i]) || info[i].insideOpen || branches.some(child => info[child].protected)) continue;
         covered.push(i);
+        rowsCovered += 1 + info[i].awayRows;
         total++;
         dotted ||= hasDot(nodes[i]);
         for (const child of branches) {
           const branch = info[child];
           total += branch.end - child;
           dotted ||= branch.dotted;
-          for (let j = child; j < branch.end; j = visibleFrom(j + 1)) covered.push(j);
+          for (let j = child; j < branch.end; j = visibleFrom(j + 1)) {
+            covered.push(j);
+            rowsCovered += 1 + (folds.has(j) ? 0 : info[j].awayRows);
+          }
         }
-        if (covered.length - 1 >= count - budget) break;
+        if (covered.length > 1 && rowsCovered - 1 >= count - budget) break;
       }
       if (covered.length > 1) {
         const first = covered.shift();
@@ -102,13 +112,24 @@ const CanopyColumnOutline = {
 
     const rows = [];
     for (let i = 0; i < nodes.length; i = visibleFrom(i + 1)) {
-      const id = nodes[i].id;
+      const { id, putAway } = nodes[i];
       const { depth, elbow, through, parent } = info[i];
       const geometry = { id, depth, elbow, through, chain: parent >= 0 && !elbow, onPath: onPath.has(i) };
-      if (folds.has(i)) {
-        rows.push({ ...geometry, ...folds.get(i) });
+      const fold = folds.get(i);
+      if (fold) {
+        rows.push({ ...geometry, ...fold });
+        continue;
+      }
+      rows.push({ ...geometry, kind: 'page', page: id, current: id === tree.here });
+      if (!putAway?.length) continue;
+      const group = { depth: depth + 1, through: elbow === 'mid' ? [...through, depth] : through };
+      if (away.has(id)) {
+        for (const head of putAway) {
+          rows.push({ ...group, id: head.id, kind: 'putAway', page: head.id, count: head.descendants });
+        }
       } else {
-        rows.push({ ...geometry, kind: 'page', page: id, current: id === tree.here });
+        const count = putAway.reduce((sum, head) => sum + head.descendants + 1, 0);
+        rows.push({ ...group, id: `away:${id}`, kind: 'away', page: id, count });
       }
     }
     return rows;

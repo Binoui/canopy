@@ -41,11 +41,15 @@
   <div id="load-progress" role="progressbar" aria-label="Loading page" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
   <div id="strip-placeholder" hidden>+ <span>A new tree starts here</span></div>
   <div id="strip-track" role="group" aria-label="Pages"></div>
-  <div id="pins"><button id="playing-pin" class="pin" data-pin="playing" aria-label="Nothing playing" hidden></button><button id="mail-pin" class="pin" data-pin="mail" aria-haspopup="dialog" aria-expanded="false" aria-label="Unread mail" hidden></button><button id="zoom-pin" class="pin icon-pin" data-pin="zoom" aria-pressed="false" title="Zoom into this tree" data-shortcut-title="tree-workbench" aria-label="Zoom into this tree" hidden></button></div>
+  <div id="pins"><button id="playing-pin" class="pin" data-pin="playing" aria-label="Nothing playing" hidden></button><button id="mail-pin" class="pin" data-pin="mail" aria-haspopup="dialog" aria-expanded="false" aria-label="Unread mail" hidden></button><button id="zoom-pin" class="pin icon-pin" data-pin="zoom" aria-pressed="false" title="Zoom into this tree" aria-label="Zoom into this tree" hidden></button></div>
 </section>
 <aside id="tree-column" aria-label="This tree" hidden>
-  <div class="column-heading"><span>This tree</span><span><b></b></span></div>
-  <div class="column-rows"></div>
+  <div class="column-heading">
+    <span>This tree <b></b></span>
+    <button class="column-away-all" aria-controls="column-rows" hidden></button>
+    <button class="column-tidy">Tidy</button>
+  </div>
+  <div id="column-rows" class="column-rows"></div>
 </aside>
 <div id="strip-preview" role="tooltip" hidden></div>
 <div id="tree-sheet" class="overlay" role="dialog" aria-modal="true" aria-labelledby="tree-title" hidden>

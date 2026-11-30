@@ -56,8 +56,9 @@ fn fixture(release: Arc<AtomicBool>) -> Result<String> {
                  <button id='full' onclick='document.body.requestFullscreen()'>Fullscreen</button>
                  <a id='report' href='/attachment'>Download report</a>
                  <a id='queue' href='/Queued'>Queue page</a>
+                 <a id='queue-sound' href='/Playing'>Queue sound</a>
                  <button id='tone' onclick='window.audio = new AudioContext(); window.osc = audio.createOscillator(); const gain = audio.createGain(); gain.gain.value = 0.001; osc.connect(gain).connect(audio.destination); osc.start(); audio.resume()'>Play sound</button>
-                 <script>window.firstWidth = innerWidth; window.reportedWidth = innerWidth; addEventListener('resize', () => reportedWidth = innerWidth); window.clicks = []; addEventListener('click', e => clicks.push(e.clientX));</script>"
+                 <script>window.firstWidth = innerWidth; window.reportedWidth = innerWidth; addEventListener('resize', () => reportedWidth = innerWidth); window.clicks = []; addEventListener('click', e => clicks.push(e.clientX)); window.pageKeys = []; addEventListener('keydown', e => pageKeys.push(e.key));</script>"
             );
             let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         }
@@ -429,7 +430,7 @@ fn main() -> Result<()> {
     wait("playing mark clears after stopping the sound", || {
         !visible(&ui, &format!("{row} .playing-mark"))
     })?;
-    ui.pages.settle_branch(marks)?;
+    ui.pages.put_away_branch(marks)?;
     restore(&ui, old_child)?;
     let (x, y) = element_point(&ui, "queue")?;
     move_to(x, y)?;
@@ -454,6 +455,11 @@ fn main() -> Result<()> {
     let fold = format!("[data-column-fold='{old}']");
     wait("old off-path branch folds", || visible(&ui, &fold))?;
     assert_eq!(text(&ui, &fold), "+2");
+    let cross = format!("[data-column-close='{old}']");
+    check(
+        attribute(&ui, &cross, "aria-label")? == "Put away 3 pages",
+        "the folded cross names the number of pages it will put away",
+    )?;
     assert!(visible(&ui, &format!("{fold}.dotted")));
     ui.window.resize(1240, 800);
     wait("settings fits on screen", || {
@@ -530,22 +536,410 @@ fn main() -> Result<()> {
     assert_eq!(ui.pages.selected_page().native.allocation().x(), 264);
     println!("PASS Open reserves 264 px, and fullscreen gives the page the entire window.");
 
-    ui.pages.settle_branch(old)?;
-    wait("settle Undo appears", || visible(&ui, "#toast button"))?;
-    let (x, y, w, h) = rect(&ui, "#toast button")?;
-    let point = ((x + w / 2.) as i32, (y + h / 2.) as i32);
+    actions(&ui, &base)?;
+    double_click_cross(&ui, &base)?;
+    keyboard_and_drag(&ui, &base)?;
+    Ok(())
+}
+
+fn attribute(ui: &Ui, selector: &str, name: &str) -> Result<Value> {
+    chrome(
+        ui,
+        &format!(
+            "document.querySelector({})?.getAttribute({}) ?? null",
+            json!(selector),
+            json!(name)
+        ),
+    )
+}
+
+fn column_page(id: VisitId) -> String {
+    format!("[data-column-page='{id}']")
+}
+
+fn close_row(ui: &Ui, id: VisitId) -> Result<()> {
+    hover_chrome(ui, &column_page(id))?;
+    click_chrome(ui, &format!("[data-column-close='{id}']"))
+}
+
+fn mark(ui: &Ui, id: VisitId) -> Option<i64> {
+    ui.pages.read(|b| b.visit(id)).unwrap().branch_settled_at
+}
+
+fn queue_from_page(ui: &Ui, element: &str, path: &str) -> Result<VisitId> {
+    let parent = ui.snapshot()?.current;
+    let (x, y) = element_point(ui, element)?;
+    move_to(x, y)?;
+    xdo(&["click", "2"])?;
+    let queued = || {
+        ui.snapshot()
+            .ok()?
+            .visits
+            .into_iter()
+            .find(|visit| visit.parent == parent && visit.url.path() == path)
+    };
+    wait("middle click queues a new column row", || {
+        queued().is_some_and(|visit| visible(ui, &column_page(visit.id)))
+    })?;
+    Ok(queued().context("queued visit")?.id)
+}
+
+fn actions(ui: &Ui, base: &str) -> Result<()> {
+    let root = open(ui, base, "Actions", None)?;
+    let read = open(ui, base, "Branch-head", Some(root))?;
+    let child = open(ui, base, "Branch-child", Some(read))?;
+    let kept = open(ui, base, "Branch-kept", Some(read))?;
+    click_chrome(ui, ".strip-keep")?;
+    wait("the branch contains a kept page", || {
+        ui.pages
+            .read(|b| b.visit(kept))
+            .is_ok_and(|v| v.later_at.is_some())
+    })?;
+    restore(ui, child)?;
+    queue_from_page(ui, "queue", "/Queued")?;
+    restore(ui, root)?;
+    assert!(!visible(ui, &format!("[data-column-close='{root}']")));
+    close_row(ui, read)?;
+    wait("cross puts away the read branch", || {
+        mark(ui, read).is_some()
+    })?;
+    wait("bottom Undo appears", || visible(ui, "#toast button"))?;
+    check(
+        text(ui, "#toast").contains("2 pages with dots"),
+        "a cross reports both the kept and queued pages put away with the branch",
+    )?;
+    let (x, y, w, h) = rect(ui, "#toast button")?;
     wait("Undo is in the applied input region", || {
-        chrome_input(&ui).contains(point.0, point.1)
+        chrome_input(ui).contains((x + w / 2.) as i32, (y + h / 2.) as i32)
     })?;
-    click_chrome(&ui, "#toast button")?;
-    wait("the Undo click restores the branch", || {
-        ui.snapshot().is_ok_and(|s| {
-            s.visits
-                .iter()
-                .find(|v| v.id == old)
-                .is_some_and(|v| v.branch_settled_at.is_none())
-        })
+    click_chrome(ui, "#toast button")?;
+    wait("Undo restores the branch from the toast", || {
+        mark(ui, read).is_none() && visible(ui, &column_page(read))
     })?;
-    println!("PASS A bottom toast's Undo still receives a native click.");
+    check(
+        ui.snapshot()?.current == Some(root)
+            && attribute(ui, &column_page(root), "aria-current")? == "page",
+        "Undo after closing another branch keeps the current page",
+    )?;
+    restore(ui, child)?;
+    close_row(ui, read)?;
+    wait("closing the current branch selects its parent", || {
+        mark(ui, read).is_some() && ui.snapshot().is_ok_and(|s| s.current == Some(root))
+    })?;
+    wait("closed branch becomes a group", || {
+        text(ui, "[data-column-away]") == "4 put away" && text(ui, ".column-heading b") == "1"
+    })?;
+    click_chrome(ui, "#toast button")?;
+    wait("Undo returns to the descendant you were reading", || {
+        mark(ui, read).is_none() && ui.snapshot().is_ok_and(|s| s.current == Some(child))
+    })?;
+    close_row(ui, read)?;
+    wait("the branch is put away again", || {
+        visible(ui, "[data-column-away]")
+    })?;
+    click_chrome(ui, "[data-column-away]")?;
+    wait("group lists the head with its descendant count", || {
+        text(ui, &column_page(read)).contains("+3 reopen")
+    })?;
+    click_chrome(ui, ".column-away-all")?;
+    wait("header closes all groups", || {
+        visible(ui, "[data-column-away]")
+    })?;
+    click_chrome(ui, ".column-away-all")?;
+    wait("header opens all groups", || {
+        visible(ui, &column_page(read))
+    })?;
+    hover_chrome(ui, &column_page(read))?;
+    xdo(&["click", "3"])?;
+    wait("put-away row opens its page menu", || {
+        visible(ui, "#popover [data-node-action]")
+    })?;
+    check(
+        text(ui, "#popover [data-node-action]") == "Reopen"
+            && visible(ui, "[data-node-action='copy']")
+            && !visible(ui, "[data-node-action='keep-for-later'], [data-node-action='remove-dot'], [data-node-action='branch'], [data-node-action='dismiss'], [data-node-action='put-away-branch']"),
+        "the put-away menu starts with Reopen and offers actions for a closed page",
+    )?;
+    click_chrome(ui, "#popover [data-node-action]")?;
+    wait("reopen selects the head and restores its child", || {
+        mark(ui, read).is_none()
+            && ui.snapshot().is_ok_and(|s| s.current == Some(read))
+            && visible(ui, &column_page(child))
+    })?;
+    println!("PASS Row crosses put away a read branch, return from a closed ancestor, and offer Undo. Groups disclose and reopen it.");
+
+    let queued = queue_from_page(ui, "queue", "/Queued")?;
+    close_row(ui, queued)?;
+    wait(
+        "cross dismisses rather than putting away the queued row",
+        || {
+            ui.pages.read(|b| b.visit(queued)).is_ok_and(|visit| {
+                visit.dismissed_at.is_some() && visit.branch_settled_at.is_none()
+            }) && !visible(ui, &column_page(queued))
+        },
+    )?;
+
+    let chain_root = open(ui, base, "Group-root", None)?;
+    let chain = open(ui, base, "Chain-parent", Some(chain_root))?;
+    let chain_closed = open(ui, base, "Chain-put-away", Some(chain))?;
+    let chain_leaf = open(ui, base, "Chain-leaf", Some(chain))?;
+    let path = open(ui, base, "Path-parent", Some(chain_root))?;
+    let path_closed = open(ui, base, "Path-put-away", Some(path))?;
+    let path_leaf = open(ui, base, "Path-leaf", Some(path))?;
+    close_row(ui, chain_closed)?;
+    wait("the chain parent has a put-away group", || {
+        visible(ui, &format!("[data-column-away='{chain}']"))
+    })?;
+    close_row(ui, path_closed)?;
+    wait("the path parent has a put-away group", || {
+        visible(ui, &format!("[data-column-away='{path}']"))
+    })?;
+    let order = row_order(ui)?;
+    for (parent, child, label) in [
+        (
+            chain,
+            chain_leaf,
+            "the chain parent's group sits directly under its row",
+        ),
+        (
+            path,
+            path_leaf,
+            "the path parent's group sits directly under its row",
+        ),
+    ] {
+        let rows = order.as_array().context("column row order")?;
+        let expected = [
+            json!(parent.to_string()),
+            json!(format!("away:{parent}")),
+            json!(child.to_string()),
+        ];
+        check(rows.windows(3).any(|rows| rows == expected), label)?;
+    }
+    assert_eq!(ui.snapshot()?.current, Some(path_leaf));
+
+    let tidy_root = open(ui, base, "Tidy-root", None)?;
+    let here = open(ui, base, "Keep-on-path", Some(tidy_root))?;
+    let below = open(ui, base, "Tidy-below", Some(here))?;
+    let other = open(ui, base, "Tidy-other", Some(tidy_root))?;
+    let kept = open(ui, base, "Dotted", Some(tidy_root))?;
+    click_chrome(ui, ".strip-keep")?;
+    wait("kept page has a stored dot", || {
+        ui.pages
+            .read(|b| b.visit(kept))
+            .is_ok_and(|v| v.later_at.is_some())
+    })?;
+    restore(ui, tidy_root)?;
+    let playing = queue_from_page(ui, "queue-sound", "/Playing")?;
+    restore(ui, playing)?;
+    let (x, y) = element_point(ui, "tone")?;
+    click_at(x, y)?;
+    wait("audio fixture plays", || {
+        ui.pages.playing_visits().contains(&playing)
+    })?;
+    restore(ui, here)?;
+    wait(
+        "Tidy is enabled with eligible branches and playing audio",
+        || {
+            visible(ui, ".column-tidy:not(:disabled)")
+                && ui.pages.playing_visits().contains(&playing)
+        },
+    )?;
+    click_chrome(ui, ".column-tidy")?;
+    wait(
+        "one Tidy marks both eligible heads and disables the button",
+        || {
+            mark(ui, below).is_some()
+                && mark(ui, below) == mark(ui, other)
+                && visible(ui, ".column-tidy:disabled")
+                && text(ui, "#toast").contains("Put away 2 pages")
+        },
+    )?;
+    assert!(mark(ui, kept).is_none() && mark(ui, playing).is_none());
+    assert_eq!(ui.snapshot()?.current, Some(here));
+    click_chrome(ui, ".column-away-all")?;
+    wait("header opens both put-away groups", || {
+        [below, other]
+            .into_iter()
+            .all(|id| visible(ui, &column_page(id)))
+    })?;
+    click_chrome(ui, "#toast button")?;
+    wait("one Undo restores both heads and re-enables Tidy", || {
+        mark(ui, below).is_none()
+            && mark(ui, other).is_none()
+            && visible(ui, ".column-tidy:not(:disabled)")
+    })?;
+    assert_eq!(ui.snapshot()?.current, Some(here));
+    close_row(ui, other)?;
+    wait("the second eligible branch is put away again", || {
+        mark(ui, other).is_some() && visible(ui, ".column-tidy:not(:disabled)")
+    })?;
+    click_chrome(ui, ".column-tidy")?;
+    wait("Tidy with one head reports one page", || {
+        mark(ui, below).is_some() && text(ui, "#toast").contains("Put away 1 page")
+    })?;
+    assert!(!text(ui, "#toast").contains("with a dot"));
+    let queued = queue_from_page(ui, "queue", "/Queued")?;
+    key("ctrl+shift+e")?;
+    wait("the path parent's row owns Delete", || {
+        chrome_focused(ui, &column_page(here))
+    })?;
+    key("Delete")?;
+    wait("Delete puts away the branch with the queued page", || {
+        mark(ui, here).is_some()
+            && !visible(ui, &column_page(queued))
+            && text(ui, "#toast").contains("Keep-on-path")
+    })?;
+    check(
+        text(ui, "#toast").contains("1 page with a dot"),
+        "Delete reports the one dotted page put away with the branch",
+    )?;
+    println!("PASS A queued cross dismisses. Tidy skips a dotted and playing branch, and one Undo brings back both eligible heads.");
+    Ok(())
+}
+
+fn double_click_cross(ui: &Ui, base: &str) -> Result<()> {
+    let root = open(ui, base, "Double-click", None)?;
+    let already_away = open(ui, base, "Already-away", Some(root))?;
+    let first = open(ui, base, "First-cross", Some(root))?;
+    let second = open(ui, base, "Second-cross", Some(root))?;
+    restore(ui, root)?;
+    close_row(ui, already_away)?;
+    wait("the first put-away group is visible", || {
+        mark(ui, already_away).is_some() && visible(ui, "[data-column-away]")
+    })?;
+    hover_chrome(ui, &column_page(first))?;
+    let (x, y) = chrome_point(ui, &format!("[data-column-close='{first}']"))?;
+    move_to(x, y)?;
+    xdo(&["click", "--repeat", "2", "--delay", "180", "1"])?;
+    wait("the first click puts away its own page", || {
+        mark(ui, first).is_some()
+    })?;
+    check(
+        mark(ui, second).is_none() && visible(ui, &column_page(second)),
+        "a real double click on a cross leaves the next page open",
+    )?;
+    let tooltip = format!(
+        r#"(() => {{
+            const cross = document.querySelector("[data-column-close='{second}']:hover");
+            if (!cross) return false;
+            const tooltip = getComputedStyle(cross, '::after');
+            return tooltip.opacity === '1' && tooltip.content === '"Put away Second-cross"';
+        }})()"#,
+    );
+    wait(
+        "the cross under the stationary pointer shows its own tooltip",
+        || chrome(ui, &tooltip).is_ok_and(|value| value == true),
+    )
+}
+
+fn keyboard_and_drag(ui: &Ui, base: &str) -> Result<()> {
+    let destination = open(ui, base, "Drop-target", None)?;
+    let root = open(ui, base, "Keyboard", None)?;
+    let first = open(ui, base, "First-row", Some(root))?;
+    let second = open(ui, base, "Second-row", Some(root))?;
+    for (rest, width) in [("rail", 44), ("hidden", 0), ("open", 264)] {
+        mode(ui, rest)?;
+        restore(ui, root)?;
+        move_in_window(ui, 500, 280)?;
+        click_in_window(ui, 534, 255)?;
+        key("ctrl+shift+e")?;
+        column_width(ui, 264)?;
+        wait("Show the tree puts native focus on Current", || {
+            chrome_focused(ui, &column_page(root))
+        })?;
+        key("Down")?;
+        wait("Down walks to the first child", || {
+            chrome_focused(ui, &column_page(first))
+        })?;
+        key("Up")?;
+        wait("Up walks back to the root", || {
+            chrome_focused(ui, &column_page(root))
+        })?;
+        if rest == "open" {
+            key("Down")?;
+            key("Home")?;
+            check(
+                chrome_focused(ui, &column_page(root)),
+                "Home focuses the first visible row",
+            )?;
+            key("ctrl+shift+e")?;
+            key("End")?;
+            check(
+                chrome_focused(ui, &column_page(second)),
+                "End focuses the last visible row",
+            )?;
+            key("ctrl+shift+e")?;
+        }
+        key("Down")?;
+        wait("the first row owns Enter", || {
+            chrome_focused(ui, &column_page(first))
+        })?;
+        key("Return")?;
+        wait("Enter opens the first row", || {
+            ui.snapshot().is_ok_and(|s| s.current == Some(first))
+        })?;
+        if rest == "open" {
+            assert!(chrome_focused(ui, &column_page(first)));
+            key("Down")?;
+            key("Menu")?;
+            wait("Menu opens the focused page's actions", || {
+                text(ui, "#popover .node-menu-title > span:last-child") == "Second-row"
+                    && visible(ui, "[data-node-action='keep-for-later']")
+            })?;
+            key("Escape")?;
+            wait("menu Escape returns to its row", || {
+                chrome_focused(ui, &column_page(second))
+            })?;
+            key("Delete")?;
+            wait("Delete puts away that row", || mark(ui, second).is_some())?;
+            let row = column_page(first);
+            hover_chrome(ui, &row)?;
+            xdo(&["click", "3"])?;
+            wait("right-click opens the row's page menu", || {
+                text(ui, "#popover .node-menu-title > span:last-child") == "First-row"
+            })?;
+            key("Escape")?;
+        } else {
+            check(
+                column_width(ui, width).is_ok(),
+                format!("Enter closes the {rest} overlay"),
+            )?;
+            let page_key = if rest == "rail" { "k" } else { "j" };
+            key(page_key)?;
+            check(
+                eval(ui, "JSON.stringify(pageKeys.at(-1) || '')")? == page_key,
+                format!("Enter sends the keyboard to the page in {rest}"),
+            )?;
+        }
+        key("Escape")?;
+        column_width(ui, width)?;
+        wait("Escape gives keyboard focus back to the page", || {
+            ui.pages.selected_page().native.has_focus()
+        })?;
+    }
+    println!("PASS Enter opens a row in every mode. Open keeps the keyboard on the row. Menu, Delete and Escape act on the focused row.");
+
+    let source = chrome_point(ui, &column_page(first))?;
+    let target = chrome_point(ui, &format!("#tab-row .tab[data-id='{destination}']"))?;
+    move_to(source.0, source.1)?;
+    xdo(&["mousedown", "1"])?;
+    pump(300);
+    for step in 1..=14 {
+        move_to(
+            source.0 + (target.0 - source.0) * step / 14,
+            source.1 + (target.1 - source.1) * step / 14,
+        )?;
+        pump(55);
+    }
+    xdo(&["mouseup", "1"])?;
+    wait(
+        "native column row drag moves the page onto the target tree",
+        || {
+            ui.pages
+                .read(|b| b.visit(first))
+                .is_ok_and(|visit| visit.parent == Some(destination))
+        },
+    )?;
+    println!("PASS A page dragged from the column onto a tree tab moves to that tree.");
     Ok(())
 }

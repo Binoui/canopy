@@ -31,6 +31,15 @@ Preconditions:
 6. Click **Fullscreen** on the proof page, capture the window, then press Escape. Hold Ctrl after Ctrl+Tab to capture the filmstrip. Its preview uses the page's aspect ratio.
 7. Settle a tree with Ctrl+W. Click the bottom toast's **Undo** and read the restored tree from `tree_state`.
 
+## Put away and Tidy
+
+1. Shorten the window and choose Open. Open a read branch and a child. Put the branch away with its row's **×** and confirm that the parent becomes current. Capture the toast and read `visits.branch_settled_at`. Click **Undo** and check that the mark clears.
+2. Put the branch away again. Expand **N put away** beneath its parent. Check the head's descendant count. Click **reopen** and verify the selected ID and cleared mark. Use the header button when there are groups under more than one parent.
+3. Open `$V url 'Column actions'` as a new tree. Middle-click **Column sound**, open the queued row, and click **Play sound**. Return to its parent. The sound icon stays on that branch. Create a sibling with a kept dot and at least two eligible read branches. Include one read child below the current page.
+4. Click **Tidy**. Capture the disabled button and the two protected branches. Read all changed heads in one query and compare their marks. Click the toast's **Undo**. Read the marks again and confirm that Tidy is enabled.
+5. In each rest mode, press Ctrl+Shift+E, then Down and Enter. Read the selected visit. In Rail and Hidden, the overlay closes and the page receives the next key. In Open, press Menu to verify that the row still has focus. Press Escape twice to close the menu and return focus to the page.
+6. Drag a column row onto another tree tab. Read its stored parent to confirm the move.
+
 ## Gotchas
 
 - Recheck positions after resizing or changing the Column setting. Window width and page width can differ.

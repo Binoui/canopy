@@ -214,7 +214,7 @@ fn main() -> Result<()> {
         "PASS background commits apply policy before promotion and receive same-origin changes."
     );
 
-    ui.pages.settle_branch(queued)?;
+    ui.pages.put_away_branch(queued)?;
     wait("settled branch releases view", || {
         !ui.pages.live_visits().contains(&queued)
     })?;

@@ -340,33 +340,52 @@ pub(super) fn column_value(frame: &ChromeFrame, column: Option<&ColumnTree>) -> 
     for file in &frame.files {
         *has_files.entry(file.download.visit).or_insert(false) |= !file.missing;
     }
+    let face = |id, put_away| {
+        let visit = frame.forest.visit(id).unwrap();
+        let mut face = page_face(frame, visit);
+        if put_away {
+            face["state"] = json!("putAway");
+        } else if visit.dismissed_at.is_some() {
+            face["state"] = json!("dismissed");
+        }
+        face["live"] = json!(frame.live.contains(&id));
+        face["files"] = json!(match has_files.get(&id) {
+            None => "none",
+            Some(true) => "present",
+            Some(false) => "missing",
+        });
+        face
+    };
     let nodes: Vec<_> = column
         .nodes
         .iter()
         .map(|node| {
-            let visit = frame.forest.visit(node.id).unwrap();
-            let mut face = page_face(frame, visit);
-            if visit.dismissed_at.is_some() {
-                face["state"] = json!("dismissed");
-            }
-            face["live"] = json!(frame.live.contains(&node.id));
-            face["files"] = json!(match has_files.get(&node.id) {
-                None => "none",
-                Some(true) => "present",
-                Some(false) => "missing",
-            });
+            let put_away: Vec<_> = node
+                .put_away
+                .iter()
+                .map(|head| {
+                    json!({
+                        "id": head.id.to_string(),
+                        "depth": head.depth,
+                        "descendants": head.descendants,
+                        "face": face(head.id, true),
+                    })
+                })
+                .collect();
             json!({
                 "id": node.id.to_string(),
                 "depth": node.depth,
                 "shownRank": node.shown_rank,
                 "children": node.children.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                "face": face,
+                "putAway": put_away,
+                "face": face(node.id, false),
             })
         })
         .collect();
     json!({
         "tree": column.tree.root().to_string(),
         "here": column.here.to_string(),
+        "canTidy": crate::browser::can_tidy(&frame.forest, crate::browser::TidyScope { tree: column.tree, here: column.here }, &frame.playing),
         "nodes": nodes,
     })
 }
@@ -506,20 +525,23 @@ pub(super) fn visit_value(
 
 fn node_menu(forest: &ForestProjection, visit: &Visit) -> Vec<Value> {
     let row = |kind: &str, label: String| json!({ "kind": kind, "label": label });
+    let put_away = forest.is_settled(visit.id);
     let mut rows = vec![
-        row("open", "Open".into()),
+        row("open", if put_away { "Reopen" } else { "Open" }.into()),
         row("new-tree", "Open in a new tree".into()),
-        row(
+    ];
+    if !put_away {
+        rows.push(row(
             if visit.state == VisitState::Queued {
                 "branch-queued"
             } else {
                 "branch"
             },
             "New branch here".into(),
-        ),
-        row("copy", "Copy address".into()),
-    ];
-    if visit.state == VisitState::Opened {
+        ));
+    }
+    rows.push(row("copy", "Copy address".into()));
+    if !put_away && visit.state == VisitState::Opened {
         rows.push(match forest.dot(visit.id) {
             Some(Dot::Kept { .. }) => row("remove-dot", "Remove dot".into()),
             _ => row("keep-for-later", "Keep for later".into()),
@@ -527,7 +549,7 @@ fn node_menu(forest: &ForestProjection, visit: &Visit) -> Vec<Value> {
     }
     let waiting = forest.pending_descendant_count(visit.id).unwrap_or(0)
         + usize::from(forest.is_waiting(visit.id));
-    if waiting > 0 {
+    if !put_away && waiting > 0 {
         rows.push(row(
             "dismiss",
             if forest.is_waiting(visit.id) {
@@ -538,8 +560,8 @@ fn node_menu(forest: &ForestProjection, visit: &Visit) -> Vec<Value> {
         ));
     }
     if visit.parent.is_some() {
-        if !forest.is_settled(visit.id) {
-            rows.push(row("settle-branch", "Settle branch".into()));
+        if !put_away {
+            rows.push(row("put-away-branch", "Put away".into()));
         }
         if forest.can_detach_branch(visit.id) {
             rows.push(row("move-to-tree", "Move to its own tree".into()));

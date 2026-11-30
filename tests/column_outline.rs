@@ -7,8 +7,8 @@ fn outline(tree: &Value, budget: usize, opened: &[&str], earlier: bool) -> Value
     let context = Context::new();
     context.evaluate(include_str!("../src/chrome/assets/column-outline.js"));
     let value = context.evaluate(&format!(
-        "CanopyColumnOutline.outline({tree}, {budget}, {{ branches: new Set({}), earlier: {earlier} }})",
-        json!(opened)
+        "CanopyColumnOutline.outline({tree}, {budget}, {{ branches: new Set({}), earlier: {earlier}, away: new Set({}) }})",
+        json!(opened), tree["openedAway"]
     ));
     if let Some(error) = context.exception() {
         panic!("{}", error.message().unwrap_or_default());
@@ -174,7 +174,7 @@ fn earlier_fold_counts_its_branches_and_preserves_recent_path_pages() {
     assert_eq!(rows[1]["dotted"], true);
     assert_eq!(rows[2]["kind"], "page");
     assert_eq!(rows[8]["current"], true);
-    for protection in ["recent", "playing", "manual"] {
+    for protection in ["recent", "playing", "manual", "openedAway"] {
         let mut tree = tree.clone();
         let opened: &[&str] = if protection == "manual" {
             &["branch"]
@@ -185,6 +185,9 @@ fn earlier_fold_counts_its_branches_and_preserves_recent_path_pages() {
             tree["nodes"][11]["shownRank"] = json!(5);
         } else if protection == "playing" {
             tree["nodes"][11]["face"]["playing"] = json!(true);
+        } else if protection == "openedAway" {
+            tree["nodes"][11]["putAway"] = json!([{"id": "closed", "descendants": 0}]);
+            tree["openedAway"] = json!(["twig"]);
         }
         let rows = outline(&tree, 8, opened, false);
         assert_eq!(
@@ -195,7 +198,71 @@ fn earlier_fold_counts_its_branches_and_preserves_recent_path_pages() {
             ids(&rows).contains(&"twig"),
             "{protection} protects the branch"
         );
+        if protection == "openedAway" {
+            assert!(ids(&rows).contains(&"closed"));
+        }
     }
     let rows = outline(&tree, 9, &[], true);
     assert_eq!(&ids(&rows)[..6], ["root", "a", "b", "c", "d", "e"]);
+}
+
+#[test]
+fn put_away_groups_sit_beneath_their_parent_and_open_in_creation_order() {
+    let mut tree = json!({"tree":"root", "here":"here", "nodes":[
+        page("root", &["old","here"], None),
+        page("old", &["leaf"], None),
+        page("leaf", &[], None),
+        page("here", &[], Some(0)),
+    ]});
+    tree["nodes"][1]["putAway"] = json!([
+        {"id": "first", "descendants": 2}, {"id": "second", "descendants": 0}
+    ]);
+    tree["nodes"][0]["putAway"] = json!([{"id": "another", "descendants": 0}]);
+
+    let rows = outline(&tree, 6, &[], false);
+    assert_eq!(
+        ids(&rows),
+        ["root", "away:root", "old", "away:old", "leaf", "here"]
+    );
+    assert_eq!(rows[3]["count"], 4);
+    assert_eq!(rows[1]["count"], 1);
+    assert_eq!(rows[3]["depth"], 2);
+    assert_eq!(rows[1]["depth"], 1);
+
+    let folded = outline(&tree, 4, &[], false);
+    assert_eq!(ids(&folded), ["root", "away:root", "old", "here"]);
+    assert_eq!(folded[2]["count"], 1);
+
+    tree["openedAway"] = json!(["old"]);
+    let expanded = outline(&tree, 4, &[], false);
+    assert_eq!(
+        ids(&expanded),
+        [
+            "root",
+            "away:root",
+            "old",
+            "first",
+            "second",
+            "leaf",
+            "here"
+        ]
+    );
+    assert_eq!(expanded[3]["kind"], "putAway");
+    assert_eq!(expanded[3]["count"], 2);
+    assert_eq!(expanded[4]["count"], 0);
+}
+
+#[test]
+fn folded_branch_description_speaks_its_size_dot_and_own_depth() {
+    let mut tree = branches();
+    tree["nodes"][4]["depth"] = json!(1);
+    tree["nodes"][5]["depth"] = json!(2);
+    let rows = outline(&tree, 4, &[], false);
+    assert_eq!(
+        [&rows[1]["description"], &rows[2]["description"]],
+        [
+            &json!("folded branch, 3 pages, with a dot, depth 1"),
+            &json!("folded branch, 2 pages, no dots, depth 1"),
+        ]
+    );
 }

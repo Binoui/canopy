@@ -27,7 +27,7 @@ pub(crate) enum Shortcut {
     SettleTree,
     UndoSettle,
     Forest(ForestView),
-    ZoomTree,
+    ShowTree,
     Switch,
     MoveTree { next: bool },
     PreviousTree,
@@ -274,10 +274,10 @@ commands! {
 
     NewTree, "new-tree", "New tree", Trees, exact(Shortcut::NewTree; CONTROL+t);
     Settle, "settle-tree", "Settle tree or close overlay", Trees, exact(Shortcut::SettleTree; CONTROL+w);
-    UndoSettle, "undo-settle", "Undo settling a tree or branch", Trees, exact(Shortcut::UndoSettle; CONTROL_SHIFT+t);
+    UndoSettle, "undo-settle", "Undo putting away pages or settling a tree", Trees, exact(Shortcut::UndoSettle; CONTROL_SHIFT+t);
     Forest, "forest", "Forest", Trees, exact(Shortcut::Forest(ForestView::Canopy); CONTROL+e);
     ForestHistory, "forest-history", "Forest history", Trees, exact(Shortcut::Forest(ForestView::History); CONTROL+h);
-    TreeWorkbench, "tree-workbench", "Current-tree workbench", Trees, exact(Shortcut::ZoomTree; CONTROL_SHIFT+e);
+    TreeWorkbench, "tree-workbench", "Show the tree", Trees, exact(Shortcut::ShowTree; CONTROL_SHIFT+e);
     MoveTreeLeft, "move-tree-left", "Move tree left", Trees, exact(Shortcut::MoveTree { next: false }; CONTROL_SHIFT+Page_Up);
     MoveTreeRight, "move-tree-right", "Move tree right", Trees, exact(Shortcut::MoveTree { next: true }; CONTROL_SHIFT+Page_Down);
     PreviousTree, "previous-tree", "Switch to the previously shown tree", Trees, exact(Shortcut::PreviousTree; CONTROL_SHIFT+Tab, CONTROL_SHIFT+ISO_Left_Tab);
@@ -522,12 +522,12 @@ pub fn default_help_shortcuts() -> String {
         (label(Search), "Search your forest or go to an address"),
         (label(Address), "Same, starting from the current address"),
         (label(Forest), "Forest view"),
-        (label(TreeWorkbench), "Current-tree workbench"),
+        (label(TreeWorkbench), "Show the tree"),
         (label(NewTree), "New tree"),
         (label(Settle), "Settle the tree, or close the open overlay"),
         (
             label(UndoSettle),
-            "Reopen the most recently settled tree or branch",
+            "Undo putting away pages or settling a tree",
         ),
         (digit_range_label(digit_modifiers, "+"), "Switch to a tree"),
         (
@@ -676,7 +676,7 @@ mod tests {
                 Modifiers::CONTROL,
                 Shortcut::Forest(ForestView::History),
             ),
-            (key::e, Modifiers::CONTROL_SHIFT, Shortcut::ZoomTree),
+            (key::e, Modifiers::CONTROL_SHIFT, Shortcut::ShowTree),
             (
                 key::Page_Up,
                 Modifiers::CONTROL_SHIFT,

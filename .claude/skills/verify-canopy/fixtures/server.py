@@ -85,6 +85,19 @@ class Handler(BaseHTTPRequestHandler):
                 '''<p><button onclick="history.pushState({}, '', '#step'); this.textContent='History step added'">Add a history step</button></p>'''
                 '<p><a href="/slow/Slow_Later">Slow Later</a></p>'
             )
+        if self.path == '/p/Column_actions':
+            tools = '<p><a href="/p/Column_sound">Column sound</a></p>'
+        if self.path == '/p/Column_sound':
+            tools = """<p><button onclick="
+              const audio = new AudioContext(), tone = audio.createOscillator();
+              const volume = audio.createGain();
+              volume.gain.value = 0.015;
+              tone.connect(volume).connect(audio.destination);
+              tone.start();
+              audio.resume();
+              this.disabled = true;
+              this.textContent = 'Playing';
+            ">Play sound</button></p>"""
         proof = COLUMN_PROOF if self.path == '/p/Column_proof' else ''
         body = f"""<!doctype html><meta charset="utf-8"><title>{html.escape(title)}</title>
 <style>body{{font:16px/1.6 system-ui,sans-serif;margin:0;background:#f6f4ee;color:#23221f}}

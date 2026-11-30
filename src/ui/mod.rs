@@ -252,7 +252,7 @@ impl Ui {
                     ui.refresh();
                     ui.schedule_refresh();
                 }
-                PageEvent::Settled(message) => ui.chrome.settled(&message),
+                PageEvent::Settled(notice) => ui.chrome.settled(notice),
                 PageEvent::Error(message) | PageEvent::BlockingError(message) => {
                     ui.chrome.toast(Toast::Error(message));
                 }
@@ -751,11 +751,13 @@ impl Ui {
                 }
             }
             Shortcut::SettleTree => self.chrome.settle_current(),
-            Shortcut::UndoSettle => self.report(self.pages.undo_settle()),
+            Shortcut::UndoSettle => {
+                self.report(self.pages.undo_settle(crate::pages::UndoTarget::Latest))
+            }
             Shortcut::Bookmark => self.toggle_bookmark(),
             Shortcut::NewTree => self.chrome.new_tree(),
             Shortcut::Forest(view) => self.chrome.toggle_forest(view),
-            Shortcut::ZoomTree => self.chrome.toggle_tree(),
+            Shortcut::ShowTree => self.report(self.column_command(ColumnIntent::Show)),
             Shortcut::MoveTree { next } => {
                 self.report(self.pages.move_current_tree(next));
                 self.schedule_refresh();
@@ -1007,9 +1009,15 @@ impl ChromeHost for Ui {
             ChromeIntent::DropLater(id) => self
                 .pages
                 .drop_later(id, self.chrome.dismiss_completion(id)),
-            ChromeIntent::SettleBranch(head) => self.pages.settle_branch(head),
+            ChromeIntent::CloseColumnPage(head, expected) => {
+                self.pages.close_column_page(head, expected)
+            }
+            ChromeIntent::Tidy(scope) => self.pages.tidy(scope),
+            ChromeIntent::PutAwayBranch(head) => self.pages.put_away_branch(head),
             ChromeIntent::MoveBranch { head, to } => self.pages.move_branch(head, to),
-            ChromeIntent::UndoSettle => self.pages.undo_settle(),
+            ChromeIntent::UndoSettle(id) => {
+                self.pages.undo_settle(crate::pages::UndoTarget::Toast(id))
+            }
             ChromeIntent::SelectTree(tree) => self.pages.go(Go::Tree(tree)),
             ChromeIntent::Restore(visit) => self.pages.go(Go::Visit(visit)),
             ChromeIntent::RestorePendingStep { shown, target } => {

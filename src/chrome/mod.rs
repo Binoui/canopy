@@ -160,12 +160,14 @@ pub enum ChromeIntent {
     SetLater(VisitId, bool),
     DropLater(VisitId),
     Column(crate::ui::ColumnIntent),
-    SettleBranch(VisitId),
+    PutAwayBranch(VisitId),
+    CloseColumnPage(VisitId, crate::pages::ColumnClose),
+    Tidy(crate::browser::TidyScope),
     MoveBranch {
         head: VisitId,
         to: MoveTo,
     },
-    UndoSettle,
+    UndoSettle(crate::pages::SettleUndoId),
     SettleCurrent,
     /// Name a tree; an empty name goes back to the automatic one.
     RenameTree(TreeId, String),
@@ -706,14 +708,6 @@ impl HtmlChrome {
         let _ = self.inner.view.focus();
     }
 
-    pub fn toggle_tree(&self) {
-        use gtk::prelude::WidgetExt;
-        use wry::WebViewExtUnix;
-        let from_chrome = self.inner.view.webview().has_focus();
-        self.inner.call("toggleTree", &[json!(from_chrome)]);
-        let _ = self.inner.view.focus();
-    }
-
     pub fn toggle_forest(&self, view: ForestView) {
         use gtk::prelude::WidgetExt;
         use wry::WebViewExtUnix;
@@ -790,8 +784,15 @@ impl HtmlChrome {
             .call("waiting", &[json!(text), json!(child.to_string())]);
     }
 
-    pub fn settled(&self, text: &str) {
-        self.inner.call("toast", &[json!("settled"), json!(text)]);
+    pub(crate) fn settled(&self, notice: crate::pages::SettleNotice) {
+        self.inner.call(
+            "toast",
+            &[
+                json!("settled"),
+                json!(notice.message),
+                json!(notice.id.wire_id()),
+            ],
+        );
     }
 
     pub fn toast(&self, toast: Toast) {
@@ -1553,7 +1554,19 @@ impl Inner {
             )),
             "keep-for-later" => ChromeIntent::SetLater(id("id")?, true),
             "remove-dot" => ChromeIntent::SetLater(id("id")?, false),
-            "settle-branch" => ChromeIntent::SettleBranch(id("id")?),
+            "close-column-page" => ChromeIntent::CloseColumnPage(
+                id("id")?,
+                match message["expected"].as_str()? {
+                    "dismiss" => crate::pages::ColumnClose::Dismiss,
+                    "putAway" => crate::pages::ColumnClose::PutAway,
+                    _ => return None,
+                },
+            ),
+            "tidy" => ChromeIntent::Tidy(crate::browser::TidyScope {
+                tree: TreeId(id("tree")?),
+                here: id("here")?,
+            }),
+            "put-away-branch" => ChromeIntent::PutAwayBranch(id("id")?),
             "delete-branch" => ChromeIntent::DeleteBranch(id("id")?),
             "undo-delete" => ChromeIntent::UndoDelete(message["id"].as_str()?.parse().ok()?),
             "move-to-tree" => ChromeIntent::MoveBranch {
@@ -1564,7 +1577,9 @@ impl Inner {
                 head: id("head")?,
                 to: parse_move_to(&message["to"])?,
             },
-            "undo-settle" => ChromeIntent::UndoSettle,
+            "undo-settle" => ChromeIntent::UndoSettle(crate::pages::SettleUndoId::parse(
+                message["id"].as_str()?,
+            )?),
 
             "place-tree" => ChromeIntent::PlaceTree {
                 tree: TreeId(id("id")?),

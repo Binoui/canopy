@@ -203,12 +203,14 @@ fn chrome_paste(ui: &Ui) -> Result<()> {
     for (shortcut, input) in [
         ("ctrl+k", "#palette-input"),
         ("ctrl+f", "#find-input"),
-        ("ctrl+shift+e", "#tree-filter"),
+        ("#zoom-pin", "#tree-filter"),
     ] {
-        key(shortcut)?;
         if input == "#tree-filter" {
+            click_chrome(ui, shortcut)?;
             wait("workbench filter", || visible(ui, input))?;
             click_chrome(ui, input)?;
+        } else {
+            key(shortcut)?;
         }
         wait(input, || chrome_focused(ui, input))?;
         key(PASTE)?;

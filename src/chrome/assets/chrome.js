@@ -164,7 +164,7 @@ function syncLayer() {
   const toast = $('toast');
   if (!toast.hidden && toast.dataset.waiting && laterVisible(toast.dataset.waiting)) toast.hidden = true;
   const pageInteractive = !S.keyboard?.editor && !S.formReturn && !S.palette && !S.reader && !S.overlay && !S.switcher && S.surface === 'reading';
-  column.setInteractive(pageInteractive);
+  column.setInteractive(pageInteractive, !!S.popover?.anchor.closest('#tree-column'));
   let input = { kind: 'window' };
   if (pageInteractive) {
     const rects = [];
@@ -329,7 +329,10 @@ const strip = CanopyStrip.mount($('strip-track'), $('strip-preview'), {
 });
 
 const column = CanopyColumn.mount($('tree-column'), {
-  esc, icon, intent, activate, patchChildren,
+  esc, icon, intent, patchChildren,
+  activate(id, options) {
+    if (id !== current() || !options.keepFocus) activate(id, options);
+  },
   pageIcon(face, foldDot) {
     const dot = face.state === 'queued' || face.state === 'kept' ? face.state : null;
     const files = face.files === 'none' ? '' : `<i class="column-file-mark ${face.files}" aria-hidden="true">${icon('file')}</i>`;
@@ -1528,7 +1531,7 @@ window.addEventListener('resize', () => {
 });
 
 function canFocus(el) {
-  if (!el?.isConnected || el.disabled || (el.tabIndex < 0 && !el.hasAttribute("data-strip-tab")) || el.closest('[hidden], [inert]')) return false;
+  if (!el?.isConnected || el.disabled || (el.tabIndex < 0 && !el.matches("[data-strip-tab], .column-page")) || el.closest('[hidden], [inert]')) return false;
   const style = getComputedStyle(el), rect = el.getBoundingClientRect();
   return style.visibility === 'visible' && style.display !== 'none' && style.opacity !== '0'
     && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0
@@ -1943,7 +1946,7 @@ let nextMoveRequest = 0;
 window.canopy = {
   navigated() { uncover(); },
   pagePress() { closePopover(false); },
-  focusColumn() { column.focusCurrent(); syncLayer(); },
+  focusColumn() { uncover(); column.focusCurrent(); syncLayer(); },
   forgetColumnFolds(removed, trees) { column.forget(removed, trees); },
   branchMoveChoices(reply) {
     if (pagePress?.request === reply.request && pagePress.head === reply.head) {
@@ -2155,6 +2158,7 @@ window.canopy = {
     focusStart();
     syncLayer();
   },
+  toggleTree(fromChrome = true) { toggleOverlay('tree'); if (!fromChrome && S.overlay === 'tree') rememberFocus('overlay', document.body); },
   toggleForest(view = 'canopy', fromChrome = true) { toggleForest(view, fromChrome); },
   workbench(view) {
     if (!S.frame) return;
@@ -2165,7 +2169,6 @@ window.canopy = {
     syncLayer();
   },
   tabSelected() { closePopover(false); setOverlay(null); },
-  toggleTree(fromChrome = true) { toggleOverlay('tree'); if (!fromChrome && S.overlay === 'tree') rememberFocus('overlay', document.body); },
   errors(value) {
     S.errors = value;
     $('settings-button').classList.toggle('has-errors', value.unread);
@@ -2188,7 +2191,7 @@ window.canopy = {
       }
     }, []);
   },
-  toast(kind, text, deleteId) {
+  toast(kind, text, undoId) {
     const toast = $('toast');
     delete toast.dataset.waiting;
     $('toast-status').textContent = text + (kind === 'settled' ? ` · Undo${undoShortcut()}` : kind === 'deleted' ? ' · Undo' : '');
@@ -2199,7 +2202,7 @@ window.canopy = {
       toast.appendChild(document.createTextNode(' · '));
       button.onclick = () => {
         toast.hidden = true; syncLayer();
-        if (kind === 'settled') intent('undo-settle'); else intent('undo-delete', { id: deleteId });
+        intent(kind === 'settled' ? 'undo-settle' : 'undo-delete', { id: undoId });
       };
       toast.appendChild(button);
       if (kind === 'settled') toast.appendChild(document.createTextNode(undoShortcut()));
@@ -2446,7 +2449,7 @@ let nativeDrag = null;
 
 function pageElement(target, selector) {
   if (S.overlay || S.popover || S.palette || S.reader || S.formReturn
-      || target.closest('button:not([data-strip-tab]), input, textarea, [contenteditable]')) return null;
+      || target.closest('button:not([data-strip-tab], [data-column-page]), input, textarea, [contenteditable]')) return null;
   const el = target.closest(selector);
   return el?.getClientRects().length ? el : null;
 }

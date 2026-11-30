@@ -527,7 +527,7 @@ fn main() -> Result<()> {
     })?;
     page(&ui, ids[5])?;
     key("Menu")?;
-    click_chrome(&ui, "[data-node-action=settle-branch]")?;
+    click_chrome(&ui, "[data-node-action=put-away-branch]")?;
     wait("put-away branch leaves map", || {
         chrome(
             &ui,
@@ -539,7 +539,7 @@ fn main() -> Result<()> {
         .is_ok_and(|v| v == true)
     })?;
     assert!(visible(&ui, "#forest"));
-    println!("PASS current activation adds no showing; tree names resume pages; absent Back, Copy, Rename, Unpin, Save, Settle, Dismiss and Settle branch work in the map.");
+    println!("PASS current activation adds no showing; tree names resume pages; absent Back, Copy, Rename, Unpin, Save, Settle, Dismiss and Put away work in the map.");
     key("Escape")?;
     assert!(!visible(&ui, "#forest"));
     key("ctrl+h")?;
