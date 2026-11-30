@@ -72,9 +72,12 @@ Pointer positions in the default 1240x800 window, measured on `78dbbd1`. Check a
 $V resize 1920 1000                       # resize the private window
 $V shot 03-after-fork                       # PNG of the whole display
 $V db "SELECT title FROM visits ORDER BY created_at DESC LIMIT 3" 04-rows   # read-only query, saved as text
+$V session [--json] [--text]                # read the run's open and saved trees
 ```
 
-Both write into `.cache/verify/<run id>/`, which git ignores and cleanup keeps. A proof captures the user action and the state after it, and confirms the stored side effect with a `db` read, not only the screen. Number the files in the order you took them. Drive the real path (shortcut, click, `open`). Never write to the database to set up a journey beyond what `seed.py` does.
+`shot` and named `db` queries write into `.cache/verify/<run id>/`, which git ignores and cleanup keeps. A proof captures the user action and the state after it, and confirms the stored side effect with a `db` read, not only the screen. Number the files in the order you took them. Drive the real path (shortcut, click, `open`). Never write to the database to set up a journey beyond what `seed.py` does.
+
+`session` prints the shown page and trees to stdout. Use `--json` for JSON and `--text` to include the shown page's visible text.
 
 The forest schema is version 17. Older installed builds refuse it. Tables you will read most: `visits(id, parent_id, url, title, created_at, opened_at)` with `opened_at` NULL for a waiting page, `tree_state(root_id, last_visit_id, name, place, position, pinned, placed_at)`, `session(current_id)`.
 
@@ -100,6 +103,7 @@ Runs `cargo fmt --check`, clippy with `gui-smoke`, the unit tests, every `*_smok
 
 ## Gotchas
 
+- Never run the `canopy` binary by hand. Without `--data-dir` and the run's runtime folder, it talks to the owner's real running browser.
 - Never start Xvfb with `-displayfd` or a low display number. On this Hyprland desktop it takes over `:0` and breaks every new X11 app on the real session. `launch` picks from `:200` up for that reason.
 - Never put `XDG_RUNTIME_DIR` or the data folder under a long path. WebKit binds sockets inside both, and socket paths stop at 108 characters.
 - Never kill by name (`pkill -f Xvfb`). Other sessions run their own Xvfb and Canopy at the same time, and a `pkill -f` pattern can match its own shell.

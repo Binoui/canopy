@@ -217,6 +217,11 @@ cmd_open() {
   sleep 1.5
 }
 
+cmd_session() {
+  load
+  app_env "$BIN" session "$@" --data-dir "$RUN/data"
+}
+
 cmd_quit() { load; quit_app; echo "Canopy exited"; }
 
 cmd_start() {
@@ -250,6 +255,6 @@ cmd_cleanup() {
 cmd=${1:-help}
 shift || true
 case $cmd in
-  launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|quit|start|log|env|cleanup) "cmd_$cmd" "$@" ;;
-  *) echo "usage: canopy-verify launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|quit|start|log|env|cleanup. See $SKILL/SKILL.md" >&2; exit 2 ;;
+  launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|session|quit|start|log|env|cleanup) "cmd_$cmd" "$@" ;;
+  *) echo "usage: canopy-verify launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|session|quit|start|log|env|cleanup. See $SKILL/SKILL.md" >&2; exit 2 ;;
 esac
