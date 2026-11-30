@@ -74,26 +74,11 @@ fn main() -> Result<()> {
         text(&ui, ".tab-name").contains("Tooltip fixture")
     })?;
     let root = chrome(&ui, "current()")?;
-    chrome(
-        &ui,
-        r#"(() => {
-        const root = current();
-        const observer = new MutationObserver(() => {
-            const pill = document.querySelector('#strip-nodes .pill');
-            if (current() !== root && pill?.style.opacity === '0') {
-                window.branchStartedHidden = true;
-                observer.disconnect();
-            }
-        });
-        observer.observe($('strip-nodes'), {subtree: true, attributes: true, childList: true});
-    })()"#,
-    )?;
     let (x, y) = element_point(&ui, "child")?;
     move_to(x, y)?;
     xdo(&["click", "1"])?;
-    wait("new child fades in at the end of its connector", || {
-        chrome(&ui, "window.branchStartedHidden && document.querySelector('#strip-nodes .pill')?.style.opacity === '1'")
-            .is_ok_and(|v| v == true)
+    wait("new child is current", || {
+        chrome(&ui, "current()").is_ok_and(|v| v != root)
     })?;
     key("alt+Left")?;
     wait("return to parent", || {
@@ -102,7 +87,7 @@ fn main() -> Result<()> {
     let (x, y) = element_point(&ui, "waiting")?;
     move_to(x, y)?;
     xdo(&["click", "2"])?;
-    wait("waiting tab", || visible(&ui, ".node.tab"))?;
+    wait("waiting tab", || visible(&ui, ".strip-later .strip-page"))?;
     for enabled in [false, true] {
         gtk::Settings::default()
             .unwrap()
@@ -118,11 +103,6 @@ fn main() -> Result<()> {
         assert_eq!(animation, if enabled { "forest-locate" } else { "none" });
         key("Escape")?;
         wait("forest closed", || !visible(&ui, "#forest"))?;
-        move_to(1300, 900)?;
-        item_list(&ui, "#strip-nodes .after")?;
-        let animation = chrome(&ui, "getComputedStyle($('strip-list')).animationName")?;
-        assert_eq!(animation, if enabled { "list-enter" } else { "none" });
-        key("Escape")?;
     }
     for theme in ["dark", "light"] {
         chrome(&ui, &format!("(intent('theme', {{mode:'{theme}'}}), true)"))?;
@@ -198,25 +178,22 @@ fn main() -> Result<()> {
         key("Escape")?;
         println!("PASS {theme} selected reader text offers native Copy.");
         chrome(&ui, "(closePopover(false), true)")?;
-        item_list(&ui, "#strip-nodes .node.tab")?;
-        wait("waiting list", || visible(&ui, "#strip-list .bl-head"))?;
-        assert!(text(&ui, "#strip-list").contains("Waiting"));
-        assert!(!text(&ui, "#strip-list").contains("pending"));
-        shot(&ui, &format!("{theme}-waiting-list"))?;
-        hover_chrome(&ui, "#strip-nodes .node.tab")?;
+        hover_preview(&ui, ".strip-later .strip-page")?;
+        assert!(text(&ui, "#strip-preview").contains("waiting"));
+        shot(&ui, &format!("{theme}-waiting-preview"))?;
         xdo(&["click", "3"])?;
         wait("page actions", || {
             visible(&ui, "#popover [data-node-action]")
         })?;
         pump(1000);
-        assert!(!tooltip_query(&ui, "#strip-nodes .node.tab")?);
+        assert!(!tooltip_query(&ui, ".strip-later .strip-page")?);
         assert!(text(&ui, "#popover").contains("Dismiss"));
         shot(&ui, &format!("{theme}-waiting-menu"))?;
         key("Escape")?;
         key("Escape")?;
         move_to(1300, 900)?;
         pump(500);
-        println!("PASS {theme} attached waiting list uses waiting wording.");
+        println!("PASS {theme} Later preview and page menu.");
         for (kind, anchor) in [
             ("settings", "settings-button"),
             ("trees", "tab-overflow"),
@@ -267,10 +244,9 @@ fn main() -> Result<()> {
     wait("desktop reduced motion", || {
         chrome(&ui, "reducedMotion.matches").is_ok_and(|v| v == true)
     })?;
-    assert!(chrome(&ui, "(animateStrip(300), !strip.anim)")? == true);
     chrome(
         &ui,
-        "canopy.waiting('Waiting quietly', S.frame.waiting.ids[0])",
+        "canopy.waiting('Waiting quietly', canopy.state().waiting[0])",
     )?;
     assert_eq!(
         chrome(&ui, "document.querySelectorAll('.waiting-pulse').length")?,

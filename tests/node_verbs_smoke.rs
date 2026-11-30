@@ -307,16 +307,13 @@ fn main() -> Result<()> {
             )
             .is_ok_and(|v| v == true)
         })?;
-        common::open_list(&f.ui)?;
-        f.menu("#strip-list .bl-head")?;
-        common::key("Escape")?;
-        f.menu("#strip-nodes .pill")?;
+        f.menu("#strip-track [aria-current=page]")?;
         f.shot("opened-menu", theme)?;
         common::click_chrome(&f.ui, "[data-node-action='settle-branch']")?;
         common::wait("settled selected leaf", || {
             f.ui.snapshot().is_ok_and(|s| s.current == Some(d))
         })?;
-        assert!(common::chrome(&f.ui, "document.getElementById('toast').getBoundingClientRect().top > document.getElementById('strip-clip').getBoundingClientRect().bottom")? == true);
+        assert!(common::chrome(&f.ui, "document.getElementById('toast').getBoundingClientRect().top > document.getElementById('strip-track').getBoundingClientRect().bottom")? == true);
         f.shot("settled-toast", theme)?;
         common::key("ctrl+shift+e")?;
         common::wait("tree sheet", || {
@@ -446,7 +443,7 @@ fn main() -> Result<()> {
     })?;
     println!("PASS whole tree settling uses the same toast and Undo.");
     f.select(a)?;
-    f.menu("#strip-nodes .pill")?;
+    f.menu("#strip-track [aria-current=page]")?;
     assert!(!common::visible(
         &f.ui,
         "[data-node-action='settle-branch']"
@@ -458,7 +455,7 @@ fn main() -> Result<()> {
         clipboard.wait_for_text().as_deref(),
         Some(f.url("/garden").as_str())
     );
-    f.menu("#strip-nodes .pill")?;
+    f.menu("#strip-track [aria-current=page]")?;
     common::click_chrome(&f.ui, "[data-node-action='new-tree']")?;
     common::wait("page opened in new tree", || {
         f.ui.snapshot().is_ok_and(|s| {
@@ -466,7 +463,7 @@ fn main() -> Result<()> {
                 .is_some_and(|v| v.id != a && v.parent.is_none() && v.url == f.url("/garden"))
         })
     })?;
-    f.menu("#strip-nodes .pill")?;
+    f.menu("#strip-track [aria-current=page]")?;
     let anchor = f.ui.snapshot()?.current.unwrap();
     common::click_chrome(&f.ui, "[data-node-action='branch']")?;
     common::wait("branch palette", || {
@@ -663,7 +660,7 @@ fn page_move_picker() -> Result<()> {
     let view = f.ui.pages.selected_page().native.clone();
     let hits = f.hits("/move-leaf");
     f.ui.chrome.native().grab_focus();
-    common::chrome(&f.ui, &format!("(() => {{ document.querySelector(\"#strip-nodes [data-page='{head}']\").focus(); return true; }})()"))?;
+    common::chrome(&f.ui, &format!("(() => {{ document.querySelector(\"#strip-track [data-strip-tab][data-id='{head}']\").focus(); return true; }})()"))?;
     common::key("shift+F10")?;
     common::wait("keyboard page menu", || {
         common::visible(&f.ui, "[data-node-action='choose-move-tree']")
@@ -701,7 +698,7 @@ fn page_move_picker() -> Result<()> {
     )?;
     assert_eq!(last, leaf.to_string());
     f.select(source)?;
-    f.menu("#strip-nodes .pill")?;
+    f.menu("#strip-track [aria-current=page]")?;
     assert_eq!(
         common::text(&f.ui, "[data-node-action='choose-move-tree']"),
         "Merge into tree…"
@@ -776,13 +773,14 @@ fn page_move_picker() -> Result<()> {
 }
 
 fn drag_branch(f: &Fixture, source: &str, end: (i32, i32), cue: &str, escape: bool) -> Result<()> {
+    common::wait("Later drag source", || common::visible(&f.ui, source))?;
+    common::focus_window()?;
     let start = common::chrome_point(&f.ui, source)?;
     common::move_to(start.0, start.1)?;
     common::pump(80);
     common::xdo(&["mousedown", "1"])?;
-    common::wait("page choices prepared before native drag", || {
-        common::chrome(&f.ui, "!!pagePress?.choices").is_ok_and(|v| v == true)
-    })?;
+    common::pump(180);
+    common::move_to(start.0 + 18, start.1)?;
     common::pump(180);
     for step in 1..=25 {
         common::move_to(
@@ -819,7 +817,8 @@ fn drag_branch(f: &Fixture, source: &str, end: (i32, i32), cue: &str, escape: bo
         common::chrome(&f.ui, "!nativeDrag && !document.querySelector('.dragging, .page-drop-allowed, .page-drop-refused') && !document.getElementById('tab-row').classList.contains('drop-target')")
             .is_ok_and(|value| value == true)
     })?;
-    common::pump(250);
+    // After Escape, the drag cue can clear before chrome receives another button press.
+    common::pump(if escape { 1250 } else { 250 });
     Ok(())
 }
 
@@ -871,131 +870,37 @@ fn stored_parent(f: &Fixture, id: canopy::browser::VisitId) -> Result<Option<Str
 fn page_move_drag() -> Result<()> {
     let f = Fixture::new()?;
     let a = f.root("/drag-root")?;
-    let b = f.child(a, "/drag-branch")?;
-    let c = f.child(b, "/drag-child")?;
-    let d = f.root("/drag-target")?;
-    f.select(c)?;
-    let node = |id| format!("#strip-nodes .node[data-page='{id}']");
+    let target_tree = f.root("/drag-target")?;
+    f.select(a)?;
+    let waiting = f.queue("/drag-waiting")?;
     let tab = |id| format!("#tab-row .tab[data-id='{id}']");
-    let target = common::chrome_point(&f.ui, &tab(d))?;
-    drag_branch(
-        &f,
-        &node(b),
-        target,
-        "!!document.querySelector('.tab.page-drop-allowed')",
-        false,
-    )?;
-    assert_eq!(stored_parent(&f, b)?, Some(d.to_string()));
-    assert_eq!(stored_parent(&f, c)?, Some(b.to_string()));
-    assert_eq!(f.ui.snapshot()?.current, Some(c));
-    println!("PASS page drag onto a tab moves the branch and preserves the selected page.");
-
-    let target = common::chrome_point(&f.ui, &node(d))?;
-    drag_branch(
-        &f,
-        &node(c),
-        target,
-        "!!document.querySelector('.node.page-drop-allowed')",
-        false,
-    )?;
-    assert_eq!(stored_parent(&f, c)?, Some(d.to_string()));
-    println!("PASS page drag onto a node reparents the branch.");
-
-    let blank = common::screen_point(&f.ui, &f.ui.chrome.native(), 850, 68)?;
-    drag_branch(
-        &f,
-        &node(c),
-        blank,
-        "document.getElementById('tab-row').classList.contains('drop-target')",
-        false,
-    )?;
-    assert_eq!(stored_parent(&f, c)?, None);
-    assert_eq!(
-        drag_store(&f)?["trees"].as_array().unwrap().last().unwrap()[0],
-        c.to_string()
-    );
-    println!("PASS empty strip creates a tree at the end of the stored tab order.");
-
-    let target = common::chrome_point(&f.ui, &tab(d))?;
-    drag_branch(&f, &node(c), target, "!!document.querySelector('.tab.page-drop-allowed') && !document.getElementById('page-drag-warning').hidden && document.getElementById('page-drag-warning').textContent.includes('drops its name and tab')", false)?;
-    assert_eq!(stored_parent(&f, c)?, Some(d.to_string()));
-    assert!(!drag_store(&f)?["trees"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|row| row[0] == c.to_string()));
-    println!("PASS root drag merges its tree and shows the Rust merge warning.");
-
-    let before = drag_store(&f)?;
-    let target = common::chrome_point(&f.ui, &node(c))?;
-    drag_branch(
-        &f,
-        &node(d),
-        target,
-        "!!document.querySelector('.node.page-drop-refused')",
-        false,
-    )?;
-    assert_eq!(drag_store(&f)?, before);
-    println!("PASS dropping a root onto its child is refused without stored changes.");
-
+    let target = common::chrome_point(&f.ui, &tab(target_tree))?;
     let outside = common::page_point(&f.ui, 600, 400)?;
-    drag_branch(&f, &node(c), outside, "!document.querySelector('.page-drop-allowed') && !document.getElementById('tab-row').classList.contains('drop-target')", false)?;
+    let strip_tab = common::node(waiting);
+    let before = drag_store(&f)?;
+    drag_branch(&f, &strip_tab, outside,
+        "!document.querySelector('.page-drop-allowed') && !document.getElementById('tab-row').classList.contains('drop-target')", false)?;
     assert_eq!(drag_store(&f)?, before);
-    println!("PASS release over the page view does not move a branch.");
-
-    let target = common::chrome_point(&f.ui, &tab(a))?;
     drag_branch(
         &f,
-        &node(c),
+        &strip_tab,
         target,
         "!!document.querySelector('.tab.page-drop-allowed')",
         true,
     )?;
     assert_eq!(drag_store(&f)?, before);
-    println!("PASS Escape cancels a page drag without stored changes.");
-
-    common::hover_chrome(&f.ui, &node(d))?;
-    let row = format!("#strip-list .menu-row[data-id='{b}']");
-    common::wait("attached-list branch is draggable", || {
-        common::visible(&f.ui, &row)
-    })?;
-    let target = common::chrome_point(&f.ui, &tab(a))?;
     drag_branch(
         &f,
-        &row,
+        &strip_tab,
         target,
         "!!document.querySelector('.tab.page-drop-allowed')",
         false,
     )?;
-    assert_eq!(stored_parent(&f, b)?, Some(a.to_string()));
-    println!("PASS attached-list rows can start a branch drag and survive native blur.");
-
-    let (x, _, _, _) = common::rect(&f.ui, &tab(a))?;
-    let gap = common::screen_point(&f.ui, &f.ui.chrome.native(), x as i32 + 2, 5)?;
-    drag_branch(
-        &f,
-        &node(d),
-        gap,
-        "document.getElementById('tab-row').classList.contains('drop-target')",
-        false,
-    )?;
-    assert_eq!(drag_store(&f)?["trees"][0][0], d.to_string());
-    assert_eq!(stored_parent(&f, d)?, None);
-    println!("PASS root on a tab-row gap reorders its tab without merging.");
-    let waiting = f.queue("/drag-waiting")?;
-    let target = common::chrome_point(&f.ui, &tab(d))?;
-    drag_branch(
-        &f,
-        &node(waiting),
-        target,
-        "!!document.querySelector('.tab.page-drop-allowed')",
-        false,
-    )?;
-    common::wait("waiting tab moves to the drop target", || {
-        stored_parent(&f, waiting).is_ok_and(|p| p == Some(d.to_string()))
+    common::wait("Later tab moves to the drop target", || {
+        stored_parent(&f, waiting).is_ok_and(|p| p == Some(target_tree.to_string()))
     })?;
-    println!("PASS a waiting tab starts the native page drag and moves to the destination tree.");
-
+    assert_eq!(f.ui.snapshot()?.current, Some(a));
+    println!("PASS a Later tab starts a native drag. Escape and a drop outside chrome leave it in place. A drop on a tree tab moves it.");
     let before = drag_store(&f)?;
 
     f.ui.window.close();
@@ -1004,7 +909,7 @@ fn page_move_drag() -> Result<()> {
     restarted.window.show_all();
     common::ready(&restarted)?;
     assert_eq!(drag_store(&f)?, before);
-    assert_eq!(restarted.snapshot()?.current, Some(c));
+    assert_eq!(restarted.snapshot()?.current, Some(a));
     restarted.window.close();
     common::pump(100);
     println!("PASS moved branch parents, tree state and selection survive restart.");

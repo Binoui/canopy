@@ -207,7 +207,11 @@ impl Ui {
                     ui.refresh();
                     ui.chrome.queued(child);
                 }
-                PageEvent::Waiting { parent, label } => ui.chrome.waiting(parent, &label),
+                PageEvent::Waiting {
+                    parent,
+                    child,
+                    label,
+                } => ui.chrome.waiting(parent, child, &label),
                 PageEvent::Saved(message) => ui.chrome.toast(Toast::Info(message)),
                 PageEvent::Deleted { id, text } => {
                     if let Ok(forest) = ui
@@ -414,6 +418,7 @@ impl Ui {
 
     fn read_frame(&self) -> Result<ChromeFrame> {
         let back = self.pages.back_target();
+        let pending = self.pages.pending_target();
         self.pages.read(|browser| {
             let forest =
                 ForestProjection::from_snapshot(browser.snapshot()?, browser.tree_states()?)?;
@@ -428,10 +433,8 @@ impl Ui {
                     download,
                 })
                 .collect();
-            let forward = match forest.current() {
-                Some(current) => browser.forward(current)?,
-                None => None,
-            };
+            let reading =
+                crate::chrome::strip::Reading::of(&forest, browser, back, pending.as_ref())?;
             let mail_popup = self.mail_popup.get();
             Ok(ChromeFrame {
                 shown: browser.showings()?,
@@ -449,9 +452,8 @@ impl Ui {
                 declined: browser.declined()?,
                 bookmarks: browser.bookmarks()?,
                 files,
-                back,
-                forward,
-                pending: self.pages.pending_target(),
+                reading,
+                pending,
             })
         })
     }
@@ -762,6 +764,7 @@ impl ChromeHost for Ui {
         if matches!(
             intent,
             ChromeIntent::Restore(_)
+                | ChromeIntent::RestorePendingStep { .. }
                 | ChromeIntent::Back
                 | ChromeIntent::Forward
                 | ChromeIntent::SelectTree(_)
@@ -777,6 +780,7 @@ impl ChromeHost for Ui {
             ChromeIntent::Navigate { .. }
                 | ChromeIntent::OpenPath { .. }
                 | ChromeIntent::Restore(_)
+                | ChromeIntent::RestorePendingStep { .. }
                 | ChromeIntent::SelectTree(_)
                 | ChromeIntent::OpenCitation(_)
                 | ChromeIntent::OpenSaved(_)
@@ -867,24 +871,26 @@ impl ChromeHost for Ui {
             ChromeIntent::Dismiss(head) => self
                 .pages
                 .dismiss_with(head, self.chrome.dismiss_completion(head)),
-            ChromeIntent::SetLater(id, keep) => {
-                let result = self.pages.set_later(id, keep);
-                if let Some(done) = self.chrome.dismiss_completion(id) {
-                    done(result.and_then(|()| {
-                        self.pages.read(|b| {
-                            ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?)
-                        })
-                    }));
-                    Ok(())
-                } else {
-                    result
-                }
+            ChromeIntent::SetLater(id, keep) => self.pages.set_later(id, keep),
+            ChromeIntent::DropLater(id) => self
+                .pages
+                .drop_later(id, self.chrome.dismiss_completion(id)),
+            ChromeIntent::ShowColumn => {
+                self.chrome.toggle_tree();
+                Ok(())
             }
             ChromeIntent::SettleBranch(head) => self.pages.settle_branch(head),
             ChromeIntent::MoveBranch { head, to } => self.pages.move_branch(head, to),
             ChromeIntent::UndoSettle => self.pages.undo_settle(),
             ChromeIntent::SelectTree(tree) => self.pages.go(Go::Tree(tree)),
             ChromeIntent::Restore(visit) => self.pages.go(Go::Visit(visit)),
+            ChromeIntent::RestorePendingStep { shown, target } => {
+                if self.pages.pending_target() == Some(crate::browser::PendingTarget::Visit(shown))
+                {
+                    self.pages.stop();
+                }
+                self.pages.go(Go::Visit(target))
+            }
             ChromeIntent::PageScale(action) => self.pages.page_scale(action),
             ChromeIntent::Reload => self.pages.reload(),
             ChromeIntent::Back => self.pages.go(Go::Parent),

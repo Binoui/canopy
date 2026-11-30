@@ -465,7 +465,7 @@ fn new_tree_tab(ui: &Ui, data: &std::path::Path) -> Result<()> {
             0
         );
         assert!(visible(ui, "#strip-placeholder"));
-        assert!(!visible(ui, "#strip-clip"));
+        assert!(!visible(ui, "#strip-track"));
         assert!(visible(ui, "#new-tree-close"));
         assert_eq!(chrome(ui, "(() => { const tabs=[...document.querySelectorAll('#tab-row .tab')]; return tabs.filter(t=>!t.hidden && t.tabIndex===0).length===1; })()")?, true);
         assert_eq!(stored()?, original);
@@ -481,7 +481,7 @@ fn new_tree_tab(ui: &Ui, data: &std::path::Path) -> Result<()> {
             _ => key("Escape")?,
         }
         wait("previous tree restored", || {
-            !visible(ui, "#new-tree-tab") && visible(ui, "#strip-clip .node")
+            !visible(ui, "#new-tree-tab") && visible(ui, "#strip-track [data-strip-tab]")
         })?;
         assert!(!visible(ui, "#strip-placeholder"));
         assert_eq!(
@@ -502,7 +502,7 @@ fn new_tree_tab(ui: &Ui, data: &std::path::Path) -> Result<()> {
     key("ctrl+shift+k")?;
     key("Escape")?;
     wait("previous tree restored after Keep for later", || {
-        !visible(ui, "#new-tree-tab") && visible(ui, "#strip-clip .node")
+        !visible(ui, "#new-tree-tab") && visible(ui, "#strip-track [data-strip-tab]")
     })?;
     assert_eq!(
         ui.snapshot()?.current_visit().unwrap().later_at,

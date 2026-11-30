@@ -62,7 +62,7 @@ Pointer positions in the default 1240x800 window, measured on `78dbbd1`. Check a
 | Target | x, y |
 | --- | --- |
 | Tab row | y 26. Forest button at 48, search pill at 1100, settings gear at 1218 |
-| Strip, first page | 70, 68 |
+| Page strip | y 68. Read the current tab positions from a screenshot |
 | Zoomed-tree button | 1217, 68 |
 | Fixture page link N | 390, 328 + 25.7 × (N − 1), so 328, 354, 379, 405 |
 
@@ -95,7 +95,7 @@ Kills only the Canopy, fixture site and Xvfb processes this run started (by reco
 .claude/skills/verify-canopy/scripts/check.sh [CHECKOUT]
 ```
 
-Runs `cargo fmt --check`, clippy with `gui-smoke`, the unit tests, every `*_smoke` suite in `Cargo.toml` one at a time under `xvfb-run`, and a clean-worktree check, with one line per check. It takes about 15 minutes. Run it once before a merge that touches `src/chrome/`, `src/ui/` or the store. When a suite fails, run the same suite on the base commit before calling it a regression, and rerun a lone timeout once.
+Runs `cargo fmt --check`, clippy with `gui-smoke`, the unit tests, every `*_smoke` suite in `Cargo.toml` one at a time under `xvfb-run`, and a clean-worktree check, with one line per check. It takes about 15 minutes. Pass the checkout path followed by a suite name to rerun that suite alone. Run the full check once before a merge that touches `src/chrome/`, `src/ui/` or the store. When a suite fails, run the same suite on the base commit before calling it a regression, and rerun a lone timeout once.
 
 ## Feature map
 

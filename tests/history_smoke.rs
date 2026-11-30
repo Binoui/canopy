@@ -189,28 +189,27 @@ fn main() -> Result<()> {
     let nav = |selector: &str| {
         chrome(
             &reopened,
-            &format!("(b => [b.disabled, b.title])(document.querySelector('{selector}'))"),
+            &format!("document.querySelector('{selector}')?.getAttribute('aria-label') ?? null"),
         )
     };
     // /next's child is the /long#end fragment page, shown earlier in this run.
     wait(
         "Back names the parent and Forward the child shown last",
         || {
-            nav("#nav-back").is_ok_and(|v| v == json!([false, "Back to Long page · Alt+←"]))
-                && nav("#nav-forward")
-                    .is_ok_and(|v| v == json!([false, "Forward to Long page · Alt+→"]))
+            nav(".strip-previous button").is_ok_and(|v| v == json!("Back: Long page"))
+                && nav(".strip-next button").is_ok_and(|v| v == json!("Forward: Long page"))
         },
     )?;
-    click_chrome(&reopened, "#nav-back")?;
+    click_chrome(&reopened, ".strip-previous button")?;
     assert_eq!(arrived(&reopened, "/long")?, long);
     wait(
         "on the root, Back is off and Forward names the page just left",
         || {
-            nav("#nav-forward").is_ok_and(|v| v == json!([false, "Forward to Next page · Alt+→"]))
-                && nav("#nav-back").is_ok_and(|v| v == json!([true, "Back · Alt+←"]))
+            nav(".strip-next button").is_ok_and(|v| v == json!("Forward: Next page"))
+                && nav(".strip-previous button").is_ok_and(|v| v == json!(null))
         },
     )?;
-    click_chrome(&reopened, "#nav-forward")?;
+    click_chrome(&reopened, ".strip-next button")?;
     assert_eq!(arrived(&reopened, "/next")?, next);
     assert_eq!(reopened.snapshot()?.visits.len(), 4);
 
@@ -222,9 +221,9 @@ fn main() -> Result<()> {
         .navigate(server.url("/side")?, NavigationTarget::ChildOf(long))?;
     arrived(&reopened, "/side")?;
     wait("Back names the page WebKit's history returns to", || {
-        nav("#nav-back").is_ok_and(|v| v == json!([false, "Back to Next page · Alt+←"]))
+        nav(".strip-previous button").is_ok_and(|v| v == json!("Back: Next page"))
     })?;
-    click_chrome(&reopened, "#nav-back")?;
+    click_chrome(&reopened, ".strip-previous button")?;
     assert_eq!(arrived(&reopened, "/next")?, next);
     println!("PASS the Back and Forward buttons name their pages and go where Alt+Left and Alt+Right go.");
     reopened.window.close();

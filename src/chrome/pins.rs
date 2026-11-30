@@ -1,167 +1,65 @@
-//! Pinned strip controls and the room left for the tree.
+use super::{strip::GAP, ChromeFrame};
+use crate::browser::VisitId;
 
-use super::graph::{Rect, TRUNK_Y};
-use crate::{forest::ForestProjection, mail::Mail};
-
-const MARGIN: f64 = 8.;
-const GAP: f64 = 5.;
-const CLEARANCE: f64 = 10.;
-const HEIGHT: f64 = 28.;
-/// Back and Forward sit at the left end of the strip, before the tree: an 8 px margin,
-/// two 28 px buttons and a 2 px gap between them.
-pub(crate) const NAV: f64 = 66.;
-/// The least room the tree keeps beside Back and Forward. Narrower, the buttons give way.
-pub(crate) const NAV_MIN_ROOM: f64 = 280.;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Pin {
-    /// Pages playing sound other than the one on screen; the first is a click away.
-    Playing {
-        count: usize,
-    },
-    Mail {
-        unread: u32,
-    },
-    Zoom,
+#[derive(Default)]
+pub(super) struct PinSlots {
+    pub playing: Vec<VisitId>,
+    pub unread_mail: Option<u32>,
+    pub zoom: bool,
 }
 
-impl Pin {
-    pub(crate) fn kind(self) -> &'static str {
-        match self {
-            Self::Playing { .. } => "playing",
-            Self::Zoom => "zoom",
-            Self::Mail { .. } => "mail",
+const ICON: usize = 28;
+const PLAYING: usize = 51;
+const COMPACT: usize = 18;
+const COMPACT_GAP: usize = 2;
+const DIGIT: usize = 8;
+const MAIL_COUNTED: usize = 46;
+const PLAYING_COUNTED: usize = 63;
+
+impl PinSlots {
+    pub(super) fn of(frame: &ChromeFrame, here: Option<VisitId>) -> Self {
+        let mut playing: Vec<_> = frame
+            .playing
+            .iter()
+            .copied()
+            .filter(|&id| Some(id) != here)
+            .collect();
+        playing.sort_by_key(|id| {
+            (
+                std::cmp::Reverse(frame.shown.last_shown(*id)),
+                id.to_string(),
+            )
+        });
+        Self {
+            playing,
+            unread_mail: (!frame.mail.accounts.is_empty()).then(|| frame.mail.unread()),
+            zoom: here.is_some(),
         }
     }
-    fn width(self) -> f64 {
-        match self {
-            Self::Zoom | Self::Mail { unread: 0 } => HEIGHT,
-            Self::Mail { unread } => counted(unread as usize),
-            // The page's icon and a speaker, then a count once two or more play.
-            Self::Playing { count: 1 } => PLAYING,
-            Self::Playing { count } => {
-                PLAYING - 6. + (count.to_string().len() as f64 * 6.5 + 10.) + 6.
-            }
+
+    pub(super) fn reserved_width(&self, compact: bool) -> usize {
+        if compact {
+            let count = usize::from(!self.playing.is_empty())
+                + usize::from(self.unread_mail.is_some())
+                + usize::from(self.zoom);
+            return count * COMPACT + count.saturating_sub(1) * COMPACT_GAP + GAP;
         }
+        let playing = match self.playing.len() {
+            0 => 0,
+            1 => PLAYING + GAP,
+            n => PLAYING_COUNTED + DIGIT * (n.ilog10() as usize + 1) + GAP,
+        };
+        let mail = match self.unread_mail {
+            None => 0,
+            Some(0) => ICON + GAP,
+            Some(n) => MAIL_COUNTED + DIGIT * (n.ilog10() as usize + 1) + GAP,
+        };
+        playing + mail + usize::from(self.zoom) * (ICON + GAP)
     }
 }
 
-const PLAYING: f64 = 7. + 16. + 5. + 14. + 7.;
-
-fn counted(count: usize) -> f64 {
-    7. + 16. + 7. + (count.to_string().len() as f64 * 6.5 + 10.) + 6.
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Pins {
-    pub room: f64,
-    pub placed: Vec<(Pin, Rect)>,
-}
-
-pub(crate) fn pins(forest: &ForestProjection, mail: &Mail, playing: usize, width: f64) -> Pins {
-    place(
-        (playing > 0)
-            .then_some(Pin::Playing { count: playing })
-            .into_iter()
-            .chain((!mail.accounts.is_empty()).then(|| Pin::Mail {
-                unread: mail.unread(),
-            }))
-            .chain(forest.current().map(|_| Pin::Zoom)),
-        width,
+pub(super) fn stylesheet() -> String {
+    format!(
+        "#strip{{--pin-icon:{ICON}px;--pin-compact:{COMPACT}px;--pin-compact-gap:{COMPACT_GAP}px;--pin-playing:{PLAYING}px;--pin-digit:{DIGIT}px;          --pin-mail-counted:{MAIL_COUNTED}px;--pin-playing-counted:{PLAYING_COUNTED}px}}"
     )
-}
-
-fn place(shown: impl DoubleEndedIterator<Item = Pin>, width: f64) -> Pins {
-    let mut right = width - MARGIN;
-    let mut placed = Vec::new();
-    for pin in shown.rev() {
-        let w = pin.width();
-        placed.push((
-            pin,
-            Rect {
-                x: right - w / 2.,
-                y: TRUNK_Y,
-                w,
-                s: HEIGHT,
-            },
-        ));
-        right -= w + GAP;
-    }
-    placed.reverse();
-    let room = placed
-        .first()
-        .map_or(width, |(_, r)| (r.x - r.w / 2. - CLEARANCE).max(0.));
-    Pins { room, placed }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn zoom_is_rightmost_and_the_controls_do_not_overlap() {
-        let pins = place([Pin::Mail { unread: 3 }, Pin::Zoom].into_iter(), 800.);
-        let a = pins.placed[0].1;
-        let b = pins.placed[1].1;
-        assert!(a.x + a.w / 2. < b.x - b.w / 2.);
-        assert_eq!(b.x + b.w / 2., 792.);
-        assert_eq!(pins.room + CLEARANCE, a.x - a.w / 2.);
-    }
-    #[test]
-    fn pin_geometry_reserves_only_visible_controls_and_grows_with_count() {
-        assert_eq!(
-            place(std::iter::empty(), 800.),
-            Pins {
-                room: 800.,
-                placed: vec![]
-            }
-        );
-        let mut previous = 0.;
-        for count in [1, 12, 120] {
-            let pins = place(std::iter::once(Pin::Mail { unread: count }), 800.);
-            let r = pins.placed[0].1;
-            assert!(r.w > previous);
-            assert_eq!(r.x + r.w / 2., 792.);
-            assert_eq!(pins.room + CLEARANCE, r.x - r.w / 2.);
-            assert_eq!(r.y, TRUNK_Y);
-            previous = r.w;
-        }
-        assert_eq!(
-            place(std::iter::once(Pin::Mail { unread: 1 }), 20.).room,
-            0.
-        );
-    }
-}
-
-#[cfg(test)]
-mod mail_tests {
-    use super::*;
-
-    #[test]
-    fn mail_is_an_icon_at_zero_and_grows_with_its_digits() {
-        assert_eq!(Pin::Mail { unread: 0 }.width(), HEIGHT);
-        assert!(Pin::Mail { unread: 12 }.width() > Pin::Mail { unread: 1 }.width());
-        assert!(Pin::Mail { unread: 123 }.width() > Pin::Mail { unread: 12 }.width());
-    }
-
-    #[test]
-    fn playing_comes_first_and_grows_once_it_counts() {
-        let pins = place(
-            [
-                Pin::Playing { count: 1 },
-                Pin::Mail { unread: 2 },
-                Pin::Zoom,
-            ]
-            .into_iter(),
-            800.,
-        );
-        assert_eq!(
-            pins.placed
-                .iter()
-                .map(|(p, _)| p.kind())
-                .collect::<Vec<_>>(),
-            ["playing", "mail", "zoom"]
-        );
-        assert!(Pin::Playing { count: 2 }.width() > Pin::Playing { count: 1 }.width());
-        assert!(Pin::Playing { count: 12 }.width() > Pin::Playing { count: 2 }.width());
-    }
 }

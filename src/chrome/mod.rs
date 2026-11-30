@@ -21,6 +21,7 @@ mod pinch;
 mod pins;
 mod sender_logos;
 mod start;
+pub(crate) mod strip;
 mod switcher;
 mod tabs;
 mod tree_card;
@@ -70,6 +71,7 @@ const INTER: &[u8] = include_bytes!("../../assets/fonts/InterVariable.ttf");
 type ShownPalette = (String, Vec<(Group, PaletteItem)>, usize);
 
 pub use forest_pane::CanopyLayout;
+pub use strip::Reading;
 pub use view::{Grouping, MailView};
 
 /// Everything the chrome shows, read from SQLite in one go.
@@ -94,10 +96,8 @@ pub struct ChromeFrame {
     pub declined: std::collections::HashSet<crate::suggest::SuggestionKey>,
     /// The files downloaded from the current tree's pages, oldest first.
     pub files: Vec<PageFile>,
-    /// The page Back opens: the previous native history entry in this tree, else the parent.
-    pub back: Option<VisitId>,
-    /// The child of the current page that Forward opens: the one shown most recently.
-    pub forward: Option<VisitId>,
+    /// The shown page and the targets used by the strip.
+    pub reading: Option<Reading>,
     /// Where the page on screen is headed before it commits. The chrome shows that page,
     /// or a new tree's tab, as soon as the load is asked for.
     pub pending: Option<crate::browser::PendingTarget>,
@@ -159,6 +159,8 @@ pub enum ChromeIntent {
     ForgetDeleted,
     Dismiss(VisitId),
     SetLater(VisitId, bool),
+    DropLater(VisitId),
+    ShowColumn,
     SettleBranch(VisitId),
     MoveBranch {
         head: VisitId,
@@ -188,6 +190,10 @@ pub enum ChromeIntent {
     Quit,
     CancelContinuation,
     Restore(VisitId),
+    RestorePendingStep {
+        shown: VisitId,
+        target: VisitId,
+    },
     Reload,
     /// What Alt+Left does: back to the parent page.
     Back,
@@ -274,13 +280,12 @@ pub struct HtmlChrome {
     inner: Rc<Inner>,
 }
 
-const ESCAPE_SURFACES: [&str; 9] = [
+const ESCAPE_SURFACES: [&str; 8] = [
     "formReturn",
     "shortcuts",
     "reader",
     "palette",
     "popover",
-    "list",
     "treeFilters",
     "overlay",
     "start",
@@ -301,6 +306,7 @@ struct Inner {
     size: Cell<(f64, f64)>,
     /// How far down the view reaches, or `None` to cover the window.
     cover: Cell<Option<f64>>,
+    paint_bottom: Cell<f64>,
     toast_rects: RefCell<Vec<[i32; 4]>>,
     errors: RefCell<feedback::Errors>,
     waiting: RefCell<Option<(VisitId, std::time::Instant, usize)>>,
@@ -402,6 +408,7 @@ impl HtmlChrome {
             queue: RefCell::new(Vec::new()),
             size: Cell::new((1., 1.)),
             cover: Cell::new(Some(CHROME_HEIGHT)),
+            paint_bottom: Cell::new(CHROME_HEIGHT),
             toast_rects: RefCell::new(Vec::new()),
             errors: RefCell::new(feedback::Errors::default()),
             waiting: RefCell::new(None),
@@ -522,14 +529,7 @@ impl HtmlChrome {
         inner.present_error();
         if previous.0 != width {
             if let Some(frame) = inner.frame.borrow().as_ref() {
-                inner.call(
-                    "strip",
-                    &[view::strip(
-                        frame,
-                        width,
-                        &waiting::Waiting::of(&frame.forest),
-                    )],
-                );
+                inner.call("strip", &[view::strip(frame, width)]);
             }
         }
     }
@@ -611,7 +611,7 @@ impl HtmlChrome {
     }
     pub fn settle_current(&self) {
         match self.inner.escape_surface.get() {
-            Some("list") | None => {
+            None => {
                 if let Some(host) = self.inner.host() {
                     host.dispatch(ChromeIntent::SettleCurrent);
                     host.focus_page();
@@ -686,7 +686,7 @@ impl HtmlChrome {
             .call("waiting", &[Value::Null, json!(child.to_string())]);
     }
 
-    pub fn waiting(&self, parent: VisitId, label: &str) {
+    pub fn waiting(&self, parent: VisitId, child: VisitId, label: &str) {
         if self
             .inner
             .frame
@@ -710,7 +710,8 @@ impl HtmlChrome {
             format!("{count} waiting from this page")
         };
         drop(waiting);
-        self.inner.call("waiting", &[json!(text)]);
+        self.inner
+            .call("waiting", &[json!(text), json!(child.to_string())]);
     }
 
     pub fn settled(&self, text: &str) {
@@ -887,7 +888,9 @@ impl Inner {
         let height = if !self.toast_rects.borrow().is_empty() {
             height
         } else {
-            self.cover.get().map_or(height, |cover| cover.min(height))
+            self.cover.get().map_or(height, |cover| {
+                cover.max(self.paint_bottom.get()).min(height)
+            })
         };
         use gtk::prelude::WidgetExt;
         use wry::WebViewExtUnix;
@@ -1170,7 +1173,9 @@ impl Inner {
                     serde_json::from_value::<Vec<[i32; 4]>>(message["toastRects"].clone())?;
                 let changed = *self.toast_rects.borrow() != toast_rects;
                 *self.toast_rects.borrow_mut() = toast_rects;
-                if self.cover.replace(cover) != cover || changed {
+                let paint_bottom = message["paintBottom"].as_f64().unwrap_or(CHROME_HEIGHT);
+                let paint_changed = self.paint_bottom.replace(paint_bottom) != paint_bottom;
+                if self.cover.replace(cover) != cover || changed || paint_changed {
                     self.apply_bounds();
                 }
             }
@@ -1396,7 +1401,8 @@ impl Inner {
         let frame = self.frame.borrow();
         let frame = frame.as_ref()?;
         let index = || message["index"].as_u64().map(|i| i as usize);
-        Some(match message["kind"].as_str()? {
+        let kind = message["kind"].as_str()?;
+        Some(match kind {
             "mail-opened" => ChromeIntent::MailOpened,
             "mail-grouping" => {
                 ChromeIntent::SetMailGrouping(Grouping::parse(message["grouping"].as_str()?)?)
@@ -1419,6 +1425,9 @@ impl Inner {
             },
             "stop" => ChromeIntent::Stop,
             "dismiss" => ChromeIntent::Dismiss(id("id")?),
+            "drop-later" => ChromeIntent::DropLater(id("id")?),
+            "set-kept" => ChromeIntent::SetLater(id("id")?, message["kept"].as_bool()?),
+            "show-column" => ChromeIntent::ShowColumn,
             "keep-for-later" => ChromeIntent::SetLater(id("id")?, true),
             "remove-dot" => ChromeIntent::SetLater(id("id")?, false),
             "settle-branch" => ChromeIntent::SettleBranch(id("id")?),
@@ -1460,8 +1469,27 @@ impl Inner {
             },
             "page-scale" => page_scale::intent(message)?,
             "reload" => ChromeIntent::Reload,
-            "back" => ChromeIntent::Back,
-            "forward" => ChromeIntent::Forward,
+            "back" | "forward" => {
+                let back = kind == "back";
+                match (&frame.pending, id("shown")) {
+                    (Some(crate::browser::PendingTarget::Visit(pending)), Some(shown))
+                        if *pending == shown =>
+                    {
+                        let reading = frame.reading.as_ref()?;
+                        let target = if back {
+                            reading.previous.as_ref().map(strip::Previous::page)
+                        } else {
+                            reading.next
+                        };
+                        ChromeIntent::RestorePendingStep {
+                            shown,
+                            target: target?,
+                        }
+                    }
+                    _ if back => ChromeIntent::Back,
+                    _ => ChromeIntent::Forward,
+                }
+            }
             "branch-queued" => ChromeIntent::BranchFromQueued(id("id")?),
             "open-citation" => ChromeIntent::OpenCitation(id("id")?),
             "read-captures" => ChromeIntent::ReadCaptures(id("id")?),
@@ -1533,7 +1561,12 @@ impl Inner {
 
 /// The chrome's own files, its font, and page icons, on the `canopy://` scheme. Only the
 /// chrome view registers it, so pages cannot read it.
-const FOREST_ASSETS: &[(&str, &str, &[u8])] = &[
+const CHROME_ASSETS: &[(&str, &str, &[u8])] = &[
+    (
+        "/strip.js",
+        "text/javascript",
+        include_bytes!("assets/strip.js"),
+    ),
     (
         "/forest.js",
         "text/javascript",
@@ -1585,8 +1618,20 @@ fn serve(
         ),
         "/chrome.css" => respond("text/css", Cow::Borrowed(CSS.as_bytes())),
         "/chrome.js" => respond("text/javascript", Cow::Borrowed(SCRIPT.as_bytes())),
-        path if FOREST_ASSETS.iter().any(|(name, _, _)| *name == path) => {
-            let (_, kind, bytes) = FOREST_ASSETS
+        "/strip.css" => respond(
+            "text/css",
+            Cow::Owned(
+                format!(
+                    "{}{}{}",
+                    strip::stylesheet(),
+                    pins::stylesheet(),
+                    include_str!("assets/strip.css"),
+                )
+                .into_bytes(),
+            ),
+        ),
+        path if CHROME_ASSETS.iter().any(|(name, _, _)| *name == path) => {
+            let (_, kind, bytes) = CHROME_ASSETS
                 .iter()
                 .find(|(name, _, _)| *name == request.uri().path())
                 .unwrap();
@@ -1707,7 +1752,7 @@ mod forest_asset_tests {
     use super::*;
     #[test]
     fn split_assets_are_served_and_ready_waits_for_all_scripts() {
-        for (name, _, bytes) in FOREST_ASSETS {
+        for (name, _, bytes) in CHROME_ASSETS {
             assert!(INDEX.contains(&format!("\"{}\"", &name[1..])));
             assert!(!bytes.is_empty());
         }

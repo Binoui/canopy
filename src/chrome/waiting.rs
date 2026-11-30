@@ -33,10 +33,15 @@ pub(crate) struct Waiting<'f> {
 }
 
 impl<'f> Waiting<'f> {
+    #[cfg(test)]
     pub(crate) fn of(forest: &'f ForestProjection) -> Self {
         let Some(current) = forest.current() else {
             return Self::default();
         };
+        Self::of_at(forest, current)
+    }
+
+    pub(crate) fn of_at(forest: &'f ForestProjection, current: VisitId) -> Self {
         let Some(tree) = forest.tree_of(current) else {
             return Self::default();
         };
@@ -80,16 +85,13 @@ impl<'f> Waiting<'f> {
         &self.pages
     }
 
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.pages.len()
     }
 
     pub(crate) fn below(&self) -> usize {
         self.below
-    }
-
-    pub(crate) fn order_label() -> &'static str {
-        "this page first, then newest"
     }
 }
 

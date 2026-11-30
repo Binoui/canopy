@@ -127,8 +127,7 @@ fn main() -> Result<()> {
     })?;
     println!("PASS WebKit's favicon database feeds the strip node of an opened page.");
 
-    open_list(&ui)?;
-    click_chrome(&ui, &node(a))?;
+    click_chrome(&ui, ".strip-previous .strip-page")?;
     loaded(&ui, "/a", 2)?;
     link(&ui, "c")?;
     loaded(&ui, "/c", 3)?;
@@ -147,28 +146,21 @@ fn main() -> Result<()> {
         ui.pages.selected_page().native.has_focus()
     })?;
     println!(
-        "PASS the attached list opens, clicking node A restores it and gives the page the keyboard, and C becomes B's sibling."
+        "PASS clicking Previous restores A and gives the page the keyboard. C becomes B’s sibling."
     );
 
     leave_strip(&ui)?;
     key("F6")?;
     wait("current node focus", || chrome_focused(&ui, &node(c)))?;
-    wait("focus opens attached list", || visible(&ui, "#strip-list"))?;
     key("Left")?;
     wait("parent node focus", || chrome_focused(&ui, &node(a)))?;
-    key("Return")?;
-    wait("list row focus", || {
-        chrome_focused(&ui, "#strip-list button")
-    })?;
-    key("End")?;
-    key("Up")?;
     key("Return")?;
     loaded(&ui, "/a", 3)?;
     link(&ui, "c")?;
     loaded(&ui, "/c", 4)?;
     let c = ui.snapshot()?.current.unwrap();
     println!(
-        "PASS F6 focuses the current node, Left walks the trunk, Enter enters its list and Open restores the parent."
+        "PASS F6 focuses the current node, Left focuses Previous and Enter restores the parent."
     );
 
     ui.pages.selected_page().native.grab_focus();
@@ -216,48 +208,20 @@ fn main() -> Result<()> {
             .as_i64()
             .unwrap()
     };
-    open_list(&ui)?;
-    hover_chrome(&ui, "#strip-list .bl-head")?;
-    pump(500);
-    assert!(
-        visible(&ui, "#strip-list") && strip_height(&ui) == 52,
-        "the list stays open under the pointer"
-    );
-    let (list_x, list_y, list_w, list_h) = rect(&ui, "#strip-list")?;
-    let (_, item_y, _, item_h) = rect(&ui, &node(c))?;
-    assert!(
-        (0. ..=8.).contains(&(list_y - item_y - item_h)),
-        "continuous hover bridge below the item"
-    );
-    let (x, y) = screen_point(
-        &ui,
-        &ui.chrome.native(),
-        (list_x + list_w + 180.) as i32,
-        (list_y + list_h / 2.) as i32,
-    )?;
+    hover_preview(&ui, &node(c))?;
+    let (x, y, _, _) = rect(&ui, "#strip-preview")?;
+    assert_eq!(strip_height(&ui), 52);
+    assert_eq!(cover(&ui), Some(94));
+    let (x, y) = screen_point(&ui, &ui.chrome.native(), x as i32 + 30, y as i32 + 26)?;
     move_to(x, y)?;
-    wait("list closed and page uncovered", || {
-        !visible(&ui, "#strip-list") && cover(&ui) == Some(94)
-    })?;
+    wait("hover preview closes", || !visible(&ui, "#strip-preview"))?;
     click_at(x, y)?;
     assert_eq!(
         clicks(&ui),
         1,
-        "a click beside the closed list reaches the page"
+        "a click where the preview was reaches the page"
     );
-    open_list(&ui)?;
-    let (x, y) = page_point(&ui, 900, (list_y + list_h + 50.) as i32)?;
-    click_at(x, y)?;
-    assert_eq!(clicks(&ui), 2, "a click below the list reaches the page");
-    leave_strip(&ui)?;
-    let (x, y) = page_point(&ui, 900, 140)?;
-    click_at(x, y)?;
-    assert_eq!(
-        clicks(&ui),
-        3,
-        "the former open band immediately belongs to the page"
-    );
-    println!("PASS the strip stays 52 px, its list has no gap, pointer travel keeps it open, and page clicks pass beside and below it after closing.");
+    println!("PASS the strip stays 52 px and page clicks pass through the hover preview.");
 
     save_window(&ui, "/tmp/canopy-chrome-webkit.png")?;
 
@@ -455,10 +419,11 @@ fn main() -> Result<()> {
     assert_eq!(ui.snapshot()?.current, Some(pending.id));
     ui.pages.selected_page().focus();
     key("F6")?;
+    key("Menu")?;
     wait("opened waiting page has its branch action", || {
-        visible(&ui, "#strip-list [data-act=branch]")
+        visible(&ui, "[data-node-action=branch]")
     })?;
-    click_chrome(&ui, "#strip-list [data-act=branch]")?;
+    click_chrome(&ui, "[data-node-action=branch]")?;
     wait("palette anchored after the commit", || {
         visible(&ui, "#palette") && chrome_focused(&ui, "#palette-input")
     })?;

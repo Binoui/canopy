@@ -15,7 +15,7 @@ use crate::{
     shortcuts::{KeyCombo, Modifiers},
 };
 
-use super::waiting::Waiting;
+use super::strip::Strip;
 
 use anyhow::Result;
 use gtk::prelude::*;
@@ -37,23 +37,12 @@ pub(super) struct SwitchChoices {
 }
 
 impl SwitchChoices {
-    pub(super) fn of(forest: &ForestProjection, recent: &[VisitId]) -> Self {
-        let waiting = Waiting::of(forest);
+    pub(super) fn of(strip: &Strip<'_>, recent: Vec<VisitId>) -> Self {
         Self {
-            here: forest.current(),
-            waiting: waiting
-                .pages()
-                .iter()
-                .take(WAITING_LIMIT)
-                .map(|v| v.id)
-                .collect(),
-            read: recent
-                .iter()
-                .copied()
-                .filter(|id| forest.visit(*id).is_some() && forest.dot(*id).is_none())
-                .take(READ_LIMIT)
-                .collect(),
-            more_waiting: waiting.len().saturating_sub(WAITING_LIMIT),
+            here: strip.reading.map(|r| r.here),
+            waiting: strip.later.ids().take(WAITING_LIMIT).collect(),
+            read: recent,
+            more_waiting: strip.later.len().saturating_sub(WAITING_LIMIT),
         }
     }
 
@@ -201,7 +190,7 @@ impl HtmlChrome {
                 return Ok(());
             };
             let recent = pages.read(|browser| browser.recent_pages(&frame.forest, READ_LIMIT))?;
-            SwitchChoices::of(&frame.forest, &recent)
+            SwitchChoices::of(&Strip::of(frame), recent)
         };
         let Some(first) = choices.first() else {
             self.toast(super::Toast::Info("No other pages in this tree".into()));
@@ -306,20 +295,10 @@ impl HtmlChrome {
                 .iter()
                 .any(|row| row.id == head && row.kind == Kind::Waiting)
         {
-            let dot = inner
-                .frame
-                .borrow()
-                .as_ref()
-                .and_then(|frame| frame.forest.dot(head));
-            let intent = match dot {
-                Some(Dot::Kept { .. }) => ChromeIntent::SetLater(head, false),
-                Some(Dot::Queued { .. }) => ChromeIntent::Dismiss(head),
-                None => return true,
-            };
             opening.dismiss = Some(Dismiss::Unclaimed(head));
             drop(switcher);
             if let Some(host) = inner.host() {
-                host.dispatch(intent);
+                host.dispatch(ChromeIntent::DropLater(head));
             }
         }
         true
@@ -366,7 +345,7 @@ fn survivor(rows: &[Row], selected: VisitId, forest: &ForestProjection) -> Optio
 }
 
 impl Opening {
-    fn prune(&mut self, forest: &ForestProjection) {
+    fn prune(&mut self, forest: &ForestProjection, later_count: usize) {
         if let Some(next) = survivor(&self.rows, self.selected, forest) {
             self.selected = next;
         }
@@ -382,7 +361,7 @@ impl Opening {
             .iter()
             .filter(|row| row.kind == Kind::Waiting)
             .count();
-        self.more_waiting = Waiting::of(forest).len().saturating_sub(shown);
+        self.more_waiting = later_count.saturating_sub(shown);
     }
 }
 
@@ -536,14 +515,14 @@ impl Inner {
             Phase::Showing(opening) => opening.here,
             Phase::Released(released) => released.here,
         };
-        if here != frame.forest.current() {
+        if here != frame.reading.as_ref().map(|r| r.here) {
             drop(switcher);
             self.finish_switcher(false);
             return;
         }
         if let Phase::Showing(opening) = &mut switcher.phase {
             if opening.dismiss.is_none() {
-                opening.prune(&frame.forest);
+                opening.prune(&frame.forest, Strip::of(frame).later.len());
             }
             self.paint_switcher_rows(opening, frame);
         }
@@ -559,8 +538,9 @@ impl Inner {
                     if let Some(here) = opening.here {
                         forest.show_current(here);
                     }
-                    opening.prune(forest);
                     if let Some(frame) = self.frame.borrow().as_ref() {
+                        let strip = Strip::from_reading(forest, frame.reading.as_ref());
+                        opening.prune(forest, strip.later.len());
                         self.paint_switcher_rows(opening, frame);
                     }
                 }

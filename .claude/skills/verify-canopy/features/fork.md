@@ -26,7 +26,7 @@ Preconditions:
 - **New tree.** Run `$V key ctrl+t`, `$V type "$($V url Repotting)"` with `CANOPY_HOST=wiki`, `$V key Return`, `sleep 2`. A tab "Repotting" appears at the end of the tab row, and the strip shows one page.
 - **Follow a link.** Run `$V click 390 328` (link 1), `sleep 2`. The page heading reads "Repotting 1" and the strip shows Repotting then Repotting 1.
 - **Back.** Run `$V key alt+Left`, `sleep 2`. The heading reads "Repotting".
-- **Branch.** Run `$V click 390 354` (link 2), `sleep 2`, `$V shot fork-branch`. The heading reads "Repotting 2", and the root in the strip carries a "1" badge for the other branch.
+- **Branch.** Run `$V click 390 354` (link 2), `sleep 2`, `$V shot fork-branch`. The heading reads "Repotting 2", and the Previous tab names Repotting. Open the tree sheet to see both branches.
 - **Stored shape.** Run `$V db "SELECT v.title, p.title AS parent FROM visits v JOIN visits p ON p.id = v.parent_id WHERE p.url LIKE '%/p/Repotting' ORDER BY v.created_at" fork-rows`. Two rows, "Repotting 1" and "Repotting 2", both with parent "Repotting".
 - **Card.** Run `$V hover 70 68`, `$V shot fork-card`. The root's card lists "Other branches from here · 1" with "Repotting 1".
 - **Restart.** Run `$V quit`, `$V start`, `$V shot fork-restart`, then `$V db "SELECT v.title FROM session s JOIN visits v ON v.id = s.current_id" fork-current`. The window opens on "Repotting 2" with the same strip, and the query returns "Repotting 2".

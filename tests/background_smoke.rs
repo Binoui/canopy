@@ -383,7 +383,7 @@ fn unanswered_loads_expire_and_the_next_link_loads() -> Result<()> {
     common::wait("waiting tab is hollow for real unloaded visit", || {
         common::chrome(
             &f.ui,
-            "!!document.querySelector('#strip-nodes .node.tab .pending-dot:not(.loaded)')",
+            "!!document.querySelector('.strip-later .pending-dot:not(.loaded)')",
         )
         .is_ok_and(|v| v == true)
     })?;
@@ -391,7 +391,7 @@ fn unanswered_loads_expire_and_the_next_link_loads() -> Result<()> {
     common::wait("waiting tab is full after commit", || {
         common::chrome(
             &f.ui,
-            "!!document.querySelector('#strip-nodes .node.tab .pending-dot.loaded')",
+            "!!document.querySelector('.strip-later .pending-dot.loaded')",
         )
         .is_ok_and(|v| v == true)
     })?;

@@ -127,7 +127,7 @@ impl Browser {
             if forest.tree_of(id) != Some(tree) || !opened(id) || !seen.insert(id) {
                 continue;
             }
-            if id != current && !forest.is_settled(id) {
+            if id != current && !forest.is_settled(id) && forest.dot(id).is_none() {
                 out.push(id);
             }
         }

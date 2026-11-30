@@ -856,7 +856,7 @@ fn overlay_pixels() -> Result<()> {
     pump(1200);
     key("ctrl+e")?;
     pump(250);
-    let pending = chrome(&u.ui, "S.frame.waiting.ids[0]")?;
+    let pending = chrome(&u.ui, "canopy.state().waiting[0]")?;
     key("Escape")?;
     if let Some(id) = pending.as_str() {
         u.ui.pages.go(Go::Visit(id.parse()?))?;
@@ -1296,7 +1296,7 @@ fn layout_stays_in_slot() -> Result<()> {
         });
     });
     for i in 0..10 {
-        let (left, _, width, _) = rect(&u.ui, "#strip-clip")?;
+        let (left, _, width, _) = rect(&u.ui, "#strip-track")?;
         let (x, y) = page_point(&u.ui, (left + width - 24.) as i32, 68)?;
         move_to(x, y)?;
         pump(300);

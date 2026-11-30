@@ -10,10 +10,12 @@ use serde_json::{json, Value};
 
 use super::{
     days::{Calendar, Civil, LocalCalendar},
-    graph::{self, EdgeKind, StripItem},
+    graph::{self, EdgeKind},
     palette::{Group, PaletteItem},
-    pins, start, tree_view,
-    waiting::{WaitState, Waiting},
+    start,
+    strip::{Previous, Strip},
+    tree_view,
+    waiting::WaitState,
     ChromeFrame, PageFile,
 };
 use crate::{
@@ -21,9 +23,6 @@ use crate::{
     forest::{Dot, ForestProjection},
     shortcuts::{CommandId, Presentation},
 };
-
-/// Room at the end of the current-page pill for the Saved text dot.
-const ACCESSORY: f64 = 22.;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Surfaces {
@@ -87,9 +86,10 @@ pub(crate) fn frame(
     let start = surfaces
         .start
         .then(|| super::start::value(frame, suggested));
+    let reading_tree = frame.reading.as_ref().and_then(|r| forest.tree_of(r.here));
     let mut visible = HashSet::new();
     for tree in forest.trees() {
-        if Some(tree.id) == active {
+        if Some(tree.id) == active || Some(tree.id) == reading_tree {
             let mut stack = vec![tree.id.root()];
             while let Some(id) = stack.pop() {
                 visible.insert(id);
@@ -130,7 +130,6 @@ pub(crate) fn frame(
             );
         }
     }
-    let waiting = Waiting::of(forest);
     // A new tree has no root until its page commits; its tab is drawn from the address.
     let new_tree = match &frame.pending {
         Some(crate::browser::PendingTarget::NewTree(url)) => Some(json!({
@@ -144,9 +143,8 @@ pub(crate) fn frame(
         "newTree": new_tree,
         "tabs": tabs,
         "visits": visits,
-        "strip": strip(frame, width, &waiting),
+        "strip": strip(frame, width),
         "treeView": tree_view_value(forest, workbench, viewport),
-        "waiting": { "order": Waiting::order_label(), "ids": waiting.pages().iter().map(|v| v.id.to_string()).collect::<Vec<_>>() },
         "files": files_value(&frame.files),
         "captureEnabled": frame.capture_enabled,
         "blocking": {
@@ -196,7 +194,7 @@ pub(crate) fn tree_view_value(
     json!({
         "title": tree.title,
         "query": state.query, "waitingOnly": state.waiting_only,
-        "overflows": view.width > viewport.0 || view.height > viewport.1 - (super::CHROME_HEIGHT - graph::REST_HEIGHT) - 52. - 42. - 48.,
+        "overflows": view.width > viewport.0 || view.height > viewport.1 - super::CHROME_HEIGHT - 42. - 48.,
         "detail": format!("{} · {} waiting", plural(tree.page_count, "page"), tree.dot_count),
         "width": view.width, "height": view.height,
         "tiles": view.tiles.iter().map(|t| json!({"id": t.id.to_string(), "x": t.rect.x, "y": t.rect.y, "w": t.rect.w, "s": t.rect.s, "path": t.on_path})).collect::<Vec<_>>(),
@@ -239,229 +237,79 @@ pub(crate) fn tree_view_value(
 }
 
 /// Pages playing sound, the one shown most recently first.
-fn playing_order(frame: &ChromeFrame) -> Vec<VisitId> {
-    let mut playing: Vec<_> = frame.playing.iter().copied().collect();
-    playing.sort_by_key(|id| {
-        (
-            std::cmp::Reverse(frame.shown.last_shown(*id)),
-            id.to_string(),
-        )
-    });
-    playing
-}
-
-fn branch_name(label: &str, pages: usize, waiting: usize, queued: bool) -> String {
-    let mut name = label.to_owned();
-    if pages > 0 {
-        name.push_str(&format!(
-            ", {pages} branch {}",
-            if pages == 1 { "page" } else { "pages" }
-        ));
-    }
-    if waiting > 0 {
-        name.push_str(&format!(", {waiting} waiting"));
-    } else if queued {
-        name.push_str(", waiting");
-    }
-    name
-}
-
-/// The current path folded to fit the room left by the pinned controls. `playing` lists the
-/// pages playing sound, most recently shown first: every one but the page on screen gets the
-/// Playing pin, so a page the owner hears always stays one click away.
-pub(crate) fn strip(frame: &ChromeFrame, width: f64, waiting: &Waiting<'_>) -> Value {
+pub(crate) fn strip(frame: &ChromeFrame, width: f64) -> Value {
+    let strip = Strip::of(frame);
+    let fit = strip.fit(width.max(0.) as usize);
     let forest = &frame.forest;
-    let playing = playing_order(frame);
-    let elsewhere: Vec<_> = playing
-        .iter()
-        .copied()
-        .filter(|id| Some(*id) != forest.current())
-        .collect();
-    let pins = pins::pins(forest, &frame.mail, elsewhere.len(), width);
-    let elsewhere: Vec<_> = elsewhere.iter().map(ToString::to_string).collect();
-    let placed: Vec<_> = pins
-        .placed
-        .iter()
-        .map(|(pin, r)| json!({ "kind": pin.kind(), "x": r.x, "y": r.y, "w": r.w, "s": r.s }))
-        .collect();
-    // In a narrow window the tree keeps the room; the keys and mouse buttons still work.
-    let left = if pins.room - pins::NAV >= pins::NAV_MIN_ROOM {
-        pins::NAV
-    } else {
-        0.
-    };
-    let room = (pins.room - left).max(0.);
-    let target = |id: Option<VisitId>| {
-        id.and_then(|id| forest.visit(id))
-            .map(|v| json!({ "id": v.id.to_string(), "label": v.label() }))
-    };
-    let Some(current) = forest.current() else {
-        return json!({ "left": left, "room": room, "pins": placed, "playing": elsewhere, "height": graph::REST_HEIGHT, "nodes": [], "edges": [], "trunk": [], "width": 0, "pan": 0, "back": null, "forward": null });
-    };
-    let layout = graph::strip_layout(
-        forest,
-        current,
-        room,
-        forest.visit(current).map_or(120., pill_width),
-        waiting,
-    );
-    let path = forest.path(current);
-    let state = |id: VisitId| {
-        format!(
-            "{}{}{}",
-            if frame.loaded.contains(&id) && forest.is_waiting(id) {
-                ", loaded"
-            } else {
-                ""
-            },
-            if frame.live.contains(&id) {
-                ", still open"
-            } else {
-                ""
-            },
-            if frame.playing.contains(&id) {
-                ", playing sound"
-            } else {
-                ""
-            }
-        )
-    };
-    let nodes: Vec<_> = layout.trail.iter().chain(&layout.shelf).enumerate().map(|(index, node)| {
-        let ids = node.item.ids();
-        let id = ids.last().copied().unwrap_or(current);
-        let v = forest.visit(id).unwrap();
-        let kept = matches!(forest.dot(id), Some(Dot::Kept { .. }));
-        let (kind, label, title, meta, heading, more) = match &node.item {
-            StripItem::Root(_) | StripItem::Page(_) | StripItem::Parent(_) | StripItem::Current(_) => {
-                let kind = match node.item { StripItem::Root(_) => "root", StripItem::Page(_) => "page", StripItem::Parent(_) => "parent", _ => "pill" };
-                (kind, if v.id != current && forest.visit(current).unwrap().parent == Some(id) { graph::parent_name(forest, id, current) } else { graph::short_name(forest, id) }, v.label().to_owned(), format!("{} · {} after", site_line(v), plural(forest.descendant_count(id).unwrap_or(0), "page")),
-                    if node.total_rows == 0 { String::new() } else { format!("Other branches from here · {}", node.total_rows) },
-                    if node.total_rows > node.rows.len() { format!("{} more", node.total_rows - node.rows.len()) } else { String::new() })
-            }
-            StripItem::Run { ids, host } => {
-                let first = forest.visit(ids[0]).unwrap();
-                let before = first.parent.and_then(|id| forest.visit(id)).map_or("Root", Visit::label);
-                let after = path.iter().position(|id| Some(id) == ids.last()).and_then(|i| path.get(i+1)).and_then(|id| forest.visit(*id)).map_or("Current page", Visit::label);
-                ("run", ids.len().to_string(), format!("{} on {host}", plural(ids.len(), "page")), format!("Between {before} and {after}"), String::new(),
-                    if node.total_rows > node.rows.len() { format!("{} more, in the tree view", node.total_rows - node.rows.len()) } else { String::new() })
-            }
-            StripItem::Earlier { ids } => ("earlier", format!("··· {} earlier", ids.len()), format!("{} earlier pages", ids.len()),
-                format!("From {} to {}", forest.visit(ids[0]).unwrap().label(), v.label()), "Most recent first".into(),
-                if node.total_rows > node.rows.len() { format!("{} more, in the tree view", node.total_rows - node.rows.len()) } else { String::new() }),
-            StripItem::After { read } => ("after", String::new(), v.label().to_owned(), site_line(v),
-                format!("Read from this page · {}", read.len()),
-                if node.total_rows > node.rows.len() { format!("{} more, in the tree view", node.total_rows - node.rows.len()) } else { String::new() }),
-            StripItem::Tab { .. } => ("tab", graph::short_name(forest, id), v.label().to_owned(),
-                short_host(&v.url).to_owned(), if kept { "Kept for later".into() } else { format!("Waiting · queued from {}", v.parent.map_or_else(|| "this tree".into(), |id| graph::short_name(forest, id))) }, String::new()),
-            StripItem::Overflow { hidden } => ("overflow", format!("+{hidden}"), String::new(), String::new(), String::new(), String::new()),
-        };
-        let rows: Vec<_> = node.rows.iter().map(|id| {
-            let counts = if matches!(node.item, StripItem::Run { .. } | StripItem::Earlier { .. }) {
-                graph::branch_counts(forest, &graph::branch_heads(forest, &[*id], &path))
-            } else { graph::branch_counts(forest, &[*id]) };
-            json!({ "id": id.to_string(), "name": branch_name(forest.visit(*id).unwrap().label(), counts.pages, counts.waiting, forest.is_waiting(*id)) + &state(*id), "label": graph::short_name(forest, *id), "pages": counts.pages, "waiting": counts.waiting,
-                "detail": if matches!(node.item, StripItem::Run { .. } | StripItem::Earlier { .. }) && counts.pages == 0 {
-                    ago(forest.visit(*id).unwrap().opened_at.unwrap_or(forest.visit(*id).unwrap().created_at))
-                } else if forest.visit(*id).unwrap().branch_settled_at.is_some() { format!("{} pages put away", forest.descendant_count(*id).unwrap_or(0)+1) } else { nonzero_parts(&[(counts.pages, if counts.pages == 1 { "page" } else { "pages" }), (counts.waiting, "waiting")]) } })
-        }).collect();
-        let page_head = matches!(node.item, StripItem::Root(_) | StripItem::Page(_) | StripItem::Parent(_) | StripItem::Current(_));
-        let mut actions = Vec::new();
-        if kind == "tab" {
-            actions.push(json!({ "kind": "open", "label": "Open" }));
-            actions.push(if kept {
-                json!({ "kind": "remove-dot", "label": "Remove dot" })
-            } else {
-                json!({ "kind": "dismiss", "label": "Dismiss" })
-            });
-        }
-        if page_head {
-            actions.push(json!({ "kind": if id == current { "reload" } else { "open" }, "label": if id == current { "Reload" } else { "Open" } }));
-            actions.push(json!({ "kind": "branch", "label": "New branch here" }));
-            if id == current && v.source.is_some() {
-                if v.parent.is_some() { actions.push(json!({ "kind": "source", "label": if forest.source_parent_matches(id) { "Back to source" } else { "Back to parent" } })); }
-                if forest.citation_parent_matches(id) { actions.push(json!({ "kind": "comment", "label": "Open comment" })); }
-            }
-        }
-        let (key, name, named, divider, read) = match &node.item {
-            StripItem::After { read } => (
-                format!("after-{current}"), format!("After {title}, {} read {}", read.len(), if read.len() == 1 { "page" } else { "pages" }) + &state(id),
-                false, false, read.len(),
-            ),
-            StripItem::Tab { named, divider, .. } if kept => (
-                id.to_string(), format!("{title}, kept for later") + &state(id), *named, *divider, 0,
-            ),
-            StripItem::Tab { below, named, divider, .. } => {
-                let mut name = format!("{title}, waiting");
-                if frame.loaded.contains(&id) { name.push_str(", loaded"); }
-                if let Some(parent) = v.parent.filter(|_| !*below) {
-                    name.push_str(&format!(", queued from {}", graph::short_name(forest, parent)));
-                }
-                (id.to_string(), name, *named, *divider, 0)
-            }
-            StripItem::Overflow { hidden } => (
-                "overflow".into(), format!("{hidden} more waiting {}, {} waiting in this tree", if hidden.get() == 1 { "page" } else { "pages" }, waiting.len()), false, false, 0
-            ),
-            _ => (
-                if id != current && forest.dot(id).is_some() { format!("trail-{id}") } else { id.to_string() },
-                branch_name(&title, node.branches.read, 0, forest.is_waiting(id)) + &state(id),
-                kind == "root" && forest.visit(current).unwrap().parent == Some(id), false, 0
-            ),
-        };
-        json!({
-            "preview": page_head || kind == "tab", "actions": actions,
-            "moreTarget": if let StripItem::Earlier { ids } = &node.item { ids.first().copied().unwrap_or(current).to_string() } else { current.to_string() },
-            "id": key, "page": id.to_string(), "ids": ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            "playing": ids.iter().any(|id| playing.contains(id)),
-            "named": named, "divider": divider,
-            "kind": kind, "name": name, "label": label, "title": title, "meta": meta, "heading": heading, "more": more, "rows": rows,
-            "badge": (kind != "pill" && node.branches.read > 0).then_some(node.branches.read),
-            "read": read, "tip": (kind == "tab" && index == layout.trail.len()).then(|| json!({
-                "text": format!("Next waiting page: {title}"),
-                "command": CommandId::Switch.stable_id(),
-            })),
-            "x": node.rect.x, "y": node.rect.y, "w": node.rect.w, "s": node.rect.s,
-        })
-    }).collect();
-    let edges: Vec<_> = nodes
-        .windows(2)
-        .zip(
-            layout
-                .trail
-                .iter()
-                .chain(&layout.shelf)
-                .zip(layout.trail.iter().chain(&layout.shelf).skip(1)),
-        )
-        .enumerate()
-        .filter_map(|(index, (nodes, (a, b)))| {
-            let kind = match &b.item {
-                StripItem::After { .. } => "below",
-                StripItem::Tab { below: true, .. } if index + 1 == layout.trail.len() => "waiting",
-                StripItem::Tab { .. } | StripItem::Overflow { .. } => return None,
-                _ => "path",
+    let id = |id: VisitId| id.to_string();
+    let steps = strip.reading.map(|reading| json!({
+        "previous": reading.previous.as_ref().map(|previous| id(previous.page())),
+        "previousTitle": match &reading.previous {
+            Some(Previous::InPage { title, .. }) => Some(title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or("Back")),
+            _ => None,
+        },
+        "current": id(reading.here),
+        "next": reading.next.map(|next| json!({ "id": id(next), "otherRead": fit.other_read })),
+        "canKeep": reading.can_keep,
+    }));
+    let step_ids = strip.reading.into_iter().flat_map(|r| {
+        r.previous
+            .as_ref()
+            .map(Previous::page)
+            .into_iter()
+            .chain([r.here])
+            .chain(r.next)
+    });
+    let pages: serde_json::Map<_, _> = step_ids
+        .chain(strip.later.ids())
+        .filter_map(|page| {
+            let visit = forest.visit(page)?;
+            let (state, loaded) = match forest.dot(page) {
+                Some(Dot::Queued { .. }) => ("queued", frame.loaded.contains(&page)),
+                Some(Dot::Kept { .. }) => (
+                    "kept",
+                    frame.live.contains(&page)
+                        || strip.reading.and_then(|r| r.committed) == Some(page),
+                ),
+                None => ("read", true),
             };
-            let (a, b) = (a.rect, b.rect);
-            let x = a.x + a.w / 2.;
-            let end = b.x - b.w / 2.;
-            json!({"from": nodes[0]["id"], "to": nodes[1]["id"], "kind": kind,
-                "c": [[x,a.y], [x+5.,a.y], [end-5.,b.y], [end,b.y]]})
-            .into()
+            Some((
+                id(page),
+                json!({
+                    "title": visit.label(),
+                    "shortName": graph::short_name(forest, page),
+                    "site": site_line(visit),
+                    "url": visit.url.as_str(),
+                    "state": state,
+                    "loaded": loaded,
+                    "playing": frame.playing.contains(&page),
+                }),
+            ))
         })
         .collect();
-    json!({ "left": left, "room": room, "pins": placed, "playing": elsewhere, "height": graph::REST_HEIGHT, "width": room, "pan": 0, "back": target(frame.back), "forward": target(frame.forward),
-        "metrics": { "left": graph::ITEM_LEFT, "right": graph::ITEM_RIGHT, "border": graph::ITEM_BORDER, "icon": graph::ITEM_ICON, "parentGap": graph::PARENT_GAP, "runGap": graph::RUN_GAP, "dividerGap": graph::DIVIDER_GAP },
-        "trunk": nodes.iter().map(|n| n["id"].clone()).collect::<Vec<_>>(), "nodes": nodes, "edges": edges })
+    json!({
+        "steps": steps,
+        "later": {
+            "below": strip.later.below.iter().copied().map(id).collect::<Vec<_>>(),
+            "elsewhere": strip.later.elsewhere.iter().copied().map(id).collect::<Vec<_>>(),
+        },
+        "fit": {
+            "visible": fit.visible,
+            "named": fit.named,
+            "stepWidth": fit.step_width,
+            "currentWidth": fit.current_width,
+            "namedWidth": fit.named_width,
+            "compactPins": fit.compact_pins,
+        },
+        "pins": {
+            "playing": strip.pins.playing.iter().copied().map(id).collect::<Vec<_>>(),
+            "unreadMail": strip.pins.unread_mail,
+            "zoom": strip.pins.zoom,
+        },
+        "pages": pages,
+    })
 }
 
-fn nonzero_parts(parts: &[(usize, &str)]) -> String {
-    parts
-        .iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, label)| format!("{n} {label}"))
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
-
-/// Downloaded files by the page they hang off, oldest first.
 fn files_value(files: &[PageFile]) -> Value {
     let mut pages = serde_json::Map::new();
     for file in files {
@@ -771,12 +619,6 @@ pub(crate) fn captures(captures: &[Capture]) -> Value {
 }
 
 /// The current-page pill fits its title or site line, whichever is wider, plus the dot.
-fn pill_width(visit: &Visit) -> f64 {
-    let text = text_width(visit.label(), 12.5, 0.56).max(text_width(&site_line(visit), 11., 0.53));
-    (7. + 16. + 8. + text + 16.).min(250.) + ACCESSORY
-}
-
-/// Inter's average advance, close enough for layout; the view ellipsizes the rest.
 pub(super) fn text_width(text: &str, size: f64, em: f64) -> f64 {
     text.chars().count() as f64 * size * em
 }
@@ -824,10 +666,20 @@ pub(crate) fn ago(timestamp_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     fn strip_at(frame: &ChromeFrame, width: f64) -> Value {
-        strip(frame, width, &Waiting::of(&frame.forest))
+        strip(frame, width)
     }
 
     fn frame_of(forest: ForestProjection) -> ChromeFrame {
+        let reading = forest.current().map(|here| super::super::strip::Reading {
+            here,
+            committed: Some(here),
+            previous: forest
+                .visit(here)
+                .and_then(|v| v.parent)
+                .map(Previous::Page),
+            next: None,
+            can_keep: true,
+        });
         ChromeFrame {
             forest,
             canopy_layout: Default::default(),
@@ -843,27 +695,13 @@ mod tests {
             theme: ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
-            back: None,
-            forward: None,
+            reading,
             pending: None,
             files: vec![],
         }
     }
 
     use crate::browser::Spot;
-    #[test]
-    fn branch_names_omit_zero_counts_and_repeat_no_state() {
-        assert_eq!(super::branch_name("Leaf", 0, 0, false), "Leaf");
-        assert_eq!(
-            super::branch_name("Fork", 1, 0, false),
-            "Fork, 1 branch page"
-        );
-        assert_eq!(
-            super::branch_name("Fork", 2, 1, true),
-            "Fork, 2 branch pages, 1 waiting"
-        );
-        assert_eq!(super::branch_name("Leaf", 0, 0, true), "Leaf, waiting");
-    }
 
     use super::*;
     use crate::browser::{Download, Snapshot, TreeId, TreeState};
@@ -920,263 +758,6 @@ mod tests {
     }
 
     #[test]
-    fn a_page_playing_sound_gets_the_pin_unless_it_is_on_screen() {
-        let (forest, ids) = chain_length(
-            Spot::Tab {
-                pinned: false,
-                position: 0,
-            },
-            6,
-        );
-        let current = ids[4];
-        let frame = ChromeFrame {
-            canopy_layout: Default::default(),
-            shown: Default::default(),
-            mail: crate::mail::Mail::default(),
-            mail_view: Default::default(),
-            loaded: HashSet::new(),
-            live: HashSet::new(),
-            playing: [ids[0], current].into_iter().collect(),
-            forest,
-            capture_enabled: true,
-            blocking: Default::default(),
-            trees_help: false,
-            theme: ThemeMode::Light,
-            declined: Default::default(),
-            bookmarks: vec![],
-            back: None,
-            forward: None,
-            pending: None,
-            files: vec![],
-        };
-        let value = super::frame(
-            &frame,
-            &[],
-            (1240., 800.),
-            &tree_view::Workbench::default(),
-            Surfaces::default(),
-        );
-        let strip = &value["strip"];
-        assert_eq!(strip["playing"], json!([ids[0].to_string()]));
-        assert_eq!(strip["pins"][0]["kind"], "playing");
-        let node = |id: VisitId| {
-            strip["nodes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|n| {
-                    n["ids"]
-                        .as_array()
-                        .unwrap()
-                        .contains(&json!(id.to_string()))
-                })
-                .unwrap()
-                .clone()
-        };
-        assert_eq!(node(ids[0])["playing"], true);
-        assert_eq!(node(current)["playing"], true);
-        assert_eq!(node(ids[3])["playing"], false);
-        assert!(node(current)["name"]
-            .as_str()
-            .unwrap()
-            .ends_with(", playing sound"));
-        assert_eq!(value["tabs"][0]["playing"], true);
-        assert_eq!(value["visits"][ids[0].to_string()]["playing"], true);
-        assert_eq!(value["visits"][ids[3].to_string()]["playing"], false);
-
-        let quiet = ChromeFrame {
-            playing: [current].into_iter().collect(),
-            ..frame
-        };
-        let strip = strip_at(&quiet, 1240.);
-        assert_eq!(strip["playing"], json!([]));
-        assert!(strip["pins"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|p| p["kind"] != "playing"));
-    }
-
-    #[test]
-    fn back_and_forward_name_their_pages_and_the_tree_starts_after_them() {
-        let (forest, ids) = chain_length(
-            crate::browser::Spot::Tab {
-                pinned: false,
-                position: 0,
-            },
-            4,
-        );
-        let frame = |forest: ForestProjection, back: Option<VisitId>, forward: Option<VisitId>| {
-            ChromeFrame {
-                canopy_layout: Default::default(),
-                shown: Default::default(),
-                mail: crate::mail::Mail::default(),
-                mail_view: Default::default(),
-                loaded: HashSet::new(),
-                live: HashSet::new(),
-                playing: Default::default(),
-                forest,
-                capture_enabled: true,
-                blocking: Default::default(),
-                trees_help: true,
-                theme: ThemeMode::Dark,
-                declined: Default::default(),
-                bookmarks: vec![],
-                back,
-                forward,
-                pending: None,
-                files: Vec::new(),
-            }
-        };
-        let mut chain = frame(forest, Some(ids[1]), Some(ids[3]));
-        let strip = strip_at(&chain, 1240.);
-        assert_eq!(
-            strip["back"],
-            json!({ "id": ids[1].to_string(), "label": "Page 1" })
-        );
-        assert_eq!(
-            strip["forward"],
-            json!({ "id": ids[3].to_string(), "label": "Page 3" })
-        );
-        // Back can return through WebKit's history to a page that is not the parent.
-        chain.back = Some(ids[0]);
-        assert_eq!(strip_at(&chain, 1240.)["back"]["label"], "Page 0");
-        assert_eq!(strip["left"], pins::NAV);
-        let pins = pins::pins(
-            &chain_length(
-                crate::browser::Spot::Tab {
-                    pinned: false,
-                    position: 0,
-                },
-                4,
-            )
-            .0,
-            &crate::mail::Mail::default(),
-            0,
-            1240.,
-        );
-        assert_eq!(strip["room"], pins.room - pins::NAV);
-
-        let (root, _) = chain_length(
-            crate::browser::Spot::Tab {
-                pinned: false,
-                position: 0,
-            },
-            2,
-        );
-        let strip = strip_at(&frame(root, None, None), 1240.);
-        assert!(strip["back"].is_null(), "the root has no page before it");
-        assert!(strip["forward"].is_null());
-
-        let narrow = strip_at(
-            &frame(
-                chain_length(
-                    crate::browser::Spot::Tab {
-                        pinned: false,
-                        position: 0,
-                    },
-                    4,
-                )
-                .0,
-                None,
-                None,
-            ),
-            390.,
-        );
-        assert_eq!(
-            narrow["left"], 0.,
-            "a narrow window leaves the room to the tree"
-        );
-        let pins = pins::pins(
-            &chain_length(
-                crate::browser::Spot::Tab {
-                    pinned: false,
-                    position: 0,
-                },
-                4,
-            )
-            .0,
-            &crate::mail::Mail::default(),
-            0,
-            390.,
-        );
-        assert_eq!(narrow["room"], pins.room);
-
-        let empty = ForestProjection::from_snapshot(
-            Snapshot {
-                visits: vec![],
-                current: None,
-            },
-            vec![],
-        )
-        .unwrap();
-        let strip = strip_at(&frame(empty, Some(ids[1]), Some(ids[3])), 1240.);
-        assert!(strip["back"].is_null() && strip["forward"].is_null());
-    }
-
-    #[test]
-    fn waiting_child_is_a_tab_with_its_page_key_and_open_action() {
-        let (forest, ids) = chain();
-        let value = strip_at(&frame_of(forest), 1240.);
-        let nodes = value["nodes"].as_array().unwrap();
-        let tab = nodes.iter().find(|n| n["kind"] == "tab").unwrap();
-        assert_eq!(tab["id"], ids[2].to_string());
-        assert_eq!(tab["actions"][0]["kind"], "open");
-        assert_eq!(
-            tab["tip"],
-            json!({"text": "Next waiting page: Page 2", "command": "switch-page"})
-        );
-        assert!(nodes.iter().all(|n| n["kind"] != "after"));
-        assert_eq!(nonzero_parts(&[(1, "page"), (0, "waiting")]), "1 page");
-        assert_eq!(nonzero_parts(&[(0, "pages"), (2, "waiting")]), "2 waiting");
-    }
-
-    #[test]
-    fn a_waiting_ancestor_and_its_tab_have_distinct_strip_keys() {
-        let (original, ids) = chain();
-        let mut visits: Vec<_> = ids
-            .iter()
-            .map(|id| original.visit(*id).unwrap().clone())
-            .collect();
-        visits[0].state = VisitState::Queued;
-        visits[0].opened_at = None;
-        let forest = ForestProjection::from_snapshot(
-            Snapshot {
-                visits,
-                current: Some(ids[1]),
-            },
-            vec![TreeState {
-                root: TreeId(ids[0]),
-                last_visit: ids[1],
-                name: None,
-                last_event_at: None,
-                spot: crate::browser::Spot::Tab {
-                    pinned: false,
-                    position: 0,
-                },
-            }],
-        )
-        .unwrap();
-        let strip = strip_at(&frame_of(forest), 1240.);
-        let nodes = strip["nodes"].as_array().unwrap();
-        assert_eq!(nodes[0]["id"], format!("trail-{}", ids[0]));
-        assert_eq!(nodes[0]["page"], ids[0].to_string());
-        let root_tab = nodes
-            .iter()
-            .find(|node| node["kind"] == "tab" && node["page"] == ids[0].to_string())
-            .unwrap();
-        assert_eq!(root_tab["id"], ids[0].to_string());
-        assert_eq!(
-            nodes
-                .iter()
-                .map(|node| node["id"].as_str().unwrap())
-                .collect::<HashSet<_>>()
-                .len(),
-            nodes.len()
-        );
-    }
-
-    #[test]
     fn the_frame_carries_the_current_tree_view() {
         let (forest, _) = chain();
         let view = tree_view_value(&forest, &tree_view::Workbench::default(), (820., 800.));
@@ -1201,174 +782,6 @@ mod tests {
         )
         .unwrap();
         assert!(tree_view_value(&empty, &tree_view::Workbench::default(), (820., 800.)).is_null());
-    }
-
-    #[test]
-    fn current_pill_fits_reserved_room() {
-        let (forest, _) = chain_length(
-            crate::browser::Spot::Tab {
-                pinned: false,
-                position: 0,
-            },
-            40,
-        );
-        let frame = frame_of(forest);
-        for width in [390., 800., 1240., 1440.] {
-            let strip = strip_at(&frame, width);
-            let room = strip["room"].as_f64().unwrap();
-            assert!(room < width);
-            let layout = &strip;
-            let pill = layout["nodes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|n| n["kind"] == "pill")
-                .unwrap();
-            let x = pill["x"].as_f64().unwrap() + layout["pan"].as_f64().unwrap();
-            let half = pill["w"].as_f64().unwrap() / 2.;
-            assert!(x - half >= -0.001 && x + half <= room + 0.001);
-        }
-        let empty = ForestProjection::from_snapshot(
-            Snapshot {
-                visits: vec![],
-                current: None,
-            },
-            vec![],
-        )
-        .unwrap();
-        let strip = strip_at(&frame_of(empty), 800.);
-        assert_eq!(strip["room"], 800. - pins::NAV);
-        assert_eq!(strip["left"], pins::NAV);
-        assert_eq!(strip["pins"], json!([]));
-    }
-
-    #[test]
-    fn one_waiting_order_serves_strip_frame_and_switcher() {
-        use crate::browser::{Snapshot, Spot, TreeState, Visit, VisitState};
-        let ids: Vec<VisitId> = (0..8)
-            .map(|_| ulid::Ulid::new().to_string().parse().unwrap())
-            .collect();
-        // Pages 2 and 4 wait below the current page. The others wait below its root.
-        let visits = (0..8)
-            .map(|i| {
-                let opened = i <= 2;
-                Visit {
-                    dismissed_at: None,
-                    branch_settled_at: None,
-                    later_at: (i == 2).then_some(10),
-                    id: ids[i],
-                    parent: (i > 0).then(|| ids[usize::from(matches!(i, 2 | 4))]),
-                    url: url::Url::parse(&format!("https://example.org/{i}")).unwrap(),
-                    title: format!("Page {i}"),
-                    created_at: i as i64,
-                    opened_at: opened.then_some(i as i64),
-                    state: if opened {
-                        VisitState::Opened
-                    } else {
-                        VisitState::Queued
-                    },
-                    source: None,
-                }
-            })
-            .collect();
-        let forest = ForestProjection::from_snapshot(
-            Snapshot {
-                visits,
-                current: Some(ids[1]),
-            },
-            vec![TreeState {
-                last_event_at: None,
-                root: TreeId(ids[0]),
-                last_visit: ids[1],
-                name: None,
-                spot: Spot::Tab {
-                    pinned: false,
-                    position: 0,
-                },
-            }],
-        )
-        .unwrap();
-        let frame = ChromeFrame {
-            mail: crate::mail::Mail::default(),
-            mail_view: Default::default(),
-            forest,
-            loaded: [ids[7]].into_iter().collect(),
-            live: [ids[0]].into_iter().collect(),
-            playing: Default::default(),
-            canopy_layout: Default::default(),
-            shown: Default::default(),
-            capture_enabled: true,
-            blocking: Default::default(),
-            trees_help: false,
-            theme: ThemeMode::Light,
-            declined: Default::default(),
-            bookmarks: vec![],
-            back: None,
-            forward: None,
-            pending: None,
-            files: vec![],
-        };
-        let choices = super::super::switcher::SwitchChoices::of(&frame.forest, &[ids[2], ids[0]]);
-        assert_eq!(choices.first(), Some(ids[2]));
-        assert_eq!(choices.here, frame.forest.current());
-        let id = |i: usize| ids[i].to_string();
-        let expected = [id(2), id(4), id(7), id(6), id(5), id(3)];
-        let choices_rows = choices.rows().collect::<Vec<_>>();
-        assert_eq!(
-            choices_rows
-                .iter()
-                .map(|r| r.id.to_string())
-                .collect::<Vec<_>>(),
-            [vec![id(1)], expected[..5].to_vec(), vec![id(0)]].concat()
-        );
-        let rendered = super::frame(
-            &frame,
-            &[],
-            (1240., 800.),
-            &tree_view::Workbench::default(),
-            Surfaces::default(),
-        );
-        assert_eq!(rendered["waiting"]["ids"], json!(expected));
-        assert_eq!(rendered["waiting"]["order"], "this page first, then newest");
-        let tabs: Vec<_> = rendered["strip"]["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|node| node["kind"] == "tab")
-            .collect();
-        assert_eq!(
-            tabs.iter()
-                .map(|node| node["id"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            expected
-        );
-        assert_eq!(
-            tabs[0]["tip"],
-            json!({"text": "Next waiting page: Page 2", "command": "switch-page"})
-        );
-        assert_eq!(tabs[0]["name"], "Page 2, kept for later");
-        assert_eq!(tabs[0]["heading"], "Kept for later");
-        assert_eq!(tabs[0]["actions"][1]["kind"], "remove-dot");
-        assert_eq!(tabs[1]["name"], "Page 4, waiting");
-        assert_eq!(choices_rows[1].value(&frame)["caption"], "Kept for later");
-        assert_eq!(
-            tabs[2]["name"],
-            "Page 7, waiting, loaded, queued from Page 0"
-        );
-        assert_eq!(tabs[2]["divider"], true);
-        assert!(tabs[2]["tip"].is_null());
-        let waiting_edges: Vec<_> = rendered["strip"]["edges"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|edge| edge["kind"] == "waiting")
-            .collect();
-        assert_eq!(waiting_edges.len(), 1);
-        assert_eq!(waiting_edges[0]["to"], id(2));
-        assert_eq!(waiting_edges[0]["from"], format!("after-{}", id(1)));
-        assert_eq!(rendered["strip"]["pins"][0]["kind"], "zoom");
-        assert_eq!(choices.more_waiting, 1);
-        assert_eq!(choices_rows.last().unwrap().value(&frame)["live"], true);
     }
 
     #[test]
@@ -1409,8 +822,7 @@ mod tests {
             theme: ThemeMode::Light,
             declined: Default::default(),
             bookmarks: vec![],
-            back: None,
-            forward: None,
+            reading: None,
             pending: None,
             files: vec![],
         };
@@ -1467,8 +879,7 @@ mod tests {
             theme: ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
-            back: None,
-            forward: None,
+            reading: None,
             pending: None,
             files: vec![],
         };
@@ -1483,7 +894,6 @@ mod tests {
             },
         );
         assert_eq!(value["visits"][ids[2].to_string()]["when"], "");
-        assert_eq!(value["waiting"]["ids"], json!([ids[2].to_string()]));
         assert_eq!(
             value["visits"][ids[2].to_string()]["a11yState"],
             ", waiting"
@@ -1510,11 +920,6 @@ mod tests {
         );
         assert!(!value.to_string().to_lowercase().contains("memory"));
         assert_eq!(value["strip"], strip_at(&frame, 800.));
-        assert!(value["strip"]["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|n| n["name"].as_str().unwrap().contains("still open")));
         assert_eq!(value["visits"][ids[2].to_string()]["loaded"], true);
         assert_eq!(value["visits"][ids[2].to_string()]["dot"], "queued");
         assert_eq!(value["visits"][ids[2].to_string()]["when"], "loaded");
@@ -1593,8 +998,7 @@ mod tests {
             theme: ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
-            back: None,
-            forward: None,
+            reading: None,
             pending: None,
             files: Vec::new(),
         };
@@ -1632,8 +1036,7 @@ mod tests {
             theme: ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
-            back: None,
-            forward: None,
+            reading: None,
             pending: None,
             files: Vec::new(),
         };
@@ -1652,28 +1055,9 @@ mod tests {
         assert_eq!(value["visits"].as_object().unwrap().len(), 3);
     }
     #[test]
-    fn the_frame_carries_every_visit_and_the_folded_strip() {
+    fn the_frame_carries_the_strip_faces_and_shared_visit_data() {
         let (forest, ids) = chain();
-        let frame = ChromeFrame {
-            canopy_layout: Default::default(),
-            shown: Default::default(),
-            mail: crate::mail::Mail::default(),
-            mail_view: Default::default(),
-            loaded: HashSet::new(),
-            live: HashSet::new(),
-            playing: Default::default(),
-            forest,
-            capture_enabled: true,
-            blocking: Default::default(),
-            trees_help: true,
-            theme: ThemeMode::Dark,
-            declined: Default::default(),
-            bookmarks: vec![],
-            back: None,
-            forward: None,
-            pending: None,
-            files: Vec::new(),
-        };
+        let frame = frame_of(forest);
         let value = super::frame(
             &frame,
             &[],
@@ -1692,14 +1076,16 @@ mod tests {
             format!("example.org · {}", ago(0))
         );
         assert_eq!(value["tabs"][0]["pending"], 1);
-        assert_eq!(value["strip"]["height"], graph::REST_HEIGHT);
-        let pill = value["strip"]["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|node| node["kind"] == "pill")
-            .unwrap();
-        assert_eq!(pill["id"], ids[1].to_string());
+        assert_eq!(value["strip"]["steps"]["current"], ids[1].to_string());
+        assert_eq!(value["strip"]["steps"]["previous"], ids[0].to_string());
+        assert_eq!(
+            value["strip"]["later"]["below"],
+            json!([ids[2].to_string()])
+        );
+        assert_eq!(
+            value["strip"]["pages"][ids[2].to_string()]["state"],
+            "queued"
+        );
         assert_eq!(value["theme"], "dark");
         assert_eq!(value["bookmarked"], false);
         assert!(value["mail"]["pin"].is_null());
@@ -1735,8 +1121,7 @@ mod tests {
             theme: ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
-            back: None,
-            forward: None,
+            reading: None,
             pending: None,
             files: vec![
                 file(
@@ -1798,14 +1183,6 @@ mod tests {
     }
 
     #[test]
-    fn edges_carry_four_control_points() {
-        let (forest, _) = chain();
-        let strip = strip_at(&frame_of(forest), 1240.);
-        let edge = &strip["edges"][0];
-        assert_eq!(edge["c"].as_array().unwrap().len(), 4);
-        assert_eq!(edge["c"][0].as_array().unwrap().len(), 2);
-    }
-    #[test]
     fn inactive_pages_agree_in_counts_menus_strip_palette_and_zoomed_tree() {
         let (original, ids) = chain();
         let mut visits: Vec<_> = ids
@@ -1853,8 +1230,7 @@ mod tests {
             theme: ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
-            back: None,
-            forward: None,
+            reading: None,
             pending: None,
             files: vec![],
         };
@@ -1868,7 +1244,6 @@ mod tests {
                 palette: None,
             },
         );
-        assert_eq!(value["waiting"]["ids"], json!([]));
         assert_eq!(value["visits"][ids[2].to_string()]["dot"], Value::Null);
         assert_eq!(value["visits"][ids[2].to_string()]["loaded"], false);
         assert_eq!(value["visits"][skipped.to_string()]["dismissed"], true);
@@ -1882,18 +1257,8 @@ mod tests {
             .unwrap()
             .iter()
             .any(|r| r["id"] == ids[2].to_string()));
-        let pill = value["strip"]["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|n| n["kind"] == "pill")
-            .unwrap();
-        assert!(pill["badge"].is_null());
-        assert!(pill["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["detail"] == "2 pages put away"));
+        assert_eq!(value["strip"]["later"]["below"], json!([]));
+        assert_eq!(value["strip"]["later"]["elsewhere"], json!([]));
         let scope = super::super::PaletteScope::NewTree;
         assert!(
             super::super::palette::results("", vec![], vec![], &[], &frame.forest, scope)

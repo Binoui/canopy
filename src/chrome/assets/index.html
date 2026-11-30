@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <title>Canopy chrome</title>
 <link rel="stylesheet" href="chrome.css">
+<link rel="stylesheet" href="strip.css">
 <link rel="stylesheet" href="forest.css">
 <link rel="stylesheet" href="forest-canopy.css">
 <link rel="stylesheet" href="forest-history.css">
@@ -35,20 +36,13 @@
   <button id="settings-button" aria-haspopup="menu" aria-expanded="false" class="icon-button" title="Settings" aria-label="Settings"></button>
 </header>
 
-<section id="strip">
-  <div id="strip-bg"></div>
+<section id="strip" aria-label="Page strip">
   <div id="load-progress" role="progressbar" aria-label="Loading page" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
   <div id="strip-placeholder" hidden>+ <span>A new tree starts here</span></div>
-  <div id="nav"><button id="nav-back" class="icon-button" aria-label="Back" disabled></button><button id="nav-forward" class="icon-button" aria-label="Forward" disabled></button></div>
-  <div id="strip-clip">
-    <div id="strip-canvas">
-      <div id="glow"></div>
-      <svg id="strip-edges" width="1" height="1"></svg>
-      <div id="strip-nodes"></div>
-      <button id="memory-dot" aria-haspopup="menu" aria-expanded="false" aria-label="Saved text" hidden><i></i></button>
-    </div>
-  </div>
+  <div id="strip-track" role="group" aria-label="Pages"></div>
+  <div id="pins"><button id="playing-pin" class="pin" data-pin="playing" aria-label="Nothing playing" hidden></button><button id="mail-pin" class="pin" data-pin="mail" aria-haspopup="dialog" aria-expanded="false" aria-label="Unread mail" hidden></button><button id="zoom-pin" class="pin icon-pin" data-pin="zoom" aria-pressed="false" title="Zoom into this tree" data-shortcut-title="tree-workbench" aria-label="Zoom into this tree" hidden></button></div>
 </section>
+<div id="strip-preview" role="tooltip" hidden></div>
 <div id="tree-sheet" class="overlay" role="dialog" aria-modal="true" aria-labelledby="tree-title" hidden>
   <div class="scrim"></div>
   <div class="sheet-box">
@@ -60,7 +54,6 @@
     <div id="tree-list" role="tree" aria-label="Pages" class="sheet-body" hidden></div>
   </div>
 </div>
-<div id="pins"><button id="playing-pin" class="pin" data-pin="playing" aria-label="Nothing playing" hidden></button><button id="mail-pin" class="pin" data-pin="mail" aria-haspopup="dialog" aria-expanded="false" aria-label="Unread mail" hidden></button><button id="zoom-pin" class="pin icon-pin" data-pin="zoom" aria-pressed="false" title="Zoom into this tree" data-shortcut-title="tree-workbench" aria-label="Zoom into this tree" hidden></button></div>
 
 <div id="start" class="surface dapple" hidden>
   <div id="start-column">
@@ -91,7 +84,6 @@
 </div>
 
 <div id="page-drag-warning" role="status" hidden></div>
-<div id="strip-list" hidden></div>
 <div id="popover" tabindex="-1" role="dialog" aria-label="Actions" hidden></div>
 <div id="switcher" hidden>
   <div id="switcher-backdrop"></div>
@@ -149,6 +141,7 @@
 <div id="toast" hidden></div>
 <div id="toast-status" class="live-region" role="status" aria-atomic="true"></div>
 
+<script src="strip.js"></script>
 <script src="chrome.js"></script>
 <script src="forest.js"></script>
 <script src="forest-canopy.js"></script>

@@ -58,25 +58,17 @@ fn main() -> Result<()> {
         pump(300);
         let shot = |name: &str| save_window(&ui, &format!("{folder}/{name}-{theme}.png"));
         rest(&ui)?;
-        open_list(&ui)?;
         let thread = visit(&ui, "/t/4821")?;
-        let item = chrome(
-            &ui,
-            &format!("S.strip.nodes.find(n=>n.ids.includes('{thread}')).id"),
-        )?;
-        item_list(
-            &ui,
-            &format!("#strip-nodes [data-id='{}']", item.as_str().unwrap()),
-        )?;
-        wait("card", || visible(&ui, "#strip-list"))?;
+        hover_preview(&ui, &node(thread))?;
         pump(900);
-        assert_eq!(chrome(&ui, "!!document.querySelector('#strip-nodes .run') && !!document.querySelector('#strip-nodes .parent .item-label') && document.querySelectorAll('#tab-row [role=tab]').length === 3")?, true);
+        assert_eq!(chrome(&ui, "!!document.querySelector('.strip-previous .strip-name') && document.querySelectorAll('#tab-row [role=tab]').length === 3")?, true);
         shot("card")?;
         rest(&ui)?;
-        wait("card gone", || !visible(&ui, "#strip-list"))?;
+        wait("card gone", || !visible(&ui, "#strip-preview"))?;
         pump(400);
         let current = ui.snapshot()?.current.context("current page")?;
-        click_chrome(&ui, &format!(".leaves[data-id='{current}']"))?;
+        page_menu(&ui, &node(current))?;
+        click_chrome(&ui, "[data-node-action=files]")?;
         wait("files", || visible(&ui, "#popover .file-row"))?;
         // Off the leaf, so its tooltip is not in the picture.
         hover_chrome(&ui, "#popover .file-row")?;
@@ -245,18 +237,11 @@ fn build(ui: &Ui, film: &Film) -> Result<()> {
             && !ui.pages.selected_page().native.is_loading()
     })?;
     film.hold(ui, 1000)?;
-    let (left, _, width, _) = rect(ui, "#strip-clip")?;
+    let (left, _, width, _) = rect(ui, "#strip-track")?;
     let (x, y) = page_point(ui, (left + width / 2.) as i32, 68)?;
     film.glide(ui, x, y)?;
     film.hold(ui, 1300)?;
-    let item = chrome(
-        ui,
-        &format!("S.strip.nodes.find(n=>n.ids.includes('{thread}')).id"),
-    )?;
-    let (x, y) = chrome_point(
-        ui,
-        &format!("#strip-nodes [data-id='{}']", item.as_str().unwrap()),
-    )?;
+    let (x, y) = chrome_point(ui, &node(thread))?;
     film.glide(ui, x, y)?;
     film.hold(ui, 2600)?;
     rest(ui)?;
