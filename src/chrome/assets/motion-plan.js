@@ -53,9 +53,19 @@ const CanopyMotionPlan = (() => {
    * @property {-1|0|1} [direction]
    */
 
+  /** @typedef {{x: number, y: number, width: number, height: number}} Box */
+  /**
+   * @typedef {object} FlightPlan
+   * @property {'drop'|'travel'} kind
+   * @property {string} page
+   * @property {Box} from
+   * @property {{lane: 'strip'|'rows', key: string}} to
+   * @property {'ring'|null} land
+   */
+
   const out = 80;
   const TIMINGS = Object.freeze({
-    size: 170, pop: 120, out, fly: 300, swap: 150, dwell: 90, fold: out + 50, ring: 460,
+    size: 170, pop: 120, out, fly: 300, swap: 150, dwell: 90, fold: out + 50, ring: 460, flights: 6,
     move: 'cubic-bezier(.2,.8,.25,1)', leave: 'cubic-bezier(.4,0,1,1)',
     opaqueBy: 0.55, clearBy: 0.7, hiddenFor: 0.25, slideOut: 24, slideIn: 36, rise: 5,
   });
@@ -190,6 +200,41 @@ const CanopyMotionPlan = (() => {
     return plan;
   }
 
+  /**
+   * @param {{strip?: {before: LaneFacts, after: LaneFacts, plan: ListPlan, origins: Map<string, Box>},
+   *          rows?: LaneFacts}} lists
+   * @param {Cause} cause
+   * @returns {FlightPlan[]}
+   */
+  function planFlights({ strip, rows }, cause) {
+    if (cause.tree || strip?.plan.policy !== 'move') return [];
+    const { before, after, plan, origins } = strip;
+    const stayed = new Set(after.items.map(item => item.page));
+    const visibleRows = new Map(rows?.visible ? rows.items
+      .filter(item => item.page && !item.hidden && item.shown !== false)
+      .map(item => [item.page, item]) : []);
+    const current = after.items.find(item => item.role === 'current');
+    const flights = [];
+    for (const { key, role, page } of before.items) {
+      const from = origins.get(key);
+      if (!from || !page) continue;
+      const row = visibleRows.get(page);
+      const left = role === 'current' && current && current.page !== page;
+      const undotted = role === 'later' && before.dots.has(page) && !rows?.dots.has(page);
+      if (!stayed.has(page) && row && (left || undotted)) {
+        flights.push({ kind: 'drop', page, from, to: { lane: 'rows', key: row.key }, land: 'ring' });
+      } else if (plan.movers.has(key)) {
+        flights.push({ kind: 'travel', page, from, to: { lane: 'strip', key }, land: null });
+      }
+    }
+    return flights;
+  }
+
+  function canFly({ reduced, modal, from, viewport: [width, height], inFlight }) {
+    return !reduced && !modal && !!from && from[0] >= 0 && from[1] >= 0
+      && from[0] < width && from[1] < height && inFlight < TIMINGS.flights;
+  }
+
   const literal = /\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g;
   const selectorToken = new RegExp(`${literal.source}|:root\\b|:(hover|focus-visible|focus-within|focus)(?![\\w-])`, 'g');
   const compoundToken = new RegExp(`${literal.source}|[()\\[\\]\\s,>+~{]`, 'g');
@@ -242,5 +287,5 @@ const CanopyMotionPlan = (() => {
     return result + cssText.slice(start);
   }
 
-  return { TIMINGS, policy, planPanel, planList, movers, treeChange, tabGeometryChanged, hostRules };
+  return { TIMINGS, policy, planPanel, planList, movers, treeChange, tabGeometryChanged, hostRules, planFlights, canFly };
 })();
