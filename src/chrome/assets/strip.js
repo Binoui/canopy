@@ -1,6 +1,15 @@
 'use strict';
 
 const CanopyStrip = {
+  item(el) {
+    const { key, role, page } = el.dataset;
+    const kept = el.querySelector('.strip-keep')?.getAttribute('aria-pressed');
+    return {
+      key, role, page, hidden: el.hidden,
+      signature: JSON.stringify([el.className, el.style.cssText, el.hidden, role, page, kept, page ? null : el.textContent]),
+    };
+  },
+
   mount(track, card, host) {
     const { esc, icon, pageIcon, patchChildren, intent, activate, focusPage, syncLayer, requestPreview } = host;
     let frame = null;

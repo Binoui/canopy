@@ -1,6 +1,16 @@
 'use strict';
 
 const CanopyColumnRows = {
+  item(el) {
+    const button = el.querySelector('.column-page');
+    const current = button?.getAttribute('aria-current') === 'page';
+    const page = button?.dataset.columnPage;
+    return {
+      key: el.dataset.key, role: button?.dataset.key, page, current, hidden: el.hidden,
+      signature: JSON.stringify([el.className, el.style.cssText, el.hidden, current, button?.className]),
+    };
+  },
+
   mount({ esc, icon, pageIcon }) {
     return {
       forTree(tree) {

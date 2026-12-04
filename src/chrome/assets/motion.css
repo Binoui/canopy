@@ -1,0 +1,5 @@
+:root { --motion-pop: initial; }
+.strip-keep, .strip-keep::before {
+  transition-property: background-color, box-shadow, color, border-color;
+  transition-duration: var(--motion-pop);
+}
