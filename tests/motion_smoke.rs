@@ -314,15 +314,19 @@ fn column_rest(ui: &Ui, rest: &str) -> Result<()> {
     let button = format!("[data-column-rest='{rest}']");
     wait("Column settings", || visible(ui, &button))?;
     click_chrome(ui, &button)?;
-    read_when(ui, rest, &format!("S.layout.column.rest === '{rest}'"))?;
+    wait("column rest is applied", || {
+        chrome(ui, "S.layout.column.rest").is_ok_and(|value| value == rest)
+    })?;
     key("Escape")?;
     wait("Settings closed", || !visible(ui, "#popover"))?;
-    landed(ui, rest)?;
-    Ok(())
+    wait("motion settled", || {
+        chrome(ui, "canopy.state().motion.busy").is_ok_and(|value| value == false)
+    })
 }
 
 fn rail(ui: &Ui, proof: bool) -> Result<()> {
     column_rest(ui, "rail")?;
+    landed(ui, "rail rest")?;
     let (x, y) = page_point(ui, 22, 153)?;
     let (outside_x, outside_y) = page_point(ui, 22, 85)?;
     let (x_arg, y_arg) = (x.to_string(), y.to_string());
@@ -413,6 +417,7 @@ fn rail(ui: &Ui, proof: bool) -> Result<()> {
     landed(ui, "shortcut rail closes")?;
 
     column_rest(ui, "hidden")?;
+    landed(ui, "hidden rest")?;
     let (x, y) = chrome_point(ui, "#column-toggle")?;
     move_to(x, y)?;
     xdo(&["click", "1"])?;
