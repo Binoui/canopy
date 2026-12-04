@@ -14,27 +14,19 @@ const CanopyMotion = (() => {
     const sheet = new CSSStyleSheet();
     const sources = [...document.styleSheets];
     const liveMotion = sources.find(source => source.href?.endsWith('/motion.css'));
-    liveMotion.cssRules[0].style.setProperty('--motion-pop', TIMINGS.pop + 'ms');
+    const vars = liveMotion.cssRules[0].style;
+    vars.setProperty('--motion-pop', TIMINGS.pop + 'ms');
+    vars.setProperty('--motion-size', TIMINGS.size + 'ms');
+    vars.setProperty('--motion-ease', TIMINGS.move);
     const css = sources.flatMap(source => [...source.cssRules].map(rule => rule.cssText)).join('\n');
     sheet.replaceSync(hostRules(css) + `
-      :host { position: fixed; inset: 0; pointer-events: none; overflow: clip; }
+      :host { position: fixed; pointer-events: none; overflow: clip; }
       * { pointer-events: none !important; }
-      .m-context {
-        position: absolute !important; display: block !important;
-        margin: 0 !important; padding: 0 !important; border: 0 !important;
-        background: none !important; box-shadow: none !important; overflow: visible !important;
-        min-width: 0 !important; min-height: 0 !important; max-width: none !important; max-height: none !important;
-        transform: none !important; z-index: auto !important;
-      }
-      .m-twin { position: absolute !important; margin: 0 !important; flex: none !important; }
+      .m-context { display: contents !important; }
+      .m-twin { position: absolute !important; left: 0; top: 0; margin: 0 !important; flex: none !important; }
       [data-m-clip] { overflow: clip; }
-      .m-twin .strip-tab { transition: border-color ${TIMINGS.size}ms ${TIMINGS.move}, box-shadow ${TIMINGS.size}ms ${TIMINGS.move}; }
-      .column-row .column-cross::after { display: none; }
+      .m-twin, [data-m-clip] { opacity: var(--motion-opacity, 1); }
       .m-travel { position: absolute; top: 0; left: 0; }
-      [data-m-travel="mark"] .tab[aria-selected="true"]::before { visibility: hidden; }
-      [data-m-travel="highlight"] .column-row:has([aria-current="page"]) { background: transparent; }
-      [data-m-travel="highlight"] .column-row[data-m-hover]:has([aria-current="page"]) { background: var(--hover); }
-      [data-m-travel="highlight"] .column-row:has([aria-current="page"])::before { visibility: hidden; }
       .m-travel.mark { background: var(--green); border-radius: 2px; }
       .m-travel.highlight { background: var(--green-soft); border-radius: 6px; }
       .m-travel.highlight::before {
@@ -89,26 +81,23 @@ const CanopyMotion = (() => {
       });
   }
 
-  function position(el, rect, outer) {
-    Object.assign(el.style, {
-      left: px(rect.left - outer.left), top: px(rect.top - outer.top),
-      width: px(rect.width), height: px(rect.height),
-    });
-  }
-
   function place(stage, facts) {
-    stage.host.className = document.documentElement.className;
-    let outer = { left: 0, top: 0 };
-    for (const { live, copy } of stage.context) {
+    const { host, twin, context } = stage;
+    const { left, top, width, height } = facts.rect;
+    let background;
+    for (const { live } of [...context].reverse()) {
+      background = getComputedStyle(live).backgroundColor;
+      if (background !== 'rgba(0, 0, 0, 0)') break;
+    }
+    host.className = document.documentElement.className;
+    Object.assign(host.style, { left: px(left), top: px(top), width: px(width), height: px(height), backgroundColor: background });
+    for (const { live, copy } of context) {
       copyAttrs(copy, attrsOf(live).filter(([attr]) => attr !== 'inert'));
       copy.classList.add('m-context');
-      const rect = live.getBoundingClientRect();
-      position(copy, rect, outer);
-      outer = rect;
     }
-    copyAttrs(stage.twin, facts.attrs);
-    stage.twin.classList.add('m-twin');
-    position(stage.twin, facts.rect, outer);
+    copyAttrs(twin, facts.attrs);
+    twin.classList.add('m-twin');
+    Object.assign(twin.style, { width: px(width), height: px(height) });
   }
 
   function twinNode(stage, live, node) {
@@ -184,7 +173,6 @@ const CanopyMotion = (() => {
     const options = { signal: listeners.signal };
     const stage = {
       host, context, twin, listeners,
-      mask: live.animate({ opacity: [0, 0] }, { duration: TIMINGS.size, iterations: Infinity, fill: 'both' }),
       runs: new Set(), frozen: new Map(), leavers: new Map(), marked: new Set(),
       outgoing: new Map(), travel: null, arrival: [],
     };
@@ -220,9 +208,8 @@ const CanopyMotion = (() => {
     const stage = lane.stage;
     if (!stage) return;
     stage.listeners.abort();
-    for (const run of stage.runs) run.cancel();
-    stage.mask.cancel();
     stage.host.remove();
+    for (const run of stage.runs) run.cancel();
     lane.stage = null;
   }
 
@@ -254,6 +241,7 @@ const CanopyMotion = (() => {
       if (style === null) el.removeAttribute('style');
       else el.setAttribute('style', style);
       el.removeAttribute('data-m-clip');
+      el.removeAttribute('data-m-fixed');
     }
     stage.frozen.clear();
     stage.leavers.clear();
@@ -274,7 +262,7 @@ const CanopyMotion = (() => {
     if (clip) el.setAttribute('data-m-clip', '');
     if (axis === 'x') {
       el.style.flex = 'none';
-      if (el.classList.contains('strip-tab')) el.style.justifyContent = el.dataset.role === 'previous' ? 'flex-end' : 'flex-start';
+      el.setAttribute('data-m-fixed', '');
     }
     for (const [i, child] of [...el.children].entries()) {
       if (parts[i] == null) continue;
@@ -301,13 +289,21 @@ const CanopyMotion = (() => {
     };
   }
 
+  function sizeAndFade(from, to, start, end, fadeAt, easing = 'linear') {
+    return [
+      { ...from, offset: 0, easing: TIMINGS.move },
+      { '--motion-opacity': start, offset: 0, easing },
+      { '--motion-opacity': end, offset: fadeAt },
+      { ...to, '--motion-opacity': end, offset: 1 },
+    ];
+  }
+
   function leave(stage, el, from, axis, gap, duration, anchor) {
     unmark(el);
     freeze(stage, el, from.parts, axis, true);
     stage.twin.insertBefore(el, anchor);
-    const run = play(stage, el, [sizing(from, axis), closed(from, axis, gap)], duration, TIMINGS.move);
-    stage.leavers.set(el, run);
-    play(stage, el, [{ opacity: from.opacity }, { opacity: 0, offset: TIMINGS.clearBy }, { opacity: 0 }], duration);
+    const frames = sizeAndFade(sizing(from, axis), closed(from, axis, gap), from.opacity, 0, TIMINGS.clearBy, TIMINGS.leave);
+    stage.leavers.set(el, play(stage, el, frames, duration));
   }
 
   function relative(rect, container) {
@@ -336,7 +332,7 @@ const CanopyMotion = (() => {
     else stage.twin.append(mark);
     stage.travel = mark;
     play(stage, mark, [from, to].map(box => ({
-      transform: `translate(${px(box.x)}, ${px(box.y)})`, width: px(box.width), height: px(box.height),
+      left: px(box.x), top: px(box.y), width: px(box.width), height: px(box.height),
     })), TIMINGS.size, TIMINGS.move);
   }
 
@@ -386,12 +382,14 @@ const CanopyMotion = (() => {
     if (shots.some(exits) || moves.some(move => move.delta || move.start.opacity < 1)) {
       for (const { el, to, start, enter, delta } of moves) {
         if (delta || axis === 'x') {
-          freeze(stage, el, to.parts, axis, delta);
+          freeze(stage, el, to.parts, axis, delta || start.opacity < 1);
           if (axis === 'x') Object.assign(el.style, sizing(to, axis));
         }
-        if (delta) play(stage, el, [enter ? closed(to, axis, gap) : sizing(start, axis), sizing(to, axis)], TIMINGS.size, TIMINGS.move);
         const opacity = enter ? 0 : start.opacity;
-        if (opacity < 1) play(stage, el, [{ opacity }, { opacity: 1, offset: TIMINGS.opaqueBy }, { opacity: 1 }], TIMINGS.size);
+        const end = sizing(to, axis);
+        const initial = enter ? closed(to, axis, gap) : sizing(start, axis);
+        if (opacity < 1) play(stage, el, sizeAndFade(initial, end, opacity, 1, TIMINGS.opaqueBy), TIMINGS.size);
+        else if (delta) play(stage, el, [initial, end], TIMINGS.size, TIMINGS.move);
       }
       const replacements = new Map([...plan.items].filter(([, item]) => item.kind === 'morph')
         .map(([key, item]) => [item.from, nodes.get(key)]));
@@ -412,7 +410,7 @@ const CanopyMotion = (() => {
         if (enter) continue;
         const left = start.rect.left - before.rect.left;
         const dx = left - (el.getBoundingClientRect().left - landing.left);
-        if (Math.abs(dx) > 0.1) play(stage, el, [{ transform: `translateX(${px(dx)})` }, { transform: 'none' }], TIMINGS.size, TIMINGS.move);
+        if (Math.abs(dx) > 0.1) play(stage, el, [{ left: px(dx) }, { left: '0px' }], TIMINGS.size, TIMINGS.move);
       }
     }
     if (startMark && endMark) travel(stage, spec.travel, startMark, endMark);
@@ -425,14 +423,14 @@ const CanopyMotion = (() => {
     const old = stage.twin;
     const twin = live.cloneNode(false);
     if (spec.swap === 'slide' && before.visible) {
-      const { opacity, transform } = getComputedStyle(old);
+      const { opacity, left } = getComputedStyle(old);
       for (const run of stage.arrival) run.cancel();
       for (const run of stage.runs) {
         if (run.effect.target !== old && old.contains(run.effect.target) && remaining(run)) run.pause();
       }
       unmark(old);
-      const run = play(stage, old, [{ opacity, transform },
-        { opacity: 0, transform: `translateX(${px(-direction * TIMINGS.slideOut)})` }], TIMINGS.out, TIMINGS.leave);
+      const run = play(stage, old, [{ '--motion-opacity': opacity, left },
+        { '--motion-opacity': 0, left: px(-direction * TIMINGS.slideOut) }], TIMINGS.out, TIMINGS.leave);
       stage.outgoing.set(old, run);
       old.after(twin);
     } else old.replaceWith(twin);
@@ -444,13 +442,15 @@ const CanopyMotion = (() => {
     patch(twin, live.cloneNode(true));
     place(stage, after);
     scrollWithLive(lane);
-    const distance = spec.swap === 'slide' ? `translateX(${px(direction * TIMINGS.slideIn)})` : `translateY(${px(TIMINGS.rise)})`;
-    const opacity = spec.swap === 'slide' ? [{ opacity: 0 }, { opacity: 0, offset: TIMINGS.hiddenFor }, { opacity: 1 }]
-      : [{ opacity: 0 }, { opacity: 1 }];
-    stage.arrival = [
-      play(stage, twin, [{ transform: distance }, { transform: 'none' }], TIMINGS.swap, TIMINGS.move),
-      play(stage, twin, opacity, TIMINGS.swap),
+    const side = spec.swap === 'slide' ? 'left' : 'top';
+    const offset = spec.swap === 'slide' ? direction * TIMINGS.slideIn : TIMINGS.rise;
+    const frames = [
+      { [side]: px(offset), offset: 0, easing: TIMINGS.move },
+      { '--motion-opacity': 0, offset: 0 },
+      ...(spec.swap === 'slide' ? [{ '--motion-opacity': 0, offset: TIMINGS.hiddenFor }] : []),
+      { [side]: '0px', '--motion-opacity': 1, offset: 1 },
     ];
+    stage.arrival = [play(stage, twin, frames, TIMINGS.swap)];
     mirrorMarks(lane);
   }
 
@@ -535,7 +535,7 @@ const CanopyMotion = (() => {
         const run = livePops.get(dot);
         const copy = nodes.get(item.key)?.querySelector(selector);
         if (copy && run && remaining(run)) {
-          play(lane.stage, copy, frames, TIMINGS.pop, TIMINGS.move).currentTime = run.currentTime ?? 0;
+          play(lane.stage, copy, [{ '--motion-scale': 0 }, { '--motion-scale': 1 }], TIMINGS.pop, TIMINGS.move).currentTime = run.currentTime ?? 0;
         }
       }
     }
