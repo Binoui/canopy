@@ -590,10 +590,7 @@ const CanopyMotion = (() => {
         if (!end) { run.cancel(); livePops.delete(el); }
         latest = Math.max(latest, end);
       }
-      const panelEnd = panelLane?.motion ? remaining(panelLane.motion.sweep) : 0;
-      if (!panelEnd) finishPanel();
-      const next = panelEnd && latest ? Math.min(panelEnd, latest) : panelEnd || latest;
-      if (next) timer = setTimeout(settle, Math.ceil(next));
+      if (latest) timer = setTimeout(settle, Math.ceil(latest));
     }
 
     function finish() {
@@ -686,9 +683,15 @@ const CanopyMotion = (() => {
       const right = fold ? fold.view.rect.right : after.box.right;
       const motion = { cover, rows: paintedRows, runs: cover?.runs ?? new Set(), icons: new Map(), edge: plan.edge,
         html: fold ? rows.innerHTML : null, sweep: null };
+      const animate = (element, frames) => {
+        counts.domWrites++;
+        const run = element.animate(frames, { duration, easing, fill: 'both' });
+        motion.runs.add(run);
+        return run;
+      };
       const clip = edge => ({ clipPath: `inset(0 ${px(right - edge)} 0 0)` });
-      // Clip the cover's background as well as the column it contains.
-      motion.sweep = play(motion, cover?.host ?? live, plan.edge.map(clip), duration, easing);
+      // Let WebKit start the sweep and icon shifts on their first render.
+      motion.sweep = animate(cover?.host ?? live, plan.edge.map(clip));
       if (from) {
         const icons = panelIcons(paintedRows);
         const positions = fold ? iconPositions(icons) : ends;
@@ -696,10 +699,13 @@ const CanopyMotion = (() => {
           const start = from.get(key), end = ends.get(key), left = positions.get(key);
           if (start === undefined || end === undefined || start === end) continue;
           const offset = x => ({ position: 'relative', left: px(x - left) });
-          motion.icons.set(key, play(motion, icon, [offset(start), offset(end)], duration, easing));
+          motion.icons.set(key, animate(icon, [offset(start), offset(end)]));
         }
       }
       panelLane.motion = motion;
+      motion.sweep.onfinish = () => {
+        if (panelLane.motion === motion) finishPanel();
+      };
     }
 
     function commitPanel(tx) {
@@ -707,11 +713,9 @@ const CanopyMotion = (() => {
       const { live, rows, motion } = panelLane;
       if (tx.panel || live.hidden) {
         finishPanel();
-        if (tx.panel?.plan.kind && tx.panel.plan.kind !== 'still' && !live.hidden) {
+        if (tx.panel && tx.panel.plan.kind !== 'still' && !live.hidden) {
           closeLane(lanes.get(rows));
           playPanel(tx.panel);
-          if (timer !== null) clearTimeout(timer);
-          timer = setTimeout(settle, Math.ceil(remaining(panelLane.motion.sweep)));
         }
         return;
       }

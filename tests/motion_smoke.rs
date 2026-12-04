@@ -92,6 +92,7 @@ fn install_probe(ui: &Ui) -> Result<()> {
                 placement: S.layout.column.placement,
                 columnWidth: width(column),
                 panelEdge: motion?.panelEdge ?? null,
+                liveClip: getComputedStyle(column).clipPath !== 'none',
                 rowsDouble: !!motion?.sample.rows,
                 moving: motion?.sample?.strip?.some(item => {
                   const live = strip.find(el => el.dataset.key === item.key);
@@ -105,6 +106,7 @@ fn install_probe(ui: &Ui) -> Result<()> {
                 clippedRow: motion?.sample?.rows?.some(item => item.clipped) ?? false,
                 stages: document.querySelectorAll('[data-motion-stage]').length,
                 residue: !!document.querySelector('[data-m-clip], [data-m-travel], .m-twin')
+                  || !(motion?.busy) && getComputedStyle(column).clipPath !== 'none'
                   || ['strip-track','column-rows','tree-column','tab-row'].some(id => getComputedStyle(document.getElementById(id)).opacity !== '1'),
               };
             },
@@ -371,6 +373,7 @@ fn rail(ui: &Ui, proof: bool) -> Result<()> {
     ensure!(
         opened["busy"] == proof
             && opened["panelEdge"].is_number() == proof
+            && opened["liveClip"] == proof
             && opened["rowsDouble"] == false,
         "unexpected unfold stage: {opened}"
     );
@@ -386,7 +389,10 @@ fn rail(ui: &Ui, proof: bool) -> Result<()> {
     move_to(outside_x, outside_y)?;
     let folded = read_when(ui, "rail leave folds", "state.placement === 'rail'")?;
     ensure!(
-        folded["columnWidth"] == 44 && folded["panelEdge"].is_number() == proof,
+        folded["columnWidth"] == 44
+            && folded["panelEdge"].is_number() == proof
+            && folded["liveClip"] == false
+            && folded["rowsDouble"] == false,
         "live rail must take its final width in the fold's first poll: {folded}",
     );
     landed(ui, "rail fold")?;
@@ -482,6 +488,7 @@ fn main() -> Result<()> {
             const counts = () => canopy.state({sampleMotion: true}).motion.counts;
             const before = counts();
             for (let frame = 0; frame < 10; frame++) {
+              canopy.layout({ ...S.layout });
               canopy.strip(S.strip);
               canopy.tabsFit(S.frame.tabFit);
             }
