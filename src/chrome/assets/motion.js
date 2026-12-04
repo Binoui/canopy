@@ -697,7 +697,7 @@ const CanopyMotion = (() => {
         const positions = fold ? iconPositions(icons) : ends;
         for (const [key, icon] of icons) {
           const start = from.get(key), end = ends.get(key), left = positions.get(key);
-          if (start === undefined || end === undefined || start === end) continue;
+          if (start === undefined || end === undefined || start === left && end === left) continue;
           const offset = x => ({ position: 'relative', left: px(x - left) });
           motion.icons.set(key, animate(icon, [offset(start), offset(end)]));
         }
