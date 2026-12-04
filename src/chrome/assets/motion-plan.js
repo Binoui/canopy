@@ -1,0 +1,200 @@
+'use strict';
+
+const CanopyMotionPlan = (() => {
+  /**
+   * @typedef {object} ItemFacts
+   * @property {string} key
+   * @property {string|null} [role]
+   * @property {string|null} [page]
+   * @property {boolean} [hidden]
+   * @property {boolean} [shown]
+   * @property {boolean} [selected]
+   * @property {boolean} [current]
+   * @property {string} [width]
+   * @property {string} signature
+   */
+
+  /**
+   * @typedef {object} LaneFacts
+   * @property {boolean} visible
+   * @property {{w: number, h: number}} box
+   * @property {ItemFacts[]} items
+   * @property {Set<string>} dots
+   * @property {Set<string>} leavers
+   */
+
+  /** @typedef {{tree: null|{direction: -1|0|1}}} Cause */
+  /** @typedef {'still'|'swap'|'move'} Policy */
+  /** @typedef {'stay'|'enter'|'leave'|'morph'|'return'|'instant'} ItemKind */
+
+  /**
+   * @typedef {object} ListPlan
+   * @property {Policy} policy
+   * @property {Map<string, {kind: ItemKind, from?: string}>} items
+   * @property {Set<string>} movers
+   * @property {string[]} pops
+   * @property {null|{from: string, to: string}} travel
+   * @property {-1|0|1} [direction]
+   */
+
+  const out = 80;
+  const TIMINGS = Object.freeze({
+    size: 170, pop: 120, out, fly: 300, swap: 150, dwell: 90, fold: out + 50, ring: 460,
+    move: 'cubic-bezier(.2,.8,.25,1)', leave: 'cubic-bezier(.4,0,1,1)',
+    opaqueBy: 0.55, clearBy: 0.7, hiddenFor: 0.25, slideOut: 24, slideIn: 36, rise: 5,
+  });
+
+  /** @returns {Policy} */
+  function policy({ reduced, dragging, first, before, after, box = before.box, spec, cause }) {
+    if (reduced || dragging || first) return 'still';
+    if (before.visible && after.visible && (box.w !== after.box.w || box.h !== after.box.h)) return 'still';
+    if (cause.tree && spec.swap && after.visible) return 'swap';
+    if (!before.visible || !after.visible) return 'still';
+    // The New tree placeholder refits the existing tabs while the start page schedules its first paint.
+    if (spec.travel === 'mark' && !after.items.some(item => item.selected)
+      && before.items.length === after.items.length
+      && before.items.every((item, index) => item.key === after.items[index].key)) return 'still';
+    return 'move';
+  }
+
+  function treeChange(before, after, surface) {
+    const from = before?.tabs.find(tab => tab.active)?.id;
+    const to = after.tabs.findIndex(tab => tab.active);
+    if (to < 0 || from === after.tabs[to].id) return null;
+    const at = after.tabs.findIndex(tab => tab.id === from);
+    return { direction: surface === 'start' || at < 0 ? 0 : Math.sign(to - at) };
+  }
+
+  function movers(stay) {
+    // Maximize the number kept in order first, then prefer keeping unchanged roles.
+    const weight = item => stay.length + Number(item.sameRole);
+    const best = stay.map(item => ({ score: weight(item), from: -1 }));
+    let end = -1;
+    for (let i = 0; i < stay.length; i++) {
+      for (let j = 0; j < i; j++) {
+        const score = best[j].score + weight(stay[i]);
+        if (stay[j].to < stay[i].to && score > best[i].score) best[i] = { score, from: j };
+      }
+      if (end < 0 || best[i].score > best[end].score) end = i;
+    }
+    const moving = new Set(stay.map(item => item.key));
+    for (let i = end; i >= 0; i = best[i].from) moving.delete(stay[i].key);
+    return moving;
+  }
+
+  function backGaps(items, stays) {
+    const gaps = new Map();
+    let previous = null;
+    for (const item of items) {
+      if (stays.has(item.key)) previous = item.key;
+      else if (!item.hidden && item.role === 'previous') gaps.set(item.key, previous);
+    }
+    return gaps;
+  }
+
+  function tabGeometryChanged(before, after) {
+    const was = before.items.filter(item => !item.hidden);
+    const now = after.items.filter(item => !item.hidden);
+    return was.length !== now.length || was.some((item, index) => {
+      return item.key !== now[index].key || item.width !== now[index].width;
+    });
+  }
+
+  /** @returns {ListPlan} */
+  function planList(spec, before, after, policy, cause = { tree: null }) {
+    const plan = { policy, items: new Map(), movers: new Set(), pops: [], travel: null };
+    if (policy === 'still') return plan;
+    if (policy === 'swap') return { ...plan, direction: cause.tree.direction };
+
+    const was = new Map(before.items.map(item => [item.key, item]));
+    const now = new Map(after.items.map((item, index) => [item.key, { item, index }]));
+    const shared = before.items.filter(item => !item.hidden && now.has(item.key) && !now.get(item.key).item.hidden);
+    if (spec.reorder === 'reappear') {
+      plan.movers = movers(shared.map(({ key, role }) => ({ key, to: now.get(key).index, sameRole: role === now.get(key).item.role })));
+    }
+    const staying = new Set(shared.map(item => item.key).filter(key => !plan.movers.has(key)));
+    const oldBack = backGaps(before.items, staying);
+    const newBack = backGaps(after.items, staying);
+    const morphed = new Set();
+    for (const item of after.items) {
+      const { key } = item;
+      const old = was.get(key);
+      if (item.hidden || old?.hidden) plan.items.set(key, { kind: 'instant' });
+      else if (staying.has(key)) plan.items.set(key, { kind: 'stay' });
+      else if (before.leavers.has(key) && !old) plan.items.set(key, { kind: 'return' });
+      else {
+        const from = newBack.has(key) && [...oldBack].find(([k, gap]) => !now.has(k) && !morphed.has(k)
+          && gap === newBack.get(key) && (key === 'history-back' || k === 'history-back'))?.[0];
+        if (from) {
+          plan.items.set(key, { kind: 'morph', from });
+          morphed.add(from);
+        } else plan.items.set(key, { kind: 'enter' });
+      }
+    }
+    for (const { key, hidden } of before.items) {
+      if (!hidden && !now.has(key) && !morphed.has(key)) plan.items.set(key, { kind: 'leave' });
+    }
+    if (!cause.tree) plan.pops = [...after.dots].filter(page => !before.dots.has(page));
+    if (spec.travel) {
+      const marked = item => spec.travel === 'mark' ? item.selected : item.current;
+      const from = before.items.find(marked), to = after.items.find(marked);
+      const shown = item => item && !item.hidden && item.shown !== false;
+      if (shown(from) && shown(to) && from.key !== to.key) plan.travel = { from: from.key, to: to.key };
+    }
+    return plan;
+  }
+
+  const literal = /\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g;
+  const selectorToken = new RegExp(`${literal.source}|:root\\b|:(hover|focus-visible|focus-within|focus)(?![\\w-])`, 'g');
+  const compoundToken = new RegExp(`${literal.source}|[()\\[\\]\\s,>+~{]`, 'g');
+
+  function hostSelector(selector) {
+    let result = '', start = 0;
+    for (const match of selector.matchAll(selectorToken)) {
+      if (match.index < start || !match[0].startsWith(':')) continue;
+      result += selector.slice(start, match.index);
+      start = match.index + match[0].length;
+      if (match[1]) {
+        result += `:is(${match[0]}, [data-m-${match[1]}])`;
+        continue;
+      }
+      compoundToken.lastIndex = start;
+      let depth = 0, token;
+      while ((token = compoundToken.exec(selector))) {
+        if (token[0] === '(' || token[0] === '[') depth++;
+        else if (token[0] === ')' || token[0] === ']') {
+          if (depth === 0) break;
+          depth--;
+        } else if (depth === 0 && token[0].length === 1) break;
+      }
+      const end = token?.index ?? selector.length;
+      let tail = selector.slice(start, end);
+      tail = tail.replace(selectorToken, (value, mark) => mark ? `:is(${value}, [data-m-${mark}])` : value);
+      result += tail ? `:host(${tail})` : ':host';
+      start = end;
+    }
+    return result + selector.slice(start);
+  }
+
+  function hostRules(cssText) {
+    // CSSOM text has balanced rule blocks. Only rewrite the prelude of style rules.
+    const tokens = new RegExp(`${literal.source}|[{}]`, 'g');
+    const groups = [true];
+    let result = '', start = 0;
+    for (const { 0: token, index } of cssText.matchAll(tokens)) {
+      if (token === '{') {
+        const prelude = cssText.slice(start, index);
+        const atRule = prelude.replace(literal, '').trimStart().startsWith('@');
+        result += (groups.at(-1) && !atRule ? hostSelector(prelude) : prelude) + token;
+        groups.push(atRule && /^\s*@(media|supports|layer|container)\b/.test(prelude));
+      } else if (token === '}') {
+        result += cssText.slice(start, index + 1);
+        groups.pop();
+      } else continue;
+      start = index + 1;
+    }
+    return result + cssText.slice(start);
+  }
+
+  return { TIMINGS, policy, planList, movers, treeChange, tabGeometryChanged, hostRules };
+})();
