@@ -585,7 +585,6 @@ const CanopyMotion = (() => {
       flight.carrier.style.offsetPath = flightPath(from, to);
       flight.run = flight.carrier.animate([{ offsetDistance: '0%' }, { offsetDistance: '100%' }],
         { duration, easing: TIMINGS.move, fill: 'both' });
-      flight.run.startTime = document.timeline.currentTime;
     }
 
     function remove(flight) {
