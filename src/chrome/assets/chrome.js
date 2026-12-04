@@ -1858,8 +1858,7 @@ window.canopy = {
     if (!S.frame || S.surface !== 'start') return;
     S.frame.start = value.start;
     renderStart();
-    // Yield after drawing the start page. Suggestion ranking does not need a compositor frame.
-    if (initial) setTimeout(() => { if (S.surface === 'start') post({ t: 'suggestions' }); });
+    if (initial) requestAnimationFrame(() => requestAnimationFrame(() => { if (S.surface === 'start') post({ t: 'suggestions' }); }));
   },
   forest(value, resetFind = false) {
     if (S.overlay !== 'forest') return;
