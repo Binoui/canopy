@@ -1,7 +1,7 @@
 'use strict';
 
 const CanopyMotion = (() => {
-  const { TIMINGS, policy, planList, hostRules } = CanopyMotionPlan;
+  const { TIMINGS, policy, planPanel, planList, hostRules } = CanopyMotionPlan;
   const noTree = { tree: null };
   // Sampled by tests. A patch or a group of related writes is one mutation batch.
   const counts = { layoutReads: 0, domWrites: 0 };
@@ -29,6 +29,7 @@ const CanopyMotion = (() => {
       :host { position: fixed; pointer-events: none; overflow: clip; }
       * { pointer-events: none !important; }
       .m-context { display: contents !important; }
+      .m-twin #column-tidy-preview { display: none; }
       .m-twin { position: absolute !important; left: 0; top: 0; margin: 0 !important; flex: none !important; }
       [data-m-clip] { overflow: hidden; }
       .m-twin, [data-m-clip] { opacity: var(--motion-opacity, 1); }
@@ -150,8 +151,7 @@ const CanopyMotion = (() => {
     for (const { live, copy } of stage.context) copy.toggleAttribute('data-keyboard-focus', live.hasAttribute('data-keyboard-focus'));
   }
 
-  function openLane(lane, before, view, sheet, endOnly) {
-    const { live, surface } = lane;
+  function openStage({ live, surface }, before, view, sheet, endOnly) {
     const host = document.createElement('div');
     host.dataset.motionStage = '';
     host.inert = true;
@@ -172,19 +172,23 @@ const CanopyMotion = (() => {
     if (!endOnly) twin.innerHTML = before.html ?? live.innerHTML;
     parent.append(twin);
 
-    const listeners = new AbortController();
-    const options = { signal: listeners.signal };
-    const stage = {
-      host, context, twin, listeners,
-      runs: new Set(), frozen: new Map(), leavers: new Map(), marked: new Set(),
-      outgoing: new Map(), travel: null, arrival: null, sliding: false, scroll: [0, 0],
-    };
-    lane.stage = stage;
+    const stage = { host, context, twin, runs: new Set() };
     place(stage, view);
     sizeTwin(twin, before, view);
     surface.after(host);
     // WebKit can measure an unstyled shadow tree if the sheet was adopted before attachment.
     root.adoptedStyleSheets = [sheet];
+    return stage;
+  }
+
+  function openLane(lane, before, view, sheet, endOnly) {
+    const { live } = lane;
+    const listeners = new AbortController();
+    const options = { signal: listeners.signal };
+    const stage = lane.stage = Object.assign(openStage(lane, before, view, sheet, endOnly), {
+      listeners, frozen: new Map(), leavers: new Map(), marked: new Set(),
+      outgoing: new Map(), travel: null, arrival: null, sliding: false, scroll: [0, 0],
+    });
     live.addEventListener('mouseover', event => mirrorMarks(lane, event.target), options);
     live.addEventListener('mouseout', event => mirrorMarks(lane, event.relatedTarget), options);
     for (const name of ['focusin', 'focusout']) live.addEventListener(name, () => mirrorMarks(lane), options);
@@ -511,10 +515,41 @@ const CanopyMotion = (() => {
     };
   }
 
+  function panelFacts(layout, visible) {
+    if (!layout) return null;
+    const [left, , width, height] = layout.column.rect ?? [0, 0, 0, 0];
+    return {
+      placement: layout.fullscreen ? 'unavailable' : layout.column.placement,
+      rest: layout.column.rest,
+      visible: visible && height > 0,
+      box: { left, right: left + width, width, height },
+      edge: null,
+    };
+  }
+
+  function panelEdge({ sweep, edge: [from, to] }) {
+    return from + (to - from) * (sweep.effect.getComputedTiming().progress ?? 0);
+  }
+
+  function panelIcons(rows) {
+    const icons = new Map();
+    for (const row of rows.children) {
+      const icon = row.querySelector('.column-page > :is(.mk, .column-ellipsis)');
+      if (icon) icons.set(keyOf(row), icon);
+    }
+    return icons;
+  }
+
+  function iconPositions(icons) {
+    return new Map([...icons].map(([key, icon]) => [key, rectOf(icon).left]));
+  }
+
   function mount({ reduced, dragging, patch: patchInto }) {
     const lanes = new Map();
     const livePops = new Map();
+    const waits = new Set();
     const sheet = styles();
+    let panelLane = null;
     let transaction = null;
     let timer = null;
 
@@ -555,12 +590,16 @@ const CanopyMotion = (() => {
         if (!end) { run.cancel(); livePops.delete(el); }
         latest = Math.max(latest, end);
       }
-      if (latest) timer = setTimeout(settle, Math.ceil(latest));
+      const panelEnd = panelLane?.motion ? remaining(panelLane.motion.sweep) : 0;
+      if (!panelEnd) finishPanel();
+      const next = panelEnd && latest ? Math.min(panelEnd, latest) : panelEnd || latest;
+      if (next) timer = setTimeout(settle, Math.ceil(next));
     }
 
     function finish() {
       clearTimeout(timer);
       timer = null;
+      finishPanel();
       for (const lane of lanes.values()) {
         closeLane(lane);
         for (const run of ringTransitions(lane.live, lane.spec.transitions)) run.cancel();
@@ -577,9 +616,122 @@ const CanopyMotion = (() => {
     });
     reduced.addEventListener('change', () => {
       finish();
-      if (reduced.matches) return;
+      if (reduced.matches) {
+        for (const fire of [...waits]) fire();
+        return;
+      }
       for (const lane of lanes.values()) lane.last = facts(lane);
     });
+
+    function later(name, fn) {
+      if (reduced.matches) {
+        fn();
+        return () => {};
+      }
+      const fire = () => { cancel(); fn(); };
+      const timeout = setTimeout(fire, TIMINGS[name]);
+      const cancel = () => { clearTimeout(timeout); waits.delete(fire); };
+      waits.add(fire);
+      return cancel;
+    }
+
+    function finishPanel() {
+      const motion = panelLane?.motion;
+      if (!motion) return;
+      if (motion.cover) {
+        counts.domWrites++;
+        motion.cover.host.remove();
+      }
+      for (const run of motion.runs) run.cancel();
+      panelLane.motion = null;
+    }
+
+    function panel(live, rows) {
+      const lane = panelLane = { live, rows, layout: null, motion: null };
+      return (layout, mutate) => {
+        const previous = lane.layout;
+        lane.layout = layout;
+        if (!transaction || !layout || layout === previous) return mutate();
+        const before = panelFacts(previous, !live.hidden);
+        const after = panelFacts(layout, true);
+        const resizing = previous?.window.some((value, i) => value !== layout.window[i]);
+        if (before?.placement === after.placement && before.rest === after.rest && !resizing) return mutate();
+        if (lane.motion && before) before.edge = panelEdge(lane.motion);
+        const plan = planPanel(before, after, { reduced: reduced.matches, dragging: dragging(), resizing });
+        const source = lane.motion?.rows ?? rows;
+        const from = plan.kind === 'fold' || plan.icons ? iconPositions(panelIcons(source)) : null;
+        const fold = plan.kind === 'fold' ? {
+          view: viewOf({ live, surface: live }), attrs: attrsOf(live), html: live.innerHTML, scroll: scrollOf(rows),
+        } : null;
+        transaction.panel = { plan, after, from, fold };
+        return mutate();
+      };
+    }
+
+    function playPanel({ plan, after, from, fold }) {
+      const { live, rows } = panelLane;
+      const ends = from && iconPositions(panelIcons(rows));
+      const cover = fold && openStage({ live, surface: live }, fold, fold.view, sheet, false);
+      const target = cover?.twin ?? live;
+      const paintedRows = fold ? target.querySelector('#' + rows.id) : rows;
+      if (fold) {
+        counts.domWrites++;
+        Object.assign(target.style, { left: '0px', top: '0px' });
+        target.removeAttribute('data-keyboard-focus');
+        [paintedRows.scrollLeft, paintedRows.scrollTop] = fold.scroll;
+      }
+
+      const duration = fold ? TIMINGS.fold : TIMINGS.size;
+      const easing = fold ? TIMINGS.leave : TIMINGS.move;
+      const right = fold ? fold.view.rect.right : after.box.right;
+      const motion = { cover, rows: paintedRows, runs: cover?.runs ?? new Set(), icons: new Map(), edge: plan.edge,
+        html: fold ? rows.innerHTML : null, sweep: null };
+      const clip = edge => ({ clipPath: `inset(0 ${px(right - edge)} 0 0)` });
+      // Clip the cover's background as well as the column it contains.
+      motion.sweep = play(motion, cover?.host ?? live, plan.edge.map(clip), duration, easing);
+      if (from) {
+        const icons = panelIcons(paintedRows);
+        const positions = fold ? iconPositions(icons) : ends;
+        for (const [key, icon] of icons) {
+          const start = from.get(key), end = ends.get(key), left = positions.get(key);
+          if (start === undefined || end === undefined || start === end) continue;
+          const offset = x => ({ position: 'relative', left: px(x - left) });
+          motion.icons.set(key, play(motion, icon, [offset(start), offset(end)], duration, easing));
+        }
+      }
+      panelLane.motion = motion;
+    }
+
+    function commitPanel(tx) {
+      if (!panelLane) return;
+      const { live, rows, motion } = panelLane;
+      if (tx.panel || live.hidden) {
+        finishPanel();
+        if (tx.panel?.plan.kind && tx.panel.plan.kind !== 'still' && !live.hidden) {
+          closeLane(lanes.get(rows));
+          playPanel(tx.panel);
+          if (timer !== null) clearTimeout(timer);
+          timer = setTimeout(settle, Math.ceil(remaining(panelLane.motion.sweep)));
+        }
+        return;
+      }
+      if (!motion || !tx.touched.has(lanes.get(rows))) return;
+      if (motion.cover) {
+        const html = rows.innerHTML;
+        if (motion.html !== html) {
+          patch(motion.rows, rows.cloneNode(true));
+          motion.html = html;
+        }
+      }
+      const icons = panelIcons(motion.rows);
+      for (const [key, run] of motion.icons) {
+        const icon = icons.get(key);
+        if (icon && run.effect.target !== icon) {
+          counts.domWrites++;
+          run.effect.target = icon;
+        }
+      }
+    }
 
     function popping(lane, targets, pages, view) {
       const gains = new Set(pages);
@@ -614,6 +766,7 @@ const CanopyMotion = (() => {
 
     function commit(tx) {
       transaction = null;
+      commitPanel(tx);
       const jobs = [], closing = [];
       for (const [lane, before] of tx.before) {
         const { spec, last } = lane;
@@ -624,7 +777,7 @@ const CanopyMotion = (() => {
         const dots = last?.dots ?? before.dots;
         const updated = changed(before, after);
         if (tx.touched.has(lane) || updated) lane.last = after;
-        if (mode === 'still') {
+        if (mode === 'still' || panelLane?.motion && lane.live === panelLane.rows) {
           if (lane.stage) closing.push(lane);
           continue;
         }
@@ -685,11 +838,12 @@ const CanopyMotion = (() => {
 
     return {
       lane(live, spec) { lanes.set(live, { live, surface: live.parentElement, spec, last: null, stage: null }); },
-      change, frame, finish,
+      change, frame, finish, later, panel,
       busy(sample) {
         const active = [...lanes.values()].filter(lane => lane.stage);
         const strip = sample ? active.find(({ spec }) => spec.name === 'strip')?.stage : null;
-        return { busy: active.length > 0 || timer !== null, ...(sample && {
+        return { busy: !!panelLane?.motion || active.length > 0 || timer !== null, ...(sample && {
+          panelEdge: panelLane?.motion ? panelEdge(panelLane.motion) : null,
           counts: { ...counts },
           stripLeavingWidths: strip ? [...strip.leavers.keys()].map(el => el.getBoundingClientRect().width) : [],
           sample: Object.fromEntries(active.map(({ spec, stage }) => {

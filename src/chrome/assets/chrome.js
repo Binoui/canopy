@@ -366,8 +366,19 @@ const rowView = CanopyColumnRows.mount({ esc, icon,
     return markedFav({ ...face, dot }, 16, face.live, files + foldDot);
   },
 });
+const presentColumn = motion.panel($('tree-column'), $('column-rows'));
+let cancelRailDwell;
 const column = CanopyColumn.mount($('tree-column'), {
-  icon, intent, rowView, patchChildren,
+  icon, rowView, patchChildren,
+  intent(kind, extra) {
+    if (kind !== 'rail-presence') return intent(kind, extra);
+    cancelRailDwell?.();
+    if (extra.inside) cancelRailDwell = motion.later('dwell', () => intent(kind, extra));
+    else {
+      cancelRailDwell = null;
+      intent(kind, extra);
+    }
+  },
   activate(id, options) {
     if (id !== current() || !options.keepFocus) activate(id, options);
   },
@@ -1842,6 +1853,10 @@ window.canopy = {
   pageScale(value) { S.pageScale = value; renderPageScale(); if (S.popover?.kind === 'settings') refreshPopover(); },
   layout(layout) {
     motion.frame({ tree: null }, () => {
+      if (S.layout?.column.session !== layout.column.session) {
+        cancelRailDwell?.();
+        cancelRailDwell = null;
+      }
       const restChanged = S.layout?.column.rest !== layout.column.rest;
       S.layout = layout;
       S.windowHeight = layout.window[3];
@@ -1852,7 +1867,7 @@ window.canopy = {
         style.setProperty(`--page-${key}`, `${layout.content[i]}px`);
       }
       strip.columnPlacement(layout.column);
-      column.present(S.frame?.column, layout.column);
+      presentColumn(layout, () => column.present(S.frame?.column, layout.column));
       if (restChanged && S.popover?.kind === 'settings') refreshPopover();
       tabPreview.position();
     });
@@ -1925,7 +1940,7 @@ window.canopy = {
       renderStart();
       renderPlaceholder();
       renderForest();
-      column.present(frame.column, S.layout?.column);
+      presentColumn(S.layout, () => column.present(frame.column, S.layout?.column));
       if (S.popover) refreshPopover();
       flushQueuedPulses();
       renderPaletteContext();
