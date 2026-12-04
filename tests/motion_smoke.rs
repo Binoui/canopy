@@ -705,7 +705,15 @@ fn main() -> Result<()> {
     )?;
     xdo(&["type", "--", &format!("{base}/gamma")])?;
     press("Return")?;
-    let opened = step(&ui, "open-tree", "document.querySelectorAll('#tab-row .tab').length === 3 && [...document.querySelectorAll('#tab-row .tab')].every(tab => tab.style.width) && motionSmoke.path(current()) === '/gamma'", false)?;
+    let opened = step(
+        &ui,
+        "open-tree",
+        "document.querySelectorAll('#tab-row .tab').length === 3
+          && [...document.querySelectorAll('#tab-row .tab')].every(tab => tab.style.width)
+          && motionSmoke.path(current()) === '/gamma'
+          && document.activeElement === document.body",
+        false,
+    )?;
     wait("gamma page loaded", || {
         !ui.pages.selected_page().native.is_loading()
     })?;
