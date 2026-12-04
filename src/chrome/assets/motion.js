@@ -563,7 +563,11 @@ const CanopyMotion = (() => {
     }
 
     function frame(cause, fn) {
-      if (transaction || reduced.matches) return fn();
+      if (reduced.matches) return fn();
+      if (transaction) {
+        if (cause.tree) transaction.cause = cause;
+        return fn();
+      }
       const tx = transaction = { cause, before: new Map(), touched: new Set() };
       for (const lane of lanes.values()) tx.before.set(lane, read(lane, true));
       try { return fn(); }
