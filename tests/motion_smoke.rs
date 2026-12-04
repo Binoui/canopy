@@ -235,6 +235,26 @@ fn main() -> Result<()> {
         "motionSmoke.path(current()) === '/middle'",
         false,
     )?;
+    if proof {
+        let idle = chrome(
+            &ui,
+            r#"(() => {
+            const counts = () => canopy.state({sampleMotion: true}).motion.counts;
+            const before = counts();
+            for (let frame = 0; frame < 10; frame++) {
+              canopy.strip(S.strip);
+              canopy.tabsFit(S.frame.tabFit);
+            }
+            const after = counts();
+            return {reads: after.layoutReads - before.layoutReads, writes: after.domWrites - before.domWrites};
+          })()"#,
+        )?;
+        ensure!(
+            idle["reads"] == 0 && idle["writes"] == 0,
+            "idle frames touched the motion DOM: {idle}"
+        );
+        println!("PASS ten unchanged frames, zero motion layout reads and DOM writes");
+    }
 
     page_click(&ui, "adjacent", "2")?;
     step(

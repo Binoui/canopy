@@ -321,17 +321,21 @@ reducedMotion.addEventListener('change', applyMotionPreference);
 applyMotionPreference();
 
 const motion = CanopyMotion.mount({ reduced: reducedMotion, dragging: () => !!nativeDrag, patch: patchInto });
+const bandBox = () => ({ w: S.layout?.window[2] ?? 0, h: 0 });
 const hasDot = face => face.state === 'queued' || face.state === 'kept';
 motion.lane($('strip-track'), {
-  name: 'strip', axis: 'x', swap: 'slide', reorder: 'reappear', governing: $('strip'), item: CanopyStrip.item,
+  name: 'strip', axis: 'x', swap: 'slide', reorder: 'reappear', box: bandBox, item: CanopyStrip.item,
+  transitions: '.strip-keep, .strip-tab',
   dots: () => new Set(Object.entries(S.strip?.pages ?? {}).filter(([, face]) => hasDot(face)).map(([id]) => id)),
 });
 motion.lane($('column-rows'), {
   name: 'rows', axis: 'y', swap: 'rise', travel: 'highlight', item: CanopyColumnRows.item,
+  box: () => ({ w: S.layout?.column.rect?.[2] ?? 0, h: S.layout?.column.rect?.[3] ?? 0 }),
   dots: () => new Set((S.frame?.column?.nodes ?? []).filter(node => hasDot(node.face)).map(node => node.id)),
 });
 motion.lane($('tab-row'), {
-  name: 'tabs', axis: 'x', reorder: 'slide', travel: 'mark', governing: $('tabs'), item: tabItem,
+  name: 'tabs', axis: 'x', reorder: 'slide', travel: 'mark', box: bandBox, item: tabItem,
+  geometryChanged: CanopyMotionPlan.tabGeometryChanged,
 });
 
 function playEntrance(el, name) {
