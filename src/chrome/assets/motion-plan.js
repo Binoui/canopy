@@ -11,6 +11,7 @@ const CanopyMotionPlan = (() => {
    * @property {boolean} [selected]
    * @property {boolean} [current]
    * @property {string} [width]
+   * @property {boolean} [unfitted]
    * @property {string} signature
    */
 
@@ -21,6 +22,7 @@ const CanopyMotionPlan = (() => {
    * @property {ItemFacts[]} items
    * @property {Set<string>} dots
    * @property {Set<string>} leavers
+   * @property {boolean} [placeholder]
    */
 
   /** @typedef {{tree: null|{direction: -1|0|1}}} Cause */
@@ -119,7 +121,10 @@ const CanopyMotionPlan = (() => {
     for (const item of after.items) {
       const { key } = item;
       const old = was.get(key);
-      if (item.hidden || old?.hidden) plan.items.set(key, { kind: 'instant' });
+      const replacesPlaceholder = !old && item.selected && before.placeholder && !after.placeholder;
+      if (item.hidden || old?.hidden || item.unfitted || old?.unfitted || replacesPlaceholder) {
+        plan.items.set(key, { kind: 'instant' });
+      }
       else if (staying.has(key)) plan.items.set(key, { kind: 'stay' });
       else if (before.leavers.has(key) && !old) plan.items.set(key, { kind: 'return' });
       else {

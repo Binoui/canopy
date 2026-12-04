@@ -65,6 +65,7 @@ const CanopyMotion = (() => {
       attrs: attrsOf(live),
       items: [...live.children].map(spec.item).filter(Boolean),
       dots: spec.dots?.() ?? new Set(),
+      placeholder: spec.placeholder ? !spec.placeholder.hidden : false,
     };
   }
 
@@ -675,11 +676,16 @@ const CanopyMotion = (() => {
         const active = [...lanes.values()].filter(lane => lane.stage);
         return { busy: active.length > 0 || timer !== null, ...(sample && {
           counts: { ...counts },
-          sample: Object.fromEntries(active.map(({ spec, stage }) => [spec.name,
-            [...stage.twin.children].filter(el => keyOf(el) && !stage.leavers.has(el)).map(el => {
-              const { x, y, width, height } = el.getBoundingClientRect();
-              return { key: keyOf(el), x, y, w: width, h: height };
-            })])),
+          sample: Object.fromEntries(active.map(({ spec, stage }) => {
+            const { twin, host } = stage;
+            const view = host.getBoundingClientRect();
+            const items = [...twin.children].filter(el => keyOf(el) && !stage.leavers.has(el)).map(el => {
+              const box = el.getBoundingClientRect();
+              const visibleWidth = covers(view, box) ? Math.min(view.right, box.right) - Math.max(view.left, box.left) : 0;
+              return { key: keyOf(el), x: box.x, y: box.y, w: box.width, h: box.height, visibleWidth };
+            });
+            return [spec.name, items];
+          })),
         }) };
       },
     };

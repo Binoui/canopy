@@ -150,6 +150,26 @@ fn dividers_counts_tabs_and_rows_enter_and_leave_and_hidden_tabs_switch_at_once(
 }
 
 #[test]
+fn an_unfitted_tab_and_the_new_tree_placeholder_replacement_appear_at_once() {
+    assert_eq!(
+        plan(
+            r#"(() => {
+              const placeholder = lane(['a'], {placeholder: true});
+              const real = lane(['a', ['b', null, {selected: true, width: '200px'}]]);
+              const unfitted = lane(['a', ['b', null, {selected: true, width: '', unfitted: true}]]);
+              return [
+                planList(tabs, placeholder, real, 'move').items.get('b').kind,
+                planList(tabs, lane(['a']), unfitted, 'move').items.get('b').kind,
+                planList(tabs, unfitted, real, 'move').items.get('b').kind,
+                planList(tabs, lane(['a']), real, 'move').items.get('b').kind,
+              ];
+            })()"#,
+        ),
+        json!(["instant", "instant", "instant", "enter"])
+    );
+}
+
+#[test]
 fn an_interrupted_exit_returns_and_dots_pop_only_on_gain() {
     assert_eq!(
         plan(

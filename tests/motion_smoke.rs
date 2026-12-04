@@ -67,6 +67,8 @@ fn install_probe(ui: &Ui) -> Result<()> {
           const norm = key => key?.replace(/[0-9A-HJKMNP-TV-Z]{26}/g, id => ids.get(id) ?? id) ?? null;
           const state = window.motionSmoke = {
             everBusy: false,
+            checkTabs: false,
+            tabGaps: [],
             path(id) { return norm(id); },
             read() {
               for (const [id, visit] of Object.entries(S.frame.visits)) ids.set(id, new URL(visit.url).pathname);
@@ -95,6 +97,14 @@ fn install_probe(ui: &Ui) -> Result<()> {
           };
           const tick = () => {
             state.everBusy ||= canopy.state().motion?.busy ?? false;
+            if (state.checkTabs) {
+              const tabs = canopy.state({sampleMotion: true}).motion?.sample?.tabs;
+              const live = children('tab-row').filter(tab => !tab.hidden);
+              const visible = tabs ? tabs.filter(tab => tab.visibleWidth >= 16).length
+                : live.filter(tab => width(tab) >= 16).length;
+              const open = S.frame.tabs.length;
+              if (visible < open) state.tabGaps.push({ visible, open });
+            }
             requestAnimationFrame(tick);
           };
           requestAnimationFrame(tick);
@@ -422,8 +432,25 @@ fn main() -> Result<()> {
         proof,
     )?;
 
-    go(&ui, &base, "gamma", None)?;
-    let opened = step(&ui, "open-tree", "document.querySelectorAll('#tab-row .tab').length === 3 && [...document.querySelectorAll('#tab-row .tab')].every(tab => tab.style.width) && motionSmoke.path(current()) === '/gamma'", proof)?;
+    chrome(&ui, "(motionSmoke.checkTabs = true)")?;
+    press("ctrl+t")?;
+    read_when(
+        &ui,
+        "new tree placeholder",
+        "!document.getElementById('new-tree-tab').hidden",
+    )?;
+    xdo(&["type", "--", &format!("{base}/gamma")])?;
+    press("Return")?;
+    let opened = step(&ui, "open-tree", "document.querySelectorAll('#tab-row .tab').length === 3 && [...document.querySelectorAll('#tab-row .tab')].every(tab => tab.style.width) && motionSmoke.path(current()) === '/gamma'", false)?;
+    wait("gamma page loaded", || {
+        !ui.pages.selected_page().native.is_loading()
+    })?;
+    pump(200);
+    let gaps = chrome(&ui, "(motionSmoke.checkTabs = false, motionSmoke.tabGaps)")?;
+    ensure!(
+        gaps == serde_json::json!([]),
+        "a new tree tab went missing: {gaps}"
+    );
     ensure!(
         before_open["digest"]["tabs"][0][1] != opened["digest"]["tabs"][0][1],
         "the existing tree tab must refit when a new one opens"

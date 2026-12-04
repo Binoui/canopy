@@ -304,10 +304,9 @@ function fitTabs() {
 
 function tabItem(el) {
   const width = el.style.width;
-  if (!width) return null;
   const selected = el.getAttribute('aria-selected') === 'true';
   return {
-    key: el.dataset.id, selected, hidden: el.hidden, width,
+    key: el.dataset.id, selected, hidden: el.hidden, width, unfitted: !width,
     signature: JSON.stringify([el.className, width, el.hidden, selected]),
   };
 }
@@ -335,7 +334,7 @@ motion.lane($('column-rows'), {
 });
 motion.lane($('tab-row'), {
   name: 'tabs', axis: 'x', reorder: 'slide', travel: 'mark', box: bandBox, item: tabItem,
-  geometryChanged: CanopyMotionPlan.tabGeometryChanged,
+  geometryChanged: CanopyMotionPlan.tabGeometryChanged, placeholder: $('new-tree-tab'),
 });
 
 function playEntrance(el, name) {
