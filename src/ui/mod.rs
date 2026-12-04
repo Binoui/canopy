@@ -231,9 +231,9 @@ impl Ui {
                     }
                     ui.chrome.loading(value);
                 }
-                PageEvent::Queued(child) => {
+                PageEvent::Queued { child, from } => {
                     ui.refresh();
-                    ui.chrome.queued(child);
+                    ui.chrome.queued(child, from);
                 }
                 PageEvent::Waiting {
                     parent,

@@ -4,7 +4,7 @@ pub(super) mod loading;
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{bail, Context, Result};
@@ -49,7 +49,42 @@ window.addEventListener('contextmenu', event => {
 ";
 /// Script message the helper posts, debounced, when the page scrolls.
 const SCROLLED: &str = "canopyScrolled";
-use super::{LoginEvent, PageEvent, Pages};
+use super::{ClickPoint, LoginEvent, PageEvent, Pages};
+
+struct Press {
+    at: Instant,
+    button: u32,
+    point: ClickPoint,
+}
+
+const PRESS_FRESH: Duration = Duration::from_secs(1);
+
+fn click_point(presses: &mut Vec<Press>, button: u32, now: Instant) -> Option<ClickPoint> {
+    let mut matching = presses.drain(..).filter(|press| {
+        button != 0 && press.button == button && now.duration_since(press.at) < PRESS_FRESH
+    });
+    let point = matching.next()?.point;
+    matching.next().is_none().then_some(point)
+}
+
+fn window_point(
+    event: &gtk::gdk::EventButton,
+    widget: &gtk::Widget,
+    pages: &Pages,
+) -> Option<ClickPoint> {
+    let mut window = event.window()?;
+    let page_window = widget.window()?;
+    let (mut x, mut y) = event.position();
+    while window != page_window {
+        (x, y) = window.coords_to_parent(x, y);
+        window = window.parent()?;
+    }
+    let content = pages.content_rect_for(widget);
+    Some(ClickPoint {
+        x: x + f64::from(content.x),
+        y: y + f64::from(content.y),
+    })
+}
 
 #[derive(Clone)]
 pub(super) struct CheckpointEntry {
@@ -151,7 +186,8 @@ struct NativeState {
     same_document_request: RefCell<Option<Url>>,
     /// When the person last clicked or pressed Enter in this page. A script route that
     /// follows soon after, as on YouTube, is a step of its own in the tree.
-    pressed: Cell<Option<std::time::Instant>>,
+    pressed: Cell<Option<Instant>>,
+    presses: RefCell<Vec<Press>>,
     /// The URL last handed to WebKit. A fresh view reports no URI when that load starts.
     issued: RefCell<Option<Url>>,
     /// WebKit history entries and the visit each one showed, oldest first. Returning to a
@@ -600,6 +636,7 @@ impl LivePage {
             foreground_generation: Cell::new(0),
             same_document_request: RefCell::new(None),
             pressed: Cell::new(None),
+            presses: RefCell::new(Vec::new()),
             issued: RefCell::new(None),
             history: RefCell::new(Vec::new()),
             history_document: Cell::new(0),
@@ -941,11 +978,23 @@ impl LivePage {
             let weak = Rc::downgrade(&state);
             signals.push((
                 widget.clone().upcast(),
-                widget.connect_button_press_event(move |_, event| {
-                    if event.button() == 1 && event.event_type() == gtk::gdk::EventType::ButtonPress
+                widget.connect_button_press_event(move |widget, event| {
+                    let button = event.button();
+                    if matches!(button, 1 | 2)
+                        && event.event_type() == gtk::gdk::EventType::ButtonPress
                     {
                         if let Some(state) = weak.upgrade() {
-                            state.pressed.set(Some(std::time::Instant::now()));
+                            let at = Instant::now();
+                            if button == 1 {
+                                state.pressed.set(Some(at));
+                            }
+                            let mut presses = state.presses.borrow_mut();
+                            presses.retain(|press| at.duration_since(press.at) < PRESS_FRESH);
+                            if let Some(point) = window_point(event, widget, &state.owner()) {
+                                presses.push(Press { at, button, point });
+                            } else {
+                                presses.clear();
+                            }
                         }
                     }
                     glib::Propagation::Proceed
@@ -1076,7 +1125,7 @@ impl LivePage {
                 let as_page: popup::AsPage = Rc::new(move |url| {
                     if let Some(state) = Pages::enter_native(&weak) {
                         if !state.is_background() {
-                            state.queue_child(url);
+                            state.queue_child(url, None);
                         }
                     }
                 });
@@ -2312,7 +2361,12 @@ impl NativeState {
         if background && action.navigation_type() == NavigationType::LinkClicked {
             decision.ignore();
             if action.is_user_gesture() {
-                self.queue_child(url);
+                let from = click_point(
+                    &mut self.presses.borrow_mut(),
+                    action.mouse_button(),
+                    Instant::now(),
+                );
+                self.queue_child(url, from);
             }
             return true;
         }
@@ -2426,7 +2480,7 @@ impl NativeState {
 
     /// Queues `url` as a waiting child of this page's document, the way a middle-clicked link
     /// is queued.
-    pub(super) fn queue_child(self: &Rc<Self>, url: Url) {
+    fn queue_child(self: &Rc<Self>, url: Url, from: Option<ClickPoint>) {
         let Some(ticket) = self.ticket() else {
             return;
         };
@@ -2444,7 +2498,7 @@ impl NativeState {
         match result {
             Ok(child) => {
                 self.owner().queue_background(child);
-                self.emit(PageEvent::Queued(child));
+                self.emit(PageEvent::Queued { child, from });
                 let queued_url = url.clone();
                 self.context(&url, move |state, context| {
                     if !state.valid(&ticket) {
@@ -3045,5 +3099,48 @@ mod checkpoint_tests {
         assert!(!valid_binding(&saved, &urls, 1, &[a.clone(), b, a]));
         saved.current = 3;
         assert!(!valid_binding(&saved, &urls, 3, &stored));
+    }
+}
+
+#[cfg(test)]
+mod press_tests {
+    use super::*;
+
+    const POINT: ClickPoint = ClickPoint { x: 412.5, y: 388.0 };
+
+    fn press(now: Instant, button: u32, age_ms: u64) -> Press {
+        Press {
+            at: now - Duration::from_millis(age_ms),
+            button,
+            point: POINT,
+        }
+    }
+
+    #[test]
+    fn fresh_press_is_claimed_only_once() {
+        let now = Instant::now();
+        let mut presses = vec![press(now, 2, 120)];
+        assert_eq!(click_point(&mut presses, 2, now), Some(POINT));
+        assert_eq!(click_point(&mut presses, 2, now), None);
+    }
+
+    #[test]
+    fn keyboard_wrong_button_and_stale_press_have_no_point() {
+        let now = Instant::now();
+        for (recorded, reported, age) in [(1, 0, 100), (1, 2, 100), (2, 2, 1000)] {
+            let mut presses = vec![press(now, recorded, age)];
+            assert_eq!(click_point(&mut presses, reported, now), None);
+            assert!(presses.is_empty());
+        }
+    }
+
+    #[test]
+    fn two_unclaimed_presses_are_ambiguous() {
+        let now = Instant::now();
+        let mut presses = vec![press(now, 2, 200), press(now, 2, 100)];
+        assert_eq!(click_point(&mut presses, 2, now), None);
+        assert!(presses.is_empty());
+        let mut presses = vec![press(now, 2, 1000), press(now, 2, 999)];
+        assert_eq!(click_point(&mut presses, 2, now), Some(POINT));
     }
 }

@@ -2071,6 +2071,7 @@ window.canopy = {
     if (['errors', 'settings'].includes(S.popover?.kind)) refreshPopover();
     if (S.popover?.kind === 'errors' && value.unread) post({ t: 'errors', action: 'read' });
   },
+  queued({ id }) { this.waiting(null, id); },
   waiting(text, id) {
     if (text == null) {
       queuedPulses.add(id);
