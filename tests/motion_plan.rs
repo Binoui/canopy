@@ -170,6 +170,22 @@ fn an_unfitted_tab_and_the_new_tree_placeholder_replacement_appear_at_once() {
 }
 
 #[test]
+fn the_live_tab_row_paints_until_the_placeholder_replacement_is_fitted() {
+    assert_eq!(
+        plan(
+            r#"(() => {
+              const start = lane(['a'], {placeholder: true});
+              const unfitted = lane(['a', ['b', null, {selected: true, unfitted: true}]]);
+              const fitted = lane(['a', ['b', null, {selected: true, width: '200px'}]]);
+              return [[start, unfitted], [unfitted, fitted], [start, fitted], [lane(['a']), fitted]]
+                .map(([before, after]) => policy({before, after, spec: tabs, cause}));
+            })()"#,
+        ),
+        json!(["still", "still", "still", "move"])
+    );
+}
+
+#[test]
 fn an_interrupted_exit_returns_and_dots_pop_only_on_gain() {
     assert_eq!(
         plan(

@@ -52,10 +52,13 @@ const CanopyMotionPlan = (() => {
     if (before.visible && after.visible && (box.w !== after.box.w || box.h !== after.box.h)) return 'still';
     if (cause.tree && spec.swap && after.visible) return 'swap';
     if (!before.visible || !after.visible) return 'still';
-    // The New tree placeholder refits the existing tabs while the start page schedules its first paint.
-    if (spec.travel === 'mark' && !after.items.some(item => item.selected)
-      && before.items.length === after.items.length
-      && before.items.every((item, index) => item.key === after.items[index].key)) return 'still';
+    if (spec.travel === 'mark') {
+      // Until the new tab is fitted, the live row can paint past its flex box.
+      const awaitingFit = facts => facts.items.some(item => item.selected && item.unfitted);
+      if (before.placeholder && !after.placeholder || awaitingFit(before) || awaitingFit(after)) return 'still';
+      if (!after.items.some(item => item.selected) && before.items.length === after.items.length
+        && before.items.every((item, index) => item.key === after.items[index].key)) return 'still';
+    }
     return 'move';
   }
 
@@ -124,8 +127,7 @@ const CanopyMotionPlan = (() => {
       const replacesPlaceholder = !old && item.selected && before.placeholder && !after.placeholder;
       if (item.hidden || old?.hidden || item.unfitted || old?.unfitted || replacesPlaceholder) {
         plan.items.set(key, { kind: 'instant' });
-      }
-      else if (staying.has(key)) plan.items.set(key, { kind: 'stay' });
+      } else if (staying.has(key)) plan.items.set(key, { kind: 'stay' });
       else if (before.leavers.has(key) && !old) plan.items.set(key, { kind: 'return' });
       else {
         const from = newBack.has(key) && [...oldBack].find(([k, gap]) => !now.has(k) && !morphed.has(k)
