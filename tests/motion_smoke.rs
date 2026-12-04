@@ -65,12 +65,15 @@ fn install_probe(ui: &Ui) -> Result<()> {
           const children = id => [...document.getElementById(id).children];
           const width = el => el.getBoundingClientRect().width;
           const norm = key => key?.replace(/[0-9A-HJKMNP-TV-Z]{26}/g, id => ids.get(id) ?? id) ?? null;
+          const column = document.getElementById('tree-column');
           const state = window.motionSmoke = {
             everBusy: false,
             checkTabs: false,
             leavingWidths: null,
             laterFollow: null,
             tabGaps: [],
+            crossings: [],
+            openings: [],
             path(id) { return norm(id); },
             read() {
               for (const [id, visit] of Object.entries(S.frame.visits)) ids.set(id, new URL(visit.url).pathname);
@@ -86,6 +89,10 @@ fn install_probe(ui: &Ui) -> Result<()> {
                     norm(active.closest('[data-column-row]')?.dataset.columnRow)],
                 },
                 busy: motion?.busy ?? false,
+                placement: S.layout.column.placement,
+                columnWidth: width(column),
+                panelEdge: motion?.panelEdge ?? null,
+                rowsDouble: !!motion?.sample.rows,
                 moving: motion?.sample?.strip?.some(item => {
                   const live = strip.find(el => el.dataset.key === item.key);
                   return live && Math.abs(width(live) - item.w) > 2;
@@ -98,10 +105,16 @@ fn install_probe(ui: &Ui) -> Result<()> {
                 clippedRow: motion?.sample?.rows?.some(item => item.clipped) ?? false,
                 stages: document.querySelectorAll('[data-motion-stage]').length,
                 residue: !!document.querySelector('[data-m-clip], [data-m-travel], .m-twin')
-                  || ['strip-track','column-rows','tab-row'].some(id => getComputedStyle(document.getElementById(id)).opacity !== '1'),
+                  || ['strip-track','column-rows','tree-column','tab-row'].some(id => getComputedStyle(document.getElementById(id)).opacity !== '1'),
               };
             },
           };
+          for (const type of ['pointerenter', 'pointerleave']) {
+            column.addEventListener(type, () => state.crossings.push([type, performance.now()]));
+          }
+          new MutationObserver(() => {
+            if (column.dataset.placement === 'railOverlay') state.openings.push(performance.now());
+          }).observe(column, {attributes: true, attributeFilter: ['data-placement']});
           const tick = () => {
             state.everBusy ||= canopy.state().motion?.busy ?? false;
             if (state.leavingWidths) {
@@ -291,6 +304,133 @@ fn follow_past_moving_later(ui: &Ui, base: &str) -> Result<()> {
         "the Later leavers never reached zero width before handoff: {samples}"
     );
     println!("PASS following past a moving Later collapses its old slot before handoff");
+    Ok(())
+}
+
+fn column_rest(ui: &Ui, rest: &str) -> Result<()> {
+    click_chrome(ui, "#settings-button")?;
+    let button = format!("[data-column-rest='{rest}']");
+    wait("Column settings", || visible(ui, &button))?;
+    click_chrome(ui, &button)?;
+    read_when(ui, rest, &format!("S.layout.column.rest === '{rest}'"))?;
+    key("Escape")?;
+    wait("Settings closed", || !visible(ui, "#popover"))?;
+    landed(ui, rest)?;
+    Ok(())
+}
+
+fn rail(ui: &Ui, proof: bool) -> Result<()> {
+    column_rest(ui, "rail")?;
+    let (x, y) = page_point(ui, 22, 153)?;
+    let (outside_x, outside_y) = page_point(ui, 22, 85)?;
+    let (x_arg, y_arg) = (x.to_string(), y.to_string());
+    let (outside_x_arg, outside_y_arg) = (outside_x.to_string(), outside_y.to_string());
+    move_to(outside_x, outside_y)?;
+    if proof {
+        chrome(
+            ui,
+            "(motionSmoke.crossings = [], motionSmoke.openings = [], true)",
+        )?;
+        xdo(&[
+            "mousemove",
+            "--sync",
+            &x_arg,
+            &y_arg,
+            "sleep",
+            "0.025",
+            "mousemove",
+            "--sync",
+            &outside_x_arg,
+            &outside_y_arg,
+        ])?;
+        pump(150);
+        ensure!(
+            chrome(
+                ui,
+                r#"(() => {
+              const [enter, leave] = motionSmoke.crossings;
+              return enter?.[0] === 'pointerenter' && leave?.[0] === 'pointerleave'
+                && leave[1] - enter[1] < CanopyMotionPlan.TIMINGS.dwell
+                && S.layout.column.placement === 'rail' && motionSmoke.openings.length === 0;
+            })()"#
+            )? == true,
+            "crossing the rail opened it or did not complete inside the dwell",
+        );
+    }
+
+    chrome(ui, "(motionSmoke.crossings = [], motionSmoke.openings = [], motionSmoke.everBusy = false, true)")?;
+    move_to(x, y)?;
+    let opened = read_when(ui, "rail hover opens", "state.placement === 'railOverlay'")?;
+    let elapsed = chrome(ui, "motionSmoke.openings[0] - motionSmoke.crossings[0][1]")?
+        .as_f64()
+        .context("rail hover to open time")?;
+    ensure!(
+        opened["columnWidth"] == 264,
+        "the live column must open at once: {opened}"
+    );
+    ensure!(
+        opened["busy"] == proof
+            && opened["panelEdge"].is_number() == proof
+            && opened["rowsDouble"] == false,
+        "unexpected unfold stage: {opened}"
+    );
+    ensure!(
+        if proof {
+            elapsed >= 90.0
+        } else {
+            elapsed < 90.0
+        },
+        "hover took {elapsed:.1} ms with motion enabled = {proof}",
+    );
+    landed(ui, "rail hover")?;
+    move_to(outside_x, outside_y)?;
+    let folded = read_when(ui, "rail leave folds", "state.placement === 'rail'")?;
+    ensure!(
+        folded["columnWidth"] == 44 && folded["panelEdge"].is_number() == proof,
+        "live rail must take its final width in the fold's first poll: {folded}",
+    );
+    landed(ui, "rail fold")?;
+
+    key("ctrl+shift+e")?;
+    let shortcut = read_when(
+        ui,
+        "shortcut opens rail without hovering",
+        "state.placement === 'railOverlay'",
+    )?;
+    ensure!(
+        shortcut["columnWidth"] == 264 && shortcut["panelEdge"].is_number() == proof,
+        "unexpected shortcut handover: {shortcut}",
+    );
+    landed(ui, "rail shortcut")?;
+    key("Escape")?;
+    read_when(ui, "shortcut rail closes", "state.placement === 'rail'")?;
+    landed(ui, "shortcut rail closes")?;
+
+    column_rest(ui, "hidden")?;
+    let (x, y) = chrome_point(ui, "#column-toggle")?;
+    move_to(x, y)?;
+    xdo(&["click", "1"])?;
+    let hidden = read_when(
+        ui,
+        "Hidden button opens",
+        "state.placement === 'hiddenOverlay'",
+    )?;
+    ensure!(
+        hidden["columnWidth"] == 264 && hidden["panelEdge"].is_number() == proof,
+        "unexpected Hidden unfold: {hidden}",
+    );
+    landed(ui, "Hidden opens")?;
+    key("Escape")?;
+    let hidden = read_when(ui, "Hidden closes", "state.placement === 'hidden'")?;
+    ensure!(
+        hidden["columnWidth"] == 0 && hidden["panelEdge"].is_null(),
+        "Hidden must close at once: {hidden}"
+    );
+    ensure!(
+        chrome(ui, "motionSmoke.everBusy")? == proof,
+        "unexpected rail motion activity for GTK preference"
+    );
+    println!("PASS rail hover in {elapsed:.1} ms, fold at final live width, shortcut and Hidden (motion enabled = {proof})");
     Ok(())
 }
 
@@ -614,7 +754,9 @@ fn main() -> Result<()> {
         chrome(&ui, "motionSmoke.everBusy")? == proof,
         "unexpected motion activity for GTK preference"
     );
+    rail(&ui, proof)?;
     if proof {
+        column_rest(&ui, "open")?;
         press("alt+Left")?;
         read_when(
             &ui,
