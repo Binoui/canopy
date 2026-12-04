@@ -89,6 +89,7 @@ fn install_probe(ui: &Ui) -> Result<()> {
                   return live && Math.abs(width(live) - item.w) > 2;
                 }) ?? false,
                 stripBoxesFit: motion?.sample?.strip?.every(item => item.w <= 350 && item.h <= 36) ?? true,
+                clippedRow: motion?.sample?.rows?.some(item => item.clipped) ?? false,
                 stages: document.querySelectorAll('[data-motion-stage]').length,
                 residue: !!document.querySelector('[data-m-clip], [data-m-travel], .m-twin')
                   || ['strip-track','column-rows','tab-row'].some(id => getComputedStyle(document.getElementById(id)).opacity !== '1'),
@@ -403,12 +404,18 @@ fn main() -> Result<()> {
     println!("DIGEST put-away {}", repeat["digest"]);
 
     click(&ui, ".column-row [data-column-away]")?;
-    step(
+    let reveal = step(
         &ui,
         "reveal-away",
         &format!("!!document.querySelector(\"[data-column-row='{side}']\")"),
         proof,
     )?;
+    if proof {
+        ensure!(
+            reveal["clippedRow"] == true,
+            "the growing column row must clip its content"
+        );
+    }
     hover_chrome(&ui, ".strip-later .strip-page")?;
     click(&ui, ".strip-later .strip-cross")?;
     step(

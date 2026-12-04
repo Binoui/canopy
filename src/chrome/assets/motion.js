@@ -30,7 +30,7 @@ const CanopyMotion = (() => {
       * { pointer-events: none !important; }
       .m-context { display: contents !important; }
       .m-twin { position: absolute !important; left: 0; top: 0; margin: 0 !important; flex: none !important; }
-      [data-m-clip] { overflow: clip; }
+      [data-m-clip] { overflow: hidden; }
       .m-twin, [data-m-clip] { opacity: var(--motion-opacity, 1); }
       .m-travel { position: absolute; top: 0; left: 0; }
       .m-travel.mark { background: var(--green); border-radius: 2px; }
@@ -681,8 +681,10 @@ const CanopyMotion = (() => {
             const view = host.getBoundingClientRect();
             const items = [...twin.children].filter(el => keyOf(el) && !stage.leavers.has(el)).map(el => {
               const box = el.getBoundingClientRect();
+              const clipped = spec.axis === 'y' && getComputedStyle(el).overflowY === 'hidden'
+                && [...el.children].some(child => child.getBoundingClientRect().height > box.height);
               const visibleWidth = covers(view, box) ? Math.min(view.right, box.right) - Math.max(view.left, box.left) : 0;
-              return { key: keyOf(el), x: box.x, y: box.y, w: box.width, h: box.height, visibleWidth };
+              return { key: keyOf(el), x: box.x, y: box.y, w: box.width, h: box.height, visibleWidth, clipped };
             });
             return [spec.name, items];
           })),
