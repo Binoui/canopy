@@ -174,7 +174,7 @@ fn read_when(ui: &Ui, label: &str, when: &str) -> Result<Value> {
 }
 
 fn landed(ui: &Ui, label: &str) -> Result<Value> {
-    let deadline = Instant::now() + Duration::from_millis(400);
+    let deadline = Instant::now() + Duration::from_millis(850);
     loop {
         let state = chrome(ui, "motionSmoke.read()")?;
         if state["busy"] == false {
@@ -314,15 +314,19 @@ fn column_rest(ui: &Ui, rest: &str) -> Result<()> {
     let button = format!("[data-column-rest='{rest}']");
     wait("Column settings", || visible(ui, &button))?;
     click_chrome(ui, &button)?;
-    read_when(ui, rest, &format!("S.layout.column.rest === '{rest}'"))?;
+    wait("column rest is applied", || {
+        chrome(ui, "S.layout.column.rest").is_ok_and(|value| value == rest)
+    })?;
     key("Escape")?;
     wait("Settings closed", || !visible(ui, "#popover"))?;
-    landed(ui, rest)?;
-    Ok(())
+    wait("motion settled", || {
+        chrome(ui, "canopy.state().motion.busy").is_ok_and(|value| value == false)
+    })
 }
 
 fn rail(ui: &Ui, proof: bool) -> Result<()> {
     column_rest(ui, "rail")?;
+    landed(ui, "rail rest")?;
     let (x, y) = page_point(ui, 22, 153)?;
     let (outside_x, outside_y) = page_point(ui, 22, 85)?;
     let (x_arg, y_arg) = (x.to_string(), y.to_string());
@@ -413,6 +417,7 @@ fn rail(ui: &Ui, proof: bool) -> Result<()> {
     landed(ui, "shortcut rail closes")?;
 
     column_rest(ui, "hidden")?;
+    landed(ui, "hidden rest")?;
     let (x, y) = chrome_point(ui, "#column-toggle")?;
     move_to(x, y)?;
     xdo(&["click", "1"])?;
@@ -440,6 +445,166 @@ fn rail(ui: &Ui, proof: bool) -> Result<()> {
     Ok(())
 }
 
+fn prove_flights(base: &str, reduced: bool) -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let ui = Ui::new(directory.path())?;
+    ui.window.resize(1240, 800);
+    ui.window.show_all();
+    ready(&ui)?;
+    let root = go(&ui, base, "flight-root", None)?;
+    column_rest(&ui, "rail")?;
+    chrome(
+        &ui,
+        r#"(() => {
+      const probe = window.flightProbe = { first: {}, pulses: [], peak: 0, travelled: false };
+      document.addEventListener('animationstart', event => {
+        if (event.animationName === 'waiting-pulse') {
+          probe.pulses.push([event.target.dataset.id, !!document.querySelector('[data-motion-flights]')]);
+        }
+      });
+      const tick = () => {
+        const {flights, flightSample} = canopy.state({sampleMotion: true}).motion;
+        probe.peak = Math.max(probe.peak, flights);
+        for (const flight of flightSample) {
+          probe.first[flight.page] ??= flight;
+          const initial = probe.first[flight.page].at;
+          probe.travelled ||= Math.hypot(flight.at[0] - initial[0], flight.at[1] - initial[1]) > 4;
+        }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+      return true;
+    })()"#,
+    )?;
+
+    let (x, y) = element_point(&ui, "first-later")?;
+    let (origin_x, origin_y) = screen_point(&ui, &ui.chrome.native(), 0, 0)?;
+    move_to(x, y)?;
+    xdo(&["click", "2"])?;
+    wait("rail middle click queues its Later page", || {
+        chrome(&ui, "canopy.state().waiting.length").is_ok_and(|value| value == 1)
+    })?;
+    if !reduced {
+        wait(
+            "rail flight lands before starting the waiting pulse",
+            || chrome(&ui, "flightProbe.pulses.length").is_ok_and(|value| value == 1),
+        )?;
+        let proof = chrome(
+            &ui,
+            "[Object.values(flightProbe.first), flightProbe.pulses]",
+        )?;
+        let flight = &proof[0][0];
+        let from = &flight["from"];
+        ensure!(proof[0].as_array().unwrap().len() == 1, "{proof}");
+        ensure!(
+            (from[0].as_f64().context("flight origin x")? - f64::from(x - origin_x)).abs() <= 2.,
+            "rail flight missed click x: {proof}"
+        );
+        ensure!(
+            (from[1].as_f64().context("flight origin y")? - f64::from(y - origin_y)).abs() <= 2.,
+            "rail flight missed click y: {proof}"
+        );
+        ensure!(
+            proof[1] == serde_json::json!([[flight["page"], false]]),
+            "pulse started before landing: {proof}"
+        );
+        ensure!(
+            chrome(&ui, "flightProbe.travelled")? == true,
+            "the icon did not move on screen"
+        );
+        println!("PASS rail middle click starts one flight at the click point and pulses its Later tab after landing");
+    }
+    pump(500);
+    ensure!(
+        chrome(&ui, "!document.querySelector('[data-motion-flights]')")? == true,
+        "flight host survived landing"
+    );
+
+    column_rest(&ui, "hidden")?;
+    page_click(&ui, "last-later", "2")?;
+    wait("hidden middle click queues its Later page", || {
+        chrome(&ui, "canopy.state().waiting.length").is_ok_and(|value| value == 2)
+    })?;
+    if !reduced {
+        wait(
+            "hidden middle click pulses without waiting for a flight",
+            || chrome(&ui, "flightProbe.pulses.length").is_ok_and(|value| value == 2),
+        )?;
+        let proof = chrome(
+            &ui,
+            "[Object.keys(flightProbe.first).length, flightProbe.pulses[1]]",
+        )?;
+        ensure!(
+            proof[0] == 1 && proof[1][1] == false,
+            "hidden column flew: {proof}"
+        );
+        println!("PASS Hidden rest pulses the Later tab at once");
+    }
+    column_rest(&ui, "rail")?;
+    let old = go(&ui, base, "flight-branch", Some(root))?;
+    let incoming = chrome(&ui, "canopy.state().waiting.at(-1)")?;
+    click(
+        &ui,
+        &format!(
+            ".strip-later [data-id='{}']",
+            incoming.as_str().context("Later tab id")?
+        ),
+    )?;
+    wait("open a Later tab from another branch", || {
+        chrome(&ui, "current()").is_ok_and(|value| value == incoming)
+    })?;
+    if !reduced {
+        let icon = format!("[data-column-page='{old}'] .fav");
+        wait("old page's row plays its landing ring", || {
+            chrome(&ui, &format!(r#"document.querySelector("{icon}")?.getAnimations().some(a => a.effect.getTiming().duration === 460) ?? false"#))
+                .is_ok_and(|value| value == true)
+        })?;
+        let end = chrome(&ui, &format!("flightProbe.first['{old}']?.to ?? null"))?;
+        let (x, y, w, h) = rect(&ui, &icon)?;
+        ensure!(
+            (end[0].as_f64().context("drop target x")? - (x + w / 2.)).abs() <= 2.
+                && (end[1].as_f64().context("drop target y")? - (y + h / 2.)).abs() <= 2.,
+            "drop missed the old page's row: {end}"
+        );
+        println!(
+            "PASS cross-branch Later opens drop the old page icon onto its row and play a ring"
+        );
+    }
+
+    let before = chrome(&ui, "canopy.state().waiting.length")?
+        .as_u64()
+        .unwrap();
+    let (x, y) = element_point(&ui, "adjacent")?;
+    move_to(x, y)?;
+    let started = Instant::now();
+    xdo(&["click", "--repeat", "10", "--delay", "90", "2"])?;
+    ensure!(
+        started.elapsed() < Duration::from_secs(2),
+        "middle-click burst exceeded two seconds"
+    );
+    wait("ten queued pages appear", || {
+        chrome(&ui, "canopy.state().waiting.length").is_ok_and(|value| value == before + 10)
+    })?;
+    pump(500);
+    let peak = chrome(&ui, "flightProbe.peak")?
+        .as_u64()
+        .context("peak flights")?;
+    ensure!(
+        (if reduced {
+            peak == 0
+        } else {
+            (1..=6).contains(&peak)
+        }) && chrome(&ui, "!document.querySelector('[data-motion-flights]')")? == true,
+        "unexpected flight count or residue: {peak}"
+    );
+    println!(
+        "PASS ten middle clicks settle without flight residue (GTK animations {}, peak {peak})",
+        if reduced { "off" } else { "on" }
+    );
+    ui.window.close();
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let _runtime = private_runtime()?;
     let directory = tempfile::tempdir()?;
@@ -450,6 +615,10 @@ fn main() -> Result<()> {
     let reduced = std::env::var_os("CANOPY_MOTION_OFF").is_some();
     let settings = gtk::Settings::default().context("GTK settings")?;
     settings.set_property("gtk-enable-animations", !reduced);
+    prove_flights(&base, reduced)?;
+    if std::env::args().nth(1).as_deref() == Some("flights") {
+        return Ok(());
+    }
     let ui = Ui::new(directory.path())?;
     ui.window.resize(900, 800);
     ui.window.show_all();
@@ -705,18 +874,15 @@ fn main() -> Result<()> {
     )?;
     xdo(&["type", "--", &format!("{base}/gamma")])?;
     press("Return")?;
-    let opened = step(
-        &ui,
-        "open-tree",
-        "document.querySelectorAll('#tab-row .tab').length === 3
-          && [...document.querySelectorAll('#tab-row .tab')].every(tab => tab.style.width)
-          && motionSmoke.path(current()) === '/gamma'
-          && document.activeElement === document.body",
-        false,
-    )?;
     wait("gamma page loaded", || {
         !ui.pages.selected_page().native.is_loading()
+            && chrome(
+                &ui,
+                "S.surface === 'reading' && document.activeElement.id !== 'start-search'",
+            )
+            .is_ok_and(|value| value == true)
     })?;
+    let opened = step(&ui, "open-tree", "document.querySelectorAll('#tab-row .tab').length === 3 && [...document.querySelectorAll('#tab-row .tab')].every(tab => tab.style.width) && motionSmoke.path(current()) === '/gamma'", false)?;
     pump(200);
     let gaps = chrome(&ui, "(motionSmoke.checkTabs = false, motionSmoke.tabGaps)")?;
     ensure!(

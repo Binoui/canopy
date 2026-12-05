@@ -1,7 +1,7 @@
 'use strict';
 
 const CanopyMotion = (() => {
-  const { TIMINGS, policy, planPanel, planList, hostRules } = CanopyMotionPlan;
+  const { TIMINGS, policy, planPanel, planList, hostRules, planFlights, canFly } = CanopyMotionPlan;
   const noTree = { tree: null };
   // Sampled by tests. A patch or a group of related writes is one mutation batch.
   const counts = { layoutReads: 0, domWrites: 0 };
@@ -33,6 +33,11 @@ const CanopyMotion = (() => {
       .m-twin { position: absolute !important; left: 0; top: 0; margin: 0 !important; flex: none !important; }
       [data-m-clip] { overflow: hidden; }
       .m-twin, [data-m-clip] { opacity: var(--motion-opacity, 1); }
+      .m-flight {
+        position: absolute; top: 0; left: 0;
+        display: grid; place-items: center;
+        offset-rotate: 0deg; offset-anchor: center;
+      }
       .m-travel { position: absolute; top: 0; left: 0; }
       .m-travel.mark { background: var(--green); border-radius: 2px; }
       .m-travel.highlight { background: var(--green-soft); border-radius: 6px; }
@@ -544,14 +549,225 @@ const CanopyMotion = (() => {
     return new Map([...icons].map(([key, icon]) => [key, rectOf(icon).left]));
   }
 
-  function mount({ reduced, dragging, patch: patchInto }) {
+  const center = box => [box.x + box.width / 2, box.y + box.height / 2];
+
+  function visibleIcon(el, clip) {
+    if (!el?.isConnected) return null;
+    const rect = rectOf(el);
+    if (!rect.width || !rect.height) return null;
+    const [x, y] = center(rect);
+    if (x < clip.left || x >= clip.right || y < clip.top || y >= clip.bottom) return null;
+    return rect;
+  }
+
+  function flightPath([x, y], [endX, endY]) {
+    const dx = endX - x, dy = endY - y;
+    const bend = Math.min(0.18, 30 / (Math.hypot(dx, dy) || 1));
+    return `path("M ${x} ${y} Q ${x + dx / 2 - dy * bend} ${y + dy / 2 + dx * bend} ${endX} ${endY}")`;
+  }
+
+  function flightLayer({ sheet, reduced, modal, viewport, schedule }) {
+    const active = new Set();
+    const rings = new Map();
+    let layer = null;
+
+    function positioned(target, clip) {
+      const [width, height] = viewport();
+      if (!target?.isConnected || !clip?.isConnected) return null;
+      const rect = visibleIcon(target, rectOf(clip));
+      const [x, y] = rect ? center(rect) : [-1, -1];
+      return x >= 0 && x < width && y >= 0 && y < height ? [x, y] : null;
+    }
+
+    function playFlight(flight, from, to, duration) {
+      counts.domWrites++;
+      flight.to = to;
+      flight.carrier.style.offsetPath = flightPath(from, to);
+      const lead = Math.min(duration, Math.max(0, flight.leadsUntil - performance.now()));
+      const frames = [{ offsetDistance: '0%', easing: lead ? 'linear' : TIMINGS.move }];
+      if (lead && lead < duration) {
+        const distance = Math.hypot(to[0] - from[0], to[1] - from[1]);
+        const fraction = Math.min(1, TIMINGS.flyLeadPixels / distance);
+        frames.push({ offsetDistance: fraction * 100 + '%', offset: lead / duration, easing: TIMINGS.flightEase });
+      }
+      frames.push({ offsetDistance: '100%' });
+      flight.run = flight.carrier.animate(frames, { duration, fill: 'both' });
+    }
+
+    function remove(flight) {
+      counts.domWrites++;
+      active.delete(flight);
+      flight.carrier.remove();
+      flight.run.cancel();
+      if (!active.size) {
+        layer.listeners.abort();
+        layer.host.remove();
+        layer = null;
+      }
+    }
+
+    function retarget() {
+      for (const flight of active) {
+        const to = positioned(flight.target(), flight.clip);
+        if (!to) {
+          remove(flight);
+          continue;
+        }
+        const duration = remaining(flight.run);
+        if (!duration || to.every((value, i) => value === flight.to[i])) continue;
+        const from = center(rectOf(flight.carrier));
+        flight.run.cancel();
+        playFlight(flight, from, to, duration);
+      }
+    }
+
+    function start({ from, page, icon, target, clip, land, fallback }) {
+      if (!canFly({ reduced: reduced.matches, modal: modal(), from, viewport: viewport(), inFlight: active.size })
+        || !icon) {
+        fallback?.();
+        return;
+      }
+      const to = positioned(target(), clip);
+      if (!to) {
+        fallback?.();
+        return;
+      }
+
+      counts.domWrites++;
+      if (!layer) {
+        const host = document.createElement('div');
+        host.dataset.motionFlights = '';
+        host.inert = true;
+        host.setAttribute('aria-hidden', 'true');
+        host.className = document.documentElement.className;
+        Object.assign(host.style, { inset: '0', zIndex: '2147483647' });
+        const root = host.attachShadow({ mode: 'closed' });
+        document.body.append(host);
+        root.adoptedStyleSheets = [sheet];
+        const listeners = new AbortController();
+        window.addEventListener('scroll', retarget, { capture: true, signal: listeners.signal });
+        layer = { host, root, listeners };
+      }
+      const carrier = document.createElement('i');
+      carrier.className = 'm-flight';
+      carrier.append(icon.cloneNode(true));
+      layer.root.append(carrier);
+      const flight = { carrier, from, page, target, clip, land, fallback, leadsUntil: performance.now() + TIMINGS.flyLead };
+      active.add(flight);
+      playFlight(flight, from, to, TIMINGS.fly);
+      schedule(TIMINGS.fly);
+    }
+
+    function ring(el) {
+      counts.domWrites++;
+      rings.get(el)?.cancel();
+      const effect = el.animate([
+        { boxShadow: '0 0 0 1px var(--green)' },
+        { boxShadow: '0 0 0 5px transparent' },
+      ], { duration: TIMINGS.ring, easing: TIMINGS.move });
+      rings.set(el, effect);
+    }
+
+    function settle() {
+      let latest = 0;
+      for (const flight of active) {
+        const end = remaining(flight.run);
+        latest = Math.max(latest, end);
+        if (end) continue;
+        const target = flight.target();
+        remove(flight);
+        if (positioned(target, flight.clip)) flight.land?.(target);
+      }
+      for (const [el, effect] of rings) {
+        const end = remaining(effect);
+        latest = Math.max(latest, end);
+        if (!end) { effect.cancel(); rings.delete(el); }
+      }
+      return latest;
+    }
+
+    function finish() {
+      for (const flight of active) {
+        remove(flight);
+        flight.fallback?.();
+      }
+      for (const effect of rings.values()) effect.cancel();
+      rings.clear();
+    }
+
+    return {
+      start, ring, retarget, settle, finish,
+      sample: () => Array.from(active, ({ from, to, page, carrier }) =>
+        ({ from, to, page, at: center(carrier.getBoundingClientRect()) })),
+    };
+  }
+
+  function prepareFlights(jobs, rowLane, cause) {
+    const job = jobs.find(({ lane }) => lane.spec.name === 'strip');
+    if (!job || cause.tree || job.plan.policy !== 'move') return [];
+    const { before, after, plan, lane } = job;
+    const { twin, leavers } = lane.stage;
+    const origins = new Map(), icons = new Map();
+    const candidates = new Set(before.items.filter(({ key, role, page }) => page &&
+      (plan.movers.has(key) || plan.items.get(key)?.kind === 'leave'
+        && (role === 'current' || role === 'later' && before.dots.has(page)))).map(item => item.key));
+    if (!candidates.size) return [];
+    const clip = rectOf(lane.stage.host);
+    for (const el of twin.children) {
+      const key = keyOf(el);
+      if (!candidates.has(key) || leavers.has(el)) continue;
+      const icon = el.querySelector('.fav');
+      const box = visibleIcon(icon, clip);
+      if (!box || !covers(rectOf(el), box)) continue;
+      origins.set(key, box);
+      icons.set(box, icon.cloneNode(true));
+    }
+    const rows = rowLane && facts(rowLane);
+    return planFlights({ strip: { before, after, plan, origins }, rows }, cause)
+      .map(flight => ({ ...flight, icon: icons.get(flight.from) }));
+  }
+
+  function mount({ reduced, dragging, modal, viewport, patch: patchInto }) {
     const lanes = new Map();
     const livePops = new Map();
     const waits = new Set();
     const sheet = styles();
     let panelLane = null;
     let transaction = null;
-    let timer = null;
+    let timer = null, settlesAt = Infinity;
+    const flights = flightLayer({ sheet, reduced, modal, viewport, schedule: scheduleSettle });
+
+    function scheduleSettle(delay) {
+      const at = performance.now() + delay;
+      if (at >= settlesAt) return;
+      clearTimeout(timer);
+      settlesAt = at;
+      timer = setTimeout(settle, Math.ceil(delay));
+    }
+
+    function laneNamed(name) {
+      return [...lanes.values()].find(lane => lane.spec.name === name);
+    }
+
+    function playFlights(plans) {
+      for (const { page, from, to, icon, land } of plans) {
+        const lane = laneNamed(to.lane);
+        const target = () => {
+          const el = [...lane.live.children].find(child => {
+            const item = lane.spec.item(child);
+            return item && item.page === page && item.key === to.key;
+          });
+          return el?.querySelector('.fav');
+        };
+        flights.start({ from: center(from), page, icon, target, clip: lane.live,
+          land: land === 'ring' ? flights.ring : null });
+      }
+    }
+
+    function fly({ from, page, icon, target, land }) {
+      const clip = laneNamed('strip').live;
+      flights.start({ from, page, icon, target, clip, land, fallback: land });
+    }
 
     function patch(twin, fresh) {
       counts.domWrites++;
@@ -568,7 +784,8 @@ const CanopyMotion = (() => {
       const scheduled = timer !== null;
       clearTimeout(timer);
       timer = null;
-      let latest = 0;
+      settlesAt = Infinity;
+      let latest = flights.settle();
       for (const lane of lanes.values()) {
         const { stage, live, spec } = lane;
         if (stage) {
@@ -590,13 +807,15 @@ const CanopyMotion = (() => {
         if (!end) { run.cancel(); livePops.delete(el); }
         latest = Math.max(latest, end);
       }
-      if (latest) timer = setTimeout(settle, Math.ceil(latest));
+      if (latest) scheduleSettle(latest);
     }
 
     function finish() {
       clearTimeout(timer);
       timer = null;
       finishPanel();
+      settlesAt = Infinity;
+      flights.finish();
       for (const lane of lanes.values()) {
         closeLane(lane);
         for (const run of ringTransitions(lane.live, lane.spec.transitions)) run.cancel();
@@ -607,7 +826,7 @@ const CanopyMotion = (() => {
 
     let width = window.innerWidth;
     window.addEventListener('resize', () => {
-      if (width === window.innerWidth) return;
+      if (width === window.innerWidth) { flights.retarget(); return; }
       width = window.innerWidth;
       finish();
     });
@@ -772,6 +991,7 @@ const CanopyMotion = (() => {
       transaction = null;
       commitPanel(tx);
       const jobs = [], closing = [];
+      let retarget = false;
       for (const [lane, before] of tx.before) {
         const { spec, last } = lane;
         if (!tx.touched.has(lane) && !last) continue;
@@ -780,6 +1000,9 @@ const CanopyMotion = (() => {
           before, after, box: last?.box, spec, cause: tx.cause });
         const dots = last?.dots ?? before.dots;
         const updated = changed(before, after);
+        if (spec.name === 'strip' || spec.name === 'rows') {
+          retarget ||= updated || last?.box.w !== after.box.w || last?.box.h !== after.box.h;
+        }
         if (tx.touched.has(lane) || updated) lane.last = after;
         if (mode === 'still' || panelLane?.motion && lane.live === panelLane.rows) {
           if (lane.stage) closing.push(lane);
@@ -799,6 +1022,7 @@ const CanopyMotion = (() => {
         job.endOnly = opened && plan.policy === 'swap' && (!before.visible || lane.spec.swap !== 'slide');
         if (opened) openLane(lane, job.endOnly ? after : before, view, sheet, job.endOnly);
       }
+      const plans = prepareFlights(jobs, laneNamed('rows'), tx.cause);
       const plays = jobs.map(({ lane, before, after, view, plan, opened, endOnly }) => plan.policy === 'swap'
         ? prepareSwap(lane, before, after, view, plan.direction, opened, endOnly)
         : prepareMove(lane, before, after, view, plan, patch, popping, opened));
@@ -808,7 +1032,9 @@ const CanopyMotion = (() => {
         scrollTwin(lane.stage, view.scroll);
         mirrorMarks(lane);
       }
-      if (jobs.length && timer === null) timer = setTimeout(settle, TIMINGS.pop);
+      if (retarget) flights.retarget();
+      playFlights(plans);
+      if (jobs.length) scheduleSettle(TIMINGS.pop);
     }
 
     function frame(cause, fn) {
@@ -842,12 +1068,15 @@ const CanopyMotion = (() => {
 
     return {
       lane(live, spec) { lanes.set(live, { live, surface: live.parentElement, spec, last: null, stage: null }); },
-      change, frame, finish, later, panel,
+      change, frame, finish, later, panel, fly,
       busy(sample) {
         const active = [...lanes.values()].filter(lane => lane.stage);
         const strip = sample ? active.find(({ spec }) => spec.name === 'strip')?.stage : null;
+        const flightSample = sample && flights.sample();
         return { busy: !!panelLane?.motion || active.length > 0 || timer !== null, ...(sample && {
           panelEdge: panelLane?.motion ? panelEdge(panelLane.motion) : null,
+          flights: flightSample.length,
+          flightSample,
           counts: { ...counts },
           stripLeavingWidths: strip ? [...strip.leavers.keys()].map(el => el.getBoundingClientRect().width) : [],
           sample: Object.fromEntries(active.map(({ spec, stage }) => {

@@ -55,6 +55,12 @@ pub enum Go {
     Saved(i64),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClickPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
 pub enum PageEvent {
     PageScale(PageScaleReadout),
     FormReturn(Option<u64>),
@@ -66,7 +72,10 @@ pub enum PageEvent {
         text: String,
         visits: Vec<VisitId>,
     },
-    Queued(VisitId),
+    Queued {
+        child: VisitId,
+        from: Option<ClickPoint>,
+    },
     Waiting {
         parent: VisitId,
         child: VisitId,
