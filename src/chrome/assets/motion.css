@@ -4,6 +4,11 @@
   transition-duration: var(--motion-pop);
 }
 /* Keep the fades on the same paint path as the changing boxes. */
+@property --motion-width {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
 @property --motion-opacity {
   syntax: "<number>";
   inherits: false;

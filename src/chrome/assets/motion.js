@@ -14,7 +14,7 @@ const CanopyMotion = (() => {
   const motionMarks = ['hover', 'focus-visible', 'focus-within', 'focus'];
   const attrFor = mark => 'data-m-' + mark;
   const markSelector = motionMarks.map(mark => '[' + attrFor(mark) + ']').join(',');
-  const horizontalEdges = ['marginRight', 'borderLeftWidth', 'borderRightWidth', 'paddingLeft', 'paddingRight'];
+  const horizontalEdges = ['borderLeftWidth', 'borderRightWidth', 'paddingLeft', 'paddingRight'];
 
   function styles() {
     const sheet = new CSSStyleSheet();
@@ -277,10 +277,11 @@ const CanopyMotion = (() => {
     const rect = rectOf(el), css = styleOf(el);
     const dimension = axis === 'x' ? 'width' : 'height';
     const parts = [...el.children].map(child => styleOf(child).position === 'absolute' ? null : rectOf(child)[dimension]);
-    return { rect, parts, opacity: Number(css.opacity), edges: Object.fromEntries(horizontalEdges.map(edge => [edge, css[edge]])) };
+    const edges = axis === 'x' ? horizontalEdges.map(edge => parseFloat(css[edge])) : [];
+    return { rect, parts, opacity: Number(css.opacity), edges, marginRight: css.marginRight };
   }
 
-  function freeze(stage, el, parts, axis, clip) {
+  function freeze(stage, el, { parts, edges }, axis, clip) {
     counts.domWrites++;
     stage.frozen.set(el, el.getAttribute('style'));
     if (clip) el.setAttribute('data-m-clip', '');
@@ -288,6 +289,13 @@ const CanopyMotion = (() => {
       el.style.flex = 'none';
       el.style.minWidth = '0px';
       el.style.maxWidth = 'none';
+      el.style.width = 'var(--motion-width)';
+      // A border-box cannot shrink below its borders and padding.
+      const edgeWidth = edges.reduce((total, width) => total + width, 0);
+      for (const [i, edge] of horizontalEdges.entries()) {
+        const width = edges[i];
+        el.style[edge] = width === 0 ? '0px' : `min(${px(width)}, calc(var(--motion-width) * ${width / edgeWidth}))`;
+      }
       el.setAttribute('data-m-fixed', '');
     }
     for (const [i, child] of [...el.children].entries()) {
@@ -304,14 +312,14 @@ const CanopyMotion = (() => {
     const height = px(box.rect.height);
     if (axis === 'y') return { height };
     const width = px(box.rect.width);
-    return { width, height, ...box.edges };
+    return { '--motion-width': width, height, marginRight: box.marginRight };
   }
 
   function closed(box, axis, gap) {
     if (axis === 'y') return { height: '0px' };
     return {
-      width: '0px', height: px(box.rect.height),
-      marginRight: px(-gap), borderLeftWidth: '0px', borderRightWidth: '0px', paddingLeft: '0px', paddingRight: '0px',
+      '--motion-width': '0px', height: px(box.rect.height),
+      marginRight: px(-gap),
     };
   }
 
@@ -326,7 +334,7 @@ const CanopyMotion = (() => {
 
   function leave(stage, el, from, axis, gap, duration, anchor) {
     unmark(el);
-    freeze(stage, el, from.parts, axis, true);
+    freeze(stage, el, from, axis, true);
     stage.twin.insertBefore(el, anchor);
     const frames = sizeAndFade(sizing(from, axis), closed(from, axis, gap), from.opacity, 0, TIMINGS.clearBy, TIMINGS.leave);
     stage.leavers.set(el, play(stage, el, frames, duration));
@@ -415,8 +423,8 @@ const CanopyMotion = (() => {
       if (shots.some(exits) || moves.some(move => move.delta || move.start.opacity < 1)) {
         for (const { el, to, start, enter, delta } of moves) {
           if (delta || axis === 'x') {
-            freeze(stage, el, to.parts, axis, delta || start.opacity < 1);
-            if (axis === 'x' && !delta) Object.assign(el.style, sizing(to, axis));
+            freeze(stage, el, to, axis, delta || start.opacity < 1);
+            if (axis === 'x' && !delta) el.style.setProperty('--motion-width', px(to.rect.width));
           }
           const opacity = enter ? 0 : start.opacity;
           const end = sizing(to, axis);
