@@ -161,6 +161,11 @@ fn main() -> Result<()> {
     for (refreshed, mouse) in [(false, false), (true, false), (false, true), (true, true)] {
         key("ctrl+t")?;
         wait("new tree focused", || chrome_focused(&ui, "#start-search"))?;
+        // The new tree page draws first and asks for its suggestions two frames later.
+        wait("start suggestions", || {
+            chrome(&ui, "(canopy.state().start?.suggested?.length ?? 0) >= 3")
+                .is_ok_and(|v| v == true)
+        })?;
         let frozen = chrome(&ui, "canopy.state().start.suggested.map(s=>s.title)")?;
         let previous = ui.snapshot()?.current;
         let (chosen, url) = choose(&ui, "", refreshed, mouse)?;

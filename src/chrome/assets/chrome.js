@@ -203,7 +203,7 @@ function applyTheme() {
 function patchChildren(container, html) {
   const template = document.createElement('template');
   template.innerHTML = html;
-  patchInto(container, template.content);
+  motion.change(container, () => patchInto(container, template.content));
 }
 const keyOf = el => el.dataset.key || el.dataset.id;
 const allKeyed = el => el.childNodes.length > 0 && [...el.childNodes].every(n => n.nodeType === Node.ELEMENT_NODE ? !!keyOf(n) : !n.textContent.trim());
@@ -245,52 +245,54 @@ function renderTabs() {
   $('new-tree-tab').setAttribute('aria-label', opening ? `${opening}, loading` : 'New tree');
   $('new-tree-close').hidden = !current();
   const row = $('tab-row');
-  const focusedTab = document.hasFocus() && row.contains(document.activeElement) ? document.activeElement.closest('.tab')?.dataset.id : null;
-  const trees = S.frame?.tabs ?? [];
-  const kept = new Map([...row.children].map((tab) => [tab.dataset.id, tab]));
-  const nodes = trees.map((tree, index) => {
-    const active = tree.active && !start;
-    const sub = tree.lineKind === 'page' ? tree.line : null;
-    const site = visit(tree.icon);
-    const otherSite = visit(tree.otherSite);
-    const pages = `${tree.pages} page${tree.pages === 1 ? '' : 's'}`;
-    const pending = tree.pending ? `, ${tree.pending} waiting` : '';
-    const pinned = tree.pinned ? ', pinned' : '';
-    const playing = tree.playing ? ', playing sound' : '';
-    const key = S.keyboard?.digitLabels[index];
-    const html = `<button class="tab${tree.pinned ? ' pinned' : ''}${tree.playing ? ' playing' : ''}" draggable="true" role="tab" tabindex="${active ? 0 : -1}" aria-selected="${active}" data-id="${tree.id}" title="${esc(keyTitle(`${tree.title}${sub ? ` · ${sub}` : ''} · ${pages}${pending}${pinned}${playing}`, key))}" aria-label="${esc(tree.name + playing)}">`
-      + (site ? `<span class="mk">${visitFav(site, 16)}${otherSite ? `<span class="tab-rest-icon" aria-hidden="true">${visitFav(otherSite, 11)}</span>` : ''}${playingMark(tree.playing)}</span>` : '')
-      + `<span class="tab-title two-line"><span class="tab-name">${esc(tree.title)}</span><span class="tab-sub">${esc(tree.line)}</span></span>`
-      + (tree.pinned ? `<span class="tab-pinned-mark" aria-hidden="true">${icon('pinned')}</span>` : '')
-      + (tree.pending ? '<i class="unread-dot" aria-hidden="true"></i>' : '')
-      + `<span class="tab-settle" data-settle="${tree.id}" title="${esc(active ? shortcutTitle('Settle', 'settle-tree') : 'Settle')}" aria-hidden="true">${icon('close')}</span>`
-      + '</button>';
-    const template = document.createElement('template');
-    template.innerHTML = html;
-    const fresh = template.content.firstChild;
-    const tab = kept.get(tree.id) ?? fresh;
-    if (tab !== fresh) {
-      tab.classList.toggle('pinned', tree.pinned);
-      tab.classList.toggle('playing', !!tree.playing);
-      tab.setAttribute('aria-selected', String(active));
-      tab.setAttribute('aria-label', fresh.getAttribute('aria-label'));
-      const settle = tab.querySelector('[data-settle]');
-      const freshSettle = fresh.querySelector('[data-settle]');
-      settle.title = freshSettle.title;
-      freshSettle.replaceWith(settle);
-      tab.replaceChildren(...fresh.childNodes);
-    }
-    setTooltip(tab, active ? fresh.title : null);
-    if (!active) tab.querySelector('[data-settle]').removeAttribute('title');
-    return tab;
+  motion.change(row, () => {
+    const focusedTab = document.hasFocus() && row.contains(document.activeElement) ? document.activeElement.closest('.tab')?.dataset.id : null;
+    const trees = S.frame?.tabs ?? [];
+    const kept = new Map([...row.children].map((tab) => [tab.dataset.id, tab]));
+    const nodes = trees.map((tree, index) => {
+      const active = tree.active && !start;
+      const sub = tree.lineKind === 'page' ? tree.line : null;
+      const site = visit(tree.icon);
+      const otherSite = visit(tree.otherSite);
+      const pages = `${tree.pages} page${tree.pages === 1 ? '' : 's'}`;
+      const pending = tree.pending ? `, ${tree.pending} waiting` : '';
+      const pinned = tree.pinned ? ', pinned' : '';
+      const playing = tree.playing ? ', playing sound' : '';
+      const key = S.keyboard?.digitLabels[index];
+      const html = `<button class="tab${tree.pinned ? ' pinned' : ''}${tree.playing ? ' playing' : ''}" draggable="true" role="tab" tabindex="${active ? 0 : -1}" aria-selected="${active}" data-id="${tree.id}" title="${esc(keyTitle(`${tree.title}${sub ? ` · ${sub}` : ''} · ${pages}${pending}${pinned}${playing}`, key))}" aria-label="${esc(tree.name + playing)}">`
+        + (site ? `<span class="mk">${visitFav(site, 16)}${otherSite ? `<span class="tab-rest-icon" aria-hidden="true">${visitFav(otherSite, 11)}</span>` : ''}${playingMark(tree.playing)}</span>` : '')
+        + `<span class="tab-title two-line"><span class="tab-name">${esc(tree.title)}</span><span class="tab-sub">${esc(tree.line)}</span></span>`
+        + (tree.pinned ? `<span class="tab-pinned-mark" aria-hidden="true">${icon('pinned')}</span>` : '')
+        + (tree.pending ? '<i class="unread-dot" aria-hidden="true"></i>' : '')
+        + `<span class="tab-settle" data-settle="${tree.id}" title="${esc(active ? shortcutTitle('Settle', 'settle-tree') : 'Settle')}" aria-hidden="true">${icon('close')}</span>`
+        + '</button>';
+      const template = document.createElement('template');
+      template.innerHTML = html;
+      const fresh = template.content.firstChild;
+      const tab = kept.get(tree.id) ?? fresh;
+      if (tab !== fresh) {
+        tab.classList.toggle('pinned', tree.pinned);
+        tab.classList.toggle('playing', !!tree.playing);
+        tab.setAttribute('aria-selected', String(active));
+        tab.setAttribute('aria-label', fresh.getAttribute('aria-label'));
+        const settle = tab.querySelector('[data-settle]');
+        const freshSettle = fresh.querySelector('[data-settle]');
+        settle.title = freshSettle.title;
+        freshSettle.replaceWith(settle);
+        tab.replaceChildren(...fresh.childNodes);
+      }
+      setTooltip(tab, active ? fresh.title : null);
+      if (!active) tab.querySelector('[data-settle]').removeAttribute('title');
+      return tab;
+    });
+    [...row.children].filter((tab) => !nodes.includes(tab)).forEach((tab) => tab.remove());
+    nodes.forEach((tab, index) => { if (row.children[index] !== tab) row.insertBefore(tab, row.children[index] ?? null); });
+    if (S.frame?.tabFit) window.canopy.tabsFit(S.frame.tabFit);
+    fitTabs();
+    if (focusedTab) nodes.find(tab => tab.dataset.id === focusedTab && !tab.hidden)?.focus({preventScroll:true});
+    const focused = row.contains(document.activeElement) && !document.activeElement.hidden ? document.activeElement : row.querySelector('[aria-selected="true"]') ?? row.querySelector('.tab:not([hidden])');
+    for (const tab of row.children) tab.tabIndex = tab === focused ? 0 : -1;
   });
-  [...row.children].filter((tab) => !nodes.includes(tab)).forEach((tab) => tab.remove());
-  nodes.forEach((tab, index) => { if (row.children[index] !== tab) row.insertBefore(tab, row.children[index] ?? null); });
-  if (S.frame?.tabFit) window.canopy.tabsFit(S.frame.tabFit);
-  fitTabs();
-  if (focusedTab) nodes.find(tab => tab.dataset.id === focusedTab && !tab.hidden)?.focus({preventScroll:true});
-  const focused = row.contains(document.activeElement) && !document.activeElement.hidden ? document.activeElement : row.querySelector('[aria-selected="true"]') ?? row.querySelector('.tab:not([hidden])');
-  for (const tab of row.children) tab.tabIndex = tab === focused ? 0 : -1;
 }
 
 function fitTabs() {
@@ -300,6 +302,15 @@ function fitTabs() {
   post({ t: 'tab-room', room: Math.max(0, header.clientWidth - 14 - fixed - 4) });
 }
 
+function tabItem(el) {
+  const width = el.style.width;
+  const selected = el.getAttribute('aria-selected') === 'true';
+  return {
+    key: el.dataset.id, selected, hidden: el.hidden, width, unfitted: !width,
+    signature: JSON.stringify([el.className, width, el.hidden, selected]),
+  };
+}
+
 // ---------- strip ----------
 
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -307,6 +318,24 @@ const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const applyMotionPreference = () => document.documentElement.classList.toggle('reduced-motion', reducedMotion.matches);
 reducedMotion.addEventListener('change', applyMotionPreference);
 applyMotionPreference();
+
+const motion = CanopyMotion.mount({ reduced: reducedMotion, dragging: () => !!nativeDrag, patch: patchInto });
+const bandBox = () => ({ w: S.layout?.window[2] ?? 0, h: 0 });
+const hasDot = face => face.state === 'queued' || face.state === 'kept';
+motion.lane($('strip-track'), {
+  name: 'strip', axis: 'x', swap: 'slide', reorder: 'reappear', box: bandBox, item: CanopyStrip.item,
+  transitions: '.strip-keep, .strip-tab',
+  dots: () => new Set(Object.entries(S.strip?.pages ?? {}).filter(([, face]) => hasDot(face)).map(([id]) => id)),
+});
+motion.lane($('column-rows'), {
+  name: 'rows', axis: 'y', swap: 'rise', travel: 'highlight', item: CanopyColumnRows.item,
+  box: () => ({ w: S.layout?.column.rect?.[2] ?? 0, h: S.layout?.column.rect?.[3] ?? 0 }),
+  dots: () => new Set((S.frame?.column?.nodes ?? []).filter(node => hasDot(node.face)).map(node => node.id)),
+});
+motion.lane($('tab-row'), {
+  name: 'tabs', axis: 'x', reorder: 'slide', travel: 'mark', box: bandBox, item: tabItem,
+  geometryChanged: CanopyMotionPlan.tabGeometryChanged, placeholder: $('new-tree-tab'),
+});
 
 function playEntrance(el, name) {
   if (!el || reducedMotion.matches) return;
@@ -1340,11 +1369,13 @@ function setSurface(surface) {
   S.startForNewTree = false;
   post({ t: 'surface', start: surface === 'start' });
   if (surface === 'start') { if (S.frame) S.frame.start = null; S.startPaint = null; $('start-content').replaceChildren(); if (S.overlay !== 'forest') focusStart(); }
-  renderTabs();
-  renderPlaceholder();
-  $('start').hidden = surface !== 'start';
-  setLayer(restingLayer());
-  syncLayer();
+  motion.frame({ tree: null }, () => {
+    renderTabs();
+    renderPlaceholder();
+    $('start').hidden = surface !== 'start';
+    setLayer(restingLayer());
+    syncLayer();
+  });
 }
 
 function setOverlay(kind) {
@@ -1810,19 +1841,21 @@ window.canopy = {
   },
   pageScale(value) { S.pageScale = value; renderPageScale(); if (S.popover?.kind === 'settings') refreshPopover(); },
   layout(layout) {
-    const restChanged = S.layout?.column.rest !== layout.column.rest;
-    S.layout = layout;
-    S.windowHeight = layout.window[3];
-    const style = document.documentElement.style;
-    style.setProperty('--window-height', `${S.windowHeight}px`);
-    style.setProperty('--band-height', `${layout.band[3]}px`);
-    for (const [i, key] of ['x', 'y', 'width', 'height'].entries()) {
-      style.setProperty(`--page-${key}`, `${layout.content[i]}px`);
-    }
-    strip.columnPlacement(layout.column);
-    column.present(S.frame?.column, layout.column);
-    if (restChanged && S.popover?.kind === 'settings') refreshPopover();
-    tabPreview.position();
+    motion.frame({ tree: null }, () => {
+      const restChanged = S.layout?.column.rest !== layout.column.rest;
+      S.layout = layout;
+      S.windowHeight = layout.window[3];
+      const style = document.documentElement.style;
+      style.setProperty('--window-height', `${S.windowHeight}px`);
+      style.setProperty('--band-height', `${layout.band[3]}px`);
+      for (const [i, key] of ['x', 'y', 'width', 'height'].entries()) {
+        style.setProperty(`--page-${key}`, `${layout.content[i]}px`);
+      }
+      strip.columnPlacement(layout.column);
+      column.present(S.frame?.column, layout.column);
+      if (restChanged && S.popover?.kind === 'settings') refreshPopover();
+      tabPreview.position();
+    });
   },
   start(value, initial = false) {
     if (!S.frame || S.surface !== 'start') return;
@@ -1856,68 +1889,76 @@ window.canopy = {
     }
   },
   present(frame) {
-    const previous = current();
-    const previousTree = S.frame?.tabs.find((tab) => tab.active)?.id;
-    const previousNewTree = S.frame?.newTree?.url ?? null;
-    S.frame = { ...frame, start: frame.start ?? S.frame?.start };
-    visibleMailAccounts(S.frame.mail);
-    applyStrip(frame.strip);
-    paintLoading();
-    applyTheme();
-    if (frame.current !== previous) {
-      strip.dismissPreview();
-      const sameTree = previousTree && previousTree === frame.tabs.find((tab) => tab.active)?.id;
-      if (!sameTree) tabPreview.close();
-      if (S.surface !== 'reading' && !(S.surface === 'start' && sameTree)) setSurface('reading');
-    }
-    if (S.leaveStart) {
-      S.leaveStart = false;
-      if (!frame.newTree && S.surface === 'start') setSurface('reading');
-    }
-    // A new tree is shown from the moment it is asked for, on the new tree page. If the
-    // reader came from a page, a load that ends without a page takes them back to it.
-    if (frame.newTree && frame.newTree.url !== previousNewTree && S.surface !== 'start') {
-      setSurface('start');
-      S.startForNewTree = true;
-    }
-    if (!frame.newTree && S.startForNewTree) {
-      S.startForNewTree = false;
-      if (S.surface === 'start' && current()) setSurface('reading');
-    }
-    if (!frame.tabs.length && S.surface === 'reading') setSurface('start');
-    if (S.popover?.kind === 'rename' && !TREE_MENUS[S.popover.data.source](S.popover.data.id)) closePopover();
-    renderTabs();
-    renderPageScale();
-    renderStart();
-    renderPlaceholder();
-    renderForest();
-    column.present(frame.column, S.layout?.column);
-    if (S.popover) refreshPopover();
-    flushQueuedPulses();
-    renderPaletteContext();
-    if (frame.tabPreview) tabPreview.receive(frame.tabPreview);
-    syncLayer();
+    motion.frame({ tree: CanopyMotionPlan.treeChange(S.frame, frame, S.surface) }, () => {
+      const previous = current();
+      const previousTree = S.frame?.tabs.find((tab) => tab.active)?.id;
+      const previousNewTree = S.frame?.newTree?.url ?? null;
+      S.frame = { ...frame, start: frame.start ?? S.frame?.start };
+      visibleMailAccounts(S.frame.mail);
+      applyStrip(frame.strip);
+      paintLoading();
+      applyTheme();
+      if (frame.current !== previous) {
+        strip.dismissPreview();
+        const sameTree = previousTree && previousTree === frame.tabs.find((tab) => tab.active)?.id;
+        if (!sameTree) tabPreview.close();
+        if (S.surface !== 'reading' && !(S.surface === 'start' && sameTree)) setSurface('reading');
+      }
+      if (S.leaveStart) {
+        S.leaveStart = false;
+        if (!frame.newTree && S.surface === 'start') setSurface('reading');
+      }
+      // A new tree is shown from the moment it is asked for, on the new tree page. If the
+      // reader came from a page, a load that ends without a page takes them back to it.
+      if (frame.newTree && frame.newTree.url !== previousNewTree && S.surface !== 'start') {
+        setSurface('start');
+        S.startForNewTree = true;
+      }
+      if (!frame.newTree && S.startForNewTree) {
+        S.startForNewTree = false;
+        if (S.surface === 'start' && current()) setSurface('reading');
+      }
+      if (!frame.tabs.length && S.surface === 'reading') setSurface('start');
+      if (S.popover?.kind === 'rename' && !TREE_MENUS[S.popover.data.source](S.popover.data.id)) closePopover();
+      renderTabs();
+      renderPageScale();
+      renderStart();
+      renderPlaceholder();
+      renderForest();
+      column.present(frame.column, S.layout?.column);
+      if (S.popover) refreshPopover();
+      flushQueuedPulses();
+      renderPaletteContext();
+      if (frame.tabPreview) tabPreview.receive(frame.tabPreview);
+      syncLayer();
+    });
   },
   tabsFit(layout) {
-    if (S.frame) S.frame.tabFit = layout;
-    for (const item of layout.items) {
-      const tab = [...$('tab-row').children].find((el) => el.dataset.id === item.id);
-      if (!tab) continue;
-      tab.hidden = item.mode === 'hidden';
-      tab.classList.toggle('icon-only', item.mode === 'icon');
-      tab.classList.toggle('short', item.short);
-      tab.style.width = `${item.width}px`;
-    }
-    $('tab-overflow').hidden = !layout.overflow;
-    const tabs = [...$('tab-row').children];
-    if (!tabs.some((tab) => !tab.hidden && tab.tabIndex === 0)) {
-      const stop = tabs.find((tab) => !tab.hidden && tab.getAttribute('aria-selected') === 'true') ?? tabs.find((tab) => !tab.hidden);
-      for (const tab of tabs) tab.tabIndex = tab === stop ? 0 : -1;
-    }
-    if (S.popover?.kind === 'trees') refreshPopover();
-    tabPreview.position();
+    motion.frame({ tree: null }, () => {
+      motion.change($('tab-row'), () => {
+        if (S.frame) S.frame.tabFit = layout;
+        for (const item of layout.items) {
+          const tab = [...$('tab-row').children].find((el) => el.dataset.id === item.id);
+          if (!tab) continue;
+          tab.hidden = item.mode === 'hidden';
+          tab.classList.toggle('icon-only', item.mode === 'icon');
+          tab.classList.toggle('short', item.short);
+          tab.style.width = `${item.width}px`;
+        }
+        $('tab-overflow').hidden = !layout.overflow;
+        const tabs = [...$('tab-row').children];
+        if (!tabs.some((tab) => !tab.hidden && tab.tabIndex === 0)) {
+          const stop = tabs.find((tab) => !tab.hidden && tab.getAttribute('aria-selected') === 'true') ?? tabs.find((tab) => !tab.hidden);
+          for (const tab of tabs) tab.tabIndex = tab === stop ? 0 : -1;
+        }
+        if (S.popover?.kind === 'trees') refreshPopover();
+        tabPreview.position();
+      });
+    });
   },
-  strip(value) { applyStrip(value); paintLoading(); fitTabs(); },
+  strip(value) {
+    motion.frame({ tree: null }, () => { applyStrip(value); paintLoading(); fitTabs(); });
+  },
   icons(url, revision, mailSites) {
     if (mailSites) {
       S.mailIconRevision += 1;
@@ -2156,7 +2197,7 @@ window.canopy = {
   },
   /// For tests: what the view shows, without reaching into the DOM. `deferred` names the
   /// calls held back while a button is down.
-  state() {
+  state({ sampleMotion = false } = {}) {
     return {
       mail: S.frame?.mail ?? null,
       loading: S.loading,
@@ -2165,6 +2206,7 @@ window.canopy = {
       pageScale: S.pageScale,
       reader: !!S.reader, popover: S.popover?.kind ?? null, logins: loginNames(), save: S.save, locked: S.locked,
       dark: document.documentElement.classList.contains('dark'),
+      motion: motion.busy(sampleMotion),
       nodes: [...$('strip-track').querySelectorAll('[data-strip-tab]')].map(el => el.dataset.id), rows: S.palette?.rows ?? [],
       waiting: [...(S.strip?.later.below ?? []), ...(S.strip?.later.elsewhere ?? [])], pins: [...$('pins').children].filter(el => !el.hidden).map(el => el.dataset.pin),
       find: S.find && { ...S.find, input: $('find-input').value, count: $('find-count').textContent, state: $('find-bar').dataset.state },
@@ -2362,6 +2404,7 @@ function localDrag(event) {
   return nativeDrag && [...event.dataTransfer.types].includes(nativeDrag.kind === 'tree' ? treeDragType : pageDragType);
 }
 
+document.addEventListener('dragstart', () => motion.finish(), true);
 document.addEventListener('dragstart', event => {
   const tab = event.target.closest('#tab-row .tab');
   const page = pageElement(event.target, '[data-drag-source]');

@@ -1,0 +1,33 @@
+:root { --motion-pop: initial; }
+.strip-keep, .strip-keep::before {
+  transition-property: background-color, box-shadow, color, border-color;
+  transition-duration: var(--motion-pop);
+}
+/* Keep the fades on the same paint path as the changing boxes. */
+@property --motion-width {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --motion-opacity {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+@property --motion-scale {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
+.m-twin .strip-tab {
+  transition: border-color var(--motion-size) var(--motion-ease), box-shadow var(--motion-size) var(--motion-ease);
+}
+.m-twin .strip-tab[data-m-fixed] { justify-content: flex-start; }
+.m-twin .strip-tab[data-m-fixed][data-role="previous"] { justify-content: flex-end; }
+.m-twin .pending-dot { transform: scale(var(--motion-scale, 1)); }
+.m-twin .column-cross::after { display: none; }
+[data-m-travel="mark"] .tab[aria-selected="true"]::before { visibility: hidden; }
+[data-m-travel="highlight"] .column-row:has([aria-current="page"]) { background: transparent; }
+[data-m-travel="highlight"] .column-row[data-m-hover]:has([aria-current="page"]) { background: var(--hover); }
+[data-m-travel="highlight"] .column-row:has([aria-current="page"])::before { visibility: hidden; }
