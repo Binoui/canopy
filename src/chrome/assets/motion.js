@@ -579,12 +579,12 @@ const CanopyMotion = (() => {
       return x >= 0 && x < width && y >= 0 && y < height ? [x, y] : null;
     }
 
-    function playFlight(flight, from, to, duration) {
+    function playFlight(flight, from, to, duration, easing) {
       counts.domWrites++;
       flight.to = to;
       flight.carrier.style.offsetPath = flightPath(from, to);
       flight.run = flight.carrier.animate([{ offsetDistance: '0%' }, { offsetDistance: '100%' }],
-        { duration, easing: TIMINGS.move, fill: 'both' });
+        { duration, easing, fill: 'both' });
     }
 
     function remove(flight) {
@@ -610,7 +610,7 @@ const CanopyMotion = (() => {
         if (!duration || to.every((value, i) => value === flight.to[i])) continue;
         const from = center(rectOf(flight.carrier));
         flight.run.cancel();
-        playFlight(flight, from, to, duration);
+        playFlight(flight, from, to, duration, TIMINGS.move);
       }
     }
 
@@ -647,7 +647,7 @@ const CanopyMotion = (() => {
       layer.root.append(carrier);
       const flight = { carrier, from, page, target, clip, land, fallback };
       active.add(flight);
-      playFlight(flight, from, to, TIMINGS.fly);
+      playFlight(flight, from, to, TIMINGS.fly, TIMINGS.flightEase);
       schedule(TIMINGS.fly);
     }
 
