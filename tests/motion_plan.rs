@@ -8,7 +8,7 @@ fn plan(script: &str) -> Value {
     context.evaluate(include_str!("../src/chrome/assets/motion-plan.js"));
     context.evaluate(
         r#"
-        const { policy, planList, treeChange, tabGeometryChanged, hostRules } = CanopyMotionPlan;
+        const { policy, planPanel, planList, treeChange, tabGeometryChanged, hostRules } = CanopyMotionPlan;
         const item = (key, role, extra) => ({ key, role, page: key, signature: '', ...extra });
         const lane = (items = [], extra) => ({visible: true, box: {w: 100, h: 40},
           items: items.map(value => Array.isArray(value) ? item(...value) : item(value)),
@@ -17,6 +17,11 @@ fn plan(script: &str) -> Value {
         const rows = {swap: 'rise', travel: 'highlight'};
         const tabs = {reorder: 'slide', travel: 'mark'};
         const cause = {tree: {direction: 1}};
+        const panel = (placement, extra) => {
+          const width = {rail: 44, railOverlay: 264, hiddenOverlay: 264, docked: 264}[placement] ?? 0;
+          return {placement, rest: 'rail', visible: width > 0, edge: null,
+            box: {left: 0, right: width, width, height: 706}, ...extra};
+        };
         const list = (spec, before, after) => {
           const plan = planList(spec, lane(before), lane(after), 'move');
           return [Object.fromEntries([...plan.items].map(([key, {kind, from}]) => [key, from ? [kind, from] : kind])), [...plan.movers]];
@@ -28,6 +33,55 @@ fn plan(script: &str) -> Value {
         panic!("{}", error.message().unwrap_or_default());
     }
     serde_json::from_str(&result.unwrap().to_json(0).unwrap()).unwrap()
+}
+
+#[test]
+fn panel_placement_pairs() {
+    let pairs = plan(
+        r#"(() => {
+          const placements = ['unavailable', 'hidden', 'hiddenOverlay', 'rail', 'railOverlay', 'docked'];
+          return Object.fromEntries(placements.flatMap(from => placements.map(to =>
+            [from + ' -> ' + to, planPanel(panel(from), panel(to), {})])));
+        })()"#,
+    );
+    assert_eq!(pairs.as_object().unwrap().len(), 36);
+    for (pair, result) in pairs.as_object().unwrap() {
+        let expected = match pair.as_str() {
+            "rail -> railOverlay" => json!({"kind":"unfold","edge":[44,264],"icons":true}),
+            "hidden -> hiddenOverlay" => json!({"kind":"unfold","edge":[0,264],"icons":false}),
+            "railOverlay -> rail" => json!({"kind":"fold","edge":[264,44]}),
+            _ => json!({"kind":"still"}),
+        };
+        assert_eq!(*result, expected, "{pair}");
+    }
+}
+
+#[test]
+fn panel_reverses_from_screen_and_skips_suppressed_transitions() {
+    assert_eq!(
+        plan(
+            r#"(() => {
+              const rail = panel('rail'), overlay = panel('railOverlay');
+              return [
+                planPanel({...rail, edge: 148}, overlay, {}),
+                planPanel({...overlay, edge: 160}, rail, {}),
+                planPanel(rail, overlay, {reduced: true}),
+                planPanel(rail, overlay, {dragging: true}),
+                planPanel(rail, overlay, {resizing: true}),
+                planPanel(rail, {...overlay, rest: 'open'}, {}),
+                planPanel(rail, {...overlay, visible: false}, {}),
+                planPanel({...rail, visible: false}, overlay, {}),
+                planPanel(null, overlay, {}),
+              ];
+            })()"#,
+        ),
+        json!([
+            {"kind":"unfold","edge":[148,264],"icons":true},
+            {"kind":"fold","edge":[160,44]},
+            {"kind":"still"}, {"kind":"still"}, {"kind":"still"}, {"kind":"still"},
+            {"kind":"still"}, {"kind":"still"}, {"kind":"still"},
+        ]),
+    );
 }
 
 #[test]
