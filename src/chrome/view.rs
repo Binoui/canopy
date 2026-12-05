@@ -70,6 +70,7 @@ pub(crate) fn frame(
         .map(|tree| {
             let rest = super::tabs::rest(forest, tree);
             visible.insert(tree.id.root());
+            visible.insert(rest.icon);
             visible.extend(rest.other_site);
             let (line, kind, on_page) = match rest.line {
                 super::tabs::RestLine::Page(line) => {
@@ -80,6 +81,7 @@ pub(crate) fn frame(
             };
             json!({
                 "id": tree.id.root().to_string(),
+                "icon": rest.icon.to_string(),
                 "title": tree.title,
                 "line": line,
                 "lineKind": kind,
@@ -1155,6 +1157,78 @@ mod tests {
         assert_eq!(value["tabs"][0]["active"], true);
         assert_eq!(value["tabs"][0]["line"], "Install");
         assert_eq!(value["tabs"][0]["otherSite"], Value::Null);
+    }
+
+    #[test]
+    fn tab_icons_use_the_most_read_site() {
+        let pages = [
+            ("https://duckduckgo.com/?q=x+twitter", Some(0)),
+            ("https://x.com/first", Some(4)),
+            ("https://example.org/article", Some(2)),
+            ("https://www.x.com/second", Some(3)),
+            ("https://duckduckgo.com/?q=another+search", Some(5)),
+            ("https://example.org/waiting", None),
+        ];
+        let ids: Vec<VisitId> = pages
+            .iter()
+            .map(|_| ulid::Ulid::new().to_string().parse().unwrap())
+            .collect();
+        for (total, rest, icon, badge) in [
+            (6, 3, 3, None),
+            (6, 2, 1, Some(2)),
+            (3, 2, 2, None),
+            (3, 0, 1, Some(0)),
+            (1, 0, 0, None),
+        ] {
+            let visits = pages[..total]
+                .iter()
+                .enumerate()
+                .map(|(index, &(url, opened_at))| Visit {
+                    id: ids[index],
+                    parent: (index != 0).then_some(ids[0]),
+                    url: url::Url::parse(url).unwrap(),
+                    title: String::new(),
+                    created_at: index as i64,
+                    opened_at,
+                    state: if opened_at.is_some() {
+                        VisitState::Opened
+                    } else {
+                        VisitState::Queued
+                    },
+                    dismissed_at: None,
+                    branch_settled_at: None,
+                    later_at: None,
+                    source: None,
+                })
+                .collect();
+            let forest = ForestProjection::from_snapshot(
+                Snapshot {
+                    visits,
+                    current: None,
+                },
+                vec![TreeState {
+                    root: TreeId(ids[0]),
+                    last_visit: ids[rest],
+                    name: Some("Posts".into()),
+                    spot: Spot::Tab {
+                        pinned: false,
+                        position: 0,
+                    },
+                    last_event_at: None,
+                }],
+            )
+            .unwrap();
+            let value = super::frame(
+                &frame_of(forest),
+                &[],
+                crate::ui::standalone_layout(1240, 800),
+                Surfaces::default(),
+            );
+            let tab = &value["tabs"][0];
+            assert_eq!(tab["icon"], ids[icon].to_string());
+            assert_eq!(tab["otherSite"], json!(badge.map(|i| ids[i].to_string())));
+            assert_eq!(value["visits"][ids[icon].to_string()]["url"], pages[icon].0);
+        }
     }
 
     #[test]

@@ -1,11 +1,16 @@
+use std::collections::HashMap;
+
 use crate::{
-    browser::{Visit, VisitId},
+    browser::{Visit, VisitId, VisitState},
     forest::{ForestProjection, TreeSummary},
 };
 use serde_json::{json, Value};
 
+use super::view::short_host;
+
 pub(super) struct Rest {
     pub line: RestLine,
+    pub icon: VisitId,
     pub other_site: Option<VisitId>,
 }
 
@@ -29,14 +34,43 @@ pub(super) fn rest(forest: &ForestProjection, tree: &TreeSummary) -> Rest {
     let visit = resting_visit(forest, tree, forest.current());
     let id = visit.id;
     let root = forest.visit(tree.id.root()).unwrap();
-    let host = super::view::short_host(&visit.url);
+    let host = short_host(&visit.url);
+    let icon = site_icon(forest, root, visit);
     let line = match distinct_page(visit, tree) {
         Some(name) if id != root.id => RestLine::Page(name),
         _ => RestLine::Site(host.to_owned()),
     };
     Rest {
         line,
-        other_site: (host != super::view::short_host(&root.url)).then_some(id),
+        icon: icon.id,
+        other_site: (host != short_host(&icon.url)).then_some(id),
+    }
+}
+
+fn site_icon<'a>(forest: &'a ForestProjection, root: &'a Visit, rest: &'a Visit) -> &'a Visit {
+    let rest_host = short_host(&rest.url);
+    let recency = |page: &Visit| (page.opened_at.unwrap_or(page.created_at), page.created_at);
+    let mut sites = HashMap::new();
+    let mut stack = vec![root.id];
+    while let Some(id) = stack.pop() {
+        stack.extend(forest.children(id).iter().copied());
+        let page = forest.visit(id).unwrap();
+        if page.state != VisitState::Opened || crate::naming::search_query(&page.url).is_some() {
+            continue;
+        }
+        let (count, newest) = sites.entry(short_host(&page.url)).or_insert((0, page));
+        *count += 1;
+        if recency(page) > recency(newest) {
+            *newest = page;
+        }
+    }
+    match sites
+        .into_iter()
+        .max_by_key(|&(host, (count, newest))| (count, host == rest_host, recency(newest), host))
+    {
+        Some((host, _)) if host == rest_host => rest,
+        Some((_, (_, newest))) => newest,
+        None => root,
     }
 }
 
@@ -217,10 +251,10 @@ pub(super) fn layout(forest: &ForestProjection, room: f64, start: bool) -> Value
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::browser::{Snapshot, Spot, TreeId, TreeState, VisitState};
+    use crate::browser::{Snapshot, Spot, TreeId, TreeState};
 
     #[test]
-    fn resting_tab_names_the_page_or_site_and_marks_a_site_change() {
+    fn resting_tab_names_the_page_or_site() {
         let ids: Vec<VisitId> = (0..4)
             .map(|_| ulid::Ulid::new().to_string().parse().unwrap())
             .collect();
@@ -247,11 +281,11 @@ mod tests {
         })
         .collect();
         let root = TreeId(ids[0]);
-        for (index, expected_line, is_page, other_site) in [
-            (0, "example.org", false, false),
-            (1, "Setup", true, false),
-            (2, "Tuning", true, true),
-            (3, "example.net", false, true),
+        for (index, expected_line, is_page) in [
+            (0, "example.org", false),
+            (1, "Setup", true),
+            (2, "Tuning", true),
+            (3, "example.net", false),
         ] {
             let last_visit = ids[index];
             let forest = ForestProjection::from_snapshot(
@@ -277,7 +311,7 @@ mod tests {
                 RestLine::Site(line) => (line, false),
             };
             assert_eq!((line.as_str(), page), (expected_line, is_page));
-            assert_eq!(rest.other_site, other_site.then_some(last_visit));
+            assert_eq!(rest.other_site, None);
         }
     }
 
