@@ -336,7 +336,11 @@ const CanopyMotion = (() => {
     unmark(el);
     freeze(stage, el, from, axis, true);
     stage.twin.insertBefore(el, anchor);
-    const frames = sizeAndFade(sizing(from, axis), closed(from, axis, gap), from.opacity, 0, TIMINGS.clearBy, TIMINGS.leave);
+    const start = sizing(from, axis);
+    const end = closed(from, axis, gap);
+    // Cancel the outgoing flex gap so only the tile's width occupies the slot.
+    if (axis === 'x') start.marginRight = end.marginRight;
+    const frames = sizeAndFade(start, end, from.opacity, 0, TIMINGS.clearBy, TIMINGS.leave);
     stage.leavers.set(el, play(stage, el, frames, duration));
   }
 

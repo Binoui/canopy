@@ -69,6 +69,7 @@ fn install_probe(ui: &Ui) -> Result<()> {
             everBusy: false,
             checkTabs: false,
             leavingWidths: null,
+            laterFollow: null,
             tabGaps: [],
             path(id) { return norm(id); },
             read() {
@@ -106,6 +107,21 @@ fn install_probe(ui: &Ui) -> Result<()> {
             if (state.leavingWidths) {
               const widths = canopy.state({sampleMotion: true}).motion.stripLeavingWidths;
               if (widths.length) state.leavingWidths.push(widths);
+            }
+            if (state.laterFollow && state.path(current()) === '/leaf') {
+              const motion = canopy.state({sampleMotion: true}).motion;
+              const items = motion.sample?.strip;
+              const live = children('strip-track');
+              const here = items?.find(item => item.key === current());
+              const stayer = items?.find(item => state.path(item.key) === '/later-one');
+              if (here && stayer) {
+                const gap = parseFloat(getComputedStyle(live[0].parentElement).columnGap);
+                state.laterFollow.push({
+                  gap: stayer.x - here.x - here.w,
+                  allowedGap: gap + motion.stripLeavingWidths.reduce((sum, width) => sum + width, 0),
+                  widths: motion.stripLeavingWidths,
+                });
+              }
             }
             if (state.checkTabs) {
               const tabs = canopy.state({sampleMotion: true}).motion?.sample?.tabs;
@@ -212,6 +228,70 @@ fn name_tree(ui: &Ui, root: VisitId, name: &str) -> Result<()> {
         .find(|tree| tree.root.root() == root)
         .context("tree for the fixture root")?;
     ui.pages.rename_tree(tree.root, name)
+}
+
+fn follow_past_moving_later(ui: &Ui, base: &str) -> Result<()> {
+    let root = go(ui, base, "motion-root", None)?;
+    let leaf = go(ui, base, "leaf", Some(root))?;
+    page_click(ui, "adjacent", "2")?;
+    read_when(
+        ui,
+        "queue the first Later stayer",
+        "document.querySelector('.strip-later')",
+    )?;
+    page_click(ui, "first-later", "2")?;
+    read_when(
+        ui,
+        "queue the second Later stayer",
+        "document.querySelectorAll('.strip-later').length === 2",
+    )?;
+    ui.pages.go(Go::Visit(root))?;
+    read_when(
+        ui,
+        "return before the follow",
+        "motionSmoke.path(current()) === '/motion-root'",
+    )?;
+    wait("root loads for the follow", || {
+        !ui.pages.selected_page().native.is_loading()
+    })?;
+    page_click(ui, "last-later", "2")?;
+    read_when(
+        ui,
+        "queue the Later mover before both stayers",
+        "Array.from(document.querySelectorAll('.strip-later'), tab => motionSmoke.path(tab.dataset.page)).join() === '/later-two,/later-one,/adjacent'",
+    )?;
+    landed(ui, "before following past a Later mover")?;
+
+    chrome(ui, "(motionSmoke.laterFollow = [], true)")?;
+    ui.pages.go(Go::Visit(leaf))?;
+    read_when(
+        ui,
+        "follow makes the Later tabs trade places",
+        "motionSmoke.path(current()) === '/leaf' && Array.from(document.querySelectorAll('.strip-later'), tab => motionSmoke.path(tab.dataset.page)).join() === '/later-one,/adjacent,/later-two'",
+    )?;
+    landed(ui, "follow past a Later mover")?;
+    let samples = chrome(ui, "motionSmoke.laterFollow")?;
+    chrome(ui, "(motionSmoke.laterFollow = null, true)")?;
+    let frames = samples.as_array().context("samples of the moving strip")?;
+    ensure!(
+        frames.iter().all(|frame| {
+            frame["gap"]
+                .as_f64()
+                .zip(frame["allowedGap"].as_f64())
+                .is_some_and(|(gap, allowed)| gap <= allowed + 0.1)
+        }),
+        "the moving Later left an unexplained gap in the strip: {samples}"
+    );
+    ensure!(
+        frames.iter().any(|frame| {
+            frame["widths"].as_array().is_some_and(|widths| {
+                !widths.is_empty() && widths.iter().all(|width| width.as_f64() == Some(0.0))
+            })
+        }),
+        "the Later leavers never reached zero width before handoff: {samples}"
+    );
+    println!("PASS following past a moving Later collapses its old slot before handoff");
+    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -547,6 +627,11 @@ fn main() -> Result<()> {
             "preference lands motion",
             "reducedMotion.matches && !state.busy && state.stages === 0",
         )?;
+    }
+    if proof {
+        settings.set_property("gtk-enable-animations", true);
+        read_when(&ui, "restore GTK motion", "!reducedMotion.matches")?;
+        follow_past_moving_later(&ui, &base)?;
     }
     println!("PASS final geometry, twin motion, repeated cross, burst and desktop preference");
     ui.window.close();
