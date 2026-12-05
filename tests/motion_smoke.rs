@@ -89,6 +89,10 @@ fn install_probe(ui: &Ui) -> Result<()> {
                   const live = strip.find(el => el.dataset.key === item.key);
                   return live && Math.abs(width(live) - item.w) > 2;
                 }) ?? false,
+                growingCurrent: motion?.sample?.strip?.some(item => {
+                  const live = strip.find(el => el.dataset.key === item.key && el.dataset.role === 'current');
+                  return live && item.w < width(live) - 2;
+                }) ?? false,
                 stripBoxesFit: motion?.sample?.strip?.every(item => item.w <= 350 && item.h <= 36) ?? true,
                 clippedRow: motion?.sample?.rows?.some(item => item.clipped) ?? false,
                 stages: document.querySelectorAll('[data-motion-stage]').length,
@@ -320,7 +324,9 @@ fn main() -> Result<()> {
         );
         println!("PASS leaving strip tiles shrink before handoff");
         ensure!(
-            follow["moving"] == true && follow["stripBoxesFit"] == true,
+            follow["moving"] == true
+                && follow["stripBoxesFit"] == true
+                && follow["growingCurrent"] == true,
             "the strip double must move within its tile sizes: {follow}"
         );
     }

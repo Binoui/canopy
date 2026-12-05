@@ -416,7 +416,7 @@ const CanopyMotion = (() => {
         for (const { el, to, start, enter, delta } of moves) {
           if (delta || axis === 'x') {
             freeze(stage, el, to.parts, axis, delta || start.opacity < 1);
-            if (axis === 'x') Object.assign(el.style, sizing(to, axis));
+            if (axis === 'x' && !delta) Object.assign(el.style, sizing(to, axis));
           }
           const opacity = enter ? 0 : start.opacity;
           const end = sizing(to, axis);
