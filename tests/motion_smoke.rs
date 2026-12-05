@@ -1,0 +1,639 @@
+use anyhow::{ensure, Context, Result};
+use canopy::{
+    address::web_url,
+    browser::{NavigationTarget, VisitId},
+    pages::Go,
+    ui::Ui,
+};
+use gtk::prelude::*;
+use serde_json::Value;
+use std::{
+    io::Write,
+    net::TcpListener,
+    thread,
+    time::{Duration, Instant},
+};
+use webkit2gtk::WebViewExt;
+
+mod common;
+#[path = "common/http.rs"]
+mod http;
+use common::*;
+
+fn fixture() -> Result<String> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let base = format!("http://{}", listener.local_addr()?);
+    thread::spawn(move || {
+        for mut socket in listener.incoming().flatten() {
+            let Ok(request) = http::request(&mut socket) else {
+                continue;
+            };
+            let request = String::from_utf8_lossy(&request);
+            let path = request.split_whitespace().nth(1).unwrap_or("/");
+            let body = format!(
+                "<!doctype html><title>{path}</title><h1>{path}</h1>
+                 <p><a id='follow' href='/leaf'>Follow a link</a></p>
+                 <p><a id='adjacent' href='/adjacent'>Later beside the current page</a></p>
+                 <p><a id='first-later' href='/later-one'>First Later</a></p>
+                 <p><a id='last-later' href='/later-two'>Other Later</a></p>"
+            );
+            let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    Ok(base)
+}
+
+fn go(ui: &Ui, base: &str, path: &str, parent: Option<VisitId>) -> Result<VisitId> {
+    ui.pages.go(Go::Address {
+        url: web_url(&format!("{base}/{path}"))?,
+        target: parent.map_or(NavigationTarget::Root, NavigationTarget::ChildOf),
+    })?;
+    wait(path, || {
+        ui.snapshot().is_ok_and(|s| {
+            s.current_visit()
+                .is_some_and(|visit| visit.url.path() == format!("/{path}"))
+        }) && !ui.pages.selected_page().native.is_loading()
+    })?;
+    ui.snapshot()?.current.context("current page")
+}
+
+fn install_probe(ui: &Ui) -> Result<()> {
+    chrome(
+        ui,
+        r#"(() => {
+          const ids = new Map();
+          const children = id => [...document.getElementById(id).children];
+          const width = el => el.getBoundingClientRect().width;
+          const norm = key => key?.replace(/[0-9A-HJKMNP-TV-Z]{26}/g, id => ids.get(id) ?? id) ?? null;
+          const state = window.motionSmoke = {
+            everBusy: false,
+            checkTabs: false,
+            leavingWidths: null,
+            laterFollow: null,
+            tabGaps: [],
+            path(id) { return norm(id); },
+            read() {
+              for (const [id, visit] of Object.entries(S.frame.visits)) ids.set(id, new URL(visit.url).pathname);
+              const active = document.activeElement;
+              const strip = children('strip-track');
+              const motion = canopy.state({sampleMotion: true}).motion;
+              return {
+                digest: {
+                  strip: strip.map(el => [norm(el.dataset.key), el.dataset.role ?? null, width(el)]),
+                  rows: children('column-rows').map(el => norm(el.dataset.key)),
+                  tabs: children('tab-row').map(el => [norm(el.dataset.id), width(el), el.getAttribute('aria-selected') === 'true']),
+                  focus: [active.localName, active.id, norm(active.dataset.id ?? active.closest('[data-key]')?.dataset.key),
+                    norm(active.closest('[data-column-row]')?.dataset.columnRow)],
+                },
+                busy: motion?.busy ?? false,
+                moving: motion?.sample?.strip?.some(item => {
+                  const live = strip.find(el => el.dataset.key === item.key);
+                  return live && Math.abs(width(live) - item.w) > 2;
+                }) ?? false,
+                growingCurrent: motion?.sample?.strip?.some(item => {
+                  const live = strip.find(el => el.dataset.key === item.key && el.dataset.role === 'current');
+                  return live && item.w < width(live) - 2;
+                }) ?? false,
+                stripBoxesFit: motion?.sample?.strip?.every(item => item.w <= 350 && item.h <= 36) ?? true,
+                clippedRow: motion?.sample?.rows?.some(item => item.clipped) ?? false,
+                stages: document.querySelectorAll('[data-motion-stage]').length,
+                residue: !!document.querySelector('[data-m-clip], [data-m-travel], .m-twin')
+                  || ['strip-track','column-rows','tab-row'].some(id => getComputedStyle(document.getElementById(id)).opacity !== '1'),
+              };
+            },
+          };
+          const tick = () => {
+            state.everBusy ||= canopy.state().motion?.busy ?? false;
+            if (state.leavingWidths) {
+              const widths = canopy.state({sampleMotion: true}).motion.stripLeavingWidths;
+              if (widths.length) state.leavingWidths.push(widths);
+            }
+            if (state.laterFollow && state.path(current()) === '/leaf') {
+              const motion = canopy.state({sampleMotion: true}).motion;
+              const items = motion.sample?.strip;
+              const live = children('strip-track');
+              const here = items?.find(item => item.key === current());
+              const stayer = items?.find(item => state.path(item.key) === '/later-one');
+              if (here && stayer) {
+                const gap = parseFloat(getComputedStyle(live[0].parentElement).columnGap);
+                state.laterFollow.push({
+                  gap: stayer.x - here.x - here.w,
+                  allowedGap: gap + motion.stripLeavingWidths.reduce((sum, width) => sum + width, 0),
+                  widths: motion.stripLeavingWidths,
+                });
+              }
+            }
+            if (state.checkTabs) {
+              const tabs = canopy.state({sampleMotion: true}).motion?.sample?.tabs;
+              const live = children('tab-row').filter(tab => !tab.hidden);
+              const visible = tabs ? tabs.filter(tab => tab.visibleWidth >= 16).length
+                : live.filter(tab => width(tab) >= 16).length;
+              const open = S.frame.tabs.length;
+              if (visible < open) state.tabGaps.push({ visible, open });
+            }
+            requestAnimationFrame(tick);
+          };
+          requestAnimationFrame(tick);
+          return true;
+        })()"#,
+    )?;
+    Ok(())
+}
+
+fn read_when(ui: &Ui, label: &str, when: &str) -> Result<Value> {
+    let script = format!(
+        "(() => {{ const state = motionSmoke.read(); return ({when}) ? state : null; }})()"
+    );
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        while gtk::events_pending() {
+            gtk::main_iteration_do(false);
+        }
+        let state = chrome(ui, &script)?;
+        if !state.is_null() {
+            return Ok(state);
+        }
+        ensure!(Instant::now() < deadline, "{label} never matched: {when}");
+        pump(3);
+    }
+}
+
+fn landed(ui: &Ui, label: &str) -> Result<Value> {
+    let deadline = Instant::now() + Duration::from_millis(400);
+    loop {
+        let state = chrome(ui, "motionSmoke.read()")?;
+        if state["busy"] == false {
+            ensure!(
+                state["stages"] == 0 && state["residue"] == false,
+                "motion residue after {label}: {state}"
+            );
+            return Ok(state);
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "motion did not settle after {label}"
+        );
+        pump(5);
+    }
+}
+
+fn step(ui: &Ui, label: &str, when: &str, proof: bool) -> Result<Value> {
+    let immediate = read_when(ui, label, when)?;
+    let settled = landed(ui, label)?;
+    ensure!(
+        immediate["digest"] == settled["digest"],
+        "{label} live state changed during handover\nimmediate: {}\n  settled: {}",
+        immediate["digest"],
+        settled["digest"],
+    );
+    if proof {
+        ensure!(immediate["busy"] == true, "{label} did not start motion");
+    }
+    println!("DIGEST {label} {}", settled["digest"]);
+    Ok(immediate)
+}
+
+fn press(combo: &str) -> Result<()> {
+    xdo(&["key", "--clearmodifiers", combo])
+}
+
+fn click(ui: &Ui, selector: &str) -> Result<()> {
+    let (x, y) = chrome_point(ui, selector)?;
+    move_to(x, y)?;
+    xdo(&["click", "1"])
+}
+
+fn page_click(ui: &Ui, id: &str, button: &str) -> Result<()> {
+    let (x, y) = element_point(ui, id)?;
+    move_to(x, y)?;
+    xdo(&["click", button])
+}
+
+fn keyboard_later(ui: &Ui) -> Result<()> {
+    ui.pages.selected_page().focus();
+    key("F6")?;
+    wait("strip focus", || chrome_focused(ui, CURRENT_TAB))?;
+    key("End")?;
+    wait("Later focus", || {
+        chrome_focused(ui, ".strip-later .strip-page")
+    })?;
+    press("Return")
+}
+
+fn name_tree(ui: &Ui, root: VisitId, name: &str) -> Result<()> {
+    let tree = ui
+        .pages
+        .read(|browser| browser.tree_states())?
+        .into_iter()
+        .find(|tree| tree.root.root() == root)
+        .context("tree for the fixture root")?;
+    ui.pages.rename_tree(tree.root, name)
+}
+
+fn follow_past_moving_later(ui: &Ui, base: &str) -> Result<()> {
+    let root = go(ui, base, "motion-root", None)?;
+    let leaf = go(ui, base, "leaf", Some(root))?;
+    page_click(ui, "adjacent", "2")?;
+    read_when(
+        ui,
+        "queue the first Later stayer",
+        "document.querySelector('.strip-later')",
+    )?;
+    page_click(ui, "first-later", "2")?;
+    read_when(
+        ui,
+        "queue the second Later stayer",
+        "document.querySelectorAll('.strip-later').length === 2",
+    )?;
+    ui.pages.go(Go::Visit(root))?;
+    read_when(
+        ui,
+        "return before the follow",
+        "motionSmoke.path(current()) === '/motion-root'",
+    )?;
+    wait("root loads for the follow", || {
+        !ui.pages.selected_page().native.is_loading()
+    })?;
+    page_click(ui, "last-later", "2")?;
+    read_when(
+        ui,
+        "queue the Later mover before both stayers",
+        "Array.from(document.querySelectorAll('.strip-later'), tab => motionSmoke.path(tab.dataset.page)).join() === '/later-two,/later-one,/adjacent'",
+    )?;
+    landed(ui, "before following past a Later mover")?;
+
+    chrome(ui, "(motionSmoke.laterFollow = [], true)")?;
+    ui.pages.go(Go::Visit(leaf))?;
+    read_when(
+        ui,
+        "follow makes the Later tabs trade places",
+        "motionSmoke.path(current()) === '/leaf' && Array.from(document.querySelectorAll('.strip-later'), tab => motionSmoke.path(tab.dataset.page)).join() === '/later-one,/adjacent,/later-two'",
+    )?;
+    landed(ui, "follow past a Later mover")?;
+    let samples = chrome(ui, "motionSmoke.laterFollow")?;
+    chrome(ui, "(motionSmoke.laterFollow = null, true)")?;
+    let frames = samples.as_array().context("samples of the moving strip")?;
+    ensure!(
+        frames.iter().all(|frame| {
+            frame["gap"]
+                .as_f64()
+                .zip(frame["allowedGap"].as_f64())
+                .is_some_and(|(gap, allowed)| gap <= allowed + 0.1)
+        }),
+        "the moving Later left an unexplained gap in the strip: {samples}"
+    );
+    ensure!(
+        frames.iter().any(|frame| {
+            frame["widths"].as_array().is_some_and(|widths| {
+                !widths.is_empty() && widths.iter().all(|width| width.as_f64() == Some(0.0))
+            })
+        }),
+        "the Later leavers never reached zero width before handoff: {samples}"
+    );
+    println!("PASS following past a moving Later collapses its old slot before handoff");
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let _runtime = private_runtime()?;
+    let directory = tempfile::tempdir()?;
+    std::env::set_var("XDG_CACHE_HOME", directory.path().join("cache"));
+    std::env::set_var("XDG_DATA_HOME", directory.path().join("data"));
+    let base = fixture()?;
+    start(directory.path())?;
+    let reduced = std::env::var_os("CANOPY_MOTION_OFF").is_some();
+    let settings = gtk::Settings::default().context("GTK settings")?;
+    settings.set_property("gtk-enable-animations", !reduced);
+    let ui = Ui::new(directory.path())?;
+    ui.window.resize(900, 800);
+    ui.window.show_all();
+    ready(&ui)?;
+    ensure!(
+        chrome(&ui, "reducedMotion.matches")? == reduced,
+        "GTK animation setting did not reach WebKit"
+    );
+    let proof = chrome(&ui, "!!canopy.state().motion")? == true && !reduced;
+
+    let root = go(&ui, &base, "root", None)?;
+    name_tree(&ui, root, "Alpha")?;
+    let other_side = go(&ui, &base, "side-one", Some(root))?;
+    let side = go(&ui, &base, "side-two", Some(root))?;
+    let beta = go(&ui, &base, "beta", None)?;
+    name_tree(&ui, beta, "Beta")?;
+    let middle = go(&ui, &base, "middle", Some(root))?;
+    click_chrome(&ui, "#settings-button")?;
+    click_chrome(&ui, "[data-column-rest=open]")?;
+    key("Escape")?;
+    wait("open column", || {
+        visible(&ui, "#tree-column[data-placement=docked]")
+    })?;
+    install_probe(&ui)?;
+    landed(&ui, "setup")?;
+    step(
+        &ui,
+        "setup",
+        "motionSmoke.path(current()) === '/middle'",
+        false,
+    )?;
+    if proof {
+        let idle = chrome(
+            &ui,
+            r#"(() => {
+            const counts = () => canopy.state({sampleMotion: true}).motion.counts;
+            const before = counts();
+            for (let frame = 0; frame < 10; frame++) {
+              canopy.strip(S.strip);
+              canopy.tabsFit(S.frame.tabFit);
+            }
+            const after = counts();
+            return {reads: after.layoutReads - before.layoutReads, writes: after.domWrites - before.domWrites};
+          })()"#,
+        )?;
+        ensure!(
+            idle["reads"] == 0 && idle["writes"] == 0,
+            "idle frames touched the motion DOM: {idle}"
+        );
+        println!("PASS ten unchanged frames, zero motion layout reads and DOM writes");
+    }
+
+    page_click(&ui, "adjacent", "2")?;
+    step(
+        &ui,
+        "queue-adjacent",
+        "!!document.querySelector('.strip-current + .strip-later')",
+        proof,
+    )?;
+    keyboard_later(&ui)?;
+    step(
+        &ui,
+        "open-adjacent",
+        "motionSmoke.path(current()) === '/adjacent'",
+        proof,
+    )?;
+    ui.pages.go(Go::Visit(middle))?;
+    read_when(
+        &ui,
+        "middle before following",
+        &format!("current() === '{middle}'"),
+    )?;
+    landed(&ui, "middle before following")?;
+    wait("middle page loaded", || {
+        !ui.pages.selected_page().native.is_loading()
+    })?;
+
+    if proof {
+        chrome(&ui, "(motionSmoke.leavingWidths = [], true)")?;
+    }
+    page_click(&ui, "follow", "1")?;
+    let follow = step(&ui, "follow", "motionSmoke.path(current()) === '/leaf' && document.querySelector('.strip-previous')?.dataset.page", proof)?;
+    if proof {
+        let widths = chrome(&ui, "motionSmoke.leavingWidths")?;
+        chrome(&ui, "(motionSmoke.leavingWidths = null, true)")?;
+        ensure!(
+            widths
+                .as_array()
+                .is_some_and(|samples| samples.iter().any(|sample| {
+                    sample.as_array().is_some_and(|widths| {
+                        !widths.is_empty()
+                            && widths
+                                .iter()
+                                .all(|width| width.as_f64().is_some_and(|w| w <= 4.0))
+                    })
+                })),
+            "leaving strip tiles held layout space until handoff: {widths}"
+        );
+        println!("PASS leaving strip tiles shrink before handoff");
+        ensure!(
+            follow["moving"] == true
+                && follow["stripBoxesFit"] == true
+                && follow["growingCurrent"] == true,
+            "the strip double must move within its tile sizes: {follow}"
+        );
+    }
+    press("alt+Left")?;
+    step(
+        &ui,
+        "back",
+        &format!("current() === '{middle}' && !!document.querySelector('.strip-next')"),
+        proof,
+    )?;
+    press("alt+Right")?;
+    step(
+        &ui,
+        "forward",
+        "motionSmoke.path(current()) === '/leaf'",
+        proof,
+    )?;
+    press("alt+Left")?;
+    read_when(
+        &ui,
+        "middle for queueing",
+        &format!("current() === '{middle}'"),
+    )?;
+    landed(&ui, "middle for queueing")?;
+    wait("middle page loaded", || {
+        !ui.pages.selected_page().native.is_loading()
+    })?;
+
+    page_click(&ui, "first-later", "2")?;
+    step(
+        &ui,
+        "queue-one",
+        "document.querySelectorAll('.strip-later').length === 1",
+        proof,
+    )?;
+    page_click(&ui, "last-later", "2")?;
+    step(
+        &ui,
+        "queue-two",
+        "document.querySelectorAll('.strip-later').length === 2",
+        proof,
+    )?;
+    for (width, height) in [(820, 740), (900, 800)] {
+        chrome(&ui, "(motionSmoke.everBusy = false, true)")?;
+        ui.window.resize(width, height);
+        wait("window resize reached the chrome", || {
+            chrome(
+                &ui,
+                &format!("innerWidth === {width} && S.windowHeight === {height}"),
+            )
+            .is_ok_and(|value| value == true)
+        })?;
+        pump(230);
+        ensure!(
+            chrome(&ui, "motionSmoke.everBusy")? == false,
+            "window refit played motion"
+        );
+    }
+    let later = ".strip-later[data-page] .strip-page";
+    let last = chrome(
+        &ui,
+        &format!("[...document.querySelectorAll('{later}')].at(-1).dataset.id"),
+    )?;
+    keyboard_later(&ui)?;
+    step(&ui, "open-later", &format!("current() === {last}"), proof)?;
+
+    let side_cross = format!("[data-column-close='{side}']");
+    let (x, y) = chrome_point(&ui, &side_cross)?;
+    move_to(x, y)?;
+    xdo(&["click", "1"])?;
+    let away = read_when(
+        &ui,
+        "row removed",
+        &format!("!document.querySelector(\"{side_cross}\")"),
+    )?;
+    let (left, top, width, height) = rect(&ui, &format!("[data-column-close='{other_side}']"))?;
+    let (other_x, other_y) = screen_point(
+        &ui,
+        &ui.chrome.native(),
+        (left + width / 2.) as i32,
+        (top + height / 2.) as i32,
+    )?;
+    ensure!(
+        (x, y) == (other_x, other_y),
+        "the second cross must land at the first one's point"
+    );
+    xdo(&["click", "1"])?;
+    let after_repeat = chrome(&ui, "motionSmoke.read()")?;
+    let repeat = landed(&ui, "repeated row cross")?;
+    ensure!(
+        away["digest"]["rows"] == repeat["digest"]["rows"],
+        "the second click removed another row"
+    );
+    ensure!(
+        away["digest"]["strip"] == repeat["digest"]["strip"],
+        "the repeat changed the strip"
+    );
+    ensure!(
+        after_repeat["digest"] == repeat["digest"],
+        "the repeat changed the live state during handover"
+    );
+    if proof {
+        ensure!(away["busy"] == true, "put away did not animate the rows");
+    }
+    println!("DIGEST put-away {}", repeat["digest"]);
+
+    click(&ui, ".column-row [data-column-away]")?;
+    let reveal = step(
+        &ui,
+        "reveal-away",
+        &format!("!!document.querySelector(\"[data-column-row='{side}']\")"),
+        proof,
+    )?;
+    if proof {
+        ensure!(
+            reveal["clippedRow"] == true,
+            "the growing column row must clip its content"
+        );
+    }
+    hover_chrome(&ui, ".strip-later .strip-page")?;
+    click(&ui, ".strip-later .strip-cross")?;
+    step(
+        &ui,
+        "dismiss-later",
+        "!document.querySelector('.strip-later')",
+        proof,
+    )?;
+    let beta = chrome(
+        &ui,
+        "S.frame.tabs.find(tab => motionSmoke.path(tab.id) === '/beta').id",
+    )?;
+    click(
+        &ui,
+        &format!("#tab-row [data-id='{}']", beta.as_str().unwrap()),
+    )?;
+    let before_open = step(
+        &ui,
+        "switch-tree",
+        "motionSmoke.path(current()) === '/beta'",
+        proof,
+    )?;
+
+    chrome(&ui, "(motionSmoke.checkTabs = true)")?;
+    press("ctrl+t")?;
+    read_when(
+        &ui,
+        "new tree placeholder",
+        "!document.getElementById('new-tree-tab').hidden",
+    )?;
+    xdo(&["type", "--", &format!("{base}/gamma")])?;
+    press("Return")?;
+    let opened = step(&ui, "open-tree", "document.querySelectorAll('#tab-row .tab').length === 3 && [...document.querySelectorAll('#tab-row .tab')].every(tab => tab.style.width) && motionSmoke.path(current()) === '/gamma'", false)?;
+    wait("gamma page loaded", || {
+        !ui.pages.selected_page().native.is_loading()
+    })?;
+    pump(200);
+    let gaps = chrome(&ui, "(motionSmoke.checkTabs = false, motionSmoke.tabGaps)")?;
+    ensure!(
+        gaps == serde_json::json!([]),
+        "a new tree tab went missing: {gaps}"
+    );
+    ensure!(
+        before_open["digest"]["tabs"][0][1] != opened["digest"]["tabs"][0][1],
+        "the existing tree tab must refit when a new one opens"
+    );
+    press("ctrl+w")?;
+    step(&ui, "settle-tree", "document.querySelectorAll('#tab-row .tab').length === 2 && motionSmoke.path(current()) === '/beta'", proof)?;
+
+    let root_tab = format!("#tab-row [data-id='{root}']");
+    click(&ui, &root_tab)?;
+    read_when(
+        &ui,
+        "back to root tree",
+        &format!("document.querySelector(\"{root_tab}\").getAttribute('aria-selected') === 'true'"),
+    )?;
+    ui.pages.go(Go::Visit(middle))?;
+    read_when(
+        &ui,
+        "middle for the burst",
+        &format!("current() === '{middle}'"),
+    )?;
+    press("alt+Right")?;
+    read_when(
+        &ui,
+        "forward branch for burst",
+        "current() !== null && motionSmoke.path(current()) !== '/middle'",
+    )?;
+    for _ in 0..5 {
+        press("alt+Left")?;
+        read_when(&ui, "burst back", &format!("current() === '{middle}'"))?;
+        press("alt+Right")?;
+        read_when(
+            &ui,
+            "burst forward",
+            "current() !== null && motionSmoke.path(current()) !== '/middle'",
+        )?;
+    }
+    step(
+        &ui,
+        "burst",
+        "document.querySelectorAll('#strip-track [aria-current=page]').length === 1",
+        false,
+    )?;
+    ensure!(
+        chrome(&ui, "motionSmoke.everBusy")? == proof,
+        "unexpected motion activity for GTK preference"
+    );
+    if proof {
+        press("alt+Left")?;
+        read_when(
+            &ui,
+            "Back starts before preference change",
+            &format!("current() === '{middle}' && canopy.state().motion.busy"),
+        )?;
+        settings.set_property("gtk-enable-animations", false);
+        read_when(
+            &ui,
+            "preference lands motion",
+            "reducedMotion.matches && !state.busy && state.stages === 0",
+        )?;
+    }
+    if proof {
+        settings.set_property("gtk-enable-animations", true);
+        read_when(&ui, "restore GTK motion", "!reducedMotion.matches")?;
+        follow_past_moving_later(&ui, &base)?;
+    }
+    println!("PASS final geometry, twin motion, repeated cross, burst and desktop preference");
+    ui.window.close();
+    Ok(())
+}

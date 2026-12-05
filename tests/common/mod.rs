@@ -81,7 +81,23 @@ pub fn focus_window() -> Result<()> {
 
 pub fn key(combo: &str) -> Result<()> {
     focus_window()?;
-    xdo(&["key", "--clearmodifiers", combo])?;
+    match combo.rsplit_once('+') {
+        // A hand holds a modifier for tens of milliseconds before the key. At xdotool's 12 ms a
+        // page may not have answered the modifier press when the chord moves focus to the chrome.
+        // WebKitGTK then sends its answer to the chrome, and the page drops its next key press.
+        Some((modifiers, last)) => xdo(&[
+            "keydown",
+            "--clearmodifiers",
+            modifiers,
+            "sleep",
+            "0.04",
+            "key",
+            last,
+            "keyup",
+            modifiers,
+        ])?,
+        None => xdo(&["key", "--clearmodifiers", combo])?,
+    }
     pump(60);
     Ok(())
 }
