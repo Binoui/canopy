@@ -319,7 +319,11 @@ const applyMotionPreference = () => document.documentElement.classList.toggle('r
 reducedMotion.addEventListener('change', applyMotionPreference);
 applyMotionPreference();
 
-const motion = CanopyMotion.mount({ reduced: reducedMotion, dragging: () => !!nativeDrag, patch: patchInto });
+const motion = CanopyMotion.mount({
+  reduced: reducedMotion, dragging: () => !!nativeDrag, patch: patchInto,
+  modal: () => S.layer !== 'none' || !!(S.formReturn || S.keyboard?.editor || S.reader || S.switcher),
+  viewport: () => [innerWidth, S.layout?.column.rect ? innerHeight : Math.min(innerHeight, S.layout?.band[3] ?? 0)],
+});
 const bandBox = () => ({ w: S.layout?.window[2] ?? 0, h: 0 });
 const hasDot = face => face.state === 'queued' || face.state === 'kept';
 motion.lane($('strip-track'), {
@@ -1942,11 +1946,11 @@ window.canopy = {
       renderForest();
       presentColumn(S.layout, () => column.present(frame.column, S.layout?.column));
       if (S.popover) refreshPopover();
-      flushQueuedPulses();
       renderPaletteContext();
       if (frame.tabPreview) tabPreview.receive(frame.tabPreview);
       syncLayer();
     });
+    flushQueuedPulses();
   },
   tabsFit(layout) {
     motion.frame({ tree: null }, () => {
@@ -1973,6 +1977,7 @@ window.canopy = {
   },
   strip(value) {
     motion.frame({ tree: null }, () => { applyStrip(value); paintLoading(); fitTabs(); });
+    flushQueuedPulses();
   },
   icons(url, revision, mailSites) {
     if (mailSites) {
@@ -2071,12 +2076,11 @@ window.canopy = {
     if (['errors', 'settings'].includes(S.popover?.kind)) refreshPopover();
     if (S.popover?.kind === 'errors' && value.unread) post({ t: 'errors', action: 'read' });
   },
+  queued({ id, from }) {
+    queuedPulses.set(id, { from, at: performance.now() });
+    flushQueuedPulses();
+  },
   waiting(text, id) {
-    if (text == null) {
-      queuedPulses.add(id);
-      flushQueuedPulses();
-      return;
-    }
     rebuild(`waiting:${id}`, () => {
       if (laterVisible(id)) {
         $('toast-status').textContent = text;
@@ -2229,19 +2233,51 @@ window.canopy = {
   },
 };
 
-const queuedPulses = new Set();
+const queuedPulses = new Map();
+const pulseWait = 1000;
+let pulseTimer = null;
+
+function pulse(el) {
+  if (!el || reducedMotion.matches) return;
+  playEntrance(el, 'waiting-pulse');
+  el.onanimationend = () => el.classList.remove('waiting-pulse');
+}
+
 function flushQueuedPulses() {
-  if (!queuedPulses.size || refresh.buttons || refresh.painting || nativeDrag) return;
-  const targets = new Set();
-  for (const id of queuedPulses) {
+  if (!queuedPulses.size) return;
+  clearTimeout(pulseTimer);
+  pulseTimer = null;
+  const now = performance.now();
+  const blocked = refresh.buttons || refresh.painting || nativeDrag;
+  let next = Infinity;
+  for (const [id, { from, at }] of queuedPulses) {
     const target = strip.pulseTarget(id);
-    if (target) targets.add(target);
+    const left = at + pulseWait - now;
+    if (left > 0 && (blocked || !target)) {
+      next = Math.min(next, left);
+      continue;
+    }
+    queuedPulses.delete(id);
+    if (left <= 0 || !from) {
+      pulse(target);
+      continue;
+    }
+    let icon = target.querySelector('.fav');
+    if (!icon && S.strip?.pages[id]) {
+      const template = document.createElement('template');
+      template.innerHTML = visitFav(S.strip.pages[id], 16);
+      icon = template.content.firstElementChild;
+    }
+    motion.fly({
+      from, page: id, icon,
+      target: () => {
+        const tab = strip.pulseTarget(id);
+        return tab?.querySelector('.fav') ?? tab;
+      },
+      land: () => pulse(strip.pulseTarget(id)),
+    });
   }
-  queuedPulses.clear();
-  for (const el of targets) {
-    playEntrance(el, 'waiting-pulse');
-    el.onanimationend = () => el.classList.remove('waiting-pulse');
-  }
+  if (next !== Infinity) pulseTimer = setTimeout(flushQueuedPulses, Math.ceil(next));
 }
 
 // A release must finish dispatching its click before any pressed element is replaced.

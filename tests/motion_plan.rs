@@ -8,7 +8,7 @@ fn plan(script: &str) -> Value {
     context.evaluate(include_str!("../src/chrome/assets/motion-plan.js"));
     context.evaluate(
         r#"
-        const { policy, planPanel, planList, treeChange, tabGeometryChanged, hostRules } = CanopyMotionPlan;
+        const { policy, planPanel, planList, treeChange, tabGeometryChanged, hostRules, planFlights, canFly, TIMINGS } = CanopyMotionPlan;
         const item = (key, role, extra) => ({ key, role, page: key, signature: '', ...extra });
         const lane = (items = [], extra) => ({visible: true, box: {w: 100, h: 40},
           items: items.map(value => Array.isArray(value) ? item(...value) : item(value)),
@@ -293,5 +293,73 @@ fn shadow_style_rewriting_preserves_literals_and_reaches_nested_rules() {
     @media (width > 0px) {:root.dark:not(:is(.a, .b)) [title=":hover"]:hover:focus-visible:focus-within:focus {color:green}}`)"#,
         ),
         json!(":host{--bg:#fff}:host(.dark) x,:host(:not(.dark)) y{content:\":root:hover\";background:url(\"x:hover\")}\n    @media (width > 0px) {:host(.dark:not(:is(.a, .b))) [title=\":hover\"]:is(:hover, [data-m-hover]):is(:focus-visible, [data-m-focus-visible]):is(:focus-within, [data-m-focus-within]):is(:focus, [data-m-focus]) {color:green}}")
+    );
+}
+
+#[test]
+fn flights_drop_only_to_visible_rows_and_travel_for_strip_movers() {
+    assert_eq!(
+        plan(
+            r#"(() => {
+              const before = lane([['a','current'], ['b','later'], ['c','later'], ['d','later'], ['e','later'], ['f','later']],
+                {dots: new Set(['b', 'c', 'd', 'e', 'f'])});
+              const after = lane([['c','current'], ['d','later']]);
+              const listPlan = planList(strip, before, after, 'move');
+              const origins = new Map(before.items.map(({key}, x) => [key, {x, y: 1, width: 16, height: 16}]));
+              const rows = lane([['row-a', null, {page: 'a'}], ['row-b', null, {page: 'b'}],
+                ['row-e', null, {page: 'e'}], ['row-f', null, {page: 'f', shown: false}]],
+                {dots: new Set(['e'])});
+              const lists = {strip: {before, after, plan: listPlan, origins}, rows};
+              const here = {tree: null};
+              const describe = ({kind, page, from, to, land}) => [kind, page, from.x, to.lane, to.key, land];
+              return [
+                planFlights(lists, here).map(describe),
+                planFlights({...lists, rows: {...rows, visible: false}}, here).map(describe),
+                planFlights(lists, cause),
+                planFlights({...lists, strip: {...lists.strip, origins: new Map()}}, here),
+                planFlights({...lists, strip: {...lists.strip, plan: {...listPlan, policy: 'still'}}}, here),
+              ];
+            })()"#,
+        ),
+        json!([
+            [
+                ["drop", "a", 0, "rows", "row-a", "ring"],
+                ["drop", "b", 1, "rows", "row-b", "ring"]
+            ],
+            [],
+            [],
+            [],
+            []
+        ])
+    );
+    assert_eq!(
+        plan(
+            r#"(() => {
+              const before = lane([['a','current'], ['b','later'], ['c','later']]);
+              const after = lane([['a','previous'], ['c','current'], ['b','later']]);
+              const origins = new Map([['c', {x: 123, y: 61, width: 16, height: 16}]]);
+              return planFlights({strip: {before, after, origins, plan: planList(strip, before, after, 'move')}},
+                {tree: null});
+            })()"#,
+        ),
+        json!([{
+            "kind": "travel", "page": "c", "from": {"x": 123, "y": 61, "width": 16, "height": 16},
+            "to": {"lane": "strip", "key": "c"}, "land": null
+        }])
+    );
+}
+
+#[test]
+fn queued_flight_requires_a_painted_point_and_a_free_slot() {
+    assert_eq!(
+        plan(
+            r#"(() => {
+              const facts = {reduced: false, modal: false, from: [51, 125], viewport: [800, 600], inFlight: 0};
+              return [{}, {reduced: true}, {modal: true}, {from: null}, {from: [-1, 125]},
+                {from: [51, -1]}, {from: [800, 125]}, {from: [51, 600]}, {viewport: [800, 94]},
+                {inFlight: TIMINGS.flights - 1}, {inFlight: TIMINGS.flights}].map(extra => canFly({...facts, ...extra}));
+            })()"#,
+        ),
+        json!([true, false, false, false, false, false, false, false, false, true, false])
     );
 }

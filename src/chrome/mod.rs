@@ -58,6 +58,7 @@ use crate::{
         ThemeMode, TreeId, Visit, VisitId, VisitPreview,
     },
     forest::ForestProjection,
+    pages::ClickPoint,
     shortcuts::ShortcutSettings,
     window_layout::{LayoutStamp, Rect as LayoutRect, WindowLayout},
 };
@@ -794,9 +795,11 @@ impl HtmlChrome {
         self.inner.call("fillLogin", &[]);
     }
 
-    pub fn queued(&self, child: VisitId) {
-        self.inner
-            .call("waiting", &[Value::Null, json!(child.to_string())]);
+    pub fn queued(&self, child: VisitId, from: Option<ClickPoint>) {
+        self.inner.call(
+            "queued",
+            &[json!({ "id": child.to_string(), "from": from.map(|p| [p.x, p.y]) })],
+        );
     }
 
     pub fn waiting(&self, parent: VisitId, child: VisitId, label: &str) {
