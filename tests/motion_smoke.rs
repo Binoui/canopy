@@ -68,6 +68,7 @@ fn install_probe(ui: &Ui) -> Result<()> {
           const state = window.motionSmoke = {
             everBusy: false,
             checkTabs: false,
+            leavingWidths: null,
             tabGaps: [],
             path(id) { return norm(id); },
             read() {
@@ -98,6 +99,10 @@ fn install_probe(ui: &Ui) -> Result<()> {
           };
           const tick = () => {
             state.everBusy ||= canopy.state().motion?.busy ?? false;
+            if (state.leavingWidths) {
+              const widths = canopy.state({sampleMotion: true}).motion.stripLeavingWidths;
+              if (widths.length) state.leavingWidths.push(widths);
+            }
             if (state.checkTabs) {
               const tabs = canopy.state({sampleMotion: true}).motion?.sample?.tabs;
               const live = children('tab-row').filter(tab => !tab.hidden);
@@ -292,9 +297,28 @@ fn main() -> Result<()> {
         !ui.pages.selected_page().native.is_loading()
     })?;
 
+    if proof {
+        chrome(&ui, "(motionSmoke.leavingWidths = [], true)")?;
+    }
     page_click(&ui, "follow", "1")?;
     let follow = step(&ui, "follow", "motionSmoke.path(current()) === '/leaf' && document.querySelector('.strip-previous')?.dataset.page", proof)?;
     if proof {
+        let widths = chrome(&ui, "motionSmoke.leavingWidths")?;
+        chrome(&ui, "(motionSmoke.leavingWidths = null, true)")?;
+        ensure!(
+            widths
+                .as_array()
+                .is_some_and(|samples| samples.iter().any(|sample| {
+                    sample.as_array().is_some_and(|widths| {
+                        !widths.is_empty()
+                            && widths
+                                .iter()
+                                .all(|width| width.as_f64().is_some_and(|w| w <= 4.0))
+                    })
+                })),
+            "leaving strip tiles held layout space until handoff: {widths}"
+        );
+        println!("PASS leaving strip tiles shrink before handoff");
         ensure!(
             follow["moving"] == true && follow["stripBoxesFit"] == true,
             "the strip double must move within its tile sizes: {follow}"

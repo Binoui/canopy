@@ -286,6 +286,8 @@ const CanopyMotion = (() => {
     if (clip) el.setAttribute('data-m-clip', '');
     if (axis === 'x') {
       el.style.flex = 'none';
+      el.style.minWidth = '0px';
+      el.style.maxWidth = 'none';
       el.setAttribute('data-m-fixed', '');
     }
     for (const [i, child] of [...el.children].entries()) {
@@ -302,13 +304,13 @@ const CanopyMotion = (() => {
     const height = px(box.rect.height);
     if (axis === 'y') return { height };
     const width = px(box.rect.width);
-    return { width, minWidth: width, maxWidth: width, height, ...box.edges };
+    return { width, height, ...box.edges };
   }
 
   function closed(box, axis, gap) {
     if (axis === 'y') return { height: '0px' };
     return {
-      width: '0px', minWidth: '0px', maxWidth: '0px', height: px(box.rect.height),
+      width: '0px', height: px(box.rect.height),
       marginRight: px(-gap), borderLeftWidth: '0px', borderRightWidth: '0px', paddingLeft: '0px', paddingRight: '0px',
     };
   }
@@ -674,8 +676,10 @@ const CanopyMotion = (() => {
       change, frame, finish,
       busy(sample) {
         const active = [...lanes.values()].filter(lane => lane.stage);
+        const strip = sample ? active.find(({ spec }) => spec.name === 'strip')?.stage : null;
         return { busy: active.length > 0 || timer !== null, ...(sample && {
           counts: { ...counts },
+          stripLeavingWidths: strip ? [...strip.leavers.keys()].map(el => el.getBoundingClientRect().width) : [],
           sample: Object.fromEntries(active.map(({ spec, stage }) => {
             const { twin, host } = stage;
             const view = host.getBoundingClientRect();
