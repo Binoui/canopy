@@ -579,12 +579,19 @@ const CanopyMotion = (() => {
       return x >= 0 && x < width && y >= 0 && y < height ? [x, y] : null;
     }
 
-    function playFlight(flight, from, to, duration, easing) {
+    function playFlight(flight, from, to, duration) {
       counts.domWrites++;
       flight.to = to;
       flight.carrier.style.offsetPath = flightPath(from, to);
-      flight.run = flight.carrier.animate([{ offsetDistance: '0%' }, { offsetDistance: '100%' }],
-        { duration, easing, fill: 'both' });
+      const lead = Math.min(duration, Math.max(0, flight.leadsUntil - performance.now()));
+      const frames = [{ offsetDistance: '0%', easing: lead ? 'linear' : TIMINGS.move }];
+      if (lead && lead < duration) {
+        const distance = Math.hypot(to[0] - from[0], to[1] - from[1]);
+        const fraction = Math.min(1, TIMINGS.flyLeadPixels / distance);
+        frames.push({ offsetDistance: fraction * 100 + '%', offset: lead / duration, easing: TIMINGS.flightEase });
+      }
+      frames.push({ offsetDistance: '100%' });
+      flight.run = flight.carrier.animate(frames, { duration, fill: 'both' });
     }
 
     function remove(flight) {
@@ -610,7 +617,7 @@ const CanopyMotion = (() => {
         if (!duration || to.every((value, i) => value === flight.to[i])) continue;
         const from = center(rectOf(flight.carrier));
         flight.run.cancel();
-        playFlight(flight, from, to, duration, TIMINGS.move);
+        playFlight(flight, from, to, duration);
       }
     }
 
@@ -645,9 +652,9 @@ const CanopyMotion = (() => {
       carrier.className = 'm-flight';
       carrier.append(icon.cloneNode(true));
       layer.root.append(carrier);
-      const flight = { carrier, from, page, target, clip, land, fallback };
+      const flight = { carrier, from, page, target, clip, land, fallback, leadsUntil: performance.now() + TIMINGS.flyLead };
       active.add(flight);
-      playFlight(flight, from, to, TIMINGS.fly, TIMINGS.flightEase);
+      playFlight(flight, from, to, TIMINGS.fly);
       schedule(TIMINGS.fly);
     }
 

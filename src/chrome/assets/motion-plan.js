@@ -67,7 +67,7 @@ const CanopyMotionPlan = (() => {
   const TIMINGS = Object.freeze({
     size: 170, pop: 120, out, fly: 300, swap: 150, dwell: 90, fold: out + 50, ring: 460, flights: 6,
     move: 'cubic-bezier(.2,.8,.25,1)', leave: 'cubic-bezier(.4,0,1,1)',
-    flightEase: 'cubic-bezier(.6,0,.3,1)',
+    flightEase: 'cubic-bezier(.6,0,.3,1)', flyLead: 65, flyLeadPixels: 4,
     opaqueBy: 0.55, clearBy: 0.7, hiddenFor: 0.25, slideOut: 24, slideIn: 36, rise: 5,
   });
 
