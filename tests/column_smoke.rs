@@ -111,6 +111,28 @@ fn column_width(ui: &Ui, width: i32) -> Result<()> {
     })
 }
 
+fn column_point(ui: &Ui, selector: &str) -> Result<(i32, i32)> {
+    let hit = format!(
+        r#"(() => {{
+            const target = document.querySelector({});
+            if (!target) return false;
+            const r = target.getBoundingClientRect();
+            return target.contains(document.elementFromPoint(
+                Math.floor(r.x + r.width / 2), Math.floor(r.y + r.height / 2)));
+        }})()"#,
+        json!(selector)
+    );
+    wait(&format!("{selector} receives pointer input"), || {
+        chrome(ui, &hit).is_ok_and(|value| value == true)
+    })?;
+    chrome_point(ui, selector)
+}
+
+fn click_column(ui: &Ui, selector: &str) -> Result<()> {
+    let (x, y) = column_point(ui, selector)?;
+    click_at(x, y)
+}
+
 fn mode(ui: &Ui, name: &str) -> Result<()> {
     click_chrome(ui, "#settings-button")?;
     let button = format!("[data-column-rest='{name}']");
@@ -347,7 +369,7 @@ fn main() -> Result<()> {
     move_in_window(&ui, 540, 235)?;
     move_in_window(&ui, 22, 153)?;
     column_width(&ui, 264)?;
-    click_chrome(&ui, &format!("[data-column-page='{old_child}']"))?;
+    click_column(&ui, &format!("[data-column-page='{old_child}']"))?;
     wait("clicked row becomes the selected page", || {
         ui.snapshot().is_ok_and(|s| s.current == Some(old_child))
     })?;
@@ -363,7 +385,7 @@ fn main() -> Result<()> {
     })?;
     click_chrome(&ui, more)?;
     column_width(&ui, 264)?;
-    click_chrome(&ui, &format!("[data-column-page='{old_child}']"))?;
+    click_column(&ui, &format!("[data-column-page='{old_child}']"))?;
     wait("requested Rail row opens the page", || {
         ui.snapshot().is_ok_and(|s| s.current == Some(old_child))
     })?;
@@ -397,7 +419,7 @@ fn main() -> Result<()> {
     column_width(&ui, 0)?;
     click_chrome(&ui, MODE_BUTTON)?;
     column_width(&ui, 264)?;
-    click_chrome(&ui, &format!("[data-column-page='{other}']"))?;
+    click_column(&ui, &format!("[data-column-page='{other}']"))?;
     wait("Hidden row opens the page", || {
         ui.snapshot().is_ok_and(|s| s.current == Some(other))
     })?;
@@ -471,7 +493,7 @@ fn main() -> Result<()> {
     ui.pages.put_away_branch(marks)?;
     move_in_window(&ui, 22, 150)?;
     column_width(&ui, 264)?;
-    click_chrome(&ui, ".column-away-all")?;
+    click_column(&ui, ".column-away-all")?;
     move_in_window(&ui, 550, 235)?;
     column_width(&ui, 44)?;
     check(
@@ -481,7 +503,7 @@ fn main() -> Result<()> {
     )?;
     move_in_window(&ui, 22, 150)?;
     column_width(&ui, 264)?;
-    click_chrome(&ui, ".column-away-all")?;
+    click_column(&ui, ".column-away-all")?;
     move_in_window(&ui, 550, 235)?;
     column_width(&ui, 44)?;
     restore(&ui, old_child)?;
@@ -956,9 +978,9 @@ fn reopen_then_leave(ui: &Ui, base: &str) -> Result<()> {
     column_width(ui, 264)?;
     let away = "[data-column-away]";
     let reopen = format!("{} .column-reopen", column_page(children[0]));
-    click_chrome(ui, away)?;
+    click_column(ui, away)?;
     wait("the put-away group exposes Reopen", || visible(ui, &reopen))?;
-    click_chrome(ui, &reopen)?;
+    click_column(ui, &reopen)?;
     wait("the reopened page is visible", || {
         ui.snapshot().is_ok_and(|s| s.current == Some(children[0]))
     })?;
@@ -988,7 +1010,7 @@ fn keyboard_and_drag(ui: &Ui, base: &str) -> Result<()> {
         wait("Show the tree puts native focus on Current", || {
             chrome_focused(ui, &column_page(root))
         })?;
-        let (x, y) = chrome_point(ui, &column_page(first))?;
+        let (x, y) = column_point(ui, &column_page(first))?;
         move_to(x, y)?;
         xdo(&["mousedown", "1"])?;
         let pressed = wait("the pointer presses the first row", || {

@@ -30,6 +30,20 @@ const CanopyMotionPlan = (() => {
   /** @typedef {'stay'|'enter'|'leave'|'morph'|'return'|'instant'} ItemKind */
 
   /**
+   * @typedef {'unavailable'|'hidden'|'hiddenOverlay'|'rail'|'railOverlay'|'docked'} Placement
+   * @typedef {object} PanelFacts
+   * @property {Placement} placement
+   * @property {'hidden'|'rail'|'open'} rest
+   * @property {boolean} visible
+   * @property {{left: number, right: number, width: number, height: number}} box
+   * @property {number|null} edge The right edge on screen during a sweep.
+   *
+   * @typedef {{kind: 'still'}
+   *   | {kind: 'unfold', edge: [number, number], icons: boolean}
+   *   | {kind: 'fold', edge: [number, number]}} PanelPlan
+   */
+
+  /**
    * @typedef {object} ListPlan
    * @property {Policy} policy
    * @property {Map<string, {kind: ItemKind, from?: string}>} items
@@ -60,6 +74,31 @@ const CanopyMotionPlan = (() => {
         && before.items.every((item, index) => item.key === after.items[index].key)) return 'still';
     }
     return 'move';
+  }
+
+  /**
+   * @param {PanelFacts|null} before
+   * @param {PanelFacts} after
+   * @param {{reduced: boolean, dragging: boolean, resizing?: boolean}} env
+   * @returns {PanelPlan}
+   */
+  function planPanel(before, after, { reduced, dragging, resizing }) {
+    if (reduced || dragging || resizing || !before || !after.visible || before.rest !== after.rest) {
+      return { kind: 'still' };
+    }
+    if (before.placement === 'hidden' && after.placement === 'hiddenOverlay') {
+      return { kind: 'unfold', edge: [after.box.left, after.box.right], icons: false };
+    }
+    if (before.visible) {
+      const edge = [before.edge ?? before.box.right, after.box.right];
+      if (before.placement === 'rail' && after.placement === 'railOverlay') {
+        return { kind: 'unfold', edge, icons: true };
+      }
+      if (before.placement === 'railOverlay' && after.placement === 'rail') {
+        return { kind: 'fold', edge };
+      }
+    }
+    return { kind: 'still' };
   }
 
   function treeChange(before, after, surface) {
@@ -203,5 +242,5 @@ const CanopyMotionPlan = (() => {
     return result + cssText.slice(start);
   }
 
-  return { TIMINGS, policy, planList, movers, treeChange, tabGeometryChanged, hostRules };
+  return { TIMINGS, policy, planPanel, planList, movers, treeChange, tabGeometryChanged, hostRules };
 })();
