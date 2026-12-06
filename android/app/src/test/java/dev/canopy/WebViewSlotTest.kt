@@ -4,9 +4,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.canopy_android.BrowserInput
+import uniffi.canopy_android.DocumentKey
 import uniffi.canopy_android.EngineHistory
 import uniffi.canopy_android.Observation
 import uniffi.canopy_android.Operation
+import uniffi.canopy_android.PageId
 import uniffi.canopy_android.ViewKey
 
 class WebViewSlotTest {
@@ -54,6 +56,32 @@ class WebViewSlotTest {
         slot.observe(7uL, Observation.Title(url, "Late title"))
 
         assertTrue(inputs.isEmpty())
+    }
+
+    @Test
+    fun aLinkReplyKeepsTheOriginalGenerationOrDropsTheOffer() {
+        val inputs = mutableListOf<BrowserInput>()
+        val slot = WebViewSlot(key, FakeEngine(), { inputs.add(it) })
+        val from = DocumentKey(key, PageId("page"), 1uL)
+
+        slot.offerLink(from, from.copy(generation = 2uL), child, "Child")
+        slot.offerLink(from, null, child, "Child")
+        assertTrue(inputs.isEmpty())
+
+        slot.offerLink(from, from, child, "Child")
+        assertEquals(listOf(BrowserInput.OfferLink(from, child, "Child")), inputs)
+    }
+
+    @Test
+    fun backCarriesTheViewsCurrentHistoryIncludingTheEmptyList() {
+        val inputs = mutableListOf<BrowserInput>()
+        val blank = EngineHistory(emptyList(), -1)
+        val current = EngineHistory(listOf(url, child), 1)
+
+        WebViewSlot(key, FakeEngine(blank), { inputs.add(it) }).back()
+        WebViewSlot(key, FakeEngine(current), { inputs.add(it) }).back()
+
+        assertEquals(listOf(BrowserInput.Back(key, blank), BrowserInput.Back(key, current)), inputs)
     }
 
     private class FakeEngine(private val current: EngineHistory = EngineHistory(emptyList(), -1)) : PageEngine {

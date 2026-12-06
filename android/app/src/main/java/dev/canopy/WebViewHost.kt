@@ -74,6 +74,10 @@ internal class WebViewHost(
         visible?.let { views[it]?.saveScroll() }
     }
 
+    fun back() {
+        visible?.let { views[it]?.slot?.back() }
+    }
+
     fun close() {
         popup.close()
         views.keys.toList().forEach(::retire)
@@ -201,10 +205,12 @@ internal class WebViewHost(
             ) return false
             val fallback = hit.extra
             val reply = Handler(main.looper) { message ->
-                val url = message.data.getString("url") ?: fallback
-                if (url != null && document() == from) {
-                    slot.emit(BrowserInput.OfferLink(from, url, message.data.getString("title").orEmpty()))
-                }
+                slot.offerLink(
+                    from,
+                    document(),
+                    message.data.getString("url") ?: fallback,
+                    message.data.getString("title").orEmpty(),
+                )
                 true
             }
             webView.requestFocusNodeHref(reply.obtainMessage())
