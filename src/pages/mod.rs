@@ -1312,9 +1312,12 @@ impl Pages {
     }
 
     /// The page Back would open from the selected page, for the chrome to name.
-    pub(crate) fn back_target(&self) -> Option<crate::chrome::strip::Previous> {
+    pub(crate) fn back_target(
+        &self,
+        forest: &ForestProjection,
+    ) -> Option<crate::chrome::strip::Previous> {
         let page = self.branches.live.borrow().clone()?;
-        page.back_target()
+        page.back_target(forest)
     }
 
     pub fn loaded_visits(&self) -> std::collections::HashSet<VisitId> {
@@ -1961,25 +1964,7 @@ impl Pages {
                     Ok(())
                 }
             }
-            Go::Parent => {
-                if let Some(item) = page.native_back() {
-                    self.cancel_candidate();
-                    let target = item
-                        .uri
-                        .as_deref()
-                        .and_then(|uri| crate::address::web_url(uri).ok());
-                    self.context
-                        .blocking
-                        .loading(&*page.native, target.as_ref());
-                    page.native.go_to(item.id);
-                    Ok(())
-                } else {
-                    match page.back_visit()? {
-                        Some(visit) => self.route(visit),
-                        None => Ok(()),
-                    }
-                }
-            }
+            Go::Parent => page.go_back(self),
             Go::OpenTab(tree) => {
                 let forest = self
                     .read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))?;

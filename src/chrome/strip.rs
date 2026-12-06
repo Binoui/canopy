@@ -1,6 +1,9 @@
 use super::{pins::PinSlots, ChromeFrame};
 use crate::{
-    browser::{Browser, PendingTarget, VisitId, VisitState},
+    browser::{
+        policy::{back_target, BackFrom, BackTarget},
+        Browser, PendingTarget, VisitId, VisitState,
+    },
     forest::{waiting::Waiting, ForestProjection},
 };
 
@@ -50,7 +53,10 @@ impl Reading {
             here,
             committed: forest.current(),
             previous: if pending.is_some() {
-                visit.parent.map(Previous::Page)
+                match back_target(forest, BackFrom::Pending(here)) {
+                    BackTarget::Parent(parent) => Some(Previous::Page(parent)),
+                    _ => None,
+                }
             } else {
                 back
             },

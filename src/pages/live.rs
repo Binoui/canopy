@@ -3,6 +3,7 @@ pub(super) mod loading;
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::{Rc, Weak},
     time::{Duration, Instant},
 };
@@ -25,9 +26,12 @@ mod popup;
 use crate::{
     address::{same_resource, web_url},
     browser::{
-        CaptureKind, CapturePayload, Document, LoadTicket, Navigation, NavigationTarget,
-        SourceContext, Visibility, VisitId,
+        policy::{back_target, same_open_tree, BackEntry, BackFrom, BackTarget},
+        CaptureKind, CapturePayload, Document, ForestScope, LoadTicket, Navigation,
+        NavigationTarget, SourceContext, Visibility, VisitId,
     },
+    chrome::strip::Previous,
+    forest::ForestProjection,
     pages::engine::{
         EngineView, EntryId, Frames, History, HistoryItem, LoadEvent, LoadFailure, LoadFailureKind,
         MessageHandler, NavigationType, NewWindow, Observer, PolicyDecision, PolicyDecisionType,
@@ -47,6 +51,14 @@ window.addEventListener('contextmenu', event => {
 /// Script message the helper posts, debounced, when the page scrolls.
 const SCROLLED: &str = "canopyScrolled";
 use super::{ClickPoint, LoginEvent, PageEvent, Pages};
+
+enum Back {
+    Traverse {
+        item: HistoryItem,
+        previous: Previous,
+    },
+    Restore(VisitId),
+}
 
 struct Press {
     at: Instant,
@@ -477,74 +489,83 @@ impl LivePage {
         self.state.owner().place_view(widget);
         self.state.restore_scroll();
     }
-    pub(super) fn native_back(&self) -> Option<crate::pages::engine::HistoryItem> {
-        let list = self.native.history();
-        let mut items = list.back;
-        // WebKit returns nearest first; frame and pushState entries share a document.
-        items.sort_by_key(|item| {
-            (1..=list.length)
-                .find(|n| self.native.history_nth(-(*n as i32)) == Some(item.id))
-                .unwrap_or(u32::MAX)
-        });
-        let allowed = |item: &&crate::pages::engine::HistoryItem| {
-            self.state
-                .history
-                .borrow()
-                .iter()
-                .any(|e| e.item == item.id && self.state.native_history_allowed(e.visit))
-        };
-        items
+    fn back_choice(&self, forest: &ForestProjection, shown: VisitId) -> Option<Back> {
+        let mut items: HashMap<_, _> = self
+            .native
+            .history()
+            .back
+            .into_iter()
+            .map(|item| (item.id, item))
+            .collect();
+        let positions: Vec<_> = (1..=items.len())
+            .map_while(|steps| self.native.history_nth(-(steps as i32)))
+            .collect();
+        let history = self.state.history.borrow();
+        let uri = self.native.uri();
+        let earlier: Vec<_> = positions
             .iter()
-            .filter(allowed)
-            .find(|item| {
-                self.state
-                    .history
-                    .borrow()
-                    .iter()
-                    .any(|e| e.item == item.id && Some(e.visit) != self.current_visit())
+            .enumerate()
+            .filter_map(|(index, id)| {
+                let item = items.get(id)?;
+                let entry = history.iter().find(|entry| entry.item == *id)?;
+                Some(BackEntry {
+                    steps: index + 1,
+                    visit: entry.visit,
+                    changes_uri: item.uri != uri,
+                })
             })
-            .or_else(|| {
-                if self.back_visit().ok().flatten().is_some() {
-                    return None;
-                }
-                items
-                    .iter()
-                    .filter(allowed)
-                    .find(|item| item.uri != self.native.uri())
-            })
-            .cloned()
-    }
-    /// The visit Back opens from here: the page behind `native_back`'s entry, else the
-    /// forest parent.
-    pub(super) fn back_target(&self) -> Option<crate::chrome::strip::Previous> {
-        use crate::chrome::strip::Previous;
-        match self.native_back() {
-            Some(item) => {
-                let page = self
-                    .state
-                    .history
-                    .borrow()
-                    .iter()
-                    .find(|e| e.item == item.id)?
-                    .visit;
-                if Some(page) == self.current_visit() {
-                    Some(Previous::InPage {
-                        page,
-                        title: item.title,
-                    })
-                } else {
-                    Some(Previous::Page(page))
-                }
+            .collect();
+        let from = BackFrom::Shown {
+            visit: shown,
+            earlier: &earlier,
+        };
+        let (entry, in_page) = match back_target(forest, from) {
+            BackTarget::Engine(entry) => (entry, false),
+            BackTarget::InPage(entry) => (entry, true),
+            BackTarget::Parent(visit) => return Some(Back::Restore(visit)),
+            BackTarget::Boundary => return None,
+        };
+        let item = items.remove(&positions[entry.steps - 1])?;
+        let previous = if in_page {
+            Previous::InPage {
+                page: entry.visit,
+                title: item.title.clone(),
             }
-            None => self.back_visit().ok().flatten().map(Previous::Page),
+        } else {
+            Previous::Page(entry.visit)
+        };
+        Some(Back::Traverse { item, previous })
+    }
+
+    pub(super) fn back_target(&self, forest: &ForestProjection) -> Option<Previous> {
+        match self.back_choice(forest, self.current_visit()?)? {
+            Back::Traverse { previous, .. } => Some(previous),
+            Back::Restore(visit) => Some(Previous::Page(visit)),
         }
     }
-    pub(super) fn back_visit(&self) -> Result<Option<VisitId>> {
-        let Some(visit) = self.current_visit() else {
-            return Ok(None);
+
+    pub(super) fn go_back(&self, pages: &Pages) -> Result<()> {
+        let Some(shown) = self.current_visit() else {
+            return Ok(());
         };
-        let parent = self.state.owner().browser.borrow().visit(visit)?.parent;
-        Ok(parent.filter(|v| self.state.native_history_allowed(*v)))
+        let forest = match pages.read(|browser| browser.forest(ForestScope::All)) {
+            Ok(forest) if forest.visit(shown).is_some() => forest,
+            _ => return pages.read(|browser| browser.visit(shown)).map(|_| ()),
+        };
+        match self.back_choice(&forest, shown) {
+            Some(Back::Traverse { item, .. }) => {
+                pages.cancel_candidate();
+                let target = item.uri.as_deref().and_then(|uri| web_url(uri).ok());
+                pages
+                    .context
+                    .blocking
+                    .loading(&*self.native, target.as_ref());
+                self.native.go_to(item.id);
+                Ok(())
+            }
+            Some(Back::Restore(visit)) => pages.route(visit),
+            None => Ok(()),
+        }
     }
 
     pub fn new(
@@ -2540,25 +2561,12 @@ impl NativeState {
     }
 
     fn native_history_allowed(&self, visit: VisitId) -> bool {
-        let owner = self.owner();
-        let browser = owner.browser.borrow();
-        let projection = (|| -> Result<_> {
-            crate::forest::ForestProjection::from_snapshot(
-                browser.snapshot()?,
-                browser.tree_states()?,
-            )
-        })();
-        let Ok(forest) = projection else { return false };
-        let Some(tree) = self
-            .navigation
-            .borrow()
-            .current
-            .as_ref()
-            .and_then(|d| forest.tree_of(d.visit))
-        else {
+        let Some(shown) = self.navigation.borrow().current.as_ref().map(|d| d.visit) else {
             return false;
         };
-        forest.tree_of(visit) == Some(tree) && forest.tabs().iter().any(|open| open.id == tree)
+        self.owner()
+            .read(|browser| browser.forest(ForestScope::All))
+            .is_ok_and(|forest| same_open_tree(&forest, shown, visit))
     }
 
     fn current_entry_visit(&self) -> Option<VisitId> {
