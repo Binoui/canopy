@@ -117,6 +117,16 @@ internal class WebViewHost(
         visible?.let { views[it]?.saveScroll() }
     }
 
+    fun whenPageDrawn(ready: () -> Unit) {
+        val key = visible ?: return
+        val mounted = views[key] ?: return
+        mounted.webView.postVisualStateCallback(SystemClock.uptimeMillis(), object : WebView.VisualStateCallback() {
+            override fun onComplete(requestId: Long) {
+                if (visible == key && mounted.slot.alive) ready()
+            }
+        })
+    }
+
     fun setForeground(foreground: Boolean) {
         activityVisible = foreground
         visible?.let { views[it]?.webView }?.let { if (foreground) it.onResume() else it.onPause() }

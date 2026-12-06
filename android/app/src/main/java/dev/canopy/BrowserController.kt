@@ -169,6 +169,10 @@ internal class BrowserController(application: Application) {
 
     fun capturePage(): Bitmap? = host?.capture()
 
+    fun whenPageDrawn(ready: () -> Unit) {
+        host?.whenPageDrawn(ready)
+    }
+
     fun pageAtMinimumScale(): Boolean = host?.pageAtMinimumScale() == true
 
     fun readMaps(room: MapRoom, tree: TreeId?) {
