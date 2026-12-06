@@ -551,7 +551,7 @@ mod tests {
         assert_eq!(slots.follow(&list(&["a"], 0)), Step::Added);
         assert_eq!(slots.follow(&list(&["a"], 0)), Step::Same);
         assert_eq!(slots.follow(&list(&["a", "b"], 1)), Step::Added);
-        assert_eq!(slots.follow(&list(&["a", "b2"], 1)), Step::Replaced);
+        assert_eq!(slots.follow(&list(&["a", "b2"], 1)), Step::ReplacedCurrent);
         assert_eq!(slots.follow(&list(&["a", "b2"], 0)), Step::Moved);
         // Going forward to an entry that is still there is a traversal, not a new entry.
         assert_eq!(slots.follow(&list(&["a", "b2"], 1)), Step::Moved);
@@ -625,7 +625,10 @@ mod tests {
             slots.bind(page);
         }
         slots.follow(&list(&["a", "b", "c"], 1));
-        assert_eq!(slots.follow(&list(&["a", "b2", "c"], 1)), Step::Replaced);
+        assert_eq!(
+            slots.follow(&list(&["a", "b2", "c"], 1)),
+            Step::ReplacedCurrent
+        );
         assert_eq!(slots.current(), None);
         assert_eq!(slots.follow(&list(&["a", "b2", "c"], 2)), Step::Moved);
         assert_eq!(slots.current(), Some(c));

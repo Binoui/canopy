@@ -681,6 +681,21 @@ fn youtube_search_replacing_a_new_fragment_is_a_child() {
 }
 
 #[test]
+fn a_replaced_fragment_uses_only_a_recent_press() {
+    for (replacement_at, visits) in [(14_000, 2), (14_001, 1)] {
+        let mut phone = Phone::new();
+        let view = phone.type_address(YOUTUBE, AddressScope::NewTree);
+        phone.load(view, YOUTUBE);
+        phone.at(10_000).press(view);
+        phone
+            .at(10_010)
+            .history_push(view, "https://m.youtube.com/#searching");
+        phone.at(replacement_at).history_replace(view, SHORT);
+        assert_eq!(phone.rows().pages.len(), visits);
+    }
+}
+
+#[test]
 fn a_fragment_spends_the_press_and_moves_the_page_only() {
     let mut phone = Phone::new();
     let view = phone.type_address(FIXTURE, AddressScope::NewTree);
