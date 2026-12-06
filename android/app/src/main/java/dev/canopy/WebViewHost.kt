@@ -47,6 +47,7 @@ import uniffi.canopy_android.decide
 internal class WebViewHost(
     private val container: FrameLayout,
     private val pictures: MapPictures,
+    private val fullscreen: FullscreenVideo,
     private val send: (BrowserInput) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -70,9 +71,12 @@ internal class WebViewHost(
                 if (effect.view == visible) return
                 capture()
                 saveScroll()
-                visible?.let { views[it]?.webView }?.apply {
-                    if (activityVisible) onPause()
-                    visibility = View.INVISIBLE
+                visible?.let { previous ->
+                    fullscreen.hide(previous)
+                    views[previous]?.webView?.apply {
+                        if (activityVisible) onPause()
+                        visibility = View.INVISIBLE
+                    }
                 }
                 visible = effect.view
                 views[effect.view]?.webView?.apply {
@@ -143,6 +147,7 @@ internal class WebViewHost(
 
     private fun retire(key: ViewKey) {
         val mounted = views.remove(key) ?: return
+        fullscreen.hide(key)
         mounted.slot.retire()
         if (visible == key) visible = null
         container.removeView(mounted.webView)
@@ -343,6 +348,15 @@ internal class WebViewHost(
         }
 
         private fun chromeClient() = object : WebChromeClient() {
+            override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                if (!slot.alive || key != visible || !webView.isShown) callback.onCustomViewHidden()
+                else fullscreen.show(key, view, callback)
+            }
+
+            override fun onHideCustomView() {
+                fullscreen.hide(key)
+            }
+
             override fun onReceivedIcon(view: WebView, icon: Bitmap) {
                 val site = view.url?.let { Uri.parse(it).host }?.lowercase()?.removePrefix("www.")
                 if (slot.alive && !site.isNullOrEmpty()) pictures.saveIcon(site, icon)

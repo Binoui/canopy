@@ -124,10 +124,10 @@ internal class BrowserController(application: Application) {
         }
     }
 
-    fun attach(container: FrameLayout): Long {
+    fun attach(container: FrameLayout, fullscreen: FullscreenVideo): Long {
         detach(attachment)
         val owner = ++attachment
-        host = WebViewHost(container, pictures) { input ->
+        host = WebViewHost(container, pictures, fullscreen) { input ->
             if (owner == attachment) send(input)
         }
         send(BrowserInput.Resume)
