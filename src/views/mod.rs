@@ -398,7 +398,6 @@ impl Views {
         }
     }
 
-    /// Applies one input. Each store write in it is one short transaction.
     /// The open trees in tab order. The host reads them when it shows its list of trees
     /// and again whenever `Frame.revision` moves.
     pub fn trees(&mut self) -> Result<Vec<TreeCard>, Error> {
@@ -413,7 +412,11 @@ impl Views {
             .iter()
             .map(|tree| TreeCard {
                 tree: tree_badge(&forest, tree, reading),
-                resting: badge(forest::resting_visit(&forest, tree, reading)),
+                resting: badge(
+                    forest
+                        .visit(self.tree_target(&forest, tree))
+                        .expect("a page of an open tree"),
+                ),
                 pages: tree.page_count,
                 waiting: tree.dot_count,
                 here: here == Some(tree.id),
@@ -421,6 +424,7 @@ impl Views {
             .collect())
     }
 
+    /// Applies one input. Each store write in it is one short transaction.
     pub fn send(&mut self, input: Input) -> Result<Update, Error> {
         let mut update = Update::default();
         match input {
@@ -536,9 +540,19 @@ impl Views {
         let summary = forest
             .tree(tree)
             .ok_or_else(|| Error::Gone("This tree is not open any more.".into()))?;
-        let reading = self.shown_page().map(|(_, page)| page);
-        let rest = forest::resting_visit(&forest, summary, reading).id;
+        let rest = self.tree_target(&forest, summary);
         self.open(rest, update)
+    }
+
+    /// The page a tree opens on. As on the desktop, it is the page the tree's most recently
+    /// shown view holds, even one that view reached while hidden, else the page it was left on.
+    fn tree_target(&self, forest: &ForestProjection, tree: &TreeSummary) -> VisitId {
+        self.views
+            .values()
+            .filter_map(|view| Some((view.shown_at, view.page()?)))
+            .filter(|&(_, page)| forest.tree_of(page) == Some(tree.id))
+            .max_by_key(|&(shown_at, _)| shown_at)
+            .map_or(tree.last_visit, |(_, page)| page)
     }
 
     fn open(&mut self, page: VisitId, update: &mut Update) -> Result<(), Error> {

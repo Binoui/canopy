@@ -459,7 +459,7 @@ fn hidden_child_arrives_once_when_its_exact_page_is_opened() {
 }
 
 #[test]
-fn reopening_a_hidden_tree_loads_its_saved_page_even_if_its_view_advanced() {
+fn reopening_a_hidden_tree_shows_the_page_its_view_reached() {
     let mut phone = Phone::new();
     let first = phone.type_address(A, AddressScope::NewTree);
     phone.load(first, A);
@@ -467,14 +467,18 @@ fn reopening_a_hidden_tree_loads_its_saved_page_even_if_its_view_advanced() {
     phone.load(other, EXAMPLE);
     phone.request(first, B, false);
     phone.load(first, B);
+    let events = phone.event_pages();
+    assert_eq!(phone.views.trees().unwrap()[0].resting.url, url(B));
 
     let open = phone.send(Input::OpenTree(TreeId(phone.id(A))));
-    assert_eq!(issue_of(&open), (first, Operation::LoadUrl(url(A))));
-    phone.ack();
-    phone.load(first, A);
 
-    assert_eq!(phone.current().as_deref(), Some(A));
-    assert!(phone.event_pages().iter().all(|id| *id != phone.id(B)));
+    assert_eq!(open.engine, [EngineEffect::Show(first)]);
+    assert_eq!(phone.current().as_deref(), Some(B));
+    assert_eq!(phone.event_pages(), [events[0], events[1], phone.id(B)]);
+    assert_eq!(
+        phone.events().last(),
+        Some(&event(B, Some(EXAMPLE), "return"))
+    );
 }
 
 #[test]
