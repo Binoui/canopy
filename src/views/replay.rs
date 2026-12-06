@@ -2221,3 +2221,261 @@ fn a_page_going_back_by_itself_during_a_load_keeps_the_entry_page() {
 
     assert_eq!(phone.event_pages().last(), Some(&phone.id(YOUTUBE)));
 }
+
+fn typed_child(root: &str, typed: &str) -> Rows {
+    rows(
+        &[
+            page(root, None, "", true),
+            page(typed, Some(root), "", true),
+        ],
+        &[event(root, None, "new"), event(typed, Some(root), "new")],
+        &[tree(root, typed, "tab")],
+        Some(typed),
+    )
+}
+
+#[test]
+fn a_redirect_before_the_host_takes_a_load_belongs_to_another() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    let committed = phone.rows();
+
+    phone.send(Input::Address {
+        text: SLOW.into(),
+        scope: AddressScope::ThisTree,
+    });
+    phone.request(view, EXAMPLE, true);
+    phone.ack();
+    phone.load(view, EXAMPLE);
+    assert_eq!(phone.rows(), committed);
+
+    phone.load(view, SLOW);
+    assert_eq!(phone.rows(), typed_child(FIXTURE, SLOW));
+}
+
+#[test]
+fn a_start_before_the_host_takes_a_load_belongs_to_another() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    let committed = phone.rows();
+
+    phone.send(Input::Address {
+        text: SCRIPT.into(),
+        scope: AddressScope::ThisTree,
+    });
+    phone.load(view, SCRIPT);
+    assert_eq!(phone.rows(), committed);
+    assert_eq!(phone.showing().status, Status::Loading(url(SCRIPT)));
+
+    phone.ack();
+    phone.load(view, SCRIPT);
+    assert_eq!(phone.rows(), typed_child(FIXTURE, SCRIPT));
+    assert_eq!(phone.showing().status, Status::Ready);
+}
+
+#[test]
+fn a_tap_before_the_host_takes_a_typed_address_leaves_the_address() {
+    let (tapped, typed) = ("https://example.org/tapped", "https://example.org/typed");
+    let mut phone = Phone::new();
+    let view = phone.type_address(EXAMPLE, AddressScope::NewTree);
+    phone.load(view, EXAMPLE);
+
+    phone.send(Input::Address {
+        text: typed.into(),
+        scope: AddressScope::ThisTree,
+    });
+    phone.press(view);
+    phone.request(view, tapped, false);
+    phone.ack();
+    phone.load(view, typed);
+
+    assert_eq!(phone.rows(), typed_child(EXAMPLE, typed));
+}
+
+#[test]
+fn a_start_a_replaced_navigation_could_own_is_no_form_post() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    let committed = phone.rows();
+
+    // A second tap replaced the first, then the page posted a form. The document that
+    // starts at the first tap's address could be either.
+    phone.press(view);
+    phone.request(view, SCRIPT, false);
+    phone.press(view);
+    phone.request(view, SPA, false);
+    phone.observe(view, Observation::FormPost);
+    phone.load(view, SCRIPT);
+
+    assert_eq!(phone.rows(), committed);
+}
+
+#[test]
+fn a_replaced_load_casts_no_doubt_on_later_redirects() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    phone.type_address(SLOW, AddressScope::ThisTree);
+    phone.type_address(SCRIPT, AddressScope::ThisTree);
+    phone.load(view, SCRIPT);
+
+    phone.press(view);
+    phone.request(view, REDIRECT, false);
+    phone.request(view, EXAMPLE, true);
+    phone.load(view, EXAMPLE);
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(FIXTURE, None, "", true),
+                page(SCRIPT, Some(FIXTURE), "", true),
+                page(EXAMPLE, Some(SCRIPT), "", true),
+            ],
+            &[
+                event(FIXTURE, None, "new"),
+                event(SCRIPT, Some(FIXTURE), "new"),
+                event(EXAMPLE, Some(SCRIPT), "new"),
+            ],
+            &[tree(FIXTURE, EXAMPLE, "tab")],
+            Some(EXAMPLE),
+        )
+    );
+}
+
+#[test]
+fn later_works_on_the_page_once_a_tap_replaces_a_typed_address() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    phone.type_address(SLOW, AddressScope::ThisTree);
+    // The tap replaces the typed address before it starts, and the page stays on screen.
+    phone.press(view);
+    phone.request(view, SCRIPT, false);
+
+    let waiting = phone.later(FIXTURE, SPA, "spa");
+
+    assert_eq!(phone.id(SPA), waiting);
+}
+
+#[test]
+fn a_tapped_page_committing_after_a_typed_address_leaves_the_address() {
+    let (tapped, typed) = ("https://example.org/tapped", "https://example.org/typed");
+    let mut phone = Phone::new();
+    let view = phone.type_address(EXAMPLE, AddressScope::NewTree);
+    phone.load(view, EXAMPLE);
+    phone.press(view);
+    phone.request(view, tapped, false);
+    phone.start(view, tapped);
+    // The person typed an address between the tapped page's start and its history notice.
+    phone.type_address(typed, AddressScope::ThisTree);
+    phone.history_push(view, tapped);
+    phone.load(view, typed);
+
+    assert_eq!(phone.rows(), typed_child(EXAMPLE, typed));
+}
+
+#[test]
+fn a_reload_racing_a_typed_address_leaves_the_address() {
+    let typed = "https://example.org/typed";
+    let mut phone = Phone::new();
+    let view = phone.type_address(EXAMPLE, AddressScope::NewTree);
+    phone.load(view, EXAMPLE);
+    phone.type_address(typed, AddressScope::ThisTree);
+    // The page reloads itself before the typed address starts.
+    phone.start(view, EXAMPLE);
+    phone.history_changed(view);
+    phone.load(view, typed);
+
+    assert_eq!(phone.rows(), typed_child(EXAMPLE, typed));
+}
+
+#[test]
+fn a_load_refused_before_it_starts_leaves_an_error_page() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(EXAMPLE, AddressScope::NewTree);
+    phone.load(view, EXAMPLE);
+    let committed = phone.rows();
+    phone.type_address(NO_HOST, AddressScope::ThisTree);
+
+    // Not in a log: the host refused a certificate, then the engine shows its error page.
+    phone.fail(view, NO_HOST);
+    assert_eq!(phone.showing().status, Status::Failed(url(NO_HOST)));
+    phone.start(view, NO_HOST);
+    phone.history_push(view, NO_HOST);
+    phone.title(view, NO_HOST, "Webpage not available");
+
+    assert_eq!(phone.rows(), committed);
+    assert_eq!(phone.showing().status, Status::Failed(url(NO_HOST)));
+}
+
+#[test]
+fn back_skips_the_entries_of_a_document_canopy_did_not_record() {
+    let next = "https://httpbingo.org/next";
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    phone.type_address(SLOW, AddressScope::ThisTree);
+    phone.type_address(SCRIPT, AddressScope::ThisTree);
+    phone.load(view, SCRIPT);
+    // A late start: nothing is recorded for the slow page, which then moves within itself
+    // and links on.
+    phone.load(view, SLOW);
+    phone.history_push(view, "https://httpbingo.org/delay/3#part");
+    phone.tap(view, next);
+
+    let (_, operation) = issue_of(&phone.back());
+
+    assert!(matches!(operation, Operation::Traverse { index: 1, .. }));
+}
+
+#[test]
+fn an_issued_traversal_without_a_start_waits_for_its_index() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(EXAMPLE, AddressScope::NewTree);
+    phone.load(view, EXAMPLE);
+    phone.type_address(EXAMPLE, AddressScope::ThisTree);
+    phone.load(view, EXAMPLE);
+    let pages = phone.ids(EXAMPLE);
+    let committed = phone.rows();
+
+    let (_, operation) = issue_of(&phone.back());
+    assert!(matches!(operation, Operation::Traverse { index: 0, .. }));
+    phone.ack();
+    phone.history_changed(view);
+    assert_eq!(phone.rows(), committed, "the current index is still 1");
+
+    phone.history_go_to(view, 0);
+    assert_eq!(phone.event_pages(), [pages[0], pages[1], pages[0]]);
+}
+
+#[test]
+fn a_typed_address_the_page_routes_to_first_still_loads() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    phone.type_address(SPA, AddressScope::ThisTree);
+    // The page routes itself to the same address before the typed load starts.
+    phone.history_push(view, SPA);
+    phone.load(view, SPA);
+
+    assert_eq!(phone.rows(), typed_child(FIXTURE, SPA));
+    assert_eq!(phone.showing().status, Status::Ready);
+}
+
+#[test]
+fn later_works_after_a_typed_fragment() {
+    let anchor = "https://canopy-spike.invalid/#section";
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    phone.type_address(anchor, AddressScope::ThisTree);
+    phone.history_push(view, anchor);
+
+    let waiting = phone.later(FIXTURE, SPA, "spa");
+
+    assert_eq!(phone.id(SPA), waiting);
+}
