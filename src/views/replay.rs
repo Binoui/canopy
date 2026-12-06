@@ -2052,3 +2052,46 @@ fn review_replacing_a_view_never_exceeds_the_live_cap() {
     }
     assert_eq!(phone.rows(), committed);
 }
+
+#[test]
+fn a_replaced_entry_keeps_the_pages_after_it() {
+    let (a, b, c) = (
+        "https://example.org/a",
+        "https://example.org/b",
+        "https://example.org/c",
+    );
+    let mut phone = Phone::new();
+    let view = phone.type_address(a, AddressScope::NewTree);
+    phone.load(view, a);
+    phone.tap(view, b);
+    phone.tap(view, c);
+    phone.back();
+    phone.ack();
+    phone.start(view, b);
+    phone.history_go_to(view, 1);
+
+    // b replaces its own entry, then the page goes forward by itself.
+    phone.history_replace(view, "https://example.org/b#part");
+    phone.start(view, c);
+    phone.history_go_to(view, 2);
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(a, None, "", true),
+                page(b, Some(a), "", true),
+                page(c, Some(b), "", true),
+            ],
+            &[
+                event(a, None, "new"),
+                event(b, Some(a), "new"),
+                event(c, Some(b), "new"),
+                event(b, Some(c), "return"),
+                event(c, Some(b), "return"),
+            ],
+            &[tree(a, c, "tab")],
+            Some(c),
+        )
+    );
+}

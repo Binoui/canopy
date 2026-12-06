@@ -267,6 +267,24 @@ pub(super) enum Owner {
     Nobody,
 }
 
+impl Owner {
+    /// Whether a history notice at `index` can be this document's: a traversal lands only at
+    /// the entry it was issued for.
+    pub fn lands_at(&self, index: usize) -> bool {
+        match self {
+            Self::Attempt(Attempt {
+                kind:
+                    Kind::Issued {
+                        traverse_to: Some(to),
+                        ..
+                    },
+                ..
+            }) => *to == index,
+            _ => true,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Slots {
     entries: Vec<Slot>,
@@ -288,13 +306,22 @@ pub(super) enum Step {
 
 impl Slots {
     pub fn follow(&mut self, history: &EngineHistory) -> Step {
+        let entries = history.entries();
         let kept = self
             .entries
             .iter()
-            .zip(history.entries())
+            .zip(entries)
             .take_while(|(slot, url)| slot.url == **url)
             .count();
         let index = history.index();
+        // `replaceState` and `location.replace` change the current entry alone.
+        let replaced_alone = self.index == Some(index)
+            && kept == index
+            && self.entries.len() == entries.len()
+            && self.entries[index + 1..]
+                .iter()
+                .zip(&entries[index + 1..])
+                .all(|(slot, url)| slot.url == *url);
         let step = match self.index {
             Some(old) if index < kept && index == old => Step::Same,
             Some(_) if index < kept => Step::Moved,
@@ -302,12 +329,18 @@ impl Slots {
             Some(_) => Step::Replaced,
             None => Step::Added,
         };
-        self.entries.truncate(kept);
-        self.entries
-            .extend(history.entries()[kept..].iter().map(|url| Slot {
+        if replaced_alone {
+            self.entries[index] = Slot {
+                url: entries[index].clone(),
+                visit: None,
+            };
+        } else {
+            self.entries.truncate(kept);
+            self.entries.extend(entries[kept..].iter().map(|url| Slot {
                 url: url.clone(),
                 visit: None,
             }));
+        }
         self.index = Some(index);
         step
     }
@@ -452,5 +485,29 @@ mod tests {
         );
         slots.forget_earlier();
         assert!(slots.earlier().is_empty());
+    }
+
+    #[test]
+    fn replacing_the_current_entry_keeps_the_pages_after_it() {
+        let (a, b, c) = (visit(), visit(), visit());
+        let mut slots = Slots::default();
+        for (paths, index, page) in [
+            (&["a"][..], 0, a),
+            (&["a", "b"][..], 1, b),
+            (&["a", "b", "c"][..], 2, c),
+        ] {
+            slots.follow(&list(paths, index));
+            slots.bind(page);
+        }
+        slots.follow(&list(&["a", "b", "c"], 1));
+        assert_eq!(slots.follow(&list(&["a", "b2", "c"], 1)), Step::Replaced);
+        assert_eq!(slots.current(), None);
+        assert_eq!(slots.follow(&list(&["a", "b2", "c"], 2)), Step::Moved);
+        assert_eq!(slots.current(), Some(c));
+        // A replacement that also drops the entries after it keeps none of them.
+        slots.follow(&list(&["a", "b2", "c"], 1));
+        slots.follow(&list(&["a", "b3"], 1));
+        assert_eq!(slots.follow(&list(&["a", "b3", "c"], 2)), Step::Added);
+        assert_eq!(slots.current(), None);
     }
 }

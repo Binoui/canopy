@@ -824,14 +824,15 @@ impl Views {
             return Ok(());
         }
         if let Screen::Committing(committing) = &view.screen {
-            // Only the notice at the address the document started at is its own.
-            if committing.url != url {
+            // Only the notice at the address the document started at is its own, and a
+            // traversal commits only at the entry it went to.
+            if committing.url != url || !committing.owner.lands_at(history.index()) {
                 return Ok(());
             }
             let Screen::Committing(committing) = std::mem::take(&mut view.screen) else {
                 unreachable!("matched above");
             };
-            return self.document_committed(key, committing, step, update);
+            return self.document_committed(key, committing, step, &forest, update);
         }
         // No start came: the document on screen moved within itself.
         if let Some(traversal) = view.attempt.take_if(|attempt| {
@@ -902,6 +903,7 @@ impl Views {
         key: ViewKey,
         committing: Committing,
         step: Step,
+        forest: &ForestProjection,
         update: &mut Update,
     ) -> Result<(), Error> {
         let Committing {
@@ -916,22 +918,32 @@ impl Views {
                 None => (!view.issued_pending())
                     .then(|| (view.navigation.native_request(url.clone()), false)),
             },
-            Owner::Unannounced { form_post } => {
-                // A page reports every navigation to a new entry before it starts, except a
-                // form post.
-                let new_entry = matches!(step, Step::Added | Step::Replaced);
-                (view.navigation.current.is_some()
-                    && !view.issued_pending()
-                    && (form_post || !new_entry))
-                    .then(|| {
+            Owner::Unannounced { form_post } => match view.navigation.current.as_ref() {
+                Some(document) if !view.issued_pending() => {
+                    // A reload or traversal the page began returns to the page bound at the
+                    // entry it reached.
+                    let bound = view.slots.current().filter(|&visit| {
+                        !form_post && policy::same_open_tree(forest, document.visit, visit)
+                    });
+                    if let Some(visit) = bound {
+                        self.browser.restore(&mut view.navigation, visit)?;
+                        view.navigation
+                            .pending_ticket()
+                            .map(|ticket| (ticket, false))
+                    } else if form_post || step == Step::Same {
+                        // A page reports every other navigation before it starts.
                         let ticket = view.navigation.native_request(url.clone());
                         view.navigation.started(ticket);
                         if form_post {
                             view.navigation.mark_form_post(ticket);
                         }
-                        (ticket, false)
-                    })
-            }
+                        Some((ticket, false))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            },
             Owner::Nobody => None,
         };
         let committed = match request {
