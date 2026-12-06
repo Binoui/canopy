@@ -78,10 +78,12 @@ internal class WebViewHost(
     }
 
     fun capture(): Bitmap? {
-        val current = showing?.takeIf { it.view == visible && it.status == Status.Ready } ?: return null
+        val current = showing?.takeIf { it.view == visible && it.status == Status.Ready && it.document != null } ?: return null
         val page = current.page ?: return null
-        val view = views[current.view]?.webView ?: return null
-        if (view.width <= 0 || view.height <= 0 || view.url != page.url) return null
+        val mounted = views[current.view] ?: return null
+        val view = mounted.webView
+        if (view.width <= 0 || view.height <= 0) return null
+        if (view.url != page.url && mounted.startedUrl != page.url) return null
         val scale = min(1f, 360f / maxOf(view.width.toFloat(), view.height * 0.6f))
         val bitmap = Bitmap.createBitmap(
             (view.width * scale).roundToInt().coerceAtLeast(1),
@@ -140,6 +142,8 @@ internal class WebViewHost(
         private val configuration = ViewConfiguration.get(container.context)
         private val slopSquared = configuration.scaledTouchSlop.toFloat().let { it * it }
         private var tap: TouchDown? = null
+        var startedUrl: String? = null
+            private set
         private var scale = container.resources.displayMetrics.density
 
         inner class ObservingWebView : WebView(container.context), PageEngine {
@@ -272,6 +276,7 @@ internal class WebViewHost(
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                startedUrl = url
                 observe(Observation.Started(url))
             }
 
