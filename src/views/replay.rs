@@ -637,6 +637,50 @@ fn a_late_press_and_a_replaced_entry_are_not_routes() {
 }
 
 #[test]
+fn youtube_search_replacing_a_new_fragment_is_a_child() {
+    const VIDEO: &str = "https://m.youtube.com/watch?v=L70F8UuiD6s&pp=ugUEEgJlbg%3D%3D";
+    const RESULTS: &str = "https://m.youtube.com/results?sp=mAEA&search_query=japanese+maple";
+    const SEARCHING: &str =
+        "https://m.youtube.com/results?sp=mAEA&search_query=japanese+maple#searching";
+    const NEW_RESULTS: &str =
+        "https://m.youtube.com/results?sp=mAEA&search_query=japanese+maple+soil";
+    const TITLE: &str = "japanese maple soil - YouTube";
+
+    let mut phone = Phone::new();
+    let view = phone.type_address(YOUTUBE, AddressScope::NewTree);
+    phone.load(view, YOUTUBE);
+    phone.press(view);
+    phone.history_push(view, VIDEO);
+    phone.history_push(view, RESULTS);
+
+    // app-review/yt-search-driver-2.log.
+    phone.at(1_159_876).press(view);
+    phone.at(1_159_893).history_push(view, SEARCHING);
+    phone.at(1_159_893).finish(view, SEARCHING);
+    phone.at(1_163_149).press(view);
+    phone.at(1_163_175).history_replace(view, NEW_RESULTS);
+    phone.at(1_163_193).title(view, NEW_RESULTS, TITLE);
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(YOUTUBE, None, "", true),
+                page(VIDEO, Some(YOUTUBE), "", true),
+                page(NEW_RESULTS, Some(VIDEO), TITLE, true),
+            ],
+            &[
+                event(YOUTUBE, None, "new"),
+                event(VIDEO, Some(YOUTUBE), "new"),
+                event(NEW_RESULTS, Some(VIDEO), "new"),
+            ],
+            &[tree(YOUTUBE, NEW_RESULTS, "tab")],
+            Some(NEW_RESULTS),
+        )
+    );
+}
+
+#[test]
 fn a_fragment_spends_the_press_and_moves_the_page_only() {
     let mut phone = Phone::new();
     let view = phone.type_address(FIXTURE, AddressScope::NewTree);

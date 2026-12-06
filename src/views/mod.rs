@@ -926,7 +926,11 @@ impl Views {
         };
         let pressed = match step {
             Step::Same => None,
-            Step::Added | Step::Replaced | Step::Moved => view.press_at_ms.take(),
+            _ => view.press_at_ms.take(),
+        };
+        let added_in_page = match step {
+            Step::Same => None,
+            _ => view.added_in_page_at_ms.take(),
         };
         if let Some(attempt) = view
             .attempt
@@ -946,18 +950,25 @@ impl Views {
             }
         }
         if !view.issued_pending() {
+            let route_press = match step {
+                Step::Added => pressed,
+                Step::ReplacedCurrent if added_in_page.is_some() => pressed.or(added_in_page),
+                _ => None,
+            };
+            let elapsed = |pressed| Duration::from_millis(at_ms.saturating_sub(pressed));
+            if let Some(route) = route_press.and_then(|pressed| {
+                policy::clicked_route(elapsed(pressed), !shown, &document.page_url, url.as_str())
+            }) {
+                let ticket = view.navigation.native_request(route.clone());
+                return self
+                    .commit(key, ticket, route, false, false, update)
+                    .map(drop);
+            }
+            if step == Step::Added && shown && address::same_resource(&url, &document.page_url) {
+                view.added_in_page_at_ms =
+                    pressed.filter(|&pressed| elapsed(pressed) <= policy::ROUTE_AFTER_PRESS);
+            }
             let target = match step {
-                Step::Added => {
-                    let route = pressed.and_then(|pressed| {
-                        policy::clicked_route(
-                            Duration::from_millis(at_ms.saturating_sub(pressed)),
-                            !shown,
-                            &document.page_url,
-                            url.as_str(),
-                        )
-                    });
-                    route.map(|route| (view.navigation.native_request(route.clone()), route))
-                }
                 Step::Moved => match view.slots.current().filter(|&visit| {
                     visit != document.visit
                         && policy::same_open_tree(&forest, document.visit, visit)
@@ -969,7 +980,7 @@ impl Views {
                     }
                     None => None,
                 },
-                Step::Replaced | Step::Same => None,
+                _ => None,
             };
             if let Some((ticket, url)) = target {
                 return self
