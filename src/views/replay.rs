@@ -1594,3 +1594,461 @@ fn bad_input_and_gone_pages_are_errors_and_nothing_changes() {
     assert!(matches!(opened, Err(Error::Gone(_))));
     assert_eq!(phone.rows(), rows(&[], &[], &[], None));
 }
+
+#[test]
+fn review_late_native_redirect_cannot_complete_a_typed_load() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+
+    phone.request(view, REDIRECT, false);
+    phone.type_address(SLOW, AddressScope::ThisTree);
+    phone.request(view, EXAMPLE, true);
+    phone.load(view, EXAMPLE);
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[page(FIXTURE, None, "", true)],
+            &[event(FIXTURE, None, "new")],
+            &[tree(FIXTURE, FIXTURE, "tab")],
+            Some(FIXTURE),
+        ),
+        "the old navigation's redirect must not complete the typed load",
+    );
+
+    phone.load(view, SLOW);
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(FIXTURE, None, "", true),
+                page(SLOW, Some(FIXTURE), "", true),
+            ],
+            &[
+                event(FIXTURE, None, "new"),
+                event(SLOW, Some(FIXTURE), "new"),
+            ],
+            &[tree(FIXTURE, SLOW, "tab")],
+            Some(SLOW),
+        )
+    );
+}
+
+#[test]
+fn review_late_start_after_the_successor_commits_is_inert() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    phone.type_address(SLOW, AddressScope::ThisTree);
+    phone.type_address(SCRIPT, AddressScope::ThisTree);
+    phone.load(view, SCRIPT);
+    let committed = phone.rows();
+
+    phone.load(view, SLOW);
+
+    assert_eq!(phone.rows(), committed);
+    assert_eq!(phone.showing().status, Status::Ready);
+}
+
+#[test]
+fn review_an_issued_traversal_waits_for_the_expected_position() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(EXAMPLE, AddressScope::NewTree);
+    phone.load(view, EXAMPLE);
+    phone.type_address(EXAMPLE, AddressScope::ThisTree);
+    phone.load(view, EXAMPLE);
+    let pages = phone.ids(EXAMPLE);
+    let committed = phone.rows();
+
+    let (_, operation) = issue_of(&phone.back());
+    assert!(matches!(operation, Operation::Traverse { index: 0, .. }));
+    phone.ack();
+    phone.start(view, EXAMPLE);
+    phone.history_changed(view);
+    assert_eq!(phone.rows(), committed, "the current index is still 1");
+
+    phone.history_go_to(view, 0);
+    assert_eq!(phone.event_pages(), [pages[0], pages[1], pages[0]]);
+}
+
+#[test]
+fn review_page_initiated_back_restores_the_original_position() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    for address in [SCRIPT, SPA, SCRIPT] {
+        phone.type_address(address, AddressScope::ThisTree);
+        phone.load(view, address);
+    }
+    let scripts = phone.ids(SCRIPT);
+    let mut expected = phone.rows();
+    expected.events.push(event(SCRIPT, Some(SCRIPT), "return"));
+
+    phone.start(view, SCRIPT);
+    phone.history_go_to(view, 1);
+
+    assert_eq!(phone.event_pages().last(), Some(&scripts[0]));
+    assert_eq!(phone.rows(), expected);
+}
+
+#[test]
+fn review_back_through_a_fragment_leaves_the_store_untouched() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    let original = phone.rows();
+    phone.press(view);
+    phone.history_push(view, "https://canopy-spike.invalid/#section");
+
+    let (_, operation) = issue_of(&phone.back());
+    assert!(matches!(operation, Operation::Traverse { index: 0, .. }));
+    phone.ack();
+    phone.history_go_to(view, 0);
+
+    assert_eq!(phone.rows(), original);
+    assert_eq!(phone.showing().status, Status::Ready);
+}
+
+#[test]
+fn review_typed_fragment_finishes_without_a_cross_document_start() {
+    let anchor = "https://canopy-spike.invalid/#section";
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    let original = phone.rows();
+
+    phone.type_address(anchor, AddressScope::ThisTree);
+    phone.history_push(view, anchor);
+
+    assert_eq!(phone.rows(), original);
+    assert_eq!(phone.showing().status, Status::Ready);
+}
+
+#[test]
+fn review_a_link_tap_cannot_also_authorize_its_destination_routes() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(YOUTUBE, AddressScope::NewTree);
+    phone.load(view, YOUTUBE);
+    phone.tap(view, SHORT);
+    let committed = phone.rows();
+
+    phone.history_push(view, INSIDE_WINDOW);
+    phone.history_push(view, NEXT_SHORT);
+
+    assert_eq!(phone.rows(), committed);
+}
+
+#[test]
+fn review_location_replace_creates_one_child_and_drops_the_old_slot() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+
+    phone.request(view, SCRIPT, false);
+    phone.start(view, SCRIPT);
+    phone.history_replace(view, SCRIPT);
+    phone.history_changed(view);
+    phone.finish(view, SCRIPT);
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(FIXTURE, None, "", true),
+                page(SCRIPT, Some(FIXTURE), "", true),
+            ],
+            &[
+                event(FIXTURE, None, "new"),
+                event(SCRIPT, Some(FIXTURE), "new"),
+            ],
+            &[tree(FIXTURE, SCRIPT, "tab")],
+            Some(SCRIPT),
+        )
+    );
+    assert_eq!(issue_of(&phone.back()).1, Operation::LoadUrl(url(FIXTURE)));
+}
+
+#[test]
+fn review_same_slot_reload_records_one_reload_of_the_same_visit() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    let mut expected = phone.rows();
+    expected
+        .events
+        .push(event(FIXTURE, Some(FIXTURE), "reload"));
+
+    phone.start(view, FIXTURE);
+    phone.history_changed(view);
+    phone.history_changed(view);
+    phone.finish(view, FIXTURE);
+
+    assert_eq!(phone.rows(), expected);
+    assert_eq!(phone.showing().status, Status::Ready);
+}
+
+#[test]
+fn review_title_before_history_survives_the_commit() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(EXAMPLE, AddressScope::NewTree);
+    phone.start(view, EXAMPLE);
+    phone.title(view, EXAMPLE, "Example Domain");
+    phone.history_push(view, EXAMPLE);
+    phone.finish(view, EXAMPLE);
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[page(EXAMPLE, None, "Example Domain", true)],
+            &[event(EXAMPLE, None, "new")],
+            &[tree(EXAMPLE, EXAMPLE, "tab")],
+            Some(EXAMPLE),
+        )
+    );
+}
+
+#[test]
+fn review_failed_reload_cannot_overwrite_the_good_title() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(EXAMPLE, AddressScope::NewTree);
+    phone.load(view, EXAMPLE);
+    phone.title(view, EXAMPLE, "Example Domain");
+    let committed = phone.rows();
+
+    phone.start(view, EXAMPLE);
+    phone.fail(view, EXAMPLE);
+    phone.finish(view, EXAMPLE);
+    phone.history_changed(view);
+    phone.title(view, EXAMPLE, "Webpage not available");
+
+    assert_eq!(phone.rows(), committed);
+    assert_eq!(phone.showing().status, Status::Failed(url(EXAMPLE)));
+}
+
+#[test]
+fn review_traversal_error_keeps_the_selection_and_can_be_retried() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    phone.tap(view, SCRIPT);
+    let mut expected = phone.rows();
+
+    phone.back();
+    phone.ack();
+    phone.start(view, FIXTURE);
+    phone.fail(view, FIXTURE);
+    phone.finish(view, FIXTURE);
+    phone.history_go_to(view, 0);
+    phone.title(view, FIXTURE, "Webpage not available");
+    assert_eq!(phone.rows(), expected);
+    assert_eq!(phone.showing().status, Status::Failed(url(FIXTURE)));
+
+    phone.start(view, FIXTURE);
+    phone.history_changed(view);
+    phone.title(view, FIXTURE, "Recovered");
+    phone.finish(view, FIXTURE);
+    expected.pages[0].2 = "Recovered".into();
+    expected.events.push(event(FIXTURE, Some(SCRIPT), "return"));
+    expected.trees[0] = tree(FIXTURE, FIXTURE, "tab");
+    expected.current = Some(FIXTURE.into());
+    assert_eq!(phone.rows(), expected);
+    assert_eq!(phone.showing().status, Status::Ready);
+}
+
+#[test]
+fn review_error_history_cannot_be_bound_to_a_good_visit_during_the_next_load() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+
+    phone.type_address(NO_HOST, AddressScope::ThisTree);
+    phone.start(view, NO_HOST);
+    phone.fail(view, NO_HOST);
+    phone.finish(view, NO_HOST);
+    phone.type_address(SCRIPT, AddressScope::ThisTree);
+    phone.history_push(view, NO_HOST);
+    phone.load(view, SCRIPT);
+    let committed = phone.rows();
+
+    let (_, operation) = issue_of(&phone.back());
+    assert_eq!(phone.rows(), committed);
+    assert!(matches!(operation, Operation::Traverse { index: 0, .. }));
+}
+
+#[test]
+fn review_a_hidden_redirected_root_gets_a_state_row_and_an_event() {
+    let mut phone = Phone::new();
+    let first = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(first, FIXTURE);
+    let second = phone.type_address(REDIRECT, AddressScope::NewTree);
+    phone.send(Input::OpenTree(TreeId(phone.id(FIXTURE))));
+    phone.request(second, EXAMPLE, true);
+    phone.load(second, EXAMPLE);
+
+    assert_eq!(
+        phone.trees(),
+        [tree(FIXTURE, FIXTURE, "tab"), tree(EXAMPLE, EXAMPLE, "tab")]
+    );
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[page(FIXTURE, None, "", true), page(EXAMPLE, None, "", true),],
+            &[event(FIXTURE, None, "new"), event(EXAMPLE, None, "new")],
+            &[tree(FIXTURE, FIXTURE, "tab"), tree(EXAMPLE, EXAMPLE, "tab")],
+            Some(FIXTURE),
+        )
+    );
+}
+
+#[test]
+fn review_later_refuses_an_offer_after_leaving_and_returning_to_the_same_visit() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    let update = phone.send(Input::OfferLink {
+        from: phone.here(FIXTURE),
+        url: url(SPA),
+        text: "Later".into(),
+    });
+    let [ChromeEffect::LinkSheet(offer)] = &update.chrome[..] else {
+        panic!("expected a link sheet");
+    };
+    phone.tap(view, SCRIPT);
+    phone.back();
+    phone.ack();
+    phone.start(view, FIXTURE);
+    phone.history_go_to(view, 0);
+    let committed = phone.rows();
+
+    phone.send(Input::ChooseLink {
+        offer: offer.id,
+        choice: LinkChoice::Later,
+    });
+
+    assert_eq!(phone.rows(), committed);
+}
+
+#[test]
+fn review_detach_resume_keeps_rows_and_ignores_every_old_callback() {
+    let mut phone = Phone::new();
+    let old = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(old, FIXTURE);
+    phone.tap(old, SCRIPT);
+    phone.send(Input::DetachHost);
+    let mut expected = phone.rows();
+
+    phone.send(Input::Resume);
+    let (fresh, operation) = phone.ack().pop().unwrap();
+    assert_ne!(old, fresh);
+    assert_eq!(operation, Operation::LoadUrl(url(SCRIPT)));
+    for observation in [
+        Observation::Requested {
+            url: url(REDIRECT),
+            redirect: true,
+        },
+        Observation::Started { url: url(SCRIPT) },
+        Observation::Title {
+            url: url(SCRIPT),
+            title: "Obsolete title".into(),
+        },
+        Observation::Finished { url: url(SCRIPT) },
+        Observation::Failed { url: url(SCRIPT) },
+        Observation::HistoryChanged {
+            url: url(SCRIPT),
+            history: EngineHistory::new(vec![url(FIXTURE), url(SCRIPT)], 1).unwrap(),
+        },
+    ] {
+        assert_eq!(phone.observe(old, observation), Update::default());
+    }
+    assert_eq!(phone.send(Input::ViewLost(old)), Update::default());
+    assert_eq!(phone.rows(), expected);
+
+    phone.load(fresh, SCRIPT);
+    expected.events.push(event(SCRIPT, Some(SCRIPT), "reload"));
+    assert_eq!(phone.rows(), expected);
+}
+
+#[test]
+fn review_renderer_loss_in_both_views_preserves_the_shown_tree_under_a_reduced_cap() {
+    let mut phone = Phone::new();
+    let hidden = phone.type_address(EXAMPLE, AddressScope::NewTree);
+    phone.load(hidden, EXAMPLE);
+    let shown = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(shown, FIXTURE);
+    let mut expected = phone.rows();
+
+    let restored = phone.send(Input::ViewLost(shown));
+    let (fresh, operation) = issue_of(&restored);
+    assert_ne!(fresh, shown);
+    assert_eq!(operation, Operation::LoadUrl(url(FIXTURE)));
+    assert_eq!(
+        phone.send(Input::LiveLimit(1)).engine,
+        [EngineEffect::Retire(hidden)]
+    );
+    assert_eq!(phone.send(Input::ViewLost(hidden)), Update::default());
+    assert_eq!(phone.rows(), expected);
+    phone.ack();
+    phone.load(fresh, FIXTURE);
+
+    expected
+        .events
+        .push(event(FIXTURE, Some(FIXTURE), "reload"));
+    assert_eq!(phone.rows(), expected);
+    assert_eq!(phone.showing().view, fresh);
+}
+
+#[test]
+fn review_redirect_cannot_commit_history_for_its_original_address() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(REDIRECT, AddressScope::NewTree);
+    phone.load(view, REDIRECT);
+    let committed = phone.rows();
+
+    phone.type_address(REDIRECT, AddressScope::ThisTree);
+    phone.request(view, EXAMPLE, true);
+    phone.start(view, EXAMPLE);
+    phone.history_changed(view);
+    assert_eq!(phone.rows(), committed);
+
+    phone.history_push(view, EXAMPLE);
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(REDIRECT, None, "", true),
+                page(EXAMPLE, Some(REDIRECT), "", true),
+            ],
+            &[
+                event(REDIRECT, None, "new"),
+                event(EXAMPLE, Some(REDIRECT), "new"),
+            ],
+            &[tree(REDIRECT, EXAMPLE, "tab")],
+            Some(EXAMPLE),
+        )
+    );
+}
+
+#[test]
+fn review_replacing_a_view_never_exceeds_the_live_cap() {
+    let mut phone = Phone::new();
+    let first = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(first, FIXTURE);
+    let second = phone.type_address(EXAMPLE, AddressScope::NewTree);
+    phone.load(second, EXAMPLE);
+    let committed = phone.rows();
+
+    let update = phone.send(Input::Address {
+        text: SLOW.into(),
+        scope: AddressScope::NewTree,
+    });
+    let mut live = 2;
+    for effect in &update.engine {
+        match effect {
+            EngineEffect::Mount(_) => live += 1,
+            EngineEffect::Retire(_) => live -= 1,
+            _ => {}
+        }
+        assert!(live <= 2, "exceeded the live cap: {:?}", update.engine);
+    }
+    assert_eq!(phone.rows(), committed);
+}

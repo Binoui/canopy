@@ -796,3 +796,73 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod review {
+    use super::*;
+
+    #[test]
+    fn malformed_back_snapshot_is_not_an_empty_webview_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let browser = MobileBrowser::open(dir.path().to_str().unwrap().into()).unwrap();
+        let address = "https://example.org/";
+        let update = browser
+            .send(BrowserInput::Address {
+                text: address.into(),
+                scope: AddressScope::NewTree,
+            })
+            .unwrap();
+        let [EngineEffect::Mount { view }, EngineEffect::Issue { id, .. }, EngineEffect::Show { .. }] =
+            update.engine.as_slice()
+        else {
+            panic!("expected a new view and load");
+        };
+        let valid = EngineHistory {
+            entries: vec![address.into()],
+            index: 0,
+        };
+        for input in [
+            BrowserInput::Issued {
+                view: *view,
+                issue: *id,
+                accepted: true,
+            },
+            BrowserInput::Observe {
+                view: *view,
+                at_ms: 1,
+                observation: Observation::Started {
+                    url: address.into(),
+                },
+            },
+            BrowserInput::Observe {
+                view: *view,
+                at_ms: 2,
+                observation: Observation::HistoryChanged {
+                    url: address.into(),
+                    history: valid.clone(),
+                },
+            },
+        ] {
+            browser.send(input).unwrap();
+        }
+
+        let malformed = browser
+            .send(BrowserInput::Back {
+                history: EngineHistory {
+                    index: i32::MAX,
+                    ..valid
+                },
+            })
+            .unwrap();
+        assert_eq!(malformed, Update::default());
+        let empty = browser
+            .send(BrowserInput::Back {
+                history: EngineHistory {
+                    entries: Vec::new(),
+                    index: -1,
+                },
+            })
+            .unwrap();
+        assert_eq!(empty.chrome, [ChromeEffect::ShowIslands]);
+    }
+}
