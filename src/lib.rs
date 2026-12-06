@@ -3,7 +3,6 @@ pub mod browser;
 pub mod budget;
 pub mod download;
 pub mod forest;
-pub mod import;
 pub mod instance;
 pub mod mail;
 pub mod map;
@@ -29,9 +28,15 @@ pub mod ui;
 #[cfg(feature = "desktop")]
 mod window_layout;
 
+#[cfg(feature = "desktop-profile")]
 pub mod cookies;
+#[cfg(feature = "desktop-profile")]
+pub mod import;
+#[cfg(feature = "desktop-profile")]
 mod key_store;
+#[cfg(feature = "desktop-profile")]
 pub mod logins;
+#[cfg(feature = "desktop-profile")]
 pub mod secret;
 
 /// NVIDIA's decoders, which cannot start inside the sandbox. Left at their normal rank,

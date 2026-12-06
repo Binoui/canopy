@@ -191,16 +191,20 @@ pub fn page_name(title: &str, url: &Url) -> String {
 
 /// The ways a site may write its own name in a title: "battle", "battlenet", "accountbattlenet".
 fn brands(host: &str) -> Vec<String> {
-    let labels: Vec<&str> = host.split('.').collect();
-    let mut end = labels.len().saturating_sub(1).max(1);
-    if end > 1 && matches!(labels[end - 1], "co" | "com" | "org" | "net" | "ac" | "gov") {
-        end -= 1;
+    let (label, domain) = site_label(host);
+    vec![key(label), key(&domain.replace('.', "")), key(host)]
+}
+
+fn site_label(host: &str) -> (&str, &str) {
+    let Some((name, _)) = host.rsplit_once('.') else {
+        return (host, host);
+    };
+    let (prefix, label) = name.rsplit_once('.').unwrap_or(("", name));
+    if !prefix.is_empty() && matches!(label, "co" | "com" | "org" | "net" | "ac" | "gov") {
+        let label = prefix.rsplit('.').next().unwrap_or(prefix);
+        return (label, &host[prefix.len() - label.len()..]);
     }
-    vec![
-        key(labels[end - 1]),
-        key(&labels[end - 1..].concat()),
-        key(host),
-    ]
+    (label, &host[name.len() - label.len()..])
 }
 
 /// Letters and digits only, lowercase and unaccented, so "Wikipédia" matches wikipedia.org.
@@ -256,9 +260,43 @@ pub fn site_key(url: &Url) -> &str {
     host.strip_prefix("www.").unwrap_or(host)
 }
 
+/// The initial for a site's icon when the engine has no favicon.
+pub fn site_initial(site: &str) -> String {
+    let site = site.trim_end_matches('.');
+    let host = site.trim_start_matches('[').trim_end_matches(']');
+    let name = if host.parse::<std::net::IpAddr>().is_ok() {
+        host
+    } else {
+        site_label(site).0
+    };
+    name.chars()
+        .next()
+        .filter(|c| c.is_alphanumeric())
+        .and_then(|c| c.to_uppercase().next())
+        .unwrap_or('?')
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_initial_comes_from_the_site_without_subdomains() {
+        for (site, initial) in [
+            ("www.example.org", "E"),
+            ("m.youtube.com", "Y"),
+            ("mobile.en.wikipedia.org", "W"),
+            ("en.wikipedia.org", "W"),
+            ("www.bbc.co.uk.", "B"),
+            ("localhost", "L"),
+            ("127.0.0.1", "1"),
+            ("[::1]", "?"),
+            ("", "?"),
+        ] {
+            assert_eq!(site_initial(site), initial, "{site}");
+        }
+    }
 
     #[test]
     fn distinct_name_removes_shared_parts_when_some_are_unique() {

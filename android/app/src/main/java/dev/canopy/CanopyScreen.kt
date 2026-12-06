@@ -499,7 +499,7 @@ private fun BrowserBar(
             ) {
                 when (level) {
                     ZoomLevel.Page -> showing?.tree?.let { tree ->
-                        BarChip("Flow map", zoomOut) { SiteIcon(pictures, tree.site, Modifier.size(26.dp)) }
+                        BarChip("Flow map", zoomOut) { SiteIcon(pictures, tree.site, 26.dp) }
                     }
                     ZoomLevel.Flow -> BarChip("Islands", zoomOut) {
                         Canvas(Modifier.size(24.dp)) {
@@ -539,7 +539,7 @@ private fun BrowserBar(
                             horizontalArrangement = Arrangement.spacedBy(7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            SiteIcon(pictures, next.page.site, Modifier.size(28.dp))
+                            SiteIcon(pictures, next.page.site, 28.dp)
                             Column {
                                 Text("Next · ${next.waiting}", style = MaterialTheme.typography.titleSmall)
                                 Text(

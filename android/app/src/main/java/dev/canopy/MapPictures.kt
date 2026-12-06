@@ -37,7 +37,9 @@ internal class MapPictures(filesDir: File, private val scope: CoroutineScope) {
 
     fun savePage(page: PageId, bitmap: Bitmap) = save(Asset(Kind.PAGE, page.ulid), bitmap)
 
-    fun saveIcon(site: String, bitmap: Bitmap) = save(Asset(Kind.ICON, site), bitmap)
+    fun saveIcon(site: String, bitmap: Bitmap) {
+        if (bitmap.hasIconDetail()) save(Asset(Kind.ICON, site), bitmap)
+    }
 
     @Composable
     fun page(page: PageId): Bitmap? = bitmap(Asset(Kind.PAGE, page.ulid))
@@ -89,7 +91,9 @@ internal class MapPictures(filesDir: File, private val scope: CoroutineScope) {
             changed.collect {
                 value = memory.get(asset) ?: withContext(disk) {
                     val file = file(asset) ?: return@withContext null
-                    BitmapFactory.decodeFile(file.path)?.also { memory.put(asset, it) }
+                    BitmapFactory.decodeFile(file.path)
+                        ?.takeIf { asset.kind != Kind.ICON || it.hasIconDetail() }
+                        ?.also { memory.put(asset, it) }
                 }
             }
         }
@@ -101,3 +105,5 @@ internal class MapPictures(filesDir: File, private val scope: CoroutineScope) {
         return File(File(directory, asset.kind.directory), "${asset.key}.${asset.kind.extension}")
     }
 }
+
+private fun Bitmap.hasIconDetail() = width > 1 && height > 1
