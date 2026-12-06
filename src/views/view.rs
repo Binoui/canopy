@@ -12,9 +12,12 @@ pub(super) struct View {
     pub navigation: Navigation,
     /// The newest navigation that has not started.
     pub attempt: Option<Attempt>,
-    /// Older navigations replaced since the engine last started a document. A redirect can
-    /// still come for them, and a document they start writes nothing.
+    /// Older navigations replaced since the engine last answered one. A redirect can still
+    /// come for them, and a document they could have started writes nothing.
     pub superseded: Vec<Attempt>,
+    /// Navigations replaced before the engine last answered one, kept until it answers the
+    /// next. A start that no live attempt reached can still be theirs, and writes nothing.
+    pub late: Vec<Attempt>,
     pub screen: Screen,
     /// Counts the documents the engine started in this view.
     pub generation: u64,
@@ -108,8 +111,7 @@ impl View {
             return;
         }
         let owner = self.owner_of_start(&url, form_post);
-        // The engine is past every navigation replaced before this start.
-        self.superseded.clear();
+        self.answered();
         self.press_at_ms = None;
         self.generation += 1;
         self.screen = Screen::Committing(Committing {
@@ -127,16 +129,14 @@ impl View {
         match &mut self.screen {
             Screen::Committing(committing) if committing.url == url => committing.failed = true,
             _ => {
-                let Some(attempt) = self
-                    .attempt
-                    .take_if(|attempt| attempt.acked && attempt.hop(&url).is_some())
-                else {
+                let Some(owner) = self.claim(&url) else {
                     return;
                 };
+                self.answered();
                 // It failed before it started, so the error page commits next.
                 self.screen = Screen::Committing(Committing {
                     url,
-                    owner: Owner::Attempt(attempt),
+                    owner,
                     failed: true,
                     finished: false,
                     title: None,
@@ -147,31 +147,60 @@ impl View {
     }
 
     fn owner_of_start(&mut self, url: &Url, form_post: bool) -> Owner {
-        match &self.attempt {
+        if self
+            .attempt
+            .as_ref()
+            .is_some_and(|attempt| attempt.is_issued() && !attempt.acked)
+        {
             // The issued load replaces whatever the engine was doing before it.
-            Some(attempt) if attempt.is_issued() && !attempt.acked => return Owner::Nobody,
-            Some(attempt) => match attempt.hop(url) {
-                Some(true) => return Owner::Attempt(self.attempt.take().expect("matched")),
-                Some(false) => return Owner::Nobody,
-                None => {}
-            },
-            None => {
-                if let Screen::Error { url: failed, retry } = &mut self.screen {
-                    if let Some(attempt) = retry.take_if(|_| failed == url) {
-                        return Owner::Attempt(attempt);
-                    }
+            return Owner::Nobody;
+        }
+        if let Some(owner) = self.claim(url) {
+            return owner;
+        }
+        if self.attempt.is_none() {
+            if let Screen::Error { url: failed, retry } = &mut self.screen {
+                if let Some(attempt) = retry.take_if(|_| failed == url) {
+                    return Owner::Attempt(attempt);
                 }
             }
         }
         let late = self
             .superseded
             .iter()
+            .chain(&self.late)
             .any(|attempt| attempt.hop(url).is_some());
         if late {
             Owner::Nobody
         } else {
             Owner::Unannounced { form_post }
         }
+    }
+
+    /// The owner of a document at `url` that the newest attempt reached: that attempt, unless
+    /// a navigation replaced since the engine last answered one could have reached it too.
+    /// `None` when the newest attempt did not reach `url`.
+    fn claim(&mut self, url: &Url) -> Option<Owner> {
+        let sure = self
+            .attempt
+            .as_ref()
+            .filter(|attempt| attempt.acked)
+            .and_then(|attempt| attempt.hop(url))?;
+        let replaced = self
+            .superseded
+            .iter()
+            .any(|attempt| attempt.hop(url).is_some());
+        Some(if sure && !replaced {
+            Owner::Attempt(self.attempt.take().expect("it reached the address"))
+        } else {
+            Owner::Nobody
+        })
+    }
+
+    /// The engine started or failed a navigation, so those replaced before it can no longer
+    /// be redirected.
+    fn answered(&mut self) {
+        self.late = std::mem::take(&mut self.superseded);
     }
 }
 
