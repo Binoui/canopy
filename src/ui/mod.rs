@@ -546,11 +546,11 @@ impl Ui {
     }
 
     fn read_frame(&self) -> Result<ChromeFrame> {
-        let back = self.pages.back_target();
         let pending = self.pages.pending_target();
         self.pages.read(|browser| {
             let forest =
                 ForestProjection::from_snapshot(browser.snapshot()?, browser.tree_states()?)?;
+            let back = self.pages.back_target(&forest);
             let reading =
                 crate::chrome::strip::Reading::of(&forest, browser, back, pending.as_ref())?;
             let committed_tree = forest.current().and_then(|id| forest.tree_of(id));
