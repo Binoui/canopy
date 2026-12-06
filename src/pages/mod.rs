@@ -1990,10 +1990,7 @@ impl Pages {
                 let forest = self
                     .read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))?;
                 if let Some(tab) = forest.tree(tree).filter(|tab| tab.place.is_tab()) {
-                    self.route_with_retry(
-                        crate::chrome::tabs::resting_visit(&forest, tab, None).id,
-                        go,
-                    )
+                    self.route_with_retry(crate::forest::resting_visit(&forest, tab, None).id, go)
                 } else {
                     Ok(())
                 }
@@ -2007,7 +2004,7 @@ impl Pages {
                 else {
                     return Ok(());
                 };
-                let rest = crate::chrome::tabs::resting_visit(&forest, tab, None).id;
+                let rest = crate::forest::resting_visit(&forest, tab, None).id;
                 if page != rest
                     && forest
                         .visit(page)

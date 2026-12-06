@@ -672,10 +672,7 @@ pub(crate) fn site_line(visit: &Visit) -> String {
     }
 }
 
-pub(super) fn short_host(url: &url::Url) -> &str {
-    let host = url.host_str().unwrap_or_default();
-    host.strip_prefix("www.").unwrap_or(host)
-}
+pub(super) use crate::naming::site_key as short_host;
 
 pub(super) fn plural(count: usize, noun: &str) -> String {
     if count == 1 {

@@ -221,6 +221,13 @@ fn key(text: &str) -> String {
         .collect()
 }
 
+/// The site a page belongs to, as both apps show it: the host without a leading `www.`.
+/// Icons are stored per site, so this is also the key of a site's icon.
+pub fn site_key(url: &Url) -> &str {
+    let host = url.host_str().unwrap_or_default();
+    host.strip_prefix("www.").unwrap_or(host)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

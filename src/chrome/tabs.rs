@@ -1,12 +1,9 @@
-use std::collections::HashMap;
-
 use crate::{
-    browser::{Visit, VisitId, VisitState},
-    forest::{ForestProjection, TreeSummary},
+    browser::{Visit, VisitId},
+    forest::{resting_visit, site_icon, ForestProjection, TreeSummary},
+    naming::site_key,
 };
 use serde_json::{json, Value};
-
-use super::view::short_host;
 
 pub(super) struct Rest {
     pub line: RestLine,
@@ -19,22 +16,11 @@ pub(super) enum RestLine {
     Site(String),
 }
 
-pub(crate) fn resting_visit<'a>(
-    forest: &'a ForestProjection,
-    tree: &TreeSummary,
-    reading: Option<VisitId>,
-) -> &'a Visit {
-    let id = reading
-        .filter(|&id| forest.tree_of(id) == Some(tree.id))
-        .unwrap_or(tree.last_visit);
-    forest.visit(id).unwrap()
-}
-
 pub(super) fn rest(forest: &ForestProjection, tree: &TreeSummary) -> Rest {
     let visit = resting_visit(forest, tree, forest.current());
     let id = visit.id;
     let root = forest.visit(tree.id.root()).unwrap();
-    let host = short_host(&visit.url);
+    let host = site_key(&visit.url);
     let icon = site_icon(forest, root, visit);
     let line = match distinct_page(visit, tree) {
         Some(name) if id != root.id => RestLine::Page(name),
@@ -43,34 +29,7 @@ pub(super) fn rest(forest: &ForestProjection, tree: &TreeSummary) -> Rest {
     Rest {
         line,
         icon: icon.id,
-        other_site: (host != short_host(&icon.url)).then_some(id),
-    }
-}
-
-fn site_icon<'a>(forest: &'a ForestProjection, root: &'a Visit, rest: &'a Visit) -> &'a Visit {
-    let rest_host = short_host(&rest.url);
-    let recency = |page: &Visit| (page.opened_at.unwrap_or(page.created_at), page.created_at);
-    let mut sites = HashMap::new();
-    let mut stack = vec![root.id];
-    while let Some(id) = stack.pop() {
-        stack.extend(forest.children(id).iter().copied());
-        let page = forest.visit(id).unwrap();
-        if page.state != VisitState::Opened || crate::naming::search_query(&page.url).is_some() {
-            continue;
-        }
-        let (count, newest) = sites.entry(short_host(&page.url)).or_insert((0, page));
-        *count += 1;
-        if recency(page) > recency(newest) {
-            *newest = page;
-        }
-    }
-    match sites
-        .into_iter()
-        .max_by_key(|&(host, (count, newest))| (count, host == rest_host, recency(newest), host))
-    {
-        Some((host, _)) if host == rest_host => rest,
-        Some((_, (_, newest))) => newest,
-        None => root,
+        other_site: (host != site_key(&icon.url)).then_some(id),
     }
 }
 
@@ -251,7 +210,7 @@ pub(super) fn layout(forest: &ForestProjection, room: f64, start: bool) -> Value
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::browser::{Snapshot, Spot, TreeId, TreeState};
+    use crate::browser::{Snapshot, Spot, TreeId, TreeState, VisitState};
 
     #[test]
     fn resting_tab_names_the_page_or_site() {
