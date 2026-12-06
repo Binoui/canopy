@@ -892,7 +892,7 @@ impl Views {
             let Screen::Committing(committing) = std::mem::take(&mut view.screen) else {
                 unreachable!("matched above");
             };
-            return self.document_committed(key, committing, &forest, update);
+            return self.document_committed(key, committing, history.index(), &forest, update);
         }
         if !matches!(view.screen, Screen::Page) {
             return Ok(());
@@ -962,12 +962,13 @@ impl Views {
         Ok(())
     }
 
-    /// The history notice of a document that started: it commits for the attempt that owns
-    /// it, as a reload, traversal or form post the page began, or not at all.
+    /// The history notice at `index` of a document that started: it commits for the attempt
+    /// that owns it, as a reload, traversal or form post the page began, or not at all.
     fn document_committed(
         &mut self,
         key: ViewKey,
         committing: Committing,
+        index: usize,
         forest: &ForestProjection,
         update: &mut Update,
     ) -> Result<(), Error> {
@@ -978,11 +979,18 @@ impl Views {
             finished,
             title,
         } = committing;
+        let owner = match owner {
+            // The page's navigation makes a new entry or replaces the current one, so only the
+            // traversal lands back at its entry.
+            Owner::Contested(traversal) if traversal.lands_at(index) => Owner::Attempt(traversal),
+            Owner::Contested(_) => Owner::Nobody,
+            owner => owner,
+        };
         let view = self.views.get_mut(&key).expect("a live view");
         if failed {
             let retry = match owner {
                 Owner::Attempt(attempt) => Some(attempt),
-                Owner::Unannounced { .. } | Owner::Nobody => None,
+                Owner::Unannounced { .. } | Owner::Nobody | Owner::Contested(_) => None,
             };
             view.screen = Screen::Error { url, retry };
             return Ok(());
@@ -1022,7 +1030,7 @@ impl Views {
                 }
                 _ => None,
             },
-            Owner::Nobody => None,
+            Owner::Nobody | Owner::Contested(_) => None,
         };
         let committed = match request {
             Some((ticket, forget_earlier)) => {

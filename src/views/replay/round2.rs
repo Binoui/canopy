@@ -136,6 +136,64 @@ fn a_new_page_request_cannot_turn_an_accepted_back_into_a_reload() {
 }
 
 #[test]
+fn a_page_navigation_that_wins_over_an_accepted_back_records_its_page() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(A, AddressScope::NewTree);
+    phone.load(view, A);
+    phone.tap(view, B);
+
+    assert!(matches!(
+        issue_of(&phone.back()).1,
+        Operation::Traverse { index: 0, .. }
+    ));
+    phone.ack();
+    phone.tap(view, C);
+
+    assert_eq!(phone.pages().last(), Some(&page(C, Some(B), "", true)));
+    assert_eq!(phone.showing().status, Status::Ready);
+}
+
+#[test]
+fn a_page_navigation_still_runs_after_an_in_page_back() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(A, AddressScope::NewTree);
+    phone.load(view, A);
+    phone.history_push(view, ANCHOR);
+
+    assert!(matches!(
+        issue_of(&phone.back()).1,
+        Operation::Traverse { index: 0, .. }
+    ));
+    phone.ack();
+    phone.request(view, C, false);
+    phone.history_go_to(view, 0);
+    phone.load(view, C);
+
+    assert_eq!(phone.pages().last(), Some(&page(C, Some(A), "", true)));
+}
+
+#[test]
+fn a_back_and_a_page_request_to_one_address_write_nothing_off_the_back_entry() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(A, AddressScope::NewTree);
+    phone.load(view, A);
+    phone.type_address(A, AddressScope::ThisTree);
+    phone.load(view, A);
+    let committed = phone.rows();
+
+    assert!(matches!(
+        issue_of(&phone.back()).1,
+        Operation::Traverse { index: 0, .. }
+    ));
+    phone.ack();
+    phone.request(view, A, false);
+    phone.load(view, A);
+
+    assert_eq!(phone.rows(), committed);
+    assert_eq!(phone.showing().status, Status::Ready);
+}
+
+#[test]
 fn an_app_back_with_a_redirect_hop_still_needs_its_target_index() {
     let mut phone = Phone::new();
     let view = phone.type_address(A, AddressScope::NewTree);

@@ -12,6 +12,9 @@ pub(super) struct View {
     pub navigation: Navigation,
     /// The newest navigation that has not started.
     pub attempt: Option<Attempt>,
+    /// A navigation the page began while an accepted traversal was in flight. The engine runs
+    /// one of the two, or both when the traversal stays inside the document.
+    pub rival: Option<Attempt>,
     /// Older navigations replaced since the engine last answered one. A redirect can still
     /// come for them, and a document they could have started writes nothing.
     pub superseded: Vec<Attempt>,
@@ -72,19 +75,20 @@ impl View {
                 self.superseded.push(old);
             }
         }
+        self.superseded.extend(self.rival.take());
     }
 
     /// `shouldOverrideUrlLoading` for a navigation the page began.
     pub fn announced(&mut self, attempt: Attempt) {
-        if self
-            .attempt
-            .as_ref()
-            .is_some_and(|issued| issued.is_issued() && !issued.acked)
-        {
+        match &self.attempt {
             // The issued load reaches the engine after it and replaces it.
-            self.superseded.push(attempt);
-        } else {
-            self.begin(attempt);
+            Some(issued) if issued.is_issued() && !issued.acked => self.superseded.push(attempt),
+            Some(Attempt {
+                kind: Kind::Traverse { .. },
+                doubtful: false,
+                ..
+            }) => self.superseded.extend(self.rival.replace(attempt)),
+            _ => self.begin(attempt),
         }
     }
 
@@ -94,6 +98,7 @@ impl View {
         let owners: Vec<&mut Attempt> = self
             .attempt
             .iter_mut()
+            .chain(&mut self.rival)
             .chain(&mut self.superseded)
             .filter(|attempt| attempt.acked)
             .collect();
@@ -181,30 +186,47 @@ impl View {
         }
     }
 
-    /// The owner of a document at `url` that the newest attempt reached: that attempt, unless
-    /// a navigation replaced since the engine last answered one could have reached it too.
-    /// Then the newest attempt may be done, so it is marked doubtful. `None` when the newest
-    /// attempt did not reach `url`.
+    /// The owner of a document at `url`, or `None` when no live attempt reached it. When a
+    /// navigation replaced since the engine last answered one could have reached it too, or
+    /// a hop there is unsure, it is nobody's, and the newest attempt may be the one that
+    /// started it.
     fn claim(&mut self, url: &Url) -> Option<Owner> {
-        let sure = self
+        let newest = self
             .attempt
             .as_ref()
             .filter(|attempt| attempt.acked)
-            .and_then(|attempt| attempt.hop(url))?;
+            .and_then(|attempt| attempt.hop(url));
+        let rival = self.rival.as_ref().and_then(|attempt| attempt.hop(url));
+        if newest.is_none() && rival.is_none() {
+            return None;
+        }
         let replaced = self
             .superseded
             .iter()
             .any(|attempt| attempt.hop(url).is_some());
-        if sure && !replaced {
-            return Some(Owner::Attempt(
-                self.attempt.take().expect("it reached the address"),
-            ));
-        }
-        self.attempt
-            .as_mut()
-            .expect("it reached the address")
-            .doubtful = true;
-        Some(Owner::Nobody)
+        Some(match (newest, rival) {
+            (Some(true), None) if !replaced => {
+                self.superseded.extend(self.rival.take());
+                Owner::Attempt(self.attempt.take().expect("it reached the address"))
+            }
+            (None, Some(true)) if !replaced => {
+                self.superseded.extend(self.attempt.take());
+                Owner::Attempt(self.rival.take().expect("it reached the address"))
+            }
+            (Some(true), Some(true)) if !replaced => {
+                self.superseded.extend(self.rival.take());
+                Owner::Contested(self.attempt.take().expect("it reached the address"))
+            }
+            _ => {
+                if let Some(attempt) = self.attempt.as_mut().filter(|_| newest.is_some()) {
+                    attempt.doubtful = true;
+                }
+                if rival.is_some() {
+                    self.superseded.extend(self.rival.take());
+                }
+                Owner::Nobody
+            }
+        })
     }
 
     /// The engine started or failed a navigation, so those replaced before it can no longer
@@ -271,6 +293,15 @@ impl Attempt {
 
     pub fn is_issued(&self) -> bool {
         !matches!(self.kind, Kind::Page)
+    }
+
+    /// Whether a history notice at `index` can be this attempt's: a traversal lands only at
+    /// the entry it was issued for.
+    pub fn lands_at(&self, index: usize) -> bool {
+        match self.kind {
+            Kind::Traverse { index: to, .. } => to == index,
+            Kind::Load(_) | Kind::Page => true,
+        }
     }
 
     pub fn ticket(&self) -> Option<LoadTicket> {
@@ -349,18 +380,16 @@ pub(super) enum Owner {
     },
     /// A replaced attempt's late start, or one that more than one attempt could own.
     Nobody,
+    /// An accepted traversal, when a navigation the page began reached this address too. The
+    /// history notice decides.
+    Contested(Attempt),
 }
 
 impl Owner {
-    /// Whether a history notice at `index` can be this document's: a traversal lands only at
-    /// the entry it was issued for.
     pub fn lands_at(&self, index: usize) -> bool {
         match self {
-            Self::Attempt(Attempt {
-                kind: Kind::Traverse { index: to, .. },
-                ..
-            }) => *to == index,
-            _ => true,
+            Self::Attempt(attempt) => attempt.lands_at(index),
+            Self::Unannounced { .. } | Self::Nobody | Self::Contested(_) => true,
         }
     }
 }
