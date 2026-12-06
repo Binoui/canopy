@@ -500,7 +500,6 @@ impl Views {
             view.page() == Some(page)
                 && !view.issued_pending()
                 && matches!(view.screen, Screen::Page)
-                && view.error_page.is_none()
         });
         if let Some((&key, view)) = warm {
             let document = view
@@ -546,10 +545,7 @@ impl Views {
             update.chrome.push(ChromeEffect::ShowIslands);
             return Ok(());
         };
-        let under_error_page = view
-            .error_page
-            .as_ref()
-            .and(view.slots.earlier_entry_of(page));
+        let under_error_page = view.screen.failed().and(view.slots.earlier_entry_of(page));
         let target = match under_error_page {
             Some(entry) => BackTarget::Engine(entry),
             None => policy::back_target(
@@ -851,9 +847,7 @@ impl Views {
             // A navigation the page announced stayed inside its document.
             view.attempt = None;
         }
-        if !matches!(view.screen, Screen::Page)
-            || (!view.issued_pending() && view.error_page.as_ref() == Some(&url))
-        {
+        if !matches!(view.screen, Screen::Page) {
             return Ok(());
         }
         let Some(document) = view.navigation.current.clone() else {
@@ -909,9 +903,18 @@ impl Views {
         let Committing {
             url,
             owner,
+            failed,
             finished,
         } = committing;
         let view = self.views.get_mut(&key).expect("a live view");
+        if failed {
+            let retry = match owner {
+                Owner::Attempt(attempt) => Some(attempt),
+                Owner::Unannounced { .. } | Owner::Nobody => None,
+            };
+            view.screen = Screen::Error { url, retry };
+            return Ok(());
+        }
         let request = match owner {
             Owner::Attempt(attempt) => match attempt.ticket() {
                 Some(ticket) => Some((ticket, attempt.forget_earlier)),
@@ -985,7 +988,6 @@ impl Views {
         if forget_earlier {
             view.slots.forget_earlier();
         }
-        view.error_page = None;
         if finished {
             if let Some((_, y)) = view.scroll_after_load.take_if(|(at, _)| *at == page) {
                 update.engine.push(EngineEffect::ScrollTo { view: key, y });
@@ -1118,12 +1120,12 @@ impl Views {
         };
         let forest = self.forest()?;
         let view = &self.views[&key];
-        let status = match (&view.attempt, &view.screen, &view.error_page) {
+        let status = match (&view.attempt, view.screen.failed(), &view.screen) {
             (Some(attempt), _, _) if attempt.is_issued() => {
                 Status::Loading(attempt.address().clone())
             }
-            (_, Screen::Committing(committing), _) => Status::Loading(committing.url.clone()),
-            (_, _, Some(url)) => Status::Failed(url.clone()),
+            (_, Some(url), _) => Status::Failed(url.clone()),
+            (_, None, Screen::Committing(committing)) => Status::Loading(committing.url.clone()),
             _ => Status::Ready,
         };
         let page = view.page().and_then(|page| forest.visit(page));

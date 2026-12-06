@@ -19,7 +19,6 @@ pub(super) struct View {
     pub slots: Slots,
     pub press_at_ms: Option<u64>,
     pub form_post: bool,
-    pub error_page: Option<Url>,
     pub scroll_after_load: Option<(VisitId, i64)>,
     pub shown_at: u64,
 }
@@ -100,54 +99,58 @@ impl View {
         self.screen = Screen::Committing(Committing {
             url,
             owner,
+            failed: false,
             finished: false,
         });
     }
 
-    /// `onReceivedError` for the main frame, or a certificate the host refused.
+    /// `onReceivedError` for the main frame, or a certificate the host refused. The error
+    /// page belongs to the attempt that failed, and its store request stays for a retry.
     pub fn failed(&mut self, url: Url) {
-        let attempt = match &self.screen {
-            Screen::Committing(committing) if committing.url == url => {
-                match std::mem::take(&mut self.screen) {
-                    Screen::Committing(Committing {
-                        owner: Owner::Attempt(attempt),
-                        ..
-                    }) => Some(attempt),
-                    _ => None,
-                }
+        match &mut self.screen {
+            Screen::Committing(committing) if committing.url == url => committing.failed = true,
+            _ => {
+                let Some(attempt) = self
+                    .attempt
+                    .take_if(|attempt| attempt.acked && attempt.hop(&url).is_some())
+                else {
+                    return;
+                };
+                // It failed before it started, so the error page commits next.
+                self.screen = Screen::Committing(Committing {
+                    url,
+                    owner: Owner::Attempt(attempt),
+                    failed: true,
+                    finished: false,
+                });
             }
-            _ => match self
-                .attempt
-                .take_if(|attempt| attempt.acked && attempt.hop(&url).is_some())
-            {
-                Some(attempt) => Some(attempt),
-                None => return,
-            },
-        };
-        if let Some(ticket) = attempt.and_then(|attempt| attempt.ticket()) {
-            self.navigation.failed(ticket);
         }
         self.scroll_after_load = None;
-        self.error_page = Some(url);
     }
 
     fn owner_of_start(&mut self, url: &Url, form_post: bool) -> Owner {
-        if let Some(attempt) = &self.attempt {
-            if attempt.is_issued() && !attempt.acked {
-                // The issued load replaces whatever the engine was doing before it.
-                return Owner::Nobody;
-            }
-            match attempt.hop(url) {
+        match &self.attempt {
+            // The issued load replaces whatever the engine was doing before it.
+            Some(attempt) if attempt.is_issued() && !attempt.acked => return Owner::Nobody,
+            Some(attempt) => match attempt.hop(url) {
                 Some(true) => return Owner::Attempt(self.attempt.take().expect("matched")),
                 Some(false) => return Owner::Nobody,
                 None => {}
+            },
+            None => {
+                // A fresh start at a failed address retries the attempt that failed there.
+                if let Screen::Error { url: failed, retry } = &mut self.screen {
+                    if let Some(attempt) = retry.take_if(|_| failed == url) {
+                        return Owner::Attempt(attempt);
+                    }
+                }
             }
         }
         let late = self
             .superseded
             .iter()
             .any(|attempt| attempt.hop(url).is_some());
-        if late || self.error_page.as_ref() == Some(url) {
+        if late {
             Owner::Nobody
         } else {
             Owner::Unannounced { form_post }
@@ -246,14 +249,31 @@ pub(super) enum Screen {
     Page,
     /// A new document started; its history notice decides what it is.
     Committing(Committing),
+    /// The engine's error page for `url`, committed. `retry` is the attempt that failed.
+    Error { url: Url, retry: Option<Attempt> },
     /// A committed document no attempt owns. Nothing is recorded for it.
     Foreign,
+}
+
+impl Screen {
+    /// The address whose error page the engine shows or is about to show.
+    pub fn failed(&self) -> Option<&Url> {
+        match self {
+            Self::Committing(Committing {
+                url, failed: true, ..
+            })
+            | Self::Error { url, .. } => Some(url),
+            _ => None,
+        }
+    }
 }
 
 pub(super) struct Committing {
     /// The exact address the document started at.
     pub url: Url,
     pub owner: Owner,
+    /// The engine reported an error for it: it is the engine's error page.
+    pub failed: bool,
     pub finished: bool,
 }
 

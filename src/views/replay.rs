@@ -2095,3 +2095,32 @@ fn a_replaced_entry_keeps_the_pages_after_it() {
         )
     );
 }
+
+#[test]
+fn a_failed_new_tree_plants_its_root_when_the_page_retries() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(NO_HOST, AddressScope::NewTree);
+    phone.start(view, NO_HOST);
+    phone.fail(view, NO_HOST);
+    phone.finish(view, NO_HOST);
+    phone.history_push(view, NO_HOST);
+    phone.title(view, NO_HOST, "Webpage not available");
+    assert_eq!(phone.rows(), rows(&[], &[], &[], None));
+    assert_eq!(phone.showing().status, Status::Failed(url(NO_HOST)));
+
+    // The error page's reload button, once the host answers.
+    phone.start(view, NO_HOST);
+    phone.history_changed(view);
+    phone.title(view, NO_HOST, "Back online");
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[page(NO_HOST, None, "Back online", true)],
+            &[event(NO_HOST, None, "new")],
+            &[tree(NO_HOST, NO_HOST, "tab")],
+            Some(NO_HOST),
+        )
+    );
+    assert_eq!(phone.showing().status, Status::Ready);
+}
