@@ -1007,6 +1007,9 @@ impl Browser {
                 if let Some(source) = source {
                     write_source(&transaction, id, &source)?;
                 }
+                if parent.is_none() && visibility == Visibility::Hidden {
+                    places::append_tab(&transaction, id, id, now)?;
+                }
                 id
             }
             Intent::Restore { visit } => {
@@ -2650,9 +2653,15 @@ mod tests {
             .commit_load(&mut b, other, url("same"), Visibility::Hidden)
             .unwrap());
         assert_eq!(browser.snapshot().unwrap().current, before.current);
-        assert_eq!(browser.tree_states().unwrap(), targets);
         assert_eq!(events(&browser), arrivals);
         let document = b.current.clone().unwrap();
+        let states = browser.tree_states().unwrap();
+        let (added, existing) = states.split_last().unwrap();
+        assert_eq!(existing, targets);
+        assert_eq!(added.root, TreeId(document.visit));
+        assert_eq!(added.last_visit, document.visit);
+        assert_eq!(added.last_event_at, None);
+        assert!(added.place().is_tab());
         browser
             .title_for_document(&b, &document, "hidden title")
             .unwrap();
@@ -3403,6 +3412,29 @@ mod tests {
             events(&browser).last(),
             Some(&(typed, Some(child), "new".into()))
         );
+    }
+
+    #[test]
+    fn hidden_root_gets_a_tab_without_becoming_selected() {
+        let mut b = memory();
+        let shown = follow(&mut b, "shown", NavigationTarget::Root);
+        let arrivals = events(&b);
+
+        let mut hidden = Navigation::default();
+        let ticket = hidden.native_request(url("hidden"));
+        hidden.started(ticket);
+        assert!(b
+            .commit_load(&mut hidden, ticket, url("hidden"), Visibility::Hidden)
+            .unwrap());
+        let document = hidden.current.as_ref().unwrap();
+        let root = document.visit;
+
+        let forest = b.forest(ForestScope::All).unwrap();
+        let tab = forest.tree(TreeId(root)).unwrap();
+        assert_eq!(tab.last_visit, root);
+        assert!(tab.place.is_tab());
+        assert_eq!(forest.current(), Some(shown));
+        assert_eq!(events(&b), arrivals);
     }
 
     #[test]
