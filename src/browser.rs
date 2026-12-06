@@ -807,10 +807,14 @@ impl Browser {
         )?)
     }
     pub fn visit(&self, id: VisitId) -> Result<Visit> {
-        self.snapshot()?
-            .visits
-            .into_iter()
-            .find(|visit| visit.id == id)
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {VISIT_COLUMNS} FROM visits v
+             LEFT JOIN origins o ON o.visit_id=v.id WHERE v.id=?1",
+        ))?;
+        let mut rows = statement.query([id.to_string()])?;
+        rows.next()?
+            .map(visit_from_row)
+            .transpose()?
             .context("This visit no longer exists.")
     }
 
@@ -1633,36 +1637,43 @@ fn record_selection(
     Ok(())
 }
 
+const VISIT_COLUMNS: &str = "v.id, v.parent_id, v.url, v.title, v.created_at, v.opened_at,
+    o.source_page_url, o.source_citation_url, o.source_link_text, o.source_excerpt,
+    v.dismissed_at, v.branch_settled_at, v.later_at";
+
+fn visit_from_row(row: &Row<'_>) -> Result<Visit> {
+    let opened_at: Option<i64> = row.get(5)?;
+    Ok(Visit {
+        dismissed_at: row.get(10)?,
+        branch_settled_at: row.get(11)?,
+        later_at: row.get(12)?,
+        id: row.get::<_, String>(0)?.parse()?,
+        parent: row
+            .get::<_, Option<String>>(1)?
+            .map(|id| id.parse())
+            .transpose()?,
+        url: web_url(&row.get::<_, String>(2)?)?,
+        title: row.get(3)?,
+        created_at: row.get(4)?,
+        opened_at,
+        state: if opened_at.is_some() {
+            VisitState::Opened
+        } else {
+            VisitState::Queued
+        },
+        source: source_from_row(row, 6)?,
+    })
+}
+
 fn snapshot_on(connection: &Connection) -> Result<Snapshot> {
-    let mut statement = connection.prepare(
-            "SELECT v.id, v.parent_id, v.url, v.title, v.created_at, v.opened_at,
-                o.source_page_url, o.source_citation_url, o.source_link_text, o.source_excerpt, v.dismissed_at, v.branch_settled_at, v.later_at
-             FROM visits v LEFT JOIN origins o ON o.visit_id=v.id ORDER BY v.created_at, v.rowid",
-        )?;
+    let mut statement = connection.prepare_cached(&format!(
+        "SELECT {VISIT_COLUMNS} FROM visits v
+         LEFT JOIN origins o ON o.visit_id=v.id ORDER BY v.created_at, v.rowid",
+    ))?;
     let mut rows = statement.query([])?;
     let mut visits = Vec::new();
     while let Some(row) = rows.next()? {
-        let opened_at: Option<i64> = row.get(5)?;
-        visits.push(Visit {
-            dismissed_at: row.get(10)?,
-            branch_settled_at: row.get(11)?,
-            later_at: row.get(12)?,
-            id: row.get::<_, String>(0)?.parse()?,
-            parent: row
-                .get::<_, Option<String>>(1)?
-                .map(|id| id.parse())
-                .transpose()?,
-            url: web_url(&row.get::<_, String>(2)?)?,
-            title: row.get(3)?,
-            created_at: row.get(4)?,
-            opened_at,
-            state: if opened_at.is_some() {
-                VisitState::Opened
-            } else {
-                VisitState::Queued
-            },
-            source: source_from_row(row, 6)?,
-        });
+        visits.push(visit_from_row(row)?);
     }
     let current = current_id_on(connection)?;
     Ok(Snapshot { visits, current })
@@ -2765,6 +2776,45 @@ mod tests {
         assert!(b.committed(request).is_err());
         assert_eq!(b.snapshot().unwrap(), before);
         assert_eq!(b.tree_states().unwrap(), states);
+    }
+
+    #[test]
+    fn visit_reads_one_row_with_the_snapshot_decoder() {
+        let mut b = memory();
+        let other = follow(&mut b, "other", NavigationTarget::Root);
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let child = b
+            .queue_link(
+                root,
+                url("later"),
+                SourceContext {
+                    page_url: url("root"),
+                    citation_url: None,
+                    link_text: "Later".into(),
+                    excerpt: "link context".into(),
+                },
+            )
+            .unwrap();
+        let snapshot = b.snapshot().unwrap();
+        for visit in snapshot.visits {
+            assert_eq!(b.visit(visit.id).unwrap(), visit);
+        }
+        let expected = b.visit(child).unwrap();
+        b.connection
+            .execute(
+                "UPDATE visits SET url='invalid' WHERE id=?1",
+                [other.to_string()],
+            )
+            .unwrap();
+        assert_eq!(b.visit(child).unwrap(), expected);
+        assert_eq!(
+            b.visit(other).unwrap_err().to_string(),
+            b.snapshot().unwrap_err().to_string()
+        );
+        assert_eq!(
+            b.visit(VisitId(Ulid::new())).unwrap_err().to_string(),
+            "This visit no longer exists."
+        );
     }
 
     #[test]
