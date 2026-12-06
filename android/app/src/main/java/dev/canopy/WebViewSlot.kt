@@ -1,6 +1,7 @@
 package dev.canopy
 
 import uniffi.canopy_android.BrowserInput
+import uniffi.canopy_android.DocumentKey
 import uniffi.canopy_android.EngineHistory
 import uniffi.canopy_android.Observation
 import uniffi.canopy_android.Operation
@@ -54,6 +55,14 @@ internal class WebViewSlot(
 
     fun observe(at: ULong, observation: Observation) {
         emit(BrowserInput.Observe(key, at, observation))
+    }
+
+    fun offerLink(from: DocumentKey, current: DocumentKey?, url: String?, text: String) {
+        if (from == current && url != null) emit(BrowserInput.OfferLink(from, url, text))
+    }
+
+    fun back() {
+        if (alive) emit(BrowserInput.Back(key, engine.history()))
     }
 
     fun emit(input: BrowserInput) {

@@ -22,6 +22,7 @@ import uniffi.canopy_android.BrowserInput
 import uniffi.canopy_android.ChromeEffect
 import uniffi.canopy_android.Frame
 import uniffi.canopy_android.MobileBrowser
+import uniffi.canopy_android.TreeCard
 import uniffi.canopy_android.Update
 
 internal class OrderedMailbox<T> {
@@ -38,7 +39,13 @@ internal class OrderedMailbox<T> {
 
 @MainThread
 internal class BrowserController(application: Application) {
-    private data class Message(val attachment: Long, val input: BrowserInput)
+    private sealed interface Message {
+        val attachment: Long
+
+        data class Send(override val attachment: Long, val input: BrowserInput) : Message
+        data class ReadTrees(override val attachment: Long) : Message
+    }
+
     private data class ChromeMessage(val attachment: Long, val effect: ChromeEffect)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -48,11 +55,13 @@ internal class BrowserController(application: Application) {
     private val mailbox = OrderedMailbox<Message>()
     private val chromeEvents = Channel<ChromeMessage>(Channel.UNLIMITED)
     private val currentFrame = MutableStateFlow<Frame?>(null)
+    private val currentTrees = MutableStateFlow<List<TreeCard>?>(null)
     private val currentError = MutableStateFlow<String?>(null)
     private var attachment = 0L
     private var host: WebViewHost? = null
 
     val frame = currentFrame.asStateFlow()
+    val trees = currentTrees.asStateFlow()
     val error = currentError.asStateFlow()
     val chrome = chromeEvents.receiveAsFlow().filter { it.attachment == attachment }.map { it.effect }
 
@@ -64,15 +73,27 @@ internal class BrowserController(application: Application) {
                 currentError.value = error.message ?: "Could not open Canopy."
                 return@launch
             }
-            mailbox.receiveAll { (owner, input) ->
+            mailbox.receiveAll { message ->
+                val owner = message.attachment
                 try {
-                    val update = withContext(worker) {
-                        if (BuildConfig.DEBUG) Log.d(DRIVER_TAG, "Input ${input.replayLine()}")
-                        store.send(input).also {
-                            if (BuildConfig.DEBUG) Log.d(DRIVER_TAG, "Update ${it.replayLine()}")
+                    when (message) {
+                        is Message.Send -> {
+                            val update = withContext(worker) {
+                                val input = message.input
+                                if (BuildConfig.DEBUG) Log.d(DRIVER_TAG, "Input ${input.replayLine()}")
+                                store.send(input).also {
+                                    if (BuildConfig.DEBUG) Log.d(DRIVER_TAG, "Update ${it.replayLine()}")
+                                }
+                            }
+                            if (owner == attachment) publish(update)
+                        }
+                        is Message.ReadTrees -> {
+                            if (owner == attachment) {
+                                val trees = withContext(worker) { store.trees() }
+                                if (owner == attachment) currentTrees.value = trees
+                            }
                         }
                     }
-                    if (owner == attachment) publish(update)
                 } catch (error: BrowserException) {
                     if (BuildConfig.DEBUG) Log.d(DRIVER_TAG, "Error ${error.message}")
                     if (owner == attachment) {
@@ -105,11 +126,20 @@ internal class BrowserController(application: Application) {
         detached.close()
         host = null
         currentFrame.value = null
+        currentTrees.value = null
         send(BrowserInput.DetachHost)
     }
 
     fun send(input: BrowserInput) {
-        mailbox.send(Message(attachment, input))
+        mailbox.send(Message.Send(attachment, input))
+    }
+
+    fun back() {
+        host?.back()
+    }
+
+    fun readTrees() {
+        mailbox.send(Message.ReadTrees(attachment))
     }
 
     fun clearError() {
@@ -118,11 +148,11 @@ internal class BrowserController(application: Application) {
 
     private fun publish(update: Update) {
         update.engine.forEach { host?.run(it) }
-        update.chrome.forEach { chromeEvents.trySend(ChromeMessage(attachment, it)) }
         update.frame?.let {
             host?.present(it.showing)
             currentFrame.value = it
         }
+        update.chrome.forEach { chromeEvents.trySend(ChromeMessage(attachment, it)) }
     }
 
     private companion object {
