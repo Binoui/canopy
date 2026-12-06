@@ -2942,7 +2942,11 @@ mod tests {
         let sibling = follow(&mut b, "repeated", NavigationTarget::ChildOf(root));
         let parent = follow(&mut b, "parent", NavigationTarget::ChildOf(root));
         let shown = follow_child(&mut b, "repeated");
-        let entry = |steps, visit| BackEntry { steps, visit };
+        let entry = |steps, visit| BackEntry {
+            steps,
+            visit,
+            changes_uri: visit == shown,
+        };
         let earlier = [
             entry(1, shown),
             entry(3, other_tree),
@@ -2970,6 +2974,39 @@ mod tests {
         b.place_tree(TreeId(root), Move::History).unwrap();
         let forest = forest_on(&b.connection).unwrap();
         assert_eq!(back_target(&forest, shown, &earlier), BackTarget::Boundary);
+    }
+
+    #[test]
+    fn back_at_the_root_picks_the_nearest_entry_that_changes_its_uri() {
+        use policy::{back_target, BackEntry, BackTarget};
+
+        let mut b = memory();
+        let other_tree = follow(&mut b, "other", NavigationTarget::Root);
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let entry = |steps, visit, changes_uri| BackEntry {
+            steps,
+            visit,
+            changes_uri,
+        };
+        let earlier = [
+            entry(1, root, false),
+            entry(2, other_tree, true),
+            entry(4, root, true),
+            entry(5, root, true),
+        ];
+        let forest = forest_on(&b.connection).unwrap();
+        assert_eq!(
+            back_target(&forest, root, &earlier[..2]),
+            BackTarget::Boundary
+        );
+        assert_eq!(
+            back_target(&forest, root, &earlier),
+            BackTarget::InPage(earlier[2])
+        );
+
+        b.place_tree(TreeId(root), Move::History).unwrap();
+        let forest = forest_on(&b.connection).unwrap();
+        assert_eq!(back_target(&forest, root, &earlier), BackTarget::Boundary);
     }
 
     #[test]

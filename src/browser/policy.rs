@@ -86,37 +86,48 @@ fn settled_ancestor(forest: &ForestProjection) -> Option<VisitId> {
 pub struct BackEntry {
     pub steps: usize,
     pub visit: VisitId,
+    /// Whether this entry's URI differs from the view's current URI.
+    pub changes_uri: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackTarget {
     Engine(BackEntry),
     Parent(VisitId),
+    InPage(BackEntry),
     Boundary,
 }
 
-/// Choose the nearest earlier visit in the shown page's open tree, then its forest parent.
+/// Prefer another visit in the open tree, then the forest parent, then an earlier URI
+/// for the shown visit.
 /// Pass known entries nearest first, with offsets in the engine's full history list.
 pub fn back_target(forest: &ForestProjection, shown: VisitId, earlier: &[BackEntry]) -> BackTarget {
-    let Some(tree) = forest.tree_of(shown).and_then(|id| forest.tree(id)) else {
-        return BackTarget::Boundary;
-    };
-    if !tree.place.is_tab() {
-        return BackTarget::Boundary;
-    }
-
-    let in_tree = |visit| forest.tree_of(visit) == Some(tree.id);
+    let in_tree = |visit| same_open_tree(forest, shown, visit);
     if let Some(entry) = earlier
         .iter()
         .find(|entry| entry.visit != shown && in_tree(entry.visit))
     {
         return BackTarget::Engine(*entry);
     }
-    forest
+    if let Some(parent) = forest
         .visit(shown)
         .and_then(|visit| visit.parent)
         .filter(|&parent| in_tree(parent))
-        .map_or(BackTarget::Boundary, BackTarget::Parent)
+    {
+        return BackTarget::Parent(parent);
+    }
+    earlier
+        .iter()
+        .find(|entry| entry.visit == shown && entry.changes_uri && in_tree(entry.visit))
+        .copied()
+        .map_or(BackTarget::Boundary, BackTarget::InPage)
+}
+
+pub(crate) fn same_open_tree(forest: &ForestProjection, shown: VisitId, other: VisitId) -> bool {
+    forest
+        .tree_of(shown)
+        .and_then(|id| forest.tree(id))
+        .is_some_and(|tree| tree.place.is_tab() && forest.tree_of(other) == Some(tree.id))
 }
 
 #[cfg(test)]
