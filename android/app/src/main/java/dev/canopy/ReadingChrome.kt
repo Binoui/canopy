@@ -23,16 +23,20 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import uniffi.canopy_android.LinkChoice
 import uniffi.canopy_android.LinkOffer
 import uniffi.canopy_android.TreeCard
 import uniffi.canopy_android.TreeId
+import uniffi.canopy_android.siteInitial
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -54,7 +58,7 @@ internal fun LinkSheet(offer: LinkOffer, dismiss: () -> Unit, choose: (LinkChoic
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SiteLetter(site, Modifier.size(36.dp))
+                SiteLetter(site, 36.dp)
                 Column {
                     Text(
                         offer.text.ifBlank { site },
@@ -133,7 +137,7 @@ private fun TreeRow(card: TreeCard, pictures: MapPictures, open: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SiteIcon(pictures, card.tree.site, Modifier.size(36.dp))
+            SiteIcon(pictures, card.tree.site, 36.dp)
             Column(Modifier.weight(1f)) {
                 Text(card.tree.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val pages = if (card.pages == 1u) "1 page" else "${card.pages} pages"
@@ -144,16 +148,18 @@ private fun TreeRow(card: TreeCard, pictures: MapPictures, open: () -> Unit) {
 }
 
 @Composable
-internal fun SiteLetter(site: String, modifier: Modifier) {
+internal fun SiteLetter(site: String, size: Dp, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
+    val initial = remember(site) { siteInitial(site) }
+    val letterSize = with(LocalDensity.current) { (size * 0.6f).toSp() }
     Surface(
-        modifier,
+        modifier.size(size),
         color = colors.surfaceContainerHigh,
         contentColor = colors.primary,
         shape = RoundedCornerShape(9.dp),
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Text(site.substringBeforeLast('.').substringAfterLast('.').take(1).uppercase(), fontWeight = FontWeight.Bold)
+            Text(initial, fontSize = letterSize, lineHeight = letterSize, fontWeight = FontWeight.Bold, maxLines = 1)
         }
     }
 }

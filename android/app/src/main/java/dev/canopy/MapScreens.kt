@@ -35,6 +35,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import uniffi.canopy_android.FlowCard
 import uniffi.canopy_android.FlowMap
@@ -153,7 +154,7 @@ internal fun FlowBoard(
                                 alignment = Alignment.TopCenter, contentScale = ContentScale.Crop,
                             )
                         } else {
-                            SiteIcon(pictures, card.iconSite, Modifier.size(28.dp))
+                            SiteIcon(pictures, card.iconSite, 28.dp)
                         }
                         card.dot?.let { WaitingDot(it, Modifier.align(Alignment.TopEnd).padding(6.dp)) }
                     }
@@ -162,7 +163,7 @@ internal fun FlowBoard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        SiteIcon(pictures, card.iconSite, Modifier.size(13.dp))
+                        SiteIcon(pictures, card.iconSite, 13.dp)
                         Text(card.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -220,20 +221,20 @@ private fun IslandCard(island: Island, pictures: MapPictures, modifier: Modifier
                 }
                 val picture = pictures.page(island.restingPage)
                 if (picture == null) {
-                    SiteIcon(pictures, island.iconSite, Modifier.size(38.dp))
+                    SiteIcon(pictures, island.iconSite, 38.dp)
                 } else {
                     Image(
                         picture.asImageBitmap(), null,
                         Modifier.size(width = 48.dp, height = 62.dp).clip(RoundedCornerShape(8.dp)),
                         alignment = Alignment.TopCenter, contentScale = ContentScale.Crop,
                     )
-                    SiteIcon(pictures, island.iconSite, Modifier.offset(19.dp, 25.dp).size(18.dp))
+                    SiteIcon(pictures, island.iconSite, 18.dp, Modifier.offset(19.dp, 25.dp))
                 }
                 for (page in island.pages) {
                     val position = Modifier.offset(page.offset.x.dp, page.offset.y.dp)
                     val dot = page.dot
                     if (dot != null) WaitingDot(dot, position)
-                    else SiteIcon(pictures, page.iconSite, position.size(14.dp))
+                    else SiteIcon(pictures, page.iconSite, 14.dp, position)
                 }
             }
             Text(
@@ -261,12 +262,12 @@ private fun WaitingDot(dot: MapDot, modifier: Modifier) {
 }
 
 @Composable
-internal fun SiteIcon(pictures: MapPictures, site: String, modifier: Modifier) {
+internal fun SiteIcon(pictures: MapPictures, site: String, size: Dp, modifier: Modifier = Modifier) {
     val icon = pictures.icon(site)
     if (icon == null) {
-        SiteLetter(site, modifier)
+        SiteLetter(site, size, modifier)
     } else {
-        Image(icon.asImageBitmap(), null, modifier.clip(RoundedCornerShape(6.dp)))
+        Image(icon.asImageBitmap(), null, modifier.size(size).clip(RoundedCornerShape(6.dp)))
     }
 }
 

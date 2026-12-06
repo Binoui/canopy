@@ -102,6 +102,11 @@ pub fn decide(url: String, main_frame: bool) -> Decision {
     views::decide(&url, main_frame).into()
 }
 
+#[uniffi::export]
+pub fn site_initial(site: String) -> String {
+    canopy::naming::site_initial(&site)
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, uniffi::Record)]
 pub struct ViewKey {
     pub value: u64,
