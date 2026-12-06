@@ -18,6 +18,7 @@ pub mod chrome;
 pub mod login_helper;
 #[cfg(feature = "desktop")]
 pub mod pages;
+#[cfg(feature = "desktop")]
 mod pixels;
 #[cfg(feature = "desktop")]
 pub mod shortcuts;
