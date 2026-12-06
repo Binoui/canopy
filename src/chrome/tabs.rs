@@ -35,7 +35,7 @@ pub(super) fn rest(forest: &ForestProjection, tree: &TreeSummary) -> Rest {
 
 fn distinct_page(visit: &Visit, tree: &TreeSummary) -> Option<String> {
     let name = crate::naming::page_name(&visit.title, &visit.url);
-    let name = super::graph::distinct_name(&name, &tree.title);
+    let name = crate::naming::distinct_name(&name, &tree.title);
     (!name.is_empty() && name != tree.title).then_some(name)
 }
 

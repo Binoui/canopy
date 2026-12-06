@@ -353,7 +353,7 @@ fn trail(
     let mut trail: Vec<_> = shown
         .iter()
         .map(|&id| {
-            let short = super::super::graph::short_name(forest, id);
+            let short = crate::naming::short_name(forest, id);
             let name = if hit == Some(id) && !short.to_lowercase().contains(key) {
                 &forest.visit(id).unwrap().title
             } else {
@@ -401,7 +401,7 @@ fn outline(forest: &ForestProjection, tree: &TreeSummary) -> Value {
     let mut rows = Vec::new();
     let mut stack = vec![(tree.id.root(), 0usize)];
     while let Some((id, depth)) = stack.pop() {
-        let name = super::super::graph::short_name(forest, id);
+        let name = crate::naming::short_name(forest, id);
         rows.push(json!({"id":id.to_string(),"depth":depth,"url":forest.visit(id).unwrap().url.as_str(),"name":name,
             "last":id==tree.last_visit,"waiting":forest.is_waiting(id),"label":format!("{name}, depth {depth}{}",if id==tree.last_visit{", last page"}else{""}),
             "delete":{"label":super::super::view::delete_label(forest,id),"name":format!("{} {name}",super::super::view::delete_label(forest,id))}}));

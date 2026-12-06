@@ -221,6 +221,34 @@ fn key(text: &str) -> String {
         .collect()
 }
 
+/// The page name with any parts it shares with its parent's name removed.
+pub fn short_name(forest: &crate::forest::ForestProjection, id: crate::browser::VisitId) -> String {
+    let v = forest.visit(id).unwrap();
+    let name = page_name(&v.title, &v.url);
+    v.parent.and_then(|id| forest.visit(id)).map_or_else(
+        || name.clone(),
+        |parent| distinct_name(&name, &page_name(&parent.title, &parent.url)),
+    )
+}
+
+/// `name` without the separated pieces it shares with `related`, or all of it when every
+/// piece is shared or none is.
+pub fn distinct_name(name: &str, related: &str) -> String {
+    for sep in [" · ", " - ", " | ", " — ", " – ", " : "] {
+        let pieces: Vec<_> = name.split(sep).collect();
+        let parent_pieces: Vec<_> = related.split(sep).collect();
+        let unique: Vec<_> = pieces
+            .iter()
+            .filter(|p| !parent_pieces.contains(p))
+            .copied()
+            .collect();
+        if !unique.is_empty() && unique.len() < pieces.len() {
+            return unique.join(sep);
+        }
+    }
+    name.to_owned()
+}
+
 /// The site a page belongs to, as both apps show it: the host without a leading `www.`.
 /// Icons are stored per site, so this is also the key of a site's icon.
 pub fn site_key(url: &Url) -> &str {
@@ -231,6 +259,20 @@ pub fn site_key(url: &Url) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinct_name_removes_shared_parts_when_some_are_unique() {
+        assert_eq!(distinct_name("Guide · Setup", "Guide · Home"), "Setup");
+        assert_eq!(
+            distinct_name("Guide · Setup", "Guide · Setup"),
+            "Guide · Setup"
+        );
+        assert_eq!(
+            distinct_name("Other · Topic", "Guide · Home"),
+            "Other · Topic"
+        );
+    }
+
     use crate::browser::VisitState;
 
     fn url(text: &str) -> Url {
