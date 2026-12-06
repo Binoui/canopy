@@ -15,6 +15,7 @@ pub(crate) mod stack;
 use crate::{
     address::WebOrigin,
     browser::{
+        policy::{startup_choice, StartupPage as StartPage},
         BranchBatch, Browser, Document, Landing, LoadTicket, MoveOutcome, MoveTo, NavigationTarget,
         PutAway, TabPlacement, ThemeMode, TidyScope, TreeId, VisitId,
     },
@@ -204,13 +205,6 @@ impl ContinuationState {
             Self::Ready { .. } => false,
         }
     }
-}
-
-#[derive(Clone, Copy)]
-enum StartPage {
-    Reload,
-    Show(VisitId),
-    Blank,
 }
 
 type Observer = Rc<dyn Fn(PageEvent)>;
@@ -2813,33 +2807,11 @@ impl Pages {
             self.start.set(Some(StartPage::Reload));
             return Ok(());
         }
-        let forest =
-            self.read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))?;
-        let mut start = StartPage::Reload;
-        if let Some(tree) = forest.current().and_then(|id| forest.tree_of(id)) {
-            if forest
-                .trees()
-                .iter()
-                .any(|t| t.id == tree && !t.place.is_tab())
-            {
-                start = match self.browser.borrow_mut().resume_landing()? {
-                    Landing::Restore(visit) => StartPage::Show(visit),
-                    Landing::Start => StartPage::Blank,
-                    Landing::Unchanged => StartPage::Reload,
-                };
-                self.receive(PageEvent::Changed);
-            } else if let Some(current) = forest.current().filter(|id| forest.is_settled(*id)) {
-                if let Some(ancestor) = forest
-                    .path(current)
-                    .into_iter()
-                    .rev()
-                    .find(|id| !forest.is_settled(*id))
-                {
-                    start = StartPage::Show(ancestor);
-                }
-            }
+        let choice = startup_choice(&mut self.browser.borrow_mut())?;
+        if choice.notify_changed {
+            self.receive(PageEvent::Changed);
         }
-        self.start.set(Some(start));
+        self.start.set(Some(choice.page));
         Ok(())
     }
     pub fn resume(&self) -> Result<()> {

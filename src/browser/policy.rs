@@ -4,7 +4,12 @@ use std::time::Duration;
 
 use url::Url;
 
-use crate::address::{same_resource, web_url};
+use crate::{
+    address::{same_resource, web_url},
+    forest::ForestProjection,
+};
+
+use super::{Browser, Landing, VisitId};
 
 /// How long after a click or Enter a script route still counts as the person's step. Sites
 /// like YouTube fetch the next page's data before they change the address.
@@ -25,12 +30,74 @@ pub fn clicked_route(
     (url.origin() == page_url.origin() && !same_resource(&url, page_url)).then_some(url)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StartupPage {
+    Reload,
+    Show(VisitId),
+    Blank,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StartupChoice {
+    pub page: StartupPage,
+    /// The caller emits a change notification after running the settled-tree landing.
+    pub notify_changed: bool,
+}
+
+impl StartupChoice {
+    fn after_landing(landing: Landing) -> Self {
+        Self {
+            page: match landing {
+                Landing::Restore(visit) => StartupPage::Show(visit),
+                Landing::Start => StartupPage::Blank,
+                Landing::Unchanged => StartupPage::Reload,
+            },
+            notify_changed: true,
+        }
+    }
+}
+
+/// Choose what to show on startup. A settled-tree landing can clear the stored selection.
+pub fn startup_choice(browser: &mut Browser) -> anyhow::Result<StartupChoice> {
+    let forest = super::forest_on(&browser.connection)?;
+    if let Some(tree) = forest.current().and_then(|id| forest.tree_of(id)) {
+        if forest.tree(tree).is_some_and(|tree| !tree.place.is_tab()) {
+            return Ok(StartupChoice::after_landing(browser.resume_landing()?));
+        }
+    }
+    let ancestor = settled_ancestor(&forest);
+    Ok(StartupChoice {
+        page: ancestor.map_or(StartupPage::Reload, StartupPage::Show),
+        notify_changed: false,
+    })
+}
+
+fn settled_ancestor(forest: &ForestProjection) -> Option<VisitId> {
+    let current = forest.current().filter(|id| forest.is_settled(*id))?;
+    forest
+        .path(current)
+        .into_iter()
+        .rev()
+        .find(|id| !forest.is_settled(*id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn page() -> Url {
         Url::parse("https://m.youtube.com/").unwrap()
+    }
+
+    #[test]
+    fn unchanged_landing_still_notifies() {
+        assert_eq!(
+            StartupChoice::after_landing(Landing::Unchanged),
+            StartupChoice {
+                page: StartupPage::Reload,
+                notify_changed: true,
+            }
+        );
     }
 
     #[test]

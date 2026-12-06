@@ -2768,6 +2768,63 @@ mod tests {
     }
 
     #[test]
+    fn startup_distinguishes_reload_ancestor_and_tree_landing() {
+        use policy::{startup_choice, StartupChoice, StartupPage};
+
+        let mut b = memory();
+        let choice = |page, notify_changed| StartupChoice {
+            page,
+            notify_changed,
+        };
+        assert_eq!(
+            startup_choice(&mut b).unwrap(),
+            choice(StartupPage::Reload, false)
+        );
+
+        let other = follow(&mut b, "other", NavigationTarget::Root);
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let branch = follow_child(&mut b, "branch");
+        let leaf = follow_child(&mut b, "leaf");
+        assert_eq!(
+            startup_choice(&mut b).unwrap(),
+            choice(StartupPage::Reload, false)
+        );
+
+        // A saved session can point into a branch put away by another window.
+        b.connection
+            .execute(
+                "UPDATE visits SET branch_settled_at=1 WHERE id=?1",
+                [branch.to_string()],
+            )
+            .unwrap();
+        assert_eq!(
+            startup_choice(&mut b).unwrap(),
+            choice(StartupPage::Show(root), false)
+        );
+        assert_eq!(b.current_id().unwrap(), Some(leaf));
+
+        assert_eq!(
+            b.place_tree(TreeId(root), Move::History).unwrap(),
+            Landing::Restore(other)
+        );
+        assert_eq!(
+            startup_choice(&mut b).unwrap(),
+            choice(StartupPage::Show(other), true)
+        );
+        assert_eq!(b.current_id().unwrap(), Some(leaf));
+
+        // Another window has put away the last open tree without landing this window.
+        let tx = b.connection.transaction().unwrap();
+        places::place_in(&tx, TreeId(other), Move::History, now_ms().unwrap()).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(
+            startup_choice(&mut b).unwrap(),
+            choice(StartupPage::Blank, true)
+        );
+        assert_eq!(b.current_id().unwrap(), None);
+    }
+
+    #[test]
     fn the_current_page_stays_in_a_settled_tree_until_the_landing_commits() {
         let mut b = memory();
         let a = follow(&mut b, "a", NavigationTarget::Root);
