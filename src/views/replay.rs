@@ -66,6 +66,8 @@ struct Phone {
     shown: Option<ViewKey>,
     frame: Option<Frame>,
     clock: u64,
+    /// Each new view reports its navigations through AndroidX's navigation listener.
+    listener: bool,
 }
 
 impl Phone {
@@ -81,6 +83,7 @@ impl Phone {
             shown: None,
             frame: None,
             clock: 1_000,
+            listener: false,
         };
         phone.send(Input::Resume);
         phone
@@ -88,7 +91,11 @@ impl Phone {
 
     fn restart(self) -> Self {
         let Self {
-            views, db, _dir, ..
+            views,
+            db,
+            _dir,
+            listener,
+            ..
         } = self;
         drop(views);
         let mut phone = Self {
@@ -100,6 +107,7 @@ impl Phone {
             shown: None,
             frame: None,
             clock: 1_000,
+            listener,
         };
         phone.send(Input::Resume);
         phone
@@ -111,6 +119,9 @@ impl Phone {
             match effect {
                 EngineEffect::Mount(view) => {
                     self.lists.insert(*view, (Vec::new(), 0));
+                    if self.listener {
+                        self.observe(*view, Observation::Listening);
+                    }
                 }
                 EngineEffect::Retire(view) => {
                     self.lists.remove(view);
@@ -2600,4 +2611,5 @@ fn the_tree_list_follows_tab_order_and_marks_the_tree_on_screen() {
     assert_eq!(trees[1].tree.id.root(), phone.id(EXAMPLE));
 }
 
+mod listener;
 mod round2;
