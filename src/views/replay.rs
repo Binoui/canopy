@@ -1884,18 +1884,33 @@ fn review_a_hidden_redirected_root_gets_a_state_row_and_an_event() {
     phone.request(second, EXAMPLE, true);
     phone.load(second, EXAMPLE);
 
-    assert_eq!(
-        phone.trees(),
-        [tree(FIXTURE, FIXTURE, "tab"), tree(EXAMPLE, EXAMPLE, "tab")]
-    );
+    let pages = [page(FIXTURE, None, "", true), page(EXAMPLE, None, "", true)];
+    let trees = [tree(FIXTURE, FIXTURE, "tab"), tree(EXAMPLE, EXAMPLE, "tab")];
     assert_eq!(
         phone.rows(),
         rows(
-            &[page(FIXTURE, None, "", true), page(EXAMPLE, None, "", true),],
-            &[event(FIXTURE, None, "new"), event(EXAMPLE, None, "new")],
-            &[tree(FIXTURE, FIXTURE, "tab"), tree(EXAMPLE, EXAMPLE, "tab")],
-            Some(FIXTURE),
-        )
+            &pages,
+            &[event(FIXTURE, None, "new")],
+            &trees,
+            Some(FIXTURE)
+        ),
+        "a hidden commit records no arrival",
+    );
+
+    phone.send(Input::OpenTree(TreeId(phone.id(EXAMPLE))));
+    assert_eq!(phone.showing().view, second);
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &pages,
+            &[
+                event(FIXTURE, None, "new"),
+                event(EXAMPLE, Some(FIXTURE), "return"),
+            ],
+            &trees,
+            Some(EXAMPLE),
+        ),
+        "showing the page records its arrival",
     );
 }
 
