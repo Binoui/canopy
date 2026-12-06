@@ -26,13 +26,13 @@ use crate::{
     address::{self, web_url, Destination},
     browser::{
         policy::{self, BackFrom, BackTarget, StartupPage},
-        Browser, ForestScope, Navigation, NavigationTarget, SourceContext, TreeId, Visibility,
-        Visit, VisitId, VisitState,
+        Browser, ForestScope, LoadTicket, Navigation, NavigationTarget, SourceContext, TreeId,
+        Visibility, Visit, VisitId, VisitState,
     },
     forest::{self, waiting::Waiting, ForestProjection},
     naming,
 };
-use view::{Flight, Step, View};
+use view::{Attempt, Committing, Owner, Screen, Step, View};
 
 const LIVE_LIMIT: usize = 2;
 
@@ -497,7 +497,10 @@ impl Views {
             ));
         }
         let warm = self.views.iter().find(|(_, view)| {
-            view.page() == Some(page) && view.flight.is_none() && view.error_page.is_none()
+            view.page() == Some(page)
+                && !view.issued_pending()
+                && matches!(view.screen, Screen::Page)
+                && view.error_page.is_none()
         });
         if let Some((&key, view)) = warm {
             let document = view
@@ -577,11 +580,11 @@ impl Views {
                 self.load(Some(key), update, |browser, navigation| {
                     browser.restore(navigation, parent)
                 })?;
-                let flight = self
+                let attempt = self
                     .views
                     .get_mut(&key)
-                    .and_then(|view| view.flight.as_mut());
-                flight.expect("Back just issued a load").forget_earlier = true;
+                    .and_then(|view| view.attempt.as_mut());
+                attempt.expect("Back just issued a load").forget_earlier = true;
             }
             BackTarget::Boundary => update.chrome.push(ChromeEffect::ShowIslands),
         }
@@ -616,13 +619,17 @@ impl Views {
             return Ok(());
         };
         let from = offer.from;
-        let document = self.views.get(&from.view).and_then(|view| {
-            view.navigation
-                .current
-                .as_ref()
-                .filter(|document| document.visit == from.page)
-                .map(|document| (view, document))
-        });
+        let document = self
+            .views
+            .get(&from.view)
+            .filter(|view| matches!(view.screen, Screen::Page))
+            .and_then(|view| {
+                view.navigation
+                    .current
+                    .as_ref()
+                    .filter(|document| document.visit == from.page)
+                    .map(|document| (view, document))
+            });
         match choice {
             LinkChoice::Later => {
                 let queued = match document {
@@ -708,20 +715,26 @@ impl Views {
         let Some(view) = self.views.get_mut(&key) else {
             return;
         };
-        let Some(flight) = view
-            .flight
-            .as_mut()
-            .filter(|flight| flight.issue() == Some(issue))
-        else {
-            return;
-        };
-        if accepted {
-            if let view::Source::Issued { acked, .. } = &mut flight.source {
-                *acked = true;
+        if view
+            .attempt
+            .as_ref()
+            .is_some_and(|attempt| attempt.id == issue)
+        {
+            if accepted {
+                view.attempt.as_mut().expect("matched").acked = true;
+            } else if let Some(ticket) = view.attempt.take().and_then(|attempt| attempt.ticket()) {
+                view.navigation.failed(ticket);
             }
-        } else {
-            view.navigation.failed(flight.ticket);
-            view.flight = None;
+        } else if let Some(at) = view
+            .superseded
+            .iter()
+            .position(|attempt| attempt.id == issue)
+        {
+            if accepted {
+                view.superseded[at].acked = true;
+            } else {
+                view.superseded.remove(at);
+            }
         }
     }
 
@@ -737,42 +750,41 @@ impl Views {
         };
         match observation {
             Observation::Press => view.press_at_ms = Some(at_ms),
-            Observation::Requested { url, redirect } => {
-                if let Some(flight) = view.flight.as_mut().filter(|flight| flight.acked()) {
-                    if redirect {
-                        flight.lineage.push(url);
-                    }
-                }
+            Observation::Requested {
+                url,
+                redirect: false,
+            } => {
+                self.serial += 1;
+                view.announced(Attempt::page(self.serial, url));
             }
+            Observation::Requested {
+                url,
+                redirect: true,
+            } => view.redirected(url),
             Observation::FormPost => view.form_post = true,
-            Observation::Started { url } => started(view, url),
+            Observation::Started { url } => view.started(url),
             Observation::HistoryChanged { url, history } => {
                 self.history_changed(key, at_ms, url, &history, update)?;
             }
             Observation::Title { url, title } => {
-                if let Some(document) = view
-                    .navigation
-                    .current
-                    .as_ref()
-                    .filter(|document| document.page_url == url)
-                {
+                if let Some(document) = view.navigation.current.as_ref().filter(|document| {
+                    matches!(view.screen, Screen::Page) && document.page_url == url
+                }) {
                     self.browser
                         .title_for_document(&view.navigation, document, &title)?;
                     self.touch();
                 }
             }
-            Observation::Finished { url } => {
-                if let Some(flight) = view
-                    .flight
-                    .as_mut()
-                    .filter(|flight| flight.lineage.contains(&url))
-                {
-                    flight.finished = true;
-                } else if view
-                    .navigation
-                    .current
-                    .as_ref()
-                    .is_some_and(|document| document.page_url == url)
+            Observation::Finished { url } => match &mut view.screen {
+                Screen::Committing(committing) if committing.url == url => {
+                    committing.finished = true;
+                }
+                Screen::Page
+                    if view
+                        .navigation
+                        .current
+                        .as_ref()
+                        .is_some_and(|document| document.page_url == url) =>
                 {
                     let page = view.page();
                     if let Some((_, y)) =
@@ -781,26 +793,13 @@ impl Views {
                         update.engine.push(EngineEffect::ScrollTo { view: key, y });
                     }
                 }
-            }
-            Observation::Failed { url } => {
-                let failed = view
-                    .flight
-                    .as_ref()
-                    .filter(|flight| flight.acked() && flight.lineage.contains(&url));
-                if let Some(flight) = failed {
-                    view.navigation.failed(flight.ticket);
-                    view.flight = None;
-                    view.scroll_after_load = None;
-                    view.error_page = Some(url);
-                }
-            }
+                _ => {}
+            },
+            Observation::Failed { url } => view.failed(url),
             Observation::Scrolled { url, y } => {
-                if let Some(document) = view
-                    .navigation
-                    .current
-                    .as_ref()
-                    .filter(|document| document.page_url == url)
-                {
+                if let Some(document) = view.navigation.current.as_ref().filter(|document| {
+                    matches!(view.screen, Screen::Page) && document.page_url == url
+                }) {
                     self.browser
                         .scroll_for_document(&view.navigation, document, y)?;
                 }
@@ -824,22 +823,42 @@ impl Views {
         if web_url(url.as_str()).is_err() {
             return Ok(());
         }
-        if let Some(flight) = view.flight.as_mut().filter(|flight| {
-            flight.lineage.contains(&url)
-                && (flight.started || flight.traverses_to(history.index()))
-        }) {
-            // A traversal inside the document reports no start.
-            view.navigation.started(flight.ticket);
-            flight.started = true;
-            return self.commit(key, url, update);
+        if let Screen::Committing(committing) = &view.screen {
+            // Only the notice at the address the document started at is its own.
+            if committing.url != url {
+                return Ok(());
+            }
+            let Screen::Committing(committing) = std::mem::take(&mut view.screen) else {
+                unreachable!("matched above");
+            };
+            return self.document_committed(key, committing, step, update);
         }
-        if view.flight.is_none() && view.error_page.as_ref() == Some(&url) {
+        // No start came: the document on screen moved within itself.
+        if let Some(traversal) = view.attempt.take_if(|attempt| {
+            attempt.acked && attempt.traverses_to(history.index()) && *attempt.address() == url
+        }) {
+            let ticket = traversal.ticket().expect("a traversal is issued");
+            return self
+                .commit(key, ticket, url, traversal.forget_earlier, false, update)
+                .map(drop);
+        }
+        if view
+            .attempt
+            .as_ref()
+            .is_some_and(|attempt| !attempt.is_issued() && attempt.hop(&url) == Some(true))
+        {
+            // A navigation the page announced stayed inside its document.
+            view.attempt = None;
+        }
+        if !matches!(view.screen, Screen::Page)
+            || (!view.issued_pending() && view.error_page.as_ref() == Some(&url))
+        {
             return Ok(());
         }
         let Some(document) = view.navigation.current.clone() else {
             return Ok(());
         };
-        if view.flight.is_none() {
+        if !view.issued_pending() {
             let target = match step {
                 Step::Added => {
                     let route = view.press_at_ms.take().and_then(|pressed| {
@@ -866,9 +885,9 @@ impl Views {
                 Step::Replaced | Step::Same => None,
             };
             if let Some((ticket, url)) = target {
-                view.navigation.started(ticket);
-                view.replace_flight(Flight::native(ticket, url.clone()));
-                return self.commit(key, url, update);
+                return self
+                    .commit(key, ticket, url, false, false, update)
+                    .map(drop);
             }
         }
         view.navigation.same_document(url);
@@ -876,35 +895,92 @@ impl Views {
         Ok(())
     }
 
-    fn commit(&mut self, key: ViewKey, url: Url, update: &mut Update) -> Result<(), Error> {
+    /// The history notice of a document that started: it commits for the attempt that owns
+    /// it, as a reload or form post the page began, or not at all.
+    fn document_committed(
+        &mut self,
+        key: ViewKey,
+        committing: Committing,
+        step: Step,
+        update: &mut Update,
+    ) -> Result<(), Error> {
+        let Committing {
+            url,
+            owner,
+            finished,
+        } = committing;
+        let view = self.views.get_mut(&key).expect("a live view");
+        let request = match owner {
+            Owner::Attempt(attempt) => match attempt.ticket() {
+                Some(ticket) => Some((ticket, attempt.forget_earlier)),
+                None => (!view.issued_pending())
+                    .then(|| (view.navigation.native_request(url.clone()), false)),
+            },
+            Owner::Unannounced { form_post } => {
+                // A page reports every navigation to a new entry before it starts, except a
+                // form post.
+                let new_entry = matches!(step, Step::Added | Step::Replaced);
+                (view.navigation.current.is_some()
+                    && !view.issued_pending()
+                    && (form_post || !new_entry))
+                    .then(|| {
+                        let ticket = view.navigation.native_request(url.clone());
+                        view.navigation.started(ticket);
+                        if form_post {
+                            view.navigation.mark_form_post(ticket);
+                        }
+                        (ticket, false)
+                    })
+            }
+            Owner::Nobody => None,
+        };
+        let committed = match request {
+            Some((ticket, forget_earlier)) => {
+                self.commit(key, ticket, url, forget_earlier, finished, update)?
+            }
+            None => false,
+        };
+        if !committed {
+            self.views.get_mut(&key).expect("a live view").screen = Screen::Foreign;
+        }
+        Ok(())
+    }
+
+    fn commit(
+        &mut self,
+        key: ViewKey,
+        ticket: LoadTicket,
+        url: Url,
+        forget_earlier: bool,
+        finished: bool,
+        update: &mut Update,
+    ) -> Result<bool, Error> {
         let visibility = if self.shown == Some(key) {
             Visibility::Selected
         } else {
             Visibility::Hidden
         };
         let view = self.views.get_mut(&key).expect("a live view");
-        let ticket = view.flight.as_ref().expect("a started flight").ticket;
-        let committed = self
+        view.navigation.started(ticket);
+        if !self
             .browser
-            .commit_load(&mut view.navigation, ticket, url, visibility)?;
-        let flight = view.flight.take().expect("a started flight");
-        if !committed {
-            return Ok(());
+            .commit_load(&mut view.navigation, ticket, url, visibility)?
+        {
+            return Ok(false);
         }
         let page = view.page().expect("a commit publishes its page");
         view.slots.bind(page);
-        if flight.forget_earlier {
+        if forget_earlier {
             view.slots.forget_earlier();
         }
         view.error_page = None;
-        view.superseded.clear();
-        if flight.finished {
+        if finished {
             if let Some((_, y)) = view.scroll_after_load.take_if(|(at, _)| *at == page) {
                 update.engine.push(EngineEffect::ScrollTo { view: key, y });
             }
         }
         self.touch();
-        Ok(())
+        Ok(true)
     }
 
     fn load(
@@ -945,13 +1021,13 @@ impl Views {
             .navigation
             .pending_ticket()
             .expect("a load was requested");
-        let flight = match &operation {
-            Operation::LoadUrl(url) => Flight::issued(ticket, id, url.clone(), None),
+        let attempt = match &operation {
+            Operation::LoadUrl(url) => Attempt::issued(id, ticket, url.clone(), None),
             Operation::Traverse { expected, index } => {
-                Flight::issued(ticket, id, expected.entries()[*index].clone(), Some(*index))
+                Attempt::issued(id, ticket, expected.entries()[*index].clone(), Some(*index))
             }
         };
-        view.replace_flight(flight);
+        view.begin(attempt);
         update.engine.push(EngineEffect::Issue {
             view: key,
             id,
@@ -996,6 +1072,7 @@ impl Views {
     fn shows(&self, document: DocumentKey) -> bool {
         self.views
             .get(&document.view)
+            .filter(|view| matches!(view.screen, Screen::Page))
             .and_then(View::page)
             .is_some_and(|page| page == document.page)
     }
@@ -1029,10 +1106,13 @@ impl Views {
         };
         let forest = self.forest()?;
         let view = &self.views[&key];
-        let status = match (&view.flight, &view.error_page) {
-            (Some(flight), _) => Status::Loading(flight.address().clone()),
-            (None, Some(url)) => Status::Failed(url.clone()),
-            (None, None) => Status::Ready,
+        let status = match (&view.attempt, &view.screen, &view.error_page) {
+            (Some(attempt), _, _) if attempt.is_issued() => {
+                Status::Loading(attempt.address().clone())
+            }
+            (_, Screen::Committing(committing), _) => Status::Loading(committing.url.clone()),
+            (_, _, Some(url)) => Status::Failed(url.clone()),
+            _ => Status::Ready,
         };
         let page = view.page().and_then(|page| forest.visit(page));
         let tree = page
@@ -1065,35 +1145,6 @@ impl Views {
             }),
         })
     }
-}
-
-fn started(view: &mut View, url: Url) {
-    let form_post = std::mem::take(&mut view.form_post);
-    if web_url(url.as_str()).is_err() {
-        return;
-    }
-    let expected = match &view.flight {
-        Some(flight) if flight.lineage.contains(&url) => Some(flight.ticket),
-        // The issued load replaces whatever the engine was doing before it.
-        Some(flight) if !flight.acked() => return,
-        _ => None,
-    };
-    if let Some(ticket) = expected {
-        view.navigation.started(ticket);
-        view.flight.as_mut().expect("matched").started = true;
-        return;
-    }
-    let late = view.superseded.contains(&url);
-    let failed = view.error_page.as_ref() == Some(&url);
-    if late || failed || view.navigation.current.is_none() {
-        return;
-    }
-    let ticket = view.navigation.native_request(url.clone());
-    view.navigation.started(ticket);
-    if form_post {
-        view.navigation.mark_form_post(ticket);
-    }
-    view.replace_flight(Flight::native(ticket, url));
 }
 
 fn view_tree(view: &View, forest: &ForestProjection) -> Option<TreeId> {

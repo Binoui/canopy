@@ -1,16 +1,21 @@
 use url::Url;
 
-use crate::browser::{policy::BackEntry, LoadTicket, Navigation, VisitId};
+use crate::{
+    address::web_url,
+    browser::{policy::BackEntry, LoadTicket, Navigation, VisitId},
+};
 
 use super::EngineHistory;
-
-const SUPERSEDED_KEPT: usize = 8;
 
 #[derive(Default)]
 pub(super) struct View {
     pub navigation: Navigation,
-    pub flight: Option<Flight>,
-    pub superseded: Vec<Url>,
+    /// The newest navigation that has not started.
+    pub attempt: Option<Attempt>,
+    /// Older navigations replaced since the engine last started a document. A redirect can
+    /// still come for them, and a document they start writes nothing.
+    pub superseded: Vec<Attempt>,
+    pub screen: Screen,
     pub slots: Slots,
     pub press_at_ms: Option<u64>,
     pub form_post: bool,
@@ -20,16 +25,10 @@ pub(super) struct View {
 }
 
 impl View {
-    pub fn replace_flight(&mut self, flight: Flight) {
-        if let Some(old) = self.flight.replace(flight) {
-            self.superseded.extend(old.lineage);
-            let excess = self.superseded.len().saturating_sub(SUPERSEDED_KEPT);
-            self.superseded.drain(..excess);
-        }
-    }
-
     pub fn holds_a_page(&self) -> bool {
-        self.navigation.current.is_some() || self.flight.is_some()
+        self.navigation.current.is_some()
+            || self.attempt.is_some()
+            || matches!(self.screen, Screen::Committing(_))
     }
 
     pub fn page(&self) -> Option<VisitId> {
@@ -38,33 +37,159 @@ impl View {
             .as_ref()
             .map(|document| document.visit)
     }
+
+    /// Whether a load the driver issued still waits for its document.
+    pub fn issued_pending(&self) -> bool {
+        self.attempt.as_ref().is_some_and(Attempt::is_issued)
+    }
+
+    /// A newer navigation replaces the one that had not started.
+    pub fn begin(&mut self, attempt: Attempt) {
+        let by_page = !attempt.is_issued();
+        if let Some(old) = self.attempt.replace(attempt) {
+            if let Some(ticket) = old.ticket().filter(|_| by_page) {
+                self.navigation.failed(ticket);
+            }
+            self.superseded.push(old);
+        }
+    }
+
+    /// `shouldOverrideUrlLoading` for a navigation the page began.
+    pub fn announced(&mut self, attempt: Attempt) {
+        if self
+            .attempt
+            .as_ref()
+            .is_some_and(|issued| issued.is_issued() && !issued.acked)
+        {
+            // The issued load reaches the engine after it and replaces it.
+            self.superseded.push(attempt);
+        } else {
+            self.begin(attempt);
+        }
+    }
+
+    /// A redirect of a navigation the engine knows. With more than one candidate the hop
+    /// is unsure, and a document started there belongs to no attempt.
+    pub fn redirected(&mut self, url: Url) {
+        let owners: Vec<&mut Attempt> = self
+            .attempt
+            .iter_mut()
+            .chain(&mut self.superseded)
+            .filter(|attempt| attempt.acked)
+            .collect();
+        let sure = owners.len() == 1;
+        for owner in owners {
+            owner.lineage.push(Hop {
+                url: url.clone(),
+                sure,
+            });
+        }
+    }
+
+    /// `onPageStarted`: the engine commits a new document at `url`.
+    pub fn started(&mut self, url: Url) {
+        let form_post = std::mem::take(&mut self.form_post);
+        if web_url(url.as_str()).is_err()
+            || matches!(&self.screen, Screen::Committing(committing) if committing.url == url)
+        {
+            return;
+        }
+        let owner = self.owner_of_start(&url, form_post);
+        // The engine is past every navigation replaced before this start.
+        self.superseded.clear();
+        self.screen = Screen::Committing(Committing {
+            url,
+            owner,
+            finished: false,
+        });
+    }
+
+    /// `onReceivedError` for the main frame, or a certificate the host refused.
+    pub fn failed(&mut self, url: Url) {
+        let attempt = match &self.screen {
+            Screen::Committing(committing) if committing.url == url => {
+                match std::mem::take(&mut self.screen) {
+                    Screen::Committing(Committing {
+                        owner: Owner::Attempt(attempt),
+                        ..
+                    }) => Some(attempt),
+                    _ => None,
+                }
+            }
+            _ => match self
+                .attempt
+                .take_if(|attempt| attempt.acked && attempt.hop(&url).is_some())
+            {
+                Some(attempt) => Some(attempt),
+                None => return,
+            },
+        };
+        if let Some(ticket) = attempt.and_then(|attempt| attempt.ticket()) {
+            self.navigation.failed(ticket);
+        }
+        self.scroll_after_load = None;
+        self.error_page = Some(url);
+    }
+
+    fn owner_of_start(&mut self, url: &Url, form_post: bool) -> Owner {
+        if let Some(attempt) = &self.attempt {
+            if attempt.is_issued() && !attempt.acked {
+                // The issued load replaces whatever the engine was doing before it.
+                return Owner::Nobody;
+            }
+            match attempt.hop(url) {
+                Some(true) => return Owner::Attempt(self.attempt.take().expect("matched")),
+                Some(false) => return Owner::Nobody,
+                None => {}
+            }
+        }
+        let late = self
+            .superseded
+            .iter()
+            .any(|attempt| attempt.hop(url).is_some());
+        if late || self.error_page.as_ref() == Some(url) {
+            Owner::Nobody
+        } else {
+            Owner::Unannounced { form_post }
+        }
+    }
 }
 
-pub(super) struct Flight {
-    pub ticket: LoadTicket,
-    pub source: Source,
-    pub lineage: Vec<Url>,
-    pub started: bool,
-    pub finished: bool,
+/// One navigation of a view: a load or traversal the driver issued, or one the page began.
+pub(super) struct Attempt {
+    /// Assigned by the driver; an issued attempt's id is its issue id.
+    pub id: u64,
+    pub kind: Kind,
+    /// Its address, then each redirect reported for it.
+    pub lineage: Vec<Hop>,
+    /// Whether the engine knows it: the host answered its issue, or the page began it.
+    pub acked: bool,
     pub forget_earlier: bool,
 }
 
-pub(super) enum Source {
-    Issued {
-        id: u64,
-        acked: bool,
-        traverse_to: Option<usize>,
-    },
-    Native,
+pub(super) struct Hop {
+    url: Url,
+    /// No other attempt could have been redirected here.
+    sure: bool,
 }
 
-impl Flight {
-    pub fn issued(ticket: LoadTicket, id: u64, url: Url, traverse_to: Option<usize>) -> Self {
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    /// The driver issued it for the store's request `ticket`.
+    Issued {
+        ticket: LoadTicket,
+        traverse_to: Option<usize>,
+    },
+    /// The page began it. Its store request is made when its document commits.
+    Page,
+}
+
+impl Attempt {
+    pub fn issued(id: u64, ticket: LoadTicket, url: Url, traverse_to: Option<usize>) -> Self {
         Self::new(
-            ticket,
-            Source::Issued {
-                id,
-                acked: false,
+            id,
+            Kind::Issued {
+                ticket,
                 traverse_to,
             },
             url,
@@ -72,42 +197,74 @@ impl Flight {
         )
     }
 
-    pub fn native(ticket: LoadTicket, url: Url) -> Self {
-        Self::new(ticket, Source::Native, url, true)
+    pub fn page(id: u64, url: Url) -> Self {
+        Self::new(id, Kind::Page, url, true)
     }
 
-    fn new(ticket: LoadTicket, source: Source, url: Url, started: bool) -> Self {
+    fn new(id: u64, kind: Kind, url: Url, acked: bool) -> Self {
         Self {
-            ticket,
-            source,
-            lineage: vec![url],
-            started,
-            finished: false,
+            id,
+            kind,
+            lineage: vec![Hop { url, sure: true }],
+            acked,
             forget_earlier: false,
         }
     }
 
-    pub fn acked(&self) -> bool {
-        match self.source {
-            Source::Issued { acked, .. } => acked,
-            Source::Native => true,
-        }
+    pub fn is_issued(&self) -> bool {
+        matches!(self.kind, Kind::Issued { .. })
     }
 
-    pub fn issue(&self) -> Option<u64> {
-        match self.source {
-            Source::Issued { id, .. } => Some(id),
-            Source::Native => None,
+    pub fn ticket(&self) -> Option<LoadTicket> {
+        match self.kind {
+            Kind::Issued { ticket, .. } => Some(ticket),
+            Kind::Page => None,
         }
     }
 
     pub fn traverses_to(&self, index: usize) -> bool {
-        matches!(self.source, Source::Issued { traverse_to: Some(to), .. } if to == index)
+        matches!(self.kind, Kind::Issued { traverse_to: Some(to), .. } if to == index)
+    }
+
+    /// Whether this attempt reached `url`: `Some(true)` when no other attempt could have.
+    pub fn hop(&self, url: &Url) -> Option<bool> {
+        let mut hops = self.lineage.iter().filter(|hop| hop.url == *url).peekable();
+        hops.peek()?;
+        Some(hops.all(|hop| hop.sure))
     }
 
     pub fn address(&self) -> &Url {
-        self.lineage.last().expect("a flight has an address")
+        &self.lineage.last().expect("an attempt has an address").url
     }
+}
+
+/// What the engine shows in the view.
+#[derive(Default)]
+pub(super) enum Screen {
+    /// The view's committed page, or nothing before its first commit.
+    #[default]
+    Page,
+    /// A new document started; its history notice decides what it is.
+    Committing(Committing),
+    /// A committed document no attempt owns. Nothing is recorded for it.
+    Foreign,
+}
+
+pub(super) struct Committing {
+    /// The exact address the document started at.
+    pub url: Url,
+    pub owner: Owner,
+    pub finished: bool,
+}
+
+pub(super) enum Owner {
+    Attempt(Attempt),
+    /// No attempt announced it: a reload, a traversal or a form post of the page.
+    Unannounced {
+        form_post: bool,
+    },
+    /// A replaced attempt's late start, or one that more than one attempt could own.
+    Nobody,
 }
 
 #[derive(Default)]
