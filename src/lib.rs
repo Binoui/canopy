@@ -6,6 +6,7 @@ pub mod forest;
 pub mod import;
 pub mod instance;
 pub mod mail;
+pub mod map;
 pub mod naming;
 pub mod session;
 pub mod suggest;
