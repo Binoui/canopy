@@ -317,6 +317,22 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                         }
 
                         if (scene != null) PageZoom(motion, scene)
+                        val failed = showing?.status as? Status.Failed
+                        if (level == ZoomLevel.Page && !moving && failed != null) {
+                            Surface(Modifier.fillMaxSize()) {
+                                Column(
+                                    Modifier.fillMaxSize().padding(24.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text("Could not load", style = MaterialTheme.typography.titleLarge)
+                                    Text(failed.url, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Button(onClick = { browser.send(BrowserInput.Retry(showing.view, failed.url)) }) {
+                                        Text("Retry")
+                                    }
+                                }
+                            }
+                        }
                         if (scene != null || level == ZoomLevel.Flow) {
                             val title = if (selectedTree == null) showing?.tree?.name else {
                                 forest?.islands?.firstOrNull { it.tree == selectedTree }?.title

@@ -117,6 +117,10 @@ pub enum Input {
         text: String,
         scope: AddressScope,
     },
+    Retry {
+        view: ViewKey,
+        url: Url,
+    },
     /// The bar's Next, naming the waiting page the bar showed.
     Next {
         expected: VisitId,
@@ -442,6 +446,7 @@ impl Views {
                 self.retire_beyond_limit(&mut update);
             }
             Input::Address { text, scope } => self.address(&text, scope, &mut update)?,
+            Input::Retry { view, url } => self.retry(view, url, &mut update)?,
             Input::Next { expected } => self.next(expected, &mut update)?,
             Input::OpenPage(page) => self.open(page, &mut update)?,
             Input::OpenTree(tree) => self.open_tree(tree, &mut update)?,
@@ -517,6 +522,45 @@ impl Views {
             browser.navigate(navigation, url, NavigationTarget::Root)
         })?;
         self.show(key, update);
+        Ok(())
+    }
+
+    fn retry(&mut self, key: ViewKey, url: Url, update: &mut Update) -> Result<(), Error> {
+        if self.shown != Some(key) {
+            return Ok(());
+        }
+        let view = self.views.get_mut(&key).expect("the shown view is live");
+        if view.screen.failed() != Some(&url) || view.issued_pending() {
+            return Ok(());
+        }
+        let attempt = match &view.screen {
+            Screen::Error { retry, .. } => retry.as_ref(),
+            Screen::Committing(Committing {
+                owner: Owner::Attempt(attempt),
+                ..
+            }) => Some(attempt),
+            _ => None,
+        };
+        let forget_earlier = attempt.is_some_and(|attempt| attempt.forget_earlier);
+        let ticket = if let Some(ticket) = attempt.and_then(Attempt::ticket) {
+            ticket
+        } else if let Some(document) = view
+            .navigation
+            .current
+            .as_ref()
+            .filter(|doc| doc.page_url == url)
+        {
+            let visit = document.visit;
+            return self.open(visit, update);
+        } else {
+            view.navigation.native_request(url.clone())
+        };
+        self.issue(key, Kind::Load(ticket), Operation::LoadUrl(url), update);
+        self.views
+            .get_mut(&key)
+            .and_then(|view| view.attempt.as_mut())
+            .expect("just issued")
+            .forget_earlier = forget_earlier;
         Ok(())
     }
 
