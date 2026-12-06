@@ -13,6 +13,8 @@ use std::{
 use canopy::{browser::Browser, views};
 use url::Url;
 
+mod maps;
+
 uniffi::setup_scaffolding!();
 
 /// Kotlin reads the text for the person from the exception's `message`.

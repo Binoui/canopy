@@ -23,6 +23,7 @@
 //! is a reload, a traversal or a form post of the page. When a start could belong to more
 //! than one attempt, or to none of those, the view writes nothing for that document.
 
+mod maps;
 mod view;
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
