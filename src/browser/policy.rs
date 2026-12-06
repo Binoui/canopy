@@ -81,6 +81,44 @@ fn settled_ancestor(forest: &ForestProjection) -> Option<VisitId> {
         .find(|id| !forest.is_settled(*id))
 }
 
+/// An earlier engine entry whose visit is known.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BackEntry {
+    pub steps: usize,
+    pub visit: VisitId,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BackTarget {
+    Engine(BackEntry),
+    Parent(VisitId),
+    Boundary,
+}
+
+/// Choose the nearest earlier visit in the shown page's open tree, then its forest parent.
+/// Pass known entries nearest first, with offsets in the engine's full history list.
+pub fn back_target(forest: &ForestProjection, shown: VisitId, earlier: &[BackEntry]) -> BackTarget {
+    let Some(tree) = forest.tree_of(shown).and_then(|id| forest.tree(id)) else {
+        return BackTarget::Boundary;
+    };
+    if !tree.place.is_tab() {
+        return BackTarget::Boundary;
+    }
+
+    let in_tree = |visit| forest.tree_of(visit) == Some(tree.id);
+    if let Some(entry) = earlier
+        .iter()
+        .find(|entry| entry.visit != shown && in_tree(entry.visit))
+    {
+        return BackTarget::Engine(*entry);
+    }
+    forest
+        .visit(shown)
+        .and_then(|visit| visit.parent)
+        .filter(|&parent| in_tree(parent))
+        .map_or(BackTarget::Boundary, BackTarget::Parent)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

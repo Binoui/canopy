@@ -2768,6 +2768,46 @@ mod tests {
     }
 
     #[test]
+    fn back_prefers_the_nearest_other_visit_in_the_open_tree() {
+        use policy::{back_target, BackEntry, BackTarget};
+
+        let mut b = memory();
+        let other_tree = follow(&mut b, "other", NavigationTarget::Root);
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let sibling = follow(&mut b, "repeated", NavigationTarget::ChildOf(root));
+        let parent = follow(&mut b, "parent", NavigationTarget::ChildOf(root));
+        let shown = follow_child(&mut b, "repeated");
+        let entry = |steps, visit| BackEntry { steps, visit };
+        let earlier = [
+            entry(1, shown),
+            entry(3, other_tree),
+            entry(5, sibling),
+            entry(6, root),
+        ];
+        let forest = forest_on(&b.connection).unwrap();
+        assert_eq!(
+            back_target(&forest, shown, &earlier),
+            BackTarget::Engine(earlier[2])
+        );
+        assert_eq!(
+            back_target(&forest, shown, &earlier[..2]),
+            BackTarget::Parent(parent)
+        );
+        assert_eq!(
+            back_target(&forest, root, &earlier[1..2]),
+            BackTarget::Boundary
+        );
+        assert_eq!(
+            back_target(&forest, VisitId(Ulid::new()), &earlier),
+            BackTarget::Boundary
+        );
+
+        b.place_tree(TreeId(root), Move::History).unwrap();
+        let forest = forest_on(&b.connection).unwrap();
+        assert_eq!(back_target(&forest, shown, &earlier), BackTarget::Boundary);
+    }
+
+    #[test]
     fn startup_distinguishes_reload_ancestor_and_tree_landing() {
         use policy::{startup_choice, StartupChoice, StartupPage};
 
