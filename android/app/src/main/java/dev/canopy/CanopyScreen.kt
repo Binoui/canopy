@@ -1,7 +1,9 @@
 package dev.canopy
 
 import android.net.Uri
+import android.view.View
 import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +33,8 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -59,8 +63,12 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.launch
 import uniffi.canopy_android.AddressScope
 import uniffi.canopy_android.BrowserInput
+import uniffi.canopy_android.ChromeEffect
+import uniffi.canopy_android.LinkOffer
+import uniffi.canopy_android.PageId
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
 
@@ -82,13 +90,55 @@ private val DarkColors = darkColorScheme(
     surfaceContainerHigh = Color(0xFF29352D),
 )
 
+private sealed interface ChromeSheet {
+    data class Address(val url: String, val newTreeOnly: Boolean = false) : ChromeSheet
+    data class Link(val offer: LinkOffer) : ChromeSheet
+}
+
+internal fun dispatchBack(sheetOpen: Boolean, dismissSheet: () -> Unit, back: () -> Unit) {
+    if (sheetOpen) dismissSheet() else back()
+}
+
 @Composable
 internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout) {
     val frame by browser.frame.collectAsState()
     val error by browser.error.collectAsState()
+    val trees by browser.trees.collectAsState()
     val showing = frame?.showing
-    var editing by rememberSaveable { mutableStateOf(false) }
+    var islands by rememberSaveable { mutableStateOf(false) }
+    var sheet by remember { mutableStateOf<ChromeSheet?>(null) }
     val snackbar = remember { SnackbarHostState() }
+    val dismiss = { sheet = null }
+
+    BackHandler(enabled = sheet != null || (!islands && showing != null)) {
+        dispatchBack(sheet != null, dismiss, browser::back)
+    }
+
+    LaunchedEffect(islands, frame?.revision) {
+        if (islands) browser.readTrees()
+    }
+
+    LaunchedEffect(browser) {
+        browser.chrome.collect { effect ->
+            when (effect) {
+                is ChromeEffect.LinkSheet -> {
+                    if (!islands && sheet == null) sheet = ChromeSheet.Link(effect.offer)
+                }
+                is ChromeEffect.Queued -> {
+                    snackbar.currentSnackbarData?.dismiss()
+                    launch {
+                        val result = snackbar.showSnackbar("Saved for later", "Undo", duration = SnackbarDuration.Long)
+                        if (result == SnackbarResult.ActionPerformed) browser.send(BrowserInput.UndoLater(effect.page))
+                    }
+                }
+                ChromeEffect.LaterRefused -> {
+                    snackbar.currentSnackbarData?.dismiss()
+                    launch { snackbar.showSnackbar("The page changed. Link wasn’t saved.") }
+                }
+                ChromeEffect.ShowIslands -> islands = true
+            }
+        }
+    }
 
     LaunchedEffect(error) {
         error?.takeIf { frame != null }?.let {
@@ -101,8 +151,20 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout) {
         Surface(modifier = Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    AndroidView(factory = { pages }, modifier = Modifier.fillMaxSize())
+                    AndroidView(
+                        factory = { pages },
+                        modifier = Modifier.fillMaxSize(),
+                        update = { it.visibility = if (islands) View.INVISIBLE else View.VISIBLE },
+                    )
                     when {
+                        islands -> TreesScreen(
+                            trees = trees,
+                            open = {
+                                islands = false
+                                browser.send(BrowserInput.OpenTree(it))
+                            },
+                            newTree = { sheet = ChromeSheet.Address("", newTreeOnly = true) },
+                        )
                         frame == null -> {
                             if (error == null) {
                                 CircularProgressIndicator(Modifier.align(Alignment.Center), color = CanopyGreen)
@@ -114,20 +176,33 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout) {
                     }
                     SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
                 }
-                if (showing != null) BrowserBar(showing) { editing = true }
+                if (!islands && showing != null) {
+                    BrowserBar(
+                        showing,
+                        edit = {
+                            val url = when (val status = showing.status) {
+                                is Status.Loading -> status.url
+                                is Status.Failed -> status.url
+                                Status.Ready -> showing.page?.url.orEmpty()
+                            }
+                            sheet = ChromeSheet.Address(url)
+                        },
+                        openNext = { browser.send(BrowserInput.Next(it)) },
+                    )
+                }
             }
         }
 
-        if (editing && showing != null) {
-            val url = when (val status = showing.status) {
-                is Status.Loading -> status.url
-                is Status.Failed -> status.url
-                Status.Ready -> showing.page?.url.orEmpty()
-            }
-            AddressSheet(url, dismiss = { editing = false }) { text, scope ->
-                editing = false
+        when (val openSheet = sheet) {
+            is ChromeSheet.Address -> AddressSheet(openSheet.url, openSheet.newTreeOnly, dismiss) { text, scope ->
+                dismiss()
+                islands = false
                 browser.send(BrowserInput.Address(text, scope))
             }
+            is ChromeSheet.Link -> LinkSheet(openSheet.offer, dismiss) {
+                browser.send(BrowserInput.ChooseLink(openSheet.offer.id, it))
+            }
+            null -> Unit
         }
     }
 }
@@ -171,7 +246,7 @@ private fun StartScreen(open: (String) -> Unit) {
 }
 
 @Composable
-private fun BrowserBar(showing: Showing, edit: () -> Unit) {
+private fun BrowserBar(showing: Showing, edit: () -> Unit, openNext: (PageId) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val page = showing.page
     val host = when (val status = showing.status) {
@@ -220,6 +295,32 @@ private fun BrowserBar(showing: Showing, edit: () -> Unit) {
                         }
                     }
                 }
+                showing.next?.let { next ->
+                    Surface(
+                        onClick = { openNext(next.page.id) },
+                        modifier = Modifier.widthIn(max = 152.dp).heightIn(min = 48.dp),
+                        color = colors.primaryContainer,
+                        contentColor = colors.onPrimaryContainer,
+                        shape = RoundedCornerShape(18.dp),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SiteLetter(next.page.site, Modifier.size(28.dp))
+                            Column {
+                                Text("Next · ${next.waiting}", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    next.page.name.ifBlank { next.page.site },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -227,11 +328,13 @@ private fun BrowserBar(showing: Showing, edit: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AddressSheet(url: String, dismiss: () -> Unit, open: (String, AddressScope) -> Unit) {
+private fun AddressSheet(url: String, newTreeOnly: Boolean, dismiss: () -> Unit, open: (String, AddressScope) -> Unit) {
     var address by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(url, TextRange(0, url.length)))
     }
-    var scope by rememberSaveable { mutableStateOf(AddressScope.THIS_TREE) }
+    var scope by rememberSaveable {
+        mutableStateOf(if (newTreeOnly) AddressScope.NEW_TREE else AddressScope.THIS_TREE)
+    }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val submit = {
@@ -256,19 +359,21 @@ private fun AddressSheet(url: String, dismiss: () -> Unit, open: (String, Addres
                 keyboardActions = KeyboardActions(onGo = { submit() }),
                 shape = RoundedCornerShape(18.dp),
             )
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                SegmentedButton(
-                    selected = scope == AddressScope.THIS_TREE,
-                    onClick = { scope = AddressScope.THIS_TREE },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                    label = { Text("In this tree") },
-                )
-                SegmentedButton(
-                    selected = scope == AddressScope.NEW_TREE,
-                    onClick = { scope = AddressScope.NEW_TREE },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                    label = { Text("New tree") },
-                )
+            if (!newTreeOnly) {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = scope == AddressScope.THIS_TREE,
+                        onClick = { scope = AddressScope.THIS_TREE },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        label = { Text("In this tree") },
+                    )
+                    SegmentedButton(
+                        selected = scope == AddressScope.NEW_TREE,
+                        onClick = { scope = AddressScope.NEW_TREE },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        label = { Text("New tree") },
+                    )
+                }
             }
             Button(onClick = submit, enabled = address.text.isNotBlank(), modifier = Modifier.align(Alignment.End)) {
                 Text("Go")
