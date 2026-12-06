@@ -63,6 +63,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -73,6 +74,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import uniffi.canopy_android.MapRoom
@@ -147,9 +149,14 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
     }
 
     MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors) {
+        val typography = MaterialTheme.typography
+        val chipHeight = with(LocalDensity.current) {
+            maxOf(48.dp, typography.titleSmall.lineHeight.toDp() + typography.bodySmall.lineHeight.toDp() + 8.dp)
+        }
+        val barHeight = chipHeight + 16.dp
         Surface(modifier = Modifier.fillMaxSize()) {
             BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
-                val room = MapRoom(maxWidth.value.toDouble(), (maxHeight - 64.dp - MapHeaderHeight).value.toDouble())
+                val room = MapRoom(maxWidth.value.toDouble(), (maxHeight - barHeight - MapHeaderHeight).value.toDouble())
                 val selectedTree = selection?.tree
                 LaunchedEffect(room, frame?.revision, showing?.tree?.id, selectedTree) {
                     if (room.height > 0) browser.readMaps(room, selectedTree)
@@ -339,7 +346,7 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                     if (level == ZoomLevel.Islands || showing != null) {
                         val drag = remember(currentGestures) { { currentGestures.value } }
                         Box(
-                            Modifier.fillMaxWidth().height(64.dp)
+                            Modifier.fillMaxWidth().height(barHeight)
                                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
                                 .dragZoom(drag),
                         ) {
@@ -349,6 +356,7 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                                         barLevel,
                                         showing?.takeIf { barLevel != ZoomLevel.Flow || selectedTree == null || it.tree?.id == selectedTree },
                                         browser.pictures,
+                                        chipHeight = chipHeight,
                                         zoomOut = {
                                             goTo(if (level == ZoomLevel.Page) ZoomLevel.Flow else ZoomLevel.Islands)
                                         },
@@ -470,6 +478,7 @@ private fun BrowserBar(
     level: ZoomLevel,
     showing: Showing?,
     pictures: MapPictures,
+    chipHeight: Dp,
     zoomOut: () -> Unit,
     edit: () -> Unit,
     newTree: () -> Unit,
@@ -496,7 +505,7 @@ private fun BrowserBar(
     Box(modifier) {
         Surface(color = colors.surfaceContainerLow) {
             Row(
-                Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().height(chipHeight + 16.dp).padding(horizontal = 10.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -516,7 +525,7 @@ private fun BrowserBar(
                 }
                 Surface(
                     onClick = edit,
-                    modifier = Modifier.weight(1f).height(48.dp),
+                    modifier = Modifier.weight(1f).height(chipHeight),
                     color = colors.surfaceContainerHigh,
                     shape = RoundedCornerShape(18.dp),
                 ) {
@@ -532,7 +541,7 @@ private fun BrowserBar(
                 } else showing?.next?.let { next ->
                     Surface(
                         onClick = { openNext(next.page.id) },
-                        modifier = Modifier.widthIn(max = 152.dp).height(48.dp),
+                        modifier = Modifier.widthIn(max = 152.dp).height(chipHeight),
                         color = colors.primaryContainer,
                         contentColor = colors.onPrimaryContainer,
                         shape = RoundedCornerShape(18.dp),
@@ -544,7 +553,7 @@ private fun BrowserBar(
                         ) {
                             SiteIcon(pictures, next.page.site, 28.dp)
                             Column {
-                                Text("Next · ${next.waiting}", style = MaterialTheme.typography.titleSmall)
+                                Text("Next · ${next.waiting}", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
                                     next.page.name.ifBlank { next.page.site },
                                     style = MaterialTheme.typography.bodySmall,
