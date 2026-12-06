@@ -40,7 +40,6 @@ impl View {
             .map(|document| document.visit)
     }
 
-    /// The page on screen as `key` shows it, unless the engine shows another document.
     pub fn document(&self, key: ViewKey) -> Option<DocumentKey> {
         match self.screen {
             Screen::Page => Some(DocumentKey {
@@ -52,7 +51,6 @@ impl View {
         }
     }
 
-    /// Whether a load the driver issued still waits for its document.
     pub fn issued_pending(&self) -> bool {
         self.attempt.as_ref().is_some_and(Attempt::is_issued)
     }
@@ -158,7 +156,6 @@ impl View {
                 None => {}
             },
             None => {
-                // A fresh start at a failed address retries the attempt that failed there.
                 if let Screen::Error { url: failed, retry } = &mut self.screen {
                     if let Some(attempt) = retry.take_if(|_| failed == url) {
                         return Owner::Attempt(attempt);
@@ -544,7 +541,6 @@ mod tests {
         assert_eq!(slots.current(), None);
         assert_eq!(slots.follow(&list(&["a", "b2", "c"], 2)), Step::Moved);
         assert_eq!(slots.current(), Some(c));
-        // A replacement that also drops the entries after it keeps none of them.
         slots.follow(&list(&["a", "b2", "c"], 1));
         slots.follow(&list(&["a", "b3"], 1));
         assert_eq!(slots.follow(&list(&["a", "b3", "c"], 2)), Step::Added);

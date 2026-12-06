@@ -578,7 +578,6 @@ impl Views {
                 let (Some(history), Some(index)) = (history, view.slots.index()) else {
                     return Ok(());
                 };
-                // Another address of the same page asks the store for nothing.
                 let ticket = match target {
                     BackTarget::Engine(_) => {
                         self.browser.restore(&mut view.navigation, entry.visit)?;
@@ -787,7 +786,6 @@ impl Views {
                 self.history_changed(key, at_ms, url, &history, update)?;
             }
             Observation::Title { url, title } => match &mut view.screen {
-                // The document committing at this address names itself before its notice.
                 Screen::Committing(committing) if committing.url == url && !committing.failed => {
                     committing.title = Some(title);
                 }
@@ -854,8 +852,6 @@ impl Views {
             return Ok(());
         }
         if let Screen::Committing(committing) = &view.screen {
-            // Only the notice at the address the document started at is its own, and a
-            // traversal commits only at the entry it went to.
             if committing.url != url || !committing.owner.lands_at(history.index()) {
                 return Ok(());
             }
@@ -864,7 +860,6 @@ impl Views {
             };
             return self.document_committed(key, committing, &forest, update);
         }
-        // No start came: the document on screen moved within itself.
         if !matches!(view.screen, Screen::Page) {
             return Ok(());
         }
@@ -877,7 +872,6 @@ impl Views {
             .take_if(|attempt| attempt.ends_in_page(&url, history.index(), &document.page_url))
         {
             match attempt.kind {
-                // A traversal to another page of the same document.
                 Kind::Traverse {
                     ticket: Some(ticket),
                     ..
@@ -927,7 +921,6 @@ impl Views {
             .current()
             .is_some_and(|visit| visit != document.visit)
         {
-            // The entry is another page's, and that page could not be selected.
             return Ok(());
         }
         view.navigation.same_document(url);
@@ -967,15 +960,12 @@ impl Views {
                     ticket: Some(ticket),
                     ..
                 } => Some((ticket, attempt.forget_earlier)),
-                // Another address of the same page stays in its document.
                 Kind::Traverse { ticket: None, .. } => None,
                 Kind::Page => (!view.issued_pending())
                     .then(|| (view.navigation.native_request(url.clone()), false)),
             },
             Owner::Unannounced { form_post } => match view.navigation.current.as_ref() {
                 Some(document) if !view.issued_pending() => {
-                    // A reload or traversal the page began returns to the page bound at the
-                    // entry it reached.
                     let bound = view.slots.current().filter(|&visit| {
                         !form_post && policy::same_open_tree(forest, document.visit, visit)
                     });
