@@ -229,6 +229,26 @@ fn an_app_back_with_a_redirect_hop_still_needs_its_target_index() {
 }
 
 #[test]
+fn a_history_notice_that_disagrees_with_its_list_writes_nothing() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(A, AddressScope::NewTree);
+    phone.start(view, A);
+
+    let notice = phone.observe(
+        view,
+        Observation::HistoryChanged {
+            url: url(A),
+            history: EngineHistory::new(vec![url(A), url(B)], 1).unwrap(),
+        },
+    );
+    assert_eq!(notice, Update::default());
+    assert!(phone.pages().is_empty());
+
+    phone.history_push(view, A);
+    assert_eq!(phone.pages(), [page(A, None, "", true)]);
+}
+
+#[test]
 fn a_pressed_push_that_truncates_forward_history_does_not_return_to_its_old_visit() {
     let mut phone = Phone::new();
     let view = phone.type_address(A, AddressScope::NewTree);

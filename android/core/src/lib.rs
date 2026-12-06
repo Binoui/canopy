@@ -455,10 +455,14 @@ impl Observation {
             },
             Self::FormPost => views::Observation::FormPost,
             Self::Started { url } => views::Observation::Started { url: web(url)? },
-            Self::HistoryChanged { url, history } => views::Observation::HistoryChanged {
-                url: web(url)?,
-                history: history.parse().flatten()?,
-            },
+            Self::HistoryChanged { url, history } => {
+                let url = web(url)?;
+                let history = history
+                    .parse()
+                    .flatten()
+                    .filter(|history| *history.current() == url)?;
+                views::Observation::HistoryChanged { url, history }
+            }
             Self::Title { url, title } => views::Observation::Title {
                 url: web(url)?,
                 title,

@@ -79,6 +79,11 @@ impl EngineHistory {
     pub fn index(&self) -> usize {
         self.index
     }
+
+    /// The entry the view shows.
+    pub fn current(&self) -> &Url {
+        &self.entries[self.index]
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -878,6 +883,10 @@ impl Views {
         history: &EngineHistory,
         update: &mut Update,
     ) -> Result<(), Error> {
+        // The host reads the list when the callback runs, after the page may have moved on.
+        if *history.current() != url {
+            return Ok(());
+        }
         let forest = self.forest()?;
         let shown = self.shown == Some(key);
         let view = self.views.get_mut(&key).expect("observed views are live");
