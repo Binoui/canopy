@@ -138,6 +138,10 @@ internal class BrowserController(application: Application) {
         if (owner == attachment) host?.saveScroll()
     }
 
+    fun setForeground(owner: Long, foreground: Boolean) {
+        if (owner == attachment) host?.setForeground(foreground)
+    }
+
     fun detach(owner: Long) {
         if (owner != attachment) return
         val detached = host ?: return

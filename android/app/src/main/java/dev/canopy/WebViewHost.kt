@@ -51,6 +51,7 @@ internal class WebViewHost(
     private val popup = PopupTransport(container.context, main, ::outside)
     private var visible: ViewKey? = null
     private var showing: Showing? = null
+    private var activityVisible = false
 
     fun run(effect: EngineEffect) {
         when (effect) {
@@ -63,11 +64,18 @@ internal class WebViewHost(
                 else slot.issue(effect.id, effect.operation)
             }
             is EngineEffect.Show -> {
-                if (effect.view != visible) capture()
+                if (effect.view == visible) return
+                capture()
                 saveScroll()
-                visible?.let { views[it]?.webView?.visibility = View.INVISIBLE }
+                visible?.let { views[it]?.webView }?.apply {
+                    if (activityVisible) onPause()
+                    visibility = View.INVISIBLE
+                }
                 visible = effect.view
-                views[effect.view]?.webView?.visibility = View.VISIBLE
+                views[effect.view]?.webView?.apply {
+                    visibility = View.VISIBLE
+                    if (activityVisible) onResume()
+                }
             }
             is EngineEffect.ScrollTo -> views[effect.view]?.scrollTo(effect.y)
         }
@@ -100,6 +108,11 @@ internal class WebViewHost(
 
     fun saveScroll() {
         visible?.let { views[it]?.saveScroll() }
+    }
+
+    fun setForeground(foreground: Boolean) {
+        activityVisible = foreground
+        visible?.let { views[it]?.webView }?.let { if (foreground) it.onResume() else it.onPause() }
     }
 
     @Suppress("DEPRECATION")
@@ -192,6 +205,7 @@ internal class WebViewHost(
 
         init {
             webView.visibility = View.INVISIBLE
+            webView.onPause()
             webView.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true

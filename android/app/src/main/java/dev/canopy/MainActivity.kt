@@ -34,8 +34,14 @@ class MainActivity : ComponentActivity() {
         return super.dispatchTouchEvent(event)
     }
 
+    override fun onStart() {
+        super.onStart()
+        browser.setForeground(attachment, true)
+    }
+
     override fun onStop() {
         browser.saveScroll(attachment)
+        browser.setForeground(attachment, false)
         super.onStop()
     }
 
