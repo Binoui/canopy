@@ -4,9 +4,24 @@ use super::{BrowserError, MobileBrowser, PageId, TreeId};
 
 #[uniffi::export]
 impl MobileBrowser {
-    pub fn flow(&self, room: MapRoom) -> Result<Option<FlowMap>, BrowserError> {
-        let layout = self.lock()?.flow(room.into())?;
-        Ok(layout().map(Into::into))
+    pub fn flow(
+        &self,
+        room: MapRoom,
+        tree: Option<TreeId>,
+    ) -> Result<Option<FlowMap>, BrowserError> {
+        let room = room.into();
+        let layout = match tree {
+            Some(tree) => {
+                let tree = tree.parse()?;
+                let layout = self.lock()?.flow_for(room, tree)?;
+                layout()
+            }
+            None => {
+                let layout = self.lock()?.flow(room)?;
+                layout()
+            }
+        };
+        Ok(layout.map(Into::into))
     }
 
     pub fn islands(&self, room: MapRoom) -> Result<Islands, BrowserError> {

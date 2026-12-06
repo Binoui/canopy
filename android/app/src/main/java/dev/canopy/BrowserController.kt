@@ -26,6 +26,7 @@ import uniffi.canopy_android.Frame
 import uniffi.canopy_android.Islands
 import uniffi.canopy_android.MapRoom
 import uniffi.canopy_android.MobileBrowser
+import uniffi.canopy_android.TreeId
 import uniffi.canopy_android.TreeCard
 import uniffi.canopy_android.Update
 
@@ -50,7 +51,7 @@ internal class BrowserController(application: Application) {
 
         data class Send(override val attachment: Long, val input: BrowserInput) : Message
         data class ReadTrees(override val attachment: Long) : Message
-        data class ReadMaps(override val attachment: Long, val room: MapRoom) : Message
+        data class ReadMaps(override val attachment: Long, val room: MapRoom, val tree: TreeId?) : Message
     }
 
     private data class ChromeMessage(val attachment: Long, val effect: ChromeEffect)
@@ -101,7 +102,7 @@ internal class BrowserController(application: Application) {
                             if (owner == attachment) {
                                 val room = message.room
                                 val maps = withContext(worker) {
-                                    BrowserMaps(room, store.flow(room), store.islands(room))
+                                    BrowserMaps(room, store.flow(room, message.tree), store.islands(room))
                                 }
                                 if (owner == attachment) currentMaps.value = maps
                             }
@@ -160,8 +161,8 @@ internal class BrowserController(application: Application) {
 
     fun capturePage(): Bitmap? = host?.capture()
 
-    fun readMaps(room: MapRoom) {
-        mailbox.send(Message.ReadMaps(attachment, room))
+    fun readMaps(room: MapRoom, tree: TreeId?) {
+        mailbox.send(Message.ReadMaps(attachment, room, tree))
     }
 
     fun readTrees() {

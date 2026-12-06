@@ -134,8 +134,8 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout) {
         if (level == ZoomLevel.Islands && list) browser.readTrees()
     }
 
-    LaunchedEffect(maps?.flow?.tree) {
-        if (maps?.flow?.tree == selectingTree) selectingTree = null
+    LaunchedEffect(showing?.tree?.id) {
+        if (showing?.tree?.id == selectingTree) selectingTree = null
     }
 
     LaunchedEffect(browser) {
@@ -173,14 +173,15 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                     val room = MapRoom(maxWidth.value.toDouble(), (maxHeight - MapHeaderHeight).value.toDouble())
-                    LaunchedEffect(room, frame?.revision, showing?.tree?.id) {
-                        if (room.height > 0) browser.readMaps(room)
+                    LaunchedEffect(room, frame?.revision, showing?.tree?.id, selectingTree) {
+                        if (room.height > 0) browser.readMaps(room, selectingTree)
                     }
                     val currentMaps = maps?.takeIf { it.room == room }
                     val flow = currentMaps?.flow?.takeIf { it.tree == (selectingTree ?: showing?.tree?.id) }
                     val placement = remember(flow, room) { flow?.let { FlowPlacement(it, room) } }
-                    var flowPan by remember(flow?.tree, showing?.page?.id, room) {
-                        mutableStateOf(placement?.let { it.centerOn(it.layout.cards.firstOrNull { card -> card.here }) } ?: Offset.Zero)
+                    val here = flow?.cards?.firstOrNull { it.here }
+                    var flowPan by remember(flow?.tree, here?.visit, room) {
+                        mutableStateOf(placement?.centerOn(here) ?: Offset.Zero)
                     }
                     val openTree: (TreeId) -> Unit = {
                         selectingTree = it.takeUnless { id -> id == showing?.tree?.id }
@@ -220,13 +221,17 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout) {
                                     placement, placement.clamp(flowPan), browser.pictures,
                                     onPan = { flowPan = placement.clamp(flowPan + it) },
                                     open = { page ->
+                                        selectingTree = null
                                         browser.send(BrowserInput.OpenPage(page))
                                         level = ZoomLevel.Page
                                     },
                                     modifier = Modifier.padding(top = MapHeaderHeight).clipToBounds(),
                                 )
                             }
-                            MapHeader(showing?.tree?.takeIf { selectingTree == null }?.name ?: "Flow map")
+                            val title = if (selectingTree == null) showing?.tree?.name else {
+                                currentMaps?.islands?.islands?.firstOrNull { it.tree == selectingTree }?.title
+                            }
+                            MapHeader(title ?: "Flow map")
                         }
                         ZoomLevel.Page -> when {
                             frame == null -> {
@@ -248,7 +253,10 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout) {
                             if (level == ZoomLevel.Page) {
                                 browser.capturePage()
                                 level = ZoomLevel.Flow
-                            } else level = ZoomLevel.Islands
+                            } else {
+                                selectingTree = null
+                                level = ZoomLevel.Islands
+                            }
                         },
                         edit = {
                             val url = when (val status = showing?.status) {
@@ -263,6 +271,7 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout) {
                         },
                         newTree = { sheet = ChromeSheet.Address("", newTreeOnly = true) },
                         openNext = {
+                            selectingTree = null
                             browser.send(BrowserInput.Next(it))
                             level = ZoomLevel.Page
                         },
@@ -274,6 +283,7 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout) {
         when (val openSheet = sheet) {
             is ChromeSheet.Address -> AddressSheet(openSheet.url, openSheet.newTreeOnly, dismiss) { text, scope ->
                 dismiss()
+                selectingTree = null
                 level = ZoomLevel.Page
                 browser.send(BrowserInput.Address(text, scope))
             }
