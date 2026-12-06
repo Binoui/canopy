@@ -119,6 +119,7 @@ impl View {
             owner,
             failed: false,
             finished: false,
+            title: None,
         });
     }
 
@@ -140,6 +141,7 @@ impl View {
                     owner: Owner::Attempt(attempt),
                     failed: true,
                     finished: false,
+                    title: None,
                 });
             }
         }
@@ -295,6 +297,8 @@ pub(super) struct Committing {
     /// The engine reported an error for it: it is the engine's error page.
     pub failed: bool,
     pub finished: bool,
+    /// The newest title reported for it, saved when it commits.
+    pub title: Option<String>,
 }
 
 pub(super) enum Owner {

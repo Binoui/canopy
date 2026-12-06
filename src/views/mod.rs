@@ -775,15 +775,25 @@ impl Views {
             Observation::HistoryChanged { url, history } => {
                 self.history_changed(key, at_ms, url, &history, update)?;
             }
-            Observation::Title { url, title } => {
-                if let Some(document) = view.navigation.current.as_ref().filter(|document| {
-                    matches!(view.screen, Screen::Page) && document.page_url == url
-                }) {
-                    self.browser
-                        .title_for_document(&view.navigation, document, &title)?;
-                    self.touch();
+            Observation::Title { url, title } => match &mut view.screen {
+                // The document committing at this address names itself before its notice.
+                Screen::Committing(committing) if committing.url == url && !committing.failed => {
+                    committing.title = Some(title);
                 }
-            }
+                Screen::Page => {
+                    if let Some(document) = view
+                        .navigation
+                        .current
+                        .as_ref()
+                        .filter(|document| document.page_url == url)
+                    {
+                        self.browser
+                            .title_for_document(&view.navigation, document, &title)?;
+                        self.touch();
+                    }
+                }
+                _ => {}
+            },
             Observation::Finished { url } => match &mut view.screen {
                 Screen::Committing(committing) if committing.url == url => {
                     committing.finished = true;
@@ -921,6 +931,7 @@ impl Views {
             owner,
             failed,
             finished,
+            title,
         } = committing;
         let view = self.views.get_mut(&key).expect("a live view");
         if failed {
@@ -977,8 +988,13 @@ impl Views {
             }
             None => false,
         };
+        let view = self.views.get_mut(&key).expect("a live view");
         if !committed {
-            self.views.get_mut(&key).expect("a live view").screen = Screen::Foreign;
+            view.screen = Screen::Foreign;
+        } else if let (Some(title), Some(document)) = (title, &view.navigation.current) {
+            self.browser
+                .title_for_document(&view.navigation, document, &title)?;
+            self.touch();
         }
         Ok(())
     }
