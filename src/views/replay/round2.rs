@@ -327,6 +327,22 @@ fn stale_same_url_history_does_not_complete_a_cross_document_load() {
 }
 
 #[test]
+fn typing_the_fragment_address_on_screen_finishes_in_the_page() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(A, AddressScope::NewTree);
+    phone.load(view, A);
+    phone.history_push(view, ANCHOR);
+    let committed = phone.rows();
+
+    phone.type_address(ANCHOR, AddressScope::ThisTree);
+    // Not in a log: the engine scrolls to the fragment and reports the list unchanged.
+    phone.history_changed(view);
+
+    assert_eq!(phone.rows(), committed);
+    assert_eq!(phone.showing().status, Status::Ready);
+}
+
+#[test]
 fn same_document_back_preserves_a_sheet_from_the_same_page() {
     let mut phone = Phone::new();
     let view = phone.type_address(A, AddressScope::NewTree);

@@ -313,12 +313,15 @@ impl Attempt {
     }
 
     /// Whether a history notice at `url` and `index` with no start before it completes this
-    /// attempt inside the document on screen, whose address is `page_url`.
+    /// attempt inside the document on screen, whose address is `page_url`. A load stays in
+    /// the document only when it goes to a fragment of it. Any other load starts a new one.
     pub fn ends_in_page(&self, url: &Url, index: usize, page_url: &Url) -> bool {
         let reached = self.acked && self.hop(url) == Some(true);
         match self.kind {
             Kind::Traverse { index: to, .. } => reached && to == index,
-            Kind::Load(_) | Kind::Page => reached && same_resource(url, page_url),
+            Kind::Load(_) | Kind::Page => {
+                reached && url.fragment().is_some() && same_resource(url, page_url)
+            }
         }
     }
 
