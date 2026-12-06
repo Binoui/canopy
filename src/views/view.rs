@@ -27,6 +27,8 @@ pub(super) struct View {
     pub slots: Slots,
     /// A tap or Enter in the document on screen, which its first history change spends.
     pub press_at_ms: Option<u64>,
+    /// The press that added the current same-document slot.
+    pub added_in_page_at_ms: Option<u64>,
     pub form_post: bool,
     pub scroll_after_load: Option<(VisitId, i64)>,
     pub shown_at: u64,
@@ -122,6 +124,7 @@ impl View {
         let owner = self.owner_of_start(&url, form_post);
         self.answered();
         self.press_at_ms = None;
+        self.added_in_page_at_ms = None;
         self.generation += 1;
         self.screen = Screen::Committing(Committing {
             url,
@@ -411,6 +414,7 @@ struct Slot {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Step {
     Added,
+    ReplacedCurrent,
     Replaced,
     Moved,
     Same,
@@ -443,6 +447,7 @@ impl Slots {
             Some(old) if index < kept && index == old => Step::Same,
             Some(_) if index < kept => Step::Moved,
             Some(old) if index > old => Step::Added,
+            Some(_) if replaced_alone => Step::ReplacedCurrent,
             Some(_) => Step::Replaced,
             None => Step::Added,
         };
@@ -546,7 +551,7 @@ mod tests {
         assert_eq!(slots.follow(&list(&["a"], 0)), Step::Added);
         assert_eq!(slots.follow(&list(&["a"], 0)), Step::Same);
         assert_eq!(slots.follow(&list(&["a", "b"], 1)), Step::Added);
-        assert_eq!(slots.follow(&list(&["a", "b2"], 1)), Step::Replaced);
+        assert_eq!(slots.follow(&list(&["a", "b2"], 1)), Step::ReplacedCurrent);
         assert_eq!(slots.follow(&list(&["a", "b2"], 0)), Step::Moved);
         // Going forward to an entry that is still there is a traversal, not a new entry.
         assert_eq!(slots.follow(&list(&["a", "b2"], 1)), Step::Moved);
@@ -620,7 +625,10 @@ mod tests {
             slots.bind(page);
         }
         slots.follow(&list(&["a", "b", "c"], 1));
-        assert_eq!(slots.follow(&list(&["a", "b2", "c"], 1)), Step::Replaced);
+        assert_eq!(
+            slots.follow(&list(&["a", "b2", "c"], 1)),
+            Step::ReplacedCurrent
+        );
         assert_eq!(slots.current(), None);
         assert_eq!(slots.follow(&list(&["a", "b2", "c"], 2)), Step::Moved);
         assert_eq!(slots.current(), Some(c));
