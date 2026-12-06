@@ -69,7 +69,7 @@ internal class BrowserController(application: Application) {
     private var attachment = 0L
     private var host: WebViewHost? = null
 
-    val pictures = MapPictures(application.filesDir, scope)
+    val pictures = MapPictures(application, scope)
     val maps = currentMaps.asStateFlow()
     val frame = currentFrame.asStateFlow()
     val trees = currentTrees.asStateFlow()
@@ -124,10 +124,10 @@ internal class BrowserController(application: Application) {
         }
     }
 
-    fun attach(container: FrameLayout): Long {
+    fun attach(container: FrameLayout, fullscreen: FullscreenVideo): Long {
         detach(attachment)
         val owner = ++attachment
-        host = WebViewHost(container, pictures) { input ->
+        host = WebViewHost(container, pictures, fullscreen) { input ->
             if (owner == attachment) send(input)
         }
         send(BrowserInput.Resume)
@@ -136,6 +136,14 @@ internal class BrowserController(application: Application) {
 
     fun saveScroll(owner: Long) {
         if (owner == attachment) host?.saveScroll()
+    }
+
+    fun setForeground(owner: Long, foreground: Boolean) {
+        if (owner == attachment) host?.setForeground(foreground)
+    }
+
+    fun updatePageAppearance(owner: Long) {
+        if (owner == attachment) host?.updateAppearance()
     }
 
     fun detach(owner: Long) {
@@ -160,6 +168,12 @@ internal class BrowserController(application: Application) {
     }
 
     fun capturePage(): Bitmap? = host?.capture()
+
+    fun whenPageDrawn(ready: () -> Unit) {
+        host?.whenPageDrawn(ready)
+    }
+
+    fun pageAtMinimumScale(): Boolean = host?.pageAtMinimumScale() == true
 
     fun readMaps(room: MapRoom, tree: TreeId?) {
         mailbox.send(Message.ReadMaps(attachment, room, tree))

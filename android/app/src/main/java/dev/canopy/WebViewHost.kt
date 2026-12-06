@@ -2,6 +2,7 @@ package dev.canopy
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -25,6 +26,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.annotation.MainThread
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import java.net.URISyntaxException
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -44,6 +47,7 @@ import uniffi.canopy_android.decide
 internal class WebViewHost(
     private val container: FrameLayout,
     private val pictures: MapPictures,
+    private val fullscreen: FullscreenVideo,
     private val send: (BrowserInput) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -51,6 +55,7 @@ internal class WebViewHost(
     private val popup = PopupTransport(container.context, main, ::outside)
     private var visible: ViewKey? = null
     private var showing: Showing? = null
+    private var activityVisible = false
 
     fun run(effect: EngineEffect) {
         when (effect) {
@@ -63,11 +68,21 @@ internal class WebViewHost(
                 else slot.issue(effect.id, effect.operation)
             }
             is EngineEffect.Show -> {
-                if (effect.view != visible) capture()
+                if (effect.view == visible) return
+                capture()
                 saveScroll()
-                visible?.let { views[it]?.webView?.visibility = View.INVISIBLE }
+                visible?.let { previous ->
+                    fullscreen.hide(previous)
+                    views[previous]?.webView?.apply {
+                        if (activityVisible) onPause()
+                        visibility = View.INVISIBLE
+                    }
+                }
                 visible = effect.view
-                views[effect.view]?.webView?.visibility = View.VISIBLE
+                views[effect.view]?.webView?.apply {
+                    visibility = View.VISIBLE
+                    if (activityVisible) onResume()
+                }
             }
             is EngineEffect.ScrollTo -> views[effect.view]?.scrollTo(effect.y)
         }
@@ -102,6 +117,35 @@ internal class WebViewHost(
         visible?.let { views[it]?.saveScroll() }
     }
 
+    fun whenPageDrawn(ready: () -> Unit) {
+        val key = visible ?: return
+        val mounted = views[key] ?: return
+        mounted.webView.postVisualStateCallback(SystemClock.uptimeMillis(), object : WebView.VisualStateCallback() {
+            override fun onComplete(requestId: Long) {
+                if (visible == key && mounted.slot.alive) ready()
+            }
+        })
+    }
+
+    fun setForeground(foreground: Boolean) {
+        activityVisible = foreground
+        visible?.let { views[it]?.webView }?.let { if (foreground) it.onResume() else it.onPause() }
+    }
+
+    fun updateAppearance() {
+        views.values.forEach { it.webView.updateAppearance() }
+    }
+
+    private fun WebView.updateAppearance() {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            val nightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, nightMode == Configuration.UI_MODE_NIGHT_YES)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun pageAtMinimumScale(): Boolean = visible?.let { views[it]?.webView?.canZoomOut() } == false
+
     fun back() {
         visible?.let { views[it]?.slot?.back() }
     }
@@ -113,6 +157,7 @@ internal class WebViewHost(
 
     private fun retire(key: ViewKey) {
         val mounted = views.remove(key) ?: return
+        fullscreen.hide(key)
         mounted.slot.retire()
         if (visible == key) visible = null
         container.removeView(mounted.webView)
@@ -189,6 +234,7 @@ internal class WebViewHost(
 
         init {
             webView.visibility = View.INVISIBLE
+            webView.onPause()
             webView.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -200,6 +246,7 @@ internal class WebViewHost(
                 displayZoomControls = false
                 setSupportMultipleWindows(true)
             }
+            webView.updateAppearance()
             webView.webViewClient = client()
             webView.webChromeClient = chromeClient()
             webView.setOnLongClickListener { offerLink() }
@@ -311,8 +358,17 @@ internal class WebViewHost(
         }
 
         private fun chromeClient() = object : WebChromeClient() {
+            override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                if (!slot.alive || key != visible || !webView.isShown) callback.onCustomViewHidden()
+                else fullscreen.show(key, view, callback)
+            }
+
+            override fun onHideCustomView() {
+                fullscreen.hide(key)
+            }
+
             override fun onReceivedIcon(view: WebView, icon: Bitmap) {
-                val site = view.url?.let { Uri.parse(it).host }?.lowercase()?.removePrefix("www.")
+                val site = view.url?.let(::iconSite)
                 if (slot.alive && !site.isNullOrEmpty()) pictures.saveIcon(site, icon)
             }
 

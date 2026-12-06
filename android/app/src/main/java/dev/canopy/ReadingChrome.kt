@@ -40,7 +40,7 @@ import uniffi.canopy_android.siteInitial
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun LinkSheet(offer: LinkOffer, dismiss: () -> Unit, choose: (LinkChoice) -> Unit) {
+internal fun LinkSheet(offer: LinkOffer, pictures: MapPictures, dismiss: () -> Unit, choose: (LinkChoice) -> Unit) {
     val context = LocalContext.current
     val site = Uri.parse(offer.url).host.orEmpty()
     val pick = { choice: LinkChoice ->
@@ -58,7 +58,7 @@ internal fun LinkSheet(offer: LinkOffer, dismiss: () -> Unit, choose: (LinkChoic
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SiteLetter(site, 36.dp)
+                SiteIcon(pictures, iconSite(offer.url).orEmpty(), 36.dp)
                 Column {
                     Text(
                         offer.text.ifBlank { site },

@@ -161,6 +161,10 @@ pub enum BrowserInput {
         text: String,
         scope: AddressScope,
     },
+    Retry {
+        view: ViewKey,
+        url: String,
+    },
     Next {
         expected: PageId,
     },
@@ -390,6 +394,15 @@ impl BrowserInput {
                 text,
                 scope: scope.into(),
             },
+            Self::Retry { view, url } => {
+                let Some(url) = web(&url) else {
+                    return Ok(None);
+                };
+                views::Input::Retry {
+                    view: view.into(),
+                    url,
+                }
+            }
             Self::Next { expected } => views::Input::Next {
                 expected: expected.parse()?,
             },

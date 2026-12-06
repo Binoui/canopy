@@ -2200,6 +2200,41 @@ fn a_failed_new_tree_plants_its_root_when_the_page_retries() {
 }
 
 #[test]
+fn retry_reopens_the_failed_address_and_preserves_its_parent() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    phone.type_address(NO_HOST, AddressScope::ThisTree);
+    phone.start(view, NO_HOST);
+    phone.fail(view, NO_HOST);
+    phone.history_push(view, NO_HOST);
+
+    phone.send(Input::Retry {
+        view,
+        url: url(NO_HOST),
+    });
+    assert_eq!(phone.ack(), vec![(view, Operation::LoadUrl(url(NO_HOST)))]);
+    phone.start(view, NO_HOST);
+    phone.history_changed(view);
+    phone.title(view, NO_HOST, "Back online");
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(FIXTURE, None, "", true),
+                page(NO_HOST, Some(FIXTURE), "Back online", true)
+            ],
+            &[
+                event(FIXTURE, None, "new"),
+                event(NO_HOST, Some(FIXTURE), "new")
+            ],
+            &[tree(FIXTURE, NO_HOST, "tab")],
+            Some(NO_HOST),
+        )
+    );
+}
+
+#[test]
 fn the_first_history_change_of_any_kind_spends_the_press() {
     let mut phone = Phone::new();
     let view = phone.type_address(YOUTUBE, AddressScope::NewTree);
