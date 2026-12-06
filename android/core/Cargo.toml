@@ -1,0 +1,24 @@
+[package]
+name = "canopy-android"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.92"
+description = "The UniFFI door between Canopy's core and the Android app."
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+canopy = { path = "../..", default-features = false }
+uniffi = "=0.33.0"
+url = "2.5"
