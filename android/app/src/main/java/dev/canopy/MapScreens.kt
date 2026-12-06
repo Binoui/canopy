@@ -1,9 +1,12 @@
 package dev.canopy
 
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -37,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.ColorUtils
 import uniffi.canopy_android.FlowCard
 import uniffi.canopy_android.FlowMap
 import uniffi.canopy_android.Island
@@ -267,8 +272,30 @@ internal fun SiteIcon(pictures: MapPictures, site: String, size: Dp, modifier: M
     if (icon == null) {
         SiteLetter(site, size, modifier)
     } else {
-        Image(icon.asImageBitmap(), null, modifier.size(size).clip(RoundedCornerShape(6.dp)))
+        val shape = RoundedCornerShape(6.dp)
+        val iconFrame = modifier.size(size).clip(shape)
+        val darkIcon = remember(icon) { icon.hasDarkForeground() }
+        val backing = if (isSystemInDarkTheme() && darkIcon) {
+            iconFrame.background(Color.White).padding(2.dp)
+        } else iconFrame
+        Image(icon.asImageBitmap(), null, backing)
     }
+}
+
+private fun Bitmap.hasDarkForeground(): Boolean {
+    val bitmap = if (config == Bitmap.Config.HARDWARE) copy(Bitmap.Config.ARGB_8888, false) ?: return false else this
+    val stepX = maxOf(1, bitmap.width / 16)
+    val stepY = maxOf(1, bitmap.height / 16)
+    var dark = 0
+    var light = 0
+    for (y in 0 until bitmap.height step stepY) {
+        for (x in 0 until bitmap.width step stepX) {
+            val pixel = bitmap.getPixel(x, y)
+            if (AndroidColor.alpha(pixel) < 128) continue
+            if (ColorUtils.calculateLuminance(pixel) < 0.35) dark++ else light++
+        }
+    }
+    return dark > light
 }
 
 internal fun MapPoint.offset() = Offset(x.toFloat(), y.toFloat())
