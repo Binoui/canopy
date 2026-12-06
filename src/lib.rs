@@ -9,6 +9,7 @@ pub mod mail;
 pub mod naming;
 pub mod session;
 pub mod suggest;
+pub mod views;
 
 #[cfg(feature = "desktop")]
 mod atomic_file;

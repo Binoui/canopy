@@ -1,0 +1,1596 @@
+//! WebView callback sequences replayed against a real `Browser` on a temporary database.
+//!
+//! Each case names the log it comes from: the spike's on WebView 113
+//! (`.cache/android-spike/logs/`) or the timing probe's on WebView 134
+//! (`.cache/android-build/arena/probe-logs/`). Addresses, order and times are the log's
+//! unless a comment says otherwise.
+
+use std::{collections::BTreeMap, path::PathBuf};
+
+use rusqlite::Connection;
+
+use super::*;
+
+const BONSAI_MOBILE: &str = "https://en.m.wikipedia.org/wiki/Bonsai";
+const BONSAI: &str = "https://en.wikipedia.org/wiki/Bonsai";
+const CUTTING: &str = "https://en.wikipedia.org/wiki/Cutting_(plant)";
+const FIXTURE: &str = "https://canopy-spike.invalid/";
+const SCRIPT: &str = "https://canopy-spike.invalid/script";
+const SPA: &str = "https://canopy-spike.invalid/spa";
+const REDIRECT: &str = "https://httpbingo.org/redirect-to?url=https%3A%2F%2Fexample.org%2F";
+const EXAMPLE: &str = "https://example.org/";
+const YOUTUBE: &str = "https://m.youtube.com/";
+const SHORT: &str = "https://m.youtube.com/shorts/MGbjt4EfIQg";
+const NEXT_SHORT: &str = "https://m.youtube.com/shorts/LybBDedFUbc";
+const INSIDE_WINDOW: &str = "https://m.youtube.com/shorts/inside-window";
+const AFTER_TAP: &str = "https://m.youtube.com/shorts/after-tap";
+const SLOW: &str = "https://httpbingo.org/delay/3";
+const NO_HOST: &str = "https://canopy-no-such-host.invalid/";
+const NOT_FOUND: &str = "https://httpbingo.org/status/404";
+
+fn url(text: &str) -> Url {
+    Url::parse(text).unwrap()
+}
+
+fn unknown() -> VisitId {
+    ulid::Ulid::new().to_string().parse().unwrap()
+}
+
+type Page = (String, Option<String>, String, bool);
+type Event = (String, Option<String>, String);
+type Tree = (String, String, String);
+
+#[derive(Debug, PartialEq)]
+struct Rows {
+    pages: Vec<Page>,
+    events: Vec<Event>,
+    trees: Vec<Tree>,
+    current: Option<String>,
+}
+
+fn rows(pages: &[Page], events: &[Event], trees: &[Tree], current: Option<&str>) -> Rows {
+    Rows {
+        pages: pages.to_vec(),
+        events: events.to_vec(),
+        trees: trees.to_vec(),
+        current: current.map(Into::into),
+    }
+}
+
+struct Phone {
+    views: Views,
+    db: PathBuf,
+    _dir: tempfile::TempDir,
+    lists: BTreeMap<ViewKey, (Vec<Url>, usize)>,
+    pending: Vec<(ViewKey, u64, Operation)>,
+    shown: Option<ViewKey>,
+    frame: Option<Frame>,
+    clock: u64,
+}
+
+impl Phone {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("forest.sqlite3");
+        let mut phone = Self {
+            views: Views::new(Browser::open(&db).unwrap()),
+            db,
+            _dir: dir,
+            lists: BTreeMap::new(),
+            pending: Vec::new(),
+            shown: None,
+            frame: None,
+            clock: 1_000,
+        };
+        phone.send(Input::Resume);
+        phone
+    }
+
+    fn restart(self) -> Self {
+        let Self {
+            views, db, _dir, ..
+        } = self;
+        drop(views);
+        let mut phone = Self {
+            views: Views::new(Browser::open(&db).unwrap()),
+            db,
+            _dir,
+            lists: BTreeMap::new(),
+            pending: Vec::new(),
+            shown: None,
+            frame: None,
+            clock: 1_000,
+        };
+        phone.send(Input::Resume);
+        phone
+    }
+
+    fn send(&mut self, input: Input) -> Update {
+        let update = self.views.send(input).unwrap();
+        for effect in &update.engine {
+            match effect {
+                EngineEffect::Mount(view) => {
+                    self.lists.insert(*view, (Vec::new(), 0));
+                }
+                EngineEffect::Retire(view) => {
+                    self.lists.remove(view);
+                    if self.shown == Some(*view) {
+                        self.shown = None;
+                    }
+                }
+                EngineEffect::Show(view) => self.shown = Some(*view),
+                EngineEffect::Issue {
+                    view,
+                    id,
+                    operation,
+                } => self.pending.push((*view, *id, operation.clone())),
+                EngineEffect::ScrollTo { .. } => {}
+            }
+        }
+        if let Some(frame) = &update.frame {
+            self.frame = Some(frame.clone());
+        }
+        update
+    }
+
+    fn ack(&mut self) -> Vec<(ViewKey, Operation)> {
+        let mut issued = Vec::new();
+        for (view, issue, operation) in std::mem::take(&mut self.pending) {
+            let accepted = match &operation {
+                Operation::LoadUrl(_) => true,
+                Operation::Traverse { expected, .. } => {
+                    self.history(view).as_ref() == Some(expected)
+                }
+            };
+            self.send(Input::Issued {
+                view,
+                issue,
+                accepted,
+            });
+            issued.push((view, operation));
+        }
+        issued
+    }
+
+    fn type_address(&mut self, text: &str, scope: AddressScope) -> ViewKey {
+        self.send(Input::Address {
+            text: text.into(),
+            scope,
+        });
+        let issued = self.ack();
+        assert_eq!(issued.len(), 1, "one load per address");
+        issued[0].0
+    }
+
+    fn observe(&mut self, view: ViewKey, observation: Observation) -> Update {
+        self.clock += 1;
+        let at_ms = self.clock;
+        self.send(Input::Observe {
+            view,
+            at_ms,
+            observation,
+        })
+    }
+
+    fn at(&mut self, ms: u64) -> &mut Self {
+        self.clock = ms - 1;
+        self
+    }
+
+    fn press(&mut self, view: ViewKey) -> Update {
+        self.observe(view, Observation::Press)
+    }
+
+    fn request(&mut self, view: ViewKey, to: &str, redirect: bool) -> Update {
+        let url = url(to);
+        self.observe(view, Observation::Requested { url, redirect })
+    }
+
+    fn start(&mut self, view: ViewKey, at: &str) -> Update {
+        self.observe(view, Observation::Started { url: url(at) })
+    }
+
+    fn history_push(&mut self, view: ViewKey, at: &str) -> Update {
+        let (entries, index) = self.lists.get_mut(&view).expect("a mounted view");
+        if !entries.is_empty() {
+            entries.truncate(*index + 1);
+        }
+        entries.push(url(at));
+        *index = entries.len() - 1;
+        self.history_changed(view)
+    }
+
+    fn history_replace(&mut self, view: ViewKey, at: &str) -> Update {
+        let (entries, index) = self.lists.get_mut(&view).expect("a mounted view");
+        entries[*index] = url(at);
+        self.history_changed(view)
+    }
+
+    fn history_go_to(&mut self, view: ViewKey, index: usize) -> Update {
+        self.lists.get_mut(&view).expect("a mounted view").1 = index;
+        self.history_changed(view)
+    }
+
+    fn history_changed(&mut self, view: ViewKey) -> Update {
+        let history = self.history(view).expect("a list with an entry");
+        let url = history.entries()[history.index()].clone();
+        self.observe(view, Observation::HistoryChanged { url, history })
+    }
+
+    fn history(&self, view: ViewKey) -> Option<EngineHistory> {
+        let (entries, index) = self.lists.get(&view)?;
+        EngineHistory::new(entries.clone(), *index)
+    }
+
+    fn title(&mut self, view: ViewKey, at: &str, title: &str) -> Update {
+        let title = title.into();
+        self.observe(
+            view,
+            Observation::Title {
+                url: url(at),
+                title,
+            },
+        )
+    }
+
+    fn finish(&mut self, view: ViewKey, at: &str) -> Update {
+        self.observe(view, Observation::Finished { url: url(at) })
+    }
+
+    fn fail(&mut self, view: ViewKey, at: &str) -> Update {
+        self.observe(view, Observation::Failed { url: url(at) })
+    }
+
+    /// A new document commits: every successful load in the logs reports `onPageStarted`
+    /// and `doUpdateVisitedHistory` in the same millisecond.
+    fn load(&mut self, view: ViewKey, at: &str) {
+        self.start(view, at);
+        self.history_push(view, at);
+    }
+
+    /// A tap on a link, in the order `s3a-real-link.log` recorded.
+    fn tap(&mut self, view: ViewKey, to: &str) {
+        self.press(view);
+        self.request(view, to, false);
+        self.load(view, to);
+    }
+
+    fn back(&mut self) -> Update {
+        let history = self.shown.and_then(|view| self.history(view));
+        self.send(Input::Back { history })
+    }
+
+    fn later(&mut self, page: &str, link: &str, text: &str) -> VisitId {
+        let update = self.send(Input::OfferLink {
+            from: self.here(page),
+            url: url(link),
+            text: text.into(),
+        });
+        let [ChromeEffect::LinkSheet(offer)] = &update.chrome[..] else {
+            panic!("a sheet: {:?}", update.chrome);
+        };
+        let offer = offer.id;
+        let update = self.send(Input::ChooseLink {
+            offer,
+            choice: LinkChoice::Later,
+        });
+        let [ChromeEffect::Queued(waiting)] = update.chrome[..] else {
+            panic!("queued: {:?}", update.chrome);
+        };
+        waiting
+    }
+
+    fn here(&self, page: &str) -> DocumentKey {
+        DocumentKey {
+            view: self.shown.expect("a shown view"),
+            page: self.id(page),
+        }
+    }
+
+    fn showing(&self) -> &Showing {
+        let frame = self.frame.as_ref().expect("a frame");
+        frame
+            .showing
+            .as_ref()
+            .expect("a page, not the start screen")
+    }
+
+    fn connection(&self) -> Connection {
+        Connection::open(&self.db).unwrap()
+    }
+
+    fn id(&self, page: &str) -> VisitId {
+        let ids = self.ids(page);
+        assert_eq!(ids.len(), 1, "one page at {page}");
+        ids[0]
+    }
+
+    fn ids(&self, page: &str) -> Vec<VisitId> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare("SELECT id FROM visits WHERE url=?1 ORDER BY created_at, rowid")
+            .unwrap();
+        let rows = statement.query_map([page], |row| row.get::<_, String>(0));
+        rows.unwrap()
+            .map(|id| id.unwrap().parse().unwrap())
+            .collect()
+    }
+
+    fn rows(&self) -> Rows {
+        Rows {
+            pages: self.pages(),
+            events: self.events(),
+            trees: self.trees(),
+            current: self.current(),
+        }
+    }
+
+    fn pages(&self) -> Vec<Page> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare(
+                "SELECT v.url, p.url, v.title, v.opened_at IS NOT NULL FROM visits v
+                 LEFT JOIN visits p ON p.id=v.parent_id ORDER BY v.created_at, v.rowid",
+            )
+            .unwrap();
+        let rows = statement.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        });
+        rows.unwrap().map(Result::unwrap).collect()
+    }
+
+    fn events(&self) -> Vec<Event> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare(
+                "SELECT v.url, f.url, e.kind FROM visit_events e JOIN visits v ON v.id=e.visit_id
+                 LEFT JOIN visits f ON f.id=e.from_visit_id ORDER BY e.id",
+            )
+            .unwrap();
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
+        rows.unwrap().map(Result::unwrap).collect()
+    }
+
+    fn event_pages(&self) -> Vec<VisitId> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare("SELECT visit_id FROM visit_events ORDER BY id")
+            .unwrap();
+        let rows = statement.query_map([], |row| row.get::<_, String>(0));
+        rows.unwrap()
+            .map(|id| id.unwrap().parse().unwrap())
+            .collect()
+    }
+
+    fn trees(&self) -> Vec<Tree> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare(
+                "SELECT r.url, l.url, t.place FROM tree_state t JOIN visits r ON r.id=t.root_id
+                 JOIN visits l ON l.id=t.last_visit_id ORDER BY r.created_at, r.rowid",
+            )
+            .unwrap();
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
+        rows.unwrap().map(Result::unwrap).collect()
+    }
+
+    fn current(&self) -> Option<String> {
+        self.connection()
+            .query_row(
+                "SELECT v.url FROM session s LEFT JOIN visits v ON v.id=s.current_id",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+}
+
+fn page(at: &str, parent: Option<&str>, title: &str, opened: bool) -> Page {
+    (at.into(), parent.map(Into::into), title.into(), opened)
+}
+
+fn event(at: &str, from: Option<&str>, kind: &str) -> Event {
+    (at.into(), from.map(Into::into), kind.into())
+}
+
+fn tree(root: &str, last: &str, place: &str) -> Tree {
+    (root.into(), last.into(), place.into())
+}
+
+fn issue_of(update: &Update) -> (ViewKey, Operation) {
+    let issues: Vec<_> = update
+        .engine
+        .iter()
+        .filter_map(|effect| match effect {
+            EngineEffect::Issue {
+                view, operation, ..
+            } => Some((*view, operation.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(issues.len(), 1, "one issue in {:?}", update.engine);
+    issues[0].clone()
+}
+
+#[test]
+fn a_typed_address_plants_a_tree() {
+    let mut phone = Phone::new();
+    assert_eq!(phone.frame.as_ref().unwrap().showing, None);
+    let update = phone.send(Input::Address {
+        text: "example.org".into(),
+        scope: AddressScope::ThisTree,
+    });
+    let (view, operation) = issue_of(&update);
+    assert_eq!(operation, Operation::LoadUrl(url(EXAMPLE)));
+    assert_eq!(update.engine[0], EngineEffect::Mount(view));
+    assert_eq!(update.engine[2], EngineEffect::Show(view));
+    assert_eq!(phone.showing().status, Status::Loading(url(EXAMPLE)));
+    phone.ack();
+
+    // s3b-typed.log: no shouldOverrideUrlLoading for loadUrl.
+    phone.at(52_262).start(view, EXAMPLE);
+    phone.at(52_262).history_push(view, EXAMPLE);
+    phone.at(52_262).title(view, EXAMPLE, "Example Domain");
+    phone.at(52_315).finish(view, EXAMPLE);
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[page(EXAMPLE, None, "Example Domain", true)],
+            &[event(EXAMPLE, None, "new")],
+            &[tree(EXAMPLE, EXAMPLE, "tab")],
+            Some(EXAMPLE),
+        )
+    );
+    let showing = phone.showing();
+    assert_eq!(showing.status, Status::Ready);
+    assert_eq!(showing.page.as_ref().unwrap().name, "Example Domain");
+    assert_eq!(showing.tree.as_ref().unwrap().site, "example.org");
+}
+
+#[test]
+fn a_link_tap_makes_one_child_of_the_page() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(BONSAI_MOBILE, AddressScope::NewTree);
+    // t0-wiki.log: the mobile address redirects before the load starts.
+    phone.at(10_487).request(view, BONSAI, true);
+    phone.at(10_715).start(view, BONSAI);
+    phone.at(10_718).history_push(view, BONSAI);
+    phone.at(10_760).title(view, BONSAI, "Bonsai - Wikipedia");
+    phone.at(11_538).finish(view, BONSAI);
+
+    // s3a-real-link.log: a tap on "cutting".
+    phone.at(32_500).press(view);
+    phone.at(32_595).request(view, CUTTING, false);
+    phone.at(32_628).start(view, CUTTING);
+    phone.at(32_628).history_push(view, CUTTING);
+    phone
+        .at(32_642)
+        .title(view, CUTTING, "Cutting (plant) - Wikipedia");
+    phone.at(32_706).finish(view, CUTTING);
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(BONSAI, None, "Bonsai - Wikipedia", true),
+                page(CUTTING, Some(BONSAI), "Cutting (plant) - Wikipedia", true),
+            ],
+            &[
+                event(BONSAI, None, "new"),
+                event(CUTTING, Some(BONSAI), "new"),
+            ],
+            &[tree(BONSAI, CUTTING, "tab")],
+            Some(CUTTING),
+        )
+    );
+}
+
+#[test]
+fn an_http_redirect_makes_one_child_at_the_final_address() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+
+    // s3a-redirect-script.log: the tapped address answers with a redirect.
+    phone.at(12_100).press(view);
+    phone.at(12_239).request(view, REDIRECT, false);
+    phone.at(12_434).request(view, EXAMPLE, true);
+    phone.at(12_469).start(view, EXAMPLE);
+    phone.at(12_469).history_push(view, EXAMPLE);
+    phone.at(12_469).title(view, EXAMPLE, "Example Domain");
+    phone.at(12_469).finish(view, EXAMPLE);
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(FIXTURE, None, "", true),
+                page(EXAMPLE, Some(FIXTURE), "Example Domain", true),
+            ],
+            &[
+                event(FIXTURE, None, "new"),
+                event(EXAMPLE, Some(FIXTURE), "new"),
+            ],
+            &[tree(FIXTURE, EXAMPLE, "tab")],
+            Some(EXAMPLE),
+        )
+    );
+}
+
+#[test]
+fn a_script_navigation_is_a_child_like_a_link() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+
+    // s3a-redirect-script.log: `location.href` ran 1.5 s after the tap, with the same
+    // gesture flag as a link. Nothing reads that flag.
+    phone.at(14_570).press(view);
+    phone.at(16_072).request(view, SCRIPT, false);
+    phone.at(16_075).start(view, SCRIPT);
+    phone.at(16_075).history_push(view, SCRIPT);
+    phone.at(16_075).title(view, SCRIPT, "Canopy probe /script");
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(FIXTURE, None, "", true),
+                page(SCRIPT, Some(FIXTURE), "Canopy probe /script", true),
+            ],
+            &[
+                event(FIXTURE, None, "new"),
+                event(SCRIPT, Some(FIXTURE), "new"),
+            ],
+            &[tree(FIXTURE, SCRIPT, "tab")],
+            Some(SCRIPT),
+        )
+    );
+}
+
+#[test]
+fn a_youtube_route_after_a_press_is_a_child_and_a_spent_press_moves_the_page() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(YOUTUBE, AddressScope::NewTree);
+    // s3c-youtube-init.log, with its second history callback for the same entry.
+    phone.at(35_094).start(view, YOUTUBE);
+    phone.at(35_094).history_push(view, YOUTUBE);
+    phone.at(35_097).title(view, YOUTUBE, "YouTube");
+    phone.at(35_431).finish(view, YOUTUBE);
+    phone.at(35_747).history_replace(view, YOUTUBE);
+    phone.at(35_747).finish(view, YOUTUBE);
+
+    // s3c-youtube-shorts.log. The spike did not log the tap; it came before the route.
+    phone.at(43_000).press(view);
+    phone.at(43_272).history_push(view, SHORT);
+    phone
+        .at(43_510)
+        .title(view, SHORT, "The Double 👥 - YouTube");
+    // Not in a log: a second route inside the press window. The first route spent it.
+    phone.at(44_000).history_push(view, INSIDE_WINDOW);
+    phone.at(44_100).title(view, INSIDE_WINDOW, "YouTube");
+
+    let after_one_route = rows(
+        &[
+            page(YOUTUBE, None, "YouTube", true),
+            page(SHORT, Some(YOUTUBE), "The Double 👥 - YouTube", true),
+        ],
+        &[
+            event(YOUTUBE, None, "new"),
+            event(SHORT, Some(YOUTUBE), "new"),
+        ],
+        &[tree(YOUTUBE, SHORT, "tab")],
+        Some(SHORT),
+    );
+    assert_eq!(phone.rows(), after_one_route);
+
+    // s3c-youtube-next-short.log: a swipe, which is no press.
+    phone.at(56_148).history_push(view, NEXT_SHORT);
+    phone.at(56_186).title(view, NEXT_SHORT, "YouTube");
+    phone.at(56_266).title(
+        view,
+        NEXT_SHORT,
+        "Ranking Funniest Me Or GTA6 Moments - YouTube",
+    );
+    assert_eq!(phone.rows(), after_one_route);
+    // Not in a log: a fresh tap, then a route. The page under it is still the short.
+    phone.at(57_000).press(view);
+    phone.at(57_300).history_push(view, AFTER_TAP);
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(YOUTUBE, None, "YouTube", true),
+                page(SHORT, Some(YOUTUBE), "The Double 👥 - YouTube", true),
+                page(AFTER_TAP, Some(SHORT), "", true),
+            ],
+            &[
+                event(YOUTUBE, None, "new"),
+                event(SHORT, Some(YOUTUBE), "new"),
+                event(AFTER_TAP, Some(SHORT), "new"),
+            ],
+            &[tree(YOUTUBE, AFTER_TAP, "tab")],
+            Some(AFTER_TAP),
+        )
+    );
+}
+
+#[test]
+fn a_late_press_and_a_replaced_entry_are_not_routes() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(YOUTUBE, AddressScope::NewTree);
+    phone.load(view, YOUTUBE);
+    phone.at(10_000).press(view);
+    phone.at(14_001).history_push(view, SHORT);
+    phone.at(20_000).press(view);
+    phone.at(20_100).history_replace(view, NEXT_SHORT);
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[page(YOUTUBE, None, "", true)],
+            &[event(YOUTUBE, None, "new")],
+            &[tree(YOUTUBE, YOUTUBE, "tab")],
+            Some(YOUTUBE),
+        )
+    );
+}
+
+#[test]
+fn a_fragment_spends_the_press_and_moves_the_page_only() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    phone.at(19_000).press(view);
+    phone
+        .at(19_050)
+        .request(view, "https://canopy-spike.invalid/#part", false);
+    phone
+        .at(19_060)
+        .history_push(view, "https://canopy-spike.invalid/#part");
+    // s3c-fixture.log's route, here without a press of its own.
+    phone.at(19_521).history_push(view, SPA);
+    phone.at(19_521).title(view, SPA, "SPA detail");
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[page(FIXTURE, None, "", true)],
+            &[event(FIXTURE, None, "new")],
+            &[tree(FIXTURE, FIXTURE, "tab")],
+            Some(FIXTURE),
+        )
+    );
+}
+
+#[test]
+fn a_pushstate_route_after_a_tap_is_a_child() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    phone.title(view, FIXTURE, "Canopy probes");
+    // s3c-fixture.log.
+    phone.at(19_400).press(view);
+    phone.at(19_521).history_push(view, SPA);
+    phone.at(19_521).title(view, SPA, "SPA detail");
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(FIXTURE, None, "Canopy probes", true),
+                page(SPA, Some(FIXTURE), "SPA detail", true),
+            ],
+            &[
+                event(FIXTURE, None, "new"),
+                event(SPA, Some(FIXTURE), "new")
+            ],
+            &[tree(FIXTURE, SPA, "tab")],
+            Some(SPA),
+        )
+    );
+}
+
+#[test]
+fn a_slow_page_commits_when_it_starts() {
+    let mut phone = Phone::new();
+    // t1-slow.log: loadUrl at 18.278, onPageStarted 3.77 s later.
+    phone.at(18_278);
+    let view = phone.type_address(SLOW, AddressScope::NewTree);
+    assert_eq!(phone.showing().status, Status::Loading(url(SLOW)));
+    assert!(phone.showing().page.is_none());
+    assert!(phone.pages().is_empty());
+    phone.at(22_045).start(view, SLOW);
+    phone.at(22_045).history_push(view, SLOW);
+    phone.at(22_045).title(view, SLOW, "httpbingo.org/delay/3");
+    phone.at(22_045).finish(view, SLOW);
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[page(SLOW, None, "httpbingo.org/delay/3", true)],
+            &[event(SLOW, None, "new")],
+            &[tree(SLOW, SLOW, "tab")],
+            Some(SLOW),
+        )
+    );
+    assert_eq!(phone.showing().status, Status::Ready);
+}
+
+#[test]
+fn a_dns_failure_makes_no_node_and_keeps_the_page() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(EXAMPLE, AddressScope::NewTree);
+    phone.load(view, EXAMPLE);
+    phone.title(view, EXAMPLE, "Example Domain");
+    assert_eq!(phone.type_address(NO_HOST, AddressScope::ThisTree), view);
+
+    // t2-dns.log.
+    phone.at(28_582).start(view, NO_HOST);
+    phone.at(28_582).fail(view, NO_HOST);
+    phone.at(28_582).finish(view, NO_HOST);
+    phone.at(28_593).history_push(view, NO_HOST);
+    phone
+        .at(28_593)
+        .title(view, NO_HOST, "Webpage not available");
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[page(EXAMPLE, None, "Example Domain", true)],
+            &[event(EXAMPLE, None, "new")],
+            &[tree(EXAMPLE, EXAMPLE, "tab")],
+            Some(EXAMPLE),
+        )
+    );
+    assert_eq!(phone.showing().status, Status::Failed(url(NO_HOST)));
+
+    // Back leaves the error page for the page under it, through its own entry.
+    let (_, operation) = issue_of(&phone.back());
+    let expected = phone.history(view).unwrap();
+    assert_eq!(operation, Operation::Traverse { expected, index: 0 });
+    phone.ack();
+    phone.start(view, EXAMPLE);
+    phone.history_go_to(view, 0);
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[page(EXAMPLE, None, "Example Domain", true)],
+            &[
+                event(EXAMPLE, None, "new"),
+                event(EXAMPLE, Some(EXAMPLE), "reload"),
+            ],
+            &[tree(EXAMPLE, EXAMPLE, "tab")],
+            Some(EXAMPLE),
+        )
+    );
+    assert_eq!(phone.showing().status, Status::Ready);
+}
+
+#[test]
+fn a_failed_tap_on_a_link_of_the_same_site_makes_no_node() {
+    let broken = "https://example.org/broken";
+    let mut phone = Phone::new();
+    let view = phone.type_address(EXAMPLE, AddressScope::NewTree);
+    phone.load(view, EXAMPLE);
+    // t2-dns.log's order, for a tapped link on the page's own site: the error page's
+    // history change comes while the tap is fresh, and must not count as a route.
+    phone.at(28_500).press(view);
+    phone.at(28_550).request(view, broken, false);
+    phone.at(28_582).start(view, broken);
+    phone.at(28_582).fail(view, broken);
+    phone.at(28_582).finish(view, broken);
+    phone.at(28_593).history_push(view, broken);
+    phone
+        .at(28_593)
+        .title(view, broken, "Webpage not available");
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[page(EXAMPLE, None, "", true)],
+            &[event(EXAMPLE, None, "new")],
+            &[tree(EXAMPLE, EXAMPLE, "tab")],
+            Some(EXAMPLE),
+        )
+    );
+    assert_eq!(phone.showing().status, Status::Failed(url(broken)));
+}
+
+#[test]
+fn an_http_404_commits() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(NOT_FOUND, AddressScope::NewTree);
+    // t4-404.log: onReceivedHttpError comes first and the host does not forward it.
+    phone.at(35_980).start(view, NOT_FOUND);
+    phone.at(35_980).finish(view, NOT_FOUND);
+    phone.at(35_981).history_push(view, NOT_FOUND);
+    phone
+        .at(35_981)
+        .title(view, NOT_FOUND, "Webpage not available");
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[page(NOT_FOUND, None, "Webpage not available", true)],
+            &[event(NOT_FOUND, None, "new")],
+            &[tree(NOT_FOUND, NOT_FOUND, "tab")],
+            Some(NOT_FOUND),
+        )
+    );
+}
+
+#[test]
+fn back_walks_the_history_slots_then_leaves_the_tree() {
+    let (a, b, c) = (
+        "https://example.org/a",
+        "https://example.org/b",
+        "https://example.org/c",
+    );
+    let mut phone = Phone::new();
+    let view = phone.type_address(a, AddressScope::NewTree);
+    phone.load(view, a);
+    phone.tap(view, b);
+    phone.tap(view, c);
+
+    // t3-back.log: a traversal reports a start and a history change, like a load.
+    let (_, operation) = issue_of(&phone.back());
+    assert!(matches!(operation, Operation::Traverse { index: 1, .. }));
+    phone.ack();
+    phone.start(view, b);
+    phone.history_go_to(view, 1);
+    phone.back();
+    phone.ack();
+    phone.start(view, a);
+    phone.history_go_to(view, 0);
+    let update = phone.back();
+    assert_eq!(update.chrome, [ChromeEffect::ShowIslands]);
+    assert!(update.engine.is_empty());
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(a, None, "", true),
+                page(b, Some(a), "", true),
+                page(c, Some(b), "", true),
+            ],
+            &[
+                event(a, None, "new"),
+                event(b, Some(a), "new"),
+                event(c, Some(b), "new"),
+                event(b, Some(c), "return"),
+                event(a, Some(b), "return"),
+            ],
+            &[tree(a, a, "tab")],
+            Some(a),
+        )
+    );
+}
+
+#[test]
+fn back_from_a_cold_page_climbs_parents_to_the_tree_boundary() {
+    let (a, b, c) = (
+        "https://example.org/a",
+        "https://example.org/b",
+        "https://example.org/c",
+    );
+    let mut phone = Phone::new();
+    let view = phone.type_address(a, AddressScope::NewTree);
+    phone.load(view, a);
+    phone.tap(view, b);
+    phone.tap(view, c);
+
+    let mut phone = phone.restart();
+    let view = phone.ack()[0].0;
+    phone.load(view, c);
+    // The old list is gone: Back loads the parent, twice, then leaves the tree.
+    let (_, operation) = issue_of(&phone.back());
+    assert_eq!(operation, Operation::LoadUrl(url(b)));
+    phone.ack();
+    phone.load(view, b);
+    let (_, operation) = issue_of(&phone.back());
+    assert_eq!(operation, Operation::LoadUrl(url(a)));
+    phone.ack();
+    phone.load(view, a);
+    assert_eq!(phone.back().chrome, [ChromeEffect::ShowIslands]);
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(a, None, "", true),
+                page(b, Some(a), "", true),
+                page(c, Some(b), "", true),
+            ],
+            &[
+                event(a, None, "new"),
+                event(b, Some(a), "new"),
+                event(c, Some(b), "new"),
+                event(c, Some(c), "reload"),
+                event(b, Some(c), "return"),
+                event(a, Some(b), "return"),
+            ],
+            &[tree(a, a, "tab")],
+            Some(a),
+        )
+    );
+}
+
+#[test]
+fn repeated_urls_in_the_history_list_keep_their_own_pages() {
+    let (root, x, y) = (
+        "https://example.org/",
+        "https://example.org/x",
+        "https://example.org/y",
+    );
+    let mut phone = Phone::new();
+    let view = phone.type_address(root, AddressScope::NewTree);
+    phone.load(view, root);
+    phone.type_address(x, AddressScope::ThisTree);
+    phone.load(view, x);
+    phone.tap(view, y);
+    // A typed address never merges into an ancestor, so this is a second page at x.
+    phone.type_address(x, AddressScope::ThisTree);
+    phone.load(view, x);
+    let xs = phone.ids(x);
+    assert_eq!(xs.len(), 2);
+
+    phone.back();
+    phone.ack();
+    phone.start(view, y);
+    phone.history_go_to(view, 2);
+    let (_, operation) = issue_of(&phone.back());
+    assert!(matches!(operation, Operation::Traverse { index: 1, .. }));
+    phone.ack();
+    phone.start(view, x);
+    phone.history_go_to(view, 1);
+
+    assert_eq!(phone.event_pages().last(), Some(&xs[0]));
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(root, None, "", true),
+                page(x, Some(root), "", true),
+                page(y, Some(x), "", true),
+                page(x, Some(y), "", true),
+            ],
+            &[
+                event(root, None, "new"),
+                event(x, Some(root), "new"),
+                event(y, Some(x), "new"),
+                event(x, Some(y), "new"),
+                event(y, Some(x), "return"),
+                event(x, Some(y), "return"),
+            ],
+            &[tree(root, x, "tab")],
+            Some(x),
+        )
+    );
+}
+
+#[test]
+fn a_stale_start_after_a_new_load_writes_nothing() {
+    let (a, b) = ("https://example.org/a", "https://example.org/b");
+    let mut phone = Phone::new();
+    let view = phone.type_address(a, AddressScope::NewTree);
+    phone.load(view, a);
+    let waiting = phone.later(a, "https://example.org/waiting", "waiting");
+
+    // Next right after typing an address: the engine started b before it took Next's load,
+    // and reports b's start once more after it.
+    phone.type_address(b, AddressScope::ThisTree);
+    phone.send(Input::Next { expected: waiting });
+    phone.start(view, b);
+    phone.ack();
+    phone.start(view, b);
+    phone.load(view, "https://example.org/waiting");
+
+    // A tap starts a load the driver never asked for, while the next typed address waits
+    // for the host. The engine reported the tap's start before it took the address.
+    let (tapped, typed) = ("https://example.org/tapped", "https://example.org/typed");
+    phone.press(view);
+    phone.request(view, tapped, false);
+    phone.send(Input::Address {
+        text: typed.into(),
+        scope: AddressScope::ThisTree,
+    });
+    phone.start(view, tapped);
+    phone.ack();
+    phone.load(view, typed);
+
+    let waiting = "https://example.org/waiting";
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(a, None, "", true),
+                page(waiting, Some(a), "waiting", true),
+                page(typed, Some(waiting), "", true),
+            ],
+            &[
+                event(a, None, "new"),
+                event(waiting, Some(a), "return"),
+                event(typed, Some(waiting), "new"),
+            ],
+            &[tree(a, typed, "tab")],
+            Some(typed),
+        )
+    );
+}
+
+#[test]
+fn a_duplicate_start_or_commit_writes_nothing() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(EXAMPLE, AddressScope::NewTree);
+    phone.start(view, EXAMPLE);
+    phone.start(view, EXAMPLE);
+    phone.history_push(view, EXAMPLE);
+    // s3c-youtube-init.log's second history callback for the same entry.
+    phone.history_replace(view, EXAMPLE);
+    phone.history_replace(view, EXAMPLE);
+    phone.finish(view, EXAMPLE);
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[page(EXAMPLE, None, "", true)],
+            &[event(EXAMPLE, None, "new")],
+            &[tree(EXAMPLE, EXAMPLE, "tab")],
+            Some(EXAMPLE),
+        )
+    );
+}
+
+#[test]
+fn a_late_title_from_the_previous_document_is_dropped() {
+    let (a, b) = ("https://example.org/a", "https://example.org/b");
+    let mut phone = Phone::new();
+    let view = phone.type_address(a, AddressScope::NewTree);
+    phone.load(view, a);
+    phone.title(view, a, "Page A");
+    phone.press(view);
+    phone.request(view, b, false);
+    phone.start(view, b);
+    phone.title(view, a, "A, while b loads");
+    phone.history_push(view, b);
+    phone.title(view, b, "Page B");
+    phone.title(view, a, "A, after b committed");
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(a, None, "Page A", true),
+                page(b, Some(a), "Page B", true),
+            ],
+            &[event(a, None, "new"), event(b, Some(a), "new")],
+            &[tree(a, b, "tab")],
+            Some(b),
+        )
+    );
+}
+
+#[test]
+fn later_queues_under_the_page_that_offered_the_link() {
+    let (a, b, c) = (
+        "https://example.org/a",
+        "https://example.org/b",
+        "https://example.org/c",
+    );
+    let mut phone = Phone::new();
+    let view = phone.type_address(a, AddressScope::NewTree);
+    phone.load(view, a);
+
+    // s3d-longpress.log: hit type 7, then the link's text from requestFocusNodeHref.
+    let update = phone.send(Input::OfferLink {
+        from: phone.here(a),
+        url: url("https://example.org/one"),
+        text: "one".into(),
+    });
+    let [ChromeEffect::LinkSheet(offer)] = &update.chrome[..] else {
+        panic!("a sheet: {:?}", update.chrome);
+    };
+    // The page changes its address before the person picks Later.
+    phone.history_replace(view, "https://example.org/a#section");
+    let update = phone.send(Input::ChooseLink {
+        offer: offer.id,
+        choice: LinkChoice::Later,
+    });
+    let one = phone.id("https://example.org/one");
+    assert_eq!(update.chrome, [ChromeEffect::Queued(one)]);
+    assert_eq!(phone.showing().next.as_ref().unwrap().page.id, one);
+
+    let offer = phone.send(Input::OfferLink {
+        from: phone.here(a),
+        url: url("https://example.org/two"),
+        text: "two".into(),
+    });
+    let [ChromeEffect::LinkSheet(offer)] = &offer.chrome[..] else {
+        panic!("a sheet");
+    };
+    let offer = offer.id;
+    phone.tap(view, b);
+    let update = phone.send(Input::ChooseLink {
+        offer,
+        choice: LinkChoice::Later,
+    });
+    assert_eq!(update.chrome, [ChromeEffect::LaterRefused]);
+    assert!(phone.ids("https://example.org/two").is_empty());
+
+    let offer = phone.send(Input::OfferLink {
+        from: phone.here(b),
+        url: url("https://example.org/three"),
+        text: "three".into(),
+    });
+    let [ChromeEffect::LinkSheet(offer)] = &offer.chrome[..] else {
+        panic!("a sheet");
+    };
+    let offer = offer.id;
+    phone.press(view);
+    phone.request(view, c, false);
+    phone.start(view, c);
+    let update = phone.send(Input::ChooseLink {
+        offer,
+        choice: LinkChoice::Later,
+    });
+    assert_eq!(update.chrome, [ChromeEffect::LaterRefused]);
+    let stale = phone.send(Input::ChooseLink {
+        offer,
+        choice: LinkChoice::Later,
+    });
+    assert!(stale.chrome.is_empty());
+    phone.history_push(view, c);
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(a, None, "", true),
+                page("https://example.org/one", Some(a), "one", false),
+                page(b, Some(a), "", true),
+                page(c, Some(b), "", true),
+            ],
+            &[
+                event(a, None, "new"),
+                event(b, Some(a), "new"),
+                event(c, Some(b), "new"),
+            ],
+            &[tree(a, c, "tab")],
+            Some(c),
+        )
+    );
+    let source: String = phone
+        .connection()
+        .query_row(
+            "SELECT source_page_url FROM origins WHERE visit_id=?1",
+            [one.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(source, "https://example.org/a#section");
+}
+
+#[test]
+fn next_opens_a_waiting_page_under_this_page_before_a_newer_one() {
+    let (a, b) = ("https://example.org/a", "https://example.org/b");
+    let (under, elsewhere) = ("https://example.org/under", "https://example.org/elsewhere");
+    let mut phone = Phone::new();
+    let view = phone.type_address(a, AddressScope::NewTree);
+    phone.load(view, a);
+    phone.tap(view, b);
+    let under_id = phone.later(b, under, "under");
+    phone.back();
+    phone.ack();
+    phone.start(view, a);
+    phone.history_go_to(view, 0);
+    let elsewhere_id = phone.later(a, elsewhere, "elsewhere");
+    phone.send(Input::OpenPage(phone.id(b)));
+    phone.ack();
+    phone.load(view, b);
+
+    let next = phone.showing().next.clone().unwrap();
+    assert_eq!((next.page.id, next.waiting), (under_id, 2));
+    let stale = phone.send(Input::Next {
+        expected: elsewhere_id,
+    });
+    assert!(stale.engine.is_empty());
+    phone.send(Input::UndoLater(elsewhere_id));
+    assert_eq!(phone.showing().next.as_ref().unwrap().waiting, 1);
+
+    let (opened_in, operation) = issue_of(&phone.send(Input::Next { expected: under_id }));
+    assert_eq!(
+        (opened_in, operation),
+        (view, Operation::LoadUrl(url(under)))
+    );
+    phone.ack();
+    phone.load(view, under);
+    assert!(phone.showing().next.is_none());
+    let dismissed: Option<i64> = phone
+        .connection()
+        .query_row(
+            "SELECT dismissed_at FROM visits WHERE id=?1",
+            [elsewhere_id.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(dismissed.is_some());
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(a, None, "", true),
+                page(b, Some(a), "", true),
+                page(under, Some(b), "under", true),
+                page(elsewhere, Some(a), "elsewhere", false),
+            ],
+            &[
+                event(a, None, "new"),
+                event(b, Some(a), "new"),
+                event(a, Some(b), "return"),
+                event(b, Some(a), "return"),
+                event(under, Some(b), "return"),
+            ],
+            &[tree(a, under, "tab")],
+            Some(under),
+        )
+    );
+    assert!(matches!(
+        phone.views.send(Input::UndoLater(unknown())),
+        Err(Error::Gone(_))
+    ));
+}
+
+#[test]
+fn a_hidden_root_gets_its_tree_state() {
+    let (a, b) = ("https://example.org/a", "https://other.example/b");
+    let mut phone = Phone::new();
+    let first = phone.type_address(a, AddressScope::NewTree);
+    phone.load(first, a);
+    let second = phone.type_address(b, AddressScope::NewTree);
+    assert_ne!(first, second);
+    let tree_a = TreeId(phone.id(a));
+    let update = phone.send(Input::OpenTree(tree_a));
+    assert_eq!(update.engine, [EngineEffect::Show(first)]);
+    // The second view commits its root while hidden.
+    phone.load(second, b);
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[page(a, None, "", true), page(b, None, "", true)],
+            &[event(a, None, "new")],
+            &[tree(a, a, "tab"), tree(b, b, "tab")],
+            Some(a),
+        )
+    );
+    assert_eq!(phone.showing().view, first);
+}
+
+#[test]
+fn the_live_cap_retires_the_least_recently_shown_view() {
+    let (a, b, c) = (
+        "https://a.example/",
+        "https://b.example/",
+        "https://c.example/",
+    );
+    let mut phone = Phone::new();
+    let first = phone.type_address(a, AddressScope::NewTree);
+    phone.load(first, a);
+    let second = phone.type_address(b, AddressScope::NewTree);
+    phone.load(second, b);
+    let update = phone.send(Input::Address {
+        text: c.into(),
+        scope: AddressScope::NewTree,
+    });
+    let third = match update.engine[0] {
+        EngineEffect::Mount(view) => view,
+        ref other => panic!("a mount: {other:?}"),
+    };
+    assert_eq!(
+        update.engine[2..],
+        [EngineEffect::Show(third), EngineEffect::Retire(first)]
+    );
+    phone.ack();
+    phone.load(third, c);
+
+    let update = phone.send(Input::OpenTree(TreeId(phone.id(a))));
+    let (fourth, operation) = issue_of(&update);
+    assert_eq!(operation, Operation::LoadUrl(url(a)));
+    assert_eq!(
+        update.engine[2..],
+        [EngineEffect::Show(fourth), EngineEffect::Retire(second)]
+    );
+    phone.ack();
+    phone.load(fourth, a);
+    assert_eq!(
+        phone.send(Input::LiveLimit(1)).engine,
+        [EngineEffect::Retire(third)]
+    );
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(a, None, "", true),
+                page(b, None, "", true),
+                page(c, None, "", true),
+            ],
+            &[
+                event(a, None, "new"),
+                event(b, Some(a), "new"),
+                event(c, Some(b), "new"),
+                event(a, Some(c), "return"),
+            ],
+            &[tree(a, a, "tab"), tree(b, b, "tab"), tree(c, c, "tab")],
+            Some(a),
+        )
+    );
+}
+
+#[test]
+fn renderer_loss_reopens_the_shown_page_in_a_fresh_view() {
+    let (a, b) = ("https://a.example/", "https://b.example/");
+    let mut phone = Phone::new();
+    let first = phone.type_address(a, AddressScope::NewTree);
+    phone.load(first, a);
+    let second = phone.type_address(b, AddressScope::NewTree);
+    phone.load(second, b);
+
+    let update = phone.send(Input::ViewLost(second));
+    let (fresh, operation) = issue_of(&update);
+    assert_eq!(operation, Operation::LoadUrl(url(b)));
+    assert_eq!(update.engine[0], EngineEffect::Retire(second));
+    assert_eq!(update.engine[1], EngineEffect::Mount(fresh));
+    assert_eq!(update.engine[3], EngineEffect::Show(fresh));
+    phone.ack();
+    phone.load(fresh, b);
+    assert_eq!(
+        phone.send(Input::ViewLost(first)).engine,
+        [EngineEffect::Retire(first)]
+    );
+    let history = EngineHistory::new(vec![url(a)], 0).unwrap();
+    for observation in [
+        Observation::Started { url: url(a) },
+        Observation::HistoryChanged {
+            url: url(a),
+            history,
+        },
+    ] {
+        let late = phone.send(Input::Observe {
+            view: second,
+            at_ms: 99_000,
+            observation,
+        });
+        assert_eq!(late, Update::default());
+    }
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[page(a, None, "", true), page(b, None, "", true)],
+            &[
+                event(a, None, "new"),
+                event(b, Some(a), "new"),
+                event(b, Some(b), "reload"),
+            ],
+            &[tree(a, a, "tab"), tree(b, b, "tab")],
+            Some(b),
+        )
+    );
+}
+
+#[test]
+fn resume_after_a_restart_shows_the_same_page() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(BONSAI, AddressScope::NewTree);
+    phone.load(view, BONSAI);
+    phone.tap(view, CUTTING);
+    phone.send(Input::Observe {
+        view,
+        at_ms: 50_000,
+        observation: Observation::Scrolled {
+            url: url(CUTTING),
+            y: 640,
+        },
+    });
+
+    let mut phone = phone.restart();
+    let issued = phone.ack();
+    assert_eq!(issued.len(), 1);
+    let (view, operation) = issued[0].clone();
+    assert_eq!(operation, Operation::LoadUrl(url(CUTTING)));
+    assert_eq!(phone.shown, Some(view));
+    // s3i-restore.log: a restored page reports a start and a history change.
+    phone.start(view, CUTTING);
+    phone.history_push(view, CUTTING);
+    let update = phone.finish(view, CUTTING);
+    assert_eq!(update.engine, [EngineEffect::ScrollTo { view, y: 640 }]);
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(BONSAI, None, "", true),
+                page(CUTTING, Some(BONSAI), "", true)
+            ],
+            &[
+                event(BONSAI, None, "new"),
+                event(CUTTING, Some(BONSAI), "new"),
+                event(CUTTING, Some(CUTTING), "reload"),
+            ],
+            &[tree(BONSAI, CUTTING, "tab")],
+            Some(CUTTING),
+        )
+    );
+}
+
+#[test]
+fn a_page_moving_through_its_own_history_follows_the_entry_pages() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(YOUTUBE, AddressScope::NewTree);
+    phone.load(view, YOUTUBE);
+    phone.at(43_000).press(view);
+    phone.at(43_272).history_push(view, SHORT);
+
+    // System Back across the route entry: no start comes for the same document.
+    let (_, operation) = issue_of(&phone.back());
+    assert!(matches!(operation, Operation::Traverse { index: 0, .. }));
+    phone.ack();
+    phone.history_go_to(view, 0);
+    assert_eq!(phone.current().as_deref(), Some(YOUTUBE));
+    // The page's own forward button, then its back button.
+    phone.history_go_to(view, 1);
+    assert_eq!(phone.current().as_deref(), Some(SHORT));
+    phone.history_go_to(view, 0);
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(YOUTUBE, None, "", true),
+                page(SHORT, Some(YOUTUBE), "", true)
+            ],
+            &[
+                event(YOUTUBE, None, "new"),
+                event(SHORT, Some(YOUTUBE), "new"),
+                event(YOUTUBE, Some(SHORT), "return"),
+                event(SHORT, Some(YOUTUBE), "return"),
+                event(YOUTUBE, Some(SHORT), "return"),
+            ],
+            &[tree(YOUTUBE, YOUTUBE, "tab")],
+            Some(YOUTUBE),
+        )
+    );
+}
+
+#[test]
+fn a_form_post_is_never_merged_into_its_page() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    // A reload the page starts by itself returns to the page.
+    phone.start(view, FIXTURE);
+    phone.history_replace(view, FIXTURE);
+    phone.observe(view, Observation::FormPost);
+    phone.start(view, FIXTURE);
+    phone.history_push(view, FIXTURE);
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(FIXTURE, None, "", true),
+                page(FIXTURE, Some(FIXTURE), "", true),
+            ],
+            &[
+                event(FIXTURE, None, "new"),
+                event(FIXTURE, Some(FIXTURE), "reload"),
+                event(FIXTURE, Some(FIXTURE), "new"),
+            ],
+            &[tree(FIXTURE, FIXTURE, "tab")],
+            Some(FIXTURE),
+        )
+    );
+}
+
+#[test]
+fn a_popup_from_a_tap_opens_in_place_as_a_child() {
+    let popup = "https://canopy-spike.invalid/popup";
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    // s3e-popup.log: the scratch view learned the target of `window.open('/popup')`.
+    let from = phone.here(FIXTURE);
+    let (opened_in, operation) = issue_of(&phone.send(Input::PopupTarget {
+        from,
+        url: url(popup),
+    }));
+    assert_eq!(
+        (opened_in, operation),
+        (view, Operation::LoadUrl(url(popup)))
+    );
+    phone.ack();
+    phone.load(view, popup);
+    let stale = phone.send(Input::PopupTarget {
+        from,
+        url: url("https://canopy-spike.invalid/blank"),
+    });
+    assert!(stale.engine.is_empty());
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(FIXTURE, None, "", true),
+                page(popup, Some(FIXTURE), "", true),
+            ],
+            &[
+                event(FIXTURE, None, "new"),
+                event(popup, Some(FIXTURE), "new"),
+            ],
+            &[tree(FIXTURE, popup, "tab")],
+            Some(popup),
+        )
+    );
+}
+
+#[test]
+fn a_long_press_can_open_the_link_here_or_in_a_new_tree() {
+    let (a, b, c) = (
+        "https://example.org/a",
+        "https://example.org/b",
+        "https://other.example/c",
+    );
+    let mut phone = Phone::new();
+    let view = phone.type_address(a, AddressScope::NewTree);
+    phone.load(view, a);
+    for (link, choice) in [(b, LinkChoice::Open), (c, LinkChoice::NewTree)] {
+        let shown = phone.shown.unwrap();
+        let page = if choice == LinkChoice::Open { a } else { b };
+        let update = phone.send(Input::OfferLink {
+            from: phone.here(page),
+            url: url(link),
+            text: "link".into(),
+        });
+        let [ChromeEffect::LinkSheet(offer)] = &update.chrome[..] else {
+            panic!("a sheet");
+        };
+        let offer = offer.id;
+        let (opened_in, _) = issue_of(&phone.send(Input::ChooseLink { offer, choice }));
+        assert_eq!(opened_in == shown, choice == LinkChoice::Open);
+        phone.ack();
+        phone.load(opened_in, link);
+    }
+
+    assert_eq!(
+        phone.rows(),
+        rows(
+            &[
+                page(a, None, "", true),
+                page(b, Some(a), "", true),
+                page(c, None, "", true),
+            ],
+            &[
+                event(a, None, "new"),
+                event(b, Some(a), "new"),
+                event(c, Some(b), "new"),
+            ],
+            &[tree(a, b, "tab"), tree(c, c, "tab")],
+            Some(c),
+        )
+    );
+}
+
+#[test]
+fn bad_input_and_gone_pages_are_errors_and_nothing_changes() {
+    let mut phone = Phone::new();
+    let typed = phone.views.send(Input::Address {
+        text: "mailto:someone@example.org".into(),
+        scope: AddressScope::NewTree,
+    });
+    assert!(matches!(typed, Err(Error::Input(_))));
+    let opened = phone.views.send(Input::OpenPage(unknown()));
+    assert!(matches!(opened, Err(Error::Gone(_))));
+    assert_eq!(phone.rows(), rows(&[], &[], &[], None));
+}

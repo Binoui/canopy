@@ -6,6 +6,11 @@ rust-version = "1.92"
 description = "A personal browser where browsing forms trees."
 license = "MIT"
 
+# Commands at the root act on the desktop package; `-p canopy-android` selects the phone's door.
+[workspace]
+members = [".", "android/core"]
+default-members = ["."]
+
 [features]
 default = ["desktop"]
 desktop = ["dep:adblock", "dep:gtk", "dep:gdk", "dep:glib", "dep:gio", "dep:webkit2gtk", "dep:wry", "dep:javascriptcore", "dep:soup3"]

@@ -52,6 +52,14 @@ impl TreeId {
     }
 }
 
+/// Parses the root's id. Whether that page is a root is checked where the tree is used.
+impl std::str::FromStr for TreeId {
+    type Err = ulid::DecodeError;
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        s.parse().map(Self)
+    }
+}
+
 /// Which trees a forest projection includes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ForestScope {
