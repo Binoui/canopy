@@ -465,7 +465,6 @@ impl Views {
             browser.navigate(navigation, url, NavigationTarget::Root)
         })?;
         self.show(key, update);
-        self.retire_beyond_limit(update);
         Ok(())
     }
 
@@ -531,7 +530,6 @@ impl Views {
         })?;
         self.views.get_mut(&key).expect("loaded").scroll_after_load = scroll.map(|y| (page, y));
         self.show(key, update);
-        self.retire_beyond_limit(update);
         Ok(())
     }
 
@@ -1041,28 +1039,22 @@ impl Views {
         update: &mut Update,
         request: impl FnOnce(&mut Browser, &mut Navigation) -> anyhow::Result<Url>,
     ) -> Result<ViewKey, Error> {
-        let key = match target {
-            Some(key) => key,
+        let (key, url) = match target {
+            Some(key) => {
+                let view = self.views.get_mut(&key).expect("a live view");
+                (key, request(&mut self.browser, &mut view.navigation)?)
+            }
             None => {
+                let mut view = View::default();
+                let url = request(&mut self.browser, &mut view.navigation)?;
+                self.make_room(update);
                 let key = ViewKey(self.next_serial());
-                self.views.insert(key, View::default());
-                key
+                self.views.insert(key, view);
+                update.engine.push(EngineEffect::Mount(key));
+                (key, url)
             }
         };
-        let view = self.views.get_mut(&key).expect("a live view");
-        let url = match request(&mut self.browser, &mut view.navigation) {
-            Ok(url) => url,
-            Err(error) => {
-                if target.is_none() {
-                    self.views.remove(&key);
-                }
-                return Err(error.into());
-            }
-        };
-        if target.is_none() {
-            update.engine.push(EngineEffect::Mount(key));
-        }
-        let ticket = view
+        let ticket = self.views[&key]
             .navigation
             .pending_ticket()
             .expect("a load was requested");
@@ -1095,20 +1087,32 @@ impl Views {
         update.engine.push(EngineEffect::Show(key));
     }
 
+    /// Retires views before a new one mounts, so the host never holds more than the cap.
+    fn make_room(&mut self, update: &mut Update) {
+        while self.views.len() >= self.live_limit && self.retire_least_recent(None, update) {}
+    }
+
     fn retire_beyond_limit(&mut self, update: &mut Update) {
-        while self.views.len() > self.live_limit {
-            let Some(key) = self
-                .views
-                .iter()
-                .filter(|(&key, _)| Some(key) != self.shown)
-                .min_by_key(|(_, view)| (view.holds_a_page(), view.shown_at))
-                .map(|(&key, _)| key)
-            else {
-                return;
-            };
-            self.views.remove(&key);
-            update.engine.push(EngineEffect::Retire(key));
+        while self.views.len() > self.live_limit && self.retire_least_recent(self.shown, update) {}
+    }
+
+    /// Retires the view other than `keep` that holds no page, else the least recently shown.
+    fn retire_least_recent(&mut self, keep: Option<ViewKey>, update: &mut Update) -> bool {
+        let Some(key) = self
+            .views
+            .iter()
+            .filter(|(&key, _)| Some(key) != keep)
+            .min_by_key(|(_, view)| (view.holds_a_page(), view.shown_at))
+            .map(|(&key, _)| key)
+        else {
+            return false;
+        };
+        self.views.remove(&key);
+        if self.shown == Some(key) {
+            self.shown = None;
         }
+        update.engine.push(EngineEffect::Retire(key));
+        true
     }
 
     /// The shown view and its page, which an error page can cover.

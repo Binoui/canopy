@@ -1283,14 +1283,13 @@ fn the_live_cap_retires_the_least_recently_shown_view() {
         text: c.into(),
         scope: AddressScope::NewTree,
     });
-    let third = match update.engine[0] {
-        EngineEffect::Mount(view) => view,
-        ref other => panic!("a mount: {other:?}"),
-    };
+    let (third, _) = issue_of(&update);
+    // The retirement comes first, so the host never holds three web views.
     assert_eq!(
-        update.engine[2..],
-        [EngineEffect::Show(third), EngineEffect::Retire(first)]
+        update.engine[..2],
+        [EngineEffect::Retire(first), EngineEffect::Mount(third)]
     );
+    assert_eq!(update.engine[3], EngineEffect::Show(third));
     phone.ack();
     phone.load(third, c);
 
@@ -1298,9 +1297,10 @@ fn the_live_cap_retires_the_least_recently_shown_view() {
     let (fourth, operation) = issue_of(&update);
     assert_eq!(operation, Operation::LoadUrl(url(a)));
     assert_eq!(
-        update.engine[2..],
-        [EngineEffect::Show(fourth), EngineEffect::Retire(second)]
+        update.engine[..2],
+        [EngineEffect::Retire(second), EngineEffect::Mount(fourth)]
     );
+    assert_eq!(update.engine[3], EngineEffect::Show(fourth));
     phone.ack();
     phone.load(fourth, a);
     assert_eq!(
