@@ -37,9 +37,6 @@ use crate::{
 };
 
 const WORLD: World = World::ReadingMemory;
-/// How long after a click or Enter a script route still counts as the person's step. Sites
-/// like YouTube fetch the next page's data before they change the address.
-const ROUTE_AFTER_PRESS: std::time::Duration = std::time::Duration::from_secs(4);
 const ROUTE_SETTLED: Duration = Duration::from_secs(3);
 const HELPER: &str = include_str!("../capture.js");
 const CONTEXT_MENU_OVERRIDE: &str = "
@@ -2646,11 +2643,12 @@ impl NativeState {
     /// WebKit adds the entry before the view reports its new URI.
     fn clicked_route(&self, page_url: &Url, entry_uri: &str) -> Option<Url> {
         let pressed = self.pressed.take()?;
-        if pressed.elapsed() > ROUTE_AFTER_PRESS || self.is_background() {
-            return None;
-        }
-        let url = web_url(entry_uri).ok()?;
-        (url.origin() == page_url.origin() && !same_resource(&url, page_url)).then_some(url)
+        crate::browser::policy::clicked_route(
+            pressed.elapsed(),
+            self.is_background(),
+            page_url,
+            entry_uri,
+        )
     }
 
     fn remember_entry(&self, visit: VisitId) {

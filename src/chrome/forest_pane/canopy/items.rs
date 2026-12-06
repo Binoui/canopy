@@ -1,6 +1,6 @@
 use super::Level;
 use crate::{
-    browser::{Showings, VisitId, VisitState},
+    browser::{Showings, VisitId},
     forest::{ForestProjection, TreeSummary},
 };
 use std::collections::{HashMap, HashSet};
@@ -57,12 +57,6 @@ pub(super) fn site(forest: &ForestProjection, id: VisitId) -> &str {
     let host = url.host_str().unwrap_or(url.scheme());
     host.strip_prefix("www.").unwrap_or(host)
 }
-pub(super) fn drawn(forest: &ForestProjection, id: VisitId) -> bool {
-    !forest.is_settled(id)
-        && forest
-            .visit(id)
-            .is_some_and(|v| v.state == VisitState::Opened || forest.is_waiting(id))
-}
 pub(super) fn fold(facts: &Facts<'_>, tree: &TreeSummary, level: Level) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
     let mut of = HashMap::new();
@@ -72,7 +66,7 @@ pub(super) fn fold(facts: &Facts<'_>, tree: &TreeSummary, level: Level) -> Vec<I
             continue;
         }
         stack.extend(facts.forest.children(id).iter().rev());
-        if !drawn(facts.forest, id) {
+        if !facts.forest.is_drawn(id) {
             continue;
         }
         let notable = Some(id) == facts.forest.current()

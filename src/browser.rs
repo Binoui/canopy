@@ -6,6 +6,7 @@ mod bookmarks;
 mod history;
 mod moves;
 mod page_scale;
+pub mod policy;
 mod settle;
 pub use bookmarks::{Bookmark, BookmarkId, BookmarkToggle, ImportedBookmark};
 pub use history::{Arrival, ArrivalKind, LogOrder, Showings};
@@ -49,6 +50,13 @@ impl TreeId {
     pub fn root(self) -> VisitId {
         self.0
     }
+}
+
+/// Which trees a forest projection includes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ForestScope {
+    All,
+    Open,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -599,7 +607,7 @@ impl Browser {
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {
-        snapshot_on(&self.connection)
+        snapshot_on(&self.connection, ForestScope::All)
     }
 
     pub fn preview(&self, id: VisitId) -> Result<VisitPreview> {
@@ -633,7 +641,15 @@ impl Browser {
     }
 
     pub fn tree_states(&self) -> Result<Vec<TreeState>> {
-        tree_states_on(&self.connection)
+        tree_states_on(&self.connection, ForestScope::All)
+    }
+
+    /// Read visits and tree state together. Open scope starts at tab roots.
+    pub fn forest(&self, scope: ForestScope) -> Result<ForestProjection> {
+        let tx = self.connection.unchecked_transaction()?;
+        let forest = project_forest(&tx, scope)?;
+        tx.commit()?;
+        Ok(forest)
     }
 
     pub(crate) fn open_tab_rests(&self) -> Result<std::collections::HashMap<TreeId, VisitId>> {
@@ -806,10 +822,14 @@ impl Browser {
         )?)
     }
     pub fn visit(&self, id: VisitId) -> Result<Visit> {
-        self.snapshot()?
-            .visits
-            .into_iter()
-            .find(|visit| visit.id == id)
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {VISIT_COLUMNS} FROM visits v
+             LEFT JOIN origins o ON o.visit_id=v.id WHERE v.id=?1",
+        ))?;
+        let mut rows = statement.query([id.to_string()])?;
+        rows.next()?
+            .map(visit_from_row)
+            .transpose()?
             .context("This visit no longer exists.")
     }
 
@@ -987,6 +1007,9 @@ impl Browser {
                 if let Some(source) = source {
                     write_source(&transaction, id, &source)?;
                 }
+                if parent.is_none() && visibility == Visibility::Hidden {
+                    places::append_tab(&transaction, id, id, now)?;
+                }
                 id
             }
             Intent::Restore { visit } => {
@@ -1118,6 +1141,27 @@ impl Browser {
             self.set_scroll(document.visit, y)?;
         }
         Ok(())
+    }
+
+    /// Queue a link under the document that offered it, if that document is still current in its view.
+    pub fn queue_from_document(
+        &mut self,
+        navigation: &Navigation,
+        document: &Document,
+        url: Url,
+        link_text: &str,
+    ) -> Result<Option<VisitId>> {
+        if !navigation.valid(document) || !self.contains_visit(document.visit)? {
+            return Ok(None);
+        }
+
+        let source = SourceContext {
+            page_url: document.page_url.clone(),
+            citation_url: None,
+            link_text: link_text.to_owned(),
+            excerpt: String::new(),
+        };
+        self.queue_link(document.visit, url, source).map(Some)
     }
 
     pub fn queue_link(
@@ -1632,63 +1676,96 @@ fn record_selection(
     Ok(())
 }
 
-fn snapshot_on(connection: &Connection) -> Result<Snapshot> {
-    let mut statement = connection.prepare(
-            "SELECT v.id, v.parent_id, v.url, v.title, v.created_at, v.opened_at,
-                o.source_page_url, o.source_citation_url, o.source_link_text, o.source_excerpt, v.dismissed_at, v.branch_settled_at, v.later_at
-             FROM visits v LEFT JOIN origins o ON o.visit_id=v.id ORDER BY v.created_at, v.rowid",
-        )?;
+const VISIT_COLUMNS: &str = "v.id, v.parent_id, v.url, v.title, v.created_at, v.opened_at,
+    o.source_page_url, o.source_citation_url, o.source_link_text, o.source_excerpt,
+    v.dismissed_at, v.branch_settled_at, v.later_at";
+
+fn visit_from_row(row: &Row<'_>) -> Result<Visit> {
+    let opened_at: Option<i64> = row.get(5)?;
+    Ok(Visit {
+        dismissed_at: row.get(10)?,
+        branch_settled_at: row.get(11)?,
+        later_at: row.get(12)?,
+        id: row.get::<_, String>(0)?.parse()?,
+        parent: row
+            .get::<_, Option<String>>(1)?
+            .map(|id| id.parse())
+            .transpose()?,
+        url: web_url(&row.get::<_, String>(2)?)?,
+        title: row.get(3)?,
+        created_at: row.get(4)?,
+        opened_at,
+        state: if opened_at.is_some() {
+            VisitState::Opened
+        } else {
+            VisitState::Queued
+        },
+        source: source_from_row(row, 6)?,
+    })
+}
+
+const TAB_ROOTS: &str = "SELECT root_id, root_id FROM tree_state WHERE place='tab'";
+
+fn members_sql(roots: &str) -> String {
+    format!(
+        "WITH RECURSIVE members(root_id, visit_id) AS (
+             {roots}
+             UNION ALL
+             SELECT m.root_id, v.id FROM members m CROSS JOIN visits v ON v.parent_id=m.visit_id
+         )"
+    )
+}
+
+fn snapshot_on(connection: &Connection, scope: ForestScope) -> Result<Snapshot> {
+    let (members, visits_table) = match scope {
+        ForestScope::All => (String::new(), "visits v"),
+        ForestScope::Open => (
+            members_sql(TAB_ROOTS),
+            "members m CROSS JOIN visits v ON v.id=m.visit_id",
+        ),
+    };
+    let mut statement = connection.prepare_cached(&format!(
+        "{members} SELECT {VISIT_COLUMNS} FROM {visits_table}
+         LEFT JOIN origins o ON o.visit_id=v.id ORDER BY v.created_at, v.rowid",
+    ))?;
     let mut rows = statement.query([])?;
     let mut visits = Vec::new();
     while let Some(row) = rows.next()? {
-        let opened_at: Option<i64> = row.get(5)?;
-        visits.push(Visit {
-            dismissed_at: row.get(10)?,
-            branch_settled_at: row.get(11)?,
-            later_at: row.get(12)?,
-            id: row.get::<_, String>(0)?.parse()?,
-            parent: row
-                .get::<_, Option<String>>(1)?
-                .map(|id| id.parse())
-                .transpose()?,
-            url: web_url(&row.get::<_, String>(2)?)?,
-            title: row.get(3)?,
-            created_at: row.get(4)?,
-            opened_at,
-            state: if opened_at.is_some() {
-                VisitState::Opened
-            } else {
-                VisitState::Queued
-            },
-            source: source_from_row(row, 6)?,
-        });
+        visits.push(visit_from_row(row)?);
     }
-    let current = current_id_on(connection)?;
+    let mut current = current_id_on(connection)?;
+    if scope == ForestScope::Open {
+        current = current.filter(|id| visits.iter().any(|visit| visit.id == *id));
+    }
     Ok(Snapshot { visits, current })
 }
 
-fn tree_states_on(connection: &Connection) -> Result<Vec<TreeState>> {
-    let mut statement = connection.prepare(
-        format!(
-            "WITH RECURSIVE members(root_id, visit_id) AS (
-    SELECT id, id FROM visits WHERE parent_id IS NULL
-    UNION ALL
-    SELECT m.root_id, v.id FROM visits v JOIN members m ON v.parent_id=m.visit_id
-), activity(root_id, latest_event_at) AS (
-    SELECT m.root_id, MAX(e.at)
-    FROM members m LEFT JOIN visit_events e ON e.visit_id=m.visit_id
-    GROUP BY m.root_id
-)
-SELECT t.root_id, t.last_visit_id, t.name, t.place, t.position,
-       a.latest_event_at, t.pinned, t.placed_at
-FROM tree_state t
-JOIN visits r ON r.id=t.root_id
-LEFT JOIN activity a ON a.root_id=t.root_id
-ORDER BY {}",
-            places::ORDER.replace("root_id", "t.root_id")
-        )
-        .as_str(),
-    )?;
+fn tree_states_on(connection: &Connection, scope: ForestScope) -> Result<Vec<TreeState>> {
+    let (roots, trees) = match scope {
+        ForestScope::All => (
+            "SELECT id, id FROM visits WHERE parent_id IS NULL",
+            "tree_state t JOIN visits r ON r.id=t.root_id
+             LEFT JOIN activity a ON a.root_id=t.root_id",
+        ),
+        ForestScope::Open => (
+            TAB_ROOTS,
+            "activity a CROSS JOIN tree_state t ON t.root_id=a.root_id
+             JOIN visits r ON r.id=t.root_id",
+        ),
+    };
+    let members = members_sql(roots);
+    let order = places::ORDER.replace("root_id", "t.root_id");
+    let mut statement = connection.prepare_cached(&format!(
+        "{members}, activity(root_id, latest_event_at) AS (
+             SELECT m.root_id, MAX(e.at)
+             FROM members m LEFT JOIN visit_events e ON e.visit_id=m.visit_id
+             GROUP BY m.root_id
+         )
+         SELECT t.root_id, t.last_visit_id, t.name, t.place, t.position,
+                a.latest_event_at, t.pinned, t.placed_at
+         FROM {trees}
+         ORDER BY {order}",
+    ))?;
     let mut rows = statement.query([])?;
     let mut states = Vec::new();
     while let Some(row) = rows.next()? {
@@ -1717,10 +1794,14 @@ fn current_id_on(connection: &Connection) -> Result<Option<VisitId>> {
     id.map(|id| id.parse().map_err(Into::into)).transpose()
 }
 
-fn forest_on(connection: &Connection) -> Result<crate::forest::ForestProjection> {
-    crate::forest::ForestProjection::from_snapshot(
-        snapshot_on(connection)?,
-        tree_states_on(connection)?,
+fn forest_on(connection: &Connection) -> Result<ForestProjection> {
+    project_forest(connection, ForestScope::All)
+}
+
+fn project_forest(connection: &Connection, scope: ForestScope) -> Result<ForestProjection> {
+    ForestProjection::from_snapshot(
+        snapshot_on(connection, scope)?,
+        tree_states_on(connection, scope)?,
     )
 }
 
@@ -2593,9 +2674,15 @@ mod tests {
             .commit_load(&mut b, other, url("same"), Visibility::Hidden)
             .unwrap());
         assert_eq!(browser.snapshot().unwrap().current, before.current);
-        assert_eq!(browser.tree_states().unwrap(), targets);
         assert_eq!(events(&browser), arrivals);
         let document = b.current.clone().unwrap();
+        let states = browser.tree_states().unwrap();
+        let (added, existing) = states.split_last().unwrap();
+        assert_eq!(existing, targets);
+        assert_eq!(added.root, TreeId(document.visit));
+        assert_eq!(added.last_visit, document.visit);
+        assert_eq!(added.last_event_at, None);
+        assert!(added.place().is_tab());
         browser
             .title_for_document(&b, &document, "hidden title")
             .unwrap();
@@ -2764,6 +2851,182 @@ mod tests {
         assert!(b.committed(request).is_err());
         assert_eq!(b.snapshot().unwrap(), before);
         assert_eq!(b.tree_states().unwrap(), states);
+    }
+
+    #[test]
+    fn open_forest_matches_full_tabs_and_reads_only_their_visits() {
+        let mut b = memory();
+        let shelf = follow(&mut b, "shelf", NavigationTarget::Root);
+        let shelf_child = follow_child(&mut b, "shelf-child");
+        let open = follow(&mut b, "open", NavigationTarget::Root);
+        let open_child = follow_child(&mut b, "open-child");
+        let pinned = follow(&mut b, "pinned", NavigationTarget::Root);
+        b.place_tree(TreeId(pinned), Move::Pin(true)).unwrap();
+        b.place_tree(TreeId(shelf), Move::Shelf(Slot::End)).unwrap();
+
+        let full = b.forest(ForestScope::All).unwrap();
+        assert_eq!(b.forest(ForestScope::Open).unwrap().current(), Some(pinned));
+        assert_eq!(full.shelf()[0].id, TreeId(shelf));
+
+        let history = follow(&mut b, "history", NavigationTarget::Root);
+        let history_child = follow_child(&mut b, "history-child");
+        b.place_tree(TreeId(history), Move::History).unwrap();
+        let full = b.forest(ForestScope::All).unwrap();
+        let tabs = b.forest(ForestScope::Open).unwrap();
+        assert_eq!(full.current(), Some(history_child));
+        assert_eq!(tabs.current(), None);
+        assert_eq!(tabs.trees(), full.tabs());
+        assert_eq!(tabs.tabs()[0].id, TreeId(pinned));
+        assert_eq!(tabs.children(open), &[open_child]);
+        assert_eq!(tabs.visit(open_child), full.visit(open_child));
+        for id in [shelf, shelf_child, history, history_child] {
+            assert!(tabs.visit(id).is_none());
+        }
+
+        b.connection
+            .execute(
+                "UPDATE visits SET url='invalid' WHERE id=?1",
+                [history_child.to_string()],
+            )
+            .unwrap();
+        assert_eq!(b.forest(ForestScope::Open).unwrap(), tabs);
+        assert!(b.forest(ForestScope::All).is_err());
+    }
+
+    #[test]
+    fn visit_reads_one_row_with_the_snapshot_decoder() {
+        let mut b = memory();
+        let other = follow(&mut b, "other", NavigationTarget::Root);
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let child = b
+            .queue_link(
+                root,
+                url("later"),
+                SourceContext {
+                    page_url: url("root"),
+                    citation_url: None,
+                    link_text: "Later".into(),
+                    excerpt: "link context".into(),
+                },
+            )
+            .unwrap();
+        let snapshot = b.snapshot().unwrap();
+        for visit in snapshot.visits {
+            assert_eq!(b.visit(visit.id).unwrap(), visit);
+        }
+        let expected = b.visit(child).unwrap();
+        b.connection
+            .execute(
+                "UPDATE visits SET url='invalid' WHERE id=?1",
+                [other.to_string()],
+            )
+            .unwrap();
+        assert_eq!(b.visit(child).unwrap(), expected);
+        assert_eq!(
+            b.visit(other).unwrap_err().to_string(),
+            b.snapshot().unwrap_err().to_string()
+        );
+        assert_eq!(
+            b.visit(VisitId(Ulid::new())).unwrap_err().to_string(),
+            "This visit no longer exists."
+        );
+    }
+
+    #[test]
+    fn back_prefers_the_nearest_other_visit_in_the_open_tree() {
+        use policy::{back_target, BackEntry, BackTarget};
+
+        let mut b = memory();
+        let other_tree = follow(&mut b, "other", NavigationTarget::Root);
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let sibling = follow(&mut b, "repeated", NavigationTarget::ChildOf(root));
+        let parent = follow(&mut b, "parent", NavigationTarget::ChildOf(root));
+        let shown = follow_child(&mut b, "repeated");
+        let entry = |steps, visit| BackEntry { steps, visit };
+        let earlier = [
+            entry(1, shown),
+            entry(3, other_tree),
+            entry(5, sibling),
+            entry(6, root),
+        ];
+        let forest = forest_on(&b.connection).unwrap();
+        assert_eq!(
+            back_target(&forest, shown, &earlier),
+            BackTarget::Engine(earlier[2])
+        );
+        assert_eq!(
+            back_target(&forest, shown, &earlier[..2]),
+            BackTarget::Parent(parent)
+        );
+        assert_eq!(
+            back_target(&forest, root, &earlier[1..2]),
+            BackTarget::Boundary
+        );
+        assert_eq!(
+            back_target(&forest, VisitId(Ulid::new()), &earlier),
+            BackTarget::Boundary
+        );
+
+        b.place_tree(TreeId(root), Move::History).unwrap();
+        let forest = forest_on(&b.connection).unwrap();
+        assert_eq!(back_target(&forest, shown, &earlier), BackTarget::Boundary);
+    }
+
+    #[test]
+    fn startup_distinguishes_reload_ancestor_and_tree_landing() {
+        use policy::{startup_choice, StartupChoice, StartupPage};
+
+        let mut b = memory();
+        let choice = |page, notify_changed| StartupChoice {
+            page,
+            notify_changed,
+        };
+        assert_eq!(
+            startup_choice(&mut b).unwrap(),
+            choice(StartupPage::Reload, false)
+        );
+
+        let other = follow(&mut b, "other", NavigationTarget::Root);
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let branch = follow_child(&mut b, "branch");
+        let leaf = follow_child(&mut b, "leaf");
+        assert_eq!(
+            startup_choice(&mut b).unwrap(),
+            choice(StartupPage::Reload, false)
+        );
+
+        // A saved session can point into a branch put away by another window.
+        b.connection
+            .execute(
+                "UPDATE visits SET branch_settled_at=1 WHERE id=?1",
+                [branch.to_string()],
+            )
+            .unwrap();
+        assert_eq!(
+            startup_choice(&mut b).unwrap(),
+            choice(StartupPage::Show(root), false)
+        );
+        assert_eq!(b.current_id().unwrap(), Some(leaf));
+
+        assert_eq!(
+            b.place_tree(TreeId(root), Move::History).unwrap(),
+            Landing::Restore(other)
+        );
+        assert_eq!(
+            startup_choice(&mut b).unwrap(),
+            choice(StartupPage::Show(other), true)
+        );
+        assert_eq!(b.current_id().unwrap(), Some(leaf));
+
+        // Another window has put away the last open tree without landing this window.
+        let tx = b.connection.transaction().unwrap();
+        places::place_in(&tx, TreeId(other), Move::History, now_ms().unwrap()).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(
+            startup_choice(&mut b).unwrap(),
+            choice(StartupPage::Blank, true)
+        );
+        assert_eq!(b.current_id().unwrap(), None);
     }
 
     #[test]
@@ -3173,6 +3436,29 @@ mod tests {
     }
 
     #[test]
+    fn hidden_root_gets_a_tab_without_becoming_selected() {
+        let mut b = memory();
+        let shown = follow(&mut b, "shown", NavigationTarget::Root);
+        let arrivals = events(&b);
+
+        let mut hidden = Navigation::default();
+        let ticket = hidden.native_request(url("hidden"));
+        hidden.started(ticket);
+        assert!(b
+            .commit_load(&mut hidden, ticket, url("hidden"), Visibility::Hidden)
+            .unwrap());
+        let document = hidden.current.as_ref().unwrap();
+        let root = document.visit;
+
+        let forest = b.forest(ForestScope::All).unwrap();
+        let tab = forest.tree(TreeId(root)).unwrap();
+        assert_eq!(tab.last_visit, root);
+        assert!(tab.place.is_tab());
+        assert_eq!(forest.current(), Some(shown));
+        assert_eq!(events(&b), arrivals);
+    }
+
+    #[test]
     fn hidden_navigation_to_an_ancestor_creates_a_child() {
         let mut browser = memory();
         let root = follow(&mut browser, "root", NavigationTarget::Root);
@@ -3370,6 +3656,49 @@ mod tests {
             text: text.into(),
             kind,
         }
+    }
+
+    #[test]
+    fn later_uses_the_offering_document_and_rejects_stale_offers() {
+        let mut b = memory();
+        let parent = follow(&mut b, "parent", NavigationTarget::Root);
+        let mut offering = std::mem::take(&mut b.navigation);
+        let shown = follow(&mut b, "shown", NavigationTarget::Root);
+        let old = offering.current.clone().unwrap();
+        let source_url = url("parent#part");
+        offering.same_document(source_url.clone());
+        let document = offering.current.clone().unwrap();
+        let child = b
+            .queue_from_document(&offering, &document, url("later"), "Link text")
+            .unwrap()
+            .unwrap();
+
+        let queued = b.visit(child).unwrap();
+        assert_eq!(queued.parent, Some(parent));
+        assert_eq!(queued.state, VisitState::Queued);
+        assert_eq!(queued.title, "Link text");
+        assert_eq!(queued.source.unwrap().page_url, source_url);
+        assert_eq!(b.current_id().unwrap(), Some(shown));
+
+        let before = b.snapshot().unwrap();
+        assert_eq!(
+            b.queue_from_document(&offering, &old, url("stale"), "")
+                .unwrap(),
+            None
+        );
+        let other_navigation = Navigation::default();
+        assert_eq!(
+            b.queue_from_document(&other_navigation, &document, url("stale"), "")
+                .unwrap(),
+            None
+        );
+        offering.native_request(url("new-load"));
+        assert_eq!(
+            b.queue_from_document(&offering, &document, url("stale"), "")
+                .unwrap(),
+            None
+        );
+        assert_eq!(b.snapshot().unwrap(), before);
     }
 
     #[test]

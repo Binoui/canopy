@@ -23,31 +23,6 @@ pub(crate) struct Edge {
     pub from_bottom: bool,
 }
 
-pub(crate) fn short_name(forest: &ForestProjection, id: VisitId) -> String {
-    let v = forest.visit(id).unwrap();
-    let name = crate::naming::page_name(&v.title, &v.url);
-    v.parent.and_then(|id| forest.visit(id)).map_or_else(
-        || name.clone(),
-        |parent| distinct_name(&name, &crate::naming::page_name(&parent.title, &parent.url)),
-    )
-}
-
-pub(crate) fn distinct_name(name: &str, related: &str) -> String {
-    for sep in [" · ", " - ", " | ", " — ", " – ", " : "] {
-        let pieces: Vec<_> = name.split(sep).collect();
-        let parent_pieces: Vec<_> = related.split(sep).collect();
-        let unique: Vec<_> = pieces
-            .iter()
-            .filter(|p| !parent_pieces.contains(p))
-            .copied()
-            .collect();
-        if !unique.is_empty() && unique.len() < pieces.len() {
-            return unique.join(sep);
-        }
-    }
-    name.to_owned()
-}
-
 pub(crate) fn edge_kind(forest: &ForestProjection, id: VisitId) -> EdgeKind {
     if forest.is_waiting(id) {
         EdgeKind::Pending

@@ -127,7 +127,7 @@ impl State {
                 }
             }
             Input::Go(id) => {
-                if items::drawn(&frame.forest, id)
+                if frame.forest.is_drawn(id)
                     && frame
                         .forest
                         .tree_of(id)

@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+pub mod waiting;
+
 use anyhow::{bail, Context, Result};
 
 use crate::{
@@ -218,6 +220,14 @@ impl ForestProjection {
         self.nodes.get(&id).and_then(Node::dot)
     }
 
+    /// Whether a map draws this page as opened or waiting.
+    pub fn is_drawn(&self, id: VisitId) -> bool {
+        !self.is_settled(id)
+            && self
+                .visit(id)
+                .is_some_and(|visit| visit.state == VisitState::Opened || self.is_waiting(id))
+    }
+
     pub fn is_waiting(&self, id: VisitId) -> bool {
         matches!(self.dot(id), Some(Dot::Queued { .. }))
     }
@@ -325,6 +335,50 @@ impl ForestProjection {
     }
 }
 
+/// The page a tree shows when it is opened: the page being read if it is in that tree,
+/// else the page the tree was left on.
+pub fn resting_visit<'a>(
+    forest: &'a ForestProjection,
+    tree: &TreeSummary,
+    reading: Option<VisitId>,
+) -> &'a Visit {
+    let id = reading
+        .filter(|&id| forest.tree_of(id) == Some(tree.id))
+        .unwrap_or(tree.last_visit);
+    forest.visit(id).unwrap()
+}
+
+/// The page whose icon stands for a tree: the site holding most of the tree's read pages
+/// (searches left out), its newest page, or `rest` itself when `rest` is on that site.
+pub fn site_icon<'a>(forest: &'a ForestProjection, root: &'a Visit, rest: &'a Visit) -> &'a Visit {
+    let rest_host = crate::naming::site_key(&rest.url);
+    let recency = |page: &Visit| (page.opened_at.unwrap_or(page.created_at), page.created_at);
+    let mut sites = HashMap::new();
+    let mut stack = vec![root.id];
+    while let Some(id) = stack.pop() {
+        stack.extend(forest.children(id).iter().copied());
+        let page = forest.visit(id).unwrap();
+        if page.state != VisitState::Opened || crate::naming::search_query(&page.url).is_some() {
+            continue;
+        }
+        let (count, newest) = sites
+            .entry(crate::naming::site_key(&page.url))
+            .or_insert((0, page));
+        *count += 1;
+        if recency(page) > recency(newest) {
+            *newest = page;
+        }
+    }
+    match sites
+        .into_iter()
+        .max_by_key(|&(host, (count, newest))| (count, host == rest_host, recency(newest), host))
+    {
+        Some((host, _)) if host == rest_host => rest,
+        Some((_, (_, newest))) => newest,
+        None => root,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,6 +399,50 @@ mod tests {
             state,
             source: None,
         }
+    }
+
+    #[test]
+    fn resting_page_and_icon_follow_the_tab() {
+        let root = visit(None, 1, VisitState::Opened);
+        let root_id = root.id;
+        let mut same_site = visit(Some(root_id), 2, VisitState::Opened);
+        same_site.url = Url::parse("https://www.example.org/child").unwrap();
+        let same_site_id = same_site.id;
+        let mut other_site = visit(Some(root_id), 3, VisitState::Opened);
+        other_site.url = Url::parse("https://example.net/child").unwrap();
+        let other_site_id = other_site.id;
+        let outside = visit(None, 4, VisitState::Opened);
+        let outside_id = outside.id;
+        let forest = ForestProjection::from_snapshot(
+            Snapshot {
+                visits: vec![root, same_site, other_site, outside],
+                current: Some(outside_id),
+            },
+            [(root_id, other_site_id), (outside_id, outside_id)]
+                .into_iter()
+                .enumerate()
+                .map(|(position, (root, last_visit))| TreeState {
+                    last_event_at: None,
+                    root: TreeId(root),
+                    last_visit,
+                    name: None,
+                    spot: crate::browser::Spot::Tab {
+                        pinned: false,
+                        position: position as u32,
+                    },
+                })
+                .collect(),
+        )
+        .unwrap();
+
+        let tab = forest.tree(TreeId(root_id)).unwrap();
+        let root = forest.visit(root_id).unwrap();
+        let rest = resting_visit(&forest, tab, Some(outside_id));
+        assert_eq!(rest.id, other_site_id);
+        assert_eq!(site_icon(&forest, root, rest).id, same_site_id);
+        let rest = resting_visit(&forest, tab, Some(root_id));
+        assert_eq!(rest.id, root_id);
+        assert_eq!(site_icon(&forest, root, rest).id, root_id);
     }
 
     #[test]
@@ -386,6 +484,16 @@ mod tests {
         assert_eq!(forest.dot(kept_id), Some(Dot::Kept { since: 7 }));
         for id in [root_id, hidden_id, dismissed_id] {
             assert_eq!(forest.dot(id), None);
+        }
+        for id in [root_id, queued_id, kept_id] {
+            assert!(forest.is_drawn(id));
+        }
+        for id in [
+            hidden_id,
+            dismissed_id,
+            Ulid::new().to_string().parse().unwrap(),
+        ] {
+            assert!(!forest.is_drawn(id));
         }
         assert!(forest.is_waiting(queued_id));
         assert!(!forest.is_waiting(kept_id));

@@ -9,7 +9,8 @@ use crate::{
     pages::{Pages, RestImage, RestKey},
 };
 
-use super::{column::ColumnTree, tabs::resting_visit, view, ChromeFrame};
+use super::{column::ColumnTree, view, ChromeFrame};
+use crate::forest::resting_visit;
 
 #[derive(Clone, Copy)]
 pub(super) struct Watch {

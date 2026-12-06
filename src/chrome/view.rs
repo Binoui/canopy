@@ -11,16 +11,14 @@ use serde_json::{json, Value};
 use super::{
     column::ColumnTree,
     days::{Calendar, Civil, LocalCalendar},
-    graph,
     palette::{Group, PaletteItem},
     start,
     strip::{Previous, Strip},
-    waiting::WaitState,
     ChromeFrame, PageFile,
 };
 use crate::{
     browser::{Capture, CaptureKind, ThemeMode, Visit, VisitId, VisitPreview, VisitState},
-    forest::{Dot, ForestProjection},
+    forest::{waiting::WaitState, Dot, ForestProjection},
     shortcuts::{CommandId, Presentation},
     window_layout::{LayoutStamp, Rect, WindowLayout},
 };
@@ -280,7 +278,7 @@ fn page_face_with_dot(frame: &ChromeFrame, visit: &Visit, dot: Option<Dot>) -> V
     };
     json!({
         "title": visit.label(),
-        "shortName": graph::short_name(&frame.forest, page),
+        "shortName": crate::naming::short_name(&frame.forest, page),
         "site": site_line(visit),
         "url": visit.url.as_str(),
         "state": state,
@@ -467,7 +465,7 @@ pub(super) fn visit_value(
         "parent": visit.parent.map(|id| id.to_string()),
         "url": visit.url.as_str(),
         "label": visit.label(),
-        "shortName": graph::short_name(forest, visit.id),
+        "shortName": crate::naming::short_name(forest, visit.id),
         "name": format!("{}{}", visit.label(), a11y_state),
         "site": site_line(visit),
         "dot": dot_name,
@@ -673,10 +671,7 @@ pub(crate) fn site_line(visit: &Visit) -> String {
     }
 }
 
-pub(super) fn short_host(url: &url::Url) -> &str {
-    let host = url.host_str().unwrap_or_default();
-    host.strip_prefix("www.").unwrap_or(host)
-}
+pub(super) use crate::naming::site_key as short_host;
 
 pub(super) fn plural(count: usize, noun: &str) -> String {
     if count == 1 {
