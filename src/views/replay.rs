@@ -256,8 +256,9 @@ impl Phone {
     }
 
     fn back(&mut self) -> Update {
-        let history = self.shown.and_then(|view| self.history(view));
-        self.send(Input::Back { history })
+        let view = self.shown.expect("a shown view");
+        let history = self.history(view);
+        self.send(Input::Back { view, history })
     }
 
     fn later(&mut self, page: &str, link: &str, text: &str) -> VisitId {
@@ -2153,5 +2154,31 @@ fn the_first_history_change_of_any_kind_spends_the_press() {
         .history_replace(view, "https://m.youtube.com/?tab=shorts");
     phone.at(10_200).history_push(view, SHORT);
 
+    assert_eq!(phone.rows(), committed);
+}
+
+#[test]
+fn back_taken_from_a_view_no_longer_shown_does_nothing() {
+    let (a, a2, b) = (
+        "https://example.org/a",
+        "https://example.org/a2",
+        "https://other.example/b",
+    );
+    let mut phone = Phone::new();
+    let first = phone.type_address(a, AddressScope::NewTree);
+    phone.load(first, a);
+    phone.tap(first, a2);
+    let history = phone.history(first);
+    let second = phone.type_address(b, AddressScope::NewTree);
+    phone.load(second, b);
+    let committed = phone.rows();
+
+    // Back was pressed on the first tree before the second one was shown.
+    let update = phone.send(Input::Back {
+        view: first,
+        history,
+    });
+
+    assert_eq!(update, Update::default());
     assert_eq!(phone.rows(), committed);
 }

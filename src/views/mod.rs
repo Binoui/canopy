@@ -111,9 +111,10 @@ pub enum Input {
     OpenPage(VisitId),
     /// An island: the tree opens on its resting page.
     OpenTree(TreeId),
-    /// System Back on a page, with the shown view's list as the engine reports it now.
-    /// `None` when the list is empty.
+    /// System Back on the page `view` showed, with its list as the engine reported it then.
+    /// `None` when the list is empty. Nothing happens once another view is shown.
     Back {
+        view: ViewKey,
         history: Option<EngineHistory>,
     },
     /// A long-press on a link in `from`.
@@ -393,7 +394,7 @@ impl Views {
             Input::Next { expected } => self.next(expected, &mut update)?,
             Input::OpenPage(page) => self.open(page, &mut update)?,
             Input::OpenTree(tree) => self.open_tree(tree, &mut update)?,
-            Input::Back { history } => self.back(history, &mut update)?,
+            Input::Back { view, history } => self.back(view, history, &mut update)?,
             Input::OfferLink { from, url, text } => self.offer_link(from, url, text, &mut update),
             Input::ChooseLink { offer, choice } => self.choose_link(offer, choice, &mut update)?,
             Input::UndoLater(page) => self.undo_later(page)?,
@@ -533,10 +534,15 @@ impl Views {
         Ok(())
     }
 
-    fn back(&mut self, history: Option<EngineHistory>, update: &mut Update) -> Result<(), Error> {
-        let Some(key) = self.shown else {
+    fn back(
+        &mut self,
+        key: ViewKey,
+        history: Option<EngineHistory>,
+        update: &mut Update,
+    ) -> Result<(), Error> {
+        if self.shown != Some(key) {
             return Ok(());
-        };
+        }
         let forest = self.forest()?;
         let view = self.views.get_mut(&key).expect("the shown view is live");
         match &history {

@@ -150,7 +150,9 @@ pub enum BrowserInput {
     OpenTree {
         tree: TreeId,
     },
+    /// System Back, with the view shown when it was pressed and that view's list.
     Back {
+        view: ViewKey,
         history: EngineHistory,
     },
     OfferLink {
@@ -334,13 +336,17 @@ impl DocumentKey {
 }
 
 impl EngineHistory {
-    fn parse(self) -> Option<views::EngineHistory> {
+    /// `Some(None)` for the empty list, `None` for a list that cannot be read.
+    fn parse(self) -> Option<Option<views::EngineHistory>> {
         let Self { entries, index } = self;
+        if entries.is_empty() && index == -1 {
+            return Some(None);
+        }
         let entries = entries
             .iter()
             .map(|entry| Url::parse(entry).ok())
             .collect::<Option<Vec<_>>>()?;
-        views::EngineHistory::new(entries, usize::try_from(index).ok()?)
+        views::EngineHistory::new(entries, usize::try_from(index).ok()?).map(Some)
     }
 }
 
@@ -360,9 +366,15 @@ impl BrowserInput {
             },
             Self::OpenPage { page } => views::Input::OpenPage(page.parse()?),
             Self::OpenTree { tree } => views::Input::OpenTree(tree.parse()?),
-            Self::Back { history } => views::Input::Back {
-                history: history.parse(),
-            },
+            Self::Back { view, history } => {
+                let Some(history) = history.parse() else {
+                    return Ok(None);
+                };
+                views::Input::Back {
+                    view: view.into(),
+                    history,
+                }
+            }
             Self::OfferLink { from, url, text } => {
                 let from = from.parse()?;
                 let Some(url) = web(&url) else {
@@ -423,7 +435,7 @@ impl Observation {
             Self::Started { url } => views::Observation::Started { url: web(url)? },
             Self::HistoryChanged { url, history } => views::Observation::HistoryChanged {
                 url: web(url)?,
-                history: history.parse()?,
+                history: history.parse().flatten()?,
             },
             Self::Title { url, title } => views::Observation::Title {
                 url: web(url)?,
@@ -740,6 +752,7 @@ mod tests {
         }
         let back = browser
             .send(BrowserInput::Back {
+                view,
                 history: EngineHistory {
                     entries: vec![example.clone()],
                     index: 0,
@@ -874,6 +887,7 @@ mod review {
 
         let malformed = browser
             .send(BrowserInput::Back {
+                view: *view,
                 history: EngineHistory {
                     index: i32::MAX,
                     ..valid
@@ -883,6 +897,7 @@ mod review {
         assert_eq!(malformed, Update::default());
         let empty = browser
             .send(BrowserInput::Back {
+                view: *view,
                 history: EngineHistory {
                     entries: Vec::new(),
                     index: -1,
