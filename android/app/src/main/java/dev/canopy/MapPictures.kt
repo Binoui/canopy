@@ -33,6 +33,8 @@ internal class MapPictures(filesDir: File, private val scope: CoroutineScope) {
         override fun sizeOf(key: Asset, value: Bitmap): Int = value.byteCount
     }
 
+    fun cachedPage(page: PageId): Bitmap? = memory.get(Asset(Kind.PAGE, page.ulid))
+
     fun savePage(page: PageId, bitmap: Bitmap) = save(Asset(Kind.PAGE, page.ulid), bitmap)
 
     fun saveIcon(site: String, bitmap: Bitmap) = save(Asset(Kind.ICON, site), bitmap)

@@ -20,8 +20,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,6 +88,7 @@ internal fun FlowBoard(
     onPan: (Offset) -> Unit,
     open: (PageId) -> Unit,
     modifier: Modifier = Modifier,
+    cardModifier: (FlowCard) -> Modifier = { Modifier },
 ) {
     val map = placement.layout
     val colors = MaterialTheme.colorScheme
@@ -102,10 +105,11 @@ internal fun FlowBoard(
         }
     }
 
+    val panBy by rememberUpdatedState(onPan)
     Box(modifier.fillMaxSize().pointerInput(map.tree) {
         detectDragGestures { change, amount ->
             change.consume()
-            onPan(amount / density)
+            panBy(amount / density)
         }
     }) {
         Canvas(Modifier.fillMaxSize()) {
@@ -135,7 +139,7 @@ internal fun FlowBoard(
             }
             Surface(
                 onClick = { open(card.visit) },
-                modifier = Modifier.offset(top.x.dp, top.y.dp).size(width, height + 22.dp),
+                modifier = Modifier.offset(top.x.dp, top.y.dp).size(width, height + 22.dp).then(cardModifier(card)),
                 color = if (card.onPath) colors.primaryContainer else colors.surfaceContainerHigh,
                 shape = RoundedCornerShape(9.dp),
                 border = if (card.here) androidx.compose.foundation.BorderStroke(2.dp, colors.primary) else null,
@@ -178,10 +182,11 @@ internal fun IslandsBoard(
     modifier: Modifier = Modifier,
 ) {
     val width = (room.width / if (room.width >= 380.0) 3 else 2).toFloat().coerceAtMost(146f)
+    val panBy by rememberUpdatedState(onPan)
     Box(modifier.fillMaxSize().pointerInput(Unit) {
         detectDragGestures { change, amount ->
             change.consume()
-            onPan(amount.y / density)
+            panBy(amount.y / density)
         }
     }) {
         for (island in layout.islands) key(island.tree) {
