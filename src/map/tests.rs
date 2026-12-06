@@ -1,10 +1,11 @@
-use crate::browser::{Snapshot, Spot, TreeState, Visit, VisitState};
+use std::time::{Duration, Instant};
+
 use ulid::Ulid;
 use url::Url;
 
-use super::{flow, Point, Rect, Room};
+use super::{flow, islands, Islands, Point, Rect, Room};
 use crate::{
-    browser::{TreeId, VisitId},
+    browser::{Snapshot, Spot, TreeId, TreeState, Visit, VisitId, VisitState},
     forest::{Dot, ForestProjection},
 };
 
@@ -225,4 +226,174 @@ fn flow_omits_the_settled_branch_and_dismissed_waiting_page() {
     assert_eq!(map.cards[1].parent, Some(id(1)));
     assert!(map.cards.iter().all(|card| !card.here && !card.on_path));
     assert_eq!(map.width, 92.0);
+}
+
+#[test]
+fn islands_keep_tab_order_and_center_partial_rows_at_both_widths() {
+    let order = [2, 1, 4, 3, 5];
+    let forest = forest(
+        (1..=5).map(|n| page(n, None)).collect(),
+        order.map(|n| tab(n, n)).to_vec(),
+    );
+    let centers = |width| {
+        let map = islands(
+            &forest,
+            None,
+            Room {
+                width,
+                height: 100.0,
+            },
+        );
+        assert_eq!(
+            map.islands
+                .iter()
+                .map(|island| island.tree.root())
+                .collect::<Vec<_>>(),
+            order.map(id),
+        );
+        (
+            map.islands
+                .iter()
+                .map(|island| (island.center.x, island.center.y))
+                .collect::<Vec<_>>(),
+            map.height,
+        )
+    };
+    assert_eq!(
+        centers(379.0),
+        (
+            vec![
+                (94.75, 56.0),
+                (284.25, 56.0),
+                (94.75, 202.0),
+                (284.25, 202.0),
+                (189.5, 348.0)
+            ],
+            446.0
+        )
+    );
+    assert_eq!(
+        centers(384.0),
+        (
+            vec![
+                (64.0, 56.0),
+                (192.0, 56.0),
+                (320.0, 56.0),
+                (128.0, 202.0),
+                (256.0, 202.0)
+            ],
+            300.0
+        )
+    );
+    assert_eq!(centers(380.0).0[2].1, 56.0);
+}
+
+#[test]
+fn islands_use_the_open_trees_resting_pages_icons_and_visible_counts() {
+    let mut root = page(1, None);
+    root.url = Url::parse("https://search.example/search?q=trees").unwrap();
+    let mut dismissed = queued(page(5, Some(1)));
+    dismissed.dismissed_at = Some(12);
+    let mut settled = page(6, Some(1));
+    settled.branch_settled_at = Some(12);
+    let mut kept = page(7, Some(1));
+    kept.later_at = Some(13);
+    let mut main = tab(1, 2);
+    main.name = Some("Tree notes".to_owned());
+    let mut shelved = tab(8, 8);
+    shelved.spot = Spot::Shelf {
+        position: 0,
+        saved_at: 20,
+    };
+    let mut closed = tab(9, 9);
+    closed.spot = Spot::History { settled_at: 22 };
+    let forest = forest(
+        vec![
+            root,
+            page(2, Some(1)),
+            page(3, None),
+            queued(page(4, Some(1))),
+            dismissed,
+            settled,
+            kept,
+            page(8, None),
+            page(9, None),
+        ],
+        vec![main, tab(3, 3), shelved, closed],
+    );
+    let map = islands(&forest, Some(id(7)), ROOM);
+    let [main, other] = map.islands.as_slice() else {
+        panic!("one island per open tree");
+    };
+    assert_eq!(main.tree, TreeId(id(1)));
+    assert_eq!(main.title, "Tree notes");
+    assert_eq!(main.icon_site, "example.org");
+    assert_eq!((main.resting_page, main.here), (id(7), true));
+    assert_eq!((other.resting_page, other.here), (id(3), false));
+    assert_eq!((main.page_count, main.waiting_count), (4, 2));
+    assert_eq!(main.pages.len(), 3);
+    assert_eq!(main.pages[0].dot, None);
+    assert_eq!(main.pages[1].dot, Some(Dot::Queued { since: 4 }));
+    assert_eq!(main.pages[2].dot, Some(Dot::Kept { since: 13 }));
+    assert!(main.pages[0].offset.x.abs() < 1e-10);
+    assert_eq!(main.pages[0].offset.y, -40.0);
+    assert!(main.pages[1].offset.x > 0.0);
+    assert!(main.pages[2].offset.x < 0.0);
+    assert_eq!(islands(&forest, None, ROOM).islands[0].resting_page, id(2));
+    assert!(flow(&forest, TreeId(id(8)), None, ROOM).cards.is_empty());
+}
+
+#[test]
+fn empty_forest_and_unmeasured_rooms_have_empty_maps() {
+    let empty = forest(vec![], vec![]);
+    let tree = TreeId(id(1));
+    assert_eq!(islands(&empty, None, ROOM), Islands::default());
+    let map = flow(&empty, tree, Some(id(1)), ROOM);
+    assert!(map.cards.is_empty() && map.edges.is_empty());
+
+    let populated = forest(vec![page(1, None)], vec![tab(1, 1)]);
+    for room in [
+        Room { width: 0.0, ..ROOM },
+        Room {
+            height: f64::NAN,
+            ..ROOM
+        },
+    ] {
+        assert_eq!(islands(&populated, None, room), Islands::default());
+        assert_eq!(flow(&populated, tree, None, room), map);
+    }
+}
+
+#[test]
+fn both_layouts_finish_a_deep_and_wide_tree_within_the_time_bound() {
+    const HALF: u32 = 6_000;
+    const BUDGET: Duration = Duration::from_secs(2);
+    let forest = forest(
+        std::iter::once(page(1, None))
+            .chain((2..=HALF).map(|n| page(n, Some(n - 1))))
+            .chain((HALF + 1..=2 * HALF).map(|n| page(n, Some(1))))
+            .collect(),
+        vec![tab(1, HALF)],
+    );
+    let tree = TreeId(id(1));
+    let start = Instant::now();
+    let map = flow(&forest, tree, Some(id(HALF)), ROOM);
+    let elapsed = start.elapsed();
+    assert!(elapsed < BUDGET, "Flow took {elapsed:?}");
+    assert_eq!(map.cards.len(), (2 * HALF) as usize);
+    assert_eq!(map.edges.len(), (2 * HALF - 1) as usize);
+    assert!(map.cards[HALF as usize - 1].here);
+    assert_eq!(
+        map.cards[HALF as usize - 1].rect.origin.y,
+        28.0 + 5_999.0 * 180.0
+    );
+    assert_eq!(map.cards.last().unwrap().visit, id(2 * HALF));
+
+    let start = Instant::now();
+    let map = islands(&forest, Some(id(HALF)), ROOM);
+    let elapsed = start.elapsed();
+    assert!(elapsed < BUDGET, "Islands took {elapsed:?}");
+    assert_eq!(map.islands.len(), 1);
+    assert_eq!(map.islands[0].page_count, (2 * HALF) as usize);
+    assert_eq!(map.islands[0].pages.len(), 8);
 }
