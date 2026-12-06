@@ -22,7 +22,12 @@
 //! only the history notice at that exact address commits it. A start no attempt announced
 //! is a reload, a traversal or a form post of the page. When a start could belong to more
 //! than one attempt, or to none of those, the view writes nothing for that document.
+//!
+//! A view whose engine has AndroidX's navigation listener takes the listener path instead
+//! (`listener`): each navigation arrives as one object, so its document is attributed
+//! exactly. Both paths share the slots, the in-page rule and every store write.
 
+mod listener;
 mod maps;
 mod view;
 
@@ -40,7 +45,7 @@ use crate::{
     forest::{self, waiting::Waiting, ForestProjection, TreeSummary},
     naming,
 };
-use view::{Attempt, Committing, Kind, Owner, Screen, Step, View};
+use view::{Attempt, Committing, Kind, Owner, Path, Screen, Step, View};
 
 const LIVE_LIMIT: usize = 2;
 
@@ -189,6 +194,54 @@ pub enum Observation {
     Failed { url: Url },
     /// Where the page is scrolled, in CSS pixels, reported when the view is hidden.
     Scrolled { url: Url, y: i64 },
+    /// The host registered AndroidX's navigation listener on this view, before it ran the
+    /// view's first issue. The listener's events then stand for `Requested`, `Started`,
+    /// `HistoryChanged` and `Failed`, which the driver ignores for this view.
+    Listening,
+    /// `onNavigationStarted`. `navigation` names the listener's `Navigation` object.
+    NavigationStarted {
+        navigation: u64,
+        url: Url,
+        flags: NavigationFlags,
+    },
+    /// `onNavigationRedirected`, with the address the navigation goes to now.
+    NavigationRedirected { navigation: u64, url: Url },
+    /// `onNavigationCompleted`, with the list the host read when it fired. `None` when the
+    /// host could not read it.
+    NavigationCompleted {
+        navigation: u64,
+        url: Url,
+        flags: NavigationFlags,
+        end: NavigationEnd,
+        history: Option<EngineHistory>,
+    },
+}
+
+/// What a navigation the listener reports says about itself.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct NavigationFlags {
+    /// It stays in the document on screen: a fragment, `pushState` or `replaceState`.
+    pub same_document: bool,
+    pub reload: bool,
+    /// It goes to another entry of the back-forward list.
+    pub history: bool,
+    /// The page began it, through a link, a script or a form, not the app.
+    pub initiated_by_page: bool,
+}
+
+/// How a navigation ended. `page` names the listener's `Page` object for the document it
+/// committed into, the same for every navigation inside that document.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NavigationEnd {
+    Committed {
+        page: Option<u64>,
+    },
+    /// The engine committed its error page.
+    ErrorPage {
+        page: Option<u64>,
+    },
+    /// It ended with no commit: another navigation replaced it, or it was a download.
+    NotCommitted,
 }
 
 /// What the host does after an input, in order: engine effects, chrome effects, then the
@@ -558,7 +611,7 @@ impl Views {
         self.issue(key, Kind::Load(ticket), Operation::LoadUrl(url), update);
         self.views
             .get_mut(&key)
-            .and_then(|view| view.attempt.as_mut())
+            .and_then(View::newest_issued)
             .expect("just issued")
             .forget_earlier = forget_earlier;
         Ok(())
@@ -698,10 +751,7 @@ impl Views {
                 self.load(Some(key), update, |browser, navigation| {
                     browser.restore(navigation, parent)
                 })?;
-                let attempt = self
-                    .views
-                    .get_mut(&key)
-                    .and_then(|view| view.attempt.as_mut());
+                let attempt = self.views.get_mut(&key).and_then(View::newest_issued);
                 attempt.expect("Back just issued a load").forget_earlier = true;
             }
             BackTarget::Boundary => update.chrome.push(ChromeEffect::ShowIslands),
@@ -829,29 +879,8 @@ impl Views {
     }
 
     fn issued(&mut self, key: ViewKey, issue: u64, accepted: bool) {
-        let Some(view) = self.views.get_mut(&key) else {
-            return;
-        };
-        if view
-            .attempt
-            .as_ref()
-            .is_some_and(|attempt| attempt.id == issue)
-        {
-            if accepted {
-                view.attempt.as_mut().expect("matched").acked = true;
-            } else if let Some(ticket) = view.attempt.take().and_then(|attempt| attempt.ticket()) {
-                view.navigation.failed(ticket);
-            }
-        } else if let Some(at) = view
-            .superseded
-            .iter()
-            .position(|attempt| attempt.id == issue)
-        {
-            if accepted {
-                view.superseded[at].acked = true;
-            } else {
-                view.superseded.remove(at);
-            }
+        if let Some(view) = self.views.get_mut(&key) {
+            view.acknowledged(issue, accepted);
         }
     }
 
@@ -867,21 +896,22 @@ impl Views {
         };
         match observation {
             Observation::Press => view.press_at_ms = Some(at_ms),
-            Observation::Requested {
-                url,
-                redirect: false,
-            } => {
-                self.serial += 1;
-                view.announced(Attempt::page(self.serial, url));
+            Observation::Requested { url, redirect } => {
+                if let Path::Classic(classic) = &mut view.path {
+                    if redirect {
+                        classic.redirected(url);
+                    } else {
+                        self.serial += 1;
+                        classic.announced(Attempt::page(self.serial, url), &mut view.navigation);
+                    }
+                }
             }
-            Observation::Requested {
-                url,
-                redirect: true,
-            } => view.redirected(url),
             Observation::FormPost => view.form_post = true,
             Observation::Started { url } => view.started(url),
             Observation::HistoryChanged { url, history } => {
-                self.history_changed(key, at_ms, url, &history, update)?;
+                if matches!(view.path, Path::Classic(_)) {
+                    self.history_changed(key, at_ms, url, &history, update)?;
+                }
             }
             Observation::Title { url, title } => match &mut view.screen {
                 Screen::Committing(committing) if committing.url == url && !committing.failed => {
@@ -930,6 +960,24 @@ impl Views {
                         .scroll_for_document(&view.navigation, document, y)?;
                 }
             }
+            Observation::Listening => view.listen(),
+            Observation::NavigationStarted {
+                navigation,
+                url,
+                flags,
+            } => self.navigation_started(key, navigation, &url, flags),
+            Observation::NavigationRedirected { navigation, url } => {
+                self.navigation_redirected(key, navigation, url);
+            }
+            Observation::NavigationCompleted {
+                navigation,
+                url,
+                flags,
+                end,
+                history,
+            } => {
+                self.navigation_completed(key, at_ms, navigation, url, flags, end, history, update)?
+            }
         }
         Ok(())
     }
@@ -947,7 +995,6 @@ impl Views {
             return Ok(());
         }
         let forest = self.forest()?;
-        let shown = self.shown == Some(key);
         let view = self.views.get_mut(&key).expect("observed views are live");
         let step = view.slots.follow(history);
         if web_url(url.as_str()).is_err() {
@@ -965,9 +1012,40 @@ impl Views {
         if !matches!(view.screen, Screen::Page) {
             return Ok(());
         }
-        let Some(document) = view.navigation.current.clone() else {
+        let Some(document) = view.navigation.current.as_ref() else {
             return Ok(());
         };
+        let Path::Classic(classic) = &mut view.path else {
+            return Ok(());
+        };
+        let ended = classic
+            .attempt
+            .take_if(|attempt| attempt.ends_in_page(&url, history.index(), &document.page_url));
+        self.in_page(key, at_ms, url, step, ended, &forest, update)
+    }
+
+    /// A change of address inside the recorded document on screen, once the slots followed
+    /// it: the end of a load or traversal the driver issued that stayed in the document
+    /// (`ended`), a route the last press made, a move to an entry another page of the tree
+    /// owns, or a new address for the page.
+    #[allow(clippy::too_many_arguments)]
+    fn in_page(
+        &mut self,
+        key: ViewKey,
+        at_ms: u64,
+        url: Url,
+        step: Step,
+        ended: Option<Attempt>,
+        forest: &ForestProjection,
+        update: &mut Update,
+    ) -> Result<(), Error> {
+        let shown = self.shown == Some(key);
+        let view = self.views.get_mut(&key).expect("a live view");
+        let document = view
+            .navigation
+            .current
+            .clone()
+            .expect("the document on screen is recorded");
         let pressed = match step {
             Step::Same => None,
             _ => view.press_at_ms.take(),
@@ -976,10 +1054,7 @@ impl Views {
             Step::Same => None,
             _ => view.added_in_page_at_ms.take(),
         };
-        if let Some(attempt) = view
-            .attempt
-            .take_if(|attempt| attempt.ends_in_page(&url, history.index(), &document.page_url))
-        {
+        if let Some(attempt) = ended {
             match attempt.kind {
                 Kind::Traverse {
                     ticket: Some(ticket),
@@ -1013,10 +1088,10 @@ impl Views {
                     pressed.filter(|&pressed| elapsed(pressed) <= policy::ROUTE_AFTER_PRESS);
             }
             let target = match step {
-                Step::Moved => match view.slots.current().filter(|&visit| {
-                    visit != document.visit
-                        && policy::same_open_tree(&forest, document.visit, visit)
-                }) {
+                Step::Moved => match view
+                    .bound_page(forest)
+                    .filter(|&visit| visit != document.visit)
+                {
                     Some(visit) => {
                         self.browser.restore(&mut view.navigation, visit)?;
                         let ticket = view.navigation.pending_ticket();
@@ -1089,11 +1164,8 @@ impl Views {
                     .then(|| (view.navigation.native_request(url.clone()), false)),
             },
             Owner::Unannounced { form_post } => match view.navigation.current.as_ref() {
-                Some(document) if !view.issued_pending() => {
-                    let bound = view.slots.current().filter(|&visit| {
-                        !form_post && policy::same_open_tree(forest, document.visit, visit)
-                    });
-                    if let Some(visit) = bound {
+                Some(_) if !view.issued_pending() => {
+                    if let Some(visit) = view.bound_page(forest).filter(|_| !form_post) {
                         self.browser.restore(&mut view.navigation, visit)?;
                         view.navigation
                             .pending_ticket()
@@ -1291,10 +1363,8 @@ impl Views {
         };
         let forest = self.forest()?;
         let view = &self.views[&key];
-        let status = match (&view.attempt, view.screen.failed(), &view.screen) {
-            (Some(attempt), _, _) if attempt.is_issued() && !attempt.doubtful => {
-                Status::Loading(attempt.address().clone())
-            }
+        let status = match (view.loading(), view.screen.failed(), &view.screen) {
+            (Some(url), _, _) => Status::Loading(url.clone()),
             (_, Some(url), _) => Status::Failed(url.clone()),
             (_, None, Screen::Committing(committing)) => Status::Loading(committing.url.clone()),
             _ => Status::Ready,
