@@ -909,7 +909,10 @@ impl Views {
         let Some(document) = view.navigation.current.clone() else {
             return Ok(());
         };
-        let pressed = view.press_at_ms.take();
+        let pressed = match step {
+            Step::Same => None,
+            Step::Added | Step::Replaced | Step::Moved => view.press_at_ms.take(),
+        };
         if let Some(attempt) = view
             .attempt
             .take_if(|attempt| attempt.ends_in_page(&url, history.index(), &document.page_url))
