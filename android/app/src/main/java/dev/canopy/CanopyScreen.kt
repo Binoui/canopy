@@ -163,12 +163,12 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                 val islands = currentMaps?.islands
                 val islandLimit = ((islands?.height ?: 0.0) - room.height).toFloat().coerceAtLeast(0f)
 
-                fun freeze(focus: PageId? = null): Boolean {
+                fun freeze(focus: PageId? = null, captureLive: Boolean): Boolean {
                     val board = placement ?: return false
                     val forest = islands ?: return false
                     val card = if (focus == null) here else flow?.cards?.firstOrNull { it.visit == focus }
                     if (card == null) return false
-                    val picture = if (card.visit == showing?.page?.id) browser.capturePage() else null
+                    val picture = if (captureLive && card.visit == showing?.page?.id) browser.capturePage() else null
                     val pan = islandPan.coerceIn(-islandLimit, 0f)
                     motion.start(
                         ZoomScene(
@@ -187,13 +187,16 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                         if (it != ZoomLevel.Flow) selection = null
                         after()
                     }
-                    if (target != level && freeze(focus)) motion.settle(target, done)
+                    val usesPage = level == ZoomLevel.Page || target == ZoomLevel.Page
+                    if (target != level && freeze(focus, captureLive = usesPage)) motion.settle(target, done)
                     else done(target)
                 }
 
                 val currentGestures = rememberUpdatedState(ZoomGestures(
                     start = { at ->
-                        if (sheet != null || selection?.entering == true || motion.scene != null || !freeze()) false
+                        if (sheet != null || selection?.entering == true || motion.scene != null ||
+                            !freeze(captureLive = level == ZoomLevel.Page)
+                        ) false
                         else {
                             motion.begin(at)
                             true

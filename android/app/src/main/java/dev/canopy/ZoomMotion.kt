@@ -20,6 +20,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
@@ -234,13 +235,15 @@ internal fun PageZoom(motion: ZoomMotion, scene: ZoomScene) {
         val width = size.width * scale
         val height = minOf(size.height, mix(size.height, cardSize.y * size.width / cardSize.x, z)) * scale
         translate(top.x * z, top.y * z) {
-            clip.reset()
-            clip.addRoundRect(RoundRect(Rect(0f, 0f, width, height), CornerRadius(9f * density * z)))
-            clipPath(clip) {
-                drawRect(cardColor, size = androidx.compose.ui.geometry.Size(width, height))
-                bitmap?.let {
+            val radius = CornerRadius(9f * density * z)
+            if (bitmap == null) {
+                drawRoundRect(cardColor, size = Size(width, height), cornerRadius = radius)
+            } else {
+                clip.reset()
+                clip.addRoundRect(RoundRect(Rect(0f, 0f, width, height), radius))
+                clipPath(clip) {
                     drawImage(
-                        it, dstSize = IntSize(
+                        bitmap, dstSize = IntSize(
                             width.roundToInt().coerceAtLeast(1),
                             (size.height * scale).roundToInt().coerceAtLeast(1),
                         ),
