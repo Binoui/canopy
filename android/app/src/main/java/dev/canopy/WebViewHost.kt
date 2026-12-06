@@ -184,8 +184,8 @@ internal class WebViewHost(
 
         private fun document(): DocumentKey? {
             if (!slot.alive || visible != key) return null
-            val page = showing?.takeIf { it.view == key }?.page ?: return null
-            return DocumentKey(key, page.id).takeIf { page.url == webView.url }
+            val current = showing?.takeIf { it.view == key && it.page?.url == webView.url }
+            return current?.document
         }
 
         private fun observe(observation: Observation) {
