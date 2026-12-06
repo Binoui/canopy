@@ -220,6 +220,14 @@ impl ForestProjection {
         self.nodes.get(&id).and_then(Node::dot)
     }
 
+    /// Whether a map draws this page as opened or waiting.
+    pub fn is_drawn(&self, id: VisitId) -> bool {
+        !self.is_settled(id)
+            && self
+                .visit(id)
+                .is_some_and(|visit| visit.state == VisitState::Opened || self.is_waiting(id))
+    }
+
     pub fn is_waiting(&self, id: VisitId) -> bool {
         matches!(self.dot(id), Some(Dot::Queued { .. }))
     }
@@ -476,6 +484,16 @@ mod tests {
         assert_eq!(forest.dot(kept_id), Some(Dot::Kept { since: 7 }));
         for id in [root_id, hidden_id, dismissed_id] {
             assert_eq!(forest.dot(id), None);
+        }
+        for id in [root_id, queued_id, kept_id] {
+            assert!(forest.is_drawn(id));
+        }
+        for id in [
+            hidden_id,
+            dismissed_id,
+            Ulid::new().to_string().parse().unwrap(),
+        ] {
+            assert!(!forest.is_drawn(id));
         }
         assert!(forest.is_waiting(queued_id));
         assert!(!forest.is_waiting(kept_id));
