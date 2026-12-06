@@ -15,12 +15,11 @@ use super::{
     palette::{Group, PaletteItem},
     start,
     strip::{Previous, Strip},
-    waiting::WaitState,
     ChromeFrame, PageFile,
 };
 use crate::{
     browser::{Capture, CaptureKind, ThemeMode, Visit, VisitId, VisitPreview, VisitState},
-    forest::{Dot, ForestProjection},
+    forest::{waiting::WaitState, Dot, ForestProjection},
     shortcuts::{CommandId, Presentation},
     window_layout::{LayoutStamp, Rect, WindowLayout},
 };

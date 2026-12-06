@@ -28,7 +28,6 @@ mod tab_preview;
 pub(crate) mod tabs;
 mod tree_card;
 mod view;
-mod waiting;
 
 use std::{
     borrow::Cow,
