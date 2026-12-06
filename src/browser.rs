@@ -6,6 +6,7 @@ mod bookmarks;
 mod history;
 mod moves;
 mod page_scale;
+pub mod policy;
 mod settle;
 pub use bookmarks::{Bookmark, BookmarkId, BookmarkToggle, ImportedBookmark};
 pub use history::{Arrival, ArrivalKind, LogOrder, Showings};
