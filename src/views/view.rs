@@ -1,7 +1,7 @@
 use url::Url;
 
 use crate::{
-    address::web_url,
+    address::{same_resource, web_url},
     browser::{policy::BackEntry, LoadTicket, Navigation, VisitId},
 };
 
@@ -42,11 +42,12 @@ impl View {
         self.attempt.as_ref().is_some_and(Attempt::is_issued)
     }
 
-    /// A newer navigation replaces the one that had not started.
+    /// A newer navigation replaces the one that had not started. A newer one with no store
+    /// request of its own cancels the older one's.
     pub fn begin(&mut self, attempt: Attempt) {
-        let by_page = !attempt.is_issued();
+        let requests = attempt.ticket().is_some();
         if let Some(old) = self.attempt.replace(attempt) {
-            if let Some(ticket) = old.ticket().filter(|_| by_page) {
+            if let Some(ticket) = old.ticket().filter(|_| !requests) {
                 self.navigation.failed(ticket);
             }
             self.superseded.push(old);
@@ -178,26 +179,21 @@ pub(super) struct Hop {
 
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
-    /// The driver issued it for the store's request `ticket`.
-    Issued {
-        ticket: LoadTicket,
-        traverse_to: Option<usize>,
+    /// A load the driver issued for the store's request `ticket`.
+    Load(LoadTicket),
+    /// A traversal the driver issued to the entry at `index`. `ticket` is the store's request
+    /// to return to another page; an earlier address of the same page has none.
+    Traverse {
+        index: usize,
+        ticket: Option<LoadTicket>,
     },
     /// The page began it. Its store request is made when its document commits.
     Page,
 }
 
 impl Attempt {
-    pub fn issued(id: u64, ticket: LoadTicket, url: Url, traverse_to: Option<usize>) -> Self {
-        Self::new(
-            id,
-            Kind::Issued {
-                ticket,
-                traverse_to,
-            },
-            url,
-            false,
-        )
+    pub fn issued(id: u64, kind: Kind, url: Url) -> Self {
+        Self::new(id, kind, url, false)
     }
 
     pub fn page(id: u64, url: Url) -> Self {
@@ -215,18 +211,25 @@ impl Attempt {
     }
 
     pub fn is_issued(&self) -> bool {
-        matches!(self.kind, Kind::Issued { .. })
+        !matches!(self.kind, Kind::Page)
     }
 
     pub fn ticket(&self) -> Option<LoadTicket> {
         match self.kind {
-            Kind::Issued { ticket, .. } => Some(ticket),
+            Kind::Load(ticket) => Some(ticket),
+            Kind::Traverse { ticket, .. } => ticket,
             Kind::Page => None,
         }
     }
 
-    pub fn traverses_to(&self, index: usize) -> bool {
-        matches!(self.kind, Kind::Issued { traverse_to: Some(to), .. } if to == index)
+    /// Whether a history notice at `url` and `index` with no start before it completes this
+    /// attempt inside the document on screen, whose address is `page_url`.
+    pub fn ends_in_page(&self, url: &Url, index: usize, page_url: &Url) -> bool {
+        let reached = self.acked && self.hop(url) == Some(true);
+        match self.kind {
+            Kind::Traverse { index: to, .. } => reached && to == index,
+            Kind::Load(_) | Kind::Page => reached && same_resource(url, page_url),
+        }
     }
 
     /// Whether this attempt reached `url`: `Some(true)` when no other attempt could have.
@@ -293,11 +296,7 @@ impl Owner {
     pub fn lands_at(&self, index: usize) -> bool {
         match self {
             Self::Attempt(Attempt {
-                kind:
-                    Kind::Issued {
-                        traverse_to: Some(to),
-                        ..
-                    },
+                kind: Kind::Traverse { index: to, .. },
                 ..
             }) => *to == index,
             _ => true,

@@ -32,7 +32,7 @@ use crate::{
     forest::{self, waiting::Waiting, ForestProjection},
     naming,
 };
-use view::{Attempt, Committing, Owner, Screen, Step, View};
+use view::{Attempt, Committing, Kind, Owner, Screen, Step, View};
 
 const LIVE_LIMIT: usize = 2;
 
@@ -561,10 +561,18 @@ impl Views {
                 let (Some(history), Some(index)) = (history, view.slots.index()) else {
                     return Ok(());
                 };
-                self.browser.restore(&mut view.navigation, entry.visit)?;
+                // Another address of the same page asks the store for nothing.
+                let ticket = match target {
+                    BackTarget::Engine(_) => {
+                        self.browser.restore(&mut view.navigation, entry.visit)?;
+                        view.navigation.pending_ticket()
+                    }
+                    _ => None,
+                };
                 let index = index - entry.steps;
                 self.issue(
                     key,
+                    Kind::Traverse { index, ticket },
                     Operation::Traverse {
                         expected: history,
                         index,
@@ -831,28 +839,30 @@ impl Views {
             return self.document_committed(key, committing, step, &forest, update);
         }
         // No start came: the document on screen moved within itself.
-        if let Some(traversal) = view.attempt.take_if(|attempt| {
-            attempt.acked && attempt.traverses_to(history.index()) && *attempt.address() == url
-        }) {
-            let ticket = traversal.ticket().expect("a traversal is issued");
-            return self
-                .commit(key, ticket, url, traversal.forget_earlier, false, update)
-                .map(drop);
-        }
-        if view
-            .attempt
-            .as_ref()
-            .is_some_and(|attempt| !attempt.is_issued() && attempt.hop(&url) == Some(true))
-        {
-            // A navigation the page announced stayed inside its document.
-            view.attempt = None;
-        }
         if !matches!(view.screen, Screen::Page) {
             return Ok(());
         }
         let Some(document) = view.navigation.current.clone() else {
             return Ok(());
         };
+        if let Some(attempt) = view
+            .attempt
+            .take_if(|attempt| attempt.ends_in_page(&url, history.index(), &document.page_url))
+        {
+            match attempt.kind {
+                // A traversal to another page of the same document.
+                Kind::Traverse {
+                    ticket: Some(ticket),
+                    ..
+                } => {
+                    return self
+                        .commit(key, ticket, url, attempt.forget_earlier, false, update)
+                        .map(drop);
+                }
+                Kind::Load(ticket) => view.navigation.failed(ticket),
+                Kind::Traverse { ticket: None, .. } | Kind::Page => {}
+            }
+        }
         if !view.issued_pending() {
             let target = match step {
                 Step::Added => {
@@ -916,9 +926,15 @@ impl Views {
             return Ok(());
         }
         let request = match owner {
-            Owner::Attempt(attempt) => match attempt.ticket() {
-                Some(ticket) => Some((ticket, attempt.forget_earlier)),
-                None => (!view.issued_pending())
+            Owner::Attempt(attempt) => match attempt.kind {
+                Kind::Load(ticket)
+                | Kind::Traverse {
+                    ticket: Some(ticket),
+                    ..
+                } => Some((ticket, attempt.forget_earlier)),
+                // Another address of the same page stays in its document.
+                Kind::Traverse { ticket: None, .. } => None,
+                Kind::Page => (!view.issued_pending())
                     .then(|| (view.navigation.native_request(url.clone()), false)),
             },
             Owner::Unannounced { form_post } => match view.navigation.current.as_ref() {
@@ -1024,24 +1040,22 @@ impl Views {
         if target.is_none() {
             update.engine.push(EngineEffect::Mount(key));
         }
-        self.issue(key, Operation::LoadUrl(url), update);
-        Ok(key)
-    }
-
-    fn issue(&mut self, key: ViewKey, operation: Operation, update: &mut Update) {
-        let id = self.next_serial();
-        let view = self.views.get_mut(&key).expect("a live view");
         let ticket = view
             .navigation
             .pending_ticket()
             .expect("a load was requested");
-        let attempt = match &operation {
-            Operation::LoadUrl(url) => Attempt::issued(id, ticket, url.clone(), None),
-            Operation::Traverse { expected, index } => {
-                Attempt::issued(id, ticket, expected.entries()[*index].clone(), Some(*index))
-            }
+        self.issue(key, Kind::Load(ticket), Operation::LoadUrl(url), update);
+        Ok(key)
+    }
+
+    fn issue(&mut self, key: ViewKey, kind: Kind, operation: Operation, update: &mut Update) {
+        let id = self.next_serial();
+        let url = match &operation {
+            Operation::LoadUrl(url) => url.clone(),
+            Operation::Traverse { expected, index } => expected.entries()[*index].clone(),
         };
-        view.begin(attempt);
+        let view = self.views.get_mut(&key).expect("a live view");
+        view.begin(Attempt::issued(id, kind, url));
         update.engine.push(EngineEffect::Issue {
             view: key,
             id,
