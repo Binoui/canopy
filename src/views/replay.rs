@@ -281,10 +281,9 @@ impl Phone {
     }
 
     fn here(&self, page: &str) -> DocumentKey {
-        DocumentKey {
-            view: self.shown.expect("a shown view"),
-            page: self.id(page),
-        }
+        let document = self.showing().document.expect("a page on screen");
+        assert_eq!(document.page, self.id(page));
+        document
     }
 
     fn showing(&self) -> &Showing {

@@ -102,10 +102,12 @@ pub struct TreeId {
     pub root_ulid: String,
 }
 
+/// Pass it back as the frame gave it: `generation` names the document, not only the page.
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
 pub struct DocumentKey {
     pub view: ViewKey,
     pub page: PageId,
+    pub generation: u64,
 }
 
 /// `WebView.copyBackForwardList()`: the entries' addresses and `currentIndex`, -1 when empty.
@@ -254,6 +256,7 @@ pub struct Frame {
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
 pub struct Showing {
     pub view: ViewKey,
+    pub document: Option<DocumentKey>,
     pub page: Option<PageBadge>,
     pub tree: Option<TreeBadge>,
     pub status: Status,
@@ -317,10 +320,15 @@ impl TreeId {
 
 impl DocumentKey {
     fn parse(self) -> Result<views::DocumentKey, BrowserError> {
-        let Self { view, page } = self;
+        let Self {
+            view,
+            page,
+            generation,
+        } = self;
         Ok(views::DocumentKey {
             view: view.into(),
             page: page.parse()?,
+            generation,
         })
     }
 }
@@ -437,6 +445,22 @@ impl From<ViewKey> for views::ViewKey {
 impl From<views::ViewKey> for ViewKey {
     fn from(views::ViewKey(value): views::ViewKey) -> Self {
         Self { value }
+    }
+}
+
+impl From<views::DocumentKey> for DocumentKey {
+    fn from(
+        views::DocumentKey {
+            view,
+            page,
+            generation,
+        }: views::DocumentKey,
+    ) -> Self {
+        Self {
+            view: view.into(),
+            page: page.into(),
+            generation,
+        }
     }
 }
 
@@ -569,6 +593,7 @@ impl From<views::Showing> for Showing {
     fn from(
         views::Showing {
             view,
+            document,
             page,
             tree,
             status,
@@ -577,6 +602,7 @@ impl From<views::Showing> for Showing {
     ) -> Self {
         Self {
             view: view.into(),
+            document: document.map(Into::into),
             page: page.map(Into::into),
             tree: tree.map(Into::into),
             status: status.into(),

@@ -47,6 +47,9 @@ pub struct ViewKey(pub u64);
 pub struct DocumentKey {
     pub view: ViewKey,
     pub page: VisitId,
+    /// Which document of the view shows the page. It moves when the engine starts another
+    /// document, even for the same page, and stays through address changes inside one.
+    pub generation: u64,
 }
 
 /// A web view's back-forward list, oldest first, as `copyBackForwardList` reports it.
@@ -238,6 +241,9 @@ pub struct Frame {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Showing {
     pub view: ViewKey,
+    /// The document a long-press or a popup comes from. `None` while the engine shows
+    /// another document over the page, or loads the first one.
+    pub document: Option<DocumentKey>,
     /// The page the view committed. `None` while a new view loads its first page.
     pub page: Option<PageBadge>,
     pub tree: Option<TreeBadge>,
@@ -443,10 +449,10 @@ impl Views {
             match address::destination(text).map_err(|error| Error::Input(error.to_string()))? {
                 Destination::Address(url) | Destination::Search(url) => url,
             };
-        match (scope, self.shown_document()) {
-            (AddressScope::ThisTree, Some(here)) => {
-                self.load(Some(here.view), update, |browser, navigation| {
-                    browser.navigate(navigation, url, NavigationTarget::ChildOf(here.page))
+        match (scope, self.shown_page()) {
+            (AddressScope::ThisTree, Some((view, page))) => {
+                self.load(Some(view), update, |browser, navigation| {
+                    browser.navigate(navigation, url, NavigationTarget::ChildOf(page))
                 })?;
                 Ok(())
             }
@@ -465,10 +471,10 @@ impl Views {
 
     fn next(&mut self, expected: VisitId, update: &mut Update) -> Result<(), Error> {
         let forest = self.forest()?;
-        let Some(here) = self.shown_document() else {
+        let Some((_, here)) = self.shown_page() else {
             return Ok(());
         };
-        if Waiting::of_at(&forest, here.page)
+        if Waiting::of_at(&forest, here)
             .pages()
             .first()
             .map(|page| page.id)
@@ -484,7 +490,7 @@ impl Views {
         let summary = forest
             .tree(tree)
             .ok_or_else(|| Error::Gone("This tree is not open any more.".into()))?;
-        let reading = self.shown_document().map(|here| here.page);
+        let reading = self.shown_page().map(|(_, page)| page);
         let rest = forest::resting_visit(&forest, summary, reading).id;
         self.open(rest, update)
     }
@@ -626,12 +632,11 @@ impl Views {
         let document = self
             .views
             .get(&from.view)
-            .filter(|view| matches!(view.screen, Screen::Page))
+            .filter(|view| view.document(from.view) == Some(from))
             .and_then(|view| {
                 view.navigation
                     .current
                     .as_ref()
-                    .filter(|document| document.visit == from.page)
                     .map(|document| (view, document))
             });
         match choice {
@@ -1090,20 +1095,17 @@ impl Views {
         }
     }
 
-    fn shown_document(&self) -> Option<DocumentKey> {
+    /// The shown view and its page, which an error page can cover.
+    fn shown_page(&self) -> Option<(ViewKey, VisitId)> {
         let view = self.shown?;
-        Some(DocumentKey {
-            view,
-            page: self.views.get(&view)?.page()?,
-        })
+        Some((view, self.views.get(&view)?.page()?))
     }
 
     fn shows(&self, document: DocumentKey) -> bool {
         self.views
             .get(&document.view)
-            .filter(|view| matches!(view.screen, Screen::Page))
-            .and_then(View::page)
-            .is_some_and(|page| page == document.page)
+            .and_then(|view| view.document(document.view))
+            == Some(document)
     }
 
     fn next_serial(&mut self) -> u64 {
@@ -1158,6 +1160,7 @@ impl Views {
             revision: self.revision,
             showing: Some(Showing {
                 view: key,
+                document: view.document(key),
                 page: page.map(badge),
                 tree: tree.map(|tree| {
                     let root = forest.visit(tree.id.root()).expect("a tree has its root");

@@ -5,7 +5,7 @@ use crate::{
     browser::{policy::BackEntry, LoadTicket, Navigation, VisitId},
 };
 
-use super::EngineHistory;
+use super::{DocumentKey, EngineHistory, ViewKey};
 
 #[derive(Default)]
 pub(super) struct View {
@@ -16,6 +16,8 @@ pub(super) struct View {
     /// still come for them, and a document they start writes nothing.
     pub superseded: Vec<Attempt>,
     pub screen: Screen,
+    /// Counts the documents the engine started in this view.
+    pub generation: u64,
     pub slots: Slots,
     /// A tap or Enter in the document on screen, which its first history change spends.
     pub press_at_ms: Option<u64>,
@@ -36,6 +38,18 @@ impl View {
             .current
             .as_ref()
             .map(|document| document.visit)
+    }
+
+    /// The page on screen as `key` shows it, unless the engine shows another document.
+    pub fn document(&self, key: ViewKey) -> Option<DocumentKey> {
+        match self.screen {
+            Screen::Page => Some(DocumentKey {
+                view: key,
+                page: self.page()?,
+                generation: self.generation,
+            }),
+            _ => None,
+        }
     }
 
     /// Whether a load the driver issued still waits for its document.
@@ -99,6 +113,7 @@ impl View {
         // The engine is past every navigation replaced before this start.
         self.superseded.clear();
         self.press_at_ms = None;
+        self.generation += 1;
         self.screen = Screen::Committing(Committing {
             url,
             owner,
