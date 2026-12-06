@@ -69,7 +69,7 @@ internal class BrowserController(application: Application) {
     private var attachment = 0L
     private var host: WebViewHost? = null
 
-    val pictures = MapPictures(application.filesDir, scope)
+    val pictures = MapPictures(application, scope)
     val maps = currentMaps.asStateFlow()
     val frame = currentFrame.asStateFlow()
     val trees = currentTrees.asStateFlow()

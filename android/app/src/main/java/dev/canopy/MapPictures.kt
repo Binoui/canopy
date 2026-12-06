@@ -1,5 +1,6 @@
 package dev.canopy
 
+import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -19,15 +20,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.canopy_android.PageId
 
-internal class MapPictures(filesDir: File, private val scope: CoroutineScope) {
+internal class MapPictures(application: Application, private val scope: CoroutineScope) {
     internal enum class Kind(val directory: String, val extension: String, val capacity: Int) {
         PAGE("pictures", "webp", 128),
         ICON("icons", "png", 256),
     }
 
-    private data class Asset(val kind: Kind, val key: String)
+    private data class Asset(val kind: Kind, val key: String) {
+        val validKey: Boolean get() = key.isNotEmpty() && key.all { it.isLetterOrDigit() || it in "._-:[]" }
+    }
 
-    private val directory = filesDir
+    private val directory by lazy { application.filesDir }
     private val disk = Dispatchers.IO.limitedParallelism(1)
     private val changed = MutableStateFlow(0L)
     private val memory = object : LruCache<Asset, Bitmap>(8 * 1024 * 1024) {
@@ -49,10 +52,11 @@ internal class MapPictures(filesDir: File, private val scope: CoroutineScope) {
     fun icon(site: String): Bitmap? = bitmap(Asset(Kind.ICON, site))
 
     private fun save(asset: Asset, bitmap: Bitmap) {
-        val file = file(asset) ?: return
+        if (!asset.validKey) return
         memory.put(asset, bitmap)
         changed.value++
         scope.launch(disk) {
+            val file = file(asset)
             file.parentFile?.mkdirs()
             val atomic = AtomicFile(file)
             try {
@@ -91,7 +95,8 @@ internal class MapPictures(filesDir: File, private val scope: CoroutineScope) {
             value = memory.get(asset)
             changed.collect {
                 value = memory.get(asset) ?: withContext(disk) {
-                    val file = file(asset) ?: return@withContext null
+                    if (!asset.validKey) return@withContext null
+                    val file = file(asset)
                     BitmapFactory.decodeFile(file.path)
                         ?.takeIf { asset.kind != Kind.ICON || it.hasIconDetail() }
                         ?.also { memory.put(asset, it) }
@@ -101,8 +106,7 @@ internal class MapPictures(filesDir: File, private val scope: CoroutineScope) {
         return bitmap
     }
 
-    private fun file(asset: Asset): File? {
-        if (asset.key.isEmpty() || asset.key.any { !it.isLetterOrDigit() && it !in "._-:[]" }) return null
+    private fun file(asset: Asset): File {
         return File(File(directory, asset.kind.directory), "${asset.key}.${asset.kind.extension}")
     }
 }
