@@ -25,7 +25,7 @@ use url::Url;
 use crate::{
     address::{self, web_url, Destination},
     browser::{
-        policy::{self, BackTarget, StartupPage},
+        policy::{self, BackFrom, BackTarget, StartupPage},
         Browser, ForestScope, Navigation, NavigationTarget, SourceContext, TreeId, Visibility,
         Visit, VisitId, VisitState,
     },
@@ -549,10 +549,16 @@ impl Views {
             .and(view.slots.earlier_entry_of(page));
         let target = match under_error_page {
             Some(entry) => BackTarget::Engine(entry),
-            None => policy::back_target(&forest, page, &view.slots.earlier()),
+            None => policy::back_target(
+                &forest,
+                BackFrom::Shown {
+                    visit: page,
+                    earlier: &view.slots.earlier(),
+                },
+            ),
         };
         match target {
-            BackTarget::Engine(entry) => {
+            BackTarget::Engine(entry) | BackTarget::InPage(entry) => {
                 let (Some(history), Some(index)) = (history, view.slots.index()) else {
                     return Ok(());
                 };
@@ -848,8 +854,7 @@ impl Views {
                 }
                 Step::Moved => match view.slots.current().filter(|&visit| {
                     visit != document.visit
-                        && forest.tree_of(visit).is_some()
-                        && forest.tree_of(visit) == forest.tree_of(document.visit)
+                        && policy::same_open_tree(&forest, document.visit, visit)
                 }) {
                     Some(visit) => {
                         self.browser.restore(&mut view.navigation, visit)?;

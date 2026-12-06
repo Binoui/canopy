@@ -181,6 +181,7 @@ impl Slots {
                 slot.visit.map(|visit| BackEntry {
                     steps: index - at,
                     visit,
+                    changes_uri: self.changes_uri(slot),
                 })
             })
             .collect()
@@ -194,7 +195,14 @@ impl Slots {
         Some(BackEntry {
             steps: index - at,
             visit,
+            changes_uri: self.changes_uri(&self.entries[at]),
         })
+    }
+
+    fn changes_uri(&self, slot: &Slot) -> bool {
+        self.index
+            .and_then(|index| self.entries.get(index))
+            .is_none_or(|current| current.url != slot.url)
     }
 
     pub fn forget_earlier(&mut self) {
@@ -256,12 +264,21 @@ mod tests {
         assert_eq!(
             earlier,
             [
-                BackEntry { steps: 1, visit: y },
+                BackEntry {
+                    steps: 1,
+                    visit: y,
+                    changes_uri: true,
+                },
                 BackEntry {
                     steps: 2,
-                    visit: x1
+                    visit: x1,
+                    changes_uri: false,
                 },
-                BackEntry { steps: 3, visit: a },
+                BackEntry {
+                    steps: 3,
+                    visit: a,
+                    changes_uri: true,
+                },
             ]
         );
         assert_eq!(slots.earlier_entry_of(x1), Some(earlier[1]));
@@ -270,7 +287,11 @@ mod tests {
         assert_eq!(slots.current(), None);
         assert_eq!(
             slots.earlier_entry_of(a),
-            Some(BackEntry { steps: 1, visit: a })
+            Some(BackEntry {
+                steps: 1,
+                visit: a,
+                changes_uri: true,
+            })
         );
         slots.forget_earlier();
         assert!(slots.earlier().is_empty());
