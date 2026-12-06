@@ -17,6 +17,7 @@ pub(super) struct View {
     pub superseded: Vec<Attempt>,
     pub screen: Screen,
     pub slots: Slots,
+    /// A tap or Enter in the document on screen, which its first history change spends.
     pub press_at_ms: Option<u64>,
     pub form_post: bool,
     pub scroll_after_load: Option<(VisitId, i64)>,
@@ -97,6 +98,7 @@ impl View {
         let owner = self.owner_of_start(&url, form_post);
         // The engine is past every navigation replaced before this start.
         self.superseded.clear();
+        self.press_at_ms = None;
         self.screen = Screen::Committing(Committing {
             url,
             owner,

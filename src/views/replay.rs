@@ -2124,3 +2124,20 @@ fn a_failed_new_tree_plants_its_root_when_the_page_retries() {
     );
     assert_eq!(phone.showing().status, Status::Ready);
 }
+
+#[test]
+fn the_first_history_change_of_any_kind_spends_the_press() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(YOUTUBE, AddressScope::NewTree);
+    phone.load(view, YOUTUBE);
+    let committed = phone.rows();
+
+    // The tap changed the page's own entry; the route after it is the page's.
+    phone.at(10_000).press(view);
+    phone
+        .at(10_100)
+        .history_replace(view, "https://m.youtube.com/?tab=shorts");
+    phone.at(10_200).history_push(view, SHORT);
+
+    assert_eq!(phone.rows(), committed);
+}

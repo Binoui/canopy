@@ -845,6 +845,7 @@ impl Views {
         let Some(document) = view.navigation.current.clone() else {
             return Ok(());
         };
+        let pressed = view.press_at_ms.take();
         if let Some(attempt) = view
             .attempt
             .take_if(|attempt| attempt.ends_in_page(&url, history.index(), &document.page_url))
@@ -866,7 +867,7 @@ impl Views {
         if !view.issued_pending() {
             let target = match step {
                 Step::Added => {
-                    let route = view.press_at_ms.take().and_then(|pressed| {
+                    let route = pressed.and_then(|pressed| {
                         policy::clicked_route(
                             Duration::from_millis(at_ms.saturating_sub(pressed)),
                             !shown,
