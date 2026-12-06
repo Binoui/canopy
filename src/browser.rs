@@ -52,6 +52,13 @@ impl TreeId {
     }
 }
 
+/// Which trees a forest projection includes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ForestScope {
+    All,
+    Open,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NavigationTarget {
     Root,
@@ -600,7 +607,7 @@ impl Browser {
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {
-        snapshot_on(&self.connection)
+        snapshot_on(&self.connection, ForestScope::All)
     }
 
     pub fn preview(&self, id: VisitId) -> Result<VisitPreview> {
@@ -634,7 +641,15 @@ impl Browser {
     }
 
     pub fn tree_states(&self) -> Result<Vec<TreeState>> {
-        tree_states_on(&self.connection)
+        tree_states_on(&self.connection, ForestScope::All)
+    }
+
+    /// Read visits and tree state together. Open scope starts at tab roots.
+    pub fn forest(&self, scope: ForestScope) -> Result<ForestProjection> {
+        let tx = self.connection.unchecked_transaction()?;
+        let forest = project_forest(&tx, scope)?;
+        tx.commit()?;
+        Ok(forest)
     }
 
     pub(crate) fn open_tab_rests(&self) -> Result<std::collections::HashMap<TreeId, VisitId>> {
@@ -1665,9 +1680,28 @@ fn visit_from_row(row: &Row<'_>) -> Result<Visit> {
     })
 }
 
-fn snapshot_on(connection: &Connection) -> Result<Snapshot> {
+const TAB_ROOTS: &str = "SELECT root_id, root_id FROM tree_state WHERE place='tab'";
+
+fn members_sql(roots: &str) -> String {
+    format!(
+        "WITH RECURSIVE members(root_id, visit_id) AS (
+             {roots}
+             UNION ALL
+             SELECT m.root_id, v.id FROM members m CROSS JOIN visits v ON v.parent_id=m.visit_id
+         )"
+    )
+}
+
+fn snapshot_on(connection: &Connection, scope: ForestScope) -> Result<Snapshot> {
+    let (members, visits_table) = match scope {
+        ForestScope::All => (String::new(), "visits v"),
+        ForestScope::Open => (
+            members_sql(TAB_ROOTS),
+            "members m CROSS JOIN visits v ON v.id=m.visit_id",
+        ),
+    };
     let mut statement = connection.prepare_cached(&format!(
-        "SELECT {VISIT_COLUMNS} FROM visits v
+        "{members} SELECT {VISIT_COLUMNS} FROM {visits_table}
          LEFT JOIN origins o ON o.visit_id=v.id ORDER BY v.created_at, v.rowid",
     ))?;
     let mut rows = statement.query([])?;
@@ -1675,32 +1709,39 @@ fn snapshot_on(connection: &Connection) -> Result<Snapshot> {
     while let Some(row) = rows.next()? {
         visits.push(visit_from_row(row)?);
     }
-    let current = current_id_on(connection)?;
+    let mut current = current_id_on(connection)?;
+    if scope == ForestScope::Open {
+        current = current.filter(|id| visits.iter().any(|visit| visit.id == *id));
+    }
     Ok(Snapshot { visits, current })
 }
 
-fn tree_states_on(connection: &Connection) -> Result<Vec<TreeState>> {
-    let mut statement = connection.prepare(
-        format!(
-            "WITH RECURSIVE members(root_id, visit_id) AS (
-    SELECT id, id FROM visits WHERE parent_id IS NULL
-    UNION ALL
-    SELECT m.root_id, v.id FROM visits v JOIN members m ON v.parent_id=m.visit_id
-), activity(root_id, latest_event_at) AS (
-    SELECT m.root_id, MAX(e.at)
-    FROM members m LEFT JOIN visit_events e ON e.visit_id=m.visit_id
-    GROUP BY m.root_id
-)
-SELECT t.root_id, t.last_visit_id, t.name, t.place, t.position,
-       a.latest_event_at, t.pinned, t.placed_at
-FROM tree_state t
-JOIN visits r ON r.id=t.root_id
-LEFT JOIN activity a ON a.root_id=t.root_id
-ORDER BY {}",
-            places::ORDER.replace("root_id", "t.root_id")
-        )
-        .as_str(),
-    )?;
+fn tree_states_on(connection: &Connection, scope: ForestScope) -> Result<Vec<TreeState>> {
+    let (roots, trees) = match scope {
+        ForestScope::All => (
+            "SELECT id, id FROM visits WHERE parent_id IS NULL",
+            "tree_state t JOIN visits r ON r.id=t.root_id
+             LEFT JOIN activity a ON a.root_id=t.root_id",
+        ),
+        ForestScope::Open => (
+            TAB_ROOTS,
+            "activity a CROSS JOIN tree_state t ON t.root_id=a.root_id
+             JOIN visits r ON r.id=t.root_id",
+        ),
+    };
+    let members = members_sql(roots);
+    let order = places::ORDER.replace("root_id", "t.root_id");
+    let mut statement = connection.prepare_cached(&format!(
+        "{members}, activity(root_id, latest_event_at) AS (
+             SELECT m.root_id, MAX(e.at)
+             FROM members m LEFT JOIN visit_events e ON e.visit_id=m.visit_id
+             GROUP BY m.root_id
+         )
+         SELECT t.root_id, t.last_visit_id, t.name, t.place, t.position,
+                a.latest_event_at, t.pinned, t.placed_at
+         FROM {trees}
+         ORDER BY {order}",
+    ))?;
     let mut rows = statement.query([])?;
     let mut states = Vec::new();
     while let Some(row) = rows.next()? {
@@ -1729,10 +1770,14 @@ fn current_id_on(connection: &Connection) -> Result<Option<VisitId>> {
     id.map(|id| id.parse().map_err(Into::into)).transpose()
 }
 
-fn forest_on(connection: &Connection) -> Result<crate::forest::ForestProjection> {
-    crate::forest::ForestProjection::from_snapshot(
-        snapshot_on(connection)?,
-        tree_states_on(connection)?,
+fn forest_on(connection: &Connection) -> Result<ForestProjection> {
+    project_forest(connection, ForestScope::All)
+}
+
+fn project_forest(connection: &Connection, scope: ForestScope) -> Result<ForestProjection> {
+    ForestProjection::from_snapshot(
+        snapshot_on(connection, scope)?,
+        tree_states_on(connection, scope)?,
     )
 }
 
@@ -2776,6 +2821,46 @@ mod tests {
         assert!(b.committed(request).is_err());
         assert_eq!(b.snapshot().unwrap(), before);
         assert_eq!(b.tree_states().unwrap(), states);
+    }
+
+    #[test]
+    fn open_forest_matches_full_tabs_and_reads_only_their_visits() {
+        let mut b = memory();
+        let shelf = follow(&mut b, "shelf", NavigationTarget::Root);
+        let shelf_child = follow_child(&mut b, "shelf-child");
+        let open = follow(&mut b, "open", NavigationTarget::Root);
+        let open_child = follow_child(&mut b, "open-child");
+        let pinned = follow(&mut b, "pinned", NavigationTarget::Root);
+        b.place_tree(TreeId(pinned), Move::Pin(true)).unwrap();
+        b.place_tree(TreeId(shelf), Move::Shelf(Slot::End)).unwrap();
+
+        let full = b.forest(ForestScope::All).unwrap();
+        assert_eq!(b.forest(ForestScope::Open).unwrap().current(), Some(pinned));
+        assert_eq!(full.shelf()[0].id, TreeId(shelf));
+
+        let history = follow(&mut b, "history", NavigationTarget::Root);
+        let history_child = follow_child(&mut b, "history-child");
+        b.place_tree(TreeId(history), Move::History).unwrap();
+        let full = b.forest(ForestScope::All).unwrap();
+        let tabs = b.forest(ForestScope::Open).unwrap();
+        assert_eq!(full.current(), Some(history_child));
+        assert_eq!(tabs.current(), None);
+        assert_eq!(tabs.trees(), full.tabs());
+        assert_eq!(tabs.tabs()[0].id, TreeId(pinned));
+        assert_eq!(tabs.children(open), &[open_child]);
+        assert_eq!(tabs.visit(open_child), full.visit(open_child));
+        for id in [shelf, shelf_child, history, history_child] {
+            assert!(tabs.visit(id).is_none());
+        }
+
+        b.connection
+            .execute(
+                "UPDATE visits SET url='invalid' WHERE id=?1",
+                [history_child.to_string()],
+            )
+            .unwrap();
+        assert_eq!(b.forest(ForestScope::Open).unwrap(), tabs);
+        assert!(b.forest(ForestScope::All).is_err());
     }
 
     #[test]
