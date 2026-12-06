@@ -56,6 +56,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -193,6 +194,7 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                 }
 
                 val currentGestures = rememberUpdatedState(ZoomGestures(
+                    level = level,
                     start = { at ->
                         if (sheet != null || selection?.entering == true || motion.scene != null ||
                             !freeze(captureLive = level == ZoomLevel.Page)
@@ -210,8 +212,9 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                         }
                     },
                 ))
+                val touchSlop = rememberUpdatedState(LocalViewConfiguration.current.touchSlop)
                 DisposableEffect(Unit) {
-                    pinch(PinchZoom { currentGestures.value })
+                    pinch(PinchZoom({ currentGestures.value }, browser::pageAtMinimumScale) { touchSlop.value })
                     onDispose { pinch(null) }
                 }
                 val showIslands = rememberUpdatedState { goTo(ZoomLevel.Islands) }

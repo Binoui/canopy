@@ -102,6 +102,9 @@ internal class WebViewHost(
         visible?.let { views[it]?.saveScroll() }
     }
 
+    @Suppress("DEPRECATION")
+    fun pageAtMinimumScale(): Boolean = visible?.let { views[it]?.webView?.canZoomOut() } == false
+
     fun back() {
         visible?.let { views[it]?.slot?.back() }
     }

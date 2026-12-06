@@ -161,6 +161,8 @@ internal class BrowserController(application: Application) {
 
     fun capturePage(): Bitmap? = host?.capture()
 
+    fun pageAtMinimumScale(): Boolean = host?.pageAtMinimumScale() == true
+
     fun readMaps(room: MapRoom, tree: TreeId?) {
         mailbox.send(Message.ReadMaps(attachment, room, tree))
     }

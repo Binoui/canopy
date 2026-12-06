@@ -126,38 +126,60 @@ internal class ZoomMotion(private val scope: CoroutineScope) {
 }
 
 internal class ZoomGestures(
+    val level: ZoomLevel,
     val start: (Long) -> Boolean,
     val move: (Float, Long) -> Unit,
     val release: (Long, Boolean) -> Unit,
 )
 
-internal class PinchZoom(private val gestures: () -> ZoomGestures) {
+internal class PinchZoom(
+    private val gestures: () -> ZoomGestures,
+    private val pageAtMinimumScale: () -> Boolean,
+    private val touchSlop: () -> Float,
+) {
     private var distance: Float? = null
     private var consumesStream = false
 
     fun handle(event: MotionEvent, cancelChild: () -> Unit): Boolean {
         val action = event.actionMasked
-        if (action == MotionEvent.ACTION_DOWN) consumesStream = false
-        if (action == MotionEvent.ACTION_POINTER_DOWN && event.pointerCount == 2 &&
-            !consumesStream && gestures().start(event.eventTime)
-        ) {
-            distance = span(event)
-            consumesStream = true
-            cancelChild()
-        } else if (consumesStream) {
-            when (action) {
-                MotionEvent.ACTION_MOVE -> if (event.pointerCount >= 2) {
-                    distance?.let { gestures().move(log2(it / span(event)), event.eventTime) }
-                }
-                MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (distance != null) {
-                        distance = null
-                        gestures().release(event.eventTime, action == MotionEvent.ACTION_CANCEL)
+        when (action) {
+            MotionEvent.ACTION_DOWN -> {
+                distance = null
+                consumesStream = false
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> if (!consumesStream) {
+                distance = if (event.pointerCount == 2) {
+                    when {
+                        gestures().level == ZoomLevel.Page -> span(event).takeIf { pageAtMinimumScale() }
+                        claim(event, cancelChild) -> span(event)
+                        else -> null
                     }
+                } else null
+            }
+            MotionEvent.ACTION_MOVE -> if (event.pointerCount >= 2) {
+                distance?.let { start ->
+                    val now = span(event)
+                    if (!consumesStream && abs(now - start) > touchSlop() &&
+                        (now >= start || !claim(event, cancelChild))
+                    ) distance = null
+                    if (consumesStream) gestures().move(log2(start / now), event.eventTime)
                 }
+            }
+            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (consumesStream && distance != null) {
+                    gestures().release(event.eventTime, action == MotionEvent.ACTION_CANCEL)
+                }
+                distance = null
             }
         }
         return consumesStream
+    }
+
+    private fun claim(event: MotionEvent, cancelChild: () -> Unit): Boolean {
+        if (!gestures().start(event.eventTime)) return false
+        consumesStream = true
+        cancelChild()
+        return true
     }
 
     private fun span(event: MotionEvent): Float = hypot(
