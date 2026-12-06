@@ -213,14 +213,66 @@ pub enum BrowserInput {
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
 pub enum Observation {
     Press,
-    Requested { url: String, redirect: bool },
+    Requested {
+        url: String,
+        redirect: bool,
+    },
     FormPost,
-    Started { url: String },
-    HistoryChanged { url: String, history: EngineHistory },
-    Title { url: String, title: String },
-    Finished { url: String },
-    Failed { url: String },
-    Scrolled { url: String, y: i64 },
+    Started {
+        url: String,
+    },
+    HistoryChanged {
+        url: String,
+        history: EngineHistory,
+    },
+    Title {
+        url: String,
+        title: String,
+    },
+    Finished {
+        url: String,
+    },
+    Failed {
+        url: String,
+    },
+    Scrolled {
+        url: String,
+        y: i64,
+    },
+    /// The view registered AndroidX's navigation listener. Send it once, before the view's
+    /// first issue runs, and then stop sending `Requested`, `Started`, `HistoryChanged` and
+    /// `Failed` for it.
+    Listening,
+    NavigationStarted {
+        event: NavigationEvent,
+    },
+    NavigationRedirected {
+        event: NavigationEvent,
+    },
+    /// With the view's list read in the callback.
+    NavigationCompleted {
+        event: NavigationEvent,
+        history: EngineHistory,
+    },
+}
+
+/// One `androidx.webkit.Navigation` as a listener callback sees it.
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct NavigationEvent {
+    /// The same for every callback of one `Navigation` object, and never reused in the view.
+    pub navigation: u64,
+    pub url: String,
+    /// The `Page` it commits into, with an id kept for that object; null before it commits.
+    pub page: Option<u64>,
+    pub same_document: bool,
+    pub reload: bool,
+    pub history: bool,
+    pub back: bool,
+    pub forward: bool,
+    pub initiated_by_page: bool,
+    pub committed: bool,
+    pub error_page: bool,
+    pub status: i32,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, uniffi::Record)]
@@ -490,7 +542,41 @@ impl Observation {
             Self::Finished { url } => views::Observation::Finished { url: web(url)? },
             Self::Failed { url } => views::Observation::Failed { url: web(url)? },
             Self::Scrolled { url, y } => views::Observation::Scrolled { url: web(url)?, y },
+            Self::Listening => views::Observation::Listening,
+            Self::NavigationStarted { event } => views::Observation::NavigationStarted {
+                navigation: event.navigation,
+                flags: event.flags(),
+                url: web(event.url)?,
+            },
+            Self::NavigationRedirected { event } => views::Observation::NavigationRedirected {
+                navigation: event.navigation,
+                url: web(event.url)?,
+            },
+            Self::NavigationCompleted { event, history } => {
+                views::Observation::NavigationCompleted {
+                    navigation: event.navigation,
+                    flags: event.flags(),
+                    end: match (event.committed, event.error_page) {
+                        (true, false) => views::NavigationEnd::Committed { page: event.page },
+                        (true, true) => views::NavigationEnd::ErrorPage { page: event.page },
+                        (false, _) => views::NavigationEnd::NotCommitted,
+                    },
+                    url: web(event.url)?,
+                    history: history.parse().flatten(),
+                }
+            }
         })
+    }
+}
+
+impl NavigationEvent {
+    fn flags(&self) -> views::NavigationFlags {
+        views::NavigationFlags {
+            same_document: self.same_document,
+            reload: self.reload,
+            history: self.history,
+            initiated_by_page: self.initiated_by_page,
+        }
     }
 }
 
@@ -756,6 +842,83 @@ mod tests {
             at_ms: 1,
             observation,
         }
+    }
+
+    #[test]
+    fn listener_events_cross_the_door_and_commit_the_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let browser = MobileBrowser::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        browser.send(BrowserInput::Resume).unwrap();
+        let update = browser
+            .send(BrowserInput::Address {
+                text: "example.org".into(),
+                scope: AddressScope::NewTree,
+            })
+            .unwrap();
+        let [EngineEffect::Mount { view }, EngineEffect::Issue { id, .. }, EngineEffect::Show { .. }] =
+            &update.engine[..]
+        else {
+            panic!("mount, issue, show: {:?}", update.engine);
+        };
+        let (view, id) = (*view, *id);
+        let example = "https://example.org/".to_owned();
+        let event = NavigationEvent {
+            navigation: 1,
+            url: example.clone(),
+            page: None,
+            same_document: false,
+            reload: false,
+            history: false,
+            back: false,
+            forward: false,
+            initiated_by_page: false,
+            committed: false,
+            error_page: false,
+            status: 0,
+        };
+        let mut frame = None;
+        for input in [
+            observe(view, Observation::Listening),
+            BrowserInput::Issued {
+                view,
+                issue: id,
+                accepted: true,
+            },
+            observe(
+                view,
+                Observation::NavigationStarted {
+                    event: event.clone(),
+                },
+            ),
+            // A classic notice from a listening view changes nothing.
+            observe(
+                view,
+                Observation::Started {
+                    url: example.clone(),
+                },
+            ),
+            observe(
+                view,
+                Observation::NavigationCompleted {
+                    event: NavigationEvent {
+                        page: Some(2),
+                        committed: true,
+                        status: 200,
+                        ..event
+                    },
+                    history: EngineHistory {
+                        entries: vec![example.clone()],
+                        index: 0,
+                    },
+                },
+            ),
+        ] {
+            frame = browser.send(input).unwrap().frame.or(frame);
+        }
+        let showing = frame.unwrap().showing.unwrap();
+        assert_eq!(showing.page.unwrap().url, example);
+        assert_eq!(showing.status, Status::Ready);
+        assert!(showing.document.is_some());
     }
 
     #[test]
