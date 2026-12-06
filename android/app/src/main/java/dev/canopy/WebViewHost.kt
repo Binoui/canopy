@@ -368,7 +368,7 @@ internal class WebViewHost(
             }
 
             override fun onReceivedIcon(view: WebView, icon: Bitmap) {
-                val site = view.url?.let { Uri.parse(it).host }?.lowercase()?.removePrefix("www.")
+                val site = view.url?.let(::iconSite)
                 if (slot.alive && !site.isNullOrEmpty()) pictures.saveIcon(site, icon)
             }
 

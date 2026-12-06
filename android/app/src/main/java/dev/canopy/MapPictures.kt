@@ -2,6 +2,7 @@ package dev.canopy
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.util.AtomicFile
 import android.util.Log
@@ -107,3 +108,5 @@ internal class MapPictures(filesDir: File, private val scope: CoroutineScope) {
 }
 
 private fun Bitmap.hasIconDetail() = width > 1 && height > 1
+
+internal fun iconSite(url: String): String? = Uri.parse(url).host?.lowercase()?.removePrefix("www.")

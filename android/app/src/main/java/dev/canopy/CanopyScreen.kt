@@ -444,7 +444,7 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                 level = ZoomLevel.Page
                 browser.send(BrowserInput.Address(text, scope))
             }
-            is ChromeSheet.Link -> LinkSheet(openSheet.offer, dismiss) {
+            is ChromeSheet.Link -> LinkSheet(openSheet.offer, browser.pictures, dismiss) {
                 browser.send(BrowserInput.ChooseLink(openSheet.offer.id, it))
             }
             null -> Unit
