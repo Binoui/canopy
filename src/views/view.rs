@@ -180,7 +180,7 @@ impl View {
 
 /// One navigation of a view: a load or traversal the driver issued, or one the page began.
 pub(super) struct Attempt {
-    /// Assigned by the driver; an issued attempt's id is its issue id.
+    /// Assigned by the driver. An issued attempt's id is its issue id.
     pub id: u64,
     pub kind: Kind,
     /// Its address, then each redirect reported for it.

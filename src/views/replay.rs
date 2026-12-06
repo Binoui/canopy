@@ -2182,3 +2182,42 @@ fn back_taken_from_a_view_no_longer_shown_does_nothing() {
     assert_eq!(update, Update::default());
     assert_eq!(phone.rows(), committed);
 }
+
+#[test]
+fn a_reload_of_a_document_canopy_did_not_record_writes_nothing() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    phone.type_address(SLOW, AddressScope::ThisTree);
+    phone.type_address(SCRIPT, AddressScope::ThisTree);
+    phone.load(view, SCRIPT);
+    phone.load(view, SLOW);
+    let committed = phone.rows();
+
+    phone.start(view, SLOW);
+    phone.history_changed(view);
+
+    assert_eq!(phone.rows(), committed);
+}
+
+#[test]
+fn a_page_going_back_by_itself_during_a_load_keeps_the_entry_page() {
+    let typed = "https://example.org/typed";
+    let mut phone = Phone::new();
+    let view = phone.type_address(YOUTUBE, AddressScope::NewTree);
+    phone.load(view, YOUTUBE);
+    phone.at(43_000).press(view);
+    phone.at(43_272).history_push(view, SHORT);
+    phone.type_address(typed, AddressScope::ThisTree);
+    // The page goes back inside its document while the typed address loads.
+    phone.history_go_to(view, 0);
+    phone.load(view, typed);
+
+    let (_, operation) = issue_of(&phone.back());
+    assert!(matches!(operation, Operation::Traverse { index: 0, .. }));
+    phone.ack();
+    phone.start(view, YOUTUBE);
+    phone.history_go_to(view, 0);
+
+    assert_eq!(phone.event_pages().last(), Some(&phone.id(YOUTUBE)));
+}

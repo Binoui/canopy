@@ -15,6 +15,13 @@
 //!   only signal of a same-document change.
 //! - `shouldOverrideUrlLoading` never fires for `loadUrl` or a traversal; a redirect fires
 //!   it with its redirect flag before the start.
+//!
+//! No callback names the navigation it belongs to, so each view keeps its attempts: the
+//! loads and traversals it issued, and the navigations its page announced through
+//! `shouldOverrideUrlLoading`. A start belongs to the attempt that reached its address, and
+//! only the history notice at that exact address commits it. A start no attempt announced
+//! is a reload, a traversal or a form post of the page. When a start could belong to more
+//! than one attempt, or to none of those, the view writes nothing for that document.
 
 mod view;
 
@@ -135,8 +142,8 @@ pub enum Input {
         at_ms: u64,
         observation: Observation,
     },
-    /// The host's answer to [`EngineEffect::Issue`], sent before it calls the engine, so
-    /// every callback after it belongs to the issued load or a later one.
+    /// The host's answer to [`EngineEffect::Issue`], sent before it calls the engine.
+    /// Callbacks the engine queued before that call can still come after it.
     Issued {
         view: ViewKey,
         issue: u64,
@@ -855,7 +862,7 @@ impl Views {
             let Screen::Committing(committing) = std::mem::take(&mut view.screen) else {
                 unreachable!("matched above");
             };
-            return self.document_committed(key, committing, step, &forest, update);
+            return self.document_committed(key, committing, &forest, update);
         }
         // No start came: the document on screen moved within itself.
         if !matches!(view.screen, Screen::Page) {
@@ -915,18 +922,25 @@ impl Views {
                     .map(drop);
             }
         }
+        if view
+            .slots
+            .current()
+            .is_some_and(|visit| visit != document.visit)
+        {
+            // The entry is another page's, and that page could not be selected.
+            return Ok(());
+        }
         view.navigation.same_document(url);
         view.slots.bind(document.visit);
         Ok(())
     }
 
     /// The history notice of a document that started: it commits for the attempt that owns
-    /// it, as a reload or form post the page began, or not at all.
+    /// it, as a reload, traversal or form post the page began, or not at all.
     fn document_committed(
         &mut self,
         key: ViewKey,
         committing: Committing,
-        step: Step,
         forest: &ForestProjection,
         update: &mut Update,
     ) -> Result<(), Error> {
@@ -970,8 +984,8 @@ impl Views {
                         view.navigation
                             .pending_ticket()
                             .map(|ticket| (ticket, false))
-                    } else if form_post || step == Step::Same {
-                        // A page reports every other navigation before it starts.
+                    } else if form_post {
+                        // A page reports every navigation but a form post before it starts.
                         let ticket = view.navigation.native_request(url.clone());
                         view.navigation.started(ticket);
                         if form_post {
