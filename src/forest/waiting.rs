@@ -8,13 +8,13 @@ use crate::{
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum WaitState {
+pub enum WaitState {
     NotLoaded,
     Loaded,
 }
 
 impl WaitState {
-    pub(crate) fn of(visit: &Visit, loaded: &HashSet<VisitId>) -> Option<Self> {
+    pub fn of(visit: &Visit, loaded: &HashSet<VisitId>) -> Option<Self> {
         if visit.dismissed_at.is_some() {
             return None;
         }
@@ -26,8 +26,9 @@ impl WaitState {
     }
 }
 
+/// Dotted pages in the current tree, with descendants first and each group newest first.
 #[derive(Default)]
-pub(crate) struct Waiting<'f> {
+pub struct Waiting<'f> {
     pages: Vec<&'f Visit>,
     below: usize,
 }
@@ -41,7 +42,7 @@ impl<'f> Waiting<'f> {
         Self::of_at(forest, current)
     }
 
-    pub(crate) fn of_at(forest: &'f ForestProjection, current: VisitId) -> Self {
+    pub fn of_at(forest: &'f ForestProjection, current: VisitId) -> Self {
         let Some(tree) = forest.tree_of(current) else {
             return Self::default();
         };
@@ -81,7 +82,7 @@ impl<'f> Waiting<'f> {
         }
     }
 
-    pub(crate) fn pages(&self) -> &[&'f Visit] {
+    pub fn pages(&self) -> &[&'f Visit] {
         &self.pages
     }
 
@@ -90,7 +91,8 @@ impl<'f> Waiting<'f> {
         self.pages.len()
     }
 
-    pub(crate) fn below(&self) -> usize {
+    /// How many pages in the order are descendants of the current page.
+    pub fn below(&self) -> usize {
         self.below
     }
 }

@@ -112,7 +112,7 @@ pub(super) fn card(forest: &ForestProjection, tree: &TreeSummary, current: bool)
     let sites = sites(forest, tree);
     json!({"id":tree.id.root().to_string(),"title":tree.title,"tip":format!("{}\n{}",tree.title,forest.visit(tree.id.root()).unwrap().url),
         "name":format!("{}, {}{}",tree.title,pages,if tree.place.pinned() {", pinned"}else{""}),"current":current,
-        "badge":tree.place.pinned().then_some("Pinned"),"page":super::graph::short_name(forest,tree.last_visit),
+        "badge":tree.place.pinned().then_some("Pinned"),"page":crate::naming::short_name(forest,tree.last_visit),
         "waiting":tree.dot_count,"waitingTip":format!("{} waiting",tree.dot_count),"meta":format!("{pages} · {}",sites_line(&sites,2)),
         "mini":mini_value(forest,&miniature::miniature(forest,tree,Fit::CARD)),"menu":menu(tree)})
 }

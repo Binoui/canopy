@@ -1,7 +1,7 @@
-use super::{pins::PinSlots, waiting::Waiting, ChromeFrame};
+use super::{pins::PinSlots, ChromeFrame};
 use crate::{
     browser::{Browser, PendingTarget, VisitId, VisitState},
-    forest::ForestProjection,
+    forest::{waiting::Waiting, ForestProjection},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
