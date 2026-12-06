@@ -2479,3 +2479,29 @@ fn later_works_after_a_typed_fragment() {
 
     assert_eq!(phone.id(SPA), waiting);
 }
+
+#[test]
+fn the_tree_list_follows_tab_order_and_marks_the_tree_on_screen() {
+    let mut phone = Phone::new();
+    assert!(phone.views.trees().unwrap().is_empty());
+    let first = phone.type_address(BONSAI, AddressScope::NewTree);
+    phone.load(first, BONSAI);
+    let second = phone.type_address(EXAMPLE, AddressScope::NewTree);
+    phone.load(second, EXAMPLE);
+    phone.later(EXAMPLE, "https://example.org/one", "one");
+
+    let trees = phone.views.trees().unwrap();
+    let summary: Vec<_> = trees
+        .iter()
+        .map(|card| {
+            (
+                card.resting.url.as_str(),
+                card.pages,
+                card.waiting,
+                card.here,
+            )
+        })
+        .collect();
+    assert_eq!(summary, [(BONSAI, 1, 0, false), (EXAMPLE, 2, 1, true)]);
+    assert_eq!(trees[1].tree.id.root(), phone.id(EXAMPLE));
+}

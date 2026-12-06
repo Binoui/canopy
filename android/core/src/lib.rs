@@ -72,12 +72,25 @@ impl MobileBrowser {
         let Some(input) = input.parse()? else {
             return Ok(Update::default());
         };
-        let mut views = self.views.lock().map_err(|_| {
+        let mut views = self.lock()?;
+        Ok(views.send(input)?.into())
+    }
+
+    /// The open trees in tab order. Read them when showing the list of trees and again
+    /// whenever `Frame.revision` moves.
+    pub fn trees(&self) -> Result<Vec<TreeCard>, BrowserError> {
+        let mut views = self.lock()?;
+        Ok(views.trees()?.into_iter().map(TreeCard::from).collect())
+    }
+}
+
+impl MobileBrowser {
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, views::Views>, BrowserError> {
+        self.views.lock().map_err(|_| {
             BrowserError::Store(
                 "An earlier failure left the browser unusable. Restart Canopy.".into(),
             )
-        })?;
-        Ok(views.send(input)?.into())
+        })
     }
 }
 
@@ -291,6 +304,15 @@ pub struct TreeBadge {
 pub struct NextUp {
     pub page: PageBadge,
     pub waiting: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct TreeCard {
+    pub tree: TreeBadge,
+    pub resting: PageBadge,
+    pub pages: u32,
+    pub waiting: u32,
+    pub here: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
@@ -666,6 +688,26 @@ impl From<views::NextUp> for NextUp {
         Self {
             page: page.into(),
             waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+impl From<views::TreeCard> for TreeCard {
+    fn from(
+        views::TreeCard {
+            tree,
+            resting,
+            pages,
+            waiting,
+            here,
+        }: views::TreeCard,
+    ) -> Self {
+        Self {
+            tree: tree.into(),
+            resting: resting.into(),
+            pages: u32::try_from(pages).unwrap_or(u32::MAX),
+            waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
+            here,
         }
     }
 }

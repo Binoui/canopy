@@ -36,7 +36,7 @@ use crate::{
         Browser, ForestScope, LoadTicket, Navigation, NavigationTarget, SourceContext, TreeId,
         Visibility, Visit, VisitId, VisitState,
     },
-    forest::{self, waiting::Waiting, ForestProjection},
+    forest::{self, waiting::Waiting, ForestProjection, TreeSummary},
     naming,
 };
 use view::{Attempt, Committing, Kind, Owner, Screen, Step, View};
@@ -291,6 +291,18 @@ pub struct NextUp {
     pub waiting: usize,
 }
 
+/// One open tree in the list of all trees.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TreeCard {
+    pub tree: TreeBadge,
+    /// The page the tree opens on.
+    pub resting: PageBadge,
+    pub pages: usize,
+    pub waiting: usize,
+    /// The page on screen belongs to this tree.
+    pub here: bool,
+}
+
 /// Why an input was not carried out. A stale input is not an error: it changes nothing.
 #[derive(Debug)]
 pub enum Error {
@@ -382,6 +394,28 @@ impl Views {
     }
 
     /// Applies one input. Each store write in it is one short transaction.
+    /// The open trees in tab order. The host reads them when it shows its list of trees
+    /// and again whenever `Frame.revision` moves.
+    pub fn trees(&mut self) -> Result<Vec<TreeCard>, Error> {
+        let forest = self.forest()?;
+        let reading = self
+            .shown
+            .and_then(|key| self.views.get(&key))
+            .and_then(View::page);
+        let here = reading.and_then(|page| forest.tree_of(page));
+        Ok(forest
+            .tabs()
+            .iter()
+            .map(|tree| TreeCard {
+                tree: tree_badge(&forest, tree, reading),
+                resting: badge(forest::resting_visit(&forest, tree, reading)),
+                pages: tree.page_count,
+                waiting: tree.dot_count,
+                here: here == Some(tree.id),
+            })
+            .collect())
+    }
+
     pub fn send(&mut self, input: Input) -> Result<Update, Error> {
         let mut update = Update::default();
         match input {
@@ -1192,16 +1226,7 @@ impl Views {
                 view: key,
                 document: view.document(key),
                 page: page.map(badge),
-                tree: tree.map(|tree| {
-                    let root = forest.visit(tree.id.root()).expect("a tree has its root");
-                    let rest = forest::resting_visit(&forest, tree, page.map(|page| page.id));
-                    TreeBadge {
-                        id: tree.id,
-                        name: tree.title.clone(),
-                        site: naming::site_key(&forest::site_icon(&forest, root, rest).url)
-                            .to_owned(),
-                    }
-                }),
+                tree: tree.map(|tree| tree_badge(&forest, tree, page.map(|page| page.id))),
                 status,
                 next,
             }),
@@ -1212,6 +1237,20 @@ impl Views {
 fn view_tree(view: &View, forest: &ForestProjection) -> Option<TreeId> {
     let anchor = view.page().or_else(|| view.navigation.pending_anchor())?;
     forest.tree_of(anchor)
+}
+
+fn tree_badge(
+    forest: &ForestProjection,
+    tree: &TreeSummary,
+    reading: Option<VisitId>,
+) -> TreeBadge {
+    let root = forest.visit(tree.id.root()).expect("a tree has its root");
+    let rest = forest::resting_visit(forest, tree, reading);
+    TreeBadge {
+        id: tree.id,
+        name: tree.title.clone(),
+        site: naming::site_key(&forest::site_icon(forest, root, rest).url).to_owned(),
+    }
 }
 
 fn badge(page: &Visit) -> PageBadge {
