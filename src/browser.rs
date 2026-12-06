@@ -1143,6 +1143,27 @@ impl Browser {
         Ok(())
     }
 
+    /// Queue a link under the document that offered it, if that document is still current in its view.
+    pub fn queue_from_document(
+        &mut self,
+        navigation: &Navigation,
+        document: &Document,
+        url: Url,
+        link_text: &str,
+    ) -> Result<Option<VisitId>> {
+        if !navigation.valid(document) || !self.contains_visit(document.visit)? {
+            return Ok(None);
+        }
+
+        let source = SourceContext {
+            page_url: document.page_url.clone(),
+            citation_url: None,
+            link_text: link_text.to_owned(),
+            excerpt: String::new(),
+        };
+        self.queue_link(document.visit, url, source).map(Some)
+    }
+
     pub fn queue_link(
         &mut self,
         parent: VisitId,
@@ -3635,6 +3656,49 @@ mod tests {
             text: text.into(),
             kind,
         }
+    }
+
+    #[test]
+    fn later_uses_the_offering_document_and_rejects_stale_offers() {
+        let mut b = memory();
+        let parent = follow(&mut b, "parent", NavigationTarget::Root);
+        let mut offering = std::mem::take(&mut b.navigation);
+        let shown = follow(&mut b, "shown", NavigationTarget::Root);
+        let old = offering.current.clone().unwrap();
+        let source_url = url("parent#part");
+        offering.same_document(source_url.clone());
+        let document = offering.current.clone().unwrap();
+        let child = b
+            .queue_from_document(&offering, &document, url("later"), "Link text")
+            .unwrap()
+            .unwrap();
+
+        let queued = b.visit(child).unwrap();
+        assert_eq!(queued.parent, Some(parent));
+        assert_eq!(queued.state, VisitState::Queued);
+        assert_eq!(queued.title, "Link text");
+        assert_eq!(queued.source.unwrap().page_url, source_url);
+        assert_eq!(b.current_id().unwrap(), Some(shown));
+
+        let before = b.snapshot().unwrap();
+        assert_eq!(
+            b.queue_from_document(&offering, &old, url("stale"), "")
+                .unwrap(),
+            None
+        );
+        let other_navigation = Navigation::default();
+        assert_eq!(
+            b.queue_from_document(&other_navigation, &document, url("stale"), "")
+                .unwrap(),
+            None
+        );
+        offering.native_request(url("new-load"));
+        assert_eq!(
+            b.queue_from_document(&offering, &document, url("stale"), "")
+                .unwrap(),
+            None
+        );
+        assert_eq!(b.snapshot().unwrap(), before);
     }
 
     #[test]
