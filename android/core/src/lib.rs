@@ -949,3 +949,83 @@ mod review {
         assert_eq!(empty.chrome, [ChromeEffect::ShowIslands]);
     }
 }
+
+#[cfg(test)]
+mod review_round2 {
+    use super::*;
+
+    #[test]
+    fn history_callback_must_match_the_active_snapshot_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let browser = MobileBrowser::open(dir.path().to_str().unwrap().into()).unwrap();
+        let a = "https://example.org/a";
+        let b = "https://example.org/b";
+        let address = browser
+            .send(BrowserInput::Address {
+                text: a.into(),
+                scope: AddressScope::NewTree,
+            })
+            .unwrap();
+        let [EngineEffect::Mount { view }, EngineEffect::Issue { id, .. }, EngineEffect::Show { .. }] =
+            address.engine.as_slice()
+        else {
+            panic!("expected a new view and load");
+        };
+        browser
+            .send(BrowserInput::Issued {
+                view: *view,
+                issue: *id,
+                accepted: true,
+            })
+            .unwrap();
+        browser
+            .send(BrowserInput::Observe {
+                view: *view,
+                at_ms: u64::MAX - 1,
+                observation: Observation::Started { url: a.into() },
+            })
+            .unwrap();
+
+        let update = browser
+            .send(BrowserInput::Observe {
+                view: *view,
+                at_ms: u64::MAX,
+                observation: Observation::HistoryChanged {
+                    url: a.into(),
+                    history: EngineHistory {
+                        entries: vec![a.into(), b.into()],
+                        index: 1,
+                    },
+                },
+            })
+            .unwrap();
+
+        assert!(
+            update.frame.is_none(),
+            "contradictory snapshot published {:?}",
+            update.frame
+        );
+    }
+
+    #[test]
+    fn extreme_and_stale_back_inputs_do_not_mutate_the_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let browser = MobileBrowser::open(dir.path().to_str().unwrap().into()).unwrap();
+        browser.send(BrowserInput::Resume).unwrap();
+        for (entries, index) in [
+            (vec![], i32::MIN),
+            (vec!["https://example.org/".into()], i32::MAX),
+            (vec!["https://[broken".into()], 0),
+            (vec![], -1),
+            (vec!["about:blank".into()], 0),
+        ] {
+            let update = browser
+                .send(BrowserInput::Back {
+                    view: ViewKey { value: u64::MAX },
+                    history: EngineHistory { entries, index },
+                })
+                .unwrap();
+            assert!(update.engine.is_empty() && update.chrome.is_empty() && update.frame.is_none());
+        }
+    }
+}
