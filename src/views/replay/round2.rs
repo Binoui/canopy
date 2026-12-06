@@ -50,6 +50,29 @@ fn a_completed_ambiguous_redirect_chain_does_not_stay_loading() {
 }
 
 #[test]
+fn an_unattributed_failure_shows_the_error_and_the_next_address_still_loads() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(A, AddressScope::NewTree);
+    phone.load(view, A);
+    let committed = phone.rows();
+
+    phone.type_address(B, AddressScope::ThisTree);
+    phone.type_address(B, AddressScope::ThisTree);
+    // Not in a log: the host refused a certificate before either load started.
+    phone.fail(view, B);
+    assert_eq!(phone.showing().status, Status::Failed(url(B)));
+    phone.start(view, B);
+    phone.history_push(view, B);
+    assert_eq!(phone.rows(), committed);
+    assert_eq!(phone.showing().status, Status::Failed(url(B)));
+
+    phone.type_address(B, AddressScope::ThisTree);
+    phone.load(view, B);
+    assert_eq!(phone.rows(), typed_child(A, B));
+    assert_eq!(phone.showing().status, Status::Ready);
+}
+
+#[test]
 fn a_superseded_start_at_a_bound_address_does_not_restore_that_visit() {
     let mut phone = Phone::new();
     let view = phone.type_address(A, AddressScope::NewTree);

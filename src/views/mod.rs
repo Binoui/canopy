@@ -1202,7 +1202,7 @@ impl Views {
         let forest = self.forest()?;
         let view = &self.views[&key];
         let status = match (&view.attempt, view.screen.failed(), &view.screen) {
-            (Some(attempt), _, _) if attempt.is_issued() => {
+            (Some(attempt), _, _) if attempt.is_issued() && !attempt.doubtful => {
                 Status::Loading(attempt.address().clone())
             }
             (_, Some(url), _) => Status::Failed(url.clone()),

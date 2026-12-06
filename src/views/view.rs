@@ -66,7 +66,11 @@ impl View {
             if let Some(ticket) = old.ticket().filter(|_| !requests) {
                 self.navigation.failed(ticket);
             }
-            self.superseded.push(old);
+            if old.doubtful {
+                self.late.push(old);
+            } else {
+                self.superseded.push(old);
+            }
         }
     }
 
@@ -179,7 +183,8 @@ impl View {
 
     /// The owner of a document at `url` that the newest attempt reached: that attempt, unless
     /// a navigation replaced since the engine last answered one could have reached it too.
-    /// `None` when the newest attempt did not reach `url`.
+    /// Then the newest attempt may be done, so it is marked doubtful. `None` when the newest
+    /// attempt did not reach `url`.
     fn claim(&mut self, url: &Url) -> Option<Owner> {
         let sure = self
             .attempt
@@ -190,11 +195,16 @@ impl View {
             .superseded
             .iter()
             .any(|attempt| attempt.hop(url).is_some());
-        Some(if sure && !replaced {
-            Owner::Attempt(self.attempt.take().expect("it reached the address"))
-        } else {
-            Owner::Nobody
-        })
+        if sure && !replaced {
+            return Some(Owner::Attempt(
+                self.attempt.take().expect("it reached the address"),
+            ));
+        }
+        self.attempt
+            .as_mut()
+            .expect("it reached the address")
+            .doubtful = true;
+        Some(Owner::Nobody)
     }
 
     /// The engine started or failed a navigation, so those replaced before it can no longer
@@ -213,6 +223,9 @@ pub(super) struct Attempt {
     pub lineage: Vec<Hop>,
     /// Whether the engine knows it: the host answered its issue, or the page began it.
     pub acked: bool,
+    /// It reached the address of a document that another navigation could have started, so
+    /// it may be done. It no longer shows as loading, and once replaced it counts as late.
+    pub doubtful: bool,
     pub forget_earlier: bool,
 }
 
@@ -251,6 +264,7 @@ impl Attempt {
             kind,
             lineage: vec![Hop { url, sure: true }],
             acked,
+            doubtful: false,
             forget_earlier: false,
         }
     }
