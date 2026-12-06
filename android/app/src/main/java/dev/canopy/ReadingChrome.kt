@@ -20,7 +20,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -102,32 +101,25 @@ private fun SheetAction(title: String, primary: Boolean = false, onClick: () -> 
 }
 
 @Composable
-internal fun TreesScreen(trees: List<TreeCard>?, open: (TreeId) -> Unit, newTree: () -> Unit) {
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Row(
-            Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("Trees", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
-            OutlinedButton(onClick = newTree) { Text("New tree") }
+internal fun TreesScreen(trees: List<TreeCard>?, pictures: MapPictures, open: (TreeId) -> Unit) {
+    if (trees == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
         }
-        if (trees == null) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-        } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(trees, key = { it.tree.id.rootUlid }) { card ->
-                    TreeRow(card) { open(card.tree.id) }
-                }
+    } else {
+        LazyColumn(
+            Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(trees, key = { it.tree.id.rootUlid }) { card ->
+                TreeRow(card, pictures) { open(card.tree.id) }
             }
         }
     }
 }
 
 @Composable
-private fun TreeRow(card: TreeCard, open: () -> Unit) {
+private fun TreeRow(card: TreeCard, pictures: MapPictures, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(
         onClick = open,
@@ -141,7 +133,7 @@ private fun TreeRow(card: TreeCard, open: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SiteLetter(card.tree.site, Modifier.size(36.dp))
+            SiteIcon(pictures, card.tree.site, Modifier.size(36.dp))
             Column(Modifier.weight(1f)) {
                 Text(card.tree.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val pages = if (card.pages == 1u) "1 page" else "${card.pages} pages"
@@ -161,7 +153,7 @@ internal fun SiteLetter(site: String, modifier: Modifier) {
         shape = RoundedCornerShape(9.dp),
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Text(site.removePrefix("www.").take(1).uppercase(), fontWeight = FontWeight.Bold)
+            Text(site.substringBeforeLast('.').substringAfterLast('.').take(1).uppercase(), fontWeight = FontWeight.Bold)
         }
     }
 }

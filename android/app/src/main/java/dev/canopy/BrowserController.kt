@@ -1,6 +1,7 @@
 package dev.canopy
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.util.Log
 import android.widget.FrameLayout
 import androidx.annotation.MainThread
@@ -20,7 +21,10 @@ import kotlinx.coroutines.withContext
 import uniffi.canopy_android.BrowserException
 import uniffi.canopy_android.BrowserInput
 import uniffi.canopy_android.ChromeEffect
+import uniffi.canopy_android.FlowMap
 import uniffi.canopy_android.Frame
+import uniffi.canopy_android.Islands
+import uniffi.canopy_android.MapRoom
 import uniffi.canopy_android.MobileBrowser
 import uniffi.canopy_android.TreeCard
 import uniffi.canopy_android.Update
@@ -37,6 +41,8 @@ internal class OrderedMailbox<T> {
     }
 }
 
+internal data class BrowserMaps(val room: MapRoom, val flow: FlowMap?, val islands: Islands)
+
 @MainThread
 internal class BrowserController(application: Application) {
     private sealed interface Message {
@@ -44,6 +50,7 @@ internal class BrowserController(application: Application) {
 
         data class Send(override val attachment: Long, val input: BrowserInput) : Message
         data class ReadTrees(override val attachment: Long) : Message
+        data class ReadMaps(override val attachment: Long, val room: MapRoom) : Message
     }
 
     private data class ChromeMessage(val attachment: Long, val effect: ChromeEffect)
@@ -56,10 +63,13 @@ internal class BrowserController(application: Application) {
     private val chromeEvents = Channel<ChromeMessage>(Channel.UNLIMITED)
     private val currentFrame = MutableStateFlow<Frame?>(null)
     private val currentTrees = MutableStateFlow<List<TreeCard>?>(null)
+    private val currentMaps = MutableStateFlow<BrowserMaps?>(null)
     private val currentError = MutableStateFlow<String?>(null)
     private var attachment = 0L
     private var host: WebViewHost? = null
 
+    val pictures = MapPictures(application.filesDir, scope)
+    val maps = currentMaps.asStateFlow()
     val frame = currentFrame.asStateFlow()
     val trees = currentTrees.asStateFlow()
     val error = currentError.asStateFlow()
@@ -87,6 +97,15 @@ internal class BrowserController(application: Application) {
                             }
                             if (owner == attachment) publish(update)
                         }
+                        is Message.ReadMaps -> {
+                            if (owner == attachment) {
+                                val room = message.room
+                                val maps = withContext(worker) {
+                                    BrowserMaps(room, store.flow(room), store.islands(room))
+                                }
+                                if (owner == attachment) currentMaps.value = maps
+                            }
+                        }
                         is Message.ReadTrees -> {
                             if (owner == attachment) {
                                 val trees = withContext(worker) { store.trees() }
@@ -107,7 +126,7 @@ internal class BrowserController(application: Application) {
     fun attach(container: FrameLayout): Long {
         detach(attachment)
         val owner = ++attachment
-        host = WebViewHost(container) { input ->
+        host = WebViewHost(container, pictures) { input ->
             if (owner == attachment) send(input)
         }
         send(BrowserInput.Resume)
@@ -127,6 +146,7 @@ internal class BrowserController(application: Application) {
         host = null
         currentFrame.value = null
         currentTrees.value = null
+        currentMaps.value = null
         send(BrowserInput.DetachHost)
     }
 
@@ -136,6 +156,12 @@ internal class BrowserController(application: Application) {
 
     fun back() {
         host?.back()
+    }
+
+    fun capturePage(): Bitmap? = host?.capture()
+
+    fun readMaps(room: MapRoom) {
+        mailbox.send(Message.ReadMaps(attachment, room))
     }
 
     fun readTrees() {

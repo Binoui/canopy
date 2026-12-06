@@ -3,6 +3,8 @@ package dev.canopy
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Handler
@@ -24,6 +26,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.annotation.MainThread
 import java.net.URISyntaxException
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import uniffi.canopy_android.BrowserInput
@@ -33,12 +36,14 @@ import uniffi.canopy_android.EngineEffect
 import uniffi.canopy_android.EngineHistory
 import uniffi.canopy_android.Observation
 import uniffi.canopy_android.Showing
+import uniffi.canopy_android.Status
 import uniffi.canopy_android.ViewKey
 import uniffi.canopy_android.decide
 
 @MainThread
 internal class WebViewHost(
     private val container: FrameLayout,
+    private val pictures: MapPictures,
     private val send: (BrowserInput) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -52,11 +57,13 @@ internal class WebViewHost(
             is EngineEffect.Mount -> views.getOrPut(effect.view) { MountedView(effect.view) }
             is EngineEffect.Retire -> retire(effect.view)
             is EngineEffect.Issue -> {
+                if (effect.view == visible) capture()
                 val slot = views[effect.view]?.slot
                 if (slot == null) send(BrowserInput.Issued(effect.view, effect.id, false))
                 else slot.issue(effect.id, effect.operation)
             }
             is EngineEffect.Show -> {
+                if (effect.view != visible) capture()
                 saveScroll()
                 visible?.let { views[it]?.webView?.visibility = View.INVISIBLE }
                 visible = effect.view
@@ -68,6 +75,25 @@ internal class WebViewHost(
 
     fun present(showing: Showing?) {
         this.showing = showing
+    }
+
+    fun capture(): Bitmap? {
+        val current = showing?.takeIf { it.view == visible && it.status == Status.Ready } ?: return null
+        val page = current.page ?: return null
+        val view = views[current.view]?.webView ?: return null
+        if (view.width <= 0 || view.height <= 0 || view.url != page.url) return null
+        val scale = min(1f, 360f / maxOf(view.width.toFloat(), view.height * 0.6f))
+        val bitmap = Bitmap.createBitmap(
+            (view.width * scale).roundToInt().coerceAtLeast(1),
+            (view.height * scale).roundToInt().coerceAtLeast(1),
+            Bitmap.Config.ARGB_8888,
+        )
+        bitmap.eraseColor(Color.WHITE)
+        val canvas = Canvas(bitmap)
+        canvas.scale(scale, scale)
+        view.draw(canvas)
+        pictures.savePage(page.id, bitmap)
+        return bitmap
     }
 
     fun saveScroll() {
@@ -136,6 +162,7 @@ internal class WebViewHost(
                         if (down != null && down.contains(event, slopSquared) &&
                             event.eventTime - down.time < ViewConfiguration.getLongPressTimeout()
                         ) {
+                            capture()
                             observe(Observation.Press)
                         }
                     }
@@ -222,7 +249,10 @@ internal class WebViewHost(
                 val url = request.url.toString()
                 return when (decide(url, request.isForMainFrame)) {
                     Decision.PROCEED -> {
-                        if (request.isForMainFrame) observe(Observation.Requested(url, request.isRedirect))
+                        if (request.isForMainFrame) {
+                            if (key == visible && !request.isRedirect) capture()
+                            observe(Observation.Requested(url, request.isRedirect))
+                        }
                         false
                     }
                     Decision.OUTSIDE -> {
@@ -276,6 +306,11 @@ internal class WebViewHost(
         }
 
         private fun chromeClient() = object : WebChromeClient() {
+            override fun onReceivedIcon(view: WebView, icon: Bitmap) {
+                val site = view.url?.let { Uri.parse(it).host }?.lowercase()?.removePrefix("www.")
+                if (slot.alive && !site.isNullOrEmpty()) pictures.saveIcon(site, icon)
+            }
+
             override fun onReceivedTitle(view: WebView, title: String?) {
                 if (slot.alive && title != null) view.url?.let { observe(Observation.Title(it, title)) }
             }
