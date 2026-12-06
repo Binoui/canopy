@@ -26,7 +26,7 @@ mod popup;
 use crate::{
     address::{same_resource, web_url},
     browser::{
-        policy::{back_target, same_open_tree, BackEntry, BackTarget},
+        policy::{back_target, same_open_tree, BackEntry, BackFrom, BackTarget},
         CaptureKind, CapturePayload, Document, ForestScope, LoadTicket, Navigation,
         NavigationTarget, SourceContext, Visibility, VisitId,
     },
@@ -515,7 +515,11 @@ impl LivePage {
                 })
             })
             .collect();
-        let (entry, in_page) = match back_target(forest, shown, &earlier) {
+        let from = BackFrom::Shown {
+            visit: shown,
+            earlier: &earlier,
+        };
+        let (entry, in_page) = match back_target(forest, from) {
             BackTarget::Engine(entry) => (entry, false),
             BackTarget::InPage(entry) => (entry, true),
             BackTarget::Parent(visit) => return Some(Back::Restore(visit)),

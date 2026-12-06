@@ -90,6 +90,14 @@ pub struct BackEntry {
     pub changes_uri: bool,
 }
 
+pub enum BackFrom<'a> {
+    Shown {
+        visit: VisitId,
+        earlier: &'a [BackEntry],
+    },
+    Pending(VisitId),
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackTarget {
     Engine(BackEntry),
@@ -98,10 +106,18 @@ pub enum BackTarget {
     Boundary,
 }
 
-/// Prefer another visit in the open tree, then the forest parent, then an earlier URI
-/// for the shown visit.
-/// Pass known entries nearest first, with offsets in the engine's full history list.
-pub fn back_target(forest: &ForestProjection, shown: VisitId, earlier: &[BackEntry]) -> BackTarget {
+/// A pending visit goes to its parent. For a shown visit, prefer another visit in the
+/// open tree, then its parent, then an earlier URI for the same visit.
+/// Pass earlier entries nearest first, with offsets in the engine's full history list.
+pub fn back_target(forest: &ForestProjection, from: BackFrom<'_>) -> BackTarget {
+    let (shown, earlier) = match from {
+        BackFrom::Shown { visit, earlier } => (visit, Some(earlier)),
+        BackFrom::Pending(visit) => (visit, None),
+    };
+    let parent = forest.visit(shown).and_then(|visit| visit.parent);
+    let Some(earlier) = earlier else {
+        return parent.map_or(BackTarget::Boundary, BackTarget::Parent);
+    };
     let in_tree = |visit| same_open_tree(forest, shown, visit);
     if let Some(entry) = earlier
         .iter()
@@ -109,11 +125,7 @@ pub fn back_target(forest: &ForestProjection, shown: VisitId, earlier: &[BackEnt
     {
         return BackTarget::Engine(*entry);
     }
-    if let Some(parent) = forest
-        .visit(shown)
-        .and_then(|visit| visit.parent)
-        .filter(|&parent| in_tree(parent))
-    {
+    if let Some(parent) = parent.filter(|&parent| in_tree(parent)) {
         return BackTarget::Parent(parent);
     }
     earlier

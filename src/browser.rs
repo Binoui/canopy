@@ -2934,7 +2934,7 @@ mod tests {
 
     #[test]
     fn back_prefers_the_nearest_other_visit_in_the_open_tree() {
-        use policy::{back_target, BackEntry, BackTarget};
+        use policy::{back_target, BackEntry, BackFrom, BackTarget};
 
         let mut b = memory();
         let other_tree = follow(&mut b, "other", NavigationTarget::Root);
@@ -2953,32 +2953,36 @@ mod tests {
             entry(5, sibling),
             entry(6, root),
         ];
+        let from = |visit, earlier| BackFrom::Shown { visit, earlier };
         let forest = forest_on(&b.connection).unwrap();
         assert_eq!(
-            back_target(&forest, shown, &earlier),
+            back_target(&forest, from(shown, &earlier)),
             BackTarget::Engine(earlier[2])
         );
         assert_eq!(
-            back_target(&forest, shown, &earlier[..2]),
+            back_target(&forest, from(shown, &earlier[..2])),
             BackTarget::Parent(parent)
         );
         assert_eq!(
-            back_target(&forest, root, &earlier[1..2]),
+            back_target(&forest, from(root, &earlier[1..2])),
             BackTarget::Boundary
         );
         assert_eq!(
-            back_target(&forest, VisitId(Ulid::new()), &earlier),
+            back_target(&forest, from(VisitId(Ulid::new()), &earlier)),
             BackTarget::Boundary
         );
 
         b.place_tree(TreeId(root), Move::History).unwrap();
         let forest = forest_on(&b.connection).unwrap();
-        assert_eq!(back_target(&forest, shown, &earlier), BackTarget::Boundary);
+        assert_eq!(
+            back_target(&forest, from(shown, &earlier)),
+            BackTarget::Boundary
+        );
     }
 
     #[test]
     fn back_at_the_root_picks_the_nearest_entry_that_changes_its_uri() {
-        use policy::{back_target, BackEntry, BackTarget};
+        use policy::{back_target, BackEntry, BackFrom, BackTarget};
 
         let mut b = memory();
         let other_tree = follow(&mut b, "other", NavigationTarget::Root);
@@ -2994,19 +2998,42 @@ mod tests {
             entry(4, root, true),
             entry(5, root, true),
         ];
+        let from = |earlier| BackFrom::Shown {
+            visit: root,
+            earlier,
+        };
         let forest = forest_on(&b.connection).unwrap();
         assert_eq!(
-            back_target(&forest, root, &earlier[..2]),
+            back_target(&forest, from(&earlier[..2])),
             BackTarget::Boundary
         );
         assert_eq!(
-            back_target(&forest, root, &earlier),
+            back_target(&forest, from(&earlier)),
             BackTarget::InPage(earlier[2])
         );
 
         b.place_tree(TreeId(root), Move::History).unwrap();
         let forest = forest_on(&b.connection).unwrap();
-        assert_eq!(back_target(&forest, root, &earlier), BackTarget::Boundary);
+        assert_eq!(back_target(&forest, from(&earlier)), BackTarget::Boundary);
+    }
+
+    #[test]
+    fn back_from_a_pending_visit_picks_its_parent_even_in_a_closed_tree() {
+        use policy::{back_target, BackFrom, BackTarget};
+
+        let mut b = memory();
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let child = follow_child(&mut b, "child");
+        b.place_tree(TreeId(root), Move::History).unwrap();
+        let forest = forest_on(&b.connection).unwrap();
+        assert_eq!(
+            back_target(&forest, BackFrom::Pending(child)),
+            BackTarget::Parent(root)
+        );
+        assert_eq!(
+            back_target(&forest, BackFrom::Pending(root)),
+            BackTarget::Boundary
+        );
     }
 
     #[test]
