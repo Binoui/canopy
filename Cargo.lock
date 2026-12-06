@@ -482,6 +482,7 @@ name = "canopy-android"
 version = "0.1.0"
 dependencies = [
  "canopy",
+ "tempfile",
  "uniffi",
  "url",
 ]

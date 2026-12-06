@@ -1,3 +1,798 @@
 //! The UniFFI door between Canopy's core and the Android app.
+//!
+//! Every type here mirrors one in `canopy::views`, and every conversion names each field,
+//! so a field added in the core fails this build until it has a mirror. Ids and addresses
+//! are parsed here. An engine notice that cannot be parsed is dropped like a stale one; an
+//! app action that cannot be parsed is an input error. No tree rule lives here.
+
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+};
+
+use canopy::{browser::Browser, views};
+use url::Url;
 
 uniffi::setup_scaffolding!();
+
+/// Kotlin reads the text for the person from the exception's `message`.
+#[derive(Debug, uniffi::Error)]
+#[uniffi(flat_error)]
+pub enum BrowserError {
+    /// The person's input cannot be used.
+    Input(String),
+    /// The page or tree asked for is not in an open tree any more.
+    Gone(String),
+    /// The database failed.
+    Store(String),
+}
+
+impl std::fmt::Display for BrowserError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Input(message) | Self::Gone(message) | Self::Store(message) => {
+                f.write_str(message)
+            }
+        }
+    }
+}
+
+impl std::error::Error for BrowserError {}
+
+impl From<views::Error> for BrowserError {
+    fn from(error: views::Error) -> Self {
+        match error {
+            views::Error::Input(message) => Self::Input(message),
+            views::Error::Gone(message) => Self::Gone(message),
+            views::Error::Store(error) => Self::Store(format!("{error:#}")),
+        }
+    }
+}
+
+/// The phone's browser: the forest database and every web view's navigation state.
+#[derive(uniffi::Object)]
+pub struct MobileBrowser {
+    views: Mutex<views::Views>,
+}
+
+#[uniffi::export]
+impl MobileBrowser {
+    /// Opens `forest.sqlite3` in `data_dir`. Call it off the main thread.
+    #[uniffi::constructor]
+    pub fn open(data_dir: String) -> Result<Arc<Self>, BrowserError> {
+        let browser = Browser::open(&Path::new(&data_dir).join("forest.sqlite3"))
+            .map_err(|error| BrowserError::Store(format!("{error:#}")))?;
+        Ok(Arc::new(Self {
+            views: Mutex::new(views::Views::new(browser)),
+        }))
+    }
+
+    /// Applies one input, in the order the host's mailbox received them.
+    pub fn send(&self, input: BrowserInput) -> Result<Update, BrowserError> {
+        let Some(input) = input.parse()? else {
+            return Ok(Update::default());
+        };
+        let mut views = self.views.lock().map_err(|_| {
+            BrowserError::Store(
+                "An earlier failure left the browser unusable. Restart Canopy.".into(),
+            )
+        })?;
+        Ok(views.send(input)?.into())
+    }
+}
+
+/// Answers `shouldOverrideUrlLoading` on the main thread without touching the store.
+#[uniffi::export]
+pub fn decide(url: String, main_frame: bool) -> Decision {
+    views::decide(&url, main_frame).into()
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, uniffi::Record)]
+pub struct ViewKey {
+    pub value: u64,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, uniffi::Record)]
+pub struct PageId {
+    pub ulid: String,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq, uniffi::Record)]
+pub struct TreeId {
+    pub root_ulid: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct DocumentKey {
+    pub view: ViewKey,
+    pub page: PageId,
+}
+
+/// `WebView.copyBackForwardList()`: the entries' addresses and `currentIndex`, -1 when empty.
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct EngineHistory {
+    pub entries: Vec<String>,
+    pub index: i32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum AddressScope {
+    ThisTree,
+    NewTree,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum LinkChoice {
+    Later,
+    Open,
+    NewTree,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum BrowserInput {
+    Resume,
+    DetachHost,
+    LiveLimit {
+        limit: u32,
+    },
+    Address {
+        text: String,
+        scope: AddressScope,
+    },
+    Next {
+        expected: PageId,
+    },
+    OpenPage {
+        page: PageId,
+    },
+    OpenTree {
+        tree: TreeId,
+    },
+    Back {
+        history: EngineHistory,
+    },
+    OfferLink {
+        from: DocumentKey,
+        url: String,
+        text: String,
+    },
+    ChooseLink {
+        offer: u64,
+        choice: LinkChoice,
+    },
+    UndoLater {
+        page: PageId,
+    },
+    Observe {
+        view: ViewKey,
+        at_ms: u64,
+        observation: Observation,
+    },
+    Issued {
+        view: ViewKey,
+        issue: u64,
+        accepted: bool,
+    },
+    PopupTarget {
+        from: DocumentKey,
+        url: String,
+    },
+    ViewLost {
+        view: ViewKey,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum Observation {
+    Press,
+    Requested { url: String, redirect: bool },
+    FormPost,
+    Started { url: String },
+    HistoryChanged { url: String, history: EngineHistory },
+    Title { url: String, title: String },
+    Finished { url: String },
+    Failed { url: String },
+    Scrolled { url: String, y: i64 },
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, uniffi::Record)]
+pub struct Update {
+    pub engine: Vec<EngineEffect>,
+    pub chrome: Vec<ChromeEffect>,
+    pub frame: Option<Frame>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum EngineEffect {
+    Mount {
+        view: ViewKey,
+    },
+    Retire {
+        view: ViewKey,
+    },
+    Issue {
+        view: ViewKey,
+        id: u64,
+        operation: Operation,
+    },
+    Show {
+        view: ViewKey,
+    },
+    ScrollTo {
+        view: ViewKey,
+        y: i64,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum Operation {
+    LoadUrl { url: String },
+    Traverse { expected: EngineHistory, index: i32 },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum ChromeEffect {
+    LinkSheet { offer: LinkOffer },
+    Queued { page: PageId },
+    LaterRefused,
+    ShowIslands,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct LinkOffer {
+    pub id: u64,
+    pub url: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct Frame {
+    pub revision: u64,
+    pub showing: Option<Showing>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct Showing {
+    pub view: ViewKey,
+    pub page: Option<PageBadge>,
+    pub tree: Option<TreeBadge>,
+    pub status: Status,
+    pub next: Option<NextUp>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum Status {
+    Ready,
+    Loading { url: String },
+    Failed { url: String },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct PageBadge {
+    pub id: PageId,
+    pub name: String,
+    pub url: String,
+    pub site: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct TreeBadge {
+    pub id: TreeId,
+    pub name: String,
+    pub site: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct NextUp {
+    pub page: PageBadge,
+    pub waiting: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum Decision {
+    Proceed,
+    Outside,
+    Refuse,
+}
+
+fn input_error(what: &str, value: &str) -> BrowserError {
+    BrowserError::Input(format!("Not a valid {what}: {value:?}"))
+}
+
+impl PageId {
+    fn parse(self) -> Result<canopy::browser::VisitId, BrowserError> {
+        self.ulid
+            .parse()
+            .map_err(|_| input_error("page id", &self.ulid))
+    }
+}
+
+impl TreeId {
+    fn parse(self) -> Result<canopy::browser::TreeId, BrowserError> {
+        self.root_ulid
+            .parse()
+            .map_err(|_| input_error("tree id", &self.root_ulid))
+    }
+}
+
+impl DocumentKey {
+    fn parse(self) -> Result<views::DocumentKey, BrowserError> {
+        let Self { view, page } = self;
+        Ok(views::DocumentKey {
+            view: view.into(),
+            page: page.parse()?,
+        })
+    }
+}
+
+impl EngineHistory {
+    fn parse(self) -> Option<views::EngineHistory> {
+        let Self { entries, index } = self;
+        let entries = entries
+            .iter()
+            .map(|entry| Url::parse(entry).ok())
+            .collect::<Option<Vec<_>>>()?;
+        views::EngineHistory::new(entries, usize::try_from(index).ok()?)
+    }
+}
+
+impl BrowserInput {
+    fn parse(self) -> Result<Option<views::Input>, BrowserError> {
+        let web = |url: &str| Url::parse(url).ok();
+        Ok(Some(match self {
+            Self::Resume => views::Input::Resume,
+            Self::DetachHost => views::Input::DetachHost,
+            Self::LiveLimit { limit } => views::Input::LiveLimit(limit as usize),
+            Self::Address { text, scope } => views::Input::Address {
+                text,
+                scope: scope.into(),
+            },
+            Self::Next { expected } => views::Input::Next {
+                expected: expected.parse()?,
+            },
+            Self::OpenPage { page } => views::Input::OpenPage(page.parse()?),
+            Self::OpenTree { tree } => views::Input::OpenTree(tree.parse()?),
+            Self::Back { history } => views::Input::Back {
+                history: history.parse(),
+            },
+            Self::OfferLink { from, url, text } => {
+                let from = from.parse()?;
+                let Some(url) = web(&url) else {
+                    return Ok(None);
+                };
+                views::Input::OfferLink { from, url, text }
+            }
+            Self::ChooseLink { offer, choice } => views::Input::ChooseLink {
+                offer,
+                choice: choice.into(),
+            },
+            Self::UndoLater { page } => views::Input::UndoLater(page.parse()?),
+            Self::Observe {
+                view,
+                at_ms,
+                observation,
+            } => {
+                let Some(observation) = observation.parse() else {
+                    return Ok(None);
+                };
+                views::Input::Observe {
+                    view: view.into(),
+                    at_ms,
+                    observation,
+                }
+            }
+            Self::Issued {
+                view,
+                issue,
+                accepted,
+            } => views::Input::Issued {
+                view: view.into(),
+                issue,
+                accepted,
+            },
+            Self::PopupTarget { from, url } => {
+                let from = from.parse()?;
+                let Some(url) = web(&url) else {
+                    return Ok(None);
+                };
+                views::Input::PopupTarget { from, url }
+            }
+            Self::ViewLost { view } => views::Input::ViewLost(view.into()),
+        }))
+    }
+}
+
+impl Observation {
+    fn parse(self) -> Option<views::Observation> {
+        let web = |url: String| Url::parse(&url).ok();
+        Some(match self {
+            Self::Press => views::Observation::Press,
+            Self::Requested { url, redirect } => views::Observation::Requested {
+                url: web(url)?,
+                redirect,
+            },
+            Self::FormPost => views::Observation::FormPost,
+            Self::Started { url } => views::Observation::Started { url: web(url)? },
+            Self::HistoryChanged { url, history } => views::Observation::HistoryChanged {
+                url: web(url)?,
+                history: history.parse()?,
+            },
+            Self::Title { url, title } => views::Observation::Title {
+                url: web(url)?,
+                title,
+            },
+            Self::Finished { url } => views::Observation::Finished { url: web(url)? },
+            Self::Failed { url } => views::Observation::Failed { url: web(url)? },
+            Self::Scrolled { url, y } => views::Observation::Scrolled { url: web(url)?, y },
+        })
+    }
+}
+
+impl From<ViewKey> for views::ViewKey {
+    fn from(ViewKey { value }: ViewKey) -> Self {
+        Self(value)
+    }
+}
+
+impl From<views::ViewKey> for ViewKey {
+    fn from(views::ViewKey(value): views::ViewKey) -> Self {
+        Self { value }
+    }
+}
+
+impl From<canopy::browser::VisitId> for PageId {
+    fn from(id: canopy::browser::VisitId) -> Self {
+        Self {
+            ulid: id.to_string(),
+        }
+    }
+}
+
+impl From<canopy::browser::TreeId> for TreeId {
+    fn from(id: canopy::browser::TreeId) -> Self {
+        Self {
+            root_ulid: id.root().to_string(),
+        }
+    }
+}
+
+impl From<AddressScope> for views::AddressScope {
+    fn from(scope: AddressScope) -> Self {
+        match scope {
+            AddressScope::ThisTree => Self::ThisTree,
+            AddressScope::NewTree => Self::NewTree,
+        }
+    }
+}
+
+impl From<LinkChoice> for views::LinkChoice {
+    fn from(choice: LinkChoice) -> Self {
+        match choice {
+            LinkChoice::Later => Self::Later,
+            LinkChoice::Open => Self::Open,
+            LinkChoice::NewTree => Self::NewTree,
+        }
+    }
+}
+
+impl From<views::EngineHistory> for EngineHistory {
+    fn from(history: views::EngineHistory) -> Self {
+        Self {
+            entries: history.entries().iter().map(Url::to_string).collect(),
+            index: engine_index(history.index()),
+        }
+    }
+}
+
+fn engine_index(index: usize) -> i32 {
+    i32::try_from(index).unwrap_or(i32::MAX)
+}
+
+impl From<views::Update> for Update {
+    fn from(
+        views::Update {
+            engine,
+            chrome,
+            frame,
+        }: views::Update,
+    ) -> Self {
+        Self {
+            engine: engine.into_iter().map(Into::into).collect(),
+            chrome: chrome.into_iter().map(Into::into).collect(),
+            frame: frame.map(Into::into),
+        }
+    }
+}
+
+impl From<views::EngineEffect> for EngineEffect {
+    fn from(effect: views::EngineEffect) -> Self {
+        match effect {
+            views::EngineEffect::Mount(view) => Self::Mount { view: view.into() },
+            views::EngineEffect::Retire(view) => Self::Retire { view: view.into() },
+            views::EngineEffect::Issue {
+                view,
+                id,
+                operation,
+            } => Self::Issue {
+                view: view.into(),
+                id,
+                operation: operation.into(),
+            },
+            views::EngineEffect::Show(view) => Self::Show { view: view.into() },
+            views::EngineEffect::ScrollTo { view, y } => Self::ScrollTo {
+                view: view.into(),
+                y,
+            },
+        }
+    }
+}
+
+impl From<views::Operation> for Operation {
+    fn from(operation: views::Operation) -> Self {
+        match operation {
+            views::Operation::LoadUrl(url) => Self::LoadUrl { url: url.into() },
+            views::Operation::Traverse { expected, index } => Self::Traverse {
+                expected: expected.into(),
+                index: engine_index(index),
+            },
+        }
+    }
+}
+
+impl From<views::ChromeEffect> for ChromeEffect {
+    fn from(effect: views::ChromeEffect) -> Self {
+        match effect {
+            views::ChromeEffect::LinkSheet(views::LinkOffer { id, url, text }) => Self::LinkSheet {
+                offer: LinkOffer {
+                    id,
+                    url: url.into(),
+                    text,
+                },
+            },
+            views::ChromeEffect::Queued(page) => Self::Queued { page: page.into() },
+            views::ChromeEffect::LaterRefused => Self::LaterRefused,
+            views::ChromeEffect::ShowIslands => Self::ShowIslands,
+        }
+    }
+}
+
+impl From<views::Frame> for Frame {
+    fn from(views::Frame { revision, showing }: views::Frame) -> Self {
+        Self {
+            revision,
+            showing: showing.map(Into::into),
+        }
+    }
+}
+
+impl From<views::Showing> for Showing {
+    fn from(
+        views::Showing {
+            view,
+            page,
+            tree,
+            status,
+            next,
+        }: views::Showing,
+    ) -> Self {
+        Self {
+            view: view.into(),
+            page: page.map(Into::into),
+            tree: tree.map(Into::into),
+            status: status.into(),
+            next: next.map(Into::into),
+        }
+    }
+}
+
+impl From<views::Status> for Status {
+    fn from(status: views::Status) -> Self {
+        match status {
+            views::Status::Ready => Self::Ready,
+            views::Status::Loading(url) => Self::Loading { url: url.into() },
+            views::Status::Failed(url) => Self::Failed { url: url.into() },
+        }
+    }
+}
+
+impl From<views::PageBadge> for PageBadge {
+    fn from(
+        views::PageBadge {
+            id,
+            name,
+            url,
+            site,
+        }: views::PageBadge,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name,
+            url: url.into(),
+            site,
+        }
+    }
+}
+
+impl From<views::TreeBadge> for TreeBadge {
+    fn from(views::TreeBadge { id, name, site }: views::TreeBadge) -> Self {
+        Self {
+            id: id.into(),
+            name,
+            site,
+        }
+    }
+}
+
+impl From<views::NextUp> for NextUp {
+    fn from(views::NextUp { page, waiting }: views::NextUp) -> Self {
+        Self {
+            page: page.into(),
+            waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+impl From<views::Decision> for Decision {
+    fn from(decision: views::Decision) -> Self {
+        match decision {
+            views::Decision::Proceed => Self::Proceed,
+            views::Decision::Outside => Self::Outside,
+            views::Decision::Refuse => Self::Refuse,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn observe(view: ViewKey, observation: Observation) -> BrowserInput {
+        BrowserInput::Observe {
+            view,
+            at_ms: 1,
+            observation,
+        }
+    }
+
+    #[test]
+    fn a_typed_address_crosses_the_door_and_comes_back_as_a_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let browser = MobileBrowser::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        let start = browser.send(BrowserInput::Resume).unwrap().frame.unwrap();
+        assert_eq!(start.showing, None);
+        let update = browser
+            .send(BrowserInput::Address {
+                text: "example.org".into(),
+                scope: AddressScope::NewTree,
+            })
+            .unwrap();
+        let [EngineEffect::Mount { view }, EngineEffect::Issue { id, operation, .. }, EngineEffect::Show { .. }] =
+            &update.engine[..]
+        else {
+            panic!("mount, issue, show: {:?}", update.engine);
+        };
+        let (view, id) = (*view, *id);
+        let example = "https://example.org/".to_owned();
+        assert_eq!(
+            operation,
+            &Operation::LoadUrl {
+                url: example.clone()
+            }
+        );
+        let history = EngineHistory {
+            entries: vec![example.clone()],
+            index: 0,
+        };
+        for input in [
+            BrowserInput::Issued {
+                view,
+                issue: id,
+                accepted: true,
+            },
+            observe(
+                view,
+                Observation::Started {
+                    url: example.clone(),
+                },
+            ),
+            observe(
+                view,
+                Observation::HistoryChanged {
+                    url: example.clone(),
+                    history,
+                },
+            ),
+            observe(
+                view,
+                Observation::Title {
+                    url: example.clone(),
+                    title: "Example Domain".into(),
+                },
+            ),
+        ] {
+            browser.send(input).unwrap();
+        }
+        let back = browser
+            .send(BrowserInput::Back {
+                history: EngineHistory {
+                    entries: vec![example.clone()],
+                    index: 0,
+                },
+            })
+            .unwrap();
+        assert_eq!(back.chrome, [ChromeEffect::ShowIslands]);
+
+        let reopened = MobileBrowser::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        let update = reopened.send(BrowserInput::Resume).unwrap();
+        let [EngineEffect::Mount { view }, EngineEffect::Issue { id, operation, .. }, EngineEffect::Show { .. }] =
+            &update.engine[..]
+        else {
+            panic!("mount, issue, show: {:?}", update.engine);
+        };
+        assert_eq!(
+            operation,
+            &Operation::LoadUrl {
+                url: example.clone()
+            }
+        );
+        let (view, id) = (*view, *id);
+        let mut frame = None;
+        for input in [
+            BrowserInput::Issued {
+                view,
+                issue: id,
+                accepted: true,
+            },
+            observe(
+                view,
+                Observation::Started {
+                    url: example.clone(),
+                },
+            ),
+            observe(
+                view,
+                Observation::HistoryChanged {
+                    url: example.clone(),
+                    history: EngineHistory {
+                        entries: vec![example.clone()],
+                        index: 0,
+                    },
+                },
+            ),
+        ] {
+            frame = reopened.send(input).unwrap().frame.or(frame);
+        }
+        let showing = frame.unwrap().showing.unwrap();
+        let page = showing.page.unwrap();
+        assert_eq!(
+            (page.url, page.name),
+            (example, "Example Domain".to_owned())
+        );
+        assert_eq!(showing.status, Status::Ready);
+        assert_eq!(showing.tree.unwrap().id.root_ulid, page.id.ulid);
+    }
+
+    #[test]
+    fn unreadable_ids_are_errors_and_unreadable_notices_are_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let browser = MobileBrowser::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        browser.send(BrowserInput::Resume).unwrap();
+        let open = browser.send(BrowserInput::OpenPage {
+            page: PageId {
+                ulid: "not-an-id".into(),
+            },
+        });
+        assert!(matches!(open, Err(BrowserError::Input(_))));
+        let started = browser.send(observe(
+            ViewKey { value: 9 },
+            Observation::Started {
+                url: "not a url".into(),
+            },
+        ));
+        assert_eq!(started.unwrap(), Update::default());
+        assert_eq!(
+            decide("mailto:someone@example.org".into(), true),
+            Decision::Outside
+        );
+    }
+}
