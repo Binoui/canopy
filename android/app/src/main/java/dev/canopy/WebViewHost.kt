@@ -2,6 +2,7 @@ package dev.canopy
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -25,6 +26,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.annotation.MainThread
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import java.net.URISyntaxException
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -113,6 +116,17 @@ internal class WebViewHost(
     fun setForeground(foreground: Boolean) {
         activityVisible = foreground
         visible?.let { views[it]?.webView }?.let { if (foreground) it.onResume() else it.onPause() }
+    }
+
+    fun updateAppearance() {
+        views.values.forEach { it.webView.updateAppearance() }
+    }
+
+    private fun WebView.updateAppearance() {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            val nightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, nightMode == Configuration.UI_MODE_NIGHT_YES)
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -217,6 +231,7 @@ internal class WebViewHost(
                 displayZoomControls = false
                 setSupportMultipleWindows(true)
             }
+            webView.updateAppearance()
             webView.webViewClient = client()
             webView.webChromeClient = chromeClient()
             webView.setOnLongClickListener { offerLink() }

@@ -1,11 +1,13 @@
 package dev.canopy
 
+import android.content.res.Configuration
 import android.os.Bundle
 import android.view.MotionEvent
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.res.ResourcesCompat
 
 class MainActivity : ComponentActivity() {
     private val browser get() = (application as CanopyApplication).browser
@@ -37,6 +39,13 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         browser.setForeground(attachment, true)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        ResourcesCompat.ThemeCompat.rebase(theme)
+        enableEdgeToEdge()
+        browser.updatePageAppearance(attachment)
     }
 
     override fun onStop() {

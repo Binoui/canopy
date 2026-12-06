@@ -142,6 +142,10 @@ internal class BrowserController(application: Application) {
         if (owner == attachment) host?.setForeground(foreground)
     }
 
+    fun updatePageAppearance(owner: Long) {
+        if (owner == attachment) host?.updateAppearance()
+    }
+
     fun detach(owner: Long) {
         if (owner != attachment) return
         val detached = host ?: return
