@@ -16,12 +16,25 @@
 //! - `shouldOverrideUrlLoading` never fires for `loadUrl` or a traversal; a redirect fires
 //!   it with its redirect flag before the start.
 
+mod view;
+
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
 use url::Url;
 
 use crate::{
-    address::web_url,
-    browser::{TreeId, VisitId},
+    address::{self, web_url, Destination},
+    browser::{
+        policy::{self, BackTarget, StartupPage},
+        Browser, ForestScope, Navigation, NavigationTarget, SourceContext, TreeId, Visibility,
+        Visit, VisitId, VisitState,
+    },
+    forest::{self, waiting::Waiting, ForestProjection},
+    naming,
 };
+use view::{Flight, Step, View};
+
+const LIVE_LIMIT: usize = 2;
 
 /// A web view the host owns. Keys are never reused, so a callback from a destroyed view
 /// never reaches its successor.
@@ -317,6 +330,783 @@ pub fn decide(url: &str, main_frame: bool) -> Decision {
         Ok(_) => Decision::Outside,
     }
 }
+
+struct Offer {
+    id: u64,
+    from: DocumentKey,
+    url: Url,
+    text: String,
+}
+
+/// The one owner of the forest and of every web view's navigation state.
+pub struct Views {
+    browser: Browser,
+    views: BTreeMap<ViewKey, View>,
+    shown: Option<ViewKey>,
+    live_limit: usize,
+    offer: Option<Offer>,
+    serial: u64,
+    revision: u64,
+    forest: Option<(u64, Arc<ForestProjection>)>,
+    frame: Option<Frame>,
+}
+
+impl Views {
+    /// Nothing is shown until [`Input::Resume`].
+    pub fn new(browser: Browser) -> Self {
+        Self {
+            browser,
+            views: BTreeMap::new(),
+            shown: None,
+            live_limit: LIVE_LIMIT,
+            offer: None,
+            serial: 0,
+            revision: 0,
+            forest: None,
+            frame: None,
+        }
+    }
+
+    /// Applies one input. Each store write in it is one short transaction.
+    pub fn send(&mut self, input: Input) -> Result<Update, Error> {
+        let mut update = Update::default();
+        match input {
+            Input::Resume => self.resume(&mut update)?,
+            Input::DetachHost => {
+                self.views.clear();
+                self.shown = None;
+                self.offer = None;
+                self.frame = None;
+                return Ok(update);
+            }
+            Input::LiveLimit(limit) => {
+                self.live_limit = limit.max(1);
+                self.retire_beyond_limit(&mut update);
+            }
+            Input::Address { text, scope } => self.address(&text, scope, &mut update)?,
+            Input::Next { expected } => self.next(expected, &mut update)?,
+            Input::OpenPage(page) => self.open(page, &mut update)?,
+            Input::OpenTree(tree) => self.open_tree(tree, &mut update)?,
+            Input::Back { history } => self.back(history, &mut update)?,
+            Input::OfferLink { from, url, text } => self.offer_link(from, url, text, &mut update),
+            Input::ChooseLink { offer, choice } => self.choose_link(offer, choice, &mut update)?,
+            Input::UndoLater(page) => self.undo_later(page)?,
+            Input::Observe {
+                view,
+                at_ms,
+                observation,
+            } => self.observe(view, at_ms, observation, &mut update)?,
+            Input::Issued {
+                view,
+                issue,
+                accepted,
+            } => self.issued(view, issue, accepted),
+            Input::PopupTarget { from, url } => self.popup(from, url, &mut update)?,
+            Input::ViewLost(view) => self.view_lost(view, &mut update)?,
+        }
+        let frame = self.frame_now()?;
+        if self.frame.as_ref() != Some(&frame) {
+            self.frame = Some(frame.clone());
+            update.frame = Some(frame);
+        }
+        Ok(update)
+    }
+
+    fn resume(&mut self, update: &mut Update) -> Result<(), Error> {
+        let choice = policy::startup_choice(&mut self.browser)?;
+        self.touch();
+        let page = match choice.page {
+            StartupPage::Reload => self.forest()?.current(),
+            StartupPage::Show(page) => Some(page),
+            StartupPage::Blank => None,
+        };
+        let views = std::mem::take(&mut self.views);
+        update
+            .engine
+            .extend(views.into_keys().map(EngineEffect::Retire));
+        self.shown = None;
+        self.offer = None;
+        self.frame = None;
+        if let Some(page) = page {
+            self.open(page, update)?;
+        }
+        Ok(())
+    }
+
+    fn address(
+        &mut self,
+        text: &str,
+        scope: AddressScope,
+        update: &mut Update,
+    ) -> Result<(), Error> {
+        let url =
+            match address::destination(text).map_err(|error| Error::Input(error.to_string()))? {
+                Destination::Address(url) | Destination::Search(url) => url,
+            };
+        match (scope, self.shown_document()) {
+            (AddressScope::ThisTree, Some(here)) => {
+                self.load(Some(here.view), update, |browser, navigation| {
+                    browser.navigate(navigation, url, NavigationTarget::ChildOf(here.page))
+                })?;
+                Ok(())
+            }
+            _ => self.new_tree(url, update),
+        }
+    }
+
+    fn new_tree(&mut self, url: Url, update: &mut Update) -> Result<(), Error> {
+        let key = self.load(None, update, |browser, navigation| {
+            browser.navigate(navigation, url, NavigationTarget::Root)
+        })?;
+        self.show(key, update);
+        self.retire_beyond_limit(update);
+        Ok(())
+    }
+
+    fn next(&mut self, expected: VisitId, update: &mut Update) -> Result<(), Error> {
+        let forest = self.forest()?;
+        let Some(here) = self.shown_document() else {
+            return Ok(());
+        };
+        if Waiting::of_at(&forest, here.page)
+            .pages()
+            .first()
+            .map(|page| page.id)
+            == Some(expected)
+        {
+            self.open(expected, update)?;
+        }
+        Ok(())
+    }
+
+    fn open_tree(&mut self, tree: TreeId, update: &mut Update) -> Result<(), Error> {
+        let forest = self.forest()?;
+        let summary = forest
+            .tree(tree)
+            .ok_or_else(|| Error::Gone("This tree is not open any more.".into()))?;
+        let reading = self.shown_document().map(|here| here.page);
+        let rest = forest::resting_visit(&forest, summary, reading).id;
+        self.open(rest, update)
+    }
+
+    fn open(&mut self, page: VisitId, update: &mut Update) -> Result<(), Error> {
+        let forest = self.forest()?;
+        if !forest.is_drawn(page) {
+            return Err(Error::Gone(
+                "This page is not in an open tree any more.".into(),
+            ));
+        }
+        let warm = self.views.iter().find(|(_, view)| {
+            view.page() == Some(page) && view.flight.is_none() && view.error_page.is_none()
+        });
+        if let Some((&key, view)) = warm {
+            let document = view
+                .navigation
+                .current
+                .clone()
+                .expect("a warm view has a page");
+            self.browser.select_document(&view.navigation, &document)?;
+            self.touch();
+            self.show(key, update);
+            return Ok(());
+        }
+        let tree = forest.tree_of(page);
+        let target = self
+            .views
+            .iter()
+            .filter(|(_, view)| view_tree(view, &forest) == tree)
+            .max_by_key(|(_, view)| view.shown_at)
+            .map(|(&key, _)| key);
+        let scroll = self.browser.scroll(page)?;
+        let key = self.load(target, update, |browser, navigation| {
+            browser.restore(navigation, page)
+        })?;
+        self.views.get_mut(&key).expect("loaded").scroll_after_load = scroll.map(|y| (page, y));
+        self.show(key, update);
+        self.retire_beyond_limit(update);
+        Ok(())
+    }
+
+    fn back(&mut self, history: Option<EngineHistory>, update: &mut Update) -> Result<(), Error> {
+        let Some(key) = self.shown else {
+            return Ok(());
+        };
+        let forest = self.forest()?;
+        let view = self.views.get_mut(&key).expect("the shown view is live");
+        match &history {
+            Some(history) => {
+                view.slots.follow(history);
+            }
+            None => view.slots.clear(),
+        }
+        let Some(page) = view.page() else {
+            update.chrome.push(ChromeEffect::ShowIslands);
+            return Ok(());
+        };
+        let under_error_page = view
+            .error_page
+            .as_ref()
+            .and(view.slots.earlier_entry_of(page));
+        let target = match under_error_page {
+            Some(entry) => BackTarget::Engine(entry),
+            None => policy::back_target(&forest, page, &view.slots.earlier()),
+        };
+        match target {
+            BackTarget::Engine(entry) => {
+                let (Some(history), Some(index)) = (history, view.slots.index()) else {
+                    return Ok(());
+                };
+                self.browser.restore(&mut view.navigation, entry.visit)?;
+                let index = index - entry.steps;
+                self.issue(
+                    key,
+                    Operation::Traverse {
+                        expected: history,
+                        index,
+                    },
+                    update,
+                );
+            }
+            BackTarget::Parent(parent) => {
+                self.load(Some(key), update, |browser, navigation| {
+                    browser.restore(navigation, parent)
+                })?;
+                let flight = self
+                    .views
+                    .get_mut(&key)
+                    .and_then(|view| view.flight.as_mut());
+                flight.expect("Back just issued a load").forget_earlier = true;
+            }
+            BackTarget::Boundary => update.chrome.push(ChromeEffect::ShowIslands),
+        }
+        Ok(())
+    }
+
+    fn offer_link(&mut self, from: DocumentKey, url: Url, text: String, update: &mut Update) {
+        if !self.shows(from) || web_url(url.as_str()).is_err() {
+            return;
+        }
+        let id = self.next_serial();
+        update.chrome.push(ChromeEffect::LinkSheet(LinkOffer {
+            id,
+            url: url.clone(),
+            text: text.clone(),
+        }));
+        self.offer = Some(Offer {
+            id,
+            from,
+            url,
+            text,
+        });
+    }
+
+    fn choose_link(
+        &mut self,
+        offer: u64,
+        choice: LinkChoice,
+        update: &mut Update,
+    ) -> Result<(), Error> {
+        let Some(offer) = self.offer.take_if(|open| open.id == offer) else {
+            return Ok(());
+        };
+        let from = offer.from;
+        let document = self.views.get(&from.view).and_then(|view| {
+            view.navigation
+                .current
+                .as_ref()
+                .filter(|document| document.visit == from.page)
+                .map(|document| (view, document))
+        });
+        match choice {
+            LinkChoice::Later => {
+                let queued = match document {
+                    Some((view, document)) => self.browser.queue_from_document(
+                        &view.navigation,
+                        document,
+                        offer.url,
+                        &offer.text,
+                    )?,
+                    None => None,
+                };
+                match queued {
+                    Some(page) => {
+                        self.touch();
+                        update.chrome.push(ChromeEffect::Queued(page));
+                    }
+                    None => update.chrome.push(ChromeEffect::LaterRefused),
+                }
+            }
+            LinkChoice::Open => {
+                let Some((_, document)) = document else {
+                    return Ok(());
+                };
+                let source = SourceContext {
+                    page_url: document.page_url.clone(),
+                    citation_url: None,
+                    link_text: offer.text,
+                    excerpt: String::new(),
+                };
+                self.load(Some(from.view), update, |browser, navigation| {
+                    browser.follow_link(navigation, from.page, offer.url, source)
+                })?;
+                self.show(from.view, update);
+            }
+            LinkChoice::NewTree => self.new_tree(offer.url, update)?,
+        }
+        Ok(())
+    }
+
+    fn undo_later(&mut self, page: VisitId) -> Result<(), Error> {
+        if !self.browser.contains_visit(page)? {
+            return Err(Error::Gone("This page no longer exists.".into()));
+        }
+        if self.browser.visit(page)?.state == VisitState::Queued {
+            self.browser.dismiss(page)?;
+            self.touch();
+        }
+        Ok(())
+    }
+
+    fn popup(&mut self, from: DocumentKey, url: Url, update: &mut Update) -> Result<(), Error> {
+        if !self.shows(from) || web_url(url.as_str()).is_err() {
+            return Ok(());
+        }
+        self.load(Some(from.view), update, |_, navigation| {
+            navigation.native_request(url.clone());
+            Ok(url)
+        })?;
+        self.show(from.view, update);
+        Ok(())
+    }
+
+    fn view_lost(&mut self, key: ViewKey, update: &mut Update) -> Result<(), Error> {
+        let Some(view) = self.views.remove(&key) else {
+            return Ok(());
+        };
+        update.engine.push(EngineEffect::Retire(key));
+        if self.shown != Some(key) {
+            return Ok(());
+        }
+        self.shown = None;
+        let page = match view.page() {
+            Some(page) => Some(page),
+            None => self.forest()?.current(),
+        };
+        match page.map(|page| self.open(page, update)) {
+            Some(Err(Error::Gone(_))) | None => Ok(()),
+            Some(result) => result,
+        }
+    }
+
+    fn issued(&mut self, key: ViewKey, issue: u64, accepted: bool) {
+        let Some(view) = self.views.get_mut(&key) else {
+            return;
+        };
+        let Some(flight) = view
+            .flight
+            .as_mut()
+            .filter(|flight| flight.issue() == Some(issue))
+        else {
+            return;
+        };
+        if accepted {
+            if let view::Source::Issued { acked, .. } = &mut flight.source {
+                *acked = true;
+            }
+        } else {
+            view.navigation.failed(flight.ticket);
+            view.flight = None;
+        }
+    }
+
+    fn observe(
+        &mut self,
+        key: ViewKey,
+        at_ms: u64,
+        observation: Observation,
+        update: &mut Update,
+    ) -> Result<(), Error> {
+        let Some(view) = self.views.get_mut(&key) else {
+            return Ok(());
+        };
+        match observation {
+            Observation::Press => view.press_at_ms = Some(at_ms),
+            Observation::Requested { url, redirect } => {
+                if let Some(flight) = view.flight.as_mut().filter(|flight| flight.acked()) {
+                    if redirect {
+                        flight.lineage.push(url);
+                    }
+                }
+            }
+            Observation::FormPost => view.form_post = true,
+            Observation::Started { url } => started(view, url),
+            Observation::HistoryChanged { url, history } => {
+                self.history_changed(key, at_ms, url, &history, update)?;
+            }
+            Observation::Title { url, title } => {
+                if let Some(document) = view
+                    .navigation
+                    .current
+                    .as_ref()
+                    .filter(|document| document.page_url == url)
+                {
+                    self.browser
+                        .title_for_document(&view.navigation, document, &title)?;
+                    self.touch();
+                }
+            }
+            Observation::Finished { url } => {
+                if let Some(flight) = view
+                    .flight
+                    .as_mut()
+                    .filter(|flight| flight.lineage.contains(&url))
+                {
+                    flight.finished = true;
+                } else if view
+                    .navigation
+                    .current
+                    .as_ref()
+                    .is_some_and(|document| document.page_url == url)
+                {
+                    let page = view.page();
+                    if let Some((_, y)) =
+                        view.scroll_after_load.take_if(|(at, _)| Some(*at) == page)
+                    {
+                        update.engine.push(EngineEffect::ScrollTo { view: key, y });
+                    }
+                }
+            }
+            Observation::Failed { url } => {
+                let failed = view
+                    .flight
+                    .as_ref()
+                    .filter(|flight| flight.acked() && flight.lineage.contains(&url));
+                if let Some(flight) = failed {
+                    view.navigation.failed(flight.ticket);
+                    view.flight = None;
+                    view.scroll_after_load = None;
+                    view.error_page = Some(url);
+                }
+            }
+            Observation::Scrolled { url, y } => {
+                if let Some(document) = view
+                    .navigation
+                    .current
+                    .as_ref()
+                    .filter(|document| document.page_url == url)
+                {
+                    self.browser
+                        .scroll_for_document(&view.navigation, document, y)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn history_changed(
+        &mut self,
+        key: ViewKey,
+        at_ms: u64,
+        url: Url,
+        history: &EngineHistory,
+        update: &mut Update,
+    ) -> Result<(), Error> {
+        let forest = self.forest()?;
+        let shown = self.shown == Some(key);
+        let view = self.views.get_mut(&key).expect("observed views are live");
+        let step = view.slots.follow(history);
+        if web_url(url.as_str()).is_err() {
+            return Ok(());
+        }
+        if let Some(flight) = view.flight.as_mut().filter(|flight| {
+            flight.lineage.contains(&url)
+                && (flight.started || flight.traverses_to(history.index()))
+        }) {
+            // A traversal inside the document reports no start.
+            view.navigation.started(flight.ticket);
+            flight.started = true;
+            return self.commit(key, url, update);
+        }
+        if view.flight.is_none() && view.error_page.as_ref() == Some(&url) {
+            return Ok(());
+        }
+        let Some(document) = view.navigation.current.clone() else {
+            return Ok(());
+        };
+        if view.flight.is_none() {
+            let target = match step {
+                Step::Added => {
+                    let route = view.press_at_ms.take().and_then(|pressed| {
+                        policy::clicked_route(
+                            Duration::from_millis(at_ms.saturating_sub(pressed)),
+                            !shown,
+                            &document.page_url,
+                            url.as_str(),
+                        )
+                    });
+                    route.map(|route| (view.navigation.native_request(route.clone()), route))
+                }
+                Step::Moved => match view.slots.current().filter(|&visit| {
+                    visit != document.visit
+                        && forest.tree_of(visit).is_some()
+                        && forest.tree_of(visit) == forest.tree_of(document.visit)
+                }) {
+                    Some(visit) => {
+                        self.browser.restore(&mut view.navigation, visit)?;
+                        let ticket = view.navigation.pending_ticket();
+                        Some((ticket.expect("restore requests a load"), url.clone()))
+                    }
+                    None => None,
+                },
+                Step::Replaced | Step::Same => None,
+            };
+            if let Some((ticket, url)) = target {
+                view.navigation.started(ticket);
+                view.replace_flight(Flight::native(ticket, url.clone()));
+                return self.commit(key, url, update);
+            }
+        }
+        view.navigation.same_document(url);
+        view.slots.bind(document.visit);
+        Ok(())
+    }
+
+    fn commit(&mut self, key: ViewKey, url: Url, update: &mut Update) -> Result<(), Error> {
+        let visibility = if self.shown == Some(key) {
+            Visibility::Selected
+        } else {
+            Visibility::Hidden
+        };
+        let view = self.views.get_mut(&key).expect("a live view");
+        let ticket = view.flight.as_ref().expect("a started flight").ticket;
+        let committed = self
+            .browser
+            .commit_load(&mut view.navigation, ticket, url, visibility)?;
+        let flight = view.flight.take().expect("a started flight");
+        if !committed {
+            return Ok(());
+        }
+        let page = view.page().expect("a commit publishes its page");
+        view.slots.bind(page);
+        if flight.forget_earlier {
+            view.slots.forget_earlier();
+        }
+        view.error_page = None;
+        view.superseded.clear();
+        if flight.finished {
+            if let Some((_, y)) = view.scroll_after_load.take_if(|(at, _)| *at == page) {
+                update.engine.push(EngineEffect::ScrollTo { view: key, y });
+            }
+        }
+        self.touch();
+        Ok(())
+    }
+
+    fn load(
+        &mut self,
+        target: Option<ViewKey>,
+        update: &mut Update,
+        request: impl FnOnce(&mut Browser, &mut Navigation) -> anyhow::Result<Url>,
+    ) -> Result<ViewKey, Error> {
+        let key = match target {
+            Some(key) => key,
+            None => {
+                let key = ViewKey(self.next_serial());
+                self.views.insert(key, View::default());
+                key
+            }
+        };
+        let view = self.views.get_mut(&key).expect("a live view");
+        let url = match request(&mut self.browser, &mut view.navigation) {
+            Ok(url) => url,
+            Err(error) => {
+                if target.is_none() {
+                    self.views.remove(&key);
+                }
+                return Err(error.into());
+            }
+        };
+        if target.is_none() {
+            update.engine.push(EngineEffect::Mount(key));
+        }
+        self.issue(key, Operation::LoadUrl(url), update);
+        Ok(key)
+    }
+
+    fn issue(&mut self, key: ViewKey, operation: Operation, update: &mut Update) {
+        let id = self.next_serial();
+        let view = self.views.get_mut(&key).expect("a live view");
+        let ticket = view
+            .navigation
+            .pending_ticket()
+            .expect("a load was requested");
+        let flight = match &operation {
+            Operation::LoadUrl(url) => Flight::issued(ticket, id, url.clone(), None),
+            Operation::Traverse { expected, index } => {
+                Flight::issued(ticket, id, expected.entries()[*index].clone(), Some(*index))
+            }
+        };
+        view.replace_flight(flight);
+        update.engine.push(EngineEffect::Issue {
+            view: key,
+            id,
+            operation,
+        });
+    }
+
+    fn show(&mut self, key: ViewKey, update: &mut Update) {
+        if self.shown == Some(key) {
+            return;
+        }
+        let at = self.next_serial();
+        self.views.get_mut(&key).expect("a live view").shown_at = at;
+        self.shown = Some(key);
+        update.engine.push(EngineEffect::Show(key));
+    }
+
+    fn retire_beyond_limit(&mut self, update: &mut Update) {
+        while self.views.len() > self.live_limit {
+            let Some(key) = self
+                .views
+                .iter()
+                .filter(|(&key, _)| Some(key) != self.shown)
+                .min_by_key(|(_, view)| (view.holds_a_page(), view.shown_at))
+                .map(|(&key, _)| key)
+            else {
+                return;
+            };
+            self.views.remove(&key);
+            update.engine.push(EngineEffect::Retire(key));
+        }
+    }
+
+    fn shown_document(&self) -> Option<DocumentKey> {
+        let view = self.shown?;
+        Some(DocumentKey {
+            view,
+            page: self.views.get(&view)?.page()?,
+        })
+    }
+
+    fn shows(&self, document: DocumentKey) -> bool {
+        self.views
+            .get(&document.view)
+            .and_then(View::page)
+            .is_some_and(|page| page == document.page)
+    }
+
+    fn next_serial(&mut self) -> u64 {
+        self.serial += 1;
+        self.serial
+    }
+
+    fn touch(&mut self) {
+        self.revision += 1;
+    }
+
+    fn forest(&mut self) -> Result<Arc<ForestProjection>, Error> {
+        if let Some((revision, forest)) = &self.forest {
+            if *revision == self.revision {
+                return Ok(forest.clone());
+            }
+        }
+        let forest = Arc::new(self.browser.forest(ForestScope::Open)?);
+        self.forest = Some((self.revision, forest.clone()));
+        Ok(forest)
+    }
+
+    fn frame_now(&mut self) -> Result<Frame, Error> {
+        let Some(key) = self.shown else {
+            return Ok(Frame {
+                revision: self.revision,
+                showing: None,
+            });
+        };
+        let forest = self.forest()?;
+        let view = &self.views[&key];
+        let status = match (&view.flight, &view.error_page) {
+            (Some(flight), _) => Status::Loading(flight.address().clone()),
+            (None, Some(url)) => Status::Failed(url.clone()),
+            (None, None) => Status::Ready,
+        };
+        let page = view.page().and_then(|page| forest.visit(page));
+        let tree = page
+            .and_then(|page| forest.tree_of(page.id))
+            .and_then(|tree| forest.tree(tree));
+        let next = page.and_then(|page| {
+            let waiting = Waiting::of_at(&forest, page.id);
+            waiting.pages().first().map(|first| NextUp {
+                page: badge(first),
+                waiting: waiting.pages().len(),
+            })
+        });
+        Ok(Frame {
+            revision: self.revision,
+            showing: Some(Showing {
+                view: key,
+                page: page.map(badge),
+                tree: tree.map(|tree| {
+                    let root = forest.visit(tree.id.root()).expect("a tree has its root");
+                    let rest = forest::resting_visit(&forest, tree, page.map(|page| page.id));
+                    TreeBadge {
+                        id: tree.id,
+                        name: tree.title.clone(),
+                        site: naming::site_key(&forest::site_icon(&forest, root, rest).url)
+                            .to_owned(),
+                    }
+                }),
+                status,
+                next,
+            }),
+        })
+    }
+}
+
+fn started(view: &mut View, url: Url) {
+    let form_post = std::mem::take(&mut view.form_post);
+    if web_url(url.as_str()).is_err() {
+        return;
+    }
+    let expected = match &view.flight {
+        Some(flight) if flight.lineage.contains(&url) => Some(flight.ticket),
+        // The issued load replaces whatever the engine was doing before it.
+        Some(flight) if !flight.acked() => return,
+        _ => None,
+    };
+    if let Some(ticket) = expected {
+        view.navigation.started(ticket);
+        view.flight.as_mut().expect("matched").started = true;
+        return;
+    }
+    let late = view.superseded.contains(&url);
+    let failed = view.error_page.as_ref() == Some(&url);
+    if late || failed || view.navigation.current.is_none() {
+        return;
+    }
+    let ticket = view.navigation.native_request(url.clone());
+    view.navigation.started(ticket);
+    if form_post {
+        view.navigation.mark_form_post(ticket);
+    }
+    view.replace_flight(Flight::native(ticket, url));
+}
+
+fn view_tree(view: &View, forest: &ForestProjection) -> Option<TreeId> {
+    let anchor = view.page().or_else(|| view.navigation.pending_anchor())?;
+    forest.tree_of(anchor)
+}
+
+fn badge(page: &Visit) -> PageBadge {
+    PageBadge {
+        id: page.id,
+        name: naming::page_name(&page.title, &page.url),
+        url: page.url.clone(),
+        site: naming::site_key(&page.url).to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod replay;
 
 #[cfg(test)]
 mod tests {
