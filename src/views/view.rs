@@ -416,12 +416,17 @@ pub(super) enum Step {
 impl Slots {
     pub fn follow(&mut self, history: &EngineHistory) -> Step {
         let entries = history.entries();
-        let kept = self
+        let mut kept = self
             .entries
             .iter()
             .zip(entries)
             .take_while(|(slot, url)| slot.url == **url)
             .count();
+        // A list only gets shorter when a navigation drops the entries after the current one
+        // and adds its own at the end, whatever its address.
+        if entries.len() < self.entries.len() {
+            kept = kept.min(entries.len() - 1);
+        }
         let index = history.index();
         // `replaceState` and `location.replace` change the current entry alone.
         let replaced_alone = self.index == Some(index)
@@ -543,6 +548,9 @@ mod tests {
         // Going forward to an entry that is still there is a traversal, not a new entry.
         assert_eq!(slots.follow(&list(&["a", "b2"], 1)), Step::Moved);
         assert_eq!(slots.follow(&list(&["a", "b2"], 0)), Step::Moved);
+        assert_eq!(slots.follow(&list(&["a", "c"], 1)), Step::Added);
+        assert_eq!(slots.follow(&list(&["a", "c", "d"], 2)), Step::Added);
+        assert_eq!(slots.follow(&list(&["a", "c", "d"], 0)), Step::Moved);
         assert_eq!(slots.follow(&list(&["a", "c"], 1)), Step::Added);
     }
 
