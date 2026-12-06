@@ -77,12 +77,13 @@ internal class ZoomMotion(private val scope: CoroutineScope) {
 
     fun begin(time: Long) {
         animation?.cancel()
-        gesture = ZoomDrag(position, time)
+        val furthest = if (position == ZoomLevel.Page.ordinal.toFloat()) ZoomLevel.Flow else ZoomLevel.Islands
+        gesture = ZoomDrag(position, furthest.ordinal, time)
     }
 
     fun move(delta: Float, time: Long) {
         gesture?.let {
-            val next = (it.start + delta).coerceIn(0f, 2f)
+            val next = (it.start + delta).coerceIn(0f, it.furthest.toFloat())
             if (next != position) {
                 it.velocity = (next - position) * 1000f / (time - it.time).coerceAtLeast(1)
                 it.time = time
@@ -98,7 +99,7 @@ internal class ZoomMotion(private val scope: CoroutineScope) {
             val velocity = drag.velocity.takeIf { time - drag.time <= 90 } ?: 0f
             position + 0.12f * velocity.coerceIn(-4f, 4f)
         }
-        settle(ZoomLevel.entries[projected.roundToInt().coerceIn(0, 2)], done)
+        settle(ZoomLevel.entries[projected.roundToInt().coerceIn(0, drag.furthest)], done)
     }
 
     fun settle(level: ZoomLevel, done: (ZoomLevel) -> Unit) {
@@ -118,7 +119,7 @@ internal class ZoomMotion(private val scope: CoroutineScope) {
         }
     }
 
-    private class ZoomDrag(val start: Float, var time: Long, var velocity: Float = 0f)
+    private class ZoomDrag(val start: Float, val furthest: Int, var time: Long, var velocity: Float = 0f)
 
     private companion object {
         val EaseOutCubic = Easing { fraction -> 1f - (1f - fraction).pow(3) }
