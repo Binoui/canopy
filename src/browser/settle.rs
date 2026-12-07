@@ -16,6 +16,14 @@ impl BranchBatch {
     pub fn heads(&self) -> &[VisitId] {
         &self.heads
     }
+    /// Follows heads that an undone delete restored under fresh ids.
+    pub fn remap(&mut self, copies: &std::collections::HashMap<VisitId, VisitId>) {
+        for head in &mut self.heads {
+            if let Some(copy) = copies.get(head) {
+                *head = *copy;
+            }
+        }
+    }
 
     pub fn mark(&self) -> i64 {
         self.mark

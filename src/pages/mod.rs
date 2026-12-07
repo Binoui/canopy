@@ -2371,7 +2371,17 @@ impl Pages {
             let Some(record) = deleted.as_ref().filter(|r| r.id() == id) else {
                 return Ok(());
             };
-            self.browser.borrow_mut().undo_delete(id, record)?;
+            let copies = self.browser.borrow_mut().undo_delete(id, record)?;
+            if let Some(SettleUndo {
+                action: RestoreSettled::Branches { batch, return_to },
+                ..
+            }) = self.settle_undo.borrow_mut().as_mut()
+            {
+                batch.remap(&copies);
+                if let Some(copy) = return_to.and_then(|v| copies.get(&v)) {
+                    *return_to = Some(*copy);
+                }
+            }
         }
         self.deleted.borrow_mut().take();
         self.receive(PageEvent::Deleted {

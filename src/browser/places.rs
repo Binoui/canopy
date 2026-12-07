@@ -1199,9 +1199,16 @@ impl Browser {
             landing,
         )))
     }
-    pub fn undo_delete(&mut self, id: DeleteId, deleted: &Deleted) -> Result<()> {
+    /// Restores a fresh copy of the deleted rows and returns the copy's ids by old id,
+    /// so callers holding an old id (a pending put-away undo) can follow it. Empty when
+    /// nothing was restored.
+    pub fn undo_delete(
+        &mut self,
+        id: DeleteId,
+        deleted: &Deleted,
+    ) -> Result<std::collections::HashMap<VisitId, VisitId>> {
         if id != deleted.id || self.undone_deletes.contains(&id) {
-            return Ok(());
+            return Ok(Default::default());
         }
         let tx = self
             .connection
@@ -1220,7 +1227,7 @@ impl Browser {
             .iter()
             .any(|(_, parent)| parent.is_some_and(|p| !exists(p)))
         {
-            return Ok(());
+            return Ok(Default::default());
         }
         let mut old_ids: Vec<VisitId> = deleted.visits.iter().copied().collect();
         old_ids.sort_by_key(|v| v.0);
@@ -1231,10 +1238,14 @@ impl Browser {
                 fresh.insert(candidate);
             }
         }
-        let id_map: std::collections::HashMap<String, String> = old_ids
+        let copies: std::collections::HashMap<VisitId, VisitId> = old_ids
             .into_iter()
             .zip(fresh)
-            .map(|(old, new)| (old.to_string(), VisitId(new).to_string()))
+            .map(|(old, new)| (old, VisitId(new)))
+            .collect();
+        let id_map: std::collections::HashMap<String, String> = copies
+            .iter()
+            .map(|(old, new)| (old.to_string(), new.to_string()))
             .collect();
         let me = device_id_on(&tx)?;
         for table in &deleted.tables {
@@ -1269,7 +1280,7 @@ impl Browser {
         compact_tabs(&tx)?;
         tx.commit()?;
         self.undone_deletes.insert(id);
-        Ok(())
+        Ok(copies)
     }
 }
 #[cfg(test)]
@@ -1348,6 +1359,25 @@ mod tests {
         .into_iter()
         .map(TreeId)
         .collect()
+    }
+    #[test]
+    fn put_away_undo_follows_the_copy_after_delete_and_undo() {
+        let mut b = browser();
+        let t = roots(&mut b, 2)[0];
+        let c = VisitId(ulid::Ulid::new());
+        b.connection
+            .execute(
+                "INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,'https://example.org/c','T',10,10)",
+                params![c.to_string(), t.root().to_string()],
+            )
+            .unwrap();
+        let mut put = b.put_away_branches(&[c]).unwrap().unwrap();
+        let (id, deleted, _) = b.delete_branch(t.root()).unwrap().unwrap();
+        let copies = b.undo_delete(id, &deleted).unwrap();
+        put.batch.remap(&copies);
+        assert_eq!(put.batch.heads(), [copies[&c]]);
+        assert!(!b.undo_put_away(&put.batch).unwrap().is_empty());
+        assert!(b.visit(copies[&c]).unwrap().branch_settled_at.is_none());
     }
     #[test]
     fn migration_14_maps_each_combination_once() {
