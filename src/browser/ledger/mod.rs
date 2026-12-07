@@ -1195,22 +1195,24 @@ impl Browser {
         let mut kept = Vec::with_capacity(candidates.len());
         let mut pending_to_mark = Vec::new();
         for (row, out_seq) in candidates {
-            if let Some(page_id) = row.entity.strip_prefix("p:") {
-                if gone.contains(page_id) && row.field != "gone" {
-                    continue;
-                }
+            let dropped = if let Some(page_id) = row.entity.strip_prefix("p:") {
+                gone.contains(page_id) && row.field != "gone"
             } else if row.entity.starts_with("e:") && row.field == "arrival" {
-                let (_, decoded) = Value::decode("arrival", &row.value)?;
-                if let Value::Arrival(arr) = decoded {
-                    if gone.contains(&arr.page.to_string()) {
-                        continue;
-                    }
-                }
-            }
+                matches!(
+                    Value::decode("arrival", &row.value)?.1,
+                    Value::Arrival(arr) if gone.contains(&arr.page.to_string())
+                )
+            } else {
+                false
+            };
+            // A gone page's other rows are covered by its `gone` row: mark them sent with the
+            // snapshot so the next batch does not carry them.
             if out_seq == Some(0) {
                 pending_to_mark.push((row.entity.clone(), row.field.clone()));
             }
-            kept.push(row);
+            if !dropped {
+                kept.push(row);
+            }
         }
 
         let body = encode_batch_plain(device, seq, OutKind::Snapshot, &kept)?;
@@ -1683,6 +1685,9 @@ impl Browser {
                     Some(f) if expected_pages.contains_key(&f) => {
                         ensure!(act_from == Some(f), "arrival from mismatch on {}", uid.0);
                     }
+                    // The ledger's `from` is a page no longer projected. The table may hold
+                    // NULL (the delete nulled it) or a page an undo restored as a copy: the
+                    // undo re-points `from` locally, and `from` never syncs after birth.
                     Some(_) => {
                         if let Some(af) = act_from {
                             ensure!(

@@ -706,3 +706,47 @@ fn real_forest_seed_from_env() {
         growth as f64 / (1024.0 * 1024.0),
     );
 }
+
+#[test]
+fn snapshot_marks_a_gone_pages_rows_sent() {
+    let mut b = browser();
+    let pass = Pass::for_test();
+    let mut nav = Navigation::default();
+    let u = url("https://r.test/");
+    b.navigate(&mut nav, u.clone(), NavigationTarget::Root)
+        .unwrap();
+    let t = nav.pending_ticket().unwrap();
+    nav.started(t);
+    b.commit_load(&mut nav, t, u, Visibility::Selected).unwrap();
+    let r = nav.current.as_ref().unwrap().visit;
+    while let Some(out) = b.ledger_take_batch(&pass).unwrap() {
+        b.ledger_acked(&pass, out.seq).unwrap();
+    }
+    let q = b
+        .queue_link(
+            r,
+            url("https://r.test/q"),
+            SourceContext {
+                page_url: url("https://r.test/"),
+                citation_url: None,
+                link_text: "Q".into(),
+                excerpt: String::new(),
+            },
+        )
+        .unwrap();
+    b.delete_branch(q).unwrap().unwrap();
+    let rows_of_q = |o: &Outgoing| -> Vec<String> {
+        decode_outgoing(o)
+            .unwrap()
+            .4
+            .into_iter()
+            .filter(|a| a.entity.encode() == format!("p:{q}"))
+            .map(|a| a.raw_field)
+            .collect()
+    };
+    let snap = b.ledger_take_snapshot(&pass, false).unwrap();
+    assert_eq!(rows_of_q(&snap), ["gone"]);
+    b.ledger_acked(&pass, snap.seq).unwrap();
+    let next = b.ledger_take_batch(&pass).unwrap();
+    assert!(next.map(|o| rows_of_q(&o)).unwrap_or_default().is_empty());
+}
