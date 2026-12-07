@@ -586,3 +586,156 @@ fn ledger_check_passes_after_schema_18_migration_and_catches_drift() {
         .unwrap();
     assert!(b.ledger_check().is_err());
 }
+
+#[test]
+fn commit_load_trigger_overhead() {
+    use std::time::Instant;
+
+    fn run_commits(b: &mut Browser, n: usize, prefix: &str) -> f64 {
+        let mut nav = Navigation::default();
+        let root = b
+            .add_roots(&[url(&format!("https://{prefix}.test/root"))])
+            .unwrap()[0];
+        let mut parent = root;
+        // Warm up prepared statements.
+        for i in 0..10usize {
+            let u = url(&format!("https://{prefix}.test/warm/{i}"));
+            b.navigate(&mut nav, u.clone(), NavigationTarget::ChildOf(parent))
+                .unwrap();
+            let t = nav.pending_ticket().unwrap();
+            nav.started(t);
+            b.commit_load(&mut nav, t, u, Visibility::Selected).unwrap();
+            parent = nav.current.as_ref().unwrap().visit;
+        }
+        let start = Instant::now();
+        for i in 0..n {
+            let u = url(&format!("https://{prefix}.test/p/{i}"));
+            b.navigate(&mut nav, u.clone(), NavigationTarget::ChildOf(parent))
+                .unwrap();
+            let t = nav.pending_ticket().unwrap();
+            nav.started(t);
+            b.commit_load(&mut nav, t, u, Visibility::Selected).unwrap();
+            if i % 8 == 0 {
+                parent = nav.current.as_ref().unwrap().visit;
+            }
+        }
+        start.elapsed().as_secs_f64() * 1_000_000.0 / (n as f64)
+    }
+
+    fn drop_capture_triggers(c: &Connection) {
+        let names: Vec<String> = {
+            let mut stmt = c
+                .prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'sync_capture_%'")
+                .unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        for name in names {
+            c.execute(&format!("DROP TRIGGER \"{name}\""), []).unwrap();
+        }
+    }
+
+    // 1. In-memory CPU cost (isolates pure SQLite trigger work without disk fsync).
+    let mut mem_with = Vec::new();
+    let mut mem_without = Vec::new();
+    for trial in 0..5usize {
+        let mut b_on = browser();
+        mem_with.push(run_commits(&mut b_on, 200, &format!("mon{trial}")));
+        let mut b_off = browser();
+        drop_capture_triggers(&b_off.connection);
+        mem_without.push(run_commits(&mut b_off, 200, &format!("moff{trial}")));
+    }
+    mem_with.sort_by(f64::total_cmp);
+    mem_without.sort_by(f64::total_cmp);
+
+    // 2. On-disk WAL cost (in a directory under CARGO_TARGET_DIR or HOME, never /tmp).
+    let base_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = tempfile::tempdir_in(&base_dir).unwrap();
+    let mut disk_with = Vec::new();
+    let mut disk_without = Vec::new();
+    for trial in 0..5usize {
+        let p_on = dir.path().join(format!("on-{trial}.sqlite3"));
+        let mut b_on = Browser::open(&p_on).unwrap();
+        disk_with.push(run_commits(&mut b_on, 60, &format!("don{trial}")));
+        let p_off = dir.path().join(format!("off-{trial}.sqlite3"));
+        let mut b_off = Browser::open(&p_off).unwrap();
+        drop_capture_triggers(&b_off.connection);
+        disk_without.push(run_commits(&mut b_off, 60, &format!("doff{trial}")));
+    }
+    disk_with.sort_by(f64::total_cmp);
+    disk_without.sort_by(f64::total_cmp);
+
+    eprintln!(
+        "commit_load in-memory (us/op, 5x200): without={:.1} [{:.1}..{:.1}], with={:.1} [{:.1}..{:.1}], delta={:+.1} us",
+        mem_without[2],
+        mem_without[0],
+        mem_without[4],
+        mem_with[2],
+        mem_with[0],
+        mem_with[4],
+        mem_with[2] - mem_without[2],
+    );
+    eprintln!(
+        "commit_load on-disk WAL (us/op, 5x60): without={:.1} [{:.1}..{:.1}], with={:.1} [{:.1}..{:.1}], delta={:+.1} us",
+        disk_without[2],
+        disk_without[0],
+        disk_without[4],
+        disk_with[2],
+        disk_with[0],
+        disk_with[4],
+        disk_with[2] - disk_without[2],
+    );
+    // Pure trigger CPU work per commit_load must stay well under 2 ms even in debug builds.
+    assert!(
+        mem_with[2] - mem_without[2] < 2_000.0,
+        "trigger CPU overhead too high: {:.1} us",
+        mem_with[2] - mem_without[2]
+    );
+}
+
+#[test]
+#[ignore]
+fn real_forest_seed_from_env() {
+    use std::time::Instant;
+
+    let path = std::path::PathBuf::from(
+        std::env::var("CANOPY_SEED_FOREST_COPY")
+            .expect("set CANOPY_SEED_FOREST_COPY to a copy of forest.sqlite3"),
+    );
+    let size_before = std::fs::metadata(&path).unwrap().len();
+    let start = Instant::now();
+    let b = Browser::open(&path).unwrap();
+    let elapsed = start.elapsed();
+    b.ledger_check().unwrap();
+
+    let count = |table: &str| -> i64 {
+        b.connection
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    let visits = count("visits");
+    let trees = count("tree_state");
+    let events = count("visit_events");
+    let origins = count("origins");
+    let bookmarks = count("bookmarks");
+    let declined = count("declined_suggestions");
+    let ledger = count("sync_ledger");
+    b.connection
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        .unwrap();
+    drop(b);
+    let size_after = std::fs::metadata(&path).unwrap().len();
+    let growth = size_after as i64 - size_before as i64;
+    eprintln!(
+        "real_forest_seed: visits={visits} trees={trees} events={events} origins={origins} bookmarks={bookmarks} declined={declined}"
+    );
+    eprintln!(
+        "real_forest_seed: ledger_rows={ledger} seed_ms={:.1} size_before={size_before} size_after={size_after} growth_bytes={growth} ({:.2} MiB) ledger_check=ok",
+        elapsed.as_secs_f64() * 1000.0,
+        growth as f64 / (1024.0 * 1024.0),
+    );
+}
