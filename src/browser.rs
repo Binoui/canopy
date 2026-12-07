@@ -1,5 +1,6 @@
 mod places;
 use crate::forest::ForestProjection;
+pub use ledger::{Applied, StreamHold};
 #[cfg(test)]
 pub(crate) use places::ShelfKey;
 pub(crate) use places::Spot;

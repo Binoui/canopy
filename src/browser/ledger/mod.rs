@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{bail, ensure, Context, Result};
 #[cfg(test)]
 use rusqlite::Connection;
-use rusqlite::{params, Transaction, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::json;
 use url::Url;
 
@@ -96,6 +96,9 @@ pub(crate) const MAX_AHEAD_MS: i64 = 24 * 60 * 60 * 1000;
 
 #[allow(dead_code)]
 pub(crate) const BATCH_CAP: usize = 2000;
+
+#[allow(dead_code)]
+pub(crate) const OUR_READER_VERSION: u32 = 1;
 
 /// Tree lifetime identifier, minted at birth, detach, and undo, and retired by attach.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -755,6 +758,66 @@ impl OutKind {
     }
 }
 
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Incoming {
+    pub device: DeviceId,
+    pub seq: u64,
+    pub snapshot: bool,
+    pub min_reader: u32,
+    pub assertions: Vec<Assertion>,
+}
+
+#[cfg(test)]
+impl Incoming {
+    pub(crate) fn from_outgoing(outgoing: &Outgoing) -> Result<Self> {
+        let (device, seq, kind, min_reader, assertions) = decode_outgoing(outgoing)?;
+        Ok(Self {
+            device,
+            seq,
+            snapshot: kind == OutKind::Snapshot,
+            min_reader,
+            assertions,
+        })
+    }
+}
+
+/// Why a device's stream stopped at an item. Its later items wait for the next apply.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StreamHold {
+    /// A stamp more than `MAX_AHEAD_MS` past this device's clock: "Clock ahead on <device>".
+    ClockAhead { ahead_ms: i64 },
+    /// A newer client wrote it: "Update Canopy".
+    NeedsUpdate { min_reader: u32 },
+    /// An item is missing before it; the puller fetches again from the cursor.
+    Gap { expected: u64, got: u64 },
+}
+
+/// What an apply changed, for the store owner (Pages on desktop, Views on Android).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Applied {
+    /// Pages no longer in the local forest. Their live views close as after a local delete.
+    pub removed: HashSet<VisitId>,
+    /// Trees that were tabs here and are not any more. The foreground page never moves.
+    pub left_here: Vec<TreeId>,
+    /// Trees the cycle rule made out of this device's own drags, for the notice.
+    pub cut: Vec<TreeId>,
+    pub forest_changed: bool,
+    pub held: HashMap<DeviceId, StreamHold>,
+}
+
+impl Applied {
+    fn from_projection(p: project::ProjectOutcome, held: HashMap<DeviceId, StreamHold>) -> Self {
+        Self {
+            removed: p.removed,
+            left_here: p.left_here,
+            cut: p.cut,
+            forest_changed: p.forest_changed,
+            held,
+        }
+    }
+}
+
 pub(super) const SCHEMA_19_TABLES: &str = "
 CREATE TABLE sync_former (device_id TEXT PRIMARY KEY);
 CREATE TABLE sync_ledger (
@@ -1022,6 +1085,106 @@ fn read_former(conn: &rusqlite::Connection) -> Result<HashSet<DeviceId>> {
         .collect()
 }
 
+fn read_cursors(conn: &rusqlite::Connection) -> Result<Vec<(DeviceId, u64)>> {
+    let mut stmt = conn.prepare("SELECT device_id, seq FROM sync_cursors ORDER BY device_id")?;
+    let raw: Vec<(String, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    raw.into_iter()
+        .map(|(d, s)| Ok((d.parse()?, u64::try_from(s)?)))
+        .collect()
+}
+
+fn read_clock(tx: &Transaction<'_>) -> Result<Hlc> {
+    let (device, ms, n): (String, i64, u32) = tx.query_row(
+        "SELECT device_id, hlc_ms, hlc_n FROM sync_state WHERE singleton = 1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    Ok(Hlc::new(ms, n, device.parse()?))
+}
+
+fn write_clock(tx: &Transaction<'_>, clock: &Hlc) -> Result<()> {
+    let (ms, n) = clock.state();
+    tx.execute(
+        "UPDATE sync_state SET hlc_ms = ?1, hlc_n = ?2 WHERE singleton = 1",
+        params![ms, n],
+    )?;
+    Ok(())
+}
+
+/// A row this device asserts from Rust rather than through a capture trigger, pending.
+fn write_local(
+    tx: &Transaction<'_>,
+    entity: &str,
+    field: Field,
+    value: &str,
+    stamp: Stamp,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0)
+         ON CONFLICT(entity, field) DO UPDATE SET
+           value = excluded.value, stamp_ms = excluded.stamp_ms, stamp_n = excluded.stamp_n,
+           stamp_dev = excluded.stamp_dev, stamp_cut = 0, out_seq = 0",
+        params![entity, field.name(), value, stamp.ms, stamp.n, stamp.device.to_string()],
+    )?;
+    Ok(())
+}
+
+/// Merges one remote assertion into its register and raises the clock to its stamp. A remote
+/// winner is not this device's to send, so it leaves the pending set.
+fn merge_assertion(tx: &Transaction<'_>, clock: &mut Hlc, a: &Assertion) -> Result<()> {
+    clock.observe(a.stamp);
+    let entity = a.entity.encode();
+    let current = tx
+        .prepare_cached(
+            "SELECT value, stamp_ms, stamp_n, stamp_dev, stamp_cut FROM sync_ledger
+             WHERE entity = ?1 AND field = ?2",
+        )?
+        .query_row(params![entity, a.raw_field], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, u32>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)? != 0,
+            ))
+        })
+        .optional()?
+        .map(|(value, ms, n, device, cut)| -> Result<merge::Row> {
+            Ok(merge::Row {
+                value: Value::decode(&a.raw_field, &value)?.1,
+                stamp: Stamp {
+                    ms,
+                    n,
+                    device: device.parse()?,
+                    cut,
+                },
+            })
+        })
+        .transpose()?;
+    if let Some(winner) = merge::merge_row(current.as_ref(), a) {
+        tx.prepare_cached(
+            "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)
+             ON CONFLICT(entity, field) DO UPDATE SET
+               value = excluded.value, stamp_ms = excluded.stamp_ms, stamp_n = excluded.stamp_n,
+               stamp_dev = excluded.stamp_dev, stamp_cut = excluded.stamp_cut, out_seq = NULL",
+        )?
+        .execute(params![
+            entity,
+            a.raw_field,
+            winner.value.encode(),
+            winner.stamp.ms,
+            winner.stamp.n,
+            winner.stamp.device.to_string(),
+            winner.stamp.cut,
+        ])?;
+    }
+    Ok(())
+}
+
 #[allow(dead_code)]
 impl Browser {
     pub(crate) fn ledger_device_id(&self) -> Result<DeviceId> {
@@ -1030,7 +1193,15 @@ impl Browser {
 
     /// Builds the next batch from pending rows (`out_seq = 0`, at most `BATCH_CAP`), stores it
     /// in `sync_outbox`, and marks those rows `out_seq = seq` in one transaction.
-    pub(crate) fn ledger_take_batch(&mut self, _: &Pass) -> Result<Option<Outgoing>> {
+    pub(crate) fn ledger_take_batch(&mut self, pass: &Pass) -> Result<Option<Outgoing>> {
+        self.ledger_take_batch_capped(pass, BATCH_CAP)
+    }
+
+    pub(crate) fn ledger_take_batch_capped(
+        &mut self,
+        _: &Pass,
+        cap: usize,
+    ) -> Result<Option<Outgoing>> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1043,7 +1214,7 @@ impl Browser {
                  LIMIT ?1",
             )?;
             let out = stmt
-                .query_map([BATCH_CAP as i64], |r| {
+                .query_map([cap as i64], |r| {
                     Ok(RawRow {
                         entity: r.get(0)?,
                         field: r.get(1)?,
@@ -1251,6 +1422,140 @@ impl Browser {
             kind: OutKind::Snapshot,
             body,
         })
+    }
+
+    /// Merges other devices' items and projects the result, in one transaction.
+    pub(crate) fn ledger_apply(&mut self, pass: &Pass, incoming: Vec<Incoming>) -> Result<Applied> {
+        self.ledger_apply_at(pass, incoming, super::now_ms()?)
+    }
+
+    /// `ledger_apply` against this device's wall clock `now_ms`.
+    ///
+    /// Each item continues its stream from `sync_cursors`. A gap, a newer reader, or a stamp
+    /// more than `MAX_AHEAD_MS` past `now_ms` stops that stream at the item: its later items
+    /// wait for the next apply and the other streams go on. Every merged stamp raises the
+    /// clock. The projection then writes the tables and `forest_on` validates them, and any
+    /// broken invariant rolls the whole apply back, cursors included. Re-applying an item
+    /// changes nothing.
+    pub(crate) fn ledger_apply_at(
+        &mut self,
+        _: &Pass,
+        incoming: Vec<Incoming>,
+        now_ms: i64,
+    ) -> Result<Applied> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let me = places::device_id_on(&tx)?;
+        let mut cursors: HashMap<DeviceId, u64> = read_cursors(&tx)?.into_iter().collect();
+        let mut clock = read_clock(&tx)?;
+        let mut held = HashMap::new();
+        for item in incoming {
+            if item.device == me || held.contains_key(&item.device) {
+                continue;
+            }
+            let cursor = cursors.get(&item.device).copied().unwrap_or(0);
+            if item.seq <= cursor {
+                continue;
+            }
+            let ahead_ms = item
+                .assertions
+                .iter()
+                .map(|a| a.stamp.ms)
+                .max()
+                .map_or(0, |ms| ms - now_ms);
+            let hold = if !item.snapshot && item.seq != cursor + 1 {
+                Some(StreamHold::Gap {
+                    expected: cursor + 1,
+                    got: item.seq,
+                })
+            } else if item.min_reader > OUR_READER_VERSION {
+                Some(StreamHold::NeedsUpdate {
+                    min_reader: item.min_reader,
+                })
+            } else if ahead_ms > MAX_AHEAD_MS {
+                Some(StreamHold::ClockAhead { ahead_ms })
+            } else {
+                None
+            };
+            if let Some(hold) = hold {
+                held.insert(item.device, hold);
+                continue;
+            }
+            for assertion in &item.assertions {
+                merge_assertion(&tx, &mut clock, assertion)?;
+            }
+            cursors.insert(item.device, item.seq);
+            tx.execute(
+                "INSERT INTO sync_cursors(device_id, seq) VALUES (?1, ?2)
+                 ON CONFLICT(device_id) DO UPDATE SET seq = excluded.seq",
+                params![item.device.to_string(), i64::try_from(item.seq)?],
+            )?;
+        }
+        write_clock(&tx, &clock)?;
+        let applied = Applied::from_projection(project::project(&tx)?, held);
+        tx.commit()?;
+        Ok(applied)
+    }
+
+    /// Merges raw rows past every cursor and projects them: the model's replay of every item
+    /// ever uploaded.
+    #[cfg(test)]
+    pub(crate) fn ledger_remerge(&mut self, rows: &[Assertion]) -> Result<Applied> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut clock = read_clock(&tx)?;
+        for row in rows {
+            merge_assertion(&tx, &mut clock, row)?;
+        }
+        write_clock(&tx, &clock)?;
+        let applied = Applied::from_projection(project::project(&tx)?, HashMap::new());
+        tx.commit()?;
+        Ok(applied)
+    }
+
+    /// Cursors for the puller: each device stream's last applied seq.
+    pub(crate) fn ledger_cursors(&self, _: &Pass) -> Result<Vec<(DeviceId, u64)>> {
+        read_cursors(&self.connection)
+    }
+
+    /// The server's device listing says these devices left the account: writes `retired =
+    /// true` for each one not marked yet and reprojects, so their trees lose their holder.
+    pub(crate) fn ledger_retired(&mut self, pass: &Pass, devices: &[DeviceId]) -> Result<()> {
+        self.ledger_retired_at(pass, devices, super::now_ms()?)
+    }
+
+    pub(crate) fn ledger_retired_at(
+        &mut self,
+        _: &Pass,
+        devices: &[DeviceId],
+        wall_ms: i64,
+    ) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut clock = read_clock(&tx)?;
+        let mut added = false;
+        for &device in devices {
+            let entity = Entity::Device(device).encode();
+            let marked: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_ledger
+                               WHERE entity = ?1 AND field = 'retired' AND value = 'true')",
+                [&entity],
+                |r| r.get(0),
+            )?;
+            if !marked {
+                write_local(&tx, &entity, Field::Retired, "true", clock.issue(wall_ms))?;
+                added = true;
+            }
+        }
+        if added {
+            write_clock(&tx, &clock)?;
+            project::project(&tx)?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Debug builds and tests: verifies that the pure projection of `sync_ledger` equals the
