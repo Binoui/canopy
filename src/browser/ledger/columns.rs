@@ -724,7 +724,7 @@ mod tests {
             .unwrap();
         b.connection
             .execute(
-                "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq) \
+                "INSERT OR REPLACE INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq) \
                  VALUES (?1, 'holder', ?2, 7777, 3, ?3, 0, 0)",
                 params![
                     format!("t:{}", life.0),
@@ -962,5 +962,795 @@ mod tests {
         assert_eq!(uf, None);
         assert_eq!(uv, Value::Unknown(serde_json::json!({"x": 1})));
         let _ = DeviceId(me.0);
+    }
+
+    fn hlc_of(c: &Connection) -> (i64, u32) {
+        c.query_row(
+            "SELECT hlc_ms, hlc_n FROM sync_state WHERE singleton = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    fn ledger_row(
+        c: &Connection,
+        entity: &str,
+        field: &str,
+    ) -> Option<(String, i64, u32, String, i64, Option<i64>)> {
+        use rusqlite::OptionalExtension;
+        c.query_row(
+            "SELECT value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq \
+             FROM sync_ledger WHERE entity = ?1 AND field = ?2",
+            params![entity, field],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .optional()
+        .unwrap()
+    }
+
+    #[test]
+    fn every_synced_column_is_captured() {
+        let b = Browser::with_connection(Connection::open_in_memory().unwrap()).unwrap();
+        let c = &b.connection;
+        let me = b.ledger_device_id().unwrap();
+        let other = DeviceId(ulid::Ulid::new());
+
+        let r1 = VisitId(ulid::Ulid::new());
+        let r2 = VisitId(ulid::Ulid::new());
+        let child = VisitId(ulid::Ulid::new());
+        let queued = VisitId(ulid::Ulid::new());
+
+        for (id, parent, url, opened) in [
+            (r1, None, "https://r1.test/", Some(100)),
+            (r2, None, "https://r2.test/", Some(101)),
+            (child, Some(r1), "https://child.test/", Some(102)),
+            (queued, Some(r1), "https://queued.test/", None),
+        ] {
+            c.execute(
+                "INSERT INTO visits(id, parent_id, url, title, created_at, opened_at) \
+                 VALUES (?1, ?2, ?3, 'init', 100, ?4)",
+                params![id.to_string(), parent.map(|p| p.to_string()), url, opened],
+            )
+            .unwrap();
+        }
+        c.execute(
+            "INSERT INTO origins(visit_id, source_page_url, source_citation_url, source_link_text, source_excerpt) \
+             VALUES (?1, 'https://r1.test/', NULL, 'a', 'b')",
+            [child.to_string()],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO tree_state(root_id, life, last_visit_id, name, holder, library, library_at, shelf_key, place, position, pinned) \
+             VALUES (?1, 'life1', ?1, 'old', ?2, 'saved', 100, 'V11111111', 'tab', 0, 0)",
+            params![r1.to_string(), me.to_string()],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO tree_state(root_id, life, last_visit_id, name, holder, library, library_at, shelf_key, place, position, pinned) \
+             VALUES (?1, 'life2', ?1, NULL, NULL, 'ordinary', 101, NULL, 'history', NULL, 0)",
+            [r2.to_string()],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO bookmarks(url, title, folder, position, added_at) \
+             VALUES ('https://bm.test/', 't0', NULL, 0, 100)",
+            [],
+        )
+        .unwrap();
+
+        let p_child = format!("p:{child}");
+        let p_queued = format!("p:{queued}");
+        let t_life1 = "t:life1";
+        let b_url = "b:https://bm.test/";
+
+        for col in COLUMNS {
+            if col.column == "*" {
+                continue;
+            }
+            match col.class {
+                Class::Key => {}
+                Class::Synced(field) => {
+                    let prev_hlc = hlc_of(c);
+                    let (entity, check_field) = match (col.table, col.column) {
+                        ("visits", "parent_id") => {
+                            c.execute(
+                                "UPDATE visits SET parent_id = ?1 WHERE id = ?2",
+                                params![r2.to_string(), child.to_string()],
+                            )
+                            .unwrap();
+                            (p_child.clone(), Field::Parent)
+                        }
+                        ("visits", "url") => {
+                            c.execute(
+                                "UPDATE visits SET url = 'https://child2.test/' WHERE id = ?1",
+                                [child.to_string()],
+                            )
+                            .unwrap();
+                            (p_child.clone(), Field::Url)
+                        }
+                        ("visits", "title") => {
+                            c.execute(
+                                "UPDATE visits SET title = 'new title' WHERE id = ?1",
+                                [child.to_string()],
+                            )
+                            .unwrap();
+                            (p_child.clone(), Field::Title)
+                        }
+                        ("visits", "created_at") => {
+                            let fresh = VisitId(ulid::Ulid::new());
+                            c.execute(
+                                "INSERT INTO visits(id, parent_id, url, title, created_at, opened_at) \
+                                 VALUES (?1, ?2, 'https://born.test/', '', 9999, 9999)",
+                                params![fresh.to_string(), r1.to_string()],
+                            )
+                            .unwrap();
+                            (format!("p:{fresh}"), Field::Born)
+                        }
+                        ("visits", "opened_at") => {
+                            c.execute(
+                                "UPDATE visits SET opened_at = 555 WHERE id = ?1",
+                                [queued.to_string()],
+                            )
+                            .unwrap();
+                            (p_queued.clone(), Field::Opened)
+                        }
+                        ("visits", "later_at") => {
+                            c.execute(
+                                "UPDATE visits SET later_at = 666 WHERE id = ?1",
+                                [child.to_string()],
+                            )
+                            .unwrap();
+                            (p_child.clone(), Field::Later)
+                        }
+                        ("visits", "dismissed_at") => {
+                            let q2 = VisitId(ulid::Ulid::new());
+                            c.execute(
+                                "INSERT INTO visits(id, parent_id, url, title, created_at, opened_at) \
+                                 VALUES (?1, ?2, 'https://q2.test/', '', 200, NULL)",
+                                params![q2.to_string(), r1.to_string()],
+                            )
+                            .unwrap();
+                            c.execute(
+                                "UPDATE visits SET dismissed_at = 777 WHERE id = ?1",
+                                [q2.to_string()],
+                            )
+                            .unwrap();
+                            (format!("p:{q2}"), Field::Dismissed)
+                        }
+                        ("visits", "branch_settled_at") => {
+                            c.execute(
+                                "UPDATE visits SET branch_settled_at = 888 WHERE id = ?1",
+                                [child.to_string()],
+                            )
+                            .unwrap();
+                            (p_child.clone(), Field::Settled)
+                        }
+                        ("origins", "source_page_url") => {
+                            c.execute(
+                                "UPDATE origins SET source_page_url = 'https://r2.test/' WHERE visit_id = ?1",
+                                [child.to_string()],
+                            )
+                            .unwrap();
+                            (p_child.clone(), Field::Origin)
+                        }
+                        ("origins", "source_citation_url") => {
+                            c.execute(
+                                "UPDATE origins SET source_citation_url = 'https://r2.test/#c' WHERE visit_id = ?1",
+                                [child.to_string()],
+                            )
+                            .unwrap();
+                            (p_child.clone(), Field::Origin)
+                        }
+                        ("origins", "source_link_text") => {
+                            c.execute(
+                                "UPDATE origins SET source_link_text = 'link2' WHERE visit_id = ?1",
+                                [child.to_string()],
+                            )
+                            .unwrap();
+                            (p_child.clone(), Field::Origin)
+                        }
+                        ("origins", "source_excerpt") => {
+                            c.execute(
+                                "UPDATE origins SET source_excerpt = 'ex2' WHERE visit_id = ?1",
+                                [child.to_string()],
+                            )
+                            .unwrap();
+                            (p_child.clone(), Field::Origin)
+                        }
+                        ("tree_state", "name") => {
+                            c.execute(
+                                "UPDATE tree_state SET name = 'renamed' WHERE root_id = ?1",
+                                [r1.to_string()],
+                            )
+                            .unwrap();
+                            (t_life1.to_owned(), Field::Name)
+                        }
+                        ("tree_state", "holder") => {
+                            c.execute(
+                                "UPDATE tree_state SET holder = NULL, place = 'shelf', position = 0 WHERE root_id = ?1",
+                                [r1.to_string()],
+                            )
+                            .unwrap();
+                            let rel = ledger_row(c, t_life1, "released").unwrap();
+                            assert!((rel.1, rel.2) > prev_hlc);
+                            let mid_hlc = hlc_of(c);
+                            c.execute(
+                                "UPDATE tree_state SET holder = ?1, place = 'tab', position = 0 WHERE root_id = ?2",
+                                params![me.to_string(), r1.to_string()],
+                            )
+                            .unwrap();
+                            let claimed = ledger_row(c, t_life1, "holder").unwrap();
+                            assert!((claimed.1, claimed.2) > mid_hlc);
+                            (t_life1.to_owned(), Field::Holder)
+                        }
+                        ("tree_state", "library_at") => {
+                            c.execute(
+                                "UPDATE tree_state SET library_at = 200 WHERE root_id = ?1",
+                                [r1.to_string()],
+                            )
+                            .unwrap();
+                            (t_life1.to_owned(), Field::Library)
+                        }
+                        ("tree_state", "shelf_key") => {
+                            c.execute(
+                                "UPDATE tree_state SET shelf_key = 'W11111111' WHERE root_id = ?1",
+                                [r1.to_string()],
+                            )
+                            .unwrap();
+                            (t_life1.to_owned(), Field::Library)
+                        }
+                        ("tree_state", "library") => {
+                            c.execute(
+                                "UPDATE tree_state SET library = 'settled' WHERE root_id = ?1",
+                                [r2.to_string()],
+                            )
+                            .unwrap();
+                            ("t:life2".to_owned(), Field::Library)
+                        }
+                        (
+                            "visit_events",
+                            "device" | "visit_id" | "from_visit_id" | "kind" | "at",
+                        ) => {
+                            let uid = format!("ev-{}", col.column);
+                            let dev = (col.column == "device").then(|| other.to_string());
+                            let from = (col.column == "from_visit_id").then(|| r1.to_string());
+                            let kind = if col.column == "kind" {
+                                "reload"
+                            } else {
+                                "new"
+                            };
+                            let at = if col.column == "at" { 4242 } else { 300 };
+                            c.execute(
+                                "INSERT INTO visit_events(uid, device, visit_id, from_visit_id, kind, at) \
+                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                                params![uid, dev, child.to_string(), from, kind, at],
+                            )
+                            .unwrap();
+                            (format!("e:{uid}"), Field::Arrival)
+                        }
+                        ("bookmarks", "title") => {
+                            c.execute(
+                                "UPDATE bookmarks SET title = 't1' WHERE url = 'https://bm.test/'",
+                                [],
+                            )
+                            .unwrap();
+                            (b_url.to_owned(), Field::Bookmark)
+                        }
+                        ("bookmarks", "folder") => {
+                            c.execute(
+                                "UPDATE bookmarks SET folder = 'f1' WHERE url = 'https://bm.test/'",
+                                [],
+                            )
+                            .unwrap();
+                            (b_url.to_owned(), Field::Bookmark)
+                        }
+                        ("bookmarks", "added_at") => {
+                            c.execute(
+                                "UPDATE bookmarks SET added_at = 999 WHERE url = 'https://bm.test/'",
+                                [],
+                            )
+                            .unwrap();
+                            (b_url.to_owned(), Field::Bookmark)
+                        }
+                        other => panic!("untested synced column: {other:?}"),
+                    };
+                    assert_eq!(check_field, field);
+                    let row = ledger_row(c, &entity, field.name()).unwrap_or_else(|| {
+                        panic!("missing ledger row for {}.{}", col.table, col.column)
+                    });
+                    assert!(
+                        (row.1, row.2) > prev_hlc,
+                        "stamp did not advance for {}.{}",
+                        col.table,
+                        col.column
+                    );
+                    assert_eq!(
+                        row.5,
+                        Some(0),
+                        "out_seq not 0 for {}.{}",
+                        col.table,
+                        col.column
+                    );
+                    Value::decode(field.name(), &row.0).unwrap();
+                }
+                Class::Local(_) | Class::Derived(_) => {
+                    let prev_hlc = hlc_of(c);
+                    match (col.table, col.column) {
+                        ("visits", "scroll_y") => {
+                            c.execute(
+                                "UPDATE visits SET scroll_y = 420 WHERE id = ?1",
+                                [child.to_string()],
+                            )
+                            .unwrap();
+                        }
+                        ("tree_state", "position") => {
+                            c.execute(
+                                "UPDATE tree_state SET position = 5 WHERE root_id = ?1",
+                                [r1.to_string()],
+                            )
+                            .unwrap();
+                        }
+                        ("tree_state", "pinned") => {
+                            c.execute(
+                                "UPDATE tree_state SET pinned = 1 WHERE root_id = ?1",
+                                [r1.to_string()],
+                            )
+                            .unwrap();
+                        }
+                        ("tree_state", "last_visit_id") => {
+                            c.execute(
+                                "UPDATE tree_state SET last_visit_id = ?1 WHERE root_id = ?2",
+                                params![child.to_string(), r2.to_string()],
+                            )
+                            .unwrap();
+                        }
+                        ("tree_state", "place") => {
+                            c.execute(
+                                "UPDATE tree_state SET place = 'history', position = NULL, pinned = 0 WHERE root_id = ?1",
+                                [r1.to_string()],
+                            )
+                            .unwrap();
+                            c.execute(
+                                "UPDATE tree_state SET place = 'tab', position = 0 WHERE root_id = ?1",
+                                [r1.to_string()],
+                            )
+                            .unwrap();
+                        }
+                        ("tree_state", "root_id")
+                        | ("visit_events", "id")
+                        | ("bookmarks", "id") => {}
+                        ("bookmarks", "position") => {
+                            c.execute(
+                                "UPDATE bookmarks SET position = 3 WHERE url = 'https://bm.test/'",
+                                [],
+                            )
+                            .unwrap();
+                        }
+                        other => panic!("untested local/derived column: {other:?}"),
+                    }
+                    assert_eq!(
+                        hlc_of(c),
+                        prev_hlc,
+                        "local/derived column {}.{} must not advance HLC",
+                        col.table,
+                        col.column
+                    );
+                }
+            }
+        }
+
+        // applying = 1 suppresses capture.
+        let before = hlc_of(c);
+        c.execute("UPDATE sync_state SET applying = 1 WHERE singleton = 1", [])
+            .unwrap();
+        c.execute(
+            "UPDATE visits SET title = 'remote' WHERE id = ?1",
+            [child.to_string()],
+        )
+        .unwrap();
+        c.execute("UPDATE sync_state SET applying = 0 WHERE singleton = 1", [])
+            .unwrap();
+        assert_eq!(hlc_of(c), before);
+    }
+
+    #[test]
+    fn hlc_in_sql() {
+        let b = Browser::with_connection(Connection::open_in_memory().unwrap()).unwrap();
+        let c = &b.connection;
+        let p = VisitId(ulid::Ulid::new());
+        c.execute(
+            "INSERT INTO visits(id, parent_id, url, title, created_at, opened_at) \
+             VALUES (?1, NULL, 'https://p.test/', 'a', 1, 1)",
+            [p.to_string()],
+        )
+        .unwrap();
+        let entity = format!("p:{p}");
+        c.execute(
+            "UPDATE visits SET title = 'b' WHERE id = ?1",
+            [p.to_string()],
+        )
+        .unwrap();
+        let s1 = ledger_row(c, &entity, "title").unwrap();
+        c.execute(
+            "UPDATE visits SET title = 'c' WHERE id = ?1",
+            [p.to_string()],
+        )
+        .unwrap();
+        let s2 = ledger_row(c, &entity, "title").unwrap();
+        assert!((s2.1, s2.2) > (s1.1, s1.2));
+
+        let future = s2.1 + 30 * 24 * 60 * 60 * 1000;
+        c.execute(
+            "UPDATE sync_state SET hlc_ms = ?1, hlc_n = 4 WHERE singleton = 1",
+            [future],
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE visits SET title = 'd' WHERE id = ?1",
+            [p.to_string()],
+        )
+        .unwrap();
+        let s3 = ledger_row(c, &entity, "title").unwrap();
+        assert_eq!((s3.1, s3.2, s3.0.as_str()), (future, 5, "\"d\""));
+    }
+
+    #[test]
+    fn gemini_1_close_then_reopen_releases_the_old_claim() {
+        use crate::browser::{Move, Slot, TreeId};
+        for first in [Move::History, Move::Shelf(Slot::End)] {
+            let mut b = Browser::with_connection(Connection::open_in_memory().unwrap()).unwrap();
+            let me = b.ledger_device_id().unwrap();
+            let root = b
+                .add_roots(&[url::Url::parse("https://t.test/").unwrap()])
+                .unwrap()[0];
+            let life: String = b
+                .connection
+                .query_row(
+                    "SELECT life FROM tree_state WHERE root_id = ?1",
+                    [root.to_string()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let entity = format!("t:{life}");
+            let claim1 = ledger_row(&b.connection, &entity, "holder").unwrap();
+            b.place_tree(TreeId(root), first).unwrap();
+            b.place_tree(TreeId(root), Move::Open).unwrap();
+
+            let released = ledger_row(&b.connection, &entity, "released").unwrap();
+            let claim2 = ledger_row(&b.connection, &entity, "holder").unwrap();
+            assert_eq!(
+                released.0,
+                format!("[{},{},\"{}\"]", claim1.1, claim1.2, me)
+            );
+            assert!((claim2.1, claim2.2) > (claim1.1, claim1.2));
+            assert!((claim2.1, claim2.2) > (released.1, released.2));
+        }
+    }
+
+    #[test]
+    fn gpt_migration_arrivals() {
+        let make_copy = || -> Browser {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("forest.sqlite3");
+            let b = Browser::open(&path).unwrap();
+            let r1 = VisitId(ulid::Ulid::from(10u128));
+            let r2 = VisitId(ulid::Ulid::from(20u128));
+            let child = VisitId(ulid::Ulid::from(30u128));
+            let c = &b.connection;
+            c.execute(
+                "INSERT INTO visits(id, parent_id, url, title, created_at, opened_at) \
+                 VALUES (?1, NULL, 'https://s.test/', 'S', 1000, 1000)",
+                [r1.to_string()],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO visits(id, parent_id, url, title, created_at, opened_at) \
+                 VALUES (?1, NULL, 'https://q.test/', 'Q', 1000, 1001)",
+                [r2.to_string()],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO visits(id, parent_id, url, title, created_at, opened_at) \
+                 VALUES (?1, ?2, 'https://p.test/', 'P', 2000, 2000)",
+                params![child.to_string(), r1.to_string()],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO tree_state(root_id, last_visit_id, name, holder, library, library_at, shelf_key, place, position, pinned) \
+                 VALUES (?1, ?1, 'Saved', NULL, 'saved', 1000, 'V11111111', 'shelf', 0, 0)",
+                [r1.to_string()],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO tree_state(root_id, last_visit_id, name, holder, library, library_at, shelf_key, place, position, pinned) \
+                 VALUES (?1, ?1, NULL, (SELECT device_id FROM sync_state), 'ordinary', 1000, NULL, 'tab', 0, 0)",
+                [r2.to_string()],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO visit_events(id, visit_id, from_visit_id, kind, at) \
+                 VALUES (1, ?1, NULL, 'new', 1000), (2, ?2, NULL, 'new', 1001), (3, ?3, ?1, 'new', 2000)",
+                params![r1.to_string(), r2.to_string(), child.to_string()],
+            )
+            .unwrap();
+            crate::browser::places::legacy_18(c);
+            drop(b);
+            Browser::open(&path).unwrap()
+        };
+
+        let a = make_copy();
+        let b = make_copy();
+        assert_ne!(a.ledger_device_id().unwrap(), b.ledger_device_id().unwrap());
+
+        let arrivals = |browser: &Browser| -> Vec<(String, String, i64, u32)> {
+            let mut stmt = browser
+                .connection
+                .prepare(
+                    "SELECT entity, value, stamp_ms, stamp_n \
+                     FROM sync_ledger WHERE field = 'arrival' ORDER BY entity",
+                )
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let a_arr = arrivals(&a);
+        let b_arr = arrivals(&b);
+        assert_eq!(a_arr.len(), 3);
+        assert_eq!(
+            a_arr, b_arr,
+            "two migrated copies seed identical legacy arrivals"
+        );
+        for (entity, val, _, _) in &a_arr {
+            assert!(entity.starts_with("e:legacy:"));
+            let (_, decoded) = Value::decode("arrival", val).unwrap();
+            match decoded {
+                Value::Arrival(arr) => assert_eq!(arr.device, None),
+                other => panic!("unexpected arrival value: {other:?}"),
+            }
+        }
+        assert_eq!(hlc_of(&a.connection), (2000, 0));
+    }
+
+    #[test]
+    fn a_read_marks_dismissed_null() {
+        let mut b = Browser::with_connection(Connection::open_in_memory().unwrap()).unwrap();
+        let root = b
+            .add_roots(&[url::Url::parse("https://root.test/").unwrap()])
+            .unwrap()[0];
+        let queued = b
+            .queue_link(
+                root,
+                url::Url::parse("https://waiting.test/").unwrap(),
+                crate::browser::SourceContext {
+                    page_url: url::Url::parse("https://root.test/").unwrap(),
+                    citation_url: None,
+                    link_text: "Wait".to_owned(),
+                    excerpt: String::new(),
+                },
+            )
+            .unwrap();
+        let entity = format!("p:{queued}");
+        let before = ledger_row(&b.connection, &entity, "dismissed").unwrap();
+        assert_eq!(before.0, "null");
+
+        b.connection
+            .execute(
+                "UPDATE visits SET opened_at = 5000 WHERE id = ?1",
+                [queued.to_string()],
+            )
+            .unwrap();
+        let opened = ledger_row(&b.connection, &entity, "opened").unwrap();
+        let after = ledger_row(&b.connection, &entity, "dismissed").unwrap();
+        assert_eq!(opened.0, "5000");
+        assert_eq!(after.0, "null");
+        assert!((after.1, after.2) > (before.1, before.2));
+    }
+
+    #[test]
+    fn a_delete_writes_one_tombstone_per_page_and_undo_makes_a_fresh_copy() {
+        let mut b = Browser::with_connection(Connection::open_in_memory().unwrap()).unwrap();
+        let roots = b
+            .add_roots(&[
+                url::Url::parse("https://keep.test/").unwrap(),
+                url::Url::parse("https://drop.test/").unwrap(),
+            ])
+            .unwrap();
+        let drop_root = roots[1];
+        let child = b
+            .queue_link(
+                drop_root,
+                url::Url::parse("https://drop-child.test/").unwrap(),
+                crate::browser::SourceContext {
+                    page_url: url::Url::parse("https://drop.test/").unwrap(),
+                    citation_url: None,
+                    link_text: "Child".to_owned(),
+                    excerpt: String::new(),
+                },
+            )
+            .unwrap();
+        let old_life: String = b
+            .connection
+            .query_row(
+                "SELECT life FROM tree_state WHERE root_id = ?1",
+                [drop_root.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+
+        let (del_id, deleted, _) = b.delete_branch(drop_root).unwrap().unwrap();
+        for p in [drop_root, child] {
+            let gone = ledger_row(&b.connection, &format!("p:{p}"), "gone").unwrap();
+            assert_eq!(gone.0, "true");
+            assert_eq!(gone.5, Some(0));
+        }
+        assert!(ledger_row(&b.connection, &format!("p:{}", roots[0]), "gone").is_none());
+
+        let copies = b.undo_delete(del_id, &deleted).unwrap();
+        let new_root = copies[&drop_root];
+        let new_child = copies[&child];
+        assert_ne!(new_root, drop_root);
+        assert_ne!(new_child, child);
+        assert!(ledger_row(&b.connection, &format!("p:{drop_root}"), "gone").is_some());
+        assert!(ledger_row(&b.connection, &format!("p:{child}"), "gone").is_some());
+        assert!(ledger_row(&b.connection, &format!("p:{new_root}"), "gone").is_none());
+        assert!(ledger_row(&b.connection, &format!("p:{new_child}"), "gone").is_none());
+
+        let new_life: String = b
+            .connection
+            .query_row(
+                "SELECT life FROM tree_state WHERE root_id = ?1",
+                [new_root.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_ne!(new_life, old_life);
+        let root_parent = ledger_row(&b.connection, &format!("p:{new_root}"), "parent").unwrap();
+        assert_eq!(root_parent.0, format!("[\"root\",\"{new_life}\"]"));
+        let child_parent = ledger_row(&b.connection, &format!("p:{new_child}"), "parent").unwrap();
+        assert_eq!(child_parent.0, format!("[\"child\",\"{new_root}\"]"));
+    }
+
+    #[test]
+    fn a_detach_mints_a_life_and_an_attach_marks_no_tree_record() {
+        use crate::browser::{MoveTo, TabPlacement};
+        let mut b = Browser::with_connection(Connection::open_in_memory().unwrap()).unwrap();
+        let roots = b
+            .add_roots(&[
+                url::Url::parse("https://a.test/").unwrap(),
+                url::Url::parse("https://b.test/").unwrap(),
+            ])
+            .unwrap();
+        let child = VisitId(ulid::Ulid::new());
+        b.connection
+            .execute(
+                "INSERT INTO visits(id, parent_id, url, title, created_at, opened_at) \
+                 VALUES (?1, ?2, 'https://a-child.test/', 'C', 100, 100)",
+                params![child.to_string(), roots[0].to_string()],
+            )
+            .unwrap();
+
+        b.move_branch(child, MoveTo::OwnTree(TabPlacement::End))
+            .unwrap();
+        let detached_life: String = b
+            .connection
+            .query_row(
+                "SELECT life FROM tree_state WHERE root_id = ?1",
+                [child.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            ledger_row(&b.connection, &format!("p:{child}"), "parent")
+                .unwrap()
+                .0,
+            format!("[\"root\",\"{detached_life}\"]")
+        );
+        assert!(ledger_row(&b.connection, &format!("t:{detached_life}"), "holder").is_some());
+
+        let before_tree_rows: Vec<(String, String, i64, u32)> = {
+            let mut stmt = b
+                .connection
+                .prepare(
+                    "SELECT field, value, stamp_ms, stamp_n FROM sync_ledger \
+                     WHERE entity = ?1 ORDER BY field",
+                )
+                .unwrap();
+            stmt.query_map([format!("t:{detached_life}")], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+        };
+
+        b.move_branch(child, MoveTo::Page(roots[1])).unwrap();
+        assert_eq!(
+            ledger_row(&b.connection, &format!("p:{child}"), "parent")
+                .unwrap()
+                .0,
+            format!("[\"child\",\"{}\"]", roots[1])
+        );
+        let after_tree_rows: Vec<(String, String, i64, u32)> = {
+            let mut stmt = b
+                .connection
+                .prepare(
+                    "SELECT field, value, stamp_ms, stamp_n FROM sync_ledger \
+                     WHERE entity = ?1 ORDER BY field",
+                )
+                .unwrap();
+            stmt.query_map([format!("t:{detached_life}")], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+        };
+        assert_eq!(before_tree_rows, after_tree_rows);
+    }
+
+    #[test]
+    fn undo_put_away_leaves_remote_stamped_head_alone_and_allows_former_device() {
+        let mut b = Browser::with_connection(Connection::open_in_memory().unwrap()).unwrap();
+        let root = b
+            .add_roots(&[url::Url::parse("https://root.test/").unwrap()])
+            .unwrap()[0];
+        let h1 = VisitId(ulid::Ulid::new());
+        let h2 = VisitId(ulid::Ulid::new());
+        let h3 = VisitId(ulid::Ulid::new());
+        for (id, url) in [
+            (h1, "https://h1.test/"),
+            (h2, "https://h2.test/"),
+            (h3, "https://h3.test/"),
+        ] {
+            b.connection
+                .execute(
+                    "INSERT INTO visits(id, parent_id, url, title, created_at, opened_at) \
+                     VALUES (?1, ?2, ?3, 'H', 100, 100)",
+                    params![id.to_string(), root.to_string(), url],
+                )
+                .unwrap();
+        }
+        let put = b.put_away_branches(&[h1, h2, h3]).unwrap().unwrap();
+        let remote = DeviceId(ulid::Ulid::new());
+        let former = DeviceId(ulid::Ulid::new());
+        b.connection
+            .execute(
+                "INSERT INTO sync_former(device_id) VALUES (?1)",
+                [former.to_string()],
+            )
+            .unwrap();
+        b.connection
+            .execute(
+                "UPDATE sync_ledger SET stamp_dev = ?1 WHERE entity = ?2 AND field = 'settled'",
+                params![remote.to_string(), format!("p:{h1}")],
+            )
+            .unwrap();
+        b.connection
+            .execute(
+                "UPDATE sync_ledger SET stamp_dev = ?1 WHERE entity = ?2 AND field = 'settled'",
+                params![former.to_string(), format!("p:{h3}")],
+            )
+            .unwrap();
+
+        let restored = b.undo_put_away(&put.batch).unwrap();
+        assert_eq!(restored, vec![h2, h3]);
+        assert_eq!(
+            b.visit(h1).unwrap().branch_settled_at,
+            Some(put.batch.mark())
+        );
+        assert_eq!(b.visit(h2).unwrap().branch_settled_at, None);
+        assert_eq!(b.visit(h3).unwrap().branch_settled_at, None);
     }
 }

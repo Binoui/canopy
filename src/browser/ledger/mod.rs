@@ -3,6 +3,7 @@ pub(crate) mod columns;
 use anyhow::{bail, Context, Result};
 #[cfg(test)]
 use rusqlite::Connection;
+use rusqlite::Transaction;
 use serde_json::json;
 use url::Url;
 
@@ -779,6 +780,87 @@ CREATE TABLE sync_devices (
     retired   INTEGER NOT NULL DEFAULT 0 CHECK (retired IN (0, 1))
 );
 ";
+
+pub(super) fn seed(tx: &Transaction<'_>) -> Result<()> {
+    for field in [
+        Field::Born,
+        Field::Url,
+        Field::Title,
+        Field::Opened,
+        Field::Later,
+        Field::Dismissed,
+        Field::Settled,
+    ] {
+        let expr = columns::codec_expr_for(field, "v", "");
+        let name = field.name();
+        tx.execute_batch(&format!(
+            "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
+             SELECT 'p:' || v.id, '{name}', {expr}, v.created_at, 0, s.device_id, 0, 0
+             FROM visits v, sync_state s WHERE s.singleton = 1;"
+        ))?;
+    }
+    let child_parent = columns::codec_expr_for(Field::Parent, "v", "");
+    tx.execute_batch(&format!(
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
+         SELECT 'p:' || v.id, 'parent', {child_parent}, v.created_at, 0, s.device_id, 0, 0
+         FROM visits v, sync_state s
+         WHERE v.parent_id IS NOT NULL AND s.singleton = 1;"
+    ))?;
+    let origin_expr = columns::codec_expr_for(Field::Origin, "o", "");
+    tx.execute_batch(&format!(
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
+         SELECT 'p:' || o.visit_id, 'origin', {origin_expr}, v.created_at, 0, s.device_id, 0, 0
+         FROM origins o
+         JOIN visits v ON v.id = o.visit_id
+         JOIN sync_state s ON s.singleton = 1;"
+    ))?;
+    let name_expr = columns::codec_expr_for(Field::Name, "t", "");
+    let lib_expr = columns::codec_expr_for(Field::Library, "t", "");
+    tx.execute_batch(&format!(
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
+         SELECT 'p:' || t.root_id, 'parent', json_array('root', t.life), v.created_at, 0, s.device_id, 0, 0
+         FROM tree_state t
+         JOIN visits v ON v.id = t.root_id
+         JOIN sync_state s ON s.singleton = 1;
+         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
+         SELECT 't:' || t.life, 'name', {name_expr}, t.library_at, 0, s.device_id, 0, 0
+         FROM tree_state t, sync_state s WHERE s.singleton = 1;
+         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
+         SELECT 't:' || t.life, 'library', {lib_expr}, t.library_at, 0, s.device_id, 0, 0
+         FROM tree_state t, sync_state s WHERE s.singleton = 1;
+         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
+         SELECT 't:' || t.life, 'holder', json_quote(s.device_id), t.library_at, 0, s.device_id, 0, 0
+         FROM tree_state t, sync_state s
+         WHERE s.singleton = 1 AND t.holder = s.device_id;"
+    ))?;
+    let legacy_arrival = columns::codec_expr_for(Field::Arrival, "e", "NULL");
+    tx.execute_batch(&format!(
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
+         SELECT 'e:' || e.uid, 'arrival', {legacy_arrival}, e.at, 0, s.device_id, 0, 0
+         FROM visit_events e, sync_state s WHERE s.singleton = 1;"
+    ))?;
+    let bookmark_expr = columns::codec_expr_for(Field::Bookmark, "b", "");
+    tx.execute_batch(&format!(
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
+         SELECT 'b:' || b.url, 'bookmark', {bookmark_expr}, b.added_at, 0, s.device_id, 0, 0
+         FROM bookmarks b, sync_state s WHERE s.singleton = 1;
+         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
+         SELECT 'd:' || d.key, 'declined', 'true', 0, 0, s.device_id, 0, 0
+         FROM declined_suggestions d, sync_state s WHERE s.singleton = 1;
+         UPDATE sync_state
+         SET hlc_ms = MAX(0, COALESCE((SELECT MAX(stamp_ms) FROM sync_ledger), 0)),
+             hlc_n = 0
+         WHERE singleton = 1;"
+    ))?;
+    Ok(())
+}
+
+pub(super) fn install_triggers(tx: &Transaction<'_>) -> Result<()> {
+    for sql in columns::capture_triggers() {
+        tx.execute_batch(&sql)?;
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 pub(super) fn drop_for_legacy_18(c: &Connection) -> Result<()> {

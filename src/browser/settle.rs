@@ -161,7 +161,12 @@ impl Browser {
         let mut restored = Vec::new();
         for &head in &batch.heads {
             if tx.execute(
-                "UPDATE visits SET branch_settled_at=NULL WHERE id=?1 AND branch_settled_at=?2",
+                "UPDATE visits SET branch_settled_at=NULL
+                 WHERE id=?1 AND branch_settled_at=?2
+                   AND EXISTS (SELECT 1 FROM sync_ledger
+                               WHERE entity='p:'||?1 AND field='settled'
+                                 AND (stamp_dev=(SELECT device_id FROM sync_state)
+                                      OR stamp_dev IN (SELECT device_id FROM sync_former)))",
                 params![head.to_string(), batch.mark],
             )? != 0
             {
