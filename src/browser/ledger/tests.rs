@@ -816,3 +816,97 @@ fn a_rule_that_orphans_a_page_rolls_the_apply_back_byte_for_byte() {
     b.check();
 }
 
+/// Two copies of a real forest as two devices with distinct ids: a few edits on each, an
+/// initial snapshot each way, then a full exchange. Set `CANOPY_REAL_FOREST_A` and
+/// `CANOPY_REAL_FOREST_B` to two copies of forest.sqlite3, never the original.
+#[test]
+#[ignore]
+fn real_forest_two_devices_exchange() {
+    use super::exchange::{assert_converged, full_exchange, synced_view, Sim};
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    let copy = |var: &str| {
+        std::path::PathBuf::from(std::env::var(var).unwrap_or_else(|_| panic!("set {var}")))
+    };
+    let sim = Sim::new();
+    let real_now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    sim.advance(real_now - sim.now());
+    let started = Instant::now();
+    let mut a = sim.open_file("A", copy("CANOPY_REAL_FOREST_A"));
+    let open_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let mut b = sim.open_file("B", copy("CANOPY_REAL_FOREST_B"));
+    a.check();
+    b.check();
+
+    // A few edits on each, on pages both copies share.
+    let opened = a.opened_pages();
+    let child = *opened
+        .iter()
+        .find(|&&p| a.page(p).unwrap().parent.is_some())
+        .expect("a child page");
+    let roots = a.roots();
+    assert!(a.set_title(child, "Retitled on A"));
+    assert!(a.rename(roots[0], Some("Renamed on A")));
+    a.commit_root("https://sync-test.example/a", "New on A");
+    let leaf = *opened
+        .iter()
+        .rev()
+        .find(|&&p| a.subtree(p).len() == 1 && a.page(p).unwrap().parent.is_some())
+        .expect("a leaf");
+    assert!(a.delete(leaf));
+    let parent = *b.opened_pages().last().unwrap();
+    b.commit_child(parent, "https://sync-test.example/b", "New on B")
+        .unwrap();
+    assert!(b.save(roots[roots.len() - 1], None));
+    assert!(b.set_later(child, true) || b.set_later(parent, true));
+
+    a.take_snapshot();
+    b.take_snapshot();
+    assert_ne!(a.id(), b.id(), "distinct device ids");
+    let rows = |d: &super::exchange::Device| {
+        sim.server(|s| {
+            s.streams[&d.id()]
+                .iter()
+                .map(|i| (super::exchange::rows_of(i).len(), i.body.len()))
+                .collect::<Vec<_>>()
+        })
+    };
+    let (a_items, b_items) = (rows(&a), rows(&b));
+    let started = Instant::now();
+    a.pull();
+    let a_apply = started.elapsed().as_secs_f64() * 1000.0;
+    let started = Instant::now();
+    b.pull();
+    let b_apply = started.elapsed().as_secs_f64() * 1000.0;
+    let started = Instant::now();
+    full_exchange(&mut [&mut a, &mut b]);
+    let exchange_ms = started.elapsed().as_secs_f64() * 1000.0;
+    assert_converged(&[&a, &b]);
+
+    let count = |d: &super::exchange::Device, table: &str| -> i64 {
+        d.b.connection
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(a.title(child).unwrap(), "Retitled on A");
+    assert!(!b.has(leaf));
+    assert_eq!(b.find("https://sync-test.example/a").len(), 1);
+    assert_eq!(a.find("https://sync-test.example/b").len(), 1);
+    eprintln!(
+        "real_forest_exchange: visits={} trees={} arrivals={} ledger_rows={} synced_lines={}",
+        count(&a, "visits"),
+        count(&a, "tree_state"),
+        count(&a, "visit_events"),
+        count(&a, "sync_ledger"),
+        synced_view(&a).len(),
+    );
+    eprintln!(
+        "real_forest_exchange: migrate_ms={open_ms:.0} A_stream(rows,bytes)={a_items:?} B_stream={b_items:?}"
+    );
+    eprintln!(
+        "real_forest_exchange: A applies B's snapshot in {a_apply:.0} ms, B applies A's in {b_apply:.0} ms, full exchange {exchange_ms:.0} ms; synced columns equal, forest_on ok on both"
+    );
+}
