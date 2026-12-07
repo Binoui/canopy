@@ -2,11 +2,136 @@ use super::{now_ms, Browser, Landing, TreeId, VisitId};
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct DeviceId(pub ulid::Ulid);
+
+impl std::fmt::Display for DeviceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::str::FromStr for DeviceId {
+    type Err = ulid::DecodeError;
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        s.parse().map(Self)
+    }
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct ShelfKey(pub String);
+
+const DIGITS: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+fn digit_index(byte: u8) -> usize {
+    match byte {
+        b'0'..=b'9' => (byte - b'0') as usize,
+        b'A'..=b'Z' => 10 + (byte - b'A') as usize,
+        b'a'..=b'z' => 36 + (byte - b'a') as usize,
+        _ => 0,
+    }
+}
+
+/// A base-62 key strictly between `a` and `b` (`a < b`, `None` = no upper bound), never ending
+/// in `'0'` and never a prefix of `b`, so appending a tag keeps it between `a` and `b`.
+pub(crate) fn midpoint(a: &str, b: Option<&str>) -> String {
+    let ab = a.as_bytes();
+    if let Some(bs) = b {
+        let bb = bs.as_bytes();
+        let mut n = 0;
+        while n < bb.len() && ab.get(n).copied().unwrap_or(b'0') == bb[n] {
+            n += 1;
+        }
+        if n > 0 {
+            let rest_a = a.get(n..).unwrap_or("");
+            let rest_b = bs.get(n..).filter(|s| !s.is_empty());
+            let mut out = String::from(&bs[..n]);
+            out.push_str(&midpoint(rest_a, rest_b));
+            return out;
+        }
+    }
+    let da = ab.first().copied().map_or(0, digit_index);
+    let db = b
+        .and_then(|s| s.as_bytes().first().copied())
+        .map_or(DIGITS.len(), digit_index);
+    if db > da + 1 {
+        return String::from(DIGITS[(da + db + 1) / 2] as char);
+    }
+    let mut out = String::from(DIGITS[da] as char);
+    out.push_str(&midpoint(a.get(1..).unwrap_or(""), None));
+    out
+}
+
+fn tag_from_bits(mut bits: u128) -> String {
+    let mut out = String::with_capacity(8);
+    for _ in 0..7 {
+        out.push(DIGITS[(bits % 62) as usize] as char);
+        bits /= 62;
+    }
+    out.push(DIGITS[1 + (bits % 61) as usize] as char);
+    out
+}
+
+pub(crate) fn shelf_key(left: Option<&str>, right: Option<&str>) -> ShelfKey {
+    let mut key = midpoint(left.unwrap_or(""), right);
+    key.push_str(&tag_from_bits(ulid::Ulid::new().random()));
+    ShelfKey(key)
+}
+
+fn legacy_tag(root_id: &str) -> String {
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
+    for &byte in root_id.as_bytes() {
+        h1 ^= u64::from(byte);
+        h1 = h1.wrapping_mul(0x0100_0000_01b3);
+        h2 = h2.wrapping_mul(0x0100_0000_01b3);
+        h2 ^= u64::from(byte);
+    }
+    tag_from_bits((u128::from(h1) << 64) | u128::from(h2))
+}
+
+pub(crate) fn legacy_shelf_key(left: Option<&str>, root_id: &str) -> ShelfKey {
+    let mut key = midpoint(left.unwrap_or(""), None);
+    key.push_str(&legacy_tag(root_id));
+    ShelfKey(key)
+}
+
+pub(crate) fn local_place(holder: Option<DeviceId>, library: &str, me: DeviceId) -> &'static str {
+    if holder == Some(me) {
+        "tab"
+    } else if library == "saved" {
+        "shelf"
+    } else if holder.is_some() {
+        "elsewhere"
+    } else {
+        "history"
+    }
+}
+
+pub(super) fn device_id_on(conn: &rusqlite::Connection) -> Result<DeviceId> {
+    let id: String = conn.query_row(
+        "SELECT device_id FROM sync_state WHERE singleton = 1",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(id.parse()?)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Place {
-    Tab { pinned: bool },
-    Shelf { saved_at: i64 },
-    History { settled_at: i64 },
+    Tab {
+        pinned: bool,
+    },
+    Elsewhere {
+        device: DeviceId,
+    },
+    Shelf {
+        saved_at: i64,
+        open_on: Option<DeviceId>,
+    },
+    History {
+        settled_at: i64,
+    },
 }
 impl Place {
     pub fn is_tab(self) -> bool {
@@ -16,17 +141,33 @@ impl Place {
         matches!(self, Self::Tab { pinned: true })
     }
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Spot {
-    Tab { pinned: bool, position: u32 },
-    Shelf { position: u32, saved_at: i64 },
-    History { settled_at: i64 },
+    Tab {
+        pinned: bool,
+        position: u32,
+    },
+    Elsewhere {
+        device: DeviceId,
+    },
+    Shelf {
+        position: u32,
+        key: ShelfKey,
+        saved_at: i64,
+        open_on: Option<DeviceId>,
+    },
+    History {
+        settled_at: i64,
+    },
 }
 impl Spot {
-    pub fn place(self) -> Place {
-        match self {
+    pub fn place(&self) -> Place {
+        match *self {
             Self::Tab { pinned, .. } => Place::Tab { pinned },
-            Self::Shelf { saved_at, .. } => Place::Shelf { saved_at },
+            Self::Elsewhere { device } => Place::Elsewhere { device },
+            Self::Shelf {
+                saved_at, open_on, ..
+            } => Place::Shelf { saved_at, open_on },
             Self::History { settled_at } => Place::History { settled_at },
         }
     }
@@ -34,27 +175,38 @@ impl Spot {
         place: &str,
         position: Option<i64>,
         pinned: bool,
-        at: i64,
+        holder: Option<&str>,
+        shelf_key: Option<String>,
+        library_at: i64,
+        shelf_rank: u32,
     ) -> Result<Self> {
-        Ok(match (place, position, pinned) {
-            ("tab", Some(p), pinned) => Self::Tab {
+        Ok(match (place, position, pinned, holder, shelf_key) {
+            ("tab", Some(p), pinned, _, _) => Self::Tab {
                 pinned,
                 position: p.try_into()?,
             },
-            ("shelf", Some(p), false) => Self::Shelf {
-                position: p.try_into()?,
-                saved_at: at,
+            ("elsewhere", None, false, Some(dev), _) => Self::Elsewhere {
+                device: dev.parse()?,
             },
-            ("history", None, false) => Self::History { settled_at: at },
+            ("shelf", Some(_), false, open_on, Some(key)) => Self::Shelf {
+                position: shelf_rank,
+                key: ShelfKey(key),
+                saved_at: library_at,
+                open_on: open_on.map(str::parse).transpose()?,
+            },
+            ("history", None, false, _, _) => Self::History {
+                settled_at: library_at,
+            },
             _ => bail!("Invalid tree place."),
         })
     }
     #[cfg(test)]
-    pub(crate) fn order(self) -> (u8, bool, u32, std::cmp::Reverse<i64>) {
+    pub(crate) fn order(&self) -> (u8, bool, u32, Option<DeviceId>, std::cmp::Reverse<i64>) {
         match self {
-            Self::Tab { pinned, position } => (0, !pinned, position, std::cmp::Reverse(0)),
-            Self::Shelf { position, .. } => (1, false, position, std::cmp::Reverse(0)),
-            Self::History { settled_at } => (2, false, 0, std::cmp::Reverse(settled_at)),
+            Self::Tab { pinned, position } => (0, !pinned, *position, None, std::cmp::Reverse(0)),
+            Self::Shelf { position, .. } => (1, false, *position, None, std::cmp::Reverse(0)),
+            Self::Elsewhere { device } => (2, false, 0, Some(*device), std::cmp::Reverse(0)),
+            Self::History { settled_at } => (3, false, 0, None, std::cmp::Reverse(*settled_at)),
         }
     }
 }
@@ -66,8 +218,10 @@ pub enum Slot {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Move {
-    /// Opening an existing tab preserves its position. Reopening appends an unpinned tab.
+    /// Implicit, from an arrival. Claims only a tree nobody holds; a tree held elsewhere stays.
     Open,
+    /// Explicit Continue here: claims the tree whoever holds it and rests at its newest arrival.
+    Continue,
     Tabs(Slot),
     Pin(bool),
     Shelf(Slot),
@@ -80,7 +234,8 @@ pub(crate) fn pin_after_drop(left: Option<bool>, right: Option<bool>, was: bool)
         _ => was,
     }
 }
-pub(super) const ORDER: &str = "CASE place WHEN 'tab' THEN 0 WHEN 'shelf' THEN 1 ELSE 2 END, pinned DESC, position, placed_at DESC, root_id";
+pub(super) const ORDER: &str = "CASE place WHEN 'tab' THEN 0 WHEN 'shelf' THEN 1 WHEN 'elsewhere' THEN 2 ELSE 3 END, \
+     pinned DESC, CASE WHEN place = 'tab' THEN position END, shelf_key, holder, library_at DESC, root_id";
 impl Browser {
     pub fn tree_step(&self, tree: TreeId, next: bool) -> Result<Option<Move>> {
         let states = self.tree_states()?;
@@ -151,7 +306,12 @@ impl Browser {
     }
 }
 pub(super) fn append_tab(tx: &Transaction, root: VisitId, last: VisitId, at: i64) -> Result<()> {
-    tx.execute("INSERT OR IGNORE INTO tree_state(root_id,last_visit_id,place,position,pinned,placed_at) VALUES(?1,?2,'tab',(SELECT COALESCE(MAX(position),-1)+1 FROM tree_state WHERE place='tab'),0,?3)", params![root.to_string(),last.to_string(),at])?;
+    tx.execute(
+        "INSERT OR IGNORE INTO tree_state(root_id,last_visit_id,holder,library,library_at,place,position,pinned)
+         VALUES(?1,?2,(SELECT device_id FROM sync_state WHERE singleton=1),'ordinary',?3,'tab',
+                (SELECT COALESCE(MAX(position),-1)+1 FROM tree_state WHERE place='tab'),0)",
+        params![root.to_string(), last.to_string(), at],
+    )?;
     Ok(())
 }
 pub(super) fn compact_tabs(tx: &Transaction) -> Result<()> {
@@ -169,78 +329,210 @@ pub(super) fn compact_tabs(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn newest_arrival_in(
+    tx: &Transaction,
+    tree: TreeId,
+    device: Option<DeviceId>,
+) -> Result<Option<VisitId>> {
+    let device = device.map(|d| d.to_string());
+    let id: Option<String> = tx
+        .query_row(
+            "WITH RECURSIVE branch(id) AS (
+                 SELECT ?1
+                 UNION ALL
+                 SELECT v.id FROM visits v JOIN branch b ON v.parent_id=b.id
+             )
+             SELECT e.visit_id
+             FROM branch b
+             JOIN visits v ON v.id=b.id
+             JOIN visit_events e ON e.visit_id=b.id
+             WHERE v.opened_at IS NOT NULL
+               AND (?2 IS NULL OR e.device=?2)
+             ORDER BY e.at DESC, e.uid DESC
+             LIMIT 1",
+            params![tree.root().to_string(), device],
+            |r| r.get(0),
+        )
+        .optional()?;
+    id.map(|s| Ok(s.parse()?)).transpose()
+}
+
 pub(super) fn place_in(tx: &Transaction, tree: TreeId, to: Move, now: i64) -> Result<()> {
     if matches!(to, Move::Tabs(Slot::Before(t)) | Move::Shelf(Slot::Before(t)) if t == tree) {
         return Ok(());
     }
-    let (from, pin, at): (String, bool, i64) = tx
+    let me = device_id_on(tx)?;
+    let (from, pin, holder_raw, library, library_at, cur_key): (
+        String,
+        bool,
+        Option<String>,
+        String,
+        i64,
+        Option<String>,
+    ) = tx
         .query_row(
-            "SELECT place,pinned,placed_at FROM tree_state WHERE root_id=?1",
+            "SELECT place,pinned,holder,library,library_at,shelf_key FROM tree_state WHERE root_id=?1",
             [tree.root().to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .optional()?
         .context("This tree no longer exists.")?;
-    let target = match to {
-        Move::Open if from == "tab" => return Ok(()),
-        Move::Pin(p) if from != "tab" || pin == p => return Ok(()),
-        Move::History if from == "history" => return Ok(()),
-        Move::History => {
-            tx.execute("UPDATE tree_state SET place='history',position=NULL,pinned=0,placed_at=?2 WHERE root_id=?1",params![tree.root().to_string(),now])?;
-            return Ok(());
+    let holder: Option<DeviceId> = holder_raw.as_deref().map(str::parse).transpose()?;
+    match to {
+        Move::Open => {
+            if holder.is_some() {
+                return Ok(());
+            }
+            tx.execute(
+                "UPDATE tree_state
+                 SET holder=?2, place='tab',
+                     position=(SELECT COALESCE(MAX(position),-1)+1 FROM tree_state WHERE place='tab'),
+                     pinned=0
+                 WHERE root_id=?1",
+                params![tree.root().to_string(), me.to_string()],
+            )?;
+            compact_tabs(tx)?;
+            Ok(())
         }
-        Move::Shelf(_) => "shelf",
-        _ => "tab",
-    };
-    let mut stmt = tx.prepare(&format!(
-        "SELECT root_id,pinned FROM tree_state WHERE place=?1 AND root_id<>?2 ORDER BY {ORDER}"
-    ))?;
-    let mut lane = stmt
-        .query_map(params![target, tree.root().to_string()], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let slot = match to {
-        Move::Tabs(s) | Move::Shelf(s) => s,
-        _ => Slot::End,
-    };
-    let i = match to {
-        Move::Pin(_) => lane.partition_point(|(_, p)| *p),
-        _ => match slot {
-            Slot::First => 0,
-            Slot::End => lane.len(),
-            Slot::Before(t) => lane
-                .iter()
-                .position(|(id, _)| *id == t.root().to_string())
-                .unwrap_or(lane.len()),
-        },
-    };
-    let pinned = match to {
-        Move::Pin(p) => p,
-        Move::Tabs(_) => pin_after_drop(
-            i.checked_sub(1).map(|j| lane[j].1),
-            lane.get(i).map(|x| x.1),
-            pin,
-        ),
-        _ => false,
-    };
-    lane.insert(i, (tree.root().to_string(), pinned));
-    tx.execute(
-        "UPDATE tree_state SET place=?2,position=0,pinned=?3,placed_at=?4 WHERE root_id=?1",
-        params![
-            tree.root().to_string(),
-            target,
-            pinned,
-            if from == target { at } else { now }
-        ],
-    )?;
-    for (i, (id, pin)) in lane.iter().enumerate() {
-        tx.execute(
-            "UPDATE tree_state SET position=?2,pinned=?3 WHERE root_id=?1",
-            params![id, i as i64, pin],
-        )?;
+        Move::Continue => {
+            if holder != Some(me) {
+                tx.execute(
+                    "UPDATE tree_state
+                     SET holder=?2, place='tab',
+                         position=(SELECT COALESCE(MAX(position),-1)+1 FROM tree_state WHERE place='tab'),
+                         pinned=0
+                     WHERE root_id=?1",
+                    params![tree.root().to_string(), me.to_string()],
+                )?;
+                compact_tabs(tx)?;
+            }
+            if let Some(rest) = newest_arrival_in(tx, tree, None)? {
+                tx.execute(
+                    "UPDATE tree_state SET last_visit_id=?2 WHERE root_id=?1",
+                    params![tree.root().to_string(), rest.to_string()],
+                )?;
+            }
+            Ok(())
+        }
+        Move::History => {
+            if library == "settled" && holder != Some(me) {
+                return Ok(());
+            }
+            let new_holder = if holder == Some(me) { None } else { holder };
+            let new_place = local_place(new_holder, "settled", me);
+            tx.execute(
+                "UPDATE tree_state
+                 SET holder=?2, library='settled', library_at=?3, shelf_key=NULL,
+                     place=?4, position=NULL, pinned=0
+                 WHERE root_id=?1",
+                params![
+                    tree.root().to_string(),
+                    new_holder.map(|d| d.to_string()),
+                    now,
+                    new_place,
+                ],
+            )?;
+            Ok(())
+        }
+        Move::Shelf(slot) => {
+            let new_holder = if holder == Some(me) { None } else { holder };
+            let mut stmt = tx.prepare(
+                "SELECT root_id, shelf_key FROM tree_state
+                 WHERE library='saved' AND root_id<>?1
+                 ORDER BY shelf_key, root_id",
+            )?;
+            let saved = stmt
+                .query_map([tree.root().to_string()], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let i = match slot {
+                Slot::First => 0,
+                Slot::End => saved.len(),
+                Slot::Before(t) => saved
+                    .iter()
+                    .position(|(id, _)| *id == t.root().to_string())
+                    .unwrap_or(saved.len()),
+            };
+            let left = i.checked_sub(1).map(|j| saved[j].1.as_str());
+            let right = saved.get(i).map(|(_, k)| k.as_str());
+            if library == "saved" && new_holder == holder {
+                if let Some(cur) = cur_key.as_deref() {
+                    if left.is_none_or(|l| l < cur) && right.is_none_or(|r| cur < r) {
+                        return Ok(());
+                    }
+                }
+            }
+            let key = shelf_key(left, right);
+            let new_at = if from == "shelf" { library_at } else { now };
+            let new_place = local_place(new_holder, "saved", me);
+            tx.execute(
+                "UPDATE tree_state
+                 SET holder=?2, library='saved', library_at=?3, shelf_key=?4,
+                     place=?5, position=0, pinned=0
+                 WHERE root_id=?1",
+                params![
+                    tree.root().to_string(),
+                    new_holder.map(|d| d.to_string()),
+                    new_at,
+                    key.0,
+                    new_place,
+                ],
+            )?;
+            Ok(())
+        }
+        Move::Pin(p) if holder != Some(me) || pin == p => Ok(()),
+        Move::Pin(_) | Move::Tabs(_) => {
+            let mut stmt = tx.prepare(&format!(
+                "SELECT root_id,pinned FROM tree_state WHERE place='tab' AND root_id<>?1 ORDER BY {ORDER}"
+            ))?;
+            let mut lane = stmt
+                .query_map([tree.root().to_string()], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let i = match to {
+                Move::Pin(_) => lane.partition_point(|(_, p)| *p),
+                Move::Tabs(Slot::First) => 0,
+                Move::Tabs(Slot::End) => lane.len(),
+                Move::Tabs(Slot::Before(t)) => lane
+                    .iter()
+                    .position(|(id, _)| *id == t.root().to_string())
+                    .unwrap_or(lane.len()),
+                _ => unreachable!(),
+            };
+            let pinned = match to {
+                Move::Pin(p) => p,
+                Move::Tabs(_) => pin_after_drop(
+                    i.checked_sub(1).map(|j| lane[j].1),
+                    lane.get(i).map(|x| x.1),
+                    if from == "tab" { pin } else { false },
+                ),
+                _ => unreachable!(),
+            };
+            lane.insert(i, (tree.root().to_string(), pinned));
+            tx.execute(
+                "UPDATE tree_state SET holder=?2, place='tab', position=0, pinned=?3 WHERE root_id=?1",
+                params![tree.root().to_string(), me.to_string(), pinned],
+            )?;
+            for (pos, (id, pin)) in lane.iter().enumerate() {
+                tx.execute(
+                    "UPDATE tree_state SET position=?2, pinned=?3 WHERE root_id=?1",
+                    params![id, pos as i64, pin],
+                )?;
+            }
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 fn land(tx: &Transaction) -> Result<Landing> {
@@ -338,6 +630,135 @@ pub(super) fn migrate_16(tx: &Transaction) -> Result<()> {
         "Foreign key violation during forest upgrade."
     );
     tx.execute_batch("PRAGMA user_version = 16;")?;
+    Ok(())
+}
+
+pub(super) fn migrate_19(tx: &Transaction) -> Result<()> {
+    let provisional = DeviceId(ulid::Ulid::new()).to_string();
+    tx.execute_batch(
+        "CREATE TABLE sync_state (
+             singleton    INTEGER PRIMARY KEY CHECK (singleton = 1),
+             device_id    TEXT NOT NULL,
+             enrolled     INTEGER NOT NULL DEFAULT 0 CHECK (enrolled IN (0, 1)),
+             applying     INTEGER NOT NULL DEFAULT 0 CHECK (applying IN (0, 1)),
+             hlc_ms       INTEGER NOT NULL DEFAULT 0,
+             hlc_n        INTEGER NOT NULL DEFAULT 0,
+             bound_to     TEXT,
+             next_seq     INTEGER NOT NULL DEFAULT 1,
+             acked_seq    INTEGER NOT NULL DEFAULT 0,
+             CHECK (enrolled = 0 OR bound_to IS NOT NULL)
+         );
+         CREATE TABLE tree_state_next (
+             root_id       TEXT PRIMARY KEY NOT NULL REFERENCES visits(id),
+             life          TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
+             last_visit_id TEXT NOT NULL REFERENCES visits(id),
+             name          TEXT,
+             holder        TEXT,
+             library       TEXT NOT NULL CHECK (library IN ('ordinary', 'saved', 'settled')),
+             library_at    INTEGER NOT NULL,
+             shelf_key     TEXT,
+             place         TEXT NOT NULL CHECK (place IN ('tab', 'elsewhere', 'shelf', 'history')),
+             position      INTEGER CHECK (position >= 0),
+             pinned        INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+             CHECK ((library = 'saved') = (shelf_key IS NOT NULL)),
+             CHECK ((place IN ('tab', 'shelf')) = (position IS NOT NULL)),
+             CHECK (pinned = 0 OR place = 'tab')
+         );",
+    )?;
+    tx.execute(
+        "INSERT INTO sync_state(singleton, device_id) VALUES (1, ?1)",
+        [&provisional],
+    )?;
+    let rows = {
+        let mut stmt = tx.prepare(
+            "SELECT root_id, last_visit_id, name, place, position, pinned, placed_at
+             FROM tree_state
+             ORDER BY CASE place WHEN 'tab' THEN 0 WHEN 'shelf' THEN 1 ELSE 2 END,
+                      pinned DESC, position, placed_at DESC, root_id",
+        )?;
+        let out = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, bool>(5)?,
+                    r.get::<_, i64>(6)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        out
+    };
+    let mut prev_shelf_key: Option<String> = None;
+    let mut shelf_rank: i64 = 0;
+    for (root_id, last_visit_id, name, place, position, pinned, placed_at) in rows {
+        let (holder, library, key, pos, pin) = match place.as_str() {
+            "tab" => (
+                Some(provisional.as_str()),
+                "ordinary",
+                None,
+                position,
+                pinned,
+            ),
+            "shelf" => {
+                let k = legacy_shelf_key(prev_shelf_key.as_deref(), &root_id);
+                prev_shelf_key = Some(k.0.clone());
+                let rank = shelf_rank;
+                shelf_rank += 1;
+                (None, "saved", Some(k.0), Some(rank), false)
+            }
+            "history" => (None, "settled", None, None, false),
+            _ => bail!("Invalid legacy tree place during schema 19 migration."),
+        };
+        tx.execute(
+            "INSERT INTO tree_state_next(root_id, life, last_visit_id, name, holder, library, library_at, shelf_key, place, position, pinned)
+             VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                root_id,
+                last_visit_id,
+                name,
+                holder,
+                library,
+                placed_at,
+                key,
+                place,
+                pos,
+                pin,
+            ],
+        )?;
+    }
+    tx.execute_batch(
+        "DROP TABLE tree_state;
+         ALTER TABLE tree_state_next RENAME TO tree_state;",
+    )?;
+    create_tree_state_triggers(tx)?;
+    tx.execute_batch(
+        "CREATE TABLE visit_events_next (
+             id            INTEGER PRIMARY KEY,
+             uid           TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
+             device        TEXT,
+             visit_id      TEXT NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+             from_visit_id TEXT REFERENCES visits(id) ON DELETE SET NULL,
+             kind          TEXT NOT NULL CHECK (kind IN ('new', 'return', 'reload')),
+             at            INTEGER NOT NULL
+         );
+         INSERT INTO visit_events_next(id, uid, visit_id, from_visit_id, kind, at)
+             SELECT id, 'legacy:' || id || ':' || visit_id || ':' || kind || ':' || at,
+                    visit_id, from_visit_id, kind, at
+             FROM visit_events;
+         DROP TABLE visit_events;
+         ALTER TABLE visit_events_next RENAME TO visit_events;
+         CREATE INDEX visit_events_visit ON visit_events(visit_id, at);
+         CREATE INDEX visit_events_at    ON visit_events(at, uid);
+         CREATE INDEX visit_events_mine  ON visit_events(id) WHERE device IS NULL;",
+    )?;
+    anyhow::ensure!(
+        !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
+        "Foreign key violation during forest upgrade."
+    );
+    tx.execute_batch("PRAGMA user_version = 19;")?;
     Ok(())
 }
 
@@ -691,7 +1112,55 @@ impl Browser {
     }
 }
 #[cfg(test)]
+pub(super) fn legacy_18(c: &rusqlite::Connection) {
+    c.execute_batch(
+        "DROP TRIGGER tree_state_validate_INSERT; DROP TRIGGER tree_state_validate_UPDATE;
+         ALTER TABLE tree_state RENAME TO places_19;
+         CREATE TABLE tree_state (
+             root_id TEXT PRIMARY KEY NOT NULL REFERENCES visits(id),
+             last_visit_id TEXT NOT NULL REFERENCES visits(id),
+             name TEXT,
+             place TEXT NOT NULL CHECK(place IN ('tab', 'shelf', 'history')),
+             position INTEGER CHECK(position >= 0),
+             pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1)),
+             placed_at INTEGER NOT NULL,
+             CHECK((place = 'history') = (position IS NULL)),
+             CHECK(pinned = 0 OR place = 'tab')
+         );
+         INSERT INTO tree_state(root_id, last_visit_id, name, place, position, pinned, placed_at)
+         SELECT root_id, last_visit_id, name,
+                CASE WHEN place = 'elsewhere' THEN 'history' ELSE place END,
+                CASE place
+                    WHEN 'tab' THEN position
+                    WHEN 'shelf' THEN row_number() OVER (PARTITION BY place ORDER BY shelf_key, root_id) - 1
+                END,
+                pinned, library_at
+         FROM places_19;
+         DROP TABLE places_19;
+         ALTER TABLE visit_events RENAME TO events_19;
+         CREATE TABLE visit_events (
+             id INTEGER PRIMARY KEY,
+             visit_id TEXT NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+             from_visit_id TEXT REFERENCES visits(id) ON DELETE SET NULL,
+             kind TEXT NOT NULL CHECK(kind IN ('new', 'return', 'reload')),
+             at INTEGER NOT NULL
+         );
+         INSERT INTO visit_events(id, visit_id, from_visit_id, kind, at)
+         SELECT id, visit_id, from_visit_id, kind, at FROM events_19 WHERE device IS NULL;
+         DROP TABLE events_19;
+         CREATE INDEX visit_events_visit ON visit_events(visit_id, at);
+         CREATE INDEX visit_events_at ON visit_events(at);
+         DROP TABLE sync_state;
+         PRAGMA user_version = 18;",
+    )
+    .unwrap();
+    let tx = c.unchecked_transaction().unwrap();
+    create_tree_state_triggers(&tx).unwrap();
+    tx.commit().unwrap();
+}
+#[cfg(test)]
 pub(super) fn legacy_14(c: &rusqlite::Connection) {
+    legacy_18(c);
     c.execute_batch("DROP TRIGGER tree_state_validate_INSERT; DROP TRIGGER tree_state_validate_UPDATE;
         ALTER TABLE tree_state RENAME TO places_15;
         CREATE TABLE tree_state(root_id TEXT PRIMARY KEY NOT NULL REFERENCES visits(id),last_visit_id TEXT NOT NULL REFERENCES visits(id),name TEXT,settled_at INTEGER CHECK(settled_at>0),pin_order INTEGER CHECK(pin_order>0));
@@ -745,8 +1214,14 @@ mod tests {
             vec![
                 Place::Tab { pinned: true },
                 Place::Tab { pinned: false },
-                Place::Shelf { saved_at: 2 },
-                Place::Shelf { saved_at: 2 },
+                Place::Shelf {
+                    saved_at: 2,
+                    open_on: None,
+                },
+                Place::Shelf {
+                    saved_at: 2,
+                    open_on: None,
+                },
                 Place::History { settled_at: 2 }
             ]
         );
@@ -756,7 +1231,7 @@ mod tests {
             b.connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            18
+            19
         );
         assert_eq!(
             b.connection
@@ -802,7 +1277,7 @@ mod tests {
             b.connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            18
+            19
         );
         assert!(!b
             .connection
@@ -1031,12 +1506,12 @@ mod tests {
                     }
                     if table == "visit_events" {
                         for row in rows.iter_mut() {
-                            if row[1] == rusqlite::types::Value::Null {
+                            if row[3] == rusqlite::types::Value::Null {
                                 if let Some(old) = original
                                     .iter()
-                                    .find(|old| old[0] == row[0] && old[2..] == row[2..])
+                                    .find(|old| old[2] == row[2] && old[4..] == row[4..])
                                 {
-                                    row[1] = old[1].clone();
+                                    row[3] = old[3].clone();
                                 }
                             }
                         }

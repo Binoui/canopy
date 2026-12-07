@@ -389,9 +389,12 @@ mod tests {
                         pinned,
                         position: 0,
                     },
-                    crate::browser::Place::Shelf { saved_at } => Spot::Shelf {
+                    crate::browser::Place::Elsewhere { device } => Spot::Elsewhere { device },
+                    crate::browser::Place::Shelf { saved_at, open_on } => Spot::Shelf {
                         saved_at,
                         position: 0,
+                        key: crate::browser::ShelfKey(String::from("V")),
+                        open_on,
                     },
                     crate::browser::Place::History { settled_at } => Spot::History { settled_at },
                 },

@@ -276,6 +276,7 @@ impl ForestProjection {
             let place = match tree.place {
                 Place::Tab { pinned: true } => "pinned tab",
                 Place::Tab { pinned: false } => "tab",
+                Place::Elsewhere { .. } => "open tab on another device",
                 Place::Shelf { .. } => "place on the shelf",
                 Place::History { .. } => "History entry",
             };
