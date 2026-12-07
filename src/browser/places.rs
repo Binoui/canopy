@@ -553,8 +553,8 @@ fn land(tx: &Transaction) -> Result<Landing> {
     let next: Option<String> = tx.query_row(
             "SELECT t.last_visit_id FROM tree_state t JOIN visits r ON r.id=t.root_id
              WHERE t.place = 'tab'
-             ORDER BY (SELECT MAX(e.id) FROM visit_events e WHERE e.visit_id=t.last_visit_id) IS NULL,
-                      (SELECT MAX(e.id) FROM visit_events e WHERE e.visit_id=t.last_visit_id) DESC,
+             ORDER BY (SELECT MAX(e.id) FROM visit_events e WHERE e.visit_id=t.last_visit_id AND e.device IS NULL) IS NULL,
+                      (SELECT MAX(e.id) FROM visit_events e WHERE e.visit_id=t.last_visit_id AND e.device IS NULL) DESC,
                       r.created_at DESC, r.rowid DESC LIMIT 1",
             [], |row| row.get(0),
         ).optional()?;
@@ -1798,7 +1798,15 @@ mod tests {
     }
     fn page(b: &mut Browser, parent: VisitId) -> VisitId {
         let id: VisitId = ulid::Ulid::new().to_string().parse().unwrap();
-        b.connection.execute("INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,'https://page.test','Page',2,2)",params![id.to_string(),parent.to_string()]).unwrap();
+        let at: i64 = b
+            .connection
+            .query_row(
+                "SELECT COALESCE(MAX(created_at),0)+1 FROM visits",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        b.connection.execute("INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,'https://page.test','Page',?3,?3)",params![id.to_string(),parent.to_string(),at]).unwrap();
         id
     }
     #[test]
@@ -2149,5 +2157,330 @@ mod tests {
             .any(|s| matches!(s,Suggestion::Tree {tree:t,..} if *t==tree)));
         b.delete_trees(&[tree]).unwrap();
         assert!(rank(&b).is_empty());
+    }
+    #[test]
+    fn migration_19_preserves_rows_order_places_and_deterministic_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("v18.sqlite3");
+        let copy_a = dir.path().join("copy-a.sqlite3");
+        let copy_b = dir.path().join("copy-b.sqlite3");
+        let (expected_sig, expected_order) = {
+            let mut b = Browser::open(&src).unwrap();
+            let t = roots(&mut b, 6);
+            page(&mut b, t[0].root());
+            b.place_tree(t[1], Move::Pin(true)).unwrap();
+            b.place_tree(t[2], Move::Tabs(Slot::First)).unwrap();
+            b.place_tree(t[3], Move::Shelf(Slot::End)).unwrap();
+            b.place_tree(t[4], Move::Shelf(Slot::First)).unwrap();
+            b.place_tree(t[5], Move::History).unwrap();
+            b.rename_tree(t[3], "Saved named").unwrap();
+            for (idx, root) in t.iter().enumerate() {
+                b.connection
+                    .execute(
+                        "INSERT INTO visit_events(visit_id,kind,at) VALUES(?1,'new',?2)",
+                        params![root.root().to_string(), 100 + idx as i64],
+                    )
+                    .unwrap();
+            }
+            let sig = forest_signature(&b);
+            let order: Vec<TreeId> = b
+                .tree_states()
+                .unwrap()
+                .into_iter()
+                .map(|s| s.root)
+                .collect();
+            legacy_18(&b.connection);
+            assert_eq!(
+                b.connection
+                    .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                18
+            );
+            (sig, order)
+        };
+        std::fs::copy(&src, &copy_a).unwrap();
+        std::fs::copy(&src, &copy_b).unwrap();
+        let a = Browser::open(&copy_a).unwrap();
+        let b = Browser::open(&copy_b).unwrap();
+        for inst in [&a, &b] {
+            assert_eq!(
+                inst.connection
+                    .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                19
+            );
+            assert_eq!(
+                inst.connection
+                    .query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+                    .unwrap(),
+                "ok"
+            );
+            assert!(!inst
+                .connection
+                .prepare("PRAGMA foreign_key_check")
+                .unwrap()
+                .exists([])
+                .unwrap());
+            assert_eq!(forest_signature(inst), expected_sig);
+            let order: Vec<TreeId> = inst
+                .tree_states()
+                .unwrap()
+                .into_iter()
+                .map(|s| s.root)
+                .collect();
+            assert_eq!(order, expected_order);
+            for (root, life) in tree_lives(inst) {
+                assert_eq!(life, root.root().to_string());
+            }
+            let me = inst.device_id().unwrap().to_string();
+            let bad_holders: i64 = inst
+                .connection
+                .query_row(
+                    "SELECT COUNT(*) FROM tree_state
+                     WHERE (place='tab' AND (holder IS NOT ?1 OR library<>'ordinary'))
+                        OR (place='shelf' AND (holder IS NOT NULL OR library<>'saved' OR shelf_key IS NULL))
+                        OR (place='history' AND (holder IS NOT NULL OR library<>'settled' OR shelf_key IS NOT NULL))",
+                    [&me],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(bad_holders, 0);
+        }
+        assert_ne!(a.device_id().unwrap(), b.device_id().unwrap());
+        let shelf_keys = |inst: &Browser| -> Vec<(String, String)> {
+            inst.connection
+                .prepare("SELECT root_id, shelf_key FROM tree_state WHERE library='saved' ORDER BY shelf_key")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(shelf_keys(&a), shelf_keys(&b));
+        assert_eq!(event_uids(&a), event_uids(&b));
+        assert!(event_uids(&a).iter().all(|u| u.starts_with("legacy:")));
+    }
+    #[test]
+    fn single_device_saved_open_close_save_and_continue_rules() {
+        let mut b = browser();
+        let t = roots(&mut b, 2);
+        let me = b.device_id().unwrap();
+        b.place_tree(t[0], Move::Shelf(Slot::First)).unwrap();
+        let forest = crate::forest::ForestProjection::from_snapshot(
+            b.snapshot().unwrap(),
+            b.tree_states().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(forest.shelf().len(), 1);
+        assert_eq!(forest.shelf()[0].id, t[0]);
+        assert!(!forest.tabs().iter().any(|x| x.id == t[0]));
+
+        // Opening a saved tree hides it from the shelf while keeping library = 'saved'.
+        b.place_tree(t[0], Move::Open).unwrap();
+        let forest = crate::forest::ForestProjection::from_snapshot(
+            b.snapshot().unwrap(),
+            b.tree_states().unwrap(),
+        )
+        .unwrap();
+        assert!(forest.shelf().is_empty());
+        assert!(forest.tabs().iter().any(|x| x.id == t[0]));
+        let (holder, library, key): (Option<String>, String, Option<String>) = b
+            .connection
+            .query_row(
+                "SELECT holder, library, shelf_key FROM tree_state WHERE root_id=?1",
+                [t[0].root().to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(holder, Some(me.to_string()));
+        assert_eq!(library, "saved");
+        assert!(key.is_some());
+
+        // Closing it sends it to History and settles the library.
+        b.place_tree(t[0], Move::History).unwrap();
+        let forest = crate::forest::ForestProjection::from_snapshot(
+            b.snapshot().unwrap(),
+            b.tree_states().unwrap(),
+        )
+        .unwrap();
+        assert!(forest.shelf().is_empty());
+        assert!(!forest.tabs().iter().any(|x| x.id == t[0]));
+        assert_eq!(forest.history().len(), 1);
+        assert_eq!(forest.history()[0].id, t[0]);
+
+        // A tree held by another device stays there on Move::Open, moves to Shelf with open_on
+        // on Move::Shelf, and is claimed with newest arrival as rest on Move::Continue.
+        let other = DeviceId(ulid::Ulid::new());
+        let child = page(&mut b, t[1].root());
+        b.connection
+            .execute(
+                "INSERT INTO visit_events(visit_id,device,kind,at) VALUES(?1,?2,'new',999999)",
+                params![child.to_string(), other.to_string()],
+            )
+            .unwrap();
+        b.connection
+            .execute(
+                "UPDATE tree_state SET holder=?2, place='elsewhere', position=NULL, pinned=0 WHERE root_id=?1",
+                params![t[1].root().to_string(), other.to_string()],
+            )
+            .unwrap();
+        b.place_tree(t[1], Move::Open).unwrap();
+        assert_eq!(
+            b.tree_states()
+                .unwrap()
+                .into_iter()
+                .find(|s| s.root == t[1])
+                .unwrap()
+                .place(),
+            Place::Elsewhere { device: other }
+        );
+        b.place_tree(t[1], Move::Shelf(Slot::First)).unwrap();
+        assert!(matches!(
+            b.tree_states()
+                .unwrap()
+                .into_iter()
+                .find(|s| s.root == t[1])
+                .unwrap()
+                .place(),
+            Place::Shelf {
+                open_on: Some(d),
+                ..
+            } if d == other
+        ));
+        b.place_tree(t[1], Move::Continue).unwrap();
+        let continued = b
+            .tree_states()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.root == t[1])
+            .unwrap();
+        assert_eq!(continued.place(), Place::Tab { pinned: false });
+        assert_eq!(continued.last_visit, child);
+    }
+    #[test]
+    fn shelf_reorder_writes_one_row() {
+        let mut b = browser();
+        let t = roots(&mut b, 5);
+        for tree in &t {
+            b.place_tree(*tree, Move::Shelf(Slot::End)).unwrap();
+        }
+        let shelf_order = |b: &Browser| -> Vec<TreeId> {
+            b.tree_states()
+                .unwrap()
+                .into_iter()
+                .filter(|s| matches!(s.place(), Place::Shelf { .. }))
+                .map(|s| s.root)
+                .collect()
+        };
+        assert_eq!(shelf_order(&b), t);
+
+        let before = b.connection.total_changes();
+        b.place_tree(t[3], Move::Shelf(Slot::First)).unwrap();
+        assert_eq!(b.connection.total_changes() - before, 1);
+        assert_eq!(shelf_order(&b), vec![t[3], t[0], t[1], t[2], t[4]]);
+
+        let before = b.connection.total_changes();
+        b.place_tree(t[4], Move::Shelf(Slot::Before(t[1]))).unwrap();
+        assert_eq!(b.connection.total_changes() - before, 1);
+        assert_eq!(shelf_order(&b), vec![t[3], t[0], t[4], t[1], t[2]]);
+
+        let before = b.connection.total_changes();
+        b.place_tree(t[3], Move::Shelf(Slot::End)).unwrap();
+        assert_eq!(b.connection.total_changes() - before, 1);
+        assert_eq!(shelf_order(&b), vec![t[0], t[4], t[1], t[2], t[3]]);
+    }
+    #[test]
+    fn midpoint_and_shelf_key_never_tie_or_prefix() {
+        let mut state: u64 = 0x5eed_cafe_1234_5678;
+        let mut next = || -> usize {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (state >> 33) as usize
+        };
+        for _round in 0..30 {
+            let mut keys: Vec<String> = Vec::new();
+            for _ in 0..200 {
+                let slot = next() % (keys.len() + 1);
+                let left = slot.checked_sub(1).map(|i| keys[i].as_str());
+                let right = keys.get(slot).map(String::as_str);
+                let m = midpoint(left.unwrap_or(""), right);
+                if let Some(r) = right {
+                    assert!(!r.starts_with(&m), "midpoint {m} is a prefix of {r}");
+                }
+                assert!(!m.ends_with('0'));
+                let k = shelf_key(left, right).0;
+                assert!(left.is_none_or(|l| l < k.as_str()));
+                assert!(right.is_none_or(|r| k.as_str() < r));
+                assert!(!k.ends_with('0'));
+                keys.insert(slot, k);
+            }
+        }
+    }
+    #[test]
+    fn local_event_readers_ignore_remote_arrivals() {
+        let mut b = browser();
+        let t = roots(&mut b, 3);
+        let child_a = page(&mut b, t[0].root());
+        let child_b = page(&mut b, t[0].root());
+        let remote = DeviceId(ulid::Ulid::new()).to_string();
+        // Local events (device IS NULL)
+        b.connection
+            .execute(
+                "INSERT INTO visit_events(visit_id,kind,at) VALUES(?1,'new',10)",
+                [t[1].root().to_string()],
+            )
+            .unwrap();
+        b.connection
+            .execute(
+                "INSERT INTO visit_events(visit_id,from_visit_id,kind,at) VALUES(?1,?2,'new',20)",
+                params![child_a.to_string(), t[0].root().to_string()],
+            )
+            .unwrap();
+        b.connection
+            .execute(
+                "INSERT INTO visit_events(visit_id,from_visit_id,kind,at) VALUES(?1,?2,'return',30)",
+                params![t[0].root().to_string(), child_a.to_string()],
+            )
+            .unwrap();
+        // Remote events with higher local ids and older/newer timestamps
+        b.connection
+            .execute(
+                "INSERT INTO visit_events(visit_id,device,kind,at) VALUES(?1,?2,'new',5)",
+                params![t[2].root().to_string(), &remote],
+            )
+            .unwrap();
+        b.connection
+            .execute(
+                "INSERT INTO visit_events(visit_id,device,kind,at) VALUES(?1,?2,'new',40)",
+                params![child_b.to_string(), &remote],
+            )
+            .unwrap();
+        b.connection
+            .execute(
+                "UPDATE session SET current_id=?1",
+                [t[0].root().to_string()],
+            )
+            .unwrap();
+
+        let forest = crate::forest::ForestProjection::from_snapshot(
+            b.snapshot().unwrap(),
+            b.tree_states().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(b.last_event_tree(&forest).unwrap(), Some(t[0]));
+        assert_eq!(b.previous_tree().unwrap(), Some(t[1]));
+        assert_eq!(b.forward(&forest, t[0].root()).unwrap(), Some(child_a));
+        assert_eq!(b.recent_pages(&forest, 5).unwrap(), vec![child_a]);
+        let showings = b.showings().unwrap();
+        assert_eq!(showings.times(child_a), 1);
+        assert_eq!(showings.times(child_b), 0);
+        // Closing t[0] lands on t[1] (newest local arrival), not t[2] (remote arrival with higher id).
+        assert_eq!(
+            b.place_tree(t[0], Move::History).unwrap(),
+            Landing::Restore(t[1].root())
+        );
+        // Cross-device arrivals() includes remote events in (at, uid) order.
+        let arrivals = b.arrivals(&forest, 0).unwrap();
+        assert_eq!(arrivals[0].visit, t[2].root());
+        assert_eq!(arrivals.last().unwrap().visit, child_b);
     }
 }

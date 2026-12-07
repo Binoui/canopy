@@ -726,7 +726,7 @@ impl Browser {
             .query_row(
                 "SELECT v.id FROM visits v JOIN visit_events e ON e.visit_id=v.id
                  WHERE v.parent_id=?1 AND v.opened_at IS NOT NULL AND v.dismissed_at IS NULL
-                 AND v.branch_settled_at IS NULL ORDER BY e.id DESC LIMIT 1",
+                 AND v.branch_settled_at IS NULL AND e.device IS NULL ORDER BY e.id DESC LIMIT 1",
                 [current.to_string()],
                 |r| r.get(0),
             )
