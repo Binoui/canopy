@@ -26,9 +26,14 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.annotation.MainThread
+import androidx.webkit.Navigation
+import androidx.webkit.NavigationListener
+import androidx.webkit.Page
 import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.net.URISyntaxException
+import java.util.IdentityHashMap
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -37,6 +42,7 @@ import uniffi.canopy_android.Decision
 import uniffi.canopy_android.DocumentKey
 import uniffi.canopy_android.EngineEffect
 import uniffi.canopy_android.EngineHistory
+import uniffi.canopy_android.NavigationEvent
 import uniffi.canopy_android.Observation
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
@@ -231,6 +237,9 @@ internal class WebViewHost(
 
         val webView = ObservingWebView()
         val slot = WebViewSlot(key, webView, send)
+        private val navigations = ObjectIds<Navigation>()
+        private val pages = ObjectIds<Page>()
+        private val listening: Boolean
 
         init {
             webView.visibility = View.INVISIBLE
@@ -249,6 +258,13 @@ internal class WebViewHost(
             webView.updateAppearance()
             webView.webViewClient = client()
             webView.webChromeClient = chromeClient()
+            listening = WebViewFeature.isFeatureSupported(WebViewFeature.NAVIGATION_LISTENER) && try {
+                WebViewCompat.addNavigationListener(webView, NavigationEvents())
+                true
+            } catch (_: UnsupportedOperationException) {
+                false
+            }
+            if (listening) observe(Observation.Listening)
             webView.setOnLongClickListener { offerLink() }
             container.addView(
                 webView,
@@ -272,6 +288,41 @@ internal class WebViewHost(
         private fun observe(observation: Observation) {
             slot.observe(uptimeMs(), observation)
         }
+
+        private inner class NavigationEvents : NavigationListener {
+            override fun onNavigationStarted(navigation: Navigation) {
+                observe(Observation.NavigationStarted(event(navigation)))
+            }
+
+            override fun onNavigationRedirected(navigation: Navigation) {
+                observe(Observation.NavigationRedirected(event(navigation)))
+            }
+
+            override fun onNavigationCompleted(navigation: Navigation) {
+                val event = event(navigation)
+                navigations.forget(navigation)
+                observe(Observation.NavigationCompleted(event, webView.history()))
+            }
+
+            override fun onPageDeleted(page: Page) {
+                pages.forget(page)
+            }
+        }
+
+        private fun event(navigation: Navigation) = NavigationEvent(
+            navigation = navigations.of(navigation),
+            url = navigation.url,
+            page = navigation.page?.let(pages::of),
+            sameDocument = navigation.isSameDocument,
+            reload = navigation.isReload,
+            history = navigation.isHistory,
+            back = navigation.isBack,
+            forward = navigation.isForward,
+            initiatedByPage = navigation.wasInitiatedByPage(),
+            committed = navigation.didCommit(),
+            errorPage = navigation.didCommitErrorPage(),
+            status = navigation.statusCode,
+        )
 
         private fun offerLink(): Boolean {
             tap = null
@@ -302,7 +353,7 @@ internal class WebViewHost(
                     Decision.PROCEED -> {
                         if (request.isForMainFrame) {
                             if (key == visible && !request.isRedirect) capture()
-                            observe(Observation.Requested(url, request.isRedirect))
+                            if (!listening) observe(Observation.Requested(url, request.isRedirect))
                         }
                         false
                     }
@@ -324,11 +375,11 @@ internal class WebViewHost(
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 startedUrl = url
-                observe(Observation.Started(url))
+                if (!listening) observe(Observation.Started(url))
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-                if (slot.alive) observe(Observation.HistoryChanged(url, webView.history()))
+                if (slot.alive && !listening) observe(Observation.HistoryChanged(url, webView.history()))
             }
 
             override fun onPageFinished(view: WebView, url: String) {
@@ -336,12 +387,12 @@ internal class WebViewHost(
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (request.isForMainFrame) observe(Observation.Failed(request.url.toString()))
+                if (request.isForMainFrame && !listening) observe(Observation.Failed(request.url.toString()))
             }
 
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
                 handler.cancel()
-                observe(Observation.Failed(error.url))
+                if (!listening) observe(Observation.Failed(error.url))
             }
 
             override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) {
@@ -392,6 +443,18 @@ internal class WebViewHost(
             val dy = event.y - y
             return dx * dx + dy * dy <= slopSquared
         }
+    }
+}
+
+/** Numbers objects by identity until the caller forgets them. */
+internal class ObjectIds<T : Any> {
+    private val ids = IdentityHashMap<T, ULong>()
+    private var last = 0uL
+
+    fun of(value: T): ULong = ids.getOrPut(value) { ++last }
+
+    fun forget(value: T) {
+        ids.remove(value)
     }
 }
 

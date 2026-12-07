@@ -2,25 +2,19 @@ use url::Url;
 
 use crate::{
     address::{same_resource, web_url},
-    browser::{policy::BackEntry, LoadTicket, Navigation, VisitId},
+    browser::{
+        policy::{self, BackEntry},
+        LoadTicket, Navigation, VisitId,
+    },
+    forest::ForestProjection,
 };
 
-use super::{DocumentKey, EngineHistory, ViewKey};
+use super::{listener::Listener, DocumentKey, EngineHistory, ViewKey};
 
 #[derive(Default)]
 pub(super) struct View {
     pub navigation: Navigation,
-    /// The newest navigation that has not started.
-    pub attempt: Option<Attempt>,
-    /// A navigation the page began while an accepted traversal was in flight. The engine runs
-    /// one of the two, or both when the traversal stays inside the document.
-    pub rival: Option<Attempt>,
-    /// Older navigations replaced since the engine last answered one. A redirect can still
-    /// come for them, and a document they could have started writes nothing.
-    pub superseded: Vec<Attempt>,
-    /// Navigations replaced before the engine last answered one, kept until it answers the
-    /// next. A start that no live attempt reached can still be theirs, and writes nothing.
-    pub late: Vec<Attempt>,
+    pub path: Path,
     pub screen: Screen,
     /// Counts the documents the engine started in this view.
     pub generation: u64,
@@ -34,11 +28,43 @@ pub(super) struct View {
     pub shown_at: u64,
 }
 
+/// How the engine reports this view's navigations.
+pub(super) enum Path {
+    /// The classic WebView callbacks, which name no navigation.
+    Classic(Box<Classic>),
+    /// AndroidX's navigation listener, which reports each navigation as one object.
+    Listener(Listener),
+}
+
+impl Default for Path {
+    fn default() -> Self {
+        Self::Classic(Box::default())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Classic {
+    /// The newest navigation that has not started.
+    pub attempt: Option<Attempt>,
+    /// A navigation the page began while an accepted traversal was in flight. The engine runs
+    /// one of the two, or both when the traversal stays inside the document.
+    pub rival: Option<Attempt>,
+    /// Older navigations replaced since the engine last answered one. A redirect can still
+    /// come for them, and a document they could have started writes nothing.
+    pub superseded: Vec<Attempt>,
+    /// Navigations replaced before the engine last answered one, kept until it answers the
+    /// next. A start that no live attempt reached can still be theirs, and writes nothing.
+    pub late: Vec<Attempt>,
+}
+
 impl View {
     pub fn holds_a_page(&self) -> bool {
         self.navigation.current.is_some()
-            || self.attempt.is_some()
             || matches!(self.screen, Screen::Committing(_))
+            || match &self.path {
+                Path::Classic(classic) => classic.attempt.is_some(),
+                Path::Listener(listener) => listener.holds_a_navigation(),
+            }
     }
 
     pub fn page(&self) -> Option<VisitId> {
@@ -59,17 +85,117 @@ impl View {
         }
     }
 
-    pub fn issued_pending(&self) -> bool {
-        self.attempt.as_ref().is_some_and(Attempt::is_issued)
+    /// The page bound to the entry the engine shows, when it is in the same open tree as the
+    /// recorded page. A traversal or a reload returns to it.
+    pub fn bound_page(&self, forest: &ForestProjection) -> Option<VisitId> {
+        let document = self.navigation.current.as_ref()?;
+        self.slots
+            .current()
+            .filter(|&visit| policy::same_open_tree(forest, document.visit, visit))
     }
 
+    pub fn issued_pending(&self) -> bool {
+        match &self.path {
+            Path::Classic(classic) => classic.attempt.as_ref().is_some_and(Attempt::is_issued),
+            Path::Listener(listener) => listener.issued_pending(),
+        }
+    }
+
+    /// The address of the load or traversal the driver issued that the bar shows as loading.
+    pub fn loading(&self) -> Option<&Url> {
+        match &self.path {
+            Path::Classic(classic) => classic
+                .attempt
+                .as_ref()
+                .filter(|attempt| attempt.is_issued() && !attempt.doubtful)
+                .map(Attempt::address),
+            Path::Listener(listener) => listener.loading(),
+        }
+    }
+
+    /// The load or traversal the driver issued last, while it is unanswered.
+    pub fn newest_issued(&mut self) -> Option<&mut Attempt> {
+        match &mut self.path {
+            Path::Classic(classic) => classic.attempt.as_mut(),
+            Path::Listener(listener) => listener.newest_issued(),
+        }
+    }
+
+    pub fn begin(&mut self, attempt: Attempt) {
+        match &mut self.path {
+            Path::Classic(classic) => classic.begin(attempt, &mut self.navigation),
+            Path::Listener(listener) => listener.begin(attempt),
+        }
+    }
+
+    /// The host answered the issue `id`, before running it when `accepted`.
+    pub fn acknowledged(&mut self, id: u64, accepted: bool) {
+        match &mut self.path {
+            Path::Classic(classic) => classic.acknowledged(id, accepted, &mut self.navigation),
+            Path::Listener(listener) => listener.acknowledged(id, accepted, &mut self.navigation),
+        }
+    }
+
+    /// `onPageStarted`: the engine commits a new document at `url`.
+    pub fn started(&mut self, url: Url) {
+        let Path::Classic(classic) = &mut self.path else {
+            return;
+        };
+        let form_post = std::mem::take(&mut self.form_post);
+        if web_url(url.as_str()).is_err()
+            || matches!(&self.screen, Screen::Committing(committing) if committing.url == url)
+        {
+            return;
+        }
+        let owner = classic.owner_of_start(&url, form_post, &mut self.screen);
+        classic.answered();
+        self.press_at_ms = None;
+        self.added_in_page_at_ms = None;
+        self.generation += 1;
+        self.screen = Screen::Committing(Committing {
+            url,
+            owner,
+            failed: false,
+            finished: false,
+            title: None,
+        });
+    }
+
+    /// `onReceivedError` for the main frame, or a certificate the host refused. The error
+    /// page belongs to the attempt that failed, and its store request stays for a retry.
+    pub fn failed(&mut self, url: Url) {
+        let Path::Classic(classic) = &mut self.path else {
+            return;
+        };
+        match &mut self.screen {
+            Screen::Committing(committing) if committing.url == url => committing.failed = true,
+            _ => {
+                let Some(owner) = classic.claim(&url) else {
+                    return;
+                };
+                classic.answered();
+                // It failed before it started, so the error page commits next.
+                self.screen = Screen::Committing(Committing {
+                    url,
+                    owner,
+                    failed: true,
+                    finished: false,
+                    title: None,
+                });
+            }
+        }
+        self.scroll_after_load = None;
+    }
+}
+
+impl Classic {
     /// A newer navigation replaces the one that had not started. A newer one with no store
     /// request of its own cancels the older one's.
-    pub fn begin(&mut self, attempt: Attempt) {
+    fn begin(&mut self, attempt: Attempt, navigation: &mut Navigation) {
         let requests = attempt.ticket().is_some();
         if let Some(old) = self.attempt.replace(attempt) {
             if let Some(ticket) = old.ticket().filter(|_| !requests) {
-                self.navigation.failed(ticket);
+                navigation.failed(ticket);
             }
             if old.doubtful {
                 self.late.push(old);
@@ -81,7 +207,7 @@ impl View {
     }
 
     /// `shouldOverrideUrlLoading` for a navigation the page began.
-    pub fn announced(&mut self, attempt: Attempt) {
+    pub fn announced(&mut self, attempt: Attempt, navigation: &mut Navigation) {
         match &self.attempt {
             // The issued load reaches the engine after it and replaces it.
             Some(issued) if issued.is_issued() && !issued.acked => self.superseded.push(attempt),
@@ -90,7 +216,27 @@ impl View {
                 doubtful: false,
                 ..
             }) => self.superseded.extend(self.rival.replace(attempt)),
-            _ => self.begin(attempt),
+            _ => self.begin(attempt, navigation),
+        }
+    }
+
+    fn acknowledged(&mut self, id: u64, accepted: bool, navigation: &mut Navigation) {
+        if self
+            .attempt
+            .as_ref()
+            .is_some_and(|attempt| attempt.id == id)
+        {
+            if accepted {
+                self.attempt.as_mut().expect("matched").acked = true;
+            } else if let Some(ticket) = self.attempt.take().and_then(|attempt| attempt.ticket()) {
+                navigation.failed(ticket);
+            }
+        } else if let Some(at) = self.superseded.iter().position(|attempt| attempt.id == id) {
+            if accepted {
+                self.superseded[at].acked = true;
+            } else {
+                self.superseded.remove(at);
+            }
         }
     }
 
@@ -113,52 +259,7 @@ impl View {
         }
     }
 
-    /// `onPageStarted`: the engine commits a new document at `url`.
-    pub fn started(&mut self, url: Url) {
-        let form_post = std::mem::take(&mut self.form_post);
-        if web_url(url.as_str()).is_err()
-            || matches!(&self.screen, Screen::Committing(committing) if committing.url == url)
-        {
-            return;
-        }
-        let owner = self.owner_of_start(&url, form_post);
-        self.answered();
-        self.press_at_ms = None;
-        self.added_in_page_at_ms = None;
-        self.generation += 1;
-        self.screen = Screen::Committing(Committing {
-            url,
-            owner,
-            failed: false,
-            finished: false,
-            title: None,
-        });
-    }
-
-    /// `onReceivedError` for the main frame, or a certificate the host refused. The error
-    /// page belongs to the attempt that failed, and its store request stays for a retry.
-    pub fn failed(&mut self, url: Url) {
-        match &mut self.screen {
-            Screen::Committing(committing) if committing.url == url => committing.failed = true,
-            _ => {
-                let Some(owner) = self.claim(&url) else {
-                    return;
-                };
-                self.answered();
-                // It failed before it started, so the error page commits next.
-                self.screen = Screen::Committing(Committing {
-                    url,
-                    owner,
-                    failed: true,
-                    finished: false,
-                    title: None,
-                });
-            }
-        }
-        self.scroll_after_load = None;
-    }
-
-    fn owner_of_start(&mut self, url: &Url, form_post: bool) -> Owner {
+    fn owner_of_start(&mut self, url: &Url, form_post: bool, screen: &mut Screen) -> Owner {
         if self
             .attempt
             .as_ref()
@@ -171,7 +272,7 @@ impl View {
             return owner;
         }
         if self.attempt.is_none() {
-            if let Screen::Error { url: failed, retry } = &mut self.screen {
+            if let Screen::Error { url: failed, retry } = screen {
                 if let Some(attempt) = retry.take_if(|_| failed == url) {
                     return Owner::Attempt(attempt);
                 }
@@ -338,6 +439,11 @@ impl Attempt {
     pub fn address(&self) -> &Url {
         &self.lineage.last().expect("an attempt has an address").url
     }
+
+    /// A redirect of this attempt, which the engine named.
+    pub fn redirected(&mut self, url: Url) {
+        self.lineage.push(Hop { url, sure: true });
+    }
 }
 
 /// What the engine shows in the view.
@@ -422,6 +528,16 @@ pub(super) enum Step {
 
 impl Slots {
     pub fn follow(&mut self, history: &EngineHistory) -> Step {
+        self.follow_list(history, false)
+    }
+
+    /// Follows the list after a navigation that is no traversal. Moving forward, it added its
+    /// entry, even when the list equals the one a forward traversal would give.
+    pub fn follow_new(&mut self, history: &EngineHistory) -> Step {
+        self.follow_list(history, true)
+    }
+
+    fn follow_list(&mut self, history: &EngineHistory, new_entry: bool) -> Step {
         let entries = history.entries();
         let mut kept = self
             .entries
@@ -435,6 +551,9 @@ impl Slots {
             kept = kept.min(entries.len() - 1);
         }
         let index = history.index();
+        if new_entry && self.index.is_some_and(|old| index > old) {
+            kept = kept.min(index);
+        }
         // `replaceState` and `location.replace` change the current entry alone.
         let replaced_alone = self.index == Some(index)
             && kept == index
