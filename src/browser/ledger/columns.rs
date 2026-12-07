@@ -303,7 +303,6 @@ pub(crate) fn capture_triggers() -> Vec<String> {
         }
     }
 
-    // 1. Column UPDATE triggers generated from COLUMNS.
     for (table, field, cols) in &groups {
         if field.rule() == Rule::Once || *field == Field::Holder {
             continue;
@@ -334,7 +333,6 @@ pub(crate) fn capture_triggers() -> Vec<String> {
         ));
     }
 
-    // 2. visits INSERT (all non-parent synced fields + child parent when non-NULL).
     let visit_insert_fields: Vec<(String, Field, String)> = groups
         .iter()
         .filter(|(t, f, _)| *t == "visits" && *f != Field::Parent)
@@ -365,7 +363,6 @@ pub(crate) fn capture_triggers() -> Vec<String> {
         ),
     ));
 
-    // 3. origins INSERT.
     triggers.push(format!(
         "CREATE TRIGGER sync_capture_origins_insert AFTER INSERT ON origins \
          WHEN (SELECT applying FROM sync_state) = 0 \
@@ -381,7 +378,6 @@ pub(crate) fn capture_triggers() -> Vec<String> {
         ),
     ));
 
-    // 4. visit_events INSERT.
     triggers.push(format!(
         "CREATE TRIGGER sync_capture_visit_events_insert AFTER INSERT ON visit_events \
          WHEN (SELECT applying FROM sync_state) = 0 \
@@ -397,7 +393,6 @@ pub(crate) fn capture_triggers() -> Vec<String> {
         ),
     ));
 
-    // 5. bookmarks INSERT and DELETE.
     triggers.push(format!(
         "CREATE TRIGGER sync_capture_bookmarks_insert AFTER INSERT ON bookmarks \
          WHEN (SELECT applying FROM sync_state) = 0 \
@@ -423,7 +418,6 @@ pub(crate) fn capture_triggers() -> Vec<String> {
         upsert = upsert_one_sql(&entity_expr("bookmarks", "OLD"), Field::Bookmark, "'null'"),
     ));
 
-    // 6. declined_suggestions INSERT and DELETE.
     triggers.push(format!(
         "CREATE TRIGGER sync_capture_declined_insert AFTER INSERT ON declined_suggestions \
          WHEN (SELECT applying FROM sync_state) = 0 \
@@ -453,7 +447,6 @@ pub(crate) fn capture_triggers() -> Vec<String> {
         ),
     ));
 
-    // 7. Couplings (ReadClearsDismissed, DeleteTombstone, TreeBirth, Claim, Release).
     for &coupling in Coupling::ALL {
         match coupling {
             Coupling::ReadClearsDismissed => {
@@ -934,7 +927,6 @@ mod tests {
             assert_eq!(decoded_val, rust_value);
         }
 
-        // Also round-trip Library Ordinary/Settled, Device meta, Retired, Unknown.
         for (field, val) in [
             (Field::Library, Value::Library(LibraryValue::Ordinary)),
             (
@@ -1349,7 +1341,6 @@ mod tests {
             }
         }
 
-        // applying = 1 suppresses capture.
         let before = hlc_of(c);
         c.execute("UPDATE sync_state SET applying = 1 WHERE singleton = 1", [])
             .unwrap();

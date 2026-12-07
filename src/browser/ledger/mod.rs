@@ -1482,7 +1482,6 @@ impl Browser {
             expected_trees.insert(r, (life, nm, eff_holder, lib));
         }
 
-        // 1. Compare visits table.
         let mut actual_visits: HashSet<VisitId> = HashSet::new();
         {
             let mut stmt = self.connection.prepare(
@@ -1543,7 +1542,6 @@ impl Browser {
             expected_pages.len()
         );
 
-        // 2. Compare origins table.
         let mut actual_origins: HashMap<VisitId, Origin> = HashMap::new();
         {
             let mut stmt = self.connection.prepare(
@@ -1573,7 +1571,6 @@ impl Browser {
             "origins table disagrees with sync_ledger"
         );
 
-        // 3. Compare tree_state table.
         let mut actual_trees: HashSet<VisitId> = HashSet::new();
         {
             let mut stmt = self.connection.prepare(
@@ -1641,7 +1638,6 @@ impl Browser {
             expected_trees.len()
         );
 
-        // 4. Compare visit_events table.
         let expected_events: HashMap<EventUid, Arrival> = arrivals
             .into_iter()
             .filter(|(_, arr)| expected_pages.contains_key(&arr.page))
@@ -1706,7 +1702,6 @@ impl Browser {
             expected_events.len()
         );
 
-        // 5. Compare bookmarks table.
         let mut actual_bookmarks: HashMap<Url, (String, Option<String>, i64)> = HashMap::new();
         {
             let mut stmt = self
@@ -1727,7 +1722,6 @@ impl Browser {
             "bookmarks table disagrees with sync_ledger"
         );
 
-        // 6. Compare declined_suggestions table.
         let actual_declined: HashSet<String> = {
             let mut stmt = self
                 .connection
