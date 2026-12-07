@@ -1,5 +1,7 @@
 pub(crate) mod columns;
 #[cfg(test)]
+mod convergence;
+#[cfg(test)]
 mod exchange;
 pub(crate) mod merge;
 pub(crate) mod project;
