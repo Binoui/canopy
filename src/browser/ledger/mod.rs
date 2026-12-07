@@ -1558,6 +1558,143 @@ impl Browser {
         Ok(())
     }
 
+    /// First enrollment. The provisional id never left this database, so it becomes the
+    /// enrolled id in every stamp and in every holder, release and arrival that names it,
+    /// keeping (ms, n). Anything built under it is built again, from seq 1.
+    pub(crate) fn ledger_bind(&mut self, _: &Pass, bound_to: &str, device: DeviceId) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (old_raw, enrolled): (String, bool) = tx.query_row(
+            "SELECT device_id, enrolled FROM sync_state WHERE singleton = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        ensure!(!enrolled, "This database is already enrolled.");
+        let old: DeviceId = old_raw.parse()?;
+        let new = device.to_string();
+        tx.execute("UPDATE sync_state SET applying = 1 WHERE singleton = 1", [])?;
+        tx.execute(
+            "UPDATE sync_state SET device_id = ?1, enrolled = 1, bound_to = ?2, next_seq = 1,
+                                   acked_seq = 0
+             WHERE singleton = 1",
+            params![new, bound_to],
+        )?;
+        tx.execute(
+            "UPDATE tree_state SET holder = ?2 WHERE holder = ?1",
+            params![old_raw, new],
+        )?;
+        tx.execute(
+            "UPDATE sync_ledger SET stamp_dev = ?2 WHERE stamp_dev = ?1",
+            params![old_raw, new],
+        )?;
+        tx.execute(
+            "UPDATE sync_ledger SET value = ?2 WHERE field = 'holder' AND value = ?1",
+            params![Value::Device(old).encode(), Value::Device(device).encode()],
+        )?;
+        let named: Vec<(String, String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT entity, field, value FROM sync_ledger
+                 WHERE field IN ('released', 'arrival') AND instr(value, ?1) > 0",
+            )?;
+            let out = stmt
+                .query_map([&old_raw], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            out
+        };
+        for (entity, field, raw) in named {
+            let value = match Value::decode(&field, &raw)?.1 {
+                Value::Stamp(s) if s.device == old => Value::Stamp(Stamp { device, ..s }),
+                Value::Arrival(a) if a.device == Some(old) => Value::Arrival(Arrival {
+                    device: Some(device),
+                    ..a
+                }),
+                _ => continue,
+            };
+            tx.execute(
+                "UPDATE sync_ledger SET value = ?3 WHERE entity = ?1 AND field = ?2",
+                params![entity, field, value.encode()],
+            )?;
+        }
+        tx.execute("DELETE FROM sync_outbox", [])?;
+        tx.execute("UPDATE sync_ledger SET out_seq = 0 WHERE out_seq > 0", [])?;
+        tx.execute("UPDATE sync_state SET applying = 0 WHERE singleton = 1", [])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// This database no longer owns its stream: a restored backup, a copied folder, or a
+    /// sign-out then sign-in. It switches to `new` and changes no stamp, because other rows
+    /// point at stamps. Rows in unacknowledged items go back to pending, and the old id's
+    /// stream is read from its acknowledged seq like any other device's, which brings back
+    /// what a restore lost. With `old_retired`, every tree the old id held is claimed again
+    /// so this database's tabs stay its tabs; otherwise those trees belong to the other copy.
+    pub(crate) fn ledger_reenroll(
+        &mut self,
+        pass: &Pass,
+        new: DeviceId,
+        old_retired: bool,
+    ) -> Result<()> {
+        self.ledger_reenroll_at(pass, new, old_retired, super::now_ms()?)
+    }
+
+    pub(crate) fn ledger_reenroll_at(
+        &mut self,
+        _: &Pass,
+        new: DeviceId,
+        old_retired: bool,
+        wall_ms: i64,
+    ) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (old_raw, enrolled, acked_seq): (String, bool, i64) = tx.query_row(
+            "SELECT device_id, enrolled, acked_seq FROM sync_state WHERE singleton = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        ensure!(enrolled, "Only an enrolled database re-enrolls.");
+        ensure!(
+            new.to_string() != old_raw,
+            "Re-enrolling needs a fresh device id."
+        );
+        tx.execute(
+            "INSERT OR IGNORE INTO sync_former(device_id) VALUES (?1)",
+            [&old_raw],
+        )?;
+        tx.execute(
+            "UPDATE sync_state SET device_id = ?1, next_seq = 1, acked_seq = 0 WHERE singleton = 1",
+            [new.to_string()],
+        )?;
+        tx.execute("UPDATE sync_ledger SET out_seq = 0 WHERE out_seq > 0", [])?;
+        tx.execute("DELETE FROM sync_outbox", [])?;
+        tx.execute(
+            "INSERT INTO sync_cursors(device_id, seq) VALUES (?1, ?2)
+             ON CONFLICT(device_id) DO UPDATE SET seq = MAX(seq, excluded.seq)",
+            params![old_raw, acked_seq],
+        )?;
+        if old_retired {
+            let lives: Vec<String> = {
+                let mut stmt =
+                    tx.prepare("SELECT life FROM tree_state WHERE holder = ?1 ORDER BY root_id")?;
+                let out = stmt
+                    .query_map([&old_raw], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                out
+            };
+            let mut clock = read_clock(&tx)?;
+            let claim = Value::Device(new).encode();
+            for life in lives {
+                let entity = Entity::Tree(TreeLife(life)).encode();
+                write_local(&tx, &entity, Field::Holder, &claim, clock.issue(wall_ms))?;
+            }
+            write_clock(&tx, &clock)?;
+        }
+        project::project(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Debug builds and tests: verifies that the pure projection of `sync_ledger` equals the
     /// domain tables on every synced column and that `forest_on` passes.
     #[cfg(any(test, debug_assertions))]
