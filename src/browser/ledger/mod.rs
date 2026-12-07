@@ -1,4 +1,5 @@
 pub(crate) mod columns;
+pub(crate) mod merge;
 #[cfg(test)]
 mod tests;
 
