@@ -275,6 +275,7 @@ const MAX_TREE_NAME: usize = 80;
 pub struct Browser {
     connection: Connection,
     last_branch_mark: i64,
+    undone_deletes: HashSet<DeleteId>,
 }
 
 fn migrate_pins(connection: &Connection) -> Result<()> {
@@ -564,6 +565,7 @@ impl Browser {
         Ok(Self {
             connection,
             last_branch_mark: 0,
+            undone_deletes: HashSet::new(),
         })
     }
 
