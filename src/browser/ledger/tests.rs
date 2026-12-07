@@ -562,6 +562,11 @@ fn ledger_check_passes_after_schema_18_migration_and_catches_drift() {
 fn commit_load_trigger_overhead() {
     use std::time::Instant;
 
+    // Alone: the simulated exchanges' SQLite work beside it would be measured too.
+    let _alone = super::exchange::HEAVY
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
     fn run_commits(b: &mut Browser, n: usize, prefix: &str) -> f64 {
         let mut nav = Navigation::default();
         let root = b
@@ -750,3 +755,64 @@ fn snapshot_marks_a_gone_pages_rows_sent() {
     let next = b.ledger_take_batch(&pass).unwrap();
     assert!(next.map(|o| rows_of_q(&o)).unwrap_or_default().is_empty());
 }
+
+/// A test that shadows its world holds two at once. With a timing test queued for the lock
+/// alone, the second world must not wait behind it, or neither ever runs.
+#[test]
+fn a_second_world_on_one_thread_does_not_wait_behind_a_timing_test() {
+    use super::exchange::{Sim, HEAVY};
+    let first = Sim::new();
+    let timing = std::thread::spawn(|| drop(HEAVY.write()));
+    // Give the writer time to queue behind the first world's hold.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let second = Sim::new();
+    drop((first, second));
+    timing.join().unwrap();
+}
+
+/// A rule that orphans a page breaks `forest_on` inside the apply: everything rolls back,
+/// cursors included, and the file is byte-identical.
+#[test]
+fn a_rule_that_orphans_a_page_rolls_the_apply_back_byte_for_byte() {
+    use super::exchange::Sim;
+    use super::merge::Structure;
+    use super::project::FAULT;
+
+    fn orphan_one(st: &mut Structure) {
+        let child = st
+            .parent
+            .iter()
+            .find_map(|(p, v)| matches!(v, ParentValue::Child(_)).then_some(*p))
+            .expect("a child page");
+        st.parent
+            .insert(child, ParentValue::Child(VisitId(ulid::Ulid::new())));
+    }
+
+    let sim = Sim::new();
+    let mut a = sim.device("A", 0);
+    let mut b = sim.device("B", 0);
+    let r = a.commit_root("https://root.test/", "Root");
+    a.commit_child(r, "https://child.test/", "Child").unwrap();
+    a.push();
+    b.enroll();
+    let items = sim.server(|s| s.fetch(a.id(), 0));
+    let incoming = || {
+        items
+            .iter()
+            .map(|o| Incoming::from_outgoing(o).unwrap())
+            .collect::<Vec<_>>()
+    };
+
+    let before = b.file_bytes();
+    FAULT.set(Some(orphan_one));
+    let result = b.b.ledger_apply_at(&Pass::for_test(), incoming(), b.wall());
+    FAULT.set(None);
+    let err = result.expect_err("the broken projection must not commit");
+    assert_eq!(b.file_bytes(), before, "rolled back byte for byte: {err:#}");
+    assert!(b.b.ledger_cursors(&Pass::for_test()).unwrap().is_empty());
+
+    b.apply(items.clone());
+    assert!(b.has(r));
+    b.check();
+}
+

@@ -1,4 +1,6 @@
 pub(crate) mod columns;
+#[cfg(test)]
+mod exchange;
 pub(crate) mod merge;
 pub(crate) mod project;
 #[cfg(test)]

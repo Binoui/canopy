@@ -1565,7 +1565,18 @@ impl Browser {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The wall clock of the simulated device a test is driving. Unset, it is the real clock.
+    pub(crate) static TEST_WALL_MS: std::cell::Cell<Option<i64>> =
+        const { std::cell::Cell::new(None) };
+}
+
 fn now_ms() -> Result<i64> {
+    #[cfg(test)]
+    if let Some(ms) = TEST_WALL_MS.with(std::cell::Cell::get) {
+        return Ok(ms);
+    }
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64)
 }
 
