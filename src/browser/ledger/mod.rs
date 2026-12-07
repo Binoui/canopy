@@ -4,6 +4,8 @@ mod exchange;
 pub(crate) mod merge;
 pub(crate) mod project;
 #[cfg(test)]
+mod scenarios;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{HashMap, HashSet};

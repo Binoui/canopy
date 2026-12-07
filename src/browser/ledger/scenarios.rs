@@ -1,0 +1,1035 @@
+//! `design/model/scenarios.py` on the real store: one test per scenario, under the same name,
+//! plus the hard cases of `merge.md` the model does not script.
+//!
+//! Already ported in PR 2, where the scenario is one device and SQL: `hlc_in_sql`
+//! (columns.rs), the SQL halves of `gpt_migration_arrivals` and `gemini_1_close_reopen`
+//! (columns.rs), `gpt_delete_open` and `sync_off_identity` (places.rs). Not ported:
+//! `gemini_8_protocol`, which checks the server's endpoint list against its flows (PR 5).
+
+use super::exchange::{
+    assert_converged, full_exchange, live_ledger, pair, rows_of, synced_view, Device, Legacy,
+    LegacyPage, LegacyTree, Rng, Sim, DAY, HOUR,
+};
+use super::{Stamp, StreamHold, Value};
+use crate::browser::places::{midpoint, shelf_key};
+use crate::browser::VisitId;
+
+fn only(d: &Device, address: &str) -> VisitId {
+    let found = d.find(address);
+    assert_eq!(
+        found.len(),
+        1,
+        "{}: one page at {address}, got {found:?}",
+        d.name
+    );
+    found[0]
+}
+
+fn titles(d: &Device, address: &str) -> Vec<String> {
+    d.find(address)
+        .into_iter()
+        .map(|p| d.title(p).unwrap())
+        .collect()
+}
+
+fn stamp_value(raw: &str) -> Stamp {
+    match Value::decode("released", raw).unwrap().1 {
+        Value::Stamp(s) => s,
+        other => panic!("not a stamp: {other:?}"),
+    }
+}
+
+fn same_stamp(a: Stamp, b: Stamp) -> bool {
+    (a.ms, a.n, a.device) == (b.ms, b.n, b.device)
+}
+
+fn two_trees_legacy(sim: &Sim) -> Legacy {
+    let page =
+        |key: &str, parent: Option<&str>, address: &str, title: &str, created, opened| LegacyPage {
+            key: key.to_owned(),
+            parent: parent.map(str::to_owned),
+            url: address.to_owned(),
+            title: title.to_owned(),
+            created,
+            opened,
+        };
+    let tab = |root: &str| LegacyTree {
+        root: root.to_owned(),
+        place: "tab",
+        at: 1000,
+        name: None,
+    };
+    Legacy::build(
+        sim,
+        &[
+            page("s", None, "https://s.test/", "S", 1000, Some(1000)),
+            page("q", None, "https://q.test/", "Q", 1000, Some(1001)),
+            page("p", Some("s"), "https://p.test/", "P", 2000, Some(2000)),
+        ],
+        &[tab("s"), tab("q")],
+        &[("s".into(), 1000), ("q".into(), 1001), ("p".into(), 2000)],
+    )
+}
+
+// ---- R1: undo restores a fresh copy; a gone id is gone for good. ---------------------------
+
+#[test]
+fn gpt_birth_undo() {
+    let (_sim, mut a, mut b) = pair((0, 0));
+    let r = a.commit_root("https://root.test/", "Root");
+    a.push();
+    b.pull();
+    let p = a.commit_child(r, "https://new.test/", "new page").unwrap();
+    assert!(a.delete(p));
+    a.push();
+    assert!(a.undo());
+    a.push();
+    b.pull();
+    for d in [&a, &b] {
+        assert!(!d.has(p), "{}: the old id stays gone", d.name);
+        assert_eq!(d.row(&format!("p:{p}"), "gone").unwrap().0, "true");
+    }
+    let p2 = only(&a, "https://new.test/");
+    for field in ["born", "parent", "url"] {
+        assert!(
+            a.row(&format!("p:{p2}"), field).is_some(),
+            "the copy carries {field}"
+        );
+    }
+    assert_eq!(b.find("https://new.test/"), vec![p2]);
+    assert_eq!(b.parent(p2), Some(r));
+    assert_eq!(b.title(p2).unwrap(), "new page");
+    assert_converged(&[&a, &b]);
+}
+
+#[test]
+fn gpt_two_undos() {
+    let (_sim, mut a, mut b) = pair((0, 0));
+    let r = a.commit_root("https://root.test/", "");
+    let p = a.commit_child(r, "https://page.test/", "page").unwrap();
+    a.read(r);
+    full_exchange(&mut [&mut a, &mut b]);
+    assert!(a.delete(p) && b.delete(p));
+    a.push();
+    b.push();
+    a.pull();
+    b.pull();
+    assert!(a.undo() && b.undo(), "each device undoes its own delete");
+    full_exchange(&mut [&mut a, &mut b]);
+    for d in [&a, &b] {
+        let copies = d.find("https://page.test/");
+        assert_eq!(
+            copies.len(),
+            2,
+            "{}: both restored copies are visible",
+            d.name
+        );
+        assert!(!copies.contains(&p), "{}: the old id is gone", d.name);
+    }
+    assert_converged(&[&a, &b]);
+}
+
+#[test]
+fn gpt_compact_undo() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let r = a.commit_root("https://root.test/", "");
+    let p = a.commit_child(r, "https://page.test/", "original").unwrap();
+    a.read(r);
+    full_exchange(&mut [&mut a, &mut b]);
+    assert!(a.delete(p));
+    a.push();
+    assert!(b.set_title(p, "updated"));
+    b.push();
+    b.pull();
+    b.take_snapshot();
+    a.pull();
+    assert!(a.undo());
+    let mut c = sim.device("C", 0);
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    for d in [&a, &b, &c] {
+        let copy = only(d, "https://page.test/");
+        assert_ne!(copy, p);
+        assert_eq!(
+            d.title(copy).unwrap(),
+            "original",
+            "{}: the restored copy is what the deleter deleted",
+            d.name
+        );
+    }
+    assert_converged(&[&a, &b, &c]);
+}
+
+#[test]
+fn gemini_3b_snapshot_undo() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let r = a.commit_root("https://p1.test/", "Old");
+    a.push();
+    b.pull();
+    let q = a.commit_child(r, "https://p1child.test/", "Old").unwrap();
+    a.read(r);
+    full_exchange(&mut [&mut a, &mut b]);
+    assert!(b.set_title(q, "New"));
+    b.push();
+    assert!(a.delete(q));
+    a.push();
+    b.pull();
+    b.take_snapshot();
+    a.pull();
+    assert!(a.undo());
+    a.push();
+    let mut c = sim.device("C", 0);
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    for d in [&a, &b, &c] {
+        assert_eq!(
+            titles(d, "https://p1child.test/"),
+            vec!["Old"],
+            "{}",
+            d.name
+        );
+    }
+    assert_converged(&[&a, &b, &c]);
+}
+
+#[test]
+fn gemini_4_delete_stamp_undo() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let r = a.commit_root("https://p1.test/", "Original");
+    a.push();
+    b.pull();
+    sim.advance(10);
+    assert!(a.set_title(r, "EditedBeforeDelete"));
+    assert!(a.delete(r));
+    a.push();
+    assert!(a.undo());
+    a.check();
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_eq!(titles(&a, "https://p1.test/"), vec!["EditedBeforeDelete"]);
+    assert_converged(&[&a, &b]);
+
+    let (_sim, mut a, mut b) = pair((0, 0));
+    let p = a.commit_root("https://pnew.test/", "BrandNew");
+    assert!(a.delete(p));
+    a.push();
+    assert!(a.undo());
+    a.check();
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_eq!(titles(&b, "https://pnew.test/"), vec!["BrandNew"]);
+    assert_converged(&[&a, &b]);
+}
+
+#[test]
+fn gemini_5b_undo_keeps_remote_records() {
+    let (_sim, mut a, mut b) = pair((0, 0));
+    let u = a.commit_root("https://u.test/", "U");
+    full_exchange(&mut [&mut a, &mut b]);
+    assert!(b.rename(u, Some("named on B")));
+    assert!(b.continue_here(u));
+    full_exchange(&mut [&mut a, &mut b]);
+    let old_life = a.tree(u).unwrap().life;
+    let records = |d: &Device| -> Vec<String> {
+        live_ledger(d)
+            .into_iter()
+            .filter(|l| l.starts_with(&format!("t:{old_life} ")))
+            .collect()
+    };
+    let before = records(&a);
+    assert!(a.delete(u));
+    assert!(a.undo());
+    assert_eq!(
+        records(&a),
+        before,
+        "the undo writes a new life and leaves the old one's records alone"
+    );
+    full_exchange(&mut [&mut a, &mut b]);
+    let u2 = only(&b, "https://u.test/");
+    let tree = b.tree(u2).unwrap();
+    assert_eq!(tree.name.as_deref(), Some("named on B"));
+    assert_ne!(tree.life, old_life);
+    assert_converged(&[&a, &b]);
+
+    // Enrolled between the delete and the undo: the restored tab is held by the new id.
+    let sim = Sim::new();
+    let mut a = sim.device("A", 0);
+    let w = a.commit_root("https://w.test/", "W");
+    assert!(a.delete(w));
+    let provisional = a.id();
+    a.push();
+    assert_ne!(
+        a.id(),
+        provisional,
+        "enrolled between the delete and the undo"
+    );
+    assert!(a.undo());
+    let w2 = only(&a, "https://w.test/");
+    let tree = a.tree(w2).unwrap();
+    assert_eq!(tree.holder, Some(a.id()));
+    assert_eq!(tree.place, "tab");
+    a.check();
+}
+
+// ---- R2: a live page whose parent is gone becomes a root. ----------------------------------
+
+#[test]
+fn gpt_migration_born() {
+    let sim = Sim::new();
+    let legacy = two_trees_legacy(&sim);
+    let moved = legacy.with_parent(&sim, "p", "q");
+    let (p, q) = (legacy.ids["p"], legacy.ids["q"]);
+    let mut a = sim.migrate("A", &legacy);
+    let mut b = sim.migrate("B", &moved);
+    a.push();
+    b.push();
+    assert!(a.delete(q));
+    a.push();
+    let mut c1 = sim.device("C1", 0);
+    let mut c2 = sim.device("C2", 0);
+    c1.pull_only(&[a.id()]);
+    c1.pull();
+    c2.pull_only(&[b.id()]);
+    c2.pull();
+    assert_eq!(
+        synced_view(&c1),
+        synced_view(&c2),
+        "both delivery orders show the same forest"
+    );
+    full_exchange(&mut [&mut a, &mut b, &mut c1, &mut c2]);
+    for d in [&a, &b, &c1, &c2] {
+        assert!(d.has(p), "{}: the page survives", d.name);
+    }
+    assert_converged(&[&a, &b, &c1, &c2]);
+}
+
+/// Rust takes a drag only into a tree that is a tab here (moves.rs:180), so B presses
+/// Continue here on G before dragging X into it.
+#[test]
+fn gemini_3a_snapshot_orphan() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let g = a.commit_root("https://g.test/", "ToBeDeleted");
+    let x = a.commit_root("https://x.test/", "ImportantWork");
+    a.push();
+    b.pull();
+    assert!(a.delete(g));
+    a.take_snapshot();
+    assert!(b.continue_here(g), "a drag lands only in a tab here");
+    assert!(b.attach(x, g));
+    b.push();
+    a.pull();
+    b.pull();
+    let mut c = sim.device("C", 0);
+    c.pull();
+    for d in [&a, &b, &c] {
+        assert!(d.has(x), "{}: X survives", d.name);
+        assert_eq!(d.parent(x), None, "{}: X is its own tree", d.name);
+    }
+    assert!(
+        c.row(&format!("p:{g}"), "born").is_none(),
+        "C never saw G's birth and still agrees"
+    );
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    assert_converged(&[&a, &b, &c]);
+}
+
+/// B presses Continue here on G first, as in `gemini_3a_snapshot_orphan`.
+#[test]
+fn gemini_7_rescue_chain() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let g = a.commit_root("https://g.test/", "");
+    let x = a.commit_root("https://x.test/", "");
+    let y = a.commit_root("https://y.test/", "");
+    a.push();
+    b.pull();
+    assert!(a.delete(g));
+    a.push();
+    assert!(b.continue_here(g), "a drag lands only in a tab here");
+    assert!(b.attach(x, g));
+    assert!(b.attach(y, x));
+    b.push();
+    let mut c = sim.device("C", 0);
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    for d in [&a, &b, &c] {
+        assert_eq!(d.parent(x), None, "{}: X rooted", d.name);
+        assert_eq!(d.parent(y), Some(x), "{}: Y kept under X", d.name);
+    }
+    let rows = a.ledger_rows();
+    for i in 0..20 {
+        let mut shuffled = rows.clone();
+        Rng::new(i).shuffle(&mut shuffled);
+        let mut fresh = sim.device(&format!("S{i}"), 0);
+        fresh.remerge(&shuffled);
+        assert_eq!(fresh.parent(y), Some(x), "any order gives the same forest");
+        assert_eq!(fresh.parent(x), None, "any order gives the same forest");
+    }
+    assert_converged(&[&a, &b, &c]);
+}
+
+// ---- R3: close then reopen within one pump. ------------------------------------------------
+
+#[test]
+fn gpt_reopens() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let r = a.commit_root("https://t.test/", "");
+    a.push();
+    b.pull();
+    let claim1 = a.tree_row(r, "holder").unwrap().1;
+    sim.advance(10);
+    assert!(a.settle(r));
+    sim.advance(1);
+    assert!(a.open_tree(r));
+    a.check();
+    a.push();
+    b.pull();
+    for d in [&a, &b] {
+        let claim = d.tree_row(r, "holder").unwrap().1;
+        let released = stamp_value(&d.tree_row(r, "released").unwrap().0);
+        assert!(
+            same_stamp(released, claim1),
+            "the release names the old claim"
+        );
+        assert!(claim > claim1);
+        assert_eq!(d.tree(r).unwrap().holder, Some(a.id()));
+    }
+    assert_eq!(a.tree(r).unwrap().place, "tab");
+    assert_eq!(b.tree(r).unwrap().place, "elsewhere");
+    assert_converged(&[&a, &b]);
+}
+
+#[test]
+fn gemini_1_close_reopen() {
+    for first in ["settle", "save"] {
+        let (_sim, mut a, mut b) = pair((0, 0));
+        let r = a.commit_root("https://t.test/", "");
+        a.push();
+        b.pull();
+        assert!(match first {
+            "settle" => a.settle(r),
+            _ => a.save(r, None),
+        });
+        assert!(a.open_tree(r));
+        a.check();
+        assert_eq!(a.tree(r).unwrap().place, "tab", "{first} then reopen");
+        a.push();
+        b.pull();
+        a.check();
+        b.check();
+        assert_eq!(
+            b.tree(r).unwrap().holder,
+            Some(a.id()),
+            "{first} then reopen"
+        );
+    }
+}
+
+// ---- R4: a proper HLC. Receive always advances; far-future items wait. ----------------------
+
+#[test]
+fn gpt_future_clock() {
+    let (sim, mut a, mut b) = pair((9 * DAY, 0));
+    let r = a.commit_root("https://t.test/", "old");
+    a.push();
+    b.pull();
+    assert!(!b.has(r), "a far-future item waits");
+    assert!(
+        matches!(b.status.get(&a.id()), Some(StreamHold::ClockAhead { .. })),
+        "and says so"
+    );
+    let first = sim.server(|s| s.streams[&a.id()][0].clone());
+    let first_rows = rows_of(&first);
+    sim.advance(8 * DAY + HOUR);
+    b.pull();
+    assert_eq!(b.title(r).unwrap(), "old");
+    assert!(b.set_title(r, "new"));
+    let newest = first_rows.iter().map(|a| a.stamp).max().unwrap();
+    assert!(b.row(&format!("p:{r}"), "title").unwrap().1 > newest);
+    b.push();
+    a.pull();
+    b.remerge(&first_rows);
+    assert_eq!(a.title(r).unwrap(), "new");
+    assert_eq!(
+        b.title(r).unwrap(),
+        "new",
+        "the edit made after reading wins everywhere"
+    );
+    assert_converged(&[&a, &b]);
+
+    let (sim, mut a, mut b) = pair((20 * HOUR, 0));
+    let r = a.commit_root("https://t.test/", "old");
+    a.push();
+    b.pull();
+    assert_eq!(b.title(r).unwrap(), "old");
+    assert!(b.hlc().0 >= a.hlc().0, "receiving advances the clock");
+    assert!(b.set_title(r, "new"));
+    b.push();
+    a.pull();
+    let first = sim.server(|s| s.streams[&a.id()][0].clone());
+    b.remerge(&rows_of(&first));
+    assert_eq!(a.title(r).unwrap(), "new");
+    assert_eq!(b.title(r).unwrap(), "new");
+    assert_converged(&[&a, &b]);
+}
+
+#[test]
+fn gemini_2_clock_skew() {
+    let sim = Sim::new();
+    let mut a = sim.device("A", 0);
+    let mut b = sim.device("B", 8 * DAY);
+    let mut c = sim.device("C", 0);
+    let p = a.commit_root("https://p1.test/", "Original");
+    a.push();
+    b.pull();
+    c.pull();
+    assert!(b.set_title(p, "From B"));
+    b.push();
+    a.pull();
+    assert!(matches!(
+        a.status.get(&b.id()),
+        Some(StreamHold::ClockAhead { .. })
+    ));
+    assert_eq!(a.title(p).unwrap(), "Original");
+    assert!(a.set_title(p, "From A"));
+    a.push();
+    c.pull();
+    b.pull();
+    assert!(matches!(
+        c.status.get(&b.id()),
+        Some(StreamHold::ClockAhead { .. })
+    ));
+    sim.advance(7 * DAY + HOUR);
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    let seen: std::collections::BTreeSet<String> =
+        [&a, &b, &c].iter().map(|d| d.title(p).unwrap()).collect();
+    assert_eq!(seen.len(), 1);
+    assert_converged(&[&a, &b, &c]);
+    assert!(a.set_title(p, "From A, after seeing B"));
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    for d in [&a, &b, &c] {
+        assert_eq!(
+            d.title(p).unwrap(),
+            "From A, after seeing B",
+            "a later edit wins everywhere"
+        );
+    }
+    assert_converged(&[&a, &b, &c]);
+}
+
+// ---- R5: sync off. The SQL halves are in places.rs. --------------------------------------
+
+/// The forest a person sees, without ids: pages with their parent's address, and trees with
+/// their place, order, name and resting page.
+fn signature(d: &Device) -> Vec<String> {
+    let url_of = |p: Option<VisitId>| p.map(|p| d.page(p).unwrap().url);
+    let mut out: Vec<String> = d
+        .pages()
+        .into_iter()
+        .map(|p| {
+            let v = d.page(p).unwrap();
+            format!(
+                "page {} {:?} {} {:?} {:?} {:?} under {:?}",
+                v.url,
+                v.title,
+                v.created_at,
+                v.opened_at,
+                v.later_at,
+                v.dismissed_at,
+                url_of(v.parent)
+            )
+        })
+        .collect();
+    let position = |r: VisitId| -> Option<i64> {
+        d.b.connection
+            .query_row(
+                "SELECT position FROM tree_state WHERE root_id = ?1",
+                [r.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    out.extend(d.roots().into_iter().map(|r| {
+        let t = d.tree(r).unwrap();
+        format!(
+            "tree {} {:?} {} {} at {:?} rests on {:?}",
+            d.page(r).unwrap().url,
+            t.name,
+            t.library,
+            t.place,
+            position(r),
+            url_of(Some(d.rest(r)))
+        )
+    }));
+    out.sort();
+    out
+}
+
+#[test]
+fn gpt_delete_open() {
+    let sim = Sim::new();
+    let mut a = sim.device("A", 0);
+    let r = a.commit_root("https://p.test/", "P");
+    let before = signature(&a);
+    assert!(a.delete(r));
+    assert!(!a.has(r));
+    assert!(a.undo());
+    a.check();
+    assert_eq!(
+        signature(&a),
+        before,
+        "sync off: undo brings back the same forest"
+    );
+    assert!(!a.enrolled() && sim.server(|s| s.streams.is_empty()));
+}
+
+#[test]
+fn gemini_5a_delete_any_place() {
+    for place in ["tab", "shelf", "elsewhere"] {
+        let (_sim, mut a, mut b) = pair((0, 0));
+        let p = match place {
+            "tab" => a.commit_root("https://p.test/", "P"),
+            "shelf" => {
+                let p = a.commit_root("https://p.test/", "P");
+                assert!(a.save(p, None));
+                p
+            }
+            _ => {
+                let p = b.commit_root("https://p.test/", "P");
+                full_exchange(&mut [&mut a, &mut b]);
+                p
+            }
+        };
+        assert_eq!(a.tree(p).unwrap().place, place);
+        assert!(a.delete(p), "delete from {place}");
+        assert!(!a.has(p));
+        assert!(a.undo(), "undo from {place}");
+        assert_eq!(a.find("https://p.test/").len(), 1);
+        a.check();
+    }
+}
+
+// ---- R6 to R11 -----------------------------------------------------------------------------
+
+#[test]
+fn gpt_no_rest() {
+    let (_sim, mut a, mut b) = pair((0, 0));
+    let r = a.add_root("https://example.test/");
+    a.push();
+    b.pull();
+    b.check();
+    assert_eq!(b.rest(r), r, "the opened root is the resting page");
+    assert_eq!(b.tree(r).unwrap().place, "elsewhere");
+}
+
+/// The exchange half; the SQL half (one uid across copies) is `columns::tests`.
+#[test]
+fn gpt_migration_arrivals() {
+    let sim = Sim::new();
+    let legacy = two_trees_legacy(&sim);
+    let mut a = sim.migrate("A", &legacy);
+    let mut b = sim.migrate("B", &legacy);
+    full_exchange(&mut [&mut a, &mut b]);
+    let arrivals = synced_view(&a)
+        .into_iter()
+        .filter(|l| l.starts_with("arrival: "))
+        .count();
+    assert_eq!(arrivals, 3, "each legacy arrival appears once");
+    assert_converged(&[&a, &b]);
+}
+
+#[test]
+fn gpt_tied_shelf() {
+    let (_sim, mut a, mut b) = pair((0, 0));
+    let ta = a.commit_root("https://ta.test/", "");
+    let tb = b.commit_root("https://tb.test/", "");
+    let z = a.commit_root("https://z.test/", "");
+    full_exchange(&mut [&mut a, &mut b]);
+    assert!(a.save(ta, None) && b.save(tb, None));
+    full_exchange(&mut [&mut a, &mut b]);
+    let shelf = a.shelf();
+    let (first, second) = (shelf[0], shelf[1]);
+    assert_ne!(
+        a.tree(first).unwrap().shelf_key,
+        a.tree(second).unwrap().shelf_key,
+        "concurrent saves never tie"
+    );
+    assert!(a.save(z, Some(1)));
+    full_exchange(&mut [&mut a, &mut b]);
+    for d in [&a, &b] {
+        assert_eq!(
+            d.shelf(),
+            vec![first, z, second],
+            "{}: Z lands between",
+            d.name
+        );
+    }
+    let mut rng = Rng::new(0);
+    for _round in 0..30 {
+        let mut keys: Vec<String> = Vec::new();
+        for _ in 0..200 {
+            let slot = rng.range(0, keys.len());
+            let left = slot.checked_sub(1).map(|i| keys[i].clone());
+            let right = keys.get(slot).cloned();
+            let k = shelf_key(left.as_deref(), right.as_deref()).0;
+            assert!(left.as_ref().is_none_or(|l| *l < k));
+            assert!(right.as_ref().is_none_or(|r| k < *r));
+            assert!(!k.ends_with('0'));
+            let m = midpoint(left.as_deref().unwrap_or(""), right.as_deref());
+            assert!(
+                right.as_ref().is_none_or(|r| !r.starts_with(&m)),
+                "a midpoint is never a prefix of its upper bound"
+            );
+            keys.insert(slot, k);
+        }
+    }
+    assert_converged(&[&a, &b]);
+}
+
+#[test]
+fn gpt_aged_stream() {
+    let sim = Sim::new();
+    let mut old = sim.device("O", 0);
+    let mut offline = sim.device("N", 0);
+    offline.push();
+    let r = old.commit_root("https://kept.test/", "kept");
+    old.take_snapshot();
+    sim.retire(old.id());
+    sim.advance(32 * DAY);
+    assert!(
+        sim.server(|s| !s.streams[&old.id()].is_empty()),
+        "a retired stream is still there"
+    );
+    offline.pull();
+    assert_eq!(offline.title(r).unwrap(), "kept");
+    assert_eq!(offline.tree(r).unwrap().place, "history");
+    offline.check();
+}
+
+#[test]
+fn gemini_6_batch_split_url() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let r = a.commit_root("https://split.test/", "split");
+    a.push_with(6, None, false);
+    let first = sim.server(|s| s.streams[&a.id()][0].clone());
+    let fields: Vec<(String, String)> = rows_of(&first)
+        .into_iter()
+        .map(|a| (a.entity.encode(), a.raw_field))
+        .collect();
+    let page = format!("p:{r}");
+    assert!(
+        !fields.contains(&(page.clone(), "url".into())),
+        "the cut falls before url"
+    );
+    assert!(fields.contains(&(page, "born".into())));
+    b.pull_with(None, Some(1), None);
+    b.check();
+    assert!(!b.has(r), "a page without its url waits");
+    b.pull();
+    b.check();
+    assert_eq!(b.page(r).unwrap().url, "https://split.test/");
+}
+
+// ---- merge.md hard cases the model scripts --------------------------------------------------
+
+/// Rust takes a drag only into a tree that is a tab here (moves.rs:180), so B makes X and A
+/// makes Y, and each drags the other's tree into its own.
+#[test]
+fn cycle_cut_sticks() {
+    let sim = Sim::new();
+    let mut a = sim.device("A", 0);
+    let mut b = sim.device("B", 0);
+    let mut c = sim.device("C", 0);
+    let x = b.commit_root("https://x.test/", "");
+    let y = a.commit_root("https://y.test/", "");
+    let x1 = b.commit_child(x, "https://x1.test/", "").unwrap();
+    let y1 = a.commit_child(y, "https://y1.test/", "").unwrap();
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    assert!(a.attach(x, y1));
+    sim.advance(5);
+    assert!(b.attach(y, x1));
+    a.push();
+    b.push();
+    c.pull();
+    assert_eq!(c.parent(x), Some(y1), "A's earlier drag stands");
+    assert_eq!(c.parent(y), None, "the later drag is undone");
+    assert!(
+        c.row(&format!("p:{y}"), "parent").unwrap().1.cut,
+        "the cut is written back"
+    );
+    assert!(
+        c.detach(x),
+        "an unrelated move takes X out of the old cycle"
+    );
+    c.push();
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    for d in [&a, &b, &c] {
+        assert_eq!(
+            d.parent(y),
+            None,
+            "{}: the undone drag stays undone",
+            d.name
+        );
+        assert_eq!(d.parent(x), None, "{}", d.name);
+    }
+    assert_converged(&[&a, &b, &c]);
+}
+
+/// Device ids are random here, while the model's sort by name, so B's claim is made a
+/// millisecond later instead of winning a tie on the id. B settles and saves a tree it does
+/// not hold, which Rust allows from its group or shelf.
+#[test]
+fn continue_race_and_close() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let t = a.commit_root("https://t.test/", "");
+    full_exchange(&mut [&mut a, &mut b]);
+    assert!(a.continue_here(t));
+    sim.advance(1);
+    assert!(b.continue_here(t));
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_eq!(
+        a.tree(t).unwrap().holder,
+        Some(b.id()),
+        "the later claim wins"
+    );
+    assert!(a.continue_here(t));
+    a.push();
+    assert!(b.settle(t));
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_eq!(
+        a.tree(t).unwrap().holder,
+        Some(a.id()),
+        "a stale close never ends a newer claim"
+    );
+    assert!(b.save(t, None));
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_eq!(a.tree(t).unwrap().place, "tab", "open on A");
+    assert_eq!(b.tree(t).unwrap().place, "shelf", "saved for everyone");
+    assert_converged(&[&a, &b]);
+}
+
+#[test]
+fn retired_holder() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let t = a.commit_root("https://t.test/", "");
+    let s = a.commit_root("https://s.test/", "");
+    assert!(a.save(s, None));
+    assert!(a.open_tree(s));
+    full_exchange(&mut [&mut a, &mut b]);
+    sim.retire(a.id());
+    b.pull();
+    assert_eq!(b.tree(t).unwrap().place, "history");
+    assert_eq!(b.tree(s).unwrap().place, "shelf");
+    b.check();
+}
+
+#[test]
+fn restore_rebinds() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let t = a.commit_root("https://t.test/", "");
+    full_exchange(&mut [&mut a, &mut b]);
+    let backup = a.backup();
+    let u = a.commit_root("https://lost.test/", "");
+    a.push();
+    let old = a.id();
+    a.restore(&backup);
+    assert_ne!(a.id(), old);
+    assert!(sim.server(|s| s.retired.contains(&old)));
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_eq!(a.tree(t).unwrap().place, "tab", "its tabs stay its tabs");
+    assert_eq!(
+        a.find("https://lost.test/"),
+        vec![u],
+        "what the restore lost comes back from the old stream"
+    );
+    assert_converged(&[&a, &b]);
+}
+
+#[test]
+fn clone_is_a_new_device() {
+    let (_sim, mut a, mut b) = pair((0, 0));
+    let t = a.commit_root("https://t.test/", "");
+    full_exchange(&mut [&mut a, &mut b]);
+    let mut c = a.clone_as("C");
+    assert_ne!(c.id(), a.id());
+    assert_eq!(
+        c.tree(t).unwrap().place,
+        "elsewhere",
+        "the copy shows the original's tabs in its group"
+    );
+    c.commit_root("https://c.test/", "");
+    a.commit_root("https://a.test/", "");
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    assert_eq!(a.tree(t).unwrap().place, "tab");
+    assert_converged(&[&a, &b, &c]);
+}
+
+// ---- merge.md hard cases the model does not script ------------------------------------------
+
+/// A drags R into S; B, later, renames R. The name lands on a life no page names, and a later
+/// detach gives R's old root a fresh life with no name.
+#[test]
+fn rename_vs_attach() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let r = a.commit_root("https://r.test/", "");
+    let s = a.commit_root("https://s.test/", "");
+    a.commit_child(r, "https://r1.test/", "").unwrap();
+    full_exchange(&mut [&mut a, &mut b]);
+    let old_life = a.tree(r).unwrap().life;
+    assert!(a.attach(r, s));
+    sim.advance(5);
+    assert!(b.rename(r, Some("late name")));
+    full_exchange(&mut [&mut a, &mut b]);
+    for d in [&a, &b] {
+        assert_eq!(d.parent(r), Some(s), "{}: the attach stands", d.name);
+        assert!(d.tree(r).is_none(), "{}: R is no tree", d.name);
+        assert_eq!(
+            d.tree(s).unwrap().name,
+            None,
+            "{}: S keeps its own name",
+            d.name
+        );
+        assert_eq!(
+            d.row(&format!("t:{old_life}"), "name").unwrap().0,
+            "\"late name\"",
+            "{}: the name is dormant on the retired life",
+            d.name
+        );
+    }
+    assert!(a.detach(r));
+    full_exchange(&mut [&mut a, &mut b]);
+    for d in [&a, &b] {
+        let tree = d.tree(r).unwrap();
+        assert_ne!(tree.life, old_life, "{}: a fresh life", d.name);
+        assert_eq!(tree.name, None, "{}: with no name", d.name);
+    }
+    assert_converged(&[&a, &b]);
+}
+
+/// A and B both detach x. The later detach wins: one tree with B's life, held by B.
+#[test]
+fn concurrent_detach() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let r = a.commit_root("https://r.test/", "");
+    let x = a.commit_child(r, "https://x.test/", "").unwrap();
+    a.commit_child(x, "https://x1.test/", "").unwrap();
+    a.read(r);
+    full_exchange(&mut [&mut a, &mut b]);
+    assert!(a.detach(x));
+    sim.advance(1);
+    assert!(b.detach(x));
+    let b_life = b.tree(x).unwrap().life;
+    full_exchange(&mut [&mut a, &mut b]);
+    for d in [&a, &b] {
+        assert_eq!(d.parent(x), None, "{}", d.name);
+        let tree = d.tree(x).unwrap();
+        assert_eq!(tree.life, b_life, "{}: the later detach's life", d.name);
+        assert_eq!(tree.holder, Some(b.id()), "{}: held by B", d.name);
+    }
+    assert_eq!(
+        a.tree(x).unwrap().place,
+        "elsewhere",
+        "A's tab moves to B's group"
+    );
+    assert_eq!(b.tree(x).unwrap().place, "tab");
+    assert_converged(&[&a, &b]);
+}
+
+/// B reads a waiting page of A's tree: the read mark and the arrival travel, the tree stays
+/// A's tab.
+#[test]
+fn marks_on_an_elsewhere_tree() {
+    let (_sim, mut a, mut b) = pair((0, 0));
+    let t = a.commit_root("https://t.test/", "");
+    let w = a.queue(t, "https://waiting.test/", "W").unwrap();
+    full_exchange(&mut [&mut a, &mut b]);
+    let arrivals = |d: &Device| {
+        synced_view(d)
+            .into_iter()
+            .filter(|l| l.starts_with("arrival: "))
+            .count()
+    };
+    let before = arrivals(&a);
+    assert_eq!(b.tree(t).unwrap().place, "elsewhere");
+    assert!(b.read(w));
+    full_exchange(&mut [&mut a, &mut b]);
+    let opened = b.page(w).unwrap().opened_at;
+    assert!(opened.is_some());
+    assert_eq!(
+        a.page(w).unwrap().opened_at,
+        opened,
+        "the read mark travels"
+    );
+    assert_eq!(arrivals(&a), before + 1, "the arrival travels");
+    assert_eq!(a.tree(t).unwrap().holder, Some(a.id()));
+    assert_eq!(a.tree(t).unwrap().place, "tab", "still A's tab");
+    assert_eq!(b.tree(t).unwrap().place, "elsewhere");
+    assert_converged(&[&a, &b]);
+}
+
+/// A, an hour ahead, dismisses a waiting page; B, not yet told, reads it. B's clock is
+/// behind A's dismissal (B last saw A's stamps 10 ms earlier), so B's NULL loses by stamp, and
+/// the projection still stores no dismissal on an opened page.
+#[test]
+fn read_vs_dismiss_with_the_dismissers_clock_ahead() {
+    let (sim, mut a, mut b) = pair((HOUR, 0));
+    let t = a.commit_root("https://t.test/", "");
+    let w = a.queue(t, "https://waiting.test/", "W").unwrap();
+    full_exchange(&mut [&mut a, &mut b]);
+    sim.advance(10);
+    assert!(a.dismiss(w));
+    assert!(b.read(w));
+    full_exchange(&mut [&mut a, &mut b]);
+    let (dismissed, stamp) = a.row(&format!("p:{w}"), "dismissed").unwrap();
+    assert_ne!(
+        dismissed, "null",
+        "the dismisser's later stamp wins the register"
+    );
+    assert_eq!(stamp.device, a.id());
+    for d in [&a, &b] {
+        let page = d.page(w).unwrap();
+        assert!(page.opened_at.is_some(), "{}: read", d.name);
+        assert_eq!(
+            page.dismissed_at, None,
+            "{}: never opened and dismissed",
+            d.name
+        );
+    }
+    assert_converged(&[&a, &b]);
+}
+
+/// A puts a branch away. A read under it by a device that saw the put-away unsettles it; one
+/// by a device that had not seen it leaves it put away. A's undo leaves B's newer row alone.
+#[test]
+fn put_away_vs_read_and_undo() {
+    for b_saw_it in [true, false] {
+        let (_sim, mut a, mut b) = pair((0, 0));
+        let r = a.commit_root("https://r.test/", "");
+        let head = a.commit_child(r, "https://head.test/", "").unwrap();
+        let leaf = a.commit_child(head, "https://leaf.test/", "").unwrap();
+        a.read(r);
+        full_exchange(&mut [&mut a, &mut b]);
+        assert!(a.put_away(head));
+        assert!(a.page(head).unwrap().settled_at.is_some());
+        if b_saw_it {
+            full_exchange(&mut [&mut a, &mut b]);
+        }
+        assert!(b.read(leaf));
+        full_exchange(&mut [&mut a, &mut b]);
+        for d in [&a, &b] {
+            assert_eq!(
+                d.page(head).unwrap().settled_at.is_some(),
+                !b_saw_it,
+                "{}: put away unless the reader saw it",
+                d.name
+            );
+        }
+        if b_saw_it {
+            let before = a.row(&format!("p:{head}"), "settled").unwrap();
+            assert_eq!(before.1.device, b.id(), "B's read unsettled it");
+            a.undo_put_away();
+            assert_eq!(
+                a.row(&format!("p:{head}"), "settled").unwrap(),
+                before,
+                "the undo leaves B's row alone"
+            );
+            full_exchange(&mut [&mut a, &mut b]);
+            assert!(a.page(head).unwrap().settled_at.is_none());
+        }
+        assert_converged(&[&a, &b]);
+    }
+}
