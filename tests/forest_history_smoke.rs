@@ -73,7 +73,7 @@ fn main() -> Result<()> {
     for (i, id) in roots.iter().enumerate().skip(1) {
         let day = now.add_days(if i < 81 { 0 } else { -(i as i32 * 4) })?;
         db.execute(
-            "UPDATE tree_state SET placed_at=? WHERE root_id=?",
+            "UPDATE tree_state SET library_at=? WHERE root_id=?",
             rusqlite::params![day.to_unix() * 1000 + i as i64, id.to_string()],
         )?;
     }

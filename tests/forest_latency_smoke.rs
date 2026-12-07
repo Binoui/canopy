@@ -42,6 +42,11 @@ fn main() -> Result<()> {
             .ok()
             .and_then(|s| s.parse::<usize>().ok());
         let pages = big.unwrap_or(10);
+        let device_id: String = tx.query_row(
+            "SELECT device_id FROM sync_state WHERE singleton=1",
+            [],
+            |r| r.get(0),
+        )?;
         for t in 0..if big.is_some() { 1 } else { 2000 } {
             for p in 0..pages {
                 let n = t * pages + p;
@@ -53,7 +58,35 @@ fn main() -> Result<()> {
                     )?;
                 }
             }
-            tx.execute("INSERT INTO tree_state(root_id,last_visit_id,name,place,position,pinned,placed_at) VALUES(?,?,?,?,?,?,?)",rusqlite::params![id(t*pages),id(t*pages+pages-1),format!("Project {t}"),if t<4 {"tab"} else if t==4 {"shelf"} else {"history"},(t<5).then_some(t as i64),t<4,1_790_000_000_000i64+t as i64])?;
+            let (holder, library, shelf_key, place, position, pinned) = if t < 4 {
+                (
+                    Some(device_id.as_str()),
+                    "ordinary",
+                    None,
+                    "tab",
+                    Some(t as i64),
+                    true,
+                )
+            } else if t == 4 {
+                (None, "saved", Some("V12345671"), "shelf", Some(0i64), false)
+            } else {
+                (None, "settled", None, "history", None, false)
+            };
+            tx.execute(
+                "INSERT INTO tree_state(root_id,last_visit_id,name,holder,library,library_at,shelf_key,place,position,pinned) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                rusqlite::params![
+                    id(t * pages),
+                    id(t * pages + pages - 1),
+                    format!("Project {t}"),
+                    holder,
+                    library,
+                    1_790_000_000_000i64 + t as i64,
+                    shelf_key,
+                    place,
+                    position,
+                    pinned
+                ],
+            )?;
         }
         tx.execute("UPDATE session SET current_id=?", [id(pages - 1)])?;
         tx.commit()?;

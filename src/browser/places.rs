@@ -55,7 +55,7 @@ pub(crate) fn midpoint(a: &str, b: Option<&str>) -> String {
         .and_then(|s| s.as_bytes().first().copied())
         .map_or(DIGITS.len(), digit_index);
     if db > da + 1 {
-        return String::from(DIGITS[(da + db + 1) / 2] as char);
+        return String::from(DIGITS[(da + db).div_ceil(2)] as char);
     }
     let mut out = String::from(DIGITS[da] as char);
     out.push_str(&midpoint(a.get(1..).unwrap_or(""), None));
@@ -1736,7 +1736,6 @@ mod tests {
                 enrich(&mut b, fresh, t[0]);
             }
             b.undo_delete(id, &deleted).unwrap();
-            // Old page ids stay gone; restored tree gets a fresh root id, fresh life, fresh uids.
             assert!(b.visit(t[1].root()).is_err());
             if !reuse {
                 assert_eq!(forest_signature(&b), before_sig);
@@ -1759,7 +1758,6 @@ mod tests {
                 .unwrap();
             assert!(!new_event_uids.is_empty());
             assert!(new_event_uids.iter().all(|u| !old_uids.contains(u)));
-            // Local captures, downloads, origins, declined suggestions, and nulled from_visit_id come back re-keyed.
             assert!(!b.search("distinctiveword").unwrap().is_empty());
             assert!(b
                 .downloads()
@@ -1784,7 +1782,6 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(nulled_restored, 1);
-            // Calling undo_delete a second time is idempotent.
             let after_once = all_rows(&mut b, reuse);
             b.undo_delete(id, &deleted).unwrap();
             assert_eq!(after_once, all_rows(&mut b, reuse));
@@ -1932,7 +1929,6 @@ mod tests {
         b.undo_delete(id, &branch).unwrap();
         assert_eq!(b.snapshot().unwrap().visits.len(), 0);
         b.undo_delete(tree_id, &whole).unwrap();
-        // The parent returned as a fresh copy under a new id, so the old parent stays gone.
         b.undo_delete(id, &branch).unwrap();
         assert_eq!(b.snapshot().unwrap().visits.len(), 1);
     }
@@ -2275,7 +2271,6 @@ mod tests {
         assert_eq!(forest.shelf()[0].id, t[0]);
         assert!(!forest.tabs().iter().any(|x| x.id == t[0]));
 
-        // Opening a saved tree hides it from the shelf while keeping library = 'saved'.
         b.place_tree(t[0], Move::Open).unwrap();
         let forest = crate::forest::ForestProjection::from_snapshot(
             b.snapshot().unwrap(),
@@ -2296,7 +2291,6 @@ mod tests {
         assert_eq!(library, "saved");
         assert!(key.is_some());
 
-        // Closing it sends it to History and settles the library.
         b.place_tree(t[0], Move::History).unwrap();
         let forest = crate::forest::ForestProjection::from_snapshot(
             b.snapshot().unwrap(),
@@ -2308,8 +2302,6 @@ mod tests {
         assert_eq!(forest.history().len(), 1);
         assert_eq!(forest.history()[0].id, t[0]);
 
-        // A tree held by another device stays there on Move::Open, moves to Shelf with open_on
-        // on Move::Shelf, and is claimed with newest arrival as rest on Move::Continue.
         let other = DeviceId(ulid::Ulid::new());
         let child = page(&mut b, t[1].root());
         b.connection
@@ -2422,7 +2414,6 @@ mod tests {
         let child_a = page(&mut b, t[0].root());
         let child_b = page(&mut b, t[0].root());
         let remote = DeviceId(ulid::Ulid::new()).to_string();
-        // Local events (device IS NULL)
         b.connection
             .execute(
                 "INSERT INTO visit_events(visit_id,kind,at) VALUES(?1,'new',10)",
@@ -2441,7 +2432,6 @@ mod tests {
                 params![t[0].root().to_string(), child_a.to_string()],
             )
             .unwrap();
-        // Remote events with higher local ids and older/newer timestamps
         b.connection
             .execute(
                 "INSERT INTO visit_events(visit_id,device,kind,at) VALUES(?1,?2,'new',5)",
@@ -2473,12 +2463,10 @@ mod tests {
         let showings = b.showings().unwrap();
         assert_eq!(showings.times(child_a), 1);
         assert_eq!(showings.times(child_b), 0);
-        // Closing t[0] lands on t[1] (newest local arrival), not t[2] (remote arrival with higher id).
         assert_eq!(
             b.place_tree(t[0], Move::History).unwrap(),
             Landing::Restore(t[1].root())
         );
-        // Cross-device arrivals() includes remote events in (at, uid) order.
         let arrivals = b.arrivals(&forest, 0).unwrap();
         assert_eq!(arrivals[0].visit, t[2].root());
         assert_eq!(arrivals.last().unwrap().visit, child_b);

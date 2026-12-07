@@ -735,7 +735,7 @@ fn suggested(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
         connection.execute("INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,?3,?4,?5,?5)",params![id.to_string(),parent.map(|v|v.to_string()),url,title,now])?;
         if parent.is_none() {
             connection.execute(
-                "INSERT INTO tree_state(root_id,last_visit_id,place,placed_at) VALUES(?1,?1,'history',?2)",
+                "INSERT INTO tree_state(root_id,last_visit_id,library,library_at,place) VALUES(?1,?1,'settled',?2,'history')",
                 params![id.to_string(), now],
             )?;
         }
