@@ -1,13 +1,17 @@
 pub(crate) mod columns;
+#[cfg(test)]
+mod tests;
 
-use anyhow::{bail, Context, Result};
+use std::collections::{HashMap, HashSet};
+
+use anyhow::{bail, ensure, Context, Result};
 #[cfg(test)]
 use rusqlite::Connection;
-use rusqlite::Transaction;
+use rusqlite::{params, Transaction, TransactionBehavior};
 use serde_json::json;
 use url::Url;
 
-use super::{Browser, DeviceId, VisitId};
+use super::{places, Browser, DeviceId, VisitId};
 
 /// Proof that the caller is the sync engine. A private field keeps `Pages` and `Views` from
 /// touching the ledger directly.
@@ -886,9 +890,859 @@ pub(super) fn drop_for_legacy_18(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+struct RawRow {
+    entity: String,
+    field: String,
+    value: String,
+    stamp_ms: i64,
+    stamp_n: u32,
+    stamp_dev: String,
+    stamp_cut: bool,
+}
+
+fn encode_batch_plain(
+    device: DeviceId,
+    seq: u64,
+    kind: OutKind,
+    rows: &[RawRow],
+) -> Result<Vec<u8>> {
+    let me = device.to_string();
+    let mut encoded_rows = Vec::with_capacity(rows.len());
+    for row in rows {
+        let stamp = if row.stamp_cut {
+            json!([row.stamp_ms, row.stamp_n, row.stamp_dev, 1])
+        } else if row.stamp_dev == me {
+            json!([row.stamp_ms, row.stamp_n])
+        } else {
+            json!([row.stamp_ms, row.stamp_n, row.stamp_dev])
+        };
+        let value: serde_json::Value = serde_json::from_str(&row.value)
+            .with_context(|| format!("Invalid ledger JSON for {}:{}", row.entity, row.field))?;
+        encoded_rows.push(json!([row.entity, row.field, stamp, value]));
+    }
+    let plain = json!({
+        "format": 1u32,
+        "min_reader": 1u32,
+        "device": me,
+        "seq": seq,
+        "kind": kind.as_str(),
+        "rows": encoded_rows,
+    });
+    Ok(serde_json::to_vec(&plain)?)
+}
+
+#[cfg(test)]
+pub(crate) fn decode_outgoing(
+    outgoing: &Outgoing,
+) -> Result<(DeviceId, u64, OutKind, u32, Vec<Assertion>)> {
+    let v: serde_json::Value = serde_json::from_slice(&outgoing.body)?;
+    let obj = v
+        .as_object()
+        .context("Expected JSON object in batch plaintext")?;
+    let format = obj
+        .get("format")
+        .and_then(serde_json::Value::as_u64)
+        .context("Missing format")?;
+    ensure!(format == 1, "Unsupported batch format {format}");
+    let min_reader = u32::try_from(
+        obj.get("min_reader")
+            .and_then(serde_json::Value::as_u64)
+            .context("Missing min_reader")?,
+    )?;
+    let device: DeviceId = obj
+        .get("device")
+        .and_then(serde_json::Value::as_str)
+        .context("Missing device")?
+        .parse()?;
+    let seq = obj
+        .get("seq")
+        .and_then(serde_json::Value::as_u64)
+        .context("Missing seq")?;
+    let kind = OutKind::parse(
+        obj.get("kind")
+            .and_then(serde_json::Value::as_str)
+            .context("Missing kind")?,
+    )?;
+    let rows_arr = obj
+        .get("rows")
+        .and_then(serde_json::Value::as_array)
+        .context("Missing rows")?;
+    let mut assertions = Vec::with_capacity(rows_arr.len());
+    for item in rows_arr {
+        let arr = item.as_array().context("Expected row array")?;
+        ensure!(arr.len() == 4, "Expected 4 elements in row");
+        let entity = Entity::decode(arr[0].as_str().context("Expected entity string")?)?;
+        let raw_field = arr[1].as_str().context("Expected field string")?.to_owned();
+        let stamp_arr = arr[2].as_array().context("Expected stamp array")?;
+        ensure!(
+            (2..=4).contains(&stamp_arr.len()),
+            "Expected 2..=4 elements in stamp"
+        );
+        let ms = stamp_arr[0].as_i64().context("Invalid stamp ms")?;
+        let n = u32::try_from(stamp_arr[1].as_u64().context("Invalid stamp n")?)?;
+        let stamp_dev = match stamp_arr.get(2) {
+            None => device,
+            Some(d) => d.as_str().context("Invalid stamp device")?.parse()?,
+        };
+        let cut = match stamp_arr.get(3) {
+            None => false,
+            Some(c) => match c.as_u64() {
+                Some(0) => false,
+                Some(1) => true,
+                _ => bail!("Invalid stamp cut bit"),
+            },
+        };
+        let value_json = serde_json::to_string(&arr[3])?;
+        let (field, value) = Value::decode(&raw_field, &value_json)?;
+        assertions.push(Assertion {
+            entity,
+            field,
+            raw_field,
+            stamp: Stamp {
+                ms,
+                n,
+                device: stamp_dev,
+                cut,
+            },
+            value,
+        });
+    }
+    Ok((device, seq, kind, min_reader, assertions))
+}
+
 #[allow(dead_code)]
 impl Browser {
     pub(crate) fn ledger_device_id(&self) -> Result<DeviceId> {
-        super::places::device_id_on(&self.connection)
+        places::device_id_on(&self.connection)
+    }
+
+    /// Builds the next batch from pending rows (`out_seq = 0`, at most `BATCH_CAP`), stores it
+    /// in `sync_outbox`, and marks those rows `out_seq = seq` in one transaction.
+    pub(crate) fn ledger_take_batch(&mut self, _: &Pass) -> Result<Option<Outgoing>> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let rows: Vec<RawRow> = {
+            let mut stmt = tx.prepare(
+                "SELECT entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut
+                 FROM sync_ledger
+                 WHERE out_seq = 0
+                 ORDER BY entity, field
+                 LIMIT ?1",
+            )?;
+            let out = stmt
+                .query_map([BATCH_CAP as i64], |r| {
+                    Ok(RawRow {
+                        entity: r.get(0)?,
+                        field: r.get(1)?,
+                        value: r.get(2)?,
+                        stamp_ms: r.get(3)?,
+                        stamp_n: r.get(4)?,
+                        stamp_dev: r.get(5)?,
+                        stamp_cut: r.get::<_, i64>(6)? != 0,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            out
+        };
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let (dev_raw, next_seq): (String, i64) = tx.query_row(
+            "SELECT device_id, next_seq FROM sync_state WHERE singleton = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let device: DeviceId = dev_raw.parse()?;
+        let seq = u64::try_from(next_seq).context("Negative next_seq in sync_state")?;
+        let body = encode_batch_plain(device, seq, OutKind::Batch, &rows)?;
+        {
+            let mut mark =
+                tx.prepare("UPDATE sync_ledger SET out_seq = ?1 WHERE entity = ?2 AND field = ?3")?;
+            for row in &rows {
+                mark.execute(params![next_seq, row.entity, row.field])?;
+            }
+        }
+        tx.execute(
+            "UPDATE sync_state SET next_seq = ?1 WHERE singleton = 1",
+            [next_seq + 1],
+        )?;
+        tx.execute(
+            "INSERT INTO sync_outbox(seq, kind, body) VALUES (?1, 'batch', ?2)",
+            params![next_seq, &body],
+        )?;
+        tx.commit()?;
+        Ok(Some(Outgoing {
+            seq,
+            kind: OutKind::Batch,
+            body,
+        }))
+    }
+
+    /// Returns built, unacknowledged outbox items, oldest first.
+    pub(crate) fn ledger_unacked(&self, _: &Pass) -> Result<Vec<Outgoing>> {
+        let mut stmt = self
+            .connection
+            .prepare("SELECT seq, kind, body FROM sync_outbox ORDER BY seq ASC")?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|(seq, kind, body)| {
+                Ok(Outgoing {
+                    seq: u64::try_from(seq)?,
+                    kind: OutKind::parse(&kind)?,
+                    body,
+                })
+            })
+            .collect()
+    }
+
+    /// Marks `seq` acknowledged: clears `out_seq` on rows still at `seq` and drops the outbox
+    /// entry. Idempotent.
+    pub(crate) fn ledger_acked(&mut self, _: &Pass, seq: u64) -> Result<()> {
+        let seq_i64 = i64::try_from(seq)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE sync_ledger SET out_seq = NULL WHERE out_seq = ?1",
+            [seq_i64],
+        )?;
+        tx.execute("DELETE FROM sync_outbox WHERE seq = ?1", [seq_i64])?;
+        tx.execute(
+            "UPDATE sync_state SET acked_seq = MAX(acked_seq, ?1) WHERE singleton = 1",
+            [seq_i64],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Builds a snapshot item in `sync_outbox`. Requires an empty outbox.
+    ///
+    /// With `all = false`, carries every winning row stamped by this database's current or
+    /// former ids plus every cycle repair (`stamp_cut = 1`), minus fields and arrivals of gone
+    /// pages (their `gone` rows stay). With `all = true`, carries every live row regardless of
+    /// author (used after an account reset wipes the server).
+    pub(crate) fn ledger_take_snapshot(&mut self, _: &Pass, all: bool) -> Result<Outgoing> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let has_outbox: bool =
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM sync_outbox)", [], |r| r.get(0))?;
+        ensure!(
+            !has_outbox,
+            "Cannot build a snapshot while unacknowledged outbox items exist."
+        );
+        let (dev_raw, next_seq): (String, i64) = tx.query_row(
+            "SELECT device_id, next_seq FROM sync_state WHERE singleton = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let device: DeviceId = dev_raw.parse()?;
+        let seq = u64::try_from(next_seq).context("Negative next_seq in sync_state")?;
+
+        let gone: HashSet<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT substr(entity, 3) FROM sync_ledger
+                 WHERE entity LIKE 'p:%' AND field = 'gone' AND value = 'true'",
+            )?;
+            let out = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<HashSet<_>>>()?;
+            out
+        };
+
+        let candidates: Vec<(RawRow, Option<i64>)> = {
+            let sql = if all {
+                "SELECT entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq
+                 FROM sync_ledger
+                 ORDER BY entity, field"
+            } else {
+                "SELECT entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq
+                 FROM sync_ledger
+                 WHERE stamp_dev = (SELECT device_id FROM sync_state WHERE singleton = 1)
+                    OR stamp_dev IN (SELECT device_id FROM sync_former)
+                    OR stamp_cut = 1
+                 ORDER BY entity, field"
+            };
+            let mut stmt = tx.prepare(sql)?;
+            let out = stmt
+                .query_map([], |r| {
+                    Ok((
+                        RawRow {
+                            entity: r.get(0)?,
+                            field: r.get(1)?,
+                            value: r.get(2)?,
+                            stamp_ms: r.get(3)?,
+                            stamp_n: r.get(4)?,
+                            stamp_dev: r.get(5)?,
+                            stamp_cut: r.get::<_, i64>(6)? != 0,
+                        },
+                        r.get::<_, Option<i64>>(7)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            out
+        };
+
+        let mut kept = Vec::with_capacity(candidates.len());
+        let mut pending_to_mark = Vec::new();
+        for (row, out_seq) in candidates {
+            if let Some(page_id) = row.entity.strip_prefix("p:") {
+                if gone.contains(page_id) && row.field != "gone" {
+                    continue;
+                }
+            } else if row.entity.starts_with("e:") && row.field == "arrival" {
+                let (_, decoded) = Value::decode("arrival", &row.value)?;
+                if let Value::Arrival(arr) = decoded {
+                    if gone.contains(&arr.page.to_string()) {
+                        continue;
+                    }
+                }
+            }
+            if out_seq == Some(0) {
+                pending_to_mark.push((row.entity.clone(), row.field.clone()));
+            }
+            kept.push(row);
+        }
+
+        let body = encode_batch_plain(device, seq, OutKind::Snapshot, &kept)?;
+        {
+            let mut mark = tx.prepare(
+                "UPDATE sync_ledger SET out_seq = ?1
+                 WHERE entity = ?2 AND field = ?3 AND out_seq = 0",
+            )?;
+            for (entity, field) in &pending_to_mark {
+                mark.execute(params![next_seq, entity, field])?;
+            }
+        }
+        tx.execute(
+            "UPDATE sync_state SET next_seq = ?1 WHERE singleton = 1",
+            [next_seq + 1],
+        )?;
+        tx.execute(
+            "INSERT INTO sync_outbox(seq, kind, body) VALUES (?1, 'snapshot', ?2)",
+            params![next_seq, &body],
+        )?;
+        tx.commit()?;
+        Ok(Outgoing {
+            seq,
+            kind: OutKind::Snapshot,
+            body,
+        })
+    }
+
+    /// Debug builds and tests: verifies that the pure projection of `sync_ledger` equals the
+    /// domain tables on every synced column and that `forest_on` passes.
+    #[cfg(any(test, debug_assertions))]
+    pub(crate) fn ledger_check(&self) -> Result<()> {
+        let (dev_raw, hlc_ms, hlc_n): (String, i64, u32) = self.connection.query_row(
+            "SELECT device_id, hlc_ms, hlc_n FROM sync_state WHERE singleton = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let me: DeviceId = dev_raw.parse()?;
+        let former: HashSet<DeviceId> = {
+            let mut stmt = self
+                .connection
+                .prepare("SELECT device_id FROM sync_former")?;
+            let raw: Vec<String> = stmt
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            raw.into_iter()
+                .map(|s| s.parse().map_err(anyhow::Error::from))
+                .collect::<Result<_>>()?
+        };
+
+        let mut born: HashMap<VisitId, i64> = HashMap::new();
+        let mut parent: HashMap<VisitId, (ParentValue, Stamp)> = HashMap::new();
+        let mut url: HashMap<VisitId, String> = HashMap::new();
+        let mut title: HashMap<VisitId, String> = HashMap::new();
+        let mut opened: HashMap<VisitId, Option<i64>> = HashMap::new();
+        let mut later: HashMap<VisitId, Option<i64>> = HashMap::new();
+        let mut dismissed: HashMap<VisitId, Option<i64>> = HashMap::new();
+        let mut settled: HashMap<VisitId, Option<i64>> = HashMap::new();
+        let mut origins: HashMap<VisitId, Origin> = HashMap::new();
+        let mut gone: HashSet<VisitId> = HashSet::new();
+
+        let mut tree_name: HashMap<TreeLife, Option<String>> = HashMap::new();
+        let mut tree_holder: HashMap<TreeLife, (DeviceId, Stamp)> = HashMap::new();
+        let mut tree_released: HashMap<TreeLife, Stamp> = HashMap::new();
+        let mut tree_library: HashMap<TreeLife, LibraryValue> = HashMap::new();
+
+        let mut arrivals: HashMap<EventUid, Arrival> = HashMap::new();
+        let mut bookmarks: HashMap<Url, BookmarkValue> = HashMap::new();
+        let mut declined: HashSet<String> = HashSet::new();
+        let mut retired: HashSet<DeviceId> = HashSet::new();
+
+        {
+            let mut stmt = self.connection.prepare(
+                "SELECT entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut
+                 FROM sync_ledger",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let entity_raw: String = row.get(0)?;
+                let field_raw: String = row.get(1)?;
+                let value_raw: String = row.get(2)?;
+                let stamp = Stamp {
+                    ms: row.get(3)?,
+                    n: row.get(4)?,
+                    device: row.get::<_, String>(5)?.parse()?,
+                    cut: row.get::<_, i64>(6)? != 0,
+                };
+                ensure!(
+                    (stamp.ms, stamp.n) <= (hlc_ms, hlc_n),
+                    "ledger stamp ({}, {}) exceeds sync_state HLC ({hlc_ms}, {hlc_n}) on {entity_raw}.{field_raw}",
+                    stamp.ms,
+                    stamp.n
+                );
+                let entity = Entity::decode(&entity_raw)?;
+                let (field, val) = Value::decode(&field_raw, &value_raw)?;
+                let Some(field) = field else {
+                    continue;
+                };
+                match (entity, field, val) {
+                    (Entity::Page(id), Field::Born, Value::Born(b)) => {
+                        born.insert(id, b.created_at);
+                    }
+                    (Entity::Page(id), Field::Gone, Value::Flag(true)) => {
+                        gone.insert(id);
+                    }
+                    (Entity::Page(_), Field::Gone, Value::Flag(false)) => {}
+                    (Entity::Page(id), Field::Parent, Value::Parent(p)) => {
+                        parent.insert(id, (p, stamp));
+                    }
+                    (Entity::Page(id), Field::Url, Value::Text(u)) => {
+                        url.insert(id, u);
+                    }
+                    (Entity::Page(id), Field::Title, Value::Text(t)) => {
+                        title.insert(id, t);
+                    }
+                    (Entity::Page(id), Field::Opened, Value::Time(t)) => {
+                        opened.insert(id, t);
+                    }
+                    (Entity::Page(id), Field::Later, Value::Time(t)) => {
+                        later.insert(id, t);
+                    }
+                    (Entity::Page(id), Field::Dismissed, Value::Time(t)) => {
+                        dismissed.insert(id, t);
+                    }
+                    (Entity::Page(id), Field::Settled, Value::Time(t)) => {
+                        settled.insert(id, t);
+                    }
+                    (Entity::Page(id), Field::Origin, Value::Origin(Some(o))) => {
+                        origins.insert(id, o);
+                    }
+                    (Entity::Page(id), Field::Origin, Value::Origin(None)) => {
+                        origins.remove(&id);
+                    }
+                    (Entity::Tree(life), Field::Name, Value::Name(n)) => {
+                        tree_name.insert(life, n);
+                    }
+                    (Entity::Tree(life), Field::Holder, Value::Device(dev)) => {
+                        tree_holder.insert(life, (dev, stamp));
+                    }
+                    (Entity::Tree(life), Field::Released, Value::Stamp(s)) => {
+                        tree_released.insert(life, s);
+                    }
+                    (Entity::Tree(life), Field::Library, Value::Library(lib)) => {
+                        tree_library.insert(life, lib);
+                    }
+                    (Entity::Event(uid), Field::Arrival, Value::Arrival(arr)) => {
+                        arrivals.insert(uid, arr);
+                    }
+                    (Entity::Bookmark(u), Field::Bookmark, Value::Bookmark(Some(b))) => {
+                        bookmarks.insert(u, b);
+                    }
+                    (Entity::Bookmark(u), Field::Bookmark, Value::Bookmark(None)) => {
+                        bookmarks.remove(&u);
+                    }
+                    (Entity::Declined(k), Field::Declined, Value::Flag(true)) => {
+                        declined.insert(k);
+                    }
+                    (Entity::Declined(k), Field::Declined, Value::Flag(false)) => {
+                        declined.remove(&k);
+                    }
+                    (Entity::Device(d), Field::Retired, Value::Flag(true)) => {
+                        retired.insert(d);
+                    }
+                    (Entity::Device(_), Field::Retired | Field::Device, _) => {}
+                    (e, f, v) => {
+                        bail!("Mismatched entity/field/value in ledger: {e:?} {f:?} {v:?}")
+                    }
+                }
+            }
+        }
+
+        // Pure structural pass matching design/model/sync_model.py:structure.
+        let alive: HashSet<VisitId> = born
+            .keys()
+            .copied()
+            .filter(|p| parent.contains_key(p) && url.contains_key(p) && !gone.contains(p))
+            .collect();
+
+        // Check for unrepaired parent cycles among alive pages.
+        let mut visit_state: HashMap<VisitId, u8> = HashMap::new();
+        for &start in &alive {
+            let mut path = Vec::new();
+            let mut cur = Some(start);
+            while let Some(node) = cur {
+                if let Some(&st) = visit_state.get(&node) {
+                    if st == 1 {
+                        bail!("Unrepaired cycle in sync_ledger involving {node}");
+                    }
+                    break;
+                }
+                visit_state.insert(node, 1);
+                path.push(node);
+                cur = match &parent[&node].0 {
+                    ParentValue::Child(q) if alive.contains(q) => Some(*q),
+                    _ => None,
+                };
+            }
+            for p in path {
+                visit_state.insert(p, 2);
+            }
+        }
+
+        let mut eff_roots: HashMap<VisitId, TreeLife> = HashMap::new();
+        let mut eff_children: HashMap<VisitId, Vec<VisitId>> = HashMap::new();
+        let mut eff_parent: HashMap<VisitId, Option<VisitId>> = HashMap::new();
+        for &p in &alive {
+            let (pval, stamp) = &parent[&p];
+            match pval {
+                ParentValue::Root(life) => {
+                    eff_roots.insert(p, life.clone());
+                    eff_parent.insert(p, None);
+                }
+                ParentValue::Child(q) if gone.contains(q) => {
+                    eff_roots.insert(p, TreeLife::derived(p, *stamp));
+                    eff_parent.insert(p, None);
+                }
+                ParentValue::Child(q) if alive.contains(q) => {
+                    eff_children.entry(*q).or_default().push(p);
+                    eff_parent.insert(p, Some(*q));
+                }
+                ParentValue::Child(_) => {}
+            }
+        }
+
+        let mut expected_pages: HashMap<VisitId, Option<VisitId>> = HashMap::new();
+        let mut expected_trees: HashMap<
+            VisitId,
+            (TreeLife, Option<String>, Option<DeviceId>, LibraryValue),
+        > = HashMap::new();
+        for (r, life) in eff_roots {
+            let mut members = vec![r];
+            let mut stack = vec![r];
+            while let Some(node) = stack.pop() {
+                if let Some(kids) = eff_children.get(&node) {
+                    for &k in kids {
+                        members.push(k);
+                        stack.push(k);
+                    }
+                }
+            }
+            if members
+                .iter()
+                .all(|m| opened.get(m).copied().flatten().is_none())
+            {
+                continue;
+            }
+            for m in members {
+                expected_pages.insert(m, if m == r { None } else { eff_parent[&m] });
+            }
+            let lib = tree_library
+                .get(&life)
+                .cloned()
+                .unwrap_or(LibraryValue::Settled {
+                    at: parent[&r].1.ms,
+                });
+            let nm = tree_name.get(&life).cloned().flatten();
+            let eff_holder = tree_holder.get(&life).and_then(|(dev, claim_stamp)| {
+                if tree_released
+                    .get(&life)
+                    .is_some_and(|rel| rel >= claim_stamp)
+                {
+                    return None;
+                }
+                if retired.contains(dev) {
+                    return None;
+                }
+                Some(*dev)
+            });
+            expected_trees.insert(r, (life, nm, eff_holder, lib));
+        }
+
+        // 1. Compare visits table.
+        let mut actual_visits: HashSet<VisitId> = HashSet::new();
+        {
+            let mut stmt = self.connection.prepare(
+                "SELECT id, parent_id, url, title, created_at, opened_at, later_at, dismissed_at, branch_settled_at
+                 FROM visits",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let id: VisitId = row.get::<_, String>(0)?.parse()?;
+                actual_visits.insert(id);
+                let Some(&exp_parent) = expected_pages.get(&id) else {
+                    bail!("visits contains page {id} not projected from sync_ledger");
+                };
+                let act_parent: Option<VisitId> = row
+                    .get::<_, Option<String>>(1)?
+                    .map(|s| s.parse())
+                    .transpose()?;
+                let act_url: String = row.get(2)?;
+                let act_title: String = row.get(3)?;
+                let act_created: i64 = row.get(4)?;
+                let act_opened: Option<i64> = row.get(5)?;
+                let act_later: Option<i64> = row.get(6)?;
+                let act_dismissed: Option<i64> = row.get(7)?;
+                let act_settled: Option<i64> = row.get(8)?;
+
+                ensure!(
+                    act_parent == exp_parent,
+                    "parent mismatch on {id}: {act_parent:?} vs {exp_parent:?}"
+                );
+                ensure!(act_url == url[&id], "url mismatch on {id}");
+                let exp_title = title.get(&id).map(String::as_str).unwrap_or("");
+                ensure!(act_title == exp_title, "title mismatch on {id}");
+                ensure!(act_created == born[&id], "created_at mismatch on {id}");
+                let exp_opened = opened.get(&id).copied().flatten();
+                ensure!(act_opened == exp_opened, "opened_at mismatch on {id}");
+                let exp_later = later.get(&id).copied().flatten();
+                ensure!(act_later == exp_later, "later_at mismatch on {id}");
+                let exp_dismissed = if exp_opened.is_some() {
+                    None
+                } else {
+                    dismissed.get(&id).copied().flatten()
+                };
+                ensure!(
+                    act_dismissed == exp_dismissed,
+                    "dismissed_at mismatch on {id}"
+                );
+                let exp_settled = settled.get(&id).copied().flatten();
+                ensure!(
+                    act_settled == exp_settled,
+                    "branch_settled_at mismatch on {id}"
+                );
+            }
+        }
+        ensure!(
+            actual_visits.len() == expected_pages.len(),
+            "visits count {} differs from ledger projection {}",
+            actual_visits.len(),
+            expected_pages.len()
+        );
+
+        // 2. Compare origins table.
+        let mut actual_origins: HashMap<VisitId, Origin> = HashMap::new();
+        {
+            let mut stmt = self.connection.prepare(
+                "SELECT visit_id, source_page_url, source_citation_url, source_link_text, source_excerpt
+                 FROM origins",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let id: VisitId = row.get::<_, String>(0)?.parse()?;
+                actual_origins.insert(
+                    id,
+                    Origin {
+                        source_page_url: row.get(1)?,
+                        source_citation_url: row.get(2)?,
+                        source_link_text: row.get(3)?,
+                        source_excerpt: row.get(4)?,
+                    },
+                );
+            }
+        }
+        let expected_origins: HashMap<VisitId, Origin> = origins
+            .into_iter()
+            .filter(|(id, _)| expected_pages.contains_key(id))
+            .collect();
+        ensure!(
+            actual_origins == expected_origins,
+            "origins table disagrees with sync_ledger"
+        );
+
+        // 3. Compare tree_state table.
+        let mut actual_trees: HashSet<VisitId> = HashSet::new();
+        {
+            let mut stmt = self.connection.prepare(
+                "SELECT root_id, life, name, holder, library, library_at, shelf_key, place
+                 FROM tree_state",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let root: VisitId = row.get::<_, String>(0)?.parse()?;
+                actual_trees.insert(root);
+                let Some((exp_life, exp_name, exp_holder, exp_lib)) = expected_trees.get(&root)
+                else {
+                    bail!("tree_state contains root {root} not projected from sync_ledger");
+                };
+                let act_life: String = row.get(1)?;
+                let act_name: Option<String> = row.get(2)?;
+                let act_holder: Option<DeviceId> = row
+                    .get::<_, Option<String>>(3)?
+                    .map(|s| s.parse())
+                    .transpose()?;
+                let act_lib: String = row.get(4)?;
+                let act_lib_at: i64 = row.get(5)?;
+                let act_key: Option<String> = row.get(6)?;
+                let act_place: String = row.get(7)?;
+
+                ensure!(act_life == exp_life.0, "life mismatch on tree {root}");
+                ensure!(act_name == *exp_name, "name mismatch on tree {root}");
+                ensure!(act_holder == *exp_holder, "holder mismatch on tree {root}");
+                let exp_lib_name = match exp_lib {
+                    LibraryValue::Ordinary => {
+                        ensure!(
+                            act_lib == "ordinary" && act_key.is_none(),
+                            "library mismatch on tree {root}"
+                        );
+                        "ordinary"
+                    }
+                    LibraryValue::Saved { key, at } => {
+                        ensure!(
+                            act_lib == "saved"
+                                && act_key.as_deref() == Some(key.as_str())
+                                && act_lib_at == *at,
+                            "saved library mismatch on tree {root}"
+                        );
+                        "saved"
+                    }
+                    LibraryValue::Settled { at } => {
+                        ensure!(
+                            act_lib == "settled" && act_key.is_none() && act_lib_at == *at,
+                            "settled library mismatch on tree {root}"
+                        );
+                        "settled"
+                    }
+                };
+                let exp_place = places::local_place(*exp_holder, exp_lib_name, me);
+                ensure!(
+                    act_place == exp_place,
+                    "place mismatch on tree {root}: {act_place} vs {exp_place}"
+                );
+            }
+        }
+        ensure!(
+            actual_trees.len() == expected_trees.len(),
+            "tree_state count {} differs from ledger projection {}",
+            actual_trees.len(),
+            expected_trees.len()
+        );
+
+        // 4. Compare visit_events table.
+        let expected_events: HashMap<EventUid, Arrival> = arrivals
+            .into_iter()
+            .filter(|(_, arr)| expected_pages.contains_key(&arr.page))
+            .collect();
+        let mut actual_event_uids: HashSet<EventUid> = HashSet::new();
+        {
+            let mut stmt = self.connection.prepare(
+                "SELECT uid, device, visit_id, from_visit_id, kind, at FROM visit_events",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let uid = EventUid(row.get(0)?);
+                let Some(exp) = expected_events.get(&uid) else {
+                    bail!(
+                        "visit_events contains uid {} not projected from sync_ledger",
+                        uid.0
+                    );
+                };
+                actual_event_uids.insert(uid.clone());
+                let act_dev: Option<DeviceId> = row
+                    .get::<_, Option<String>>(1)?
+                    .map(|s| s.parse())
+                    .transpose()?;
+                let act_page: VisitId = row.get::<_, String>(2)?.parse()?;
+                let act_from: Option<VisitId> = row
+                    .get::<_, Option<String>>(3)?
+                    .map(|s| s.parse())
+                    .transpose()?;
+                let act_kind = ArrivalKind::parse(&row.get::<_, String>(4)?)?;
+                let act_at: i64 = row.get(5)?;
+
+                let exp_dev = match exp.device {
+                    None => None,
+                    Some(d) if d == me || former.contains(&d) => None,
+                    Some(d) => Some(d),
+                };
+                ensure!(act_dev == exp_dev, "arrival device mismatch on {}", uid.0);
+                ensure!(act_page == exp.page, "arrival page mismatch on {}", uid.0);
+                ensure!(act_kind == exp.kind, "arrival kind mismatch on {}", uid.0);
+                ensure!(act_at == exp.at, "arrival at mismatch on {}", uid.0);
+                match exp.from {
+                    None => ensure!(act_from.is_none(), "arrival from mismatch on {}", uid.0),
+                    Some(f) if expected_pages.contains_key(&f) => {
+                        ensure!(act_from == Some(f), "arrival from mismatch on {}", uid.0);
+                    }
+                    Some(_) => {
+                        if let Some(af) = act_from {
+                            ensure!(
+                                expected_pages.contains_key(&af),
+                                "arrival from points to missing page on {}",
+                                uid.0
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        ensure!(
+            actual_event_uids.len() == expected_events.len(),
+            "visit_events count {} differs from ledger projection {}",
+            actual_event_uids.len(),
+            expected_events.len()
+        );
+
+        // 5. Compare bookmarks table.
+        let mut actual_bookmarks: HashMap<Url, (String, Option<String>, i64)> = HashMap::new();
+        {
+            let mut stmt = self
+                .connection
+                .prepare("SELECT url, title, folder, added_at FROM bookmarks")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let u = Url::parse(&row.get::<_, String>(0)?)?;
+                actual_bookmarks.insert(u, (row.get(1)?, row.get(2)?, row.get(3)?));
+            }
+        }
+        let expected_bookmarks: HashMap<Url, (String, Option<String>, i64)> = bookmarks
+            .into_iter()
+            .map(|(u, b)| (u, (b.title, b.folder, b.added_at)))
+            .collect();
+        ensure!(
+            actual_bookmarks == expected_bookmarks,
+            "bookmarks table disagrees with sync_ledger"
+        );
+
+        // 6. Compare declined_suggestions table.
+        let actual_declined: HashSet<String> = {
+            let mut stmt = self
+                .connection
+                .prepare("SELECT key FROM declined_suggestions")?;
+            let out = stmt
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<HashSet<_>>>()?;
+            out
+        };
+        ensure!(
+            actual_declined == declined,
+            "declined_suggestions table disagrees with sync_ledger"
+        );
+
+        super::forest_on(&self.connection)?;
+        Ok(())
     }
 }

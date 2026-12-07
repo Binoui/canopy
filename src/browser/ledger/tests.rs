@@ -1,0 +1,588 @@
+use std::collections::HashSet;
+
+use rusqlite::{params, Connection};
+use url::Url;
+
+use super::*;
+use crate::browser::settle::BranchBatch;
+use crate::browser::{
+    Browser, DeleteId, Deleted, DeviceId, Move, MoveTo, Navigation, NavigationTarget, Slot,
+    SourceContext, TabPlacement, TreeId, Visibility, VisitId, VisitState,
+};
+
+fn browser() -> Browser {
+    Browser::with_connection(Connection::open_in_memory().unwrap()).unwrap()
+}
+
+fn url(s: &str) -> Url {
+    Url::parse(s).unwrap()
+}
+
+struct Rng(u64);
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.0
+    }
+    fn usize(&mut self, bound: usize) -> usize {
+        (self.next_u64() as usize) % bound
+    }
+    fn pick<'a, T>(&mut self, slice: &'a [T]) -> Option<&'a T> {
+        if slice.is_empty() {
+            None
+        } else {
+            Some(&slice[self.usize(slice.len())])
+        }
+    }
+}
+
+#[test]
+fn hlc_issue_and_observe_are_monotonic() {
+    let me = DeviceId(ulid::Ulid::new());
+    let other = DeviceId(ulid::Ulid::new());
+    let mut hlc = Hlc::new(0, 0, me);
+    let s1 = hlc.issue(1000);
+    let s2 = hlc.issue(1000);
+    let s3 = hlc.issue(900);
+    assert!(s1 < s2 && s2 < s3);
+    assert_eq!((s1.ms, s1.n), (1000, 0));
+    assert_eq!((s2.ms, s2.n), (1000, 1));
+    assert_eq!((s3.ms, s3.n), (1000, 2));
+
+    hlc.observe(Stamp {
+        ms: 5000,
+        n: 7,
+        device: other,
+        cut: false,
+    });
+    let s4 = hlc.issue(1001);
+    assert_eq!((s4.ms, s4.n, s4.device, s4.cut), (5000, 8, me, false));
+    assert_eq!(s4.repair(), Stamp { cut: true, ..s4 });
+    assert!(s4 < s4.repair());
+}
+
+#[test]
+fn batch_take_ack_reedit_and_cap() {
+    let mut b = browser();
+    let pass = Pass::for_test();
+    assert!(b.ledger_take_batch(&pass).unwrap().is_none());
+
+    let root = b.add_roots(&[url("https://a.test/")]).unwrap()[0];
+    let batch1 = b.ledger_take_batch(&pass).unwrap().unwrap();
+    assert_eq!(batch1.seq, 1);
+    assert_eq!(batch1.kind, OutKind::Batch);
+    assert_eq!(b.ledger_unacked(&pass).unwrap(), vec![batch1.clone()]);
+    assert!(b.ledger_take_batch(&pass).unwrap().is_none());
+
+    let (dev, seq, kind, min_reader, rows) = decode_outgoing(&batch1).unwrap();
+    assert_eq!(dev, b.ledger_device_id().unwrap());
+    assert_eq!(seq, 1);
+    assert_eq!(kind, OutKind::Batch);
+    assert_eq!(min_reader, 1);
+    assert!(rows
+        .iter()
+        .any(|a| a.entity == Entity::Page(root) && a.field == Some(Field::Url)));
+
+    // Edit a row while batch 1 is still unacknowledged: its trigger resets out_seq to 0.
+    b.rename_tree(TreeId(root), "In Flight Rename").unwrap();
+    b.ledger_acked(&pass, 1).unwrap();
+    // Idempotent second ack.
+    b.ledger_acked(&pass, 1).unwrap();
+    assert!(b.ledger_unacked(&pass).unwrap().is_empty());
+
+    let batch2 = b.ledger_take_batch(&pass).unwrap().unwrap();
+    assert_eq!(batch2.seq, 2);
+    let (_, _, _, _, rows2) = decode_outgoing(&batch2).unwrap();
+    assert_eq!(rows2.len(), 1);
+    assert_eq!(rows2[0].field, Some(Field::Name));
+    assert_eq!(
+        rows2[0].value,
+        Value::Name(Some("In Flight Rename".to_owned()))
+    );
+    b.ledger_acked(&pass, 2).unwrap();
+
+    // Verify BATCH_CAP (2000 rows per batch): 300 roots produce > 3000 rows.
+    let urls: Vec<Url> = (0..300)
+        .map(|i| url(&format!("https://cap.test/{i}")))
+        .collect();
+    b.add_roots(&urls).unwrap();
+    let big1 = b.ledger_take_batch(&pass).unwrap().unwrap();
+    let (_, _, _, _, big1_rows) = decode_outgoing(&big1).unwrap();
+    assert_eq!(big1_rows.len(), BATCH_CAP);
+    let big2 = b.ledger_take_batch(&pass).unwrap().unwrap();
+    let (_, _, _, _, big2_rows) = decode_outgoing(&big2).unwrap();
+    assert!(!big2_rows.is_empty() && big2_rows.len() <= BATCH_CAP);
+    assert!(b.ledger_take_batch(&pass).unwrap().is_none());
+    b.ledger_acked(&pass, big1.seq).unwrap();
+    b.ledger_acked(&pass, big2.seq).unwrap();
+    b.ledger_check().unwrap();
+}
+
+#[test]
+fn snapshot_filters_gone_pages_and_respects_authors_and_repairs() {
+    let mut b = browser();
+    let pass = Pass::for_test();
+    let me = b.ledger_device_id().unwrap();
+    let former = DeviceId(ulid::Ulid::new());
+    let remote = DeviceId(ulid::Ulid::new());
+
+    let roots = b
+        .add_roots(&[url("https://keep.test/"), url("https://drop.test/")])
+        .unwrap();
+    let keep = roots[0];
+    let drop_root = roots[1];
+    b.connection
+        .execute(
+            "INSERT INTO visit_events(visit_id, kind, at) VALUES (?1, 'new', 100)",
+            [drop_root.to_string()],
+        )
+        .unwrap();
+    let drop_event_uid: String = b
+        .connection
+        .query_row(
+            "SELECT uid FROM visit_events WHERE visit_id = ?1",
+            [drop_root.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+
+    b.delete_branch(drop_root).unwrap().unwrap();
+
+    // Cannot snapshot while outbox is non-empty.
+    let batch = b.ledger_take_batch(&pass).unwrap().unwrap();
+    assert!(b.ledger_take_snapshot(&pass, false).is_err());
+    b.ledger_acked(&pass, batch.seq).unwrap();
+
+    // Insert a former device row, a remote non-former row, and a remote-authored cycle repair.
+    b.connection
+        .execute(
+            "INSERT INTO sync_former(device_id) VALUES (?1)",
+            [former.to_string()],
+        )
+        .unwrap();
+    b.connection
+        .execute(
+            "UPDATE sync_ledger SET stamp_dev = ?1 WHERE entity = ?2 AND field = 'title'",
+            params![former.to_string(), format!("p:{keep}")],
+        )
+        .unwrap();
+    b.connection
+        .execute(
+            "UPDATE sync_ledger SET stamp_dev = ?1 WHERE entity = ?2 AND field = 'url'",
+            params![remote.to_string(), format!("p:{keep}")],
+        )
+        .unwrap();
+    b.connection
+        .execute(
+            "UPDATE sync_ledger SET stamp_dev = ?1, stamp_cut = 1 WHERE entity = ?2 AND field = 'parent'",
+            params![remote.to_string(), format!("p:{keep}")],
+        )
+        .unwrap();
+
+    let snap_mine = b.ledger_take_snapshot(&pass, false).unwrap();
+    assert_eq!(snap_mine.kind, OutKind::Snapshot);
+    let (dev, _, kind, _, rows_mine) = decode_outgoing(&snap_mine).unwrap();
+    assert_eq!(dev, me);
+    assert_eq!(kind, OutKind::Snapshot);
+
+    // Gone page keeps its gone tombstone, drops its other fields and its arrivals.
+    assert!(rows_mine
+        .iter()
+        .any(|a| a.entity == Entity::Page(drop_root) && a.field == Some(Field::Gone)));
+    assert!(!rows_mine
+        .iter()
+        .any(|a| a.entity == Entity::Page(drop_root) && a.field != Some(Field::Gone)));
+    assert!(!rows_mine
+        .iter()
+        .any(|a| a.entity == Entity::Event(EventUid(drop_event_uid.clone()))));
+
+    // Former device row and cycle repair row are included; non-former remote row is excluded.
+    let title_row = rows_mine
+        .iter()
+        .find(|a| a.entity == Entity::Page(keep) && a.field == Some(Field::Title))
+        .expect("former device row must be in snapshot");
+    assert_eq!(title_row.stamp.device, former);
+    let repair_row = rows_mine
+        .iter()
+        .find(|a| a.entity == Entity::Page(keep) && a.field == Some(Field::Parent))
+        .expect("cycle repair row must be in snapshot");
+    assert_eq!(repair_row.stamp.device, remote);
+    assert!(repair_row.stamp.cut);
+    assert!(
+        !rows_mine
+            .iter()
+            .any(|a| a.entity == Entity::Page(keep) && a.field == Some(Field::Url)),
+        "another device's ordinary row stays out of all=false snapshot"
+    );
+
+    b.ledger_acked(&pass, snap_mine.seq).unwrap();
+
+    // all = true includes the other device's live row too, still excluding gone fields.
+    let snap_all = b.ledger_take_snapshot(&pass, true).unwrap();
+    let (_, _, _, _, rows_all) = decode_outgoing(&snap_all).unwrap();
+    assert!(rows_all
+        .iter()
+        .any(|a| a.entity == Entity::Page(keep) && a.field == Some(Field::Url)));
+    assert!(!rows_all
+        .iter()
+        .any(|a| a.entity == Entity::Page(drop_root) && a.field != Some(Field::Gone)));
+    b.ledger_acked(&pass, snap_all.seq).unwrap();
+}
+
+#[test]
+fn property_10000_random_browser_operations_pass_ledger_check() {
+    let mut rng = Rng::new(0xC0FF_EE42_9876_5432);
+    let pass = Pass::for_test();
+    let mut total_ops = 0usize;
+    let mut op_counts = [0usize; 17];
+
+    // 100 sessions x 100 operations = 10,000 random Browser operations, with ledger_check after
+    // every single operation.
+    for session in 0..100usize {
+        let mut b = browser();
+        let mut nav = Navigation::default();
+        let mut last_delete: Option<(DeleteId, Deleted)> = None;
+        let mut last_put_away: Option<BranchBatch> = None;
+        let mut url_seq = 0usize;
+
+        // Seed 2 initial trees in each session so every operation has targets quickly.
+        let seed_roots = b
+            .add_roots(&[
+                url(&format!("https://s{session}.test/r0")),
+                url(&format!("https://s{session}.test/r1")),
+            ])
+            .unwrap();
+        b.ledger_check().unwrap();
+        let _ = seed_roots;
+
+        for _step in 0..100usize {
+            let snap = b.snapshot().unwrap();
+            let trees = b.tree_states().unwrap();
+            let opened: Vec<VisitId> = snap
+                .visits
+                .iter()
+                .filter(|v| v.state == VisitState::Opened)
+                .map(|v| v.id)
+                .collect();
+            let queued: Vec<VisitId> = snap
+                .visits
+                .iter()
+                .filter(|v| v.state == VisitState::Queued)
+                .map(|v| v.id)
+                .collect();
+            let all_visits: Vec<VisitId> = snap.visits.iter().map(|v| v.id).collect();
+            let non_roots: Vec<VisitId> = snap
+                .visits
+                .iter()
+                .filter(|v| v.parent.is_some())
+                .map(|v| v.id)
+                .collect();
+            let tree_ids: Vec<TreeId> = trees.iter().map(|t| t.root).collect();
+
+            let op = rng.usize(17);
+            op_counts[op] += 1;
+            match op {
+                // 0: commit new root via navigate + commit_load
+                0 => {
+                    url_seq += 1;
+                    let u = url(&format!("https://s{session}.test/new-root-{url_seq}"));
+                    b.navigate(&mut nav, u.clone(), NavigationTarget::Root)
+                        .unwrap();
+                    let ticket = nav.pending_ticket().unwrap();
+                    nav.started(ticket);
+                    let vis = if rng.usize(4) == 0 {
+                        Visibility::Hidden
+                    } else {
+                        Visibility::Selected
+                    };
+                    b.commit_load(&mut nav, ticket, u, vis).unwrap();
+                }
+                // 1: commit new child under an opened page
+                1 => {
+                    if let Some(&parent) = rng.pick(&opened) {
+                        url_seq += 1;
+                        let u = url(&format!("https://s{session}.test/child-{url_seq}"));
+                        b.navigate(&mut nav, u.clone(), NavigationTarget::ChildOf(parent))
+                            .unwrap();
+                        let ticket = nav.pending_ticket().unwrap();
+                        nav.started(ticket);
+                        b.commit_load(&mut nav, ticket, u, Visibility::Selected)
+                            .unwrap();
+                    }
+                }
+                // 2: queue link under an opened page (writes visits + origins)
+                2 => {
+                    if let Some(&parent) = rng.pick(&opened) {
+                        url_seq += 1;
+                        let parent_url = b.visit(parent).unwrap().url;
+                        let u = url(&format!("https://s{session}.test/q-{url_seq}"));
+                        let _ = b.queue_link(
+                            parent,
+                            u,
+                            SourceContext {
+                                page_url: parent_url,
+                                citation_url: None,
+                                link_text: format!("Link {url_seq}"),
+                                excerpt: format!("Excerpt {url_seq}"),
+                            },
+                        );
+                    }
+                }
+                // 3: restore / read a page (prefers queued pages when present)
+                3 => {
+                    let target = rng.pick(&queued).or_else(|| rng.pick(&all_visits)).copied();
+                    if let Some(id) = target {
+                        let u = b.restore(&mut nav, id).unwrap();
+                        let ticket = nav.pending_ticket().unwrap();
+                        nav.started(ticket);
+                        let commit_url = if rng.usize(3) == 0 {
+                            url_seq += 1;
+                            url(&format!("https://s{session}.test/redir-{url_seq}"))
+                        } else {
+                            u
+                        };
+                        b.commit_load(&mut nav, ticket, commit_url, Visibility::Selected)
+                            .unwrap();
+                    }
+                }
+                // 4: set title on current document
+                4 => {
+                    if let Some(doc) = nav.current.clone() {
+                        url_seq += 1;
+                        b.title_for_document(&nav, &doc, &format!("Title {url_seq}"))
+                            .unwrap();
+                    }
+                }
+                // 5: toggle later mark
+                5 => {
+                    if let Some(&id) = rng.pick(&opened) {
+                        b.set_later(id, rng.usize(2) == 0).unwrap();
+                    }
+                }
+                // 6: dismiss a queued branch
+                6 => {
+                    if let Some(&id) = rng.pick(&queued) {
+                        b.dismiss(id).unwrap();
+                    }
+                }
+                // 7: put away a non-root branch
+                7 => {
+                    if let Some(&head) = rng.pick(&non_roots) {
+                        if let Ok(Some(put)) = b.put_away_branches(&[head]) {
+                            last_put_away = Some(put.batch);
+                        }
+                    }
+                }
+                // 8: undo put away
+                8 => {
+                    if let Some(batch) = last_put_away.take() {
+                        let _ = b.undo_put_away(&batch).unwrap();
+                    }
+                }
+                // 9: rename a tree (named or cleared)
+                9 => {
+                    if let Some(&t) = rng.pick(&tree_ids) {
+                        let name = if rng.usize(3) == 0 {
+                            String::new()
+                        } else {
+                            url_seq += 1;
+                            format!("Tree {url_seq}")
+                        };
+                        b.rename_tree(t, &name).unwrap();
+                    }
+                }
+                // 10: place_tree (Open, Continue, Tabs, Pin, Shelf, History)
+                10 => {
+                    if let Some(&t) = rng.pick(&tree_ids) {
+                        let slot = match rng.usize(3) {
+                            0 => Slot::First,
+                            1 => Slot::End,
+                            _ => rng.pick(&tree_ids).copied().map_or(Slot::End, Slot::Before),
+                        };
+                        let mv = match rng.usize(6) {
+                            0 => Move::Open,
+                            1 => Move::Continue,
+                            2 => Move::Tabs(slot),
+                            3 => Move::Pin(rng.usize(2) == 0),
+                            4 => Move::Shelf(slot),
+                            _ => Move::History,
+                        };
+                        b.place_tree(t, mv).unwrap();
+                    }
+                }
+                // 11: move_branch (attach / detach / reorder)
+                11 => {
+                    if let Some(&head) = rng.pick(&all_visits) {
+                        let to = match rng.usize(3) {
+                            0 => rng
+                                .pick(&opened)
+                                .copied()
+                                .map(MoveTo::Page)
+                                .unwrap_or(MoveTo::OwnTree(TabPlacement::End)),
+                            1 => rng
+                                .pick(&tree_ids)
+                                .copied()
+                                .map(MoveTo::Tree)
+                                .unwrap_or(MoveTo::OwnTree(TabPlacement::End)),
+                            _ => MoveTo::OwnTree(TabPlacement::End),
+                        };
+                        let _ = b.move_branch(head, to).unwrap();
+                    }
+                }
+                // 12: delete branch or history trees
+                12 => {
+                    if rng.usize(3) == 0 {
+                        let hist: Vec<TreeId> = trees
+                            .iter()
+                            .filter(|t| matches!(t.place(), crate::browser::Place::History { .. }))
+                            .map(|t| t.root)
+                            .collect();
+                        if let Some(&t) = rng.pick(&hist) {
+                            if let Some((id, del, _)) = b.delete_trees(&[t]).unwrap() {
+                                last_delete = Some((id, del));
+                            }
+                        }
+                    } else if let Some(&head) = rng.pick(&all_visits) {
+                        if let Some((id, del, _)) = b.delete_branch(head).unwrap() {
+                            last_delete = Some((id, del));
+                        }
+                    }
+                }
+                // 13: undo last delete (and remap pending put-away)
+                13 => {
+                    if let Some((id, del)) = last_delete.take() {
+                        let copies = b.undo_delete(id, &del).unwrap();
+                        if let Some(batch) = last_put_away.as_mut() {
+                            batch.remap(&copies);
+                        }
+                    }
+                }
+                // 14: bookmarks (add / toggle / remove)
+                14 => {
+                    let bms = b.bookmarks().unwrap();
+                    match rng.usize(3) {
+                        0 => {
+                            url_seq += 1;
+                            b.bookmark(
+                                &url(&format!("https://bm{session}.test/{url_seq}")),
+                                &format!("BM {url_seq}"),
+                            )
+                            .unwrap();
+                        }
+                        1 => {
+                            b.toggle_current_bookmark().unwrap();
+                        }
+                        _ => {
+                            if let Some(bm) = rng.pick(&bms) {
+                                b.remove_bookmark(bm.id).unwrap();
+                            }
+                        }
+                    }
+                }
+                // 15: decline suggestion + local scroll (verifies local writes don't break ledger)
+                15 => {
+                    if let Some(&t) = rng.pick(&tree_ids) {
+                        b.decline(&format!("tree {}", t.root()).parse().unwrap())
+                            .unwrap();
+                    }
+                    if let Some(doc) = nav.current.clone() {
+                        let _ = b.scroll_for_document(&nav, &doc, (rng.usize(2000)) as i64);
+                    }
+                }
+                // 16: batch take / ack / snapshot cycle
+                _ => {
+                    while let Some(out) = b.ledger_take_batch(&pass).unwrap() {
+                        let (_, _, _, _, assertions) = decode_outgoing(&out).unwrap();
+                        assert!(!assertions.is_empty());
+                        b.ledger_acked(&pass, out.seq).unwrap();
+                    }
+                    if rng.usize(3) == 0 {
+                        let snap_out = b.ledger_take_snapshot(&pass, false).unwrap();
+                        let (_, _, kind, _, _) = decode_outgoing(&snap_out).unwrap();
+                        assert_eq!(kind, OutKind::Snapshot);
+                        b.ledger_acked(&pass, snap_out.seq).unwrap();
+                    }
+                }
+            }
+
+            b.ledger_check().unwrap_or_else(|err| {
+                panic!(
+                    "ledger_check failed at session {session} op {total_ops} (kind {op}): {err:#}"
+                )
+            });
+            total_ops += 1;
+        }
+    }
+
+    assert_eq!(total_ops, 10_000);
+    for (op, count) in op_counts.iter().enumerate() {
+        assert!(*count > 0, "op {op} never ran");
+    }
+    let _ = HashSet::<VisitId>::new();
+}
+
+#[test]
+fn ledger_check_passes_after_schema_18_migration_and_catches_drift() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("forest.sqlite3");
+    let mut b = Browser::open(&path).unwrap();
+    let roots = b
+        .add_roots(&[
+            url("https://tab.test/"),
+            url("https://shelf.test/"),
+            url("https://hist.test/"),
+        ])
+        .unwrap();
+    let child = b
+        .queue_link(
+            roots[0],
+            url("https://queued.test/"),
+            SourceContext {
+                page_url: url("https://tab.test/"),
+                citation_url: Some(url("https://tab.test/#ref")),
+                link_text: "Link".to_owned(),
+                excerpt: "Quote".to_owned(),
+            },
+        )
+        .unwrap();
+    b.dismiss(child).unwrap();
+    b.rename_tree(TreeId(roots[1]), "Saved Tree").unwrap();
+    b.place_tree(TreeId(roots[1]), Move::Shelf(Slot::End))
+        .unwrap();
+    b.place_tree(TreeId(roots[2]), Move::History).unwrap();
+    b.bookmark(&url("https://bm.test/"), "Bookmark").unwrap();
+    b.decline(&format!("tree {}", roots[0]).parse().unwrap())
+        .unwrap();
+    b.connection
+        .execute(
+            "INSERT INTO visit_events(visit_id, kind, at) VALUES (?1, 'new', 1234)",
+            [roots[0].to_string()],
+        )
+        .unwrap();
+    crate::browser::places::legacy_18(&b.connection);
+    drop(b);
+
+    let b = Browser::open(&path).unwrap();
+    b.ledger_check().unwrap();
+
+    // Mutate a synced column with applying = 1 (bypassing capture) and verify ledger_check catches it.
+    b.connection
+        .execute("UPDATE sync_state SET applying = 1 WHERE singleton = 1", [])
+        .unwrap();
+    b.connection
+        .execute(
+            "UPDATE visits SET title = 'drifted' WHERE id = ?1",
+            [roots[0].to_string()],
+        )
+        .unwrap();
+    b.connection
+        .execute("UPDATE sync_state SET applying = 0 WHERE singleton = 1", [])
+        .unwrap();
+    assert!(b.ledger_check().is_err());
+}
