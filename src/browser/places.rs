@@ -647,8 +647,11 @@ pub(super) fn migrate_19(tx: &Transaction) -> Result<()> {
              next_seq     INTEGER NOT NULL DEFAULT 1,
              acked_seq    INTEGER NOT NULL DEFAULT 0,
              CHECK (enrolled = 0 OR bound_to IS NOT NULL)
-         );
-         CREATE TABLE tree_state_next (
+         );",
+    )?;
+    tx.execute_batch(super::ledger::SCHEMA_19_TABLES)?;
+    tx.execute_batch(
+        "CREATE TABLE tree_state_next (
              root_id       TEXT PRIMARY KEY NOT NULL REFERENCES visits(id),
              life          TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
              last_visit_id TEXT NOT NULL REFERENCES visits(id),
@@ -1285,6 +1288,7 @@ impl Browser {
 }
 #[cfg(test)]
 pub(super) fn legacy_18(c: &rusqlite::Connection) {
+    super::ledger::drop_for_legacy_18(c).unwrap();
     c.execute_batch(
         "DROP TRIGGER tree_state_validate_INSERT; DROP TRIGGER tree_state_validate_UPDATE;
          ALTER TABLE tree_state RENAME TO places_19;
@@ -1605,6 +1609,18 @@ mod tests {
         names
             .into_iter()
             .map(|name| {
+                if name == "sync_ledger" {
+                    let mut stmt = tx
+                        .prepare("SELECT * FROM sync_ledger ORDER BY entity, field")
+                        .unwrap();
+                    let cols = stmt.column_count();
+                    let values = stmt
+                        .query_map([], |r| (0..cols).map(|i| r.get(i)).collect())
+                        .unwrap()
+                        .collect::<rusqlite::Result<Vec<Vec<rusqlite::types::Value>>>>()
+                        .unwrap();
+                    return (name, values);
+                }
                 let mut rows = Rows::read(&tx, &name, "1").unwrap();
                 if normalize {
                     let integer =
