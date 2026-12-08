@@ -5,18 +5,158 @@ import org.junit.Test
 
 class BackDispatchTest {
     @Test
-    fun backClosesTheSheetBeforeSendingBackToTheDriver() {
-        val actions = mutableListOf<String>()
-        var sheetOpen = true
-        val dismiss = {
-            actions.add("dismiss sheet")
-            sheetOpen = false
-        }
-        val back: () -> Unit = { actions.add("send Back") }
+    fun backDismissesOpenSheetBeforeAnyNavigation() {
+        assertEquals(
+            BackAction.DismissSheet,
+            decideBack(
+                sheetOpen = true,
+                moving = false,
+                level = ZoomLevel.Page,
+                forestTab = ForestTab.Open,
+                hasShowing = true,
+                libraryFromStart = false,
+            ),
+        )
+        assertEquals(
+            BackAction.DismissSheet,
+            decideBack(
+                sheetOpen = true,
+                moving = true,
+                level = ZoomLevel.Islands,
+                forestTab = ForestTab.History,
+                hasShowing = false,
+                libraryFromStart = true,
+            ),
+        )
+    }
 
-        dispatchBack(sheetOpen, dismiss, back)
-        assertEquals(listOf("dismiss sheet"), actions)
-        dispatchBack(sheetOpen, dismiss, back)
-        assertEquals(listOf("dismiss sheet", "send Back"), actions)
+    @Test
+    fun backFromLibraryReturnsToStartWhenEnteredFromStartWithoutOpenTrees() {
+        assertEquals(
+            BackAction.ReturnToStart,
+            decideBack(
+                sheetOpen = false,
+                moving = false,
+                level = ZoomLevel.Islands,
+                forestTab = ForestTab.History,
+                hasShowing = false,
+                libraryFromStart = true,
+            ),
+        )
+        assertEquals(
+            BackAction.ReturnToStart,
+            decideBack(
+                sheetOpen = false,
+                moving = false,
+                level = ZoomLevel.Islands,
+                forestTab = ForestTab.Shelf,
+                hasShowing = false,
+                libraryFromStart = true,
+            ),
+        )
+    }
+
+    @Test
+    fun backFromLibraryReturnsToOpenTabWhenOpenTreesExistOrNotFromStart() {
+        assertEquals(
+            BackAction.ReturnToOpen,
+            decideBack(
+                sheetOpen = false,
+                moving = false,
+                level = ZoomLevel.Islands,
+                forestTab = ForestTab.History,
+                hasShowing = true,
+                libraryFromStart = false,
+            ),
+        )
+        assertEquals(
+            BackAction.ReturnToOpen,
+            decideBack(
+                sheetOpen = false,
+                moving = false,
+                level = ZoomLevel.Islands,
+                forestTab = ForestTab.Shelf,
+                hasShowing = false,
+                libraryFromStart = false,
+            ),
+        )
+    }
+
+    @Test
+    fun backFromEmptyOpenIslandsReturnsToStartScreen() {
+        assertEquals(
+            BackAction.ReturnToStart,
+            decideBack(
+                sheetOpen = false,
+                moving = false,
+                level = ZoomLevel.Islands,
+                forestTab = ForestTab.Open,
+                hasShowing = false,
+                libraryFromStart = false,
+            ),
+        )
+        assertEquals(
+            BackAction.None,
+            decideBack(
+                sheetOpen = false,
+                moving = false,
+                level = ZoomLevel.Islands,
+                forestTab = ForestTab.Open,
+                hasShowing = true,
+                libraryFromStart = false,
+            ),
+        )
+    }
+
+    @Test
+    fun backExitsFlowToPageAndNavigatesWebViewHistoryOnPage() {
+        assertEquals(
+            BackAction.ZoomToPage,
+            decideBack(
+                sheetOpen = false,
+                moving = false,
+                level = ZoomLevel.Flow,
+                forestTab = ForestTab.Open,
+                hasShowing = true,
+                libraryFromStart = false,
+            ),
+        )
+        assertEquals(
+            BackAction.PageBack,
+            decideBack(
+                sheetOpen = false,
+                moving = false,
+                level = ZoomLevel.Page,
+                forestTab = ForestTab.Open,
+                hasShowing = true,
+                libraryFromStart = false,
+            ),
+        )
+        assertEquals(
+            BackAction.None,
+            decideBack(
+                sheetOpen = false,
+                moving = false,
+                level = ZoomLevel.Page,
+                forestTab = ForestTab.Open,
+                hasShowing = false,
+                libraryFromStart = false,
+            ),
+        )
+    }
+
+    @Test
+    fun backIsIgnoredWhileZoomAnimationIsRunning() {
+        assertEquals(
+            BackAction.None,
+            decideBack(
+                sheetOpen = false,
+                moving = true,
+                level = ZoomLevel.Flow,
+                forestTab = ForestTab.Open,
+                hasShowing = true,
+                libraryFromStart = false,
+            ),
+        )
     }
 }

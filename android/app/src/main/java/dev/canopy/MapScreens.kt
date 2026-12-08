@@ -5,6 +5,7 @@ import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +38,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -93,6 +97,7 @@ internal fun FlowBoard(
     pictures: MapPictures,
     onPan: (Offset) -> Unit,
     open: (PageId) -> Unit,
+    onCardActions: (PageId) -> Unit,
     modifier: Modifier = Modifier,
     cardModifier: (FlowCard) -> Modifier = { Modifier },
 ) {
@@ -144,13 +149,21 @@ internal fun FlowBoard(
                 )
             }
             Surface(
-                onClick = { open(card.visit) },
                 modifier = Modifier.offset(top.x.dp, top.y.dp).size(width, height + 22.dp).then(cardModifier(card)),
                 color = if (card.onPath) colors.primaryContainer else colors.surfaceContainerHigh,
                 shape = RoundedCornerShape(9.dp),
                 border = if (card.here) androidx.compose.foundation.BorderStroke(2.dp, colors.primary) else null,
             ) {
-                Column {
+                Column(
+                    Modifier.fillMaxSize()
+                        .combinedClickable(
+                            onClick = { open(card.visit) },
+                            onLongClick = { onCardActions(card.visit) },
+                        )
+                        .semantics {
+                            customActions = listOf(CustomAccessibilityAction("More actions") { onCardActions(card.visit); true })
+                        },
+                ) {
                     Box(Modifier.fillMaxWidth().height(height), contentAlignment = Alignment.Center) {
                         val picture = pictures.page(card.visit)
                         if (picture != null) {
@@ -185,6 +198,7 @@ internal fun IslandsBoard(
     pictures: MapPictures,
     onPan: (Float) -> Unit,
     open: (TreeId) -> Unit,
+    onTreeActions: (TreeId) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val width = (room.width / if (room.width >= 380.0) 3 else 2).toFloat().coerceAtMost(146f)
@@ -197,9 +211,13 @@ internal fun IslandsBoard(
     }) {
         for (island in layout.islands) key(island.tree) {
             val origin = island.center.offset() + Offset(-width / 2f, pan - 52f)
-            IslandCard(island, pictures, Modifier.offset(origin.x.dp, origin.y.dp).size(width.dp, 140.dp)) {
-                open(island.tree)
-            }
+            IslandCard(
+                island = island,
+                pictures = pictures,
+                modifier = Modifier.offset(origin.x.dp, origin.y.dp).size(width.dp, 140.dp),
+                open = { open(island.tree) },
+                onActions = { onTreeActions(island.tree) },
+            )
         }
         if (layout.islands.isEmpty()) {
             Text("No open trees", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -208,15 +226,27 @@ internal fun IslandsBoard(
 }
 
 @Composable
-private fun IslandCard(island: Island, pictures: MapPictures, modifier: Modifier, open: () -> Unit) {
+private fun IslandCard(
+    island: Island,
+    pictures: MapPictures,
+    modifier: Modifier,
+    open: () -> Unit,
+    onActions: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     Surface(
-        onClick = open,
         modifier = modifier.padding(horizontal = 4.dp),
         shape = RoundedCornerShape(18.dp),
         color = if (island.here) colors.primaryContainer else colors.surfaceContainerLow,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            Modifier.fillMaxSize()
+                .combinedClickable(onClick = open, onLongClick = onActions)
+                .semantics {
+                    customActions = listOf(CustomAccessibilityAction("More actions") { onActions(); true })
+                },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             Box(Modifier.fillMaxWidth().height(102.dp), contentAlignment = Alignment.Center) {
                 Canvas(Modifier.fillMaxSize()) {
                     drawCircle(colors.outlineVariant, radius = 40.dp.toPx(), style = Stroke(1.dp.toPx()))

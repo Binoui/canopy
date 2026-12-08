@@ -6,12 +6,14 @@ import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,13 +33,14 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -48,6 +51,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,17 +60,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -77,16 +83,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import uniffi.canopy_android.MapRoom
-import uniffi.canopy_android.TreeId
 import kotlinx.coroutines.launch
+import uniffi.canopy_android.ActionSheet
 import uniffi.canopy_android.AddressScope
 import uniffi.canopy_android.BrowserInput
 import uniffi.canopy_android.ChromeEffect
+import uniffi.canopy_android.LibraryPlace
+import uniffi.canopy_android.LibraryQuery
+import uniffi.canopy_android.LibraryRow
 import uniffi.canopy_android.LinkOffer
+import uniffi.canopy_android.MapRoom
 import uniffi.canopy_android.PageId
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
+import uniffi.canopy_android.Subject
+import uniffi.canopy_android.TreeAct
+import uniffi.canopy_android.TreeId
+
+private const val LIBRARY_PAGE_SIZE = 50
 
 private val CanopyGreen = Color(0xFF2F9E5F)
 private val LightColors = lightColorScheme(
@@ -109,10 +123,36 @@ private val DarkColors = darkColorScheme(
 private sealed interface ChromeSheet {
     data class Address(val url: String, val newTreeOnly: Boolean = false) : ChromeSheet
     data class Link(val offer: LinkOffer) : ChromeSheet
+    data class Actions(val sheet: ActionSheet) : ChromeSheet
+    data class Rename(val tree: TreeId, val initialName: String) : ChromeSheet
+    data object Queue : ChromeSheet
 }
 
-internal fun dispatchBack(sheetOpen: Boolean, dismissSheet: () -> Unit, back: () -> Unit) {
-    if (sheetOpen) dismissSheet() else back()
+internal enum class BackAction {
+    DismissSheet,
+    ReturnToStart,
+    ReturnToOpen,
+    ZoomToPage,
+    PageBack,
+    None,
+}
+
+internal fun decideBack(
+    sheetOpen: Boolean,
+    moving: Boolean,
+    level: ZoomLevel,
+    forestTab: ForestTab,
+    hasShowing: Boolean,
+    libraryFromStart: Boolean,
+): BackAction = when {
+    sheetOpen -> BackAction.DismissSheet
+    moving -> BackAction.None
+    level == ZoomLevel.Islands && forestTab != ForestTab.Open ->
+        if (!hasShowing && libraryFromStart) BackAction.ReturnToStart else BackAction.ReturnToOpen
+    level == ZoomLevel.Islands && !hasShowing -> BackAction.ReturnToStart
+    level == ZoomLevel.Flow -> BackAction.ZoomToPage
+    level == ZoomLevel.Page && hasShowing -> BackAction.PageBack
+    else -> BackAction.None
 }
 
 private data class IslandSelection(val tree: TreeId, val entering: Boolean = true)
@@ -122,11 +162,17 @@ private data class OpeningPage(val target: PageId, val from: Showing?)
 internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch: (PinchZoom?) -> Unit) {
     val frame by browser.frame.collectAsState()
     val error by browser.error.collectAsState()
-    val trees by browser.trees.collectAsState()
+    val panel by browser.panel.collectAsState()
     val showing = frame?.showing
     val maps by browser.maps.collectAsState()
     var level by rememberSaveable { mutableStateOf(ZoomLevel.Page) }
+    var forestTab by rememberSaveable { mutableStateOf(ForestTab.Open) }
     var list by rememberSaveable { mutableStateOf(false) }
+    var shelfQuery by rememberSaveable { mutableStateOf("") }
+    var historyQuery by rememberSaveable { mutableStateOf("") }
+    var shelfLimit by rememberSaveable { mutableIntStateOf(LIBRARY_PAGE_SIZE) }
+    var historyLimit by rememberSaveable { mutableIntStateOf(LIBRARY_PAGE_SIZE) }
+    var libraryFromStart by rememberSaveable { mutableStateOf(false) }
     var selection by remember { mutableStateOf<IslandSelection?>(null) }
     var openingPage by remember { mutableStateOf<OpeningPage?>(null) }
     var islandPan by remember { mutableStateOf(0f) }
@@ -138,8 +184,19 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
     val scene = motion.scene
     val moving = scene != null
 
-    LaunchedEffect(level, list, frame?.revision) {
-        if (level == ZoomLevel.Islands && list) browser.readTrees()
+    val activePanel: Panel? = when {
+        sheet is ChromeSheet.Queue -> Panel.Queue
+        level == ZoomLevel.Islands && forestTab == ForestTab.Open && list -> Panel.Trees
+        level == ZoomLevel.Islands && forestTab == ForestTab.Shelf ->
+            Panel.Library(LibraryQuery(LibraryPlace.SHELF, shelfQuery, shelfLimit.toUInt()))
+        level == ZoomLevel.Islands && forestTab == ForestTab.History ->
+            Panel.Library(LibraryQuery(LibraryPlace.HISTORY, historyQuery, historyLimit.toUInt()))
+        else -> null
+    }
+
+    LaunchedEffect(activePanel, frame?.revision) {
+        if (activePanel != null) browser.readPanel(activePanel)
+        else browser.clearPanel()
     }
 
     LaunchedEffect(error) {
@@ -160,6 +217,16 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                 }
             }
             showing != opening.from && showing?.status is Status.Failed -> openingPage = null
+        }
+    }
+
+    LaunchedEffect(level, showing, selection, moving) {
+        if (moving) return@LaunchedEffect
+        val selected = selection
+        if (selected != null && !selected.entering && showing?.tree?.id != selected.tree) {
+            selection = null
+        } else if (level == ZoomLevel.Flow && showing == null && selection == null) {
+            level = ZoomLevel.Page
         }
     }
 
@@ -215,10 +282,12 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                     else done(target)
                 }
 
+                val pinchDisabled = sheet != null ||
+                    (level == ZoomLevel.Islands && (forestTab != ForestTab.Open || list))
                 val currentGestures = rememberUpdatedState(ZoomGestures(
                     level = level,
                     start = { at ->
-                        if (sheet != null || selection?.entering == true || motion.scene != null ||
+                        if (pinchDisabled || selection?.entering == true || motion.scene != null ||
                             !freeze(captureLive = level == ZoomLevel.Page)
                         ) false
                         else {
@@ -239,7 +308,11 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                     pinch(PinchZoom({ currentGestures.value }, browser::pageAtMinimumScale) { touchSlop.value })
                     onDispose { pinch(null) }
                 }
-                val showIslands = rememberUpdatedState { goTo(ZoomLevel.Islands) }
+                val showIslands = rememberUpdatedState {
+                    forestTab = ForestTab.Open
+                    libraryFromStart = false
+                    goTo(ZoomLevel.Islands)
+                }
                 LaunchedEffect(browser) {
                     browser.chrome.collect { effect ->
                         when (effect) {
@@ -248,11 +321,40 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                                     sheet = ChromeSheet.Link(effect.offer)
                                 }
                             }
-                            is ChromeEffect.Queued -> {
+                            is ChromeEffect.Undoable -> {
                                 snackbar.currentSnackbarData?.dismiss()
+                                val undo = effect.undo
                                 launch {
-                                    val result = snackbar.showSnackbar("Saved for later", "Undo", duration = SnackbarDuration.Long)
-                                    if (result == SnackbarResult.ActionPerformed) browser.send(BrowserInput.UndoLater(effect.page))
+                                    val result = snackbar.showSnackbar(
+                                        undo.message,
+                                        actionLabel = "Undo",
+                                        duration = SnackbarDuration.Long,
+                                    )
+                                    when (result) {
+                                        SnackbarResult.ActionPerformed -> browser.send(BrowserInput.Undo(undo.token))
+                                        SnackbarResult.Dismissed -> browser.send(BrowserInput.ForgetUndo(undo.token))
+                                    }
+                                }
+                            }
+                            is ChromeEffect.Actions -> {
+                                if (motion.scene == null) {
+                                    sheet = ChromeSheet.Actions(effect.sheet)
+                                }
+                            }
+                            is ChromeEffect.Reading -> {
+                                sheet = null
+                                val zoomingIntoIsland = selection?.entering == true
+                                if (!zoomingIntoIsland) {
+                                    selection = null
+                                    forestTab = ForestTab.Open
+                                    libraryFromStart = false
+                                    val currentShowing = browser.frame.value?.showing
+                                    if (motion.scene == null && level != ZoomLevel.Page) {
+                                        level = ZoomLevel.Page
+                                    }
+                                    if (currentShowing?.page?.id != effect.page || currentShowing.status != Status.Ready) {
+                                        openingPage = OpeningPage(effect.page, currentShowing)
+                                    }
                                 }
                             }
                             ChromeEffect.LaterRefused -> {
@@ -263,17 +365,33 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                         }
                     }
                 }
-                BackHandler(enabled = sheet != null || moving || level == ZoomLevel.Flow || (level == ZoomLevel.Page && showing != null)) {
-                    dispatchBack(sheet != null, dismiss) {
-                        if (!moving) {
-                            if (level == ZoomLevel.Flow) goTo(ZoomLevel.Page)
-                            else {
-                                openingPage = null
-                                browser.back()
-                            }
+
+                val backAction = decideBack(
+                    sheetOpen = sheet != null,
+                    moving = moving,
+                    level = level,
+                    forestTab = forestTab,
+                    hasShowing = showing != null,
+                    libraryFromStart = libraryFromStart,
+                )
+                BackHandler(enabled = moving || backAction != BackAction.None) {
+                    when (backAction) {
+                        BackAction.DismissSheet -> dismiss()
+                        BackAction.ReturnToStart -> {
+                            libraryFromStart = false
+                            forestTab = ForestTab.Open
+                            level = ZoomLevel.Page
                         }
+                        BackAction.ReturnToOpen -> forestTab = ForestTab.Open
+                        BackAction.ZoomToPage -> goTo(ZoomLevel.Page)
+                        BackAction.PageBack -> {
+                            openingPage = null
+                            browser.back()
+                        }
+                        BackAction.None -> Unit
                     }
                 }
+
                 LaunchedEffect(selection, flow) {
                     val pending = selection
                     if (pending?.entering == true && flow?.tree == pending.tree && here != null) {
@@ -286,9 +404,24 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                         if (tree == showing?.tree?.id) goTo(ZoomLevel.Flow)
                         else {
                             selection = IslandSelection(tree)
-                            browser.send(BrowserInput.OpenTree(tree))
+                            browser.send(BrowserInput.OpenTree(tree, null))
                         }
                     }
+                }
+                val openLibraryRow: (LibraryRow) -> Unit = { row ->
+                    if (!moving) {
+                        selection = null
+                        browser.send(BrowserInput.OpenTree(row.tree.id, row.hit?.id))
+                    }
+                }
+                val showTreeActions: (TreeId) -> Unit = { tree ->
+                    if (!moving) browser.send(BrowserInput.ShowActions(Subject.Tree(tree)))
+                }
+                val showPageActions: (PageId) -> Unit = { page ->
+                    if (!moving) browser.send(BrowserInput.ShowActions(Subject.Page(page)))
+                }
+                val openQueue: () -> Unit = {
+                    if (!moving) sheet = ChromeSheet.Queue
                 }
 
                 Column(Modifier.fillMaxSize()) {
@@ -303,15 +436,57 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                         )
                         val forest = scene?.islands ?: islands
                         if (scene != null || level == ZoomLevel.Islands) {
-                            if (list && scene == null) {
-                                Box(Modifier.fillMaxSize().padding(top = MapHeaderHeight)) {
-                                    TreesScreen(trees, browser.pictures, openTree)
+                            when {
+                                scene == null && forestTab == ForestTab.Shelf -> Box(
+                                    Modifier.fillMaxSize().padding(top = MapHeaderHeight),
+                                ) {
+                                    LibraryScreen(
+                                        library = (panel as? PanelData.Library)?.library?.takeIf { it.place == LibraryPlace.SHELF },
+                                        query = shelfQuery,
+                                        pictures = browser.pictures,
+                                        onQueryChange = {
+                                            shelfQuery = it
+                                            shelfLimit = LIBRARY_PAGE_SIZE
+                                        },
+                                        onMore = { shelfLimit += LIBRARY_PAGE_SIZE },
+                                        onOpen = openLibraryRow,
+                                        onActions = { showTreeActions(it.tree.id) },
+                                    )
                                 }
-                            } else if (forest != null) {
-                                IslandsBoard(
-                                    forest, room, scene?.islandPan ?: islandPan.coerceIn(-islandLimit, 0f), browser.pictures,
+                                scene == null && forestTab == ForestTab.History -> Box(
+                                    Modifier.fillMaxSize().padding(top = MapHeaderHeight),
+                                ) {
+                                    LibraryScreen(
+                                        library = (panel as? PanelData.Library)?.library?.takeIf { it.place == LibraryPlace.HISTORY },
+                                        query = historyQuery,
+                                        pictures = browser.pictures,
+                                        onQueryChange = {
+                                            historyQuery = it
+                                            historyLimit = LIBRARY_PAGE_SIZE
+                                        },
+                                        onMore = { historyLimit += LIBRARY_PAGE_SIZE },
+                                        onOpen = openLibraryRow,
+                                        onActions = { showTreeActions(it.tree.id) },
+                                    )
+                                }
+                                scene == null && list -> Box(
+                                    Modifier.fillMaxSize().padding(top = MapHeaderHeight),
+                                ) {
+                                    TreesScreen(
+                                        trees = (panel as? PanelData.Trees)?.trees,
+                                        pictures = browser.pictures,
+                                        open = openTree,
+                                        onActions = showTreeActions,
+                                    )
+                                }
+                                forest != null -> IslandsBoard(
+                                    layout = forest,
+                                    room = room,
+                                    pan = scene?.islandPan ?: islandPan.coerceIn(-islandLimit, 0f),
+                                    pictures = browser.pictures,
                                     onPan = { dy -> if (!moving) islandPan = (islandPan + dy).coerceIn(-islandLimit, 0f) },
                                     open = openTree,
+                                    onTreeActions = showTreeActions,
                                     modifier = if (scene == null) Modifier.padding(top = MapHeaderHeight).clipToBounds()
                                     else Modifier.islandsZoom(motion, scene).clearAndSetSemantics {}.padding(top = MapHeaderHeight),
                                 )
@@ -323,7 +498,9 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                                 CircularProgressIndicator(Modifier.align(Alignment.Center))
                             } else {
                                 FlowBoard(
-                                    board, scene?.flowPan ?: board.clamp(flowPan), browser.pictures,
+                                    placement = board,
+                                    pan = scene?.flowPan ?: board.clamp(flowPan),
+                                    pictures = browser.pictures,
                                     onPan = { if (!moving) flowPan = board.clamp(flowPan + it) },
                                     open = { page ->
                                         goTo(ZoomLevel.Page, page) {
@@ -333,6 +510,7 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                                             browser.send(BrowserInput.OpenPage(page))
                                         }
                                     },
+                                    onCardActions = showPageActions,
                                     modifier = if (scene == null) Modifier.padding(top = MapHeaderHeight).clipToBounds()
                                     else Modifier.flowZoom(motion, scene).clearAndSetSemantics {}.padding(top = MapHeaderHeight),
                                     cardModifier = { card ->
@@ -364,17 +542,30 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                             }
                         }
                         if (scene != null || level == ZoomLevel.Flow) {
+                            val flowTree = selectedTree ?: showing?.tree?.id
                             val title = if (selectedTree == null) showing?.tree?.name else {
                                 forest?.islands?.firstOrNull { it.tree == selectedTree }?.title
                             }
+                            val flowWaiting = showing
+                                ?.takeIf { selectedTree == null || it.tree?.id == selectedTree }
+                                ?.next
+                                ?.waiting
+                                ?.toInt()
+                                ?: 0
                             MapHeader(
-                                title ?: "Flow map",
+                                title = title ?: "Flow map",
+                                waiting = flowWaiting,
+                                onWaiting = openQueue,
+                                onActions = flowTree?.let { tree -> { showTreeActions(tree) } },
                                 modifier = if (scene != null) Modifier.zoomChrome(motion, ZoomLevel.Flow).clearAndSetSemantics {} else Modifier,
                             )
                         }
                         if (scene != null || level == ZoomLevel.Islands) {
-                            MapHeader(
-                                "Trees", list, toggle = { if (!moving) list = it },
+                            ForestHeader(
+                                tab = forestTab,
+                                openAsList = list,
+                                onTab = { nextTab -> if (!moving) forestTab = nextTab },
+                                onToggleOpenList = { nextList -> if (!moving) list = nextList },
                                 modifier = if (scene != null) Modifier.zoomChrome(motion, ZoomLevel.Islands).clearAndSetSemantics {} else Modifier,
                             )
                         }
@@ -384,7 +575,19 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                                     CircularProgressIndicator(Modifier.align(Alignment.Center), color = CanopyGreen)
                                 }
                                 frame == null -> Text(error.orEmpty(), Modifier.align(Alignment.Center).padding(24.dp))
-                                else -> StartScreen { browser.send(BrowserInput.Address(it, AddressScope.NEW_TREE)) }
+                                else -> StartScreen(
+                                    open = { browser.send(BrowserInput.Address(it, AddressScope.NEW_TREE)) },
+                                    onOpenShelf = {
+                                        libraryFromStart = true
+                                        forestTab = ForestTab.Shelf
+                                        level = ZoomLevel.Islands
+                                    },
+                                    onOpenHistory = {
+                                        libraryFromStart = true
+                                        forestTab = ForestTab.History
+                                        level = ZoomLevel.Islands
+                                    },
+                                )
                             }
                         }
                         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
@@ -399,11 +602,15 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                             for (barLevel in ZoomLevel.entries) {
                                 if (moving || level == barLevel) {
                                     BrowserBar(
-                                        barLevel,
-                                        showing?.takeIf { barLevel != ZoomLevel.Flow || selectedTree == null || it.tree?.id == selectedTree },
-                                        browser.pictures,
+                                        level = barLevel,
+                                        showing = showing?.takeIf { barLevel != ZoomLevel.Flow || selectedTree == null || it.tree?.id == selectedTree },
+                                        pictures = browser.pictures,
                                         chipHeight = chipHeight,
                                         zoomOut = {
+                                            if (level == ZoomLevel.Flow) {
+                                                forestTab = ForestTab.Open
+                                                libraryFromStart = false
+                                            }
                                             goTo(if (level == ZoomLevel.Page) ZoomLevel.Flow else ZoomLevel.Islands)
                                         },
                                         edit = {
@@ -426,6 +633,7 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                                                 browser.send(BrowserInput.Next(page))
                                             }
                                         },
+                                        openQueue = openQueue,
                                         modifier = if (moving) Modifier.zoomChrome(motion, barLevel).clearAndSetSemantics {} else Modifier,
                                     )
                                 }
@@ -433,27 +641,71 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                         }
                     }
                 }
+                when (val openSheet = sheet) {
+                    is ChromeSheet.Address -> AddressSheet(openSheet.url, openSheet.newTreeOnly, dismiss) { text, scope ->
+                        dismiss()
+                        selection = null
+                        openingPage = null
+                        forestTab = ForestTab.Open
+                        libraryFromStart = false
+                        level = ZoomLevel.Page
+                        browser.send(BrowserInput.Address(text, scope))
+                    }
+                    is ChromeSheet.Link -> LinkSheet(openSheet.offer, browser.pictures, dismiss) {
+                        browser.send(BrowserInput.ChooseLink(openSheet.offer.id, it))
+                    }
+                    is ChromeSheet.Actions -> ActionSheetView(
+                        sheet = openSheet.sheet,
+                        pictures = browser.pictures,
+                        dismiss = dismiss,
+                        onPageAct = { page, act ->
+                            dismiss()
+                            browser.send(dispatchPageAction(page, act))
+                        },
+                        onTreeAct = { tree, act ->
+                            when (val outcome = dispatchTreeAction(tree, act)) {
+                                is TreeActionOutcome.OpenRename -> sheet = ChromeSheet.Rename(outcome.tree, outcome.initialName)
+                                is TreeActionOutcome.Send -> {
+                                    dismiss()
+                                    browser.send(outcome.input)
+                                }
+                            }
+                        },
+                    )
+                    is ChromeSheet.Rename -> RenameDialog(
+                        initialName = openSheet.initialName,
+                        dismiss = dismiss,
+                        onSave = { name ->
+                            dismiss()
+                            browser.send(BrowserInput.TreeAct(openSheet.tree, TreeAct.Rename(name)))
+                        },
+                    )
+                    ChromeSheet.Queue -> QueueSheet(
+                        queue = (panel as? PanelData.Queue)?.queue,
+                        pictures = browser.pictures,
+                        dismiss = dismiss,
+                        onOpen = { page ->
+                            dismiss()
+                            goTo(ZoomLevel.Page, page) {
+                                if (showing?.page?.id != page || showing.status != Status.Ready) {
+                                    openingPage = OpeningPage(page, showing)
+                                }
+                                browser.send(BrowserInput.OpenPage(page))
+                            }
+                        },
+                        onQuick = { page, act ->
+                            browser.send(BrowserInput.PageAct(page, act))
+                        },
+                    )
+                    null -> Unit
+                }
             }
-        }
-
-        when (val openSheet = sheet) {
-            is ChromeSheet.Address -> AddressSheet(openSheet.url, openSheet.newTreeOnly, dismiss) { text, scope ->
-                dismiss()
-                selection = null
-                openingPage = null
-                level = ZoomLevel.Page
-                browser.send(BrowserInput.Address(text, scope))
-            }
-            is ChromeSheet.Link -> LinkSheet(openSheet.offer, browser.pictures, dismiss) {
-                browser.send(BrowserInput.ChooseLink(openSheet.offer.id, it))
-            }
-            null -> Unit
         }
     }
 }
 
 @Composable
-private fun StartScreen(open: (String) -> Unit) {
+private fun StartScreen(open: (String) -> Unit, onOpenShelf: () -> Unit, onOpenHistory: () -> Unit) {
     var address by rememberSaveable { mutableStateOf("") }
     val keyboard = LocalSoftwareKeyboardController.current
     val submit = {
@@ -486,6 +738,17 @@ private fun StartScreen(open: (String) -> Unit) {
             Button(onClick = submit, enabled = address.isNotBlank(), modifier = Modifier.align(Alignment.End)) {
                 Text("Go")
             }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(onClick = onOpenShelf, modifier = Modifier.weight(1f)) {
+                    Text("Shelf")
+                }
+                OutlinedButton(onClick = onOpenHistory, modifier = Modifier.weight(1f)) {
+                    Text("History")
+                }
+            }
         }
     }
 }
@@ -493,31 +756,48 @@ private fun StartScreen(open: (String) -> Unit) {
 @Composable
 private fun MapHeader(
     title: String,
-    list: Boolean = false,
-    toggle: ((Boolean) -> Unit)? = null,
+    waiting: Int = 0,
+    onWaiting: (() -> Unit)? = null,
+    onActions: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val colors = MaterialTheme.colorScheme
     Row(
-        modifier.fillMaxWidth().height(MapHeaderHeight).padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier.fillMaxWidth().height(MapHeaderHeight).padding(start = 16.dp, end = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            title,
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
-        if (toggle != null) {
-            SingleChoiceSegmentedButtonRow {
-                SegmentedButton(
-                    selected = !list, onClick = { toggle(false) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                    label = { Text("Map") },
-                )
-                SegmentedButton(
-                    selected = list, onClick = { toggle(true) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                    label = { Text("List") },
-                )
+        if (waiting > 0 && onWaiting != null) {
+            Surface(
+                onClick = onWaiting,
+                modifier = Modifier.heightIn(min = 48.dp),
+                color = colors.primaryContainer,
+                contentColor = colors.onPrimaryContainer,
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                    Text("Waiting · $waiting", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+        if (onActions != null) {
+            Surface(
+                onClick = onActions,
+                modifier = Modifier.size(48.dp).semantics { contentDescription = "Tree actions" },
+                color = Color.Transparent,
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text("⋯", style = MaterialTheme.typography.titleLarge)
+                }
             }
         }
     }
@@ -533,6 +813,7 @@ private fun BrowserBar(
     edit: () -> Unit,
     newTree: () -> Unit,
     openNext: (PageId) -> Unit,
+    openQueue: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -590,14 +871,21 @@ private fun BrowserBar(
                     BarChip("New tree", newTree) { Text("+", style = MaterialTheme.typography.headlineSmall) }
                 } else showing?.next?.let { next ->
                     Surface(
-                        onClick = { openNext(next.page.id) },
                         modifier = Modifier.widthIn(max = 152.dp).height(chipHeight),
                         color = colors.primaryContainer,
                         contentColor = colors.onPrimaryContainer,
                         shape = RoundedCornerShape(18.dp),
                     ) {
                         Row(
-                            Modifier.padding(horizontal = 10.dp),
+                            Modifier.fillMaxHeight()
+                                .combinedClickable(
+                                    onClick = { openNext(next.page.id) },
+                                    onLongClick = openQueue,
+                                )
+                                .semantics {
+                                    customActions = listOf(CustomAccessibilityAction("Show waiting queue") { openQueue(); true })
+                                }
+                                .padding(horizontal = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {

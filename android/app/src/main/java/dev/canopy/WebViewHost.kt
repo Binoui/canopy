@@ -91,6 +91,7 @@ internal class WebViewHost(
                 }
             }
             is EngineEffect.ScrollTo -> views[effect.view]?.scrollTo(effect.y)
+            is EngineEffect.ForgetPages -> pictures.removePages(effect.pages)
         }
     }
 

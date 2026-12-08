@@ -1,5 +1,7 @@
 package dev.canopy
 
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -17,6 +19,7 @@ class BrowserControllerTest {
         val resumeFinished = CompletableDeferred<Unit>()
         val allReceived = CompletableDeferred<List<BrowserInput>>()
         val inputs = listOf(
+            BrowserInput.LocalZone(localZone(ZoneId.of("UTC"), Instant.parse("2026-04-01T12:00:00Z"))),
             BrowserInput.Resume,
             BrowserInput.Address("example.org", AddressScope.NEW_TREE),
             BrowserInput.DetachHost,

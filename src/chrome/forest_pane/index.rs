@@ -4,7 +4,7 @@ use super::super::{
 };
 use crate::{
     browser::{Place, TreeId, VisitId},
-    forest::{ForestProjection, TreeSummary},
+    forest::{find::TreeText, ForestProjection, TreeSummary},
 };
 use std::{cell::OnceCell, collections::HashMap, rc::Rc};
 
@@ -13,11 +13,10 @@ pub(super) struct Index {
     pub history: Vec<Entry>,
 }
 pub(super) struct Facts {
-    title: String,
+    text: TreeText,
     day: Option<Rc<Civil>>,
     pub sites: Vec<Site>,
     pages: OnceCell<Vec<VisitId>>,
-    titles: OnceCell<Vec<String>>,
 }
 impl Facts {
     pub fn pages(&self, tree: TreeId, forest: &ForestProjection) -> &[VisitId] {
@@ -42,7 +41,7 @@ impl Facts {
             _ => None,
         };
         Self {
-            title: tree.title.to_lowercase(),
+            text: TreeText::new(forest, tree),
             day: at.map(|at| {
                 days.entry(at.div_euclid(1000))
                     .or_insert_with(|| Rc::new(calendar.civil(at)))
@@ -50,7 +49,6 @@ impl Facts {
             }),
             sites: tree_card::sites(forest, tree),
             pages: OnceCell::new(),
-            titles: OnceCell::new(),
         }
     }
 }
@@ -77,24 +75,9 @@ impl Index {
         Self { facts, history }
     }
     pub fn admits(&self, tree: TreeId, key: &str) -> bool {
-        let f = &self.facts[&tree];
-        key.is_empty() || f.title.contains(key) || f.sites.iter().any(|s| s.host.contains(key))
+        self.facts[&tree].text.admits(key)
     }
     pub fn page_hit(&self, tree: TreeId, key: &str, forest: &ForestProjection) -> Option<VisitId> {
-        if key.is_empty() {
-            return None;
-        }
-        let f = &self.facts[&tree];
-        let pages = f.pages(tree, forest);
-        let titles = f.titles.get_or_init(|| {
-            pages
-                .iter()
-                .map(|&id| forest.visit(id).unwrap().title.to_lowercase())
-                .collect()
-        });
-        titles
-            .iter()
-            .position(|title| title.contains(key))
-            .map(|i| pages[i])
+        self.facts[&tree].text.page_hit(key, tree, forest)
     }
 }

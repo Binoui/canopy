@@ -13,7 +13,10 @@ use std::{
 use canopy::{browser::Browser, views};
 use url::Url;
 
+mod lifecycle;
 mod maps;
+
+pub use lifecycle::*;
 
 uniffi::setup_scaffolding!();
 
@@ -173,6 +176,27 @@ pub enum BrowserInput {
     },
     OpenTree {
         tree: TreeId,
+        page: Option<PageId>,
+    },
+    PageAct {
+        page: PageId,
+        act: PageAct,
+    },
+    TreeAct {
+        tree: TreeId,
+        act: TreeAct,
+    },
+    Undo {
+        token: UndoToken,
+    },
+    ForgetUndo {
+        token: UndoToken,
+    },
+    ShowActions {
+        subject: Subject,
+    },
+    LocalZone {
+        zone: LocalZone,
     },
     /// System Back, with the view shown when it was pressed and that view's list.
     Back {
@@ -187,9 +211,6 @@ pub enum BrowserInput {
     ChooseLink {
         offer: u64,
         choice: LinkChoice,
-    },
-    UndoLater {
-        page: PageId,
     },
     Observe {
         view: ViewKey,
@@ -302,6 +323,9 @@ pub enum EngineEffect {
         view: ViewKey,
         y: i64,
     },
+    ForgetPages {
+        pages: Vec<PageId>,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
@@ -313,7 +337,9 @@ pub enum Operation {
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
 pub enum ChromeEffect {
     LinkSheet { offer: LinkOffer },
-    Queued { page: PageId },
+    Undoable { undo: Undo },
+    Actions { sheet: ActionSheet },
+    Reading { page: PageId },
     LaterRefused,
     ShowIslands,
 }
@@ -459,7 +485,22 @@ impl BrowserInput {
                 expected: expected.parse()?,
             },
             Self::OpenPage { page } => views::Input::OpenPage(page.parse()?),
-            Self::OpenTree { tree } => views::Input::OpenTree(tree.parse()?),
+            Self::OpenTree { tree, page } => views::Input::OpenTree {
+                tree: tree.parse()?,
+                page: page.map(PageId::parse).transpose()?,
+            },
+            Self::PageAct { page, act } => views::Input::PageAct {
+                page: page.parse()?,
+                act: act.into(),
+            },
+            Self::TreeAct { tree, act } => views::Input::TreeAct {
+                tree: tree.parse()?,
+                act: act.into(),
+            },
+            Self::Undo { token } => views::Input::Undo(token.into()),
+            Self::ForgetUndo { token } => views::Input::ForgetUndo(token.into()),
+            Self::ShowActions { subject } => views::Input::ShowActions(subject.parse()?),
+            Self::LocalZone { zone } => views::Input::LocalZone(zone.parse()?),
             Self::Back { view, history } => {
                 let Some(history) = history.parse() else {
                     return Ok(None);
@@ -480,7 +521,6 @@ impl BrowserInput {
                 offer,
                 choice: choice.into(),
             },
-            Self::UndoLater { page } => views::Input::UndoLater(page.parse()?),
             Self::Observe {
                 view,
                 at_ms,
@@ -691,6 +731,9 @@ impl From<views::EngineEffect> for EngineEffect {
                 view: view.into(),
                 y,
             },
+            views::EngineEffect::ForgetPages(pages) => Self::ForgetPages {
+                pages: pages.into_iter().map(Into::into).collect(),
+            },
         }
     }
 }
@@ -717,7 +760,11 @@ impl From<views::ChromeEffect> for ChromeEffect {
                     text,
                 },
             },
-            views::ChromeEffect::Queued(page) => Self::Queued { page: page.into() },
+            views::ChromeEffect::Undoable(undo) => Self::Undoable { undo: undo.into() },
+            views::ChromeEffect::Actions(sheet) => Self::Actions {
+                sheet: sheet.into(),
+            },
+            views::ChromeEffect::Reading(page) => Self::Reading { page: page.into() },
             views::ChromeEffect::LaterRefused => Self::LaterRefused,
             views::ChromeEffect::ShowIslands => Self::ShowIslands,
         }
@@ -1062,6 +1109,251 @@ mod tests {
             decide("mailto:someone@example.org".into(), true),
             Decision::Outside
         );
+    }
+
+    #[test]
+    fn invalid_local_zone_returns_input_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let browser = MobileBrowser::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        let invalid_zones = [
+            LocalZone {
+                before_seconds: 64_801,
+                changes: Vec::new(),
+            },
+            LocalZone {
+                before_seconds: -64_801,
+                changes: Vec::new(),
+            },
+            LocalZone {
+                before_seconds: 0,
+                changes: vec![ZoneChange {
+                    at_ms: 1_000,
+                    offset_seconds: 64_801,
+                }],
+            },
+            LocalZone {
+                before_seconds: 0,
+                changes: vec![
+                    ZoneChange {
+                        at_ms: 2_000,
+                        offset_seconds: 3_600,
+                    },
+                    ZoneChange {
+                        at_ms: 1_000,
+                        offset_seconds: 7_200,
+                    },
+                ],
+            },
+            LocalZone {
+                before_seconds: 0,
+                changes: vec![
+                    ZoneChange {
+                        at_ms: 1_000,
+                        offset_seconds: 3_600,
+                    },
+                    ZoneChange {
+                        at_ms: 1_000,
+                        offset_seconds: 7_200,
+                    },
+                ],
+            },
+        ];
+        for zone in invalid_zones {
+            let result = browser.send(BrowserInput::LocalZone { zone });
+            assert!(matches!(result, Err(BrowserError::Input(_))));
+        }
+    }
+
+    #[test]
+    fn lifecycle_library_and_queue_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let browser = MobileBrowser::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        browser.send(BrowserInput::Resume).unwrap();
+        browser
+            .send(BrowserInput::LocalZone {
+                zone: LocalZone {
+                    before_seconds: 3_600,
+                    changes: vec![ZoneChange {
+                        at_ms: 1_774_746_000_000,
+                        offset_seconds: 7_200,
+                    }],
+                },
+            })
+            .unwrap();
+
+        let opened = browser
+            .send(BrowserInput::Address {
+                text: "example.org".into(),
+                scope: AddressScope::NewTree,
+            })
+            .unwrap();
+        let [EngineEffect::Mount { view }, EngineEffect::Issue { id, .. }, EngineEffect::Show { .. }] =
+            &opened.engine[..]
+        else {
+            panic!("mount, issue, show: {:?}", opened.engine);
+        };
+        let (view, issue) = (*view, *id);
+        let example = "https://example.org/".to_owned();
+        let mut frame = None;
+        for input in [
+            BrowserInput::Issued {
+                view,
+                issue,
+                accepted: true,
+            },
+            observe(
+                view,
+                Observation::Started {
+                    url: example.clone(),
+                },
+            ),
+            observe(
+                view,
+                Observation::HistoryChanged {
+                    url: example.clone(),
+                    history: EngineHistory {
+                        entries: vec![example.clone()],
+                        index: 0,
+                    },
+                },
+            ),
+            observe(
+                view,
+                Observation::Title {
+                    url: example.clone(),
+                    title: "Example".into(),
+                },
+            ),
+        ] {
+            frame = browser.send(input).unwrap().frame.or(frame);
+        }
+        let showing = frame.unwrap().showing.unwrap();
+        let document = showing.document.unwrap();
+        let page = showing.page.unwrap().id;
+        let tree = showing.tree.unwrap().id;
+
+        let offered = browser
+            .send(BrowserInput::OfferLink {
+                from: document,
+                url: "https://example.org/later".into(),
+                text: "Read later".into(),
+            })
+            .unwrap();
+        let [ChromeEffect::LinkSheet { offer }] = &offered.chrome[..] else {
+            panic!("expected link sheet: {:?}", offered.chrome);
+        };
+        let queued = browser
+            .send(BrowserInput::ChooseLink {
+                offer: offer.id,
+                choice: LinkChoice::Later,
+            })
+            .unwrap();
+        assert!(matches!(
+            queued.chrome.as_slice(),
+            [ChromeEffect::Undoable { .. }]
+        ));
+
+        let queue = browser.queue().unwrap().expect("queue for shown tree");
+        assert_eq!(queue.tree.id, tree);
+        assert_eq!(queue.below, 1);
+        assert_eq!(queue.rows.len(), 1);
+        assert_eq!(queue.rows[0].page.url, "https://example.org/later");
+        assert!(!queue.rows[0].kept);
+        assert_eq!(queue.rows[0].quick, PageAct::Dismiss);
+
+        let page_actions = browser
+            .send(BrowserInput::ShowActions {
+                subject: Subject::Page { page: page.clone() },
+            })
+            .unwrap();
+        assert!(matches!(
+            page_actions.chrome.as_slice(),
+            [ChromeEffect::Actions {
+                sheet: ActionSheet::Page { .. }
+            }]
+        ));
+
+        let tree_actions = browser
+            .send(BrowserInput::ShowActions {
+                subject: Subject::Tree { tree: tree.clone() },
+            })
+            .unwrap();
+        let [ChromeEffect::Actions {
+            sheet: ActionSheet::Tree { choices, .. },
+        }] = &tree_actions.chrome[..]
+        else {
+            panic!("expected tree action sheet: {:?}", tree_actions.chrome);
+        };
+        assert!(choices.iter().any(|choice| choice.act == TreeAct::Settle));
+
+        let settled = browser
+            .send(BrowserInput::TreeAct {
+                tree: tree.clone(),
+                act: TreeAct::Settle,
+            })
+            .unwrap();
+        let [ChromeEffect::Undoable { undo }] = &settled.chrome[..] else {
+            panic!("expected undoable settle: {:?}", settled.chrome);
+        };
+        assert!(browser.trees().unwrap().is_empty());
+        assert_eq!(browser.queue().unwrap(), None);
+
+        let history = browser
+            .library(LibraryQuery {
+                place: LibraryPlace::History,
+                text: String::new(),
+                limit: 20,
+            })
+            .unwrap();
+        assert_eq!(history.place, LibraryPlace::History);
+        assert_eq!(
+            (history.matched, history.total, history.more),
+            (1, 1, false)
+        );
+        assert_eq!(history.sections.len(), 1);
+        assert_eq!(history.sections[0].rows.len(), 1);
+        assert_eq!(history.sections[0].rows[0].tree.id, tree);
+
+        let undone = browser
+            .send(BrowserInput::Undo { token: undo.token })
+            .unwrap();
+        assert!(undone
+            .chrome
+            .contains(&ChromeEffect::Reading { page: page.clone() }));
+        assert_eq!(browser.trees().unwrap().len(), 1);
+
+        let resettled = browser
+            .send(BrowserInput::TreeAct {
+                tree: tree.clone(),
+                act: TreeAct::Settle,
+            })
+            .unwrap();
+        let [ChromeEffect::Undoable { undo: forgotten }] = &resettled.chrome[..] else {
+            panic!("expected undoable settle: {:?}", resettled.chrome);
+        };
+        browser
+            .send(BrowserInput::ForgetUndo {
+                token: forgotten.token,
+            })
+            .unwrap();
+        let after_forget = browser
+            .send(BrowserInput::Undo {
+                token: forgotten.token,
+            })
+            .unwrap();
+        assert_eq!(after_forget, Update::default());
+        assert!(browser.trees().unwrap().is_empty());
+
+        let reopened = browser
+            .send(BrowserInput::OpenTree {
+                tree: tree.clone(),
+                page: Some(page.clone()),
+            })
+            .unwrap();
+        assert!(reopened
+            .chrome
+            .contains(&ChromeEffect::Reading { page: page.clone() }));
+        assert_eq!(browser.trees().unwrap().len(), 1);
     }
 }
 
