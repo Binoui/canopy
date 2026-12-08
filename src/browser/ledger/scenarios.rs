@@ -1042,8 +1042,8 @@ fn put_away_vs_read_and_undo() {
 
 /// A's page X waits on A for a parent A has not received: B moved it under C's new root Y, and
 /// A hears from B before C. X leaves A's forest meanwhile, and its capture, download, scroll
-/// position and local arrival come back with it once Y arrives. A page A opens meanwhile took
-/// the arrival's local id, so the arrival comes back after it.
+/// position and local arrival come back with it once Y arrives. A page A opens meanwhile gets
+/// a newer id, and the arrival comes back under its own, before it.
 #[test]
 fn waiting_page_keeps_local_records() {
     let (sim, mut a, mut b) = pair((0, 0));
@@ -1084,12 +1084,12 @@ fn waiting_page_keeps_local_records() {
     assert!(!a.has(x));
     a.check();
     let z = a.commit_root("https://meanwhile.example/", "Meanwhile");
-    assert_eq!(local_arrival_ids(&a, z), [held_id]);
+    assert!(local_arrival_ids(&a, z)[0] > held_id);
     full_exchange(&mut [&mut a, &mut b, &mut c]);
     assert_converged(&[&a, &b, &c]);
     assert_eq!(a.parent(x), Some(y));
     assert_eq!(records(&a), before, "X's local records came back with it");
-    assert!(local_arrival_ids(&a, x)[0] > held_id);
+    assert_eq!(local_arrival_ids(&a, x), [held_id]);
 }
 
 /// The same wait, then B deletes X: the winning `gone` takes A's held records with it.
@@ -1438,4 +1438,133 @@ fn undo_repoints_only_the_arrivals_its_delete_nulled() {
     assert_eq!(looped, 0, "no arrival comes from its own page");
     full_exchange(&mut [&mut a, &mut b]);
     assert_converged(&[&a, &b]);
+}
+
+// ---- PR 3 second review: the re-checker's probes ---------------------------------------------
+
+/// Returns the root it waits for.
+fn hold_on_a(a: &mut Device, b: &mut Device, c: &mut Device, x: VisitId) -> VisitId {
+    let y = c.commit_root("https://destination.example/", "Destination");
+    c.push();
+    b.pull_only(&[c.id()]);
+    b.continue_here(y);
+    assert!(b.attach(x, y));
+    b.push();
+    assert!(a.pull_only(&[b.id()]).removed.contains(&x), "x waits for y");
+    assert!(!a.has(x));
+    y
+}
+
+/// A device's local records on one page, each with its id.
+#[derive(Debug, PartialEq)]
+struct Records {
+    captures: Vec<(i64, String)>,
+    downloads: Vec<(i64, String)>,
+    arrivals: Vec<i64>,
+}
+
+fn local_records(d: &Device, page: VisitId) -> Records {
+    Records {
+        captures: (d.b.captures(page).unwrap().into_iter())
+            .map(|c| (c.id, c.text))
+            .collect(),
+        downloads: (d.b.downloads().unwrap().into_iter())
+            .filter(|d| d.visit == page)
+            .map(|d| (d.id, d.path.display().to_string()))
+            .collect(),
+        arrivals: local_arrival_ids(d, page),
+    }
+}
+
+/// delivery advances C's cursor.
+#[test]
+fn two_waiting_pages_return_together() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let mut c = sim.device("C", 0);
+    let keep = |d: &mut Device, page: VisitId, address: &str, text: &str| {
+        let u = Url::parse(address).unwrap();
+        let payload = CapturePayload {
+            document_url: u.clone(),
+            citation_url: None,
+            title: "Selection".into(),
+            text: text.into(),
+            kind: CaptureKind::Selection,
+        };
+        d.b.save_capture(page, &u, payload).unwrap().unwrap();
+        d.b.record_download(page, Path::new(text), 1, None).unwrap();
+    };
+    let x = a.commit_root("https://first.example/", "First");
+    keep(&mut a, x, "https://first.example/", "first");
+    let first = local_records(&a, x);
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    let y = hold_on_a(&mut a, &mut b, &mut c, x);
+    let z = a.commit_root("https://second.example/", "Second");
+    keep(&mut a, z, "https://second.example/", "second");
+    let second = local_records(&a, z);
+    a.push();
+    b.pull_only(&[a.id()]);
+    assert!(b.attach(z, y));
+    b.push();
+    assert!(
+        a.pull_only(&[b.id()]).removed.contains(&z),
+        "z waits for y too"
+    );
+    a.check();
+    a.pull_only(&[c.id()]);
+    let head = sim.server(|s| s.head(c.id()));
+    assert!(a
+        .b
+        .ledger_cursors(&Pass::for_test())
+        .unwrap()
+        .contains(&(c.id(), head)));
+    assert!(a.has(x) && a.has(z));
+    assert_eq!(
+        local_records(&a, x),
+        first,
+        "x's own records, under their ids"
+    );
+    assert_eq!(
+        local_records(&a, z),
+        second,
+        "z's own records, under their ids"
+    );
+    a.check();
+}
+
+/// `x`'s selection still opens `x`'s text, and `z` stays the tree A read last.
+#[test]
+fn a_waiting_page_keeps_its_handles_and_history_order() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let mut c = sim.device("C", 0);
+    let selection = |u: &Url, text: &str| CapturePayload {
+        document_url: u.clone(),
+        citation_url: None,
+        title: text.into(),
+        text: text.into(),
+        kind: CaptureKind::Selection,
+    };
+    let u = Url::parse("https://older.example/").unwrap();
+    let x = a.commit_root(u.as_str(), "Older");
+    let older =
+        a.b.save_capture(x, &u, selection(&u, "olderneedle"))
+            .unwrap()
+            .unwrap();
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    hold_on_a(&mut a, &mut b, &mut c, x);
+    let v = Url::parse("https://newer.example/").unwrap();
+    let z = a.commit_root(v.as_str(), "Newer");
+    let newer =
+        a.b.save_capture(z, &v, selection(&v, "newerneedle"))
+            .unwrap()
+            .unwrap();
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    assert_converged(&[&a, &b, &c]);
+    assert!(a.has(x));
+    let back = a.b.capture(older).unwrap();
+    assert_eq!((back.visit, back.text.as_str()), (x, "olderneedle"));
+    let kept = a.b.capture(newer).unwrap();
+    assert_eq!((kept.visit, kept.text.as_str()), (z, "newerneedle"));
+    let forest = a.b.forest(ForestScope::All).unwrap();
+    assert_eq!(a.b.last_event_tree(&forest).unwrap(), Some(TreeId(z)));
+    a.check();
 }

@@ -756,11 +756,12 @@ fn write_trees(
 /// Rows of pages the ledger keeps but does not project for now: a page waiting for its
 /// parent, its url, or an opened page in its tree. A merge cannot rebuild them (captures,
 /// downloads, the arrival log's local order, scroll position), so they wait in `sync_held`,
-/// one JSON object per row, and come back with the page. Only a winning `gone` drops them.
+/// one JSON object per row, and come back with the page, under their own ids: those tables
+/// never hand an id out twice. Only a winning `gone` drops them.
 struct Held {
     /// Each table whose rows leave with their page (`ON DELETE CASCADE` on `visits`): its
-    /// page column, its columns, and its integer key if it has one.
-    tables: Vec<(String, String, Vec<String>, Option<String>)>,
+    /// page column and its columns.
+    tables: Vec<(String, String, Vec<String>)>,
     /// Pages with held rows.
     pages: HashSet<VisitId>,
 }
@@ -792,17 +793,11 @@ impl Held {
             if action != "CASCADE" {
                 continue;
             }
-            let info: Vec<(String, String, i64)> = tx
-                .prepare("SELECT name, type, pk FROM pragma_table_info(?1) ORDER BY cid")?
-                .query_map([&table], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            let columns = tx
+                .prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?
+                .query_map([&table], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
-            let keys: Vec<&(String, String, i64)> = info.iter().filter(|c| c.2 > 0).collect();
-            let integer_key = match keys[..] {
-                [(name, kind, _)] if kind.eq_ignore_ascii_case("INTEGER") => Some(name.clone()),
-                _ => None,
-            };
-            let columns = info.into_iter().map(|c| c.0).collect();
-            tables.push((table, column, columns, integer_key));
+            tables.push((table, column, columns));
         }
         let pages = tx
             .prepare("SELECT DISTINCT visit_id FROM sync_held")?
@@ -818,7 +813,7 @@ impl Held {
             return Ok(());
         }
         let ids = id_list(pages.iter().copied());
-        for (table, column, columns, _) in &self.tables {
+        for (table, column, columns) in &self.tables {
             tx.execute(
                 &format!(
                     "INSERT INTO sync_held(visit_id, tbl, row)
@@ -840,8 +835,7 @@ impl Held {
         Ok(())
     }
 
-    /// Puts back the rows of held pages projected again. A row keeps its integer key unless
-    /// a newer row took it meanwhile; then it takes a fresh one, after every kept key.
+    /// Puts back the rows of held pages projected again.
     fn put_back(&self, tx: &Transaction<'_>, back: impl Fn(&VisitId) -> bool) -> Result<()> {
         let pages: Vec<VisitId> = self.pages.iter().copied().filter(back).collect();
         if pages.is_empty() {
@@ -849,19 +843,7 @@ impl Held {
         }
         let ids = id_list(pages);
         let held = "tbl = ?2 AND visit_id IN (SELECT value FROM json_each(?1))";
-        for (table, _, columns, key) in &self.tables {
-            let mut order = "rowid".to_owned();
-            if let Some(key) = key {
-                tx.execute(
-                    &format!(
-                        "UPDATE sync_held SET row = json_remove(row, '$.{key}')
-                         WHERE {held}
-                           AND json_extract(row, '$.{key}') IN (SELECT \"{key}\" FROM \"{table}\")"
-                    ),
-                    params![ids, table],
-                )?;
-                order = format!("json_extract(row, '$.{key}') IS NULL, rowid");
-            }
+        for (table, _, columns) in &self.tables {
             let names: Vec<String> = columns.iter().map(|c| format!("\"{c}\"")).collect();
             let values: Vec<String> = columns
                 .iter()
@@ -869,7 +851,7 @@ impl Held {
                 .collect();
             tx.execute(
                 &format!(
-                    "INSERT INTO \"{table}\"({}) SELECT {} FROM sync_held WHERE {held} ORDER BY {order}",
+                    "INSERT INTO \"{table}\"({}) SELECT {} FROM sync_held WHERE {held}",
                     names.join(", "),
                     values.join(", ")
                 ),
