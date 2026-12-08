@@ -910,3 +910,152 @@ fn real_forest_two_devices_exchange() {
         "real_forest_exchange: A applies B's snapshot in {a_apply:.0} ms, B applies A's in {b_apply:.0} ms, full exchange {exchange_ms:.0} ms; synced columns equal, forest_on ok on both"
     );
 }
+
+#[test]
+fn binding_checks_and_device_directory_and_plain_decode() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = Browser::open(&dir.path().join("forest.sqlite3")).unwrap();
+    let pass = Pass::for_test();
+
+    assert_eq!(
+        b.ledger_check_binding(&pass, VaultBinding::Empty, Some("here"), None, false)
+            .unwrap(),
+        Binding::Unbound
+    );
+
+    let dev1 = DeviceId(ulid::Ulid::new());
+    b.ledger_bind_succeeding(
+        &pass,
+        "https://sync.example|acct1",
+        Some("here"),
+        dev1,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        b.ledger_check_binding(
+            &pass,
+            VaultBinding::Present(dev1),
+            Some("here"),
+            None,
+            false
+        )
+        .unwrap(),
+        Binding::Ok
+    );
+    assert_eq!(
+        b.ledger_check_binding(&pass, VaultBinding::Empty, Some("here"), None, false)
+            .unwrap(),
+        Binding::Reenroll {
+            rebind: false,
+            old: dev1
+        }
+    );
+    let other = DeviceId(ulid::Ulid::new());
+    assert_eq!(
+        b.ledger_check_binding(
+            &pass,
+            VaultBinding::Present(other),
+            Some("here"),
+            None,
+            false
+        )
+        .unwrap(),
+        Binding::Reenroll {
+            rebind: false,
+            old: dev1
+        }
+    );
+    assert_eq!(
+        b.ledger_check_binding(
+            &pass,
+            VaultBinding::Present(dev1),
+            Some("here"),
+            Some(&OwnStream {
+                head: 1,
+                digests: vec![]
+            }),
+            false
+        )
+        .unwrap(),
+        Binding::Reenroll {
+            rebind: true,
+            old: dev1
+        }
+    );
+    assert_eq!(
+        b.ledger_check_binding(&pass, VaultBinding::Present(dev1), Some("here"), None, true)
+            .unwrap(),
+        Binding::Reenroll {
+            rebind: true,
+            old: dev1
+        }
+    );
+    assert_eq!(
+        b.ledger_check_binding(&pass, VaultBinding::Unavailable, Some("here"), None, false)
+            .unwrap(),
+        Binding::Ok
+    );
+    let copy = Binding::Reenroll {
+        rebind: false,
+        old: dev1,
+    };
+    for (vault, installation) in [
+        (VaultBinding::Present(dev1), Some("another machine")),
+        (VaultBinding::Unavailable, Some("another machine")),
+        (VaultBinding::Unavailable, None),
+    ] {
+        assert_eq!(
+            b.ledger_check_binding(&pass, vault, installation, None, false)
+                .unwrap(),
+            copy,
+            "{vault:?} on {installation:?} is a copy"
+        );
+    }
+
+    let snap = b.ledger_take_snapshot(&pass, false).unwrap();
+    let decoded = Incoming::decode_plain(dev1, snap.seq, true, &snap.body).unwrap();
+    assert_eq!(decoded.device, dev1);
+    assert_eq!(decoded.seq, snap.seq);
+    assert!(decoded.snapshot);
+    assert!(Incoming::decode_plain(other, snap.seq, true, &snap.body).is_err());
+    assert!(Incoming::decode_plain(dev1, snap.seq + 1, true, &snap.body).is_err());
+    assert!(Incoming::decode_plain(dev1, snap.seq, false, &snap.body).is_err());
+
+    let future_body = serde_json::json!({
+        "format": 99,
+        "min_reader": 2,
+        "device": dev1.to_string(),
+        "seq": 2,
+        "kind": "batch",
+        "rows": [["p:01", "future_field", [1, 0], {"unsupported": true}]]
+    });
+    let future =
+        Incoming::decode_plain(dev1, 2, false, &serde_json::to_vec(&future_body).unwrap()).unwrap();
+    assert_eq!(future.min_reader, 2);
+    assert!(future.assertions.is_empty());
+
+    let devices = vec![
+        SyncDeviceInfo {
+            id: dev1,
+            name: "Robofix".into(),
+            kind: DeviceKind::Desktop,
+            last_seen_ms: Some(1_700_000_000_000),
+            retired: false,
+        },
+        SyncDeviceInfo {
+            id: other,
+            name: "Phone".into(),
+            kind: DeviceKind::Phone,
+            last_seen_ms: Some(1_700_000_050_000),
+            retired: true,
+        },
+    ];
+    b.ledger_sync_devices(&pass, &devices).unwrap();
+    let loaded = b.sync_devices().unwrap();
+    assert_eq!(loaded.len(), 2);
+    assert_eq!(loaded[0].name, "Phone");
+    assert!(loaded[0].retired);
+    assert_eq!(loaded[1].name, "Robofix");
+    assert!(!loaded[1].retired);
+}

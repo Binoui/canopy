@@ -24,3 +24,20 @@
 #forest-undo { flex:none; display:flex; align-items:center; gap:12px; padding:10px 14px; border-top:1px solid var(--border); }
 #forest-undo button { padding:5px 10px; background:var(--hover); border-radius:6px; }
 
+#forest-elsewhere { flex: none; max-height: 42%; overflow-y: auto; border-top: 1px solid var(--border); padding: 10px 14px 12px; display: flex; flex-direction: column; gap: 10px; background: var(--bg); }
+.elsewhere-group { display: flex; flex-direction: column; gap: 6px; }
+.elsewhere-head { display: flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 600; color: var(--muted); }
+.elsewhere-head small { font-weight: 400; color: var(--faint); }
+.elsewhere-list { display: flex; flex-direction: column; gap: 4px; }
+.elsewhere-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--tile); }
+.elsewhere-open { flex: 1; min-width: 140px; display: flex; align-items: center; gap: 8px; text-align: left; }
+.elsewhere-open:hover b { text-decoration: underline; }
+.elsewhere-open b { font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.elsewhere-meta { color: var(--muted); font-size: 11px; flex: none; }
+.elsewhere-waiting { font-size: 11px; padding: 1px 6px; border-radius: 10px; background: var(--green-soft); color: var(--green-ink); flex: none; }
+.elsewhere-continue { flex: none; padding: 5px 10px; border-radius: 6px; font-size: 11.5px; font-weight: 500; background: var(--green-soft); color: var(--green-ink); }
+.elsewhere-continue:hover { filter: brightness(1.06); }
+.elsewhere-pages { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
+.elsewhere-page { padding: 3px 8px; border-radius: 6px; font-size: 11px; border: 1px solid var(--border); color: var(--muted); background: var(--bg); }
+.elsewhere-page:hover { background: var(--hover); color: var(--text); }
+

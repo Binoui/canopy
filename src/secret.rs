@@ -1,5 +1,6 @@
 use zeroize::Zeroizing;
 
+#[derive(Clone, Eq, PartialEq)]
 pub struct Secret(Zeroizing<String>);
 
 impl Secret {

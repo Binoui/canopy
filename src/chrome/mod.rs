@@ -101,6 +101,9 @@ pub struct ChromeFrame {
     /// Where the page on screen is headed before it commits. The chrome shows that page,
     /// or a new tree's tab, as soon as the load is asked for.
     pub pending: Option<crate::browser::PendingTarget>,
+    /// Synced device labels known to the local store, for "On <device>" and "open on" marks.
+    pub sync_devices:
+        std::collections::HashMap<crate::browser::DeviceId, crate::browser::ledger::SyncDeviceInfo>,
 }
 
 fn parse_move_to(to: &Value) -> Option<MoveTo> {
@@ -246,6 +249,66 @@ pub enum ChromeIntent {
         session: crate::pages::FindId,
         action: crate::pages::FindAction,
     },
+    #[cfg(feature = "sync")]
+    Sync(SyncIntent),
+}
+
+#[cfg(feature = "sync")]
+#[derive(Clone, Debug, PartialEq)]
+pub enum SyncIntent {
+    SignUp {
+        server: Url,
+        email: String,
+        password: crate::secret::Secret,
+        invite: Option<String>,
+    },
+    SignIn {
+        server: Url,
+        email: String,
+        password: crate::secret::Secret,
+    },
+    SignOut,
+    Unlock {
+        password: crate::secret::Secret,
+    },
+    RenameDevice(String),
+    RemoveDevice(crate::browser::DeviceId),
+    SyncNow,
+    DismissNotice,
+}
+
+#[cfg(feature = "sync")]
+impl SyncIntent {
+    pub fn into_request(self) -> crate::sync::Request {
+        match self {
+            Self::SignUp {
+                server,
+                email,
+                password,
+                invite,
+            } => crate::sync::Request::SignUp {
+                server,
+                email,
+                password,
+                invite,
+            },
+            Self::SignIn {
+                server,
+                email,
+                password,
+            } => crate::sync::Request::SignIn {
+                server,
+                email,
+                password,
+            },
+            Self::SignOut => crate::sync::Request::SignOut,
+            Self::Unlock { password } => crate::sync::Request::Unlock { password },
+            Self::RenameDevice(name) => crate::sync::Request::RenameDevice(name),
+            Self::RemoveDevice(id) => crate::sync::Request::RemoveDevice(id),
+            Self::SyncNow => crate::sync::Request::SyncNow,
+            Self::DismissNotice => crate::sync::Request::DismissNotice,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -399,7 +462,8 @@ impl HtmlChrome {
             })
             .with_ipc_handler(move |request: Request<String>| {
                 let weak = messages.borrow().clone();
-                let body = request.into_body();
+                // It can hold a sync password; wiped once handled.
+                let body = zeroize::Zeroizing::new(request.into_body());
                 // Out of WebKit's callback, so handling may call back into the view.
                 glib::idle_add_local_once(move || {
                     if let Some(inner) = weak.upgrade() {
@@ -787,6 +851,11 @@ impl HtmlChrome {
             "passwordSettings",
             &[json!({ "active": active, "next": next, "bitwarden": bitwarden })],
         );
+    }
+
+    #[cfg(feature = "sync")]
+    pub(crate) fn sync_status(&self, status: &crate::sync::Status) {
+        self.inner.call("syncStatus", &[sync_status_value(status)]);
     }
 
     /// Fills the only offered login, or opens the list when there are several.
@@ -1205,8 +1274,9 @@ impl Inner {
     }
 
     fn handle(self: &Rc<Self>, body: &str) -> Result<()> {
-        let message: Value = serde_json::from_str(body)?;
-        match message["t"].as_str().unwrap_or_default() {
+        let mut message: Value = serde_json::from_str(body)?;
+        let kind = message["t"].as_str().unwrap_or_default().to_owned();
+        match kind.as_str() {
             "ready" => {
                 self.ready.set(true);
                 let queued = std::mem::take(&mut *self.queue.borrow_mut());
@@ -1412,6 +1482,13 @@ impl Inner {
                 let intent = intent.context("The chrome sent an unknown action.")?;
                 if let Some(host) = self.host() {
                     host.dispatch(intent);
+                }
+            }
+            #[cfg(feature = "sync")]
+            "sync" => {
+                let action = parse_sync_intent(&mut message)?;
+                if let Some(host) = self.host() {
+                    host.dispatch(ChromeIntent::Sync(action));
                 }
             }
             "palette" => {
@@ -1949,6 +2026,130 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
         position: LogicalPosition::new(x, y).into(),
         size: LogicalSize::new(width.max(1.), height.max(1.)).into(),
     }
+}
+
+#[cfg(feature = "sync")]
+fn parse_sync_intent(message: &mut Value) -> Result<SyncIntent> {
+    use crate::secret::Secret;
+    // The password moves out of the message into a `Secret`, which wipes it on drop.
+    let password = match message.get_mut("password").map(Value::take) {
+        Some(Value::String(s)) if !s.is_empty() => Some(Secret::new(s)),
+        _ => None,
+    };
+    let message = &*message;
+    let text = |key: &str| -> Result<String> {
+        let s = message[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .with_context(|| format!("Missing {key}"))?;
+        Ok(s.to_owned())
+    };
+    let mut password = password;
+    let mut secret =
+        |key: &str| -> Result<Secret> { password.take().with_context(|| format!("Missing {key}")) };
+    let server = || -> Result<Url> {
+        let raw = text("server")?;
+        Url::parse(&raw).context("Enter a valid server URL (https://… or http://127.0.0.1:…)")
+    };
+    match message["action"].as_str().unwrap_or_default() {
+        "signup" => Ok(SyncIntent::SignUp {
+            server: server()?,
+            email: text("email")?,
+            password: secret("password")?,
+            invite: message["invite"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+        }),
+        "signin" => Ok(SyncIntent::SignIn {
+            server: server()?,
+            email: text("email")?,
+            password: secret("password")?,
+        }),
+        "signout" => Ok(SyncIntent::SignOut),
+        "unlock" => Ok(SyncIntent::Unlock {
+            password: secret("password")?,
+        }),
+        "rename" => Ok(SyncIntent::RenameDevice(text("name")?)),
+        "remove" => Ok(SyncIntent::RemoveDevice(
+            text("device")?.parse().context("Invalid device id")?,
+        )),
+        "sync-now" => Ok(SyncIntent::SyncNow),
+        "dismiss" => Ok(SyncIntent::DismissNotice),
+        other => anyhow::bail!("Unknown sync action: {other}"),
+    }
+}
+
+#[cfg(feature = "sync")]
+fn sync_status_value(status: &crate::sync::Status) -> Value {
+    use crate::sync::{Notice, PasswordReason, State};
+    let state = match &status.state {
+        State::Off => json!({ "kind": "off" }),
+        State::Working => json!({ "kind": "working" }),
+        State::UpToDate { at_ms } => json!({ "kind": "up_to_date", "atMs": at_ms }),
+        State::Offline { since_ms, pending } => {
+            json!({ "kind": "offline", "sinceMs": since_ms, "pending": pending })
+        }
+        State::NeedsPassword { reason } => json!({
+            "kind": "needs_password",
+            "reason": match reason {
+                PasswordReason::KeyringUnavailable => "keyring_unavailable",
+                PasswordReason::PasswordChanged => "password_changed",
+                PasswordReason::AccountReset => "account_reset",
+                PasswordReason::CopiedProfile => "copied_profile",
+            }
+        }),
+        State::NeedsUpdate => json!({ "kind": "needs_update" }),
+        State::ClockAhead { device, ahead_ms } => {
+            let name = status
+                .account
+                .as_ref()
+                .and_then(|a| a.devices.iter().find(|d| d.id == *device))
+                .map(|d| d.name.as_str())
+                .unwrap_or("another device");
+            json!({ "kind": "clock_ahead", "device": name, "aheadMs": ahead_ms })
+        }
+        State::Removed => json!({ "kind": "removed" }),
+        State::Failed { message } => json!({ "kind": "failed", "message": message }),
+    };
+    let account = status.account.as_ref().map(|acct| {
+        json!({
+            "server": acct.server.as_str(),
+            "host": acct.server.host_str().unwrap_or(acct.server.as_str()),
+            "email": acct.email,
+            "thisDevice": acct.this_device.to_string(),
+            "usedBytes": acct.used_bytes,
+            "quotaBytes": acct.quota_bytes,
+            "devices": acct.devices.iter().map(|d| json!({
+                "id": d.id.to_string(),
+                "name": d.name,
+                "kind": match d.kind {
+                    crate::sync::DeviceKind::Desktop => "desktop",
+                    crate::sync::DeviceKind::Phone => "phone",
+                },
+                "lastSeenMs": d.last_seen_ms,
+                "retired": d.retired,
+                "current": d.id == acct.this_device,
+            })).collect::<Vec<_>>(),
+        })
+    });
+    let notice = status.notice.as_ref().map(|n| match n {
+        Notice::SignedOut => json!({ "kind": "signed_out", "text": "Signed out of sync. Your local trees are kept." }),
+        Notice::SignedOutLocally => json!({ "kind": "signed_out_locally", "text": "Signed out on this device. The server still lists it: Canopy tells the server at your next sign-in, or retries when the system keyring is available. Your local trees are kept." }),
+        Notice::CredentialsNotSaved(why) => json!({ "kind": "credentials_not_saved", "dismissable": true, "text": format!("Could not save the sync sign-in to the system keyring ({why}). Sync goes on until Canopy closes; after a restart it asks for your password.") }),
+        Notice::NewDevice { .. } => json!({ "kind": "new_device", "text": "This copy of Canopy now syncs as a new device." }),
+        Notice::PasswordChanged => json!({ "kind": "password_changed", "text": "Sync password changed." }),
+        Notice::RecoveryKey(_) => json!({ "kind": "recovery_key", "text": "Recovery key created." }),
+        Notice::ClockSkew { .. } => json!({ "kind": "clock_skew", "text": "Another device's clock is ahead of this computer." }),
+        Notice::MoveUndone { .. } => json!({ "kind": "move_undone", "text": "A conflicting move was placed in History." }),
+    });
+    json!({
+        "state": state,
+        "account": account,
+        "notice": notice,
+    })
 }
 
 #[cfg(test)]

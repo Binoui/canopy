@@ -1,0 +1,1683 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use canopy_sync_server::config::{Config, ConfigFile, ServerHashParams, SignupMode};
+use canopy_sync_server::crypto::ServerSecret;
+use canopy_sync_server::routes::AppState;
+use canopy_sync_server::store::Store;
+use url::Url;
+
+use crate::browser::{
+    Browser, Move, Navigation, NavigationTarget, Place, Slot, SourceContext, TreeId, Visibility,
+    VisitId,
+};
+use crate::forest::ForestProjection;
+use crate::secret::Secret;
+
+use super::worker::Timings;
+use super::{
+    DeviceKind, DeviceLabel, FileSecret, Notice, PasswordReason, Request, Start, State, Sync,
+};
+
+fn fast_timings() -> Timings {
+    Timings {
+        debounce: Duration::from_millis(40),
+        periodic_wake: Duration::from_secs(60),
+        poll_wait_secs: 2,
+        initial_backoff: Duration::from_millis(100),
+        max_backoff: Duration::from_secs(2),
+        sign_out_flush: Duration::from_secs(1),
+    }
+}
+
+struct TestServer {
+    url: Url,
+    store: Store,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+    _dir: tempfile::TempDir,
+}
+
+impl TestServer {
+    fn start(signup: SignupMode) -> Self {
+        Self::start_in(tempfile::tempdir().expect("server tempdir"), signup, None)
+    }
+
+    /// Stops the server and starts it again on the same address with the same data.
+    fn restart(mut self, signup: SignupMode) -> Self {
+        let addr = self.addr();
+        self.stop();
+        let dir = std::mem::replace(&mut self._dir, tempfile::tempdir().unwrap());
+        Self::start_in(dir, signup, Some(addr))
+    }
+
+    fn addr(&self) -> std::net::SocketAddr {
+        format!(
+            "{}:{}",
+            self.url.host_str().unwrap(),
+            self.url.port().unwrap()
+        )
+        .parse()
+        .unwrap()
+    }
+
+    fn stop(&mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+
+    fn start_in(
+        dir: tempfile::TempDir,
+        signup: SignupMode,
+        addr: Option<std::net::SocketAddr>,
+    ) -> Self {
+        let file = ConfigFile {
+            signup,
+            ..Default::default()
+        };
+        let mut config = Config::from_parts(dir.path().to_path_buf(), file);
+        // Fast server-side auth_key hashing for test speed; client Argon2id still runs at full params.
+        config.server_hash = ServerHashParams {
+            m_kib: 256,
+            t: 1,
+            p: 1,
+        };
+
+        let store = Store::open(&dir.path().join("sync.sqlite3")).expect("open server store");
+        let secret =
+            ServerSecret::load_or_create(&dir.path().join("server.secret")).expect("server secret");
+        let state = AppState::new(config, store.clone(), secret).expect("app state");
+
+        let (addr_tx, addr_rx) = std::sync::mpsc::channel();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let handle = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("tokio runtime");
+            rt.block_on(async move {
+                let listener = tokio::net::TcpListener::bind(
+                    addr.unwrap_or_else(|| "127.0.0.1:0".parse().unwrap()),
+                )
+                .await
+                .expect("bind");
+                let addr = listener.local_addr().expect("local addr");
+                let _ = addr_tx.send(addr);
+                let _ = canopy_sync_server::serve(listener, state, async {
+                    let _ = stop_rx.await;
+                })
+                .await;
+            });
+        });
+
+        let addr = addr_rx.recv().expect("server address");
+        let url = Url::parse(&format!("http://{addr}")).expect("server url");
+        Self {
+            url,
+            store,
+            shutdown: Some(stop_tx),
+            handle: Some(handle),
+            _dir: dir,
+        }
+    }
+
+    fn create_invite(&self) -> String {
+        self.store
+            .create_invites(1)
+            .expect("invite")
+            .into_iter()
+            .next()
+            .unwrap()
+    }
+
+    fn stream_head(&self, device: super::DeviceId) -> u64 {
+        let accounts = self.store.list_accounts().expect("list accounts");
+        assert_eq!(accounts.len(), 1);
+        let conn = rusqlite::Connection::open(self._dir.path().join("sync.sqlite3")).unwrap();
+        let head: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM items WHERE device_id = ?1",
+                [device.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        head as u64
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+struct Profile {
+    browser: Browser,
+    sync: Sync,
+    woken: Arc<AtomicBool>,
+    nav: Navigation,
+    notices: Vec<Notice>,
+}
+
+/// This test machine's installation for `dir`.
+fn here(dir: &std::path::Path) -> Option<super::Installation> {
+    Some(super::Installation::on_machine("test-machine", dir))
+}
+
+impl Profile {
+    fn open(dir: PathBuf, name: &str) -> Self {
+        let secrets = Box::new(FileSecret::for_data_dir(&dir));
+        Self::open_with(&dir, name, secrets, here(&dir))
+    }
+
+    fn open_with(
+        dir: &std::path::Path,
+        name: &str,
+        secrets: Box<dyn super::SecretStore>,
+        installation: Option<super::Installation>,
+    ) -> Self {
+        std::fs::create_dir_all(dir).unwrap();
+        let browser = Browser::open(&dir.join("forest.sqlite3")).expect("open browser");
+        let woken = Arc::new(AtomicBool::new(false));
+        let w = Arc::clone(&woken);
+        let sync = Sync::start_with_timings(
+            Start {
+                device: DeviceLabel {
+                    name: name.to_owned(),
+                    kind: DeviceKind::Desktop,
+                },
+                secrets,
+                wake: Arc::new(move || {
+                    w.store(true, Ordering::SeqCst);
+                }),
+                installation,
+            },
+            fast_timings(),
+        );
+        Self {
+            browser,
+            sync,
+            woken,
+            nav: Navigation::default(),
+            notices: Vec::new(),
+        }
+    }
+
+    fn pump_once(&mut self) -> bool {
+        self.woken.store(false, Ordering::SeqCst);
+        let p = self.sync.pump(&mut self.browser);
+        if let Some(status) = &p.status {
+            if let Some(notice) = &status.notice {
+                self.notices.push(notice.clone());
+            }
+        }
+        p.applied.is_some() || p.status.is_some()
+    }
+
+    fn forest(&self) -> ForestProjection {
+        ForestProjection::from_snapshot(
+            self.browser.snapshot().unwrap(),
+            self.browser.tree_states().unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn commit_root(&mut self, url: &str, title: &str) -> VisitId {
+        let u = Url::parse(url).unwrap();
+        self.browser
+            .navigate(&mut self.nav, u.clone(), NavigationTarget::Root)
+            .unwrap();
+        let ticket = self.nav.pending_ticket().unwrap();
+        self.nav.started(ticket);
+        assert!(self
+            .browser
+            .commit_load(&mut self.nav, ticket, u, Visibility::Selected)
+            .unwrap());
+        let id = self.nav.current.as_ref().unwrap().visit;
+        self.browser.rename_tree(TreeId(id), title).unwrap();
+        self.sync.poke();
+        id
+    }
+
+    fn queue_child(&mut self, parent: VisitId, url: &str, label: &str) -> VisitId {
+        let u = Url::parse(url).unwrap();
+        let parent_url = self.browser.visit(parent).unwrap().url;
+        let child = self
+            .browser
+            .queue_link(
+                parent,
+                u,
+                SourceContext {
+                    page_url: parent_url,
+                    citation_url: None,
+                    link_text: label.to_owned(),
+                    excerpt: String::new(),
+                },
+            )
+            .unwrap();
+        self.sync.poke();
+        child
+    }
+
+    fn open_queued_page(&mut self, visit: VisitId) {
+        let u = self.browser.restore(&mut self.nav, visit).unwrap();
+        let ticket = self.nav.pending_ticket().unwrap();
+        self.nav.started(ticket);
+        assert!(self
+            .browser
+            .commit_load(&mut self.nav, ticket, u, Visibility::Selected)
+            .unwrap());
+        self.sync.poke();
+    }
+}
+
+fn wait_until(
+    profiles: &mut [&mut Profile],
+    timeout: Duration,
+    mut pred: impl FnMut(&[&Profile]) -> bool,
+) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        for p in profiles.iter_mut() {
+            p.pump_once();
+        }
+        let refs: Vec<&Profile> = profiles.iter().map(|p| &**p).collect();
+        if pred(&refs) {
+            return;
+        }
+        if Instant::now() >= deadline {
+            let states: Vec<_> = profiles
+                .iter()
+                .map(|p| format!("{:?}", p.sync.status().state))
+                .collect();
+            panic!("Timed out waiting for sync condition; states = {states:?}");
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn two_profiles_sync_and_binding_cases() {
+    let server = TestServer::start(SignupMode::Invite);
+    let invite = server.create_invite();
+    let root = tempfile::tempdir().unwrap();
+
+    let dir_a = root.path().join("profile-a");
+    let dir_b = root.path().join("profile-b");
+    let mut a = Profile::open(dir_a.clone(), "Profile A");
+    let mut b = Profile::open(dir_b.clone(), "Profile B");
+
+    // Sign up on A (with invite code) and wait until up to date.
+    a.sync.request(Request::SignUp {
+        server: server.url.clone(),
+        email: "alice@example.com".to_owned(),
+        password: Secret::new("correct-horse-battery-staple".to_owned()),
+        invite: Some(invite),
+    });
+    wait_until(&mut [&mut a], Duration::from_secs(15), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+
+    // A opens a tab with a waiting child, plus a saved tree, plus a tree to delete later.
+    let tab_a = a.commit_root("https://rust-lang.example/async", "Rust Async");
+    let waiting = a.queue_child(tab_a, "https://rust-lang.example/futures", "Futures");
+    let saved_root = a.commit_root("https://bonsai.example/repot", "Bonsai");
+    a.browser
+        .place_tree(TreeId(saved_root), Move::Shelf(Slot::End))
+        .unwrap();
+    let doom_root = a.commit_root("https://temp.example/delete-me", "Temporary");
+    a.sync.poke();
+
+    // Sign in on B.
+    b.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "alice@example.com".to_owned(),
+        password: Secret::new("correct-horse-battery-staple".to_owned()),
+    });
+
+    let dev_a = a.browser.ledger_device_id().unwrap();
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(15), |ps| {
+        let fb = ps[1].forest();
+        fb.tree(TreeId(tab_a))
+            .is_some_and(|t| t.place == Place::Elsewhere { device: dev_a } && t.dot_count == 1)
+            && fb.tree(TreeId(saved_root)).is_some()
+            && fb.tree(TreeId(doom_root)).is_some()
+            && ps[1]
+                .browser
+                .sync_devices()
+                .unwrap()
+                .iter()
+                .any(|d| d.id == dev_a && d.name == "Profile A")
+    });
+
+    // B reads A's waiting page without moving the tree -> A's dot clears, tree stays on A.
+    b.open_queued_page(waiting);
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(10), |ps| {
+        let fa = ps[0].forest();
+        let fb = ps[1].forest();
+        fa.tree(TreeId(tab_a))
+            .is_some_and(|t| t.place.is_tab() && t.dot_count == 0)
+            && fb
+                .tree(TreeId(tab_a))
+                .is_some_and(|t| t.place == Place::Elsewhere { device: dev_a } && t.dot_count == 0)
+    });
+
+    // B presses Continue here -> moves to B's tabs and A shows it in "On B".
+    let dev_b = b.browser.ledger_device_id().unwrap();
+    b.browser.place_tree(TreeId(tab_a), Move::Continue).unwrap();
+    b.sync.poke();
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(10), |ps| {
+        let fa = ps[0].forest();
+        let fb = ps[1].forest();
+        fb.tree(TreeId(tab_a)).is_some_and(|t| t.place.is_tab())
+            && fa
+                .tree(TreeId(tab_a))
+                .is_some_and(|t| t.place == Place::Elsewhere { device: dev_b })
+    });
+
+    // B opens the saved tree -> tab on B, stays on A's shelf marked "open on B".
+    b.browser
+        .place_tree(TreeId(saved_root), Move::Open)
+        .unwrap();
+    b.sync.poke();
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(10), |ps| {
+        let fa = ps[0].forest();
+        let fb = ps[1].forest();
+        fb.tree(TreeId(saved_root))
+            .is_some_and(|t| t.place.is_tab())
+            && fa.tree(TreeId(saved_root)).is_some_and(|t| {
+                matches!(
+                    t.place,
+                    Place::Shelf {
+                        open_on: Some(d),
+                        ..
+                    } if d == dev_b
+                )
+            })
+    });
+
+    // A deletes doom_root -> removed on B.
+    assert!(a.browser.delete_branch(doom_root).unwrap().is_some());
+    a.sync.poke();
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(10), |ps| {
+        ps[1].forest().tree(TreeId(doom_root)).is_none()
+    });
+
+    // ---- Installation binding 1: copy A's data dir to profile C ----
+    // First give A a local tab and let it sync cleanly.
+    let a_owned_tab = a.commit_root("https://stay-on-a.example/", "Stay on A");
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(10), |ps| {
+        ps[1].forest().tree(TreeId(a_owned_tab)).is_some()
+            && ps[0]
+                .browser
+                .ledger_pending_count(&super::Pass::for_test())
+                .unwrap()
+                == 0
+    });
+
+    let a_head_before_c = server.stream_head(dev_a);
+    let dir_c = root.path().join("profile-c");
+    std::fs::create_dir_all(&dir_c).unwrap();
+    for entry in std::fs::read_dir(&dir_a).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            std::fs::copy(entry.path(), dir_c.join(entry.file_name())).unwrap();
+        }
+    }
+
+    let mut c = Profile::open(dir_c.clone(), "Profile C");
+    wait_until(&mut [&mut c], Duration::from_secs(5), |ps| {
+        matches!(
+            ps[0].sync.status().state,
+            State::NeedsPassword {
+                reason: PasswordReason::CopiedProfile
+            }
+        )
+    });
+
+    c.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "alice@example.com".to_owned(),
+        password: Secret::new("correct-horse-battery-staple".to_owned()),
+    });
+    wait_until(
+        &mut [&mut a, &mut b, &mut c],
+        Duration::from_secs(15),
+        |ps| {
+            matches!(ps[2].sync.status().state, State::UpToDate { .. })
+                && ps[2].browser.ledger_device_id().unwrap() != dev_a
+                && ps[2]
+                    .forest()
+                    .tree(TreeId(a_owned_tab))
+                    .is_some_and(|t| t.place == Place::Elsewhere { device: dev_a })
+        },
+    );
+    let dev_c = c.browser.ledger_device_id().unwrap();
+    assert_ne!(dev_c, dev_a);
+    assert!(
+        c.notices
+            .iter()
+            .any(|n| *n == Notice::NewDevice { previous: dev_a }),
+        "C should report Notice::NewDevice"
+    );
+    assert_eq!(
+        server.stream_head(dev_a),
+        a_head_before_c,
+        "A's stream on the server must stay untouched by C"
+    );
+
+    // ---- Installation binding 2: restore A's database from a backup ----
+    // Back up A's forest.sqlite3 safely via SQLite VACUUM INTO before A makes one more batch.
+    let backup_path = root.path().join("a-backup.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(dir_a.join("forest.sqlite3")).unwrap();
+        conn.execute("VACUUM INTO ?1", [backup_path.to_str().unwrap()])
+            .expect("backup A's forest");
+    }
+
+    let lost_root = a.commit_root("https://lost-batch.example/recovered", "Lost Batch");
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(10), |ps| {
+        ps[1].forest().tree(TreeId(lost_root)).is_some()
+            && ps[0]
+                .browser
+                .ledger_pending_count(&super::Pass::for_test())
+                .unwrap()
+                == 0
+    });
+    assert!(server.stream_head(dev_a) > a_head_before_c);
+
+    // Stop A, restore the older backup into A's data dir (keeping A's vault), restart A.
+    drop(a);
+    let _ = std::fs::remove_file(dir_a.join("forest.sqlite3-wal"));
+    let _ = std::fs::remove_file(dir_a.join("forest.sqlite3-shm"));
+    std::fs::copy(&backup_path, dir_a.join("forest.sqlite3")).unwrap();
+
+    let mut a_restored = Profile::open(dir_a.clone(), "Profile A");
+    wait_until(
+        &mut [&mut a_restored, &mut b, &mut c],
+        Duration::from_secs(15),
+        |ps| {
+            let new_id = ps[0].browser.ledger_device_id().unwrap();
+            let fa = ps[0].forest();
+            new_id != dev_a
+                && fa
+                    .tree(TreeId(a_owned_tab))
+                    .is_some_and(|t| t.place.is_tab())
+                && fa.tree(TreeId(lost_root)).is_some()
+        },
+    );
+    wait_until(
+        &mut [&mut a_restored, &mut b, &mut c],
+        Duration::from_secs(10),
+        |ps| {
+            ps[0]
+                .forest()
+                .tree(TreeId(lost_root))
+                .is_some_and(|t| t.place.is_tab())
+        },
+    );
+    assert!(
+        a_restored
+            .notices
+            .iter()
+            .any(|n| *n == Notice::NewDevice { previous: dev_a }),
+        "Restored A should report Notice::NewDevice"
+    );
+
+    // ---- Device removal (401 -> State::Removed) and SignOut ----
+    a_restored.sync.request(Request::RemoveDevice(dev_b));
+    wait_until(
+        &mut [&mut a_restored, &mut b],
+        Duration::from_secs(10),
+        |ps| ps[1].sync.status().state == State::Removed,
+    );
+    assert!(
+        b.forest().tree(TreeId(tab_a)).is_some(),
+        "Removed device keeps its local forest"
+    );
+
+    a_restored.sync.request(Request::SignOut);
+    wait_until(&mut [&mut a_restored], Duration::from_secs(10), |ps| {
+        ps[0].sync.status().state == State::Off
+    });
+    assert!(a_restored.notices.contains(&Notice::SignedOut));
+    assert!(
+        a_restored.forest().tree(TreeId(a_owned_tab)).is_some(),
+        "Sign-out keeps local forest and tabs"
+    );
+
+    // Signing back in after sign-out enrolls a new device and keeps its tabs.
+    let before_relogin = a_restored.browser.ledger_device_id().unwrap();
+    a_restored.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "alice@example.com".to_owned(),
+        password: Secret::new("correct-horse-battery-staple".to_owned()),
+    });
+    wait_until(&mut [&mut a_restored], Duration::from_secs(15), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+            && ps[0].browser.ledger_device_id().unwrap() != before_relogin
+    });
+    assert!(
+        a_restored
+            .forest()
+            .tree(TreeId(a_owned_tab))
+            .is_some_and(|t| t.place.is_tab()),
+        "Re-signing in after sign-out must keep tabs"
+    );
+}
+
+#[test]
+fn unreachable_server_reports_offline_and_keeps_pending_rows() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir_a = root.path().join("offline-a");
+    let mut a = Profile::open(dir_a.clone(), "Offline A");
+
+    a.sync.request(Request::SignUp {
+        server: server.url.clone(),
+        email: "offline@example.com".to_owned(),
+        password: Secret::new("offline-passphrase-123".to_owned()),
+        invite: None,
+    });
+    wait_until(&mut [&mut a], Duration::from_secs(15), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+
+    // Shut down the server and write a local tab while offline.
+    drop(server);
+    let tab = a.commit_root("https://offline.example/", "Offline Tab");
+    wait_until(
+        &mut [&mut a],
+        Duration::from_secs(10),
+        |ps| matches!(ps[0].sync.status().state, State::Offline { pending, .. } if pending > 0),
+    );
+    assert!(a.forest().tree(TreeId(tab)).is_some());
+}
+
+fn review_sign_up(p: &mut Profile, server: &TestServer, email: &str) {
+    p.sync.request(Request::SignUp {
+        server: server.url.clone(),
+        email: email.to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+        invite: None,
+    });
+    wait_until(&mut [p], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+}
+
+fn pump_for(p: &mut Profile, d: Duration) {
+    let end = Instant::now() + d;
+    while Instant::now() < end {
+        p.pump_once();
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// A 507 on upload must not turn into an immediate resend loop.
+#[test]
+fn review_upload_507_is_not_a_busy_loop() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Profile::open(root.path().join("q"), "Quota A");
+    review_sign_up(&mut a, &server, "quota@example.com");
+    server.store.set_quota("quota@example.com", 1).unwrap();
+    a.commit_root("https://quota.example/a", "Quota page");
+    // Let the debounce fire and the first 507 come back.
+    pump_for(&mut a, Duration::from_millis(500));
+    eprintln!("REVIEW 507 state: {:?}", a.sync.status().state);
+    let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let start = Instant::now();
+    let mut pumps = 0usize;
+    while start.elapsed() < Duration::from_secs(3) {
+        if a.woken.swap(false, Ordering::SeqCst) {
+            wakes.fetch_add(1, Ordering::SeqCst);
+            a.sync.pump(&mut a.browser);
+            pumps += 1;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let n = wakes.load(Ordering::SeqCst);
+    eprintln!(
+        "REVIEW 507 wakes in 3 s: {n} (pumps {pumps}) state {:?}",
+        a.sync.status().state
+    );
+    assert!(n < 20, "{n} wakes in 3 s after a 507");
+    assert!(
+        matches!(&a.sync.status().state, State::Failed { message } if message.contains("quota")),
+        "the status says why sync stopped"
+    );
+    server
+        .store
+        .set_quota("quota@example.com", 1 << 30)
+        .unwrap();
+    a.sync.request(Request::SyncNow);
+    wait_until(&mut [&mut a], Duration::from_secs(10), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+            && ps[0]
+                .browser
+                .ledger_pending_count(&super::Pass::for_test())
+                .unwrap()
+                == 0
+    });
+}
+
+/// Forwards connections to a server and counts the responses whose status line starts with
+/// `status_line`, as the client receives them.
+struct CountingProxy {
+    url: Url,
+    seen: Arc<std::sync::atomic::AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    accept: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CountingProxy {
+    fn start(target: std::net::SocketAddr, status_line: &'static [u8]) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (seen_bg, stop_bg) = (Arc::clone(&seen), Arc::clone(&stop));
+        let accept = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::SeqCst) {
+                let Ok((client, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                client.set_nonblocking(false).unwrap();
+                let Ok(upstream) = std::net::TcpStream::connect(target) else {
+                    continue;
+                };
+                let (mut c_in, mut u_out) =
+                    (client.try_clone().unwrap(), upstream.try_clone().unwrap());
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut c_in, &mut u_out);
+                    let _ = u_out.shutdown(std::net::Shutdown::Write);
+                });
+                let (mut u_in, mut c_out) = (upstream, client);
+                let seen = Arc::clone(&seen_bg);
+                std::thread::spawn(move || {
+                    use std::io::{Read, Write};
+                    let mut tail: Vec<u8> = Vec::new();
+                    let mut buf = [0u8; 8192];
+                    while let Ok(n @ 1..) = u_in.read(&mut buf) {
+                        tail.extend_from_slice(&buf[..n]);
+                        let hits = tail
+                            .windows(status_line.len())
+                            .filter(|w| *w == status_line)
+                            .count();
+                        seen.fetch_add(hits, Ordering::SeqCst);
+                        let keep = tail.len().min(status_line.len() - 1);
+                        tail.drain(..tail.len() - keep);
+                        if c_out.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                    let _ = c_out.shutdown(std::net::Shutdown::Write);
+                });
+            }
+        });
+        Self {
+            url,
+            seen,
+            stop,
+            accept: Some(accept),
+        }
+    }
+
+    fn seen(&self) -> usize {
+        self.seen.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for CountingProxy {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(accept) = self.accept.take() {
+            let _ = accept.join();
+        }
+    }
+}
+
+/// A 412 (the server's head is behind what this device acked) pulls, then retries with backoff:
+/// more than once, and not in a loop.
+#[test]
+fn upload_412_retries_with_backoff() {
+    let server = TestServer::start(SignupMode::Open);
+    let proxy = CountingProxy::start(server.addr(), b"HTTP/1.1 412");
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Profile::open(root.path().join("gap"), "Gap A");
+    a.sync.request(Request::SignUp {
+        server: proxy.url.clone(),
+        email: "gap@example.com".to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+        invite: None,
+    });
+    wait_until(&mut [&mut a], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    let dev = a.browser.ledger_device_id().unwrap();
+    rusqlite::Connection::open(server._dir.path().join("sync.sqlite3"))
+        .unwrap()
+        .execute("DELETE FROM items WHERE device_id = ?1", [dev.to_string()])
+        .unwrap();
+    a.commit_root("https://gap.example/a", "Gap page");
+    pump_for(&mut a, Duration::from_millis(500));
+    let mut wakes = 0usize;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        if a.woken.swap(false, Ordering::SeqCst) {
+            wakes += 1;
+            a.sync.pump(&mut a.browser);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let state = a.sync.status().state;
+    let attempts = proxy.seen();
+    eprintln!("412 responses in 3.5 s: {attempts}, wakes in 3 s: {wakes}, state {state:?}");
+    assert!(wakes < 40, "{wakes} wakes in 3 s after a 412");
+    assert!(
+        (3..=12).contains(&attempts),
+        "{attempts} attempts answered 412: retried with backoff"
+    );
+    assert!(matches!(&state, State::Failed { message } if message.contains("behind")));
+}
+
+/// An upload parked for quota keeps saying why while the connection drops: being offline does
+/// not change what the person has to do.
+#[test]
+fn parked_upload_keeps_its_reason_offline() {
+    let mut server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Profile::open(root.path().join("parked"), "Parked");
+    review_sign_up(&mut a, &server, "parked@example.com");
+    server.store.set_quota("parked@example.com", 1).unwrap();
+    a.commit_root("https://parked.example/", "Parked page");
+    let quota =
+        |state: &State| matches!(state, State::Failed { message } if message.contains("quota"));
+    wait_until(&mut [&mut a], Duration::from_secs(8), |ps| {
+        quota(&ps[0].sync.status().state)
+    });
+    server.stop();
+    pump_for(&mut a, Duration::from_secs(4));
+    let state = a.sync.status().state;
+    eprintln!("Parked upload, server gone: {state:?}");
+    assert!(quota(&state), "{state:?}");
+}
+
+/// Sign-out must leave the device in State::Off, now and after a restart.
+#[test]
+fn review_sign_out_stays_off() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("so");
+    let mut a = Profile::open(dir.clone(), "Sign out A");
+    review_sign_up(&mut a, &server, "so@example.com");
+    let tab = a.commit_root("https://signed-out.example/", "Kept tab");
+    a.sync.request(Request::SignOut);
+    pump_for(&mut a, Duration::from_secs(3));
+    let live = a.sync.status().state;
+    drop(a);
+    let mut again = Profile::open(dir, "Sign out A");
+    pump_for(&mut again, Duration::from_secs(2));
+    let restarted = again.sync.status().state;
+    eprintln!("REVIEW sign-out: live={live:?} restarted={restarted:?}");
+    assert_eq!((live, restarted), (State::Off, State::Off));
+    assert!(
+        again
+            .forest()
+            .tree(TreeId(tab))
+            .is_some_and(|t| t.place.is_tab()),
+        "a signed-out device keeps its tabs"
+    );
+}
+
+/// A device removed elsewhere must keep showing State::Removed.
+#[test]
+fn review_removed_stays_removed() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Profile::open(root.path().join("ra"), "Remover");
+    let mut b = Profile::open(root.path().join("rb"), "Removed");
+    review_sign_up(&mut a, &server, "rm@example.com");
+    b.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "rm@example.com".to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    wait_until(&mut [&mut b], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    let dev_b = b.browser.ledger_device_id().unwrap();
+    a.sync.request(Request::RemoveDevice(dev_b));
+    let mut seen_removed = false;
+    let end = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < end {
+        a.pump_once();
+        b.pump_once();
+        seen_removed |= b.sync.status().state == State::Removed;
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let last = b.sync.status().state;
+    eprintln!("REVIEW removed: seen_removed={seen_removed} final={last:?}");
+    assert_eq!(last, State::Removed);
+}
+
+/// Sign-out flushes the pending batch first (accounts.md, "Sign out"): a page opened just before
+/// signing out reaches the other devices.
+#[test]
+fn review_sign_out_flushes_pending() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Profile::open(root.path().join("fl"), "Flush A");
+    let mut b = Profile::open(root.path().join("fl-b"), "Flush B");
+    review_sign_up(&mut a, &server, "flush@example.com");
+    let last = a.commit_root("https://flush.example/last", "Last page");
+    a.sync.request(Request::SignOut);
+    wait_until(&mut [&mut a], Duration::from_secs(10), |ps| {
+        ps[0].sync.status().state == State::Off
+    });
+    b.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "flush@example.com".to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    pump_for(&mut b, Duration::from_secs(3));
+    let seen = b.forest().tree(TreeId(last)).is_some();
+    eprintln!("REVIEW flush: page opened before sign-out reached B = {seen}");
+    assert!(seen);
+}
+
+/// A revoke that cannot reach the server is reported, keeps the account, and is retried.
+#[test]
+fn sign_out_retries_a_failed_revoke() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("rv");
+    let mut a = Profile::open(dir.clone(), "Revoke A");
+    review_sign_up(&mut a, &server, "revoke@example.com");
+    let dev = a.browser.ledger_device_id().unwrap();
+    let mut server = server;
+    server.stop();
+    a.sync.request(Request::SignOut);
+    wait_until(
+        &mut [&mut a],
+        Duration::from_secs(10),
+        |ps| matches!(&ps[0].sync.status().state, State::Failed { message } if message.contains("Could not sign out")),
+    );
+    let status = a.sync.status();
+    assert!(
+        status.account.is_some(),
+        "the account stays shown until the server confirms"
+    );
+    assert!(
+        a.browser
+            .ledger_binding_state(&super::Pass::for_test())
+            .unwrap()
+            .enrolled,
+        "the database stays bound until the server confirms"
+    );
+    let server = server.restart(SignupMode::Open);
+    wait_until(&mut [&mut a], Duration::from_secs(10), |ps| {
+        ps[0].sync.status().state == State::Off
+    });
+    assert!(a.notices.contains(&Notice::SignedOut));
+    let retired: bool = rusqlite::Connection::open(server._dir.path().join("sync.sqlite3"))
+        .unwrap()
+        .query_row(
+            "SELECT retired_at IS NOT NULL FROM devices WHERE id = ?1",
+            [dev.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        retired,
+        "the retried revoke retired the device on the server"
+    );
+}
+
+struct NoKeyring;
+impl super::SecretStore for NoKeyring {
+    fn load(&self) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, super::SecretError> {
+        Err(super::SecretError::Unavailable("no keyring".into()))
+    }
+    fn save(&self, _: &[u8]) -> Result<(), super::SecretError> {
+        Err(super::SecretError::Unavailable("no keyring".into()))
+    }
+    fn clear(&self) -> Result<(), super::SecretError> {
+        Err(super::SecretError::Unavailable("no keyring".into()))
+    }
+}
+
+/// Without a keyring, the next start asks for the password and Unlock resumes sync.
+#[test]
+fn review_keyring_unavailable_unlock() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("nk");
+    let open = |dir: &std::path::Path| {
+        Profile::open_with(dir, "No keyring", Box::new(NoKeyring), here(dir))
+    };
+    let mut a = open(&dir);
+    review_sign_up(&mut a, &server, "nokeyring@example.com");
+    let device = a.browser.ledger_device_id().unwrap();
+    drop(a);
+    let mut a = open(&dir);
+    pump_for(&mut a, Duration::from_secs(2));
+    let first = a.sync.status();
+    a.sync.request(Request::Unlock {
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    pump_for(&mut a, Duration::from_secs(5));
+    let after = a.sync.status().state;
+    eprintln!(
+        "REVIEW no keyring: at start {:?} (account shown: {}), after Unlock {after:?}",
+        first.state,
+        first.account.is_some()
+    );
+    assert!(matches!(after, State::UpToDate { .. }));
+    assert_eq!(
+        a.sync.status().notice,
+        None,
+        "without a keyring the session is memory-only on purpose"
+    );
+    assert_eq!(
+        first.state,
+        State::NeedsPassword {
+            reason: PasswordReason::KeyringUnavailable
+        }
+    );
+    assert_eq!(
+        first.account.map(|acct| (acct.email, acct.this_device)),
+        Some(("nokeyring@example.com".to_owned(), device)),
+        "the prompt names the account"
+    );
+    assert_eq!(
+        a.browser.ledger_device_id().unwrap(),
+        device,
+        "Unlock resumes the same device"
+    );
+    let devices: i64 = rusqlite::Connection::open(server._dir.path().join("sync.sqlite3"))
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM devices", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(devices, 1, "no new device per launch");
+}
+
+/// Vault present but the database predates the first enrollment (a pre-sync backup restored,
+/// or a crash between the vault save and ledger_bind). Sync must not sit at Working forever.
+#[test]
+fn review_vault_present_database_unenrolled() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("pre");
+    let backup = root.path().join("pre-sync.sqlite3");
+    let mut a = Profile::open(dir.clone(), "Pre A");
+    a.commit_root("https://pre.example/before", "Before sync");
+    {
+        let conn = rusqlite::Connection::open(dir.join("forest.sqlite3")).unwrap();
+        conn.execute("VACUUM INTO ?1", [backup.to_str().unwrap()])
+            .unwrap();
+    }
+    review_sign_up(&mut a, &server, "pre@example.com");
+    drop(a);
+    let _ = std::fs::remove_file(dir.join("forest.sqlite3-wal"));
+    let _ = std::fs::remove_file(dir.join("forest.sqlite3-shm"));
+    std::fs::copy(&backup, dir.join("forest.sqlite3")).unwrap();
+    let mut a = Profile::open(dir, "Pre A");
+    a.commit_root("https://pre.example/after-restore", "After restore");
+    pump_for(&mut a, Duration::from_secs(6));
+    let pending = a
+        .browser
+        .ledger_pending_count(&super::Pass::for_test())
+        .unwrap();
+    let enrolled = a
+        .browser
+        .ledger_binding_state(&super::Pass::for_test())
+        .unwrap()
+        .enrolled;
+    let st = a.sync.status();
+    eprintln!(
+        "REVIEW unenrolled db + vault: state {:?}, account shown {}, enrolled {enrolled}, pending {pending}",
+        st.state,
+        st.account.is_some()
+    );
+    assert!(pending == 0 || matches!(st.state, State::NeedsPassword { .. }));
+}
+
+/// The crash window between saving the vault and binding: nothing was uploaded under the
+/// vault's id, so the database takes that id and no new device is enrolled.
+#[test]
+fn vault_with_empty_stream_binds_to_its_device() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("crash");
+    let backup = root.path().join("before-bind.sqlite3");
+    let mut a = Profile::open(dir.clone(), "Crash A");
+    let tab = a.commit_root("https://crash.example/", "Before bind");
+    rusqlite::Connection::open(dir.join("forest.sqlite3"))
+        .unwrap()
+        .execute("VACUUM INTO ?1", [backup.to_str().unwrap()])
+        .unwrap();
+    review_sign_up(&mut a, &server, "crash@example.com");
+    let device = a.browser.ledger_device_id().unwrap();
+    drop(a);
+    rusqlite::Connection::open(server._dir.path().join("sync.sqlite3"))
+        .unwrap()
+        .execute(
+            "DELETE FROM items WHERE device_id = ?1",
+            [device.to_string()],
+        )
+        .unwrap();
+    let _ = std::fs::remove_file(dir.join("forest.sqlite3-wal"));
+    let _ = std::fs::remove_file(dir.join("forest.sqlite3-shm"));
+    std::fs::copy(&backup, dir.join("forest.sqlite3")).unwrap();
+    let mut a = Profile::open(dir, "Crash A");
+    wait_until(&mut [&mut a], Duration::from_secs(10), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+            && ps[0]
+                .browser
+                .ledger_binding_state(&super::Pass::for_test())
+                .unwrap()
+                .enrolled
+    });
+    assert_eq!(a.browser.ledger_device_id().unwrap(), device);
+    assert!(a
+        .forest()
+        .tree(TreeId(tab))
+        .is_some_and(|t| t.place.is_tab()));
+    let devices: i64 = rusqlite::Connection::open(server._dir.path().join("sync.sqlite3"))
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM devices", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(devices, 1);
+}
+
+/// An item that cannot be read pauses its own stream only; the account stays shown and the
+/// other streams keep arriving.
+#[test]
+fn unreadable_item_pauses_only_its_stream() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Profile::open(root.path().join("pa"), "Pause A");
+    let mut b = Profile::open(root.path().join("pb"), "Pause B");
+    review_sign_up(&mut a, &server, "pause@example.com");
+    b.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "pause@example.com".to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    wait_until(&mut [&mut b], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    let bad = super::DeviceId(ulid::Ulid::new());
+    {
+        let conn = rusqlite::Connection::open(server._dir.path().join("sync.sqlite3")).unwrap();
+        let account: String = conn
+            .query_row("SELECT id FROM accounts", [], |r| r.get(0))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO devices(account_id, id, meta, created_at) VALUES (?1, ?2, x'', 0)",
+            rusqlite::params![account, bad.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO items(account_id, device_id, seq, kind, epoch, body, digest, stored_at)
+             VALUES (?1, ?2, 1, 'snapshot', 1, x'00010203', zeroblob(32), 0)",
+            rusqlite::params![account, bad.to_string()],
+        )
+        .unwrap();
+    }
+    let from_b = b.commit_root("https://after-bad.example/", "After the bad item");
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(15), |ps| {
+        ps[0].forest().tree(TreeId(from_b)).is_some()
+            && matches!(&ps[0].sync.status().state, State::Failed { message } if message.contains("paused"))
+    });
+    let status = a.sync.status();
+    eprintln!("paused stream: {:?}", status.state);
+    assert!(status.account.is_some(), "the account stays shown");
+}
+
+/// After the account is wiped (reset without a recovery key), an installation still holding its
+/// old token hears 410 and asks for the new password; it is not told it was removed (401).
+#[test]
+fn wiped_account_answers_old_token_with_410() {
+    use canopy_sync_wire::{Credentials, KdfInfo, Reset, ResetBegin, ResetBegun};
+    use data_encoding::BASE64URL_NOPAD;
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("wipe");
+    let mut a = Profile::open(dir.clone(), "Wiped A");
+    review_sign_up(&mut a, &server, "wipe@example.com");
+    drop(a);
+    let vault = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|e| e.file_name().to_string_lossy().starts_with("sync-vault-"))
+        .unwrap()
+        .path();
+    let old_token = super::vault::VaultBlob::decode(&std::fs::read(vault).unwrap())
+        .unwrap()
+        .session_token
+        .expose()
+        .to_owned();
+
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let code = server.store.create_reset_code("wipe@example.com").unwrap();
+    let begun: ResetBegun = agent
+        .post(server.url.join("/v1/reset/begin").unwrap().as_str())
+        .send_json(&ResetBegin {
+            email: "wipe@example.com".to_owned(),
+            code,
+        })
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    let reset = agent
+        .post(server.url.join("/v1/reset").unwrap().as_str())
+        .send_json(&Reset {
+            reset_token: begun.reset_token,
+            new: Credentials {
+                kdf: KdfInfo {
+                    alg: canopy_sync_wire::KDF_ALG_ARGON2ID.to_owned(),
+                    m_kib: canopy_sync_wire::DEFAULT_KDF_M_KIB,
+                    t: canopy_sync_wire::DEFAULT_KDF_T,
+                    p: canopy_sync_wire::DEFAULT_KDF_P,
+                    salt: BASE64URL_NOPAD.encode(&[3; 16]),
+                },
+                auth_key: BASE64URL_NOPAD.encode(&[5; 32]),
+                wrapped_key: BASE64URL_NOPAD.encode(&[7; 73]),
+            },
+            device_id: super::DeviceId(ulid::Ulid::new()).to_string(),
+        })
+        .unwrap();
+    assert_eq!(reset.status().as_u16(), 200, "the wipe went through");
+    let old_session = agent
+        .get(server.url.join("/v1/account").unwrap().as_str())
+        .header("Authorization", &format!("Bearer {old_token}"))
+        .call()
+        .unwrap();
+    assert_eq!(
+        old_session.status().as_u16(),
+        410,
+        "the server answers the old token with 410"
+    );
+
+    let mut a = Profile::open(dir, "Wiped A");
+    wait_until(&mut [&mut a], Duration::from_secs(10), |ps| {
+        matches!(
+            ps[0].sync.status().state,
+            State::NeedsPassword { .. } | State::Removed
+        )
+    });
+    let state = a.sync.status().state;
+    eprintln!("after wipe: {state:?}");
+    assert_eq!(
+        state,
+        State::NeedsPassword {
+            reason: PasswordReason::AccountReset
+        }
+    );
+}
+
+/// A database copied to another machine at the same path, with no keyring on either side,
+/// cannot pass for the original: it signs in as a new device and the original keeps its
+/// session.
+#[test]
+fn copy_on_another_machine_without_keyring_enrolls_a_new_device() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("same-path");
+    let mut a = Profile::open_with(&dir, "Original", Box::new(NoKeyring), here(&dir));
+    review_sign_up(&mut a, &server, "copy@example.com");
+    let original = a.browser.ledger_device_id().unwrap();
+    let copy_dir = root.path().join("other-machine");
+    std::fs::create_dir_all(&copy_dir).unwrap();
+    rusqlite::Connection::open(dir.join("forest.sqlite3"))
+        .unwrap()
+        .execute(
+            "VACUUM INTO ?1",
+            [copy_dir.join("forest.sqlite3").to_str().unwrap()],
+        )
+        .unwrap();
+    let elsewhere = super::Installation::on_machine("another-machine", &dir);
+    let mut copy = Profile::open_with(&copy_dir, "Copy", Box::new(NoKeyring), Some(elsewhere));
+    pump_for(&mut copy, Duration::from_secs(1));
+    let prompt = copy.sync.status();
+    copy.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "copy@example.com".to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    wait_until(&mut [&mut copy], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    let copied_as = copy.browser.ledger_device_id().unwrap();
+    eprintln!(
+        "copy on another machine: prompt {prompt:?}, enrolled as {copied_as} (original {original})"
+    );
+    assert_eq!(
+        prompt.state,
+        State::NeedsPassword {
+            reason: PasswordReason::CopiedProfile
+        }
+    );
+    assert_ne!(copied_as, original, "the copy enrolls a new device id");
+    let page = a.commit_root("https://original.example/after-copy", "Original after copy");
+    wait_until(&mut [&mut a], Duration::from_secs(10), |ps| {
+        ps[0]
+            .browser
+            .ledger_pending_count(&super::Pass::for_test())
+            .unwrap()
+            == 0
+    });
+    assert!(
+        matches!(a.sync.status().state, State::UpToDate { .. }),
+        "the original's session stays valid: {:?}",
+        a.sync.status().state
+    );
+    wait_until(&mut [&mut copy], Duration::from_secs(10), |ps| {
+        ps[0].forest().tree(TreeId(page)).is_some()
+    });
+}
+
+/// Signing out keeps a tree closed to History closed: the release ended the old id's claim, so
+/// the provisional id does not claim it again.
+#[test]
+fn history_stays_closed_on_unbind() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Profile::open(dir.path().to_owned(), "History");
+    let pass = super::Pass::for_test();
+    p.browser
+        .ledger_bind(&pass, "fixture", super::DeviceId(ulid::Ulid::new()))
+        .unwrap();
+    let tab = TreeId(p.commit_root("https://open.example/", "Open tree"));
+    let tree = TreeId(p.commit_root("https://history.example/", "Closed tree"));
+    p.browser.place_tree(tree, Move::History).unwrap();
+    let before = p.forest().tree(tree).unwrap().place;
+    p.browser
+        .ledger_unbind(&pass, crate::browser::ledger::Disconnect::SignedOut)
+        .unwrap();
+    let after = p.forest().tree(tree).unwrap().place;
+    eprintln!("Closed tree before unbind {before:?}, after {after:?}");
+    assert_eq!(before, after);
+    assert!(
+        p.forest().tree(tab).unwrap().place.is_tab(),
+        "tabs stay tabs"
+    );
+}
+
+/// A backup restored after a tree was closed elsewhere in its own stream: the restore reads its
+/// former stream through its head before it claims that id's trees, so the later release wins
+/// and the tree stays in History.
+#[test]
+fn restore_keeps_a_tree_closed_after_the_backup() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("restore-history");
+    let backup = root.path().join("enrolled.sqlite3");
+    let mut a = Profile::open(dir.clone(), "Restore");
+    review_sign_up(&mut a, &server, "restore-history@example.com");
+    let kept = TreeId(a.commit_root("https://kept.example/", "Kept tab"));
+    let closed = TreeId(a.commit_root("https://closed.example/", "Closed later"));
+    let settled = |ps: &[&Profile]| {
+        ps[0]
+            .browser
+            .ledger_pending_count(&super::Pass::for_test())
+            .unwrap()
+            == 0
+            && matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    };
+    wait_until(&mut [&mut a], Duration::from_secs(10), settled);
+    rusqlite::Connection::open(dir.join("forest.sqlite3"))
+        .unwrap()
+        .execute("VACUUM INTO ?1", [backup.to_str().unwrap()])
+        .unwrap();
+    a.browser.place_tree(closed, Move::History).unwrap();
+    a.sync.poke();
+    wait_until(&mut [&mut a], Duration::from_secs(10), settled);
+    drop(a);
+    let _ = std::fs::remove_file(dir.join("forest.sqlite3-wal"));
+    let _ = std::fs::remove_file(dir.join("forest.sqlite3-shm"));
+    std::fs::copy(&backup, dir.join("forest.sqlite3")).unwrap();
+    let mut a = Profile::open(dir, "Restore");
+    wait_until(&mut [&mut a], Duration::from_secs(15), |ps| {
+        ps[0]
+            .notices
+            .iter()
+            .any(|n| matches!(n, Notice::NewDevice { .. }))
+            && settled(ps)
+    });
+    pump_for(&mut a, Duration::from_secs(1));
+    let place = a.forest().tree(closed).unwrap().place;
+    eprintln!("Tree closed after the backup, after restore: {place:?}");
+    assert!(
+        !place.is_tab(),
+        "the release after the backup holds: {place:?}"
+    );
+    assert!(
+        a.forest().tree(kept).unwrap().place.is_tab(),
+        "tabs stay tabs"
+    );
+}
+
+fn retired_on_server(server: &TestServer, device: super::DeviceId) -> bool {
+    rusqlite::Connection::open(server._dir.path().join("sync.sqlite3"))
+        .unwrap()
+        .query_row(
+            "SELECT retired_at IS NOT NULL FROM devices WHERE id = ?1",
+            [device.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// A device removed elsewhere still says Removed after a restart, until the person signs in.
+#[test]
+fn removed_survives_restart() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Profile::open(root.path().join("ra"), "Remover");
+    let mut b = Profile::open(root.path().join("rb"), "Removed");
+    review_sign_up(&mut a, &server, "rm-restart@example.com");
+    b.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "rm-restart@example.com".to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    wait_until(&mut [&mut b], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    let dev_b = b.browser.ledger_device_id().unwrap();
+    a.sync.request(Request::RemoveDevice(dev_b));
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(10), |ps| {
+        ps[1].sync.status().state == State::Removed
+    });
+    drop(b);
+    let mut b = Profile::open(root.path().join("rb"), "Removed");
+    pump_for(&mut b, Duration::from_secs(2));
+    let restarted = b.sync.status().state;
+    eprintln!("Removed device after restart: {restarted:?}");
+    assert_eq!(restarted, State::Removed);
+    b.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "rm-restart@example.com".to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    wait_until(&mut [&mut b], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    drop(b);
+    let mut b = Profile::open(root.path().join("rb"), "Removed");
+    pump_for(&mut b, Duration::from_secs(1));
+    assert_ne!(
+        b.sync.status().state,
+        State::Removed,
+        "signing in again ends Removed"
+    );
+}
+
+/// A sign-out whose revoke could not reach the server is finished at the next start, before
+/// anything else syncs.
+#[test]
+fn pending_sign_out_survives_restart() {
+    let mut server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("restart");
+    let mut a = Profile::open(dir.clone(), "Offline");
+    review_sign_up(&mut a, &server, "reopen@example.com");
+    let device = a.browser.ledger_device_id().unwrap();
+    server.stop();
+    a.sync.request(Request::SignOut);
+    wait_until(
+        &mut [&mut a],
+        Duration::from_secs(8),
+        |ps| matches!(&ps[0].sync.status().state, State::Failed { message } if message.contains("Could not sign out")),
+    );
+    drop(a);
+    let server = server.restart(SignupMode::Open);
+    let mut a = Profile::open(dir, "Offline");
+    pump_for(&mut a, Duration::from_secs(4));
+    let state = a.sync.status().state;
+    eprintln!("Restart after pending revoke: {state:?}");
+    assert_eq!(state, State::Off);
+    assert!(
+        retired_on_server(&server, device),
+        "the server was told at the next start"
+    );
+}
+
+/// Sign out from the keyring-unavailable password prompt disconnects this device and says the
+/// server is not told yet; the next sign-in tells it.
+#[test]
+fn sign_out_without_keyring_tells_the_server_at_next_sign_in() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("nk-out");
+    let open = |dir: &std::path::Path| {
+        Profile::open_with(dir, "No keyring", Box::new(NoKeyring), here(dir))
+    };
+    let mut a = open(&dir);
+    review_sign_up(&mut a, &server, "nk-out@example.com");
+    let device = a.browser.ledger_device_id().unwrap();
+    drop(a);
+    let mut a = open(&dir);
+    wait_until(&mut [&mut a], Duration::from_secs(5), |ps| {
+        ps[0].sync.status().state
+            == State::NeedsPassword {
+                reason: PasswordReason::KeyringUnavailable,
+            }
+    });
+    a.sync.request(Request::SignOut);
+    wait_until(&mut [&mut a], Duration::from_secs(5), |ps| {
+        ps[0].sync.status().state == State::Off
+    });
+    let status = a.sync.status();
+    eprintln!("Sign out from the password prompt: {status:?}");
+    assert_eq!(status.notice, Some(Notice::SignedOutLocally));
+    assert!(
+        !retired_on_server(&server, device),
+        "no server sign-out happened"
+    );
+    drop(a);
+    let mut a = open(&dir);
+    pump_for(&mut a, Duration::from_secs(1));
+    assert_eq!(
+        (a.sync.status().state, a.sync.status().notice),
+        (State::Off, Some(Notice::SignedOutLocally)),
+        "the pending sign-out is remembered"
+    );
+    a.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "nk-out@example.com".to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    wait_until(&mut [&mut a], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    pump_for(&mut a, Duration::from_millis(500));
+    assert_ne!(a.browser.ledger_device_id().unwrap(), device);
+    assert!(
+        retired_on_server(&server, device),
+        "the next sign-in told the server"
+    );
+}
+
+/// A sign-out still waiting for the server when the keyring disappears: the next start
+/// disconnects here rather than asking for the password, and the next sign-in tells the server.
+#[test]
+fn pending_sign_out_without_its_keyring_finishes_locally() {
+    let mut server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("lost-keyring");
+    let mut a = Profile::open(dir.clone(), "Lost keyring");
+    review_sign_up(&mut a, &server, "lost-keyring@example.com");
+    let device = a.browser.ledger_device_id().unwrap();
+    server.stop();
+    a.sync.request(Request::SignOut);
+    wait_until(
+        &mut [&mut a],
+        Duration::from_secs(8),
+        |ps| matches!(&ps[0].sync.status().state, State::Failed { message } if message.contains("Could not sign out")),
+    );
+    drop(a);
+    let server = server.restart(SignupMode::Open);
+    let mut a = Profile::open_with(&dir, "Lost keyring", Box::new(NoKeyring), here(&dir));
+    pump_for(&mut a, Duration::from_secs(1));
+    let status = a.sync.status();
+    eprintln!("Pending sign-out, keyring gone: {status:?}");
+    assert_eq!(
+        (status.state, status.notice),
+        (State::Off, Some(Notice::SignedOutLocally))
+    );
+    a.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "lost-keyring@example.com".to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    wait_until(&mut [&mut a], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    pump_for(&mut a, Duration::from_millis(300));
+    assert!(retired_on_server(&server, device));
+    assert!(a
+        .browser
+        .ledger_revoke_pending(&super::Pass::for_test())
+        .unwrap()
+        .is_empty());
+}
+
+/// Restores a backup taken before the first sign-in over an enrolled profile whose vault and
+/// stream remain, so the next start must move to a new device id.
+fn restore_pre_sync_backup(server: &TestServer, root: &std::path::Path, email: &str) -> PathBuf {
+    let dir = root.join("pre");
+    let backup = root.join("pre.sqlite3");
+    let mut a = Profile::open(dir.clone(), "Restore");
+    a.commit_root("https://restore.example/", "Pre-enrollment");
+    rusqlite::Connection::open(dir.join("forest.sqlite3"))
+        .unwrap()
+        .execute("VACUUM INTO ?1", [backup.to_str().unwrap()])
+        .unwrap();
+    review_sign_up(&mut a, server, email);
+    drop(a);
+    let _ = std::fs::remove_file(dir.join("forest.sqlite3-wal"));
+    let _ = std::fs::remove_file(dir.join("forest.sqlite3-shm"));
+    std::fs::copy(backup, dir.join("forest.sqlite3")).unwrap();
+    dir
+}
+
+fn enrolled(p: &Profile) -> bool {
+    p.browser
+        .ledger_binding_state(&super::Pass::for_test())
+        .unwrap()
+        .enrolled
+}
+
+/// A rebind refused for quota recovers on Sync now once the quota allows it.
+#[test]
+fn rebind_recovers_when_quota_restored() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = restore_pre_sync_backup(&server, root.path(), "rebind@example.com");
+    server.store.set_quota("rebind@example.com", 1).unwrap();
+    let mut a = Profile::open(dir, "Restore");
+    wait_until(
+        &mut [&mut a],
+        Duration::from_secs(8),
+        |ps| matches!(&ps[0].sync.status().state, State::Failed { message } if message.contains("quota")),
+    );
+    server
+        .store
+        .set_quota("rebind@example.com", 1 << 30)
+        .unwrap();
+    a.sync.request(Request::SyncNow);
+    pump_for(&mut a, Duration::from_secs(4));
+    eprintln!(
+        "Restored quota, Sync now: enrolled={}, state={:?}",
+        enrolled(&a),
+        a.sync.status().state
+    );
+    assert!(enrolled(&a));
+}
+
+/// A keyring that loads but refuses saves while `fail` is set, as `unavailable` or as a failure.
+struct RefusingSave {
+    file: FileSecret,
+    fail: Arc<AtomicBool>,
+    unavailable: bool,
+}
+
+impl super::SecretStore for RefusingSave {
+    fn load(&self) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, super::SecretError> {
+        self.file.load()
+    }
+    fn save(&self, blob: &[u8]) -> Result<(), super::SecretError> {
+        match (self.fail.load(Ordering::SeqCst), self.unavailable) {
+            (false, _) => self.file.save(blob),
+            (true, true) => Err(super::SecretError::Unavailable("keyring locked".into())),
+            (true, false) => Err(super::SecretError::Failed("disk full".into())),
+        }
+    }
+    fn clear(&self) -> Result<(), super::SecretError> {
+        self.file.clear()
+    }
+}
+
+/// After a rebind the keyring refuses the new credentials: the warning stays while sync goes
+/// on, and leaves when a save succeeds or the person dismisses it.
+fn rebind_save_refused(unavailable: bool) {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let email = format!("rebind-save-{unavailable}@example.com");
+    let dir = restore_pre_sync_backup(&server, root.path(), &email);
+    let fail = Arc::new(AtomicBool::new(true));
+    let secrets = Box::new(RefusingSave {
+        file: FileSecret::for_data_dir(&dir),
+        fail: Arc::clone(&fail),
+        unavailable,
+    });
+    let mut a = Profile::open_with(&dir, "Restore", secrets, here(&dir));
+    wait_until(&mut [&mut a], Duration::from_secs(10), |ps| {
+        enrolled(ps[0]) && matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    pump_for(&mut a, Duration::from_millis(500));
+    let status = a.sync.status();
+    eprintln!("Rebind save refused (unavailable={unavailable}): {status:?}");
+    assert!(matches!(status.state, State::UpToDate { .. }));
+    assert!(
+        matches!(status.notice, Some(Notice::CredentialsNotSaved(_))),
+        "the warning outlasts the session's later statuses"
+    );
+    if unavailable {
+        fail.store(false, Ordering::SeqCst);
+        a.sync.request(Request::SyncNow);
+    } else {
+        a.sync.request(Request::DismissNotice);
+    }
+    wait_until(&mut [&mut a], Duration::from_secs(5), |ps| {
+        ps[0].sync.status().notice.is_none()
+    });
+}
+
+#[test]
+fn rebind_save_unavailable_warns_until_saved() {
+    rebind_save_refused(true);
+}
+
+#[test]
+fn rebind_save_failed_warns_until_dismissed() {
+    rebind_save_refused(false);
+}

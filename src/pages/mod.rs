@@ -42,6 +42,75 @@ use std::{
 };
 use url::Url;
 
+#[cfg(feature = "sync")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SecretStoreKind {
+    Keyring,
+    /// The plaintext file vault, for tests and private verify runs only.
+    #[cfg(any(test, debug_assertions, feature = "gui-smoke"))]
+    File,
+}
+
+#[cfg(feature = "sync")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SyncConfig {
+    pub secret_store: SecretStoreKind,
+    pub device_name: Option<String>,
+}
+
+#[cfg(feature = "sync")]
+impl SyncConfig {
+    pub fn from_env() -> Self {
+        #[cfg(any(test, debug_assertions, feature = "gui-smoke"))]
+        let secret_store = match std::env::var("CANOPY_SYNC_SECRET_STORE").ok().as_deref() {
+            Some("file") => SecretStoreKind::File,
+            _ => SecretStoreKind::Keyring,
+        };
+        #[cfg(not(any(test, debug_assertions, feature = "gui-smoke")))]
+        let secret_store = SecretStoreKind::Keyring;
+        let device_name = std::env::var("CANOPY_SYNC_DEVICE_NAME")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        Self {
+            secret_store,
+            device_name,
+        }
+    }
+
+    #[cfg(any(test, debug_assertions, feature = "gui-smoke"))]
+    pub fn for_tests() -> Self {
+        Self {
+            secret_store: SecretStoreKind::File,
+            device_name: Some("Canopy Test".to_owned()),
+        }
+    }
+
+    fn resolved_device_name(&self) -> String {
+        if let Some(name) = self
+            .device_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return name.to_owned();
+        }
+        if let Ok(raw) = std::fs::read_to_string("/etc/hostname") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_owned();
+            }
+        }
+        if let Ok(raw) = std::env::var("HOSTNAME") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_owned();
+            }
+        }
+        "Canopy".to_owned()
+    }
+}
+
 pub enum Go {
     Visit(VisitId),
     Parent,
@@ -98,6 +167,8 @@ pub enum PageEvent {
     Find(FindUpdate),
     // The selected page went fullscreen (a video, say) or came back; the chrome steps aside.
     Fullscreen(bool),
+    #[cfg(feature = "sync")]
+    Sync(crate::sync::Status),
 }
 
 /// What the selected page reports about signing in.
@@ -221,8 +292,13 @@ enum Command {
     Tidy(TidyScope),
     Dismiss(VisitId, Option<DismissCompletion>),
     DropLater(VisitId, Option<DismissCompletion>),
-    MoveBranch { head: VisitId, to: MoveTo },
+    MoveBranch {
+        head: VisitId,
+        to: MoveTo,
+    },
     Reload(Option<Document>),
+    #[cfg(feature = "sync")]
+    SyncPump,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -399,17 +475,27 @@ pub struct Pages {
     /// The page shown fullscreen: it covers the whole window, chrome included.
     fullscreen: RefCell<Option<Weak<dyn EngineView>>>,
     deleted: RefCell<Option<crate::browser::Deleted>>,
+    #[cfg(feature = "sync")]
+    sync: crate::sync::Sync,
+    #[cfg(feature = "sync")]
+    pumping_sync: Cell<bool>,
 }
 
 impl Pages {
     #[cfg(feature = "gui-smoke")]
     pub fn mount(container: &gtk::Fixed, browser: Browser, data_dir: &Path) -> Result<Rc<Self>> {
-        let pages = Self::mount_in_window(
+        let layout =
+            crate::ui::standalone_layout(container.allocated_width(), container.allocated_height());
+        #[cfg(feature = "sync")]
+        let pages = Self::mount_in_window_with_sync(
             container,
             browser,
             data_dir,
-            crate::ui::standalone_layout(container.allocated_width(), container.allocated_height()),
+            layout,
+            SyncConfig::for_tests(),
         )?;
+        #[cfg(not(feature = "sync"))]
+        let pages = Self::mount_in_window(container, browser, data_dir, layout)?;
         let weak = Rc::downgrade(&pages);
         container.connect_size_allocate(move |container, allocation| {
             if let Some(pages) = weak.upgrade() {
@@ -425,14 +511,59 @@ impl Pages {
         Ok(pages)
     }
 
+    #[cfg(not(feature = "sync"))]
     pub(crate) fn mount_in_window(
         container: &gtk::Fixed,
         browser: Browser,
         data_dir: &Path,
         layout: WindowLayout,
     ) -> Result<Rc<Self>> {
+        Self::mount_inner(container, browser, data_dir, layout)
+    }
+
+    #[cfg(feature = "sync")]
+    pub(crate) fn mount_in_window_with_sync(
+        container: &gtk::Fixed,
+        browser: Browser,
+        data_dir: &Path,
+        layout: WindowLayout,
+        sync_config: SyncConfig,
+    ) -> Result<Rc<Self>> {
+        Self::mount_inner(container, browser, data_dir, layout, sync_config)
+    }
+
+    fn mount_inner(
+        container: &gtk::Fixed,
+        browser: Browser,
+        data_dir: &Path,
+        layout: WindowLayout,
+        #[cfg(feature = "sync")] sync_config: SyncConfig,
+    ) -> Result<Rc<Self>> {
         let context = context::PageContext::new(data_dir)?;
         let budget = crate::budget::Budget::of_machine()?;
+        #[cfg(feature = "sync")]
+        let (sync_tx, sync_rx) = async_channel::bounded::<()>(1);
+        #[cfg(feature = "sync")]
+        let sync = {
+            let secrets: Box<dyn crate::sync::SecretStore> = match sync_config.secret_store {
+                #[cfg(any(test, debug_assertions, feature = "gui-smoke"))]
+                SecretStoreKind::File => Box::new(crate::sync::FileSecret::for_data_dir(data_dir)),
+                SecretStoreKind::Keyring => {
+                    Box::new(crate::sync::KeyringSecret::for_data_dir(data_dir))
+                }
+            };
+            crate::sync::Sync::start(crate::sync::Start {
+                device: crate::sync::DeviceLabel {
+                    name: sync_config.resolved_device_name(),
+                    kind: crate::sync::DeviceKind::Desktop,
+                },
+                secrets,
+                wake: std::sync::Arc::new(move || {
+                    let _ = sync_tx.try_send(());
+                }),
+                installation: crate::sync::Installation::of(data_dir),
+            })
+        };
         let pages = Rc::new_cyclic(|me| Self {
             me: me.clone(),
             browser: RefCell::new(browser),
@@ -481,7 +612,21 @@ impl Pages {
             settle_undo: RefCell::new(None),
             fullscreen: RefCell::new(None),
             deleted: RefCell::new(None),
+            #[cfg(feature = "sync")]
+            sync,
+            #[cfg(feature = "sync")]
+            pumping_sync: Cell::new(false),
         });
+        #[cfg(feature = "sync")]
+        {
+            let weak = Rc::downgrade(&pages);
+            glib::MainContext::default().spawn_local(async move {
+                while sync_rx.recv().await.is_ok() {
+                    let Some(pages) = weak.upgrade() else { break };
+                    pages.sync_pump();
+                }
+            });
+        }
         let page = LivePage::new(container, Rc::downgrade(&pages), &pages.context)?;
 
         *pages.branches.live.borrow_mut() = Some(Rc::new(page));
@@ -595,6 +740,14 @@ impl Pages {
         }
         if matches!(event, PageEvent::Changed | PageEvent::BranchMoved) {
             self.reconcile_resting_pictures();
+        }
+        #[cfg(feature = "sync")]
+        if matches!(
+            event,
+            PageEvent::Changed | PageEvent::BranchMoved | PageEvent::Deleted { .. }
+        ) && !self.pumping_sync.get()
+        {
+            self.sync.poke();
         }
         let settled = matches!(event, PageEvent::Loading(false));
         let continuation_selected = self.continuation.borrow().as_ref().is_none_or(|c| {
@@ -1220,6 +1373,11 @@ impl Pages {
                 Command::DropLater(id, done) => self.drop_later(id, done),
                 Command::MoveBranch { head, to } => self.move_branch(head, to),
                 Command::Reload(document) => self.reload_for(document),
+                #[cfg(feature = "sync")]
+                Command::SyncPump => {
+                    self.sync_pump();
+                    Ok(())
+                }
             };
             if let Err(error) = result {
                 self.receive(PageEvent::Error(error.to_string()));
@@ -2184,6 +2342,226 @@ impl Pages {
         let text = deleted_text(&forest, &record, Some(head));
         self.finish_delete(id, record, landing, text)
     }
+    #[cfg(feature = "sync")]
+    pub fn sync_request(&self, request: crate::sync::Request) {
+        self.sync.request(request);
+    }
+
+    #[cfg(feature = "sync")]
+    pub fn sync_status(&self) -> crate::sync::Status {
+        self.sync.status()
+    }
+
+    #[cfg(feature = "sync")]
+    pub fn continue_here(&self, tree: TreeId) -> Result<()> {
+        self.place_tree(tree, crate::browser::Move::Continue)
+    }
+
+    #[cfg(feature = "sync")]
+    fn sync_pump(&self) {
+        if self.busy() {
+            if !self
+                .commands
+                .borrow()
+                .iter()
+                .any(|c| matches!(c, Command::SyncPump))
+            {
+                self.commands.borrow_mut().push_back(Command::SyncPump);
+            }
+            return;
+        }
+        let pump = self.sync.pump(&mut self.browser.borrow_mut());
+        if let Some(applied) = pump.applied {
+            let mut landing = Landing::Unchanged;
+            if !applied.removed.is_empty() {
+                if let Err(err) =
+                    self.drop_pages_holding(|visit| applied.removed.contains(&visit), &mut landing)
+                {
+                    self.receive(PageEvent::Error(err.to_string()));
+                }
+            }
+            self.pumping_sync.set(true);
+            self.receive(PageEvent::Changed);
+            self.pumping_sync.set(false);
+            if landing != Landing::Unchanged {
+                if let Err(err) = self.land(landing) {
+                    self.receive(PageEvent::Error(err.to_string()));
+                }
+            }
+        }
+        if let Some(status) = pump.status {
+            self.receive(PageEvent::Sync(status));
+        }
+    }
+
+    fn drop_pages_holding(
+        &self,
+        holds: impl Fn(VisitId) -> bool,
+        landing: &mut Landing,
+    ) -> Result<()> {
+        let belongs = |page: &LivePage| {
+            page.current_visit()
+                .into_iter()
+                .chain(page.pending_anchor())
+                .chain(page.background_visit())
+                .chain(page.history_visits())
+                .any(&holds)
+        };
+        self.branches
+            .queued
+            .borrow_mut()
+            .retain(|(_, v)| !holds(*v));
+        let mut canceled = Vec::new();
+        self.commands.borrow_mut().retain_mut(|c| match c {
+            Command::Go(go, _, _) => match &**go {
+                Go::Visit(v) | Go::Citation(v) => !holds(*v),
+                Go::Address {
+                    target: NavigationTarget::ChildOf(v),
+                    ..
+                } => !holds(*v),
+                Go::Tree(t) | Go::OpenTab(t) => !holds(t.root()),
+                Go::RestoreTabRow { tree, page } => !holds(tree.root()) && !holds(*page),
+                _ => true,
+            },
+            Command::Settle(tree, _) => !holds(tree.root()),
+            Command::PutAway(head) | Command::CloseColumnPage(head, _) => !holds(*head),
+            Command::Tidy(scope) => !holds(scope.here),
+            Command::Dismiss(v, done) | Command::DropLater(v, done) if holds(*v) => {
+                canceled.extend(done.take());
+                false
+            }
+            Command::MoveBranch { head, to } => {
+                !holds(*head)
+                    && match to {
+                        MoveTo::Page(v) => !holds(*v),
+                        MoveTo::Tree(t) | MoveTo::OwnTree(TabPlacement::Before(t)) => {
+                            !holds(t.root())
+                        }
+                        MoveTo::OwnTree(TabPlacement::End) => true,
+                    }
+            }
+            _ => true,
+        });
+        for done in canceled {
+            done(Err(anyhow::anyhow!(
+                "The page was deleted before it could be dismissed."
+            )));
+        }
+        let mut removed = vec![];
+        if self
+            .hold
+            .borrow()
+            .as_ref()
+            .is_some_and(|h| belongs(&h.outgoing))
+        {
+            if let Some(hold) = self.hold.borrow_mut().take() {
+                hold.cancel.cancel();
+                if let Some(cap) = hold.cap {
+                    cap.remove();
+                }
+                removed.push(hold.outgoing);
+            }
+        }
+
+        for list in [&self.branches.hidden, &self.branches.background] {
+            list.borrow_mut().retain(|h| {
+                if belongs(&h.page) {
+                    removed.push(h.page.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        self.retiring.borrow_mut().retain(|p| {
+            if belongs(p) {
+                removed.push(p.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if self
+            .branches
+            .candidate
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| belongs(p))
+        {
+            self.cancel_candidate();
+        }
+        if self
+            .branches
+            .live
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| belongs(p))
+        {
+            if *landing == Landing::Unchanged {
+                if let Some(current) = self.browser.borrow().snapshot()?.current {
+                    *landing = Landing::Restore(current);
+                } else {
+                    *landing = Landing::Start;
+                }
+            }
+            if let Some(page) = self.branches.live.borrow_mut().take() {
+                removed.push(page);
+            }
+            let page = Rc::new(LivePage::new(
+                &self.container,
+                self.me.clone(),
+                &self.context,
+            )?);
+            self.promote(page);
+        }
+        for page in removed {
+            page.discard_deleted();
+        }
+        self.branches
+            .dormant
+            .borrow_mut()
+            .retain(|c| !c.entries.iter().any(|e| holds(e.visit)));
+        if self
+            .branches
+            .candidate_saved
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, c)| c.entries.iter().any(|e| holds(e.visit)))
+        {
+            self.branches.candidate_saved.borrow_mut().take();
+        }
+        #[cfg(feature = "gui-smoke")]
+        if self
+            .checkpoint
+            .borrow()
+            .as_ref()
+            .is_some_and(|c| c.entries.iter().any(|e| holds(e.visit)))
+        {
+            self.checkpoint.borrow_mut().take();
+        }
+        if self.settle_undo.borrow().as_ref().is_some_and(|u| {
+            matches!(
+                &u.action,
+                RestoreSettled::Tree { tree, reopen } if holds(tree.root()) || holds(*reopen)
+            )
+        }) {
+            self.settle_undo.borrow_mut().take();
+        }
+        if self
+            .continuation
+            .borrow()
+            .as_ref()
+            .is_some_and(|c| match c.state {
+                ContinuationState::Committed { visit, .. }
+                | ContinuationState::Ready { visit, .. } => holds(visit),
+                _ => false,
+            })
+        {
+            self.cancel_continuation();
+        }
+        Ok(())
+    }
+
     fn finish_delete(
         &self,
         id: crate::browser::DeleteId,
@@ -2191,169 +2569,7 @@ impl Pages {
         mut landing: Landing,
         text: String,
     ) -> Result<()> {
-        let cleanup = (|| -> Result<()> {
-            let belongs = |page: &LivePage| {
-                page.current_visit()
-                    .into_iter()
-                    .chain(page.pending_anchor())
-                    .chain(page.background_visit())
-                    .chain(page.history_visits())
-                    .any(|v| record.holds(v))
-            };
-            self.branches
-                .queued
-                .borrow_mut()
-                .retain(|(_, v)| !record.holds(*v));
-            let mut canceled = Vec::new();
-            self.commands.borrow_mut().retain_mut(|c| match c {
-                Command::Go(go, _, _) => match &**go {
-                    Go::Visit(v) | Go::Citation(v) => !record.holds(*v),
-                    Go::Address {
-                        target: NavigationTarget::ChildOf(v),
-                        ..
-                    } => !record.holds(*v),
-                    Go::Tree(t) | Go::OpenTab(t) => !record.holds(t.root()),
-                    Go::RestoreTabRow { tree, page } => {
-                        !record.holds(tree.root()) && !record.holds(*page)
-                    }
-                    _ => true,
-                },
-                Command::Settle(tree, _) => !record.holds(tree.root()),
-                Command::PutAway(head) | Command::CloseColumnPage(head, _) => !record.holds(*head),
-                Command::Tidy(scope) => !record.holds(scope.here),
-                Command::Dismiss(v, done) | Command::DropLater(v, done) if record.holds(*v) => {
-                    canceled.extend(done.take());
-                    false
-                }
-                Command::MoveBranch { head, to } => {
-                    !record.holds(*head)
-                        && match to {
-                            MoveTo::Page(v) => !record.holds(*v),
-                            MoveTo::Tree(t) | MoveTo::OwnTree(TabPlacement::Before(t)) => {
-                                !record.holds(t.root())
-                            }
-                            MoveTo::OwnTree(TabPlacement::End) => true,
-                        }
-                }
-                _ => true,
-            });
-            for done in canceled {
-                done(Err(anyhow::anyhow!(
-                    "The page was deleted before it could be dismissed."
-                )));
-            }
-            let mut removed = vec![];
-            if self
-                .hold
-                .borrow()
-                .as_ref()
-                .is_some_and(|h| belongs(&h.outgoing))
-            {
-                if let Some(hold) = self.hold.borrow_mut().take() {
-                    hold.cancel.cancel();
-                    if let Some(cap) = hold.cap {
-                        cap.remove();
-                    }
-                    removed.push(hold.outgoing);
-                }
-            }
-
-            for list in [&self.branches.hidden, &self.branches.background] {
-                list.borrow_mut().retain(|h| {
-                    if belongs(&h.page) {
-                        removed.push(h.page.clone());
-                        false
-                    } else {
-                        true
-                    }
-                });
-            }
-            self.retiring.borrow_mut().retain(|p| {
-                if belongs(p) {
-                    removed.push(p.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-            if self
-                .branches
-                .candidate
-                .borrow()
-                .as_ref()
-                .is_some_and(|p| belongs(p))
-            {
-                self.cancel_candidate();
-            }
-            if self
-                .branches
-                .live
-                .borrow()
-                .as_ref()
-                .is_some_and(|p| belongs(p))
-            {
-                if landing == Landing::Unchanged {
-                    if let Some(current) = self.browser.borrow().snapshot()?.current {
-                        landing = Landing::Restore(current);
-                    }
-                }
-                if let Some(page) = self.branches.live.borrow_mut().take() {
-                    removed.push(page);
-                }
-                let page = Rc::new(LivePage::new(
-                    &self.container,
-                    self.me.clone(),
-                    &self.context,
-                )?);
-                self.promote(page);
-            }
-            for page in removed {
-                page.discard_deleted();
-            }
-            self.branches
-                .dormant
-                .borrow_mut()
-                .retain(|c| !c.entries.iter().any(|e| record.holds(e.visit)));
-            if self
-                .branches
-                .candidate_saved
-                .borrow()
-                .as_ref()
-                .is_some_and(|(_, c)| c.entries.iter().any(|e| record.holds(e.visit)))
-            {
-                self.branches.candidate_saved.borrow_mut().take();
-            }
-            #[cfg(feature = "gui-smoke")]
-            if self
-                .checkpoint
-                .borrow()
-                .as_ref()
-                .is_some_and(|c| c.entries.iter().any(|e| record.holds(e.visit)))
-            {
-                self.checkpoint.borrow_mut().take();
-            }
-            if self
-                .settle_undo
-                .borrow()
-                .as_ref()
-                .is_some_and(|u| matches!(&u.action, RestoreSettled::Tree { tree, reopen } if record.holds(tree.root()) || record.holds(*reopen)))
-            {
-                self.settle_undo.borrow_mut().take();
-            }
-            if self
-                .continuation
-                .borrow()
-                .as_ref()
-                .is_some_and(|c| match c.state {
-                    ContinuationState::Committed { visit, .. }
-                    | ContinuationState::Ready { visit, .. } => record.holds(visit),
-                    _ => false,
-                })
-            {
-                self.cancel_continuation();
-            }
-            Ok(())
-        })();
+        let cleanup = self.drop_pages_holding(|v| record.holds(v), &mut landing);
         let visits = record.visits().collect();
         *self.deleted.borrow_mut() = Some(record);
         self.receive(PageEvent::Deleted {

@@ -435,16 +435,42 @@ impl Store {
                 return Err(ApiError::unauthorized("credentials changed"));
             }
 
-            ensure_device_id_unused(tx, account_id, device_id)?;
-            ensure_device_slot_tx(tx, account_id, max_devices, DEVICE_ROW_OVERHEAD_BYTES)?;
-            charge_account_quota_tx(tx, account_id, 0, DEVICE_ROW_OVERHEAD_BYTES, false)?;
-
-            tx.execute(
-                "INSERT INTO devices (account_id, id, meta, created_at, last_seen_at, retired_at)
-                 VALUES (?1, ?2, ?3, ?4, ?4, NULL)",
-                params![account_id, device_id.as_str(), &[][..], now],
-            )
-            .map_err(db_err)?;
+            // An active device of this account signing in again resumes: an installation
+            // without a keyring keeps its device id in its database and its token in memory
+            // only, so each start signs in again as the same device. Its older sessions end.
+            let retired: Option<bool> = tx
+                .query_row(
+                    "SELECT retired_at IS NOT NULL FROM devices WHERE account_id = ?1 AND id = ?2",
+                    params![account_id, device_id.as_str()],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(db_err)?;
+            match retired {
+                Some(true) => return Err(ApiError::conflict("device_id already registered")),
+                Some(false) => {
+                    tx.execute(
+                        "DELETE FROM sessions WHERE account_id = ?1 AND device_id = ?2",
+                        params![account_id, device_id.as_str()],
+                    )
+                    .map_err(db_err)?;
+                    tx.execute(
+                        "UPDATE devices SET last_seen_at = ?3 WHERE account_id = ?1 AND id = ?2",
+                        params![account_id, device_id.as_str(), now],
+                    )
+                    .map_err(db_err)?;
+                }
+                None => {
+                    ensure_device_slot_tx(tx, account_id, max_devices, DEVICE_ROW_OVERHEAD_BYTES)?;
+                    charge_account_quota_tx(tx, account_id, 0, DEVICE_ROW_OVERHEAD_BYTES, false)?;
+                    tx.execute(
+                        "INSERT INTO devices (account_id, id, meta, created_at, last_seen_at, retired_at)
+                         VALUES (?1, ?2, ?3, ?4, ?4, NULL)",
+                        params![account_id, device_id.as_str(), &[][..], now],
+                    )
+                    .map_err(db_err)?;
+                }
+            }
 
             tx.execute(
                 "INSERT INTO sessions (token_hash, account_id, device_id, created_at, last_used_at)

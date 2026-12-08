@@ -140,6 +140,13 @@ impl Place {
     pub fn pinned(self) -> bool {
         matches!(self, Self::Tab { pinned: true })
     }
+    pub fn open_elsewhere(self) -> Option<DeviceId> {
+        match self {
+            Self::Elsewhere { device } => Some(device),
+            Self::Shelf { open_on, .. } => open_on,
+            _ => None,
+        }
+    }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Spot {
@@ -644,6 +651,8 @@ pub(super) fn migrate_19(tx: &Transaction) -> Result<()> {
              hlc_ms       INTEGER NOT NULL DEFAULT 0,
              hlc_n        INTEGER NOT NULL DEFAULT 0,
              bound_to     TEXT,
+             installation TEXT,
+             disconnect   TEXT CHECK (disconnect IN ('signed_out', 'removed', 'sign_out_pending')),
              next_seq     INTEGER NOT NULL DEFAULT 1,
              acked_seq    INTEGER NOT NULL DEFAULT 0,
              CHECK (enrolled = 0 OR bound_to IS NOT NULL)

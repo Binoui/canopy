@@ -10,7 +10,15 @@ pub(super) fn value(frame: &ChromeFrame, frozen: &[crate::suggest::Suggestion]) 
         .forest
         .shelf()
         .into_iter()
-        .map(|tree| super::tree_card::shelf_card(&frame.forest, tree))
+        .map(|tree| {
+            let open_on = match tree.place {
+                crate::browser::Place::Shelf {
+                    open_on: Some(dev), ..
+                } => frame.sync_devices.get(&dev).map(|d| d.name.as_str()),
+                _ => None,
+            };
+            super::tree_card::shelf_card(&frame.forest, tree, open_on)
+        })
         .collect();
     json!({"shelfTitle":"Saved for later","shelfHint":"Save for later in a tab’s menu takes a tree off the bar and keeps it here.","shelf": shelf, "bookmarks": bookmarks(&frame.bookmarks), "suggested": suggested(frame, frozen)})
 }
@@ -72,6 +80,7 @@ mod tests {
             reading: None,
             pending: None,
             files: vec![],
+            sync_devices: Default::default(),
         };
         let start = value(&frame, &frozen);
         assert_eq!(start["suggested"].as_array().unwrap().len(), 2);
@@ -125,6 +134,7 @@ mod tests {
             reading: None,
             pending: None,
             files: vec![],
+            sync_devices: Default::default(),
         };
         let start = value(&frame, &[]);
         assert_eq!(start["shelf"][0]["id"], ids[1].to_string());

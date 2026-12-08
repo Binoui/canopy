@@ -23,15 +23,99 @@ use super::{places, Browser, DeviceId, TreeId, VisitId};
 
 /// Proof that the caller is the sync engine. A private field keeps `Pages` and `Views` from
 /// touching the ledger directly.
+#[cfg(feature = "sync")]
+pub(crate) use crate::sync::Pass;
+
+#[cfg(not(feature = "sync"))]
 #[allow(dead_code)]
 pub(crate) struct Pass(());
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "sync")))]
 #[allow(dead_code)]
 impl Pass {
     pub(crate) fn for_test() -> Self {
         Self(())
     }
+}
+
+/// Vault binding observed at startup before consulting the database.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum VaultBinding {
+    Present(DeviceId),
+    Empty,
+    Unavailable,
+}
+
+/// Why this database was signed out, kept until the person signs in again.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Disconnect {
+    SignedOut,
+    Removed,
+    /// Signed out here; the server still lists the device (`sync_revoke`).
+    SignOutPending,
+}
+
+impl Disconnect {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::SignedOut => "signed_out",
+            Self::Removed => "removed",
+            Self::SignOutPending => "sign_out_pending",
+        }
+    }
+
+    fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "signed_out" => Ok(Self::SignedOut),
+            "removed" => Ok(Self::Removed),
+            "sign_out_pending" => Ok(Self::SignOutPending),
+            other => anyhow::bail!("Unknown sync_state.disconnect: {other}"),
+        }
+    }
+}
+
+/// Server's report of this device's own stream head and recent digests.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct OwnStream {
+    pub head: u64,
+    pub digests: Vec<(u64, String)>,
+}
+
+/// Result of the installation binding check.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Binding {
+    Unbound,
+    Ok,
+    Reenroll { rebind: bool, old: DeviceId },
+}
+
+/// Snapshot of `sync_state` relevant to binding and batching.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct BindingState {
+    pub device_id: DeviceId,
+    pub enrolled: bool,
+    pub bound_to: Option<String>,
+    /// The installation (machine and data folder) that enrolled this database, hashed.
+    pub installation: Option<String>,
+    pub disconnect: Option<Disconnect>,
+    pub next_seq: u64,
+    pub acked_seq: u64,
+}
+
+/// Device directory entry stored in `sync_devices` for UI labels ("On <name>").
+#[allow(dead_code)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SyncDeviceInfo {
+    pub id: DeviceId,
+    pub name: String,
+    pub kind: DeviceKind,
+    pub last_seen_ms: Option<i64>,
+    pub retired: bool,
 }
 
 /// Hybrid logical clock stamp plus the cycle-repair cut bit. Total order: `(ms, n, device, cut)`.
@@ -774,6 +858,39 @@ pub(crate) struct Incoming {
     pub assertions: Vec<Assertion>,
 }
 
+#[allow(dead_code)]
+impl Incoming {
+    pub(crate) fn decode_plain(
+        expected_device: DeviceId,
+        expected_seq: u64,
+        expected_snapshot: bool,
+        body: &[u8],
+    ) -> Result<Self> {
+        let (device, seq, kind, min_reader, assertions) = decode_plain_body(body)?;
+        ensure!(
+            device == expected_device,
+            "Batch plaintext device {device} does not match stream {expected_device}"
+        );
+        ensure!(
+            seq == expected_seq,
+            "Batch plaintext seq {seq} does not match stream seq {expected_seq}"
+        );
+        let snapshot = kind == OutKind::Snapshot;
+        ensure!(
+            snapshot == expected_snapshot,
+            "Batch plaintext kind {:?} does not match envelope kind",
+            kind
+        );
+        Ok(Self {
+            device,
+            seq,
+            snapshot,
+            min_reader,
+            assertions,
+        })
+    }
+}
+
 #[cfg(test)]
 impl Incoming {
     pub(crate) fn from_outgoing(outgoing: &Outgoing) -> Result<Self> {
@@ -826,7 +943,11 @@ impl Applied {
 }
 
 pub(super) const SCHEMA_19_TABLES: &str = "
-CREATE TABLE sync_former (device_id TEXT PRIMARY KEY);
+CREATE TABLE sync_former (
+    device_id TEXT PRIMARY KEY,
+    successor INTEGER NOT NULL DEFAULT 0 CHECK (successor IN (0, 1)),
+    through   INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE sync_ledger (
     entity    TEXT NOT NULL,
     field     TEXT NOT NULL,
@@ -850,6 +971,7 @@ CREATE TABLE sync_outbox (
     body BLOB NOT NULL
 );
 CREATE TABLE sync_cursors (device_id TEXT PRIMARY KEY, seq INTEGER NOT NULL);
+CREATE TABLE sync_revoke (device_id TEXT PRIMARY KEY);
 CREATE TABLE sync_devices (
     device_id TEXT PRIMARY KEY,
     name      TEXT NOT NULL,
@@ -965,6 +1087,7 @@ pub(super) fn drop_for_legacy_18(c: &Connection) -> Result<()> {
          DROP TABLE IF EXISTS sync_ledger;
          DROP TABLE IF EXISTS sync_outbox;
          DROP TABLE IF EXISTS sync_cursors;
+         DROP TABLE IF EXISTS sync_revoke;
          DROP TABLE IF EXISTS sync_devices;
          DROP TABLE IF EXISTS sync_held;",
     )?;
@@ -1012,11 +1135,11 @@ fn encode_batch_plain(
     Ok(serde_json::to_vec(&plain)?)
 }
 
-#[cfg(test)]
-pub(crate) fn decode_outgoing(
-    outgoing: &Outgoing,
+#[allow(dead_code)]
+pub(crate) fn decode_plain_body(
+    body: &[u8],
 ) -> Result<(DeviceId, u64, OutKind, u32, Vec<Assertion>)> {
-    let v: serde_json::Value = serde_json::from_slice(&outgoing.body)?;
+    let v: serde_json::Value = serde_json::from_slice(body)?;
     let obj = v
         .as_object()
         .context("Expected JSON object in batch plaintext")?;
@@ -1024,7 +1147,6 @@ pub(crate) fn decode_outgoing(
         .get("format")
         .and_then(serde_json::Value::as_u64)
         .context("Missing format")?;
-    ensure!(format == 1, "Unsupported batch format {format}");
     let min_reader = u32::try_from(
         obj.get("min_reader")
             .and_then(serde_json::Value::as_u64)
@@ -1044,6 +1166,10 @@ pub(crate) fn decode_outgoing(
             .and_then(serde_json::Value::as_str)
             .context("Missing kind")?,
     )?;
+    if min_reader > OUR_READER_VERSION {
+        return Ok((device, seq, kind, min_reader, Vec::new()));
+    }
+    ensure!(format == 1, "Unsupported batch format {format}");
     let rows_arr = obj
         .get("rows")
         .and_then(serde_json::Value::as_array)
@@ -1091,6 +1217,13 @@ pub(crate) fn decode_outgoing(
     Ok((device, seq, kind, min_reader, assertions))
 }
 
+#[cfg(test)]
+pub(crate) fn decode_outgoing(
+    outgoing: &Outgoing,
+) -> Result<(DeviceId, u64, OutKind, u32, Vec<Assertion>)> {
+    decode_plain_body(&outgoing.body)
+}
+
 fn read_cursors(conn: &rusqlite::Connection) -> Result<Vec<(DeviceId, u64)>> {
     let mut stmt = conn.prepare("SELECT device_id, seq FROM sync_cursors ORDER BY device_id")?;
     let raw: Vec<(String, i64)> = stmt
@@ -1135,6 +1268,72 @@ fn write_local(
            stamp_dev = excluded.stamp_dev, stamp_cut = 0, out_seq = 0, mine = 1",
         params![entity, field.name(), value, stamp.ms, stamp.n, stamp.device.to_string()],
     )?;
+    Ok(())
+}
+
+/// Claims for this database's current id every tree whose winning holder is a former id this
+/// database succeeded (`sync_former.successor`): an id retired when this database took over, by
+/// a sign-out, a removal or a re-enroll that retired it. Its trees are this database's tabs,
+/// including those that arrive later from its stream, such as the batches a restore lost. A
+/// former id still live elsewhere (a copy's original) keeps its trees. A claim a release ended
+/// (a tree closed to History) stays ended, and nothing is claimed for a former id until its
+/// stream is applied through `sync_former.through`, its head when this database took over, so
+/// a release a restore lost is read before the claim. Returns whether it claimed any.
+fn claim_successor_trees(tx: &Transaction<'_>, clock: &mut Hlc, wall_ms: i64) -> Result<bool> {
+    let held: Vec<(String, i64, u32, String, Option<String>)> = {
+        let mut stmt = tx.prepare(
+            "SELECT l.entity, l.stamp_ms, l.stamp_n, l.stamp_dev, r.value
+             FROM sync_ledger l
+             JOIN sync_former f ON f.successor = 1 AND l.value = json_quote(f.device_id)
+             LEFT JOIN sync_cursors c ON c.device_id = f.device_id
+             LEFT JOIN sync_ledger r ON r.entity = l.entity AND r.field = 'released'
+             WHERE l.field = 'holder' AND COALESCE(c.seq, 0) >= f.through
+             ORDER BY l.entity",
+        )?;
+        let out = stmt
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        out
+    };
+    let claim = Value::Device(places::device_id_on(tx)?).encode();
+    let mut claimed = false;
+    for (entity, ms, n, device, released) in held {
+        let stamp = Stamp {
+            ms,
+            n,
+            device: device.parse()?,
+            cut: false,
+        };
+        let released = match released
+            .map(|raw| Value::decode("released", &raw))
+            .transpose()?
+        {
+            Some((_, Value::Stamp(s))) => Some(s),
+            _ => None,
+        };
+        if merge::released_claim(stamp, released) {
+            continue;
+        }
+        write_local(tx, &entity, Field::Holder, &claim, clock.issue(wall_ms))?;
+        claimed = true;
+    }
+    Ok(claimed)
+}
+
+/// Records `old` as a former id this database succeeded, whose stream is known up to
+/// `through`, and claims the trees it holds once that much of it is applied.
+fn succeed(tx: &Transaction<'_>, old: &str, through: u64, wall_ms: i64) -> Result<()> {
+    tx.execute(
+        "INSERT INTO sync_former(device_id, successor, through) VALUES (?1, 1, ?2)
+         ON CONFLICT(device_id) DO UPDATE SET successor = 1,
+                                              through = MAX(through, excluded.through)",
+        params![old, i64::try_from(through)?],
+    )?;
+    let mut clock = read_clock(tx)?;
+    claim_successor_trees(tx, &mut clock, wall_ms)?;
+    write_clock(tx, &clock)?;
     Ok(())
 }
 
@@ -1219,6 +1418,152 @@ fn merge_assertion(
 impl Browser {
     pub(crate) fn ledger_device_id(&self) -> Result<DeviceId> {
         places::device_id_on(&self.connection)
+    }
+
+    pub(crate) fn ledger_binding_state(&self, _: &Pass) -> Result<BindingState> {
+        let (dev_raw, enrolled, bound_to, installation, disconnect, next_seq, acked_seq): (
+            String,
+            bool,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            i64,
+            i64,
+        ) = self.connection.query_row(
+            "SELECT device_id, enrolled, bound_to, installation, disconnect, next_seq, acked_seq
+             FROM sync_state WHERE singleton = 1",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            },
+        )?;
+        Ok(BindingState {
+            device_id: dev_raw.parse()?,
+            enrolled,
+            bound_to,
+            installation,
+            disconnect: disconnect.as_deref().map(Disconnect::parse).transpose()?,
+            next_seq: u64::try_from(next_seq).context("Negative next_seq in sync_state")?,
+            acked_seq: u64::try_from(acked_seq).context("Negative acked_seq in sync_state")?,
+        })
+    }
+
+    /// `installation`: this start's machine and data folder, hashed; `None` when the machine
+    /// has no id. A database enrolled by another installation is a copy whatever the vault
+    /// holds, and without a machine id only the vault can prove this is the same installation.
+    pub(crate) fn ledger_check_binding(
+        &self,
+        pass: &Pass,
+        vault: VaultBinding,
+        installation: Option<&str>,
+        own: Option<&OwnStream>,
+        digest_mismatch: bool,
+    ) -> Result<Binding> {
+        let state = self.ledger_binding_state(pass)?;
+        if !state.enrolled {
+            return Ok(Binding::Unbound);
+        }
+        let copied = match vault {
+            VaultBinding::Present(device) => {
+                device != state.device_id || state.installation.as_deref() != installation
+            }
+            VaultBinding::Empty => true,
+            VaultBinding::Unavailable => {
+                installation.is_none() || state.installation.as_deref() != installation
+            }
+        };
+        if copied {
+            return Ok(Binding::Reenroll {
+                rebind: false,
+                old: state.device_id,
+            });
+        }
+        if digest_mismatch || own.is_some_and(|o| o.head >= state.next_seq) {
+            return Ok(Binding::Reenroll {
+                rebind: true,
+                old: state.device_id,
+            });
+        }
+        Ok(Binding::Ok)
+    }
+
+    pub(crate) fn ledger_pending_count(&self, _: &Pass) -> Result<usize> {
+        let rows: i64 = self.connection.query_row(
+            "SELECT (SELECT COUNT(*) FROM sync_ledger WHERE out_seq = 0)
+                  + (SELECT COUNT(*) FROM sync_outbox)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(usize::try_from(rows.max(0)).unwrap_or(0))
+    }
+
+    pub(crate) fn ledger_sync_devices(
+        &mut self,
+        _: &Pass,
+        devices: &[SyncDeviceInfo],
+    ) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut stmt = tx.prepare(
+            "INSERT INTO sync_devices(device_id, name, kind, last_seen, retired)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(device_id) DO UPDATE SET
+               name = excluded.name,
+               kind = excluded.kind,
+               last_seen = excluded.last_seen,
+               retired = excluded.retired",
+        )?;
+        for device in devices {
+            stmt.execute(params![
+                device.id.to_string(),
+                device.name,
+                device.kind.as_str(),
+                device.last_seen_ms,
+                i64::from(device.retired),
+            ])?;
+        }
+        drop(stmt);
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn sync_devices(&self) -> Result<Vec<SyncDeviceInfo>> {
+        let mut stmt = self.connection.prepare(
+            "SELECT device_id, name, kind, last_seen, retired
+             FROM sync_devices
+             ORDER BY COALESCE(last_seen, 0) DESC, name ASC, device_id ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, i64>(4)? != 0,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|(id, name, kind, last_seen_ms, retired)| {
+                Ok(SyncDeviceInfo {
+                    id: id.parse()?,
+                    name,
+                    kind: DeviceKind::parse(&kind)?,
+                    last_seen_ms,
+                    retired,
+                })
+            })
+            .collect()
     }
 
     /// Builds the next batch from pending rows (`out_seq = 0`, at most `BATCH_CAP`), stores it
@@ -1483,6 +1828,7 @@ impl Browser {
         let mut held = HashMap::new();
         let mut own_parents = HashMap::new();
         let mut won = false;
+        let mut advanced = false;
         for item in incoming {
             if item.device == me || held.contains_key(&item.device) {
                 continue;
@@ -1519,11 +1865,15 @@ impl Browser {
                 won |= merge_assertion(&tx, &mut clock, assertion, &mut own_parents)?;
             }
             cursors.insert(item.device, item.seq);
+            advanced = true;
             tx.execute(
                 "INSERT INTO sync_cursors(device_id, seq) VALUES (?1, ?2)
                  ON CONFLICT(device_id) DO UPDATE SET seq = excluded.seq",
                 params![item.device.to_string(), i64::try_from(item.seq)?],
             )?;
+        }
+        if advanced {
+            won |= claim_successor_trees(&tx, &mut clock, now_ms)?;
         }
         if clock.state() != read {
             write_clock(&tx, &clock)?;
@@ -1606,7 +1956,26 @@ impl Browser {
     /// First enrollment. The provisional id never left this database, so it becomes the
     /// enrolled id in every stamp and in every holder, release and arrival that names it,
     /// keeping (ms, n). Anything built under it is built again, from seq 1.
-    pub(crate) fn ledger_bind(&mut self, _: &Pass, bound_to: &str, device: DeviceId) -> Result<()> {
+    pub(crate) fn ledger_bind(
+        &mut self,
+        pass: &Pass,
+        bound_to: &str,
+        device: DeviceId,
+    ) -> Result<()> {
+        self.ledger_bind_succeeding(pass, bound_to, None, device, None)
+    }
+
+    /// `ledger_bind` for a database that also takes over `former`, an id the vault held and
+    /// the server retired when this database enrolled anew, with its stream's head on the
+    /// server (see `succeed`).
+    pub(crate) fn ledger_bind_succeeding(
+        &mut self,
+        _: &Pass,
+        bound_to: &str,
+        installation: Option<&str>,
+        device: DeviceId,
+        former: Option<(DeviceId, u64)>,
+    ) -> Result<()> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1620,10 +1989,10 @@ impl Browser {
         let new = device.to_string();
         tx.execute("UPDATE sync_state SET applying = 1 WHERE singleton = 1", [])?;
         tx.execute(
-            "UPDATE sync_state SET device_id = ?1, enrolled = 1, bound_to = ?2, next_seq = 1,
-                                   acked_seq = 0
+            "UPDATE sync_state SET device_id = ?1, enrolled = 1, bound_to = ?2, installation = ?3,
+                                   next_seq = 1, acked_seq = 0
              WHERE singleton = 1",
-            params![new, bound_to],
+            params![new, bound_to, installation],
         )?;
         tx.execute(
             "UPDATE tree_state SET holder = ?2 WHERE holder = ?1",
@@ -1664,6 +2033,10 @@ impl Browser {
         tx.execute("DELETE FROM sync_outbox", [])?;
         tx.execute("UPDATE sync_ledger SET out_seq = 0 WHERE out_seq > 0", [])?;
         tx.execute("UPDATE sync_state SET applying = 0 WHERE singleton = 1", [])?;
+        if let Some((former, head)) = former {
+            succeed(&tx, &former.to_string(), head, super::now_ms()?)?;
+            project::project(&tx, &HashMap::new())?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1680,14 +2053,49 @@ impl Browser {
         new: DeviceId,
         old_retired: bool,
     ) -> Result<()> {
-        self.ledger_reenroll_at(pass, new, old_retired, super::now_ms()?)
+        self.ledger_reenroll_at_bound(pass, None, new, old_retired, None, super::now_ms()?)
+    }
+
+    /// `old_head`: the old id's stream head on the server, when known; its trees are claimed
+    /// once its stream is applied that far.
+    pub(crate) fn ledger_reenroll_bound(
+        &mut self,
+        pass: &Pass,
+        bound_to: &str,
+        installation: Option<&str>,
+        new: DeviceId,
+        old_retired: bool,
+        old_head: Option<u64>,
+    ) -> Result<()> {
+        self.ledger_reenroll_at_bound(
+            pass,
+            Some((bound_to, installation)),
+            new,
+            old_retired,
+            old_head,
+            super::now_ms()?,
+        )
     }
 
     pub(crate) fn ledger_reenroll_at(
         &mut self,
-        _: &Pass,
+        pass: &Pass,
         new: DeviceId,
         old_retired: bool,
+        wall_ms: i64,
+    ) -> Result<()> {
+        self.ledger_reenroll_at_bound(pass, None, new, old_retired, None, wall_ms)
+    }
+
+    /// `bound`: the account and the installation (`None` without a machine id) that
+    /// re-enrolled; `None` keeps the recorded ones.
+    fn ledger_reenroll_at_bound(
+        &mut self,
+        _: &Pass,
+        bound: Option<(&str, Option<&str>)>,
+        new: DeviceId,
+        old_retired: bool,
+        old_head: Option<u64>,
         wall_ms: i64,
     ) -> Result<()> {
         let tx = self
@@ -1708,8 +2116,19 @@ impl Browser {
             [&old_raw],
         )?;
         tx.execute(
-            "UPDATE sync_state SET device_id = ?1, next_seq = 1, acked_seq = 0 WHERE singleton = 1",
-            [new.to_string()],
+            "UPDATE sync_state
+             SET device_id = ?1,
+                 bound_to = COALESCE(?2, bound_to),
+                 installation = CASE WHEN ?3 THEN ?4 ELSE installation END,
+                 next_seq = 1,
+                 acked_seq = 0
+             WHERE singleton = 1",
+            params![
+                new.to_string(),
+                bound.map(|(bound_to, _)| bound_to),
+                bound.is_some(),
+                bound.and_then(|(_, installation)| installation)
+            ],
         )?;
         tx.execute("UPDATE sync_ledger SET out_seq = 0 WHERE out_seq > 0", [])?;
         tx.execute("DELETE FROM sync_outbox", [])?;
@@ -1719,24 +2138,111 @@ impl Browser {
             params![old_raw, acked_seq],
         )?;
         if old_retired {
-            let lives: Vec<String> = {
-                let mut stmt =
-                    tx.prepare("SELECT life FROM tree_state WHERE holder = ?1 ORDER BY root_id")?;
-                let out = stmt
-                    .query_map([&old_raw], |r| r.get(0))?
-                    .collect::<rusqlite::Result<_>>()?;
-                out
-            };
-            let mut clock = read_clock(&tx)?;
-            let claim = Value::Device(new).encode();
-            for life in lives {
-                let entity = Entity::Tree(TreeLife(life)).encode();
-                write_local(&tx, &entity, Field::Holder, &claim, clock.issue(wall_ms))?;
-            }
-            write_clock(&tx, &clock)?;
+            let acked = u64::try_from(acked_seq)?;
+            succeed(&tx, &old_raw, old_head.unwrap_or(acked).max(acked), wall_ms)?;
         }
         project::project(&tx, &HashMap::new())?;
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Signed out, or removed from the account elsewhere: the enrolled id is retired for good.
+    /// It joins `sync_former` with its cursor at its last acknowledged seq, as in a re-enroll,
+    /// and a fresh provisional id takes its place, so this database is unenrolled again: an
+    /// empty vault now reads as signed out rather than as a copy, and the next sign-in enrolls
+    /// like a first one. The trees the old id held are claimed by the provisional id, so tabs
+    /// stay tabs, and that first enrollment rewrites those claims to the enrolled id.
+    /// `why` is kept in `sync_state.disconnect` until `ledger_clear_disconnect`. Signed out
+    /// without telling the server (`SignOutPending`), the enrolled id joins `sync_revoke`.
+    pub(crate) fn ledger_unbind(&mut self, pass: &Pass, why: Disconnect) -> Result<()> {
+        self.ledger_unbind_at(pass, why, super::now_ms()?)
+    }
+
+    pub(crate) fn ledger_unbind_at(
+        &mut self,
+        _: &Pass,
+        why: Disconnect,
+        wall_ms: i64,
+    ) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (old_raw, enrolled, acked_seq): (String, bool, i64) = tx.query_row(
+            "SELECT device_id, enrolled, acked_seq FROM sync_state WHERE singleton = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        tx.execute(
+            "UPDATE sync_state SET disconnect = ?1 WHERE singleton = 1",
+            [why.as_str()],
+        )?;
+        if enrolled && why == Disconnect::SignOutPending {
+            tx.execute(
+                "INSERT OR IGNORE INTO sync_revoke(device_id) VALUES (?1)",
+                [&old_raw],
+            )?;
+        }
+        if !enrolled {
+            tx.commit()?;
+            return Ok(());
+        }
+        tx.execute(
+            "INSERT INTO sync_cursors(device_id, seq) VALUES (?1, ?2)
+             ON CONFLICT(device_id) DO UPDATE SET seq = MAX(seq, excluded.seq)",
+            params![old_raw, acked_seq],
+        )?;
+        tx.execute(
+            "UPDATE sync_state
+             SET device_id = ?1, enrolled = 0, bound_to = NULL, installation = NULL,
+                 next_seq = 1, acked_seq = 0
+             WHERE singleton = 1",
+            [DeviceId(ulid::Ulid::new()).to_string()],
+        )?;
+        tx.execute("UPDATE sync_ledger SET out_seq = 0 WHERE out_seq > 0", [])?;
+        tx.execute("DELETE FROM sync_outbox", [])?;
+        succeed(&tx, &old_raw, u64::try_from(acked_seq)?, wall_ms)?;
+        project::project(&tx, &HashMap::new())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Sign out started: the enrolled id stays in `sync_revoke` until the server confirms, so
+    /// a restart finishes it.
+    pub(crate) fn ledger_sign_out_started(&mut self, _: &Pass) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR IGNORE INTO sync_revoke(device_id)
+             SELECT device_id FROM sync_state WHERE singleton = 1 AND enrolled = 1",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// Device ids signed out here that the server has not yet confirmed forgetting.
+    pub(crate) fn ledger_revoke_pending(&self, _: &Pass) -> Result<Vec<DeviceId>> {
+        let mut stmt = self
+            .connection
+            .prepare("SELECT device_id FROM sync_revoke ORDER BY device_id")?;
+        let raw: Vec<String> = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        raw.iter().map(|d| Ok(d.parse()?)).collect()
+    }
+
+    /// The server confirmed `device` signed out.
+    pub(crate) fn ledger_forgotten(&mut self, _: &Pass, device: DeviceId) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM sync_revoke WHERE device_id = ?1",
+            [device.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// The person signed in or up again: the reason sync stopped is no longer news.
+    pub(crate) fn ledger_clear_disconnect(&mut self, _: &Pass) -> Result<()> {
+        self.connection.execute(
+            "UPDATE sync_state SET disconnect = NULL WHERE singleton = 1",
+            [],
+        )?;
         Ok(())
     }
 

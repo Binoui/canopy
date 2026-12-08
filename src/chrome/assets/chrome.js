@@ -893,6 +893,26 @@ function refreshPopover() {
     syncLayer();
     return;
   }
+  if (S.popover.kind === 'sync') {
+    const active = document.activeElement;
+    const activeId = active && popover.contains(active) ? active.id : null;
+    const selStart = active && 'selectionStart' in active ? active.selectionStart : null;
+    const selEnd = active && 'selectionEnd' in active ? active.selectionEnd : null;
+    renderPopover();
+    if (!S.popover) return;
+    keepPopoverInside();
+    if (activeId) {
+      const next = $(activeId);
+      if (next) {
+        next.focus({ preventScroll: true });
+        if (selStart !== null && 'setSelectionRange' in next) {
+          try { next.setSelectionRange(selStart, selEnd ?? selStart); } catch {}
+        }
+      }
+    }
+    syncLayer();
+    return;
+  }
   const index = [...popover.querySelectorAll('button')].indexOf(document.activeElement);
   renderPopover();
   if (index >= 0 && S.popover) popover.querySelectorAll('button')[index]?.focus();
@@ -1158,6 +1178,117 @@ function renderPopover() {
       + '<div class="menu-hint">Existing logins stay in their current vault.</div>';
     $('password-vault').onclick = () => intent('password-vault');
     $('password-bitwarden').onclick = () => intent('password-bitwarden');
+  } else if (kind === 'sync') {
+    const sync = S.sync ?? { state: { kind: 'off' }, account: null, notice: null };
+    S.syncForm ??= { mode: 'signin', server: '', email: '', password: '', invite: '' };
+    const st = sync.state;
+    const acct = sync.account;
+    const signedIn = !!acct && st.kind !== 'needs_password' && st.kind !== 'off' && st.kind !== 'removed';
+    let html = '<div class="menu-heading">Sync</div>';
+    if (sync.notice) {
+      html += `<div class="sync-notice" id="sync-notice">${esc(sync.notice.text)}`
+        + (sync.notice.dismissable ? ' <button class="sync-secondary" id="sync-dismiss">Dismiss</button>' : '')
+        + '</div>';
+    }
+    if (signedIn) {
+      html += `<div class="menu-hint" id="sync-account-email">${esc(acct.email)}</div>`
+        + `<div class="menu-hint" id="sync-account-status">${esc(syncStateLabel(st))} · ${esc(acct.host)}</div>`
+        + (st.kind === 'failed' && st.message ? `<div class="sync-error" id="sync-error">${esc(st.message)}</div>` : '')
+        + '<div class="sync-actions">'
+        + '<button class="sync-secondary" id="sync-now">Sync now</button>'
+        + '<button class="sync-secondary" id="sync-signout">Sign out</button>'
+        + '</div>'
+        + '<div class="menu-separator"></div>'
+        + '<div class="menu-heading">Devices</div>';
+      const activeDevs = (acct.devices ?? []).filter((d) => !d.retired);
+      const retiredDevs = (acct.devices ?? []).filter((d) => d.retired);
+      for (const d of activeDevs) {
+        html += `<div class="sync-device-row"><span class="grow">${esc(d.name)}</span><span class="menu-detail">${d.current ? 'This device' : esc(d.kind)}</span></div>`;
+      }
+      for (const d of retiredDevs) {
+        html += `<div class="sync-device-row retired"><span class="grow">${esc(d.name)}</span><span class="menu-detail">Signed out</span></div>`;
+      }
+      popover.innerHTML = html;
+      $('sync-now').onclick = () => post({ t: 'sync', action: 'sync-now' });
+      $('sync-signout').onclick = () => post({ t: 'sync', action: 'signout' });
+    } else if (st.kind === 'needs_password' && acct) {
+      const reasonText = st.reason === 'account_reset'
+        ? 'The account was reset. Enter the new password to resume sync.'
+        : st.reason === 'keyring_unavailable'
+          ? 'System keyring is unavailable. Enter your password to unlock sync.'
+          : 'Enter your password to unlock sync.';
+      html += `<div class="menu-hint">${esc(acct.email)} · ${esc(acct.host)}</div>`
+        + `<div class="menu-hint">${esc(reasonText)}</div>`
+        + `<input class="menu-input" id="sync-password" type="password" placeholder="Password" value="${esc(S.syncForm.password)}" autocomplete="current-password">`
+        + '<div class="sync-actions">'
+        + '<button class="sync-primary" id="sync-unlock">Unlock</button>'
+        + '<button class="sync-secondary" id="sync-signout">Sign out</button>'
+        + '</div>';
+      popover.innerHTML = html;
+      const pw = $('sync-password');
+      pw.oninput = () => { S.syncForm.password = pw.value; };
+      const submitUnlock = () => {
+        if (!pw.value) return;
+        post({ t: 'sync', action: 'unlock', password: pw.value });
+        S.syncForm.password = '';
+      };
+      $('sync-unlock').onclick = submitUnlock;
+      pw.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); submitUnlock(); } };
+      $('sync-signout').onclick = () => post({ t: 'sync', action: 'signout' });
+    } else {
+      const mode = S.syncForm.mode === 'signup' ? 'signup' : 'signin';
+      if (st.kind === 'needs_password' && st.reason === 'copied_profile') {
+        html += '<div class="sync-notice" id="sync-copied-hint">This copy of Canopy needs to sign in as a new device.</div>';
+      } else if (st.kind === 'removed') {
+        html += '<div class="sync-error">This device was removed from sync. Your local trees are kept.</div>';
+      } else if (st.kind === 'failed' && st.message) {
+        html += `<div class="sync-error" id="sync-error">${esc(st.message)}</div>`;
+      } else if (st.kind === 'working') {
+        html += '<div class="menu-hint" id="sync-working">Connecting…</div>';
+      }
+      html += '<div class="segmented" id="sync-mode">'
+        + `<button id="sync-mode-signin" data-sync-mode="signin" aria-pressed="${mode === 'signin'}">Sign in</button>`
+        + `<button id="sync-mode-signup" data-sync-mode="signup" aria-pressed="${mode === 'signup'}">Sign up</button>`
+        + '</div>'
+        + `<input class="menu-input" id="sync-server" type="url" placeholder="Server URL (https://…)" value="${esc(S.syncForm.server)}" spellcheck="false" autocomplete="off">`
+        + `<input class="menu-input" id="sync-email" type="email" placeholder="Email" value="${esc(S.syncForm.email)}" spellcheck="false" autocomplete="off">`
+        + `<input class="menu-input" id="sync-password" type="password" placeholder="Password" value="${esc(S.syncForm.password)}" autocomplete="off">`
+        + (mode === 'signup'
+          ? `<input class="menu-input" id="sync-invite" type="text" placeholder="Invite code (if required)" value="${esc(S.syncForm.invite)}" spellcheck="false" autocomplete="off">`
+          : '')
+        + '<div class="sync-actions">'
+        + `<button class="sync-primary" id="sync-submit"${st.kind === 'working' ? ' disabled' : ''}>${mode === 'signup' ? 'Sign up' : 'Sign in'}</button>`
+        + '</div>';
+      popover.innerHTML = html;
+      for (const b of popover.querySelectorAll('[data-sync-mode]')) {
+        b.onclick = () => { S.syncForm.mode = b.dataset.syncMode; refreshPopover(); };
+      }
+      const bindInput = (id, key) => {
+        const el = $(id);
+        if (!el) return;
+        el.oninput = () => { S.syncForm[key] = el.value; };
+        el.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); submitAuth(); } };
+      };
+      const submitAuth = () => {
+        const server = ($('sync-server')?.value ?? '').trim();
+        const email = ($('sync-email')?.value ?? '').trim();
+        const password = $('sync-password')?.value ?? '';
+        const invite = ($('sync-invite')?.value ?? '').trim();
+        if (!server || !email || !password) return;
+        S.syncForm.server = server;
+        S.syncForm.email = email;
+        S.syncForm.password = '';
+        S.syncForm.invite = '';
+        post({ t: 'sync', action: mode, server, email, password, invite: invite || null });
+      };
+      bindInput('sync-server', 'server');
+      bindInput('sync-email', 'email');
+      bindInput('sync-password', 'password');
+      bindInput('sync-invite', 'invite');
+      $('sync-submit').onclick = submitAuth;
+    }
+    const dismiss = $('sync-dismiss');
+    if (dismiss) dismiss.onclick = () => post({ t: 'sync', action: 'dismiss' });
   } else if (kind === 'settings') {
     const theme = S.frame?.theme ?? 'dark';
     const rest = S.layout?.column.rest ?? 'rail';
@@ -1197,6 +1328,7 @@ function renderPopover() {
       + '</div><div class="menu-separator" data-key="capture-separator"></div>'
       + '<button class="menu-row" role="menuitem" id="menu-shortcuts" data-key="shortcuts" aria-haspopup="dialog"><span class="grow">Keyboard shortcuts</span></button>'
       + `<button class="menu-row" role="menuitem" id="menu-passwords" data-key="passwords" aria-haspopup="dialog"${S.passwordSettings ? '' : ' disabled'}><span class="grow">Passwords</span><span class="menu-detail">${esc(S.passwordSettings?.active ?? 'Unavailable')}</span></button>`
+      + (S.sync ? `<button class="menu-row" role="menuitem" id="menu-sync" data-key="sync" aria-haspopup="dialog"><span class="grow">Sync</span><span class="menu-detail">${esc(syncSummary(S.sync))}</span></button>` : '')
       + captureRow()
       + switchRow('blocking', blocking)
       + `<button class="menu-row" role="menuitem" id="recent-errors" data-key="errors"><span class="grow">Recent errors</span>${S.errors.unread ? '<i class="error-dot"></i>' : ''}</button>`
@@ -1205,6 +1337,7 @@ function renderPopover() {
     const act = (id, fn) => { $(id).onclick = fn; };
     act('menu-shortcuts', () => shortcutEditorAct('open'));
     act('menu-passwords', () => openPopover('passwords', $('menu-passwords')));
+    if (S.sync) act('menu-sync', () => { closePopover(false); openPopover('sync', $('settings-button')); $('sync-server')?.focus(); });
     act('menu-find', () => { closePopover(false); intent('find-open'); });
     act('menu-bookmark', () => { closePopover(false); intent('toggle-bookmark'); });
     act('menu-copy', () => { const url = visit(page)?.url; closePopover(false); if (url) post({ t: 'copy', text: url }); });
@@ -1234,6 +1367,27 @@ function renderPopover() {
       refreshPopover();
     });
   }
+}
+
+function syncStateLabel(st) {
+  switch (st?.kind) {
+    case 'off': return 'Off';
+    case 'working': return 'Syncing…';
+    case 'up_to_date': return 'Up to date';
+    case 'offline': return st.pending ? `Offline (${st.pending} pending)` : 'Offline';
+    case 'needs_password': return 'Sign in needed';
+    case 'needs_update': return 'Update Canopy';
+    case 'clock_ahead': return `Clock ahead on ${st.device}`;
+    case 'removed': return 'Removed';
+    case 'failed': return 'Error';
+    default: return 'Off';
+  }
+}
+
+function syncSummary(sync) {
+  if (!sync) return 'Off';
+  if (sync.state?.kind === 'up_to_date' && sync.account) return sync.account.email;
+  return syncStateLabel(sync.state);
 }
 
 function switchRow(id, row) {
@@ -2005,6 +2159,10 @@ window.canopy = {
   passwordSettings(value) {
     S.passwordSettings = value;
     if (['passwords', 'settings'].includes(S.popover?.kind)) refreshPopover();
+  },
+  syncStatus(value) {
+    S.sync = value;
+    if (['sync', 'settings'].includes(S.popover?.kind)) refreshPopover();
   },
   loginsLocked(keeper) {
     S.locked = keeper;

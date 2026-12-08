@@ -130,6 +130,11 @@ pub(crate) const COLUMNS: &[Column] = &[
     c("sync_outbox", "*", Local("sync bookkeeping")),
     c("sync_cursors", "*", Local("sync bookkeeping")),
     c(
+        "sync_revoke",
+        "*",
+        Local("ids signed out here the server has not confirmed"),
+    ),
+    c(
         "sync_former",
         "*",
         Local("ids this database used before a rebind"),

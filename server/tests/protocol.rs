@@ -638,7 +638,11 @@ fn signup_modes_and_collisions_enforced() {
             device_id: dev1,
         })
         .unwrap();
-    assert_eq!(reused_dev.status().as_u16(), 409);
+    assert_eq!(
+        reused_dev.status().as_u16(),
+        200,
+        "the account's own active device signs in again as itself"
+    );
 
     let closed_server = TestServer::start(|cfg, _| {
         cfg.signup = SignupMode::Closed;
@@ -4872,5 +4876,63 @@ fn long_poll_wakes_immediately_on_own_device_upload() {
     assert!(
         elapsed < Duration::from_secs(1),
         "long poll must wake immediately on own-device upload, took {elapsed:?}"
+    );
+}
+
+#[test]
+fn sign_in_resumes_an_active_device_and_refuses_a_retired_one() {
+    let server = TestServer::start_open();
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "alice@example.com", "pw", None);
+    let dev_b = new_ulid();
+    let first = sign_in_device(
+        &server,
+        &agent,
+        "alice@example.com",
+        &alice.auth_key_b64,
+        &dev_b,
+    );
+    let again = sign_in_device(
+        &server,
+        &agent,
+        "alice@example.com",
+        &alice.auth_key_b64,
+        &dev_b,
+    );
+    let account = |token: &str| {
+        agent
+            .get(&server.url("/v1/account"))
+            .header("authorization", &format!("Bearer {token}"))
+            .call()
+            .unwrap()
+    };
+    assert_eq!(account(&again.token).status().as_u16(), 200);
+    assert_eq!(
+        account(&first.token).status().as_u16(),
+        401,
+        "resuming a device ends its older sessions"
+    );
+    let mut view = account(&again.token);
+    let listed: AccountView = view.body_mut().read_json().unwrap();
+    assert_eq!(listed.devices.len(), 2, "resuming adds no device");
+
+    let removed = agent
+        .delete(&server.url(&format!("/v1/devices/{dev_b}")))
+        .header("authorization", &format!("Bearer {}", alice.token))
+        .call()
+        .unwrap();
+    assert_eq!(removed.status().as_u16(), 204);
+    let retired = agent
+        .post(&server.url("/v1/sessions"))
+        .send_json(&SignIn {
+            email: "alice@example.com".to_owned(),
+            auth_key: alice.auth_key_b64.clone(),
+            device_id: dev_b.clone(),
+        })
+        .unwrap();
+    assert_eq!(
+        retired.status().as_u16(),
+        409,
+        "a retired device id stays retired"
     );
 }

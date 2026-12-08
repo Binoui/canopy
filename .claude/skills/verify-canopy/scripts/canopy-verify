@@ -52,7 +52,8 @@ has_window() { xdo search --onlyvisible --name Canopy >/dev/null 2>&1; }
 start_app() {
   # Not app_env: a backgrounded function runs in a subshell, and $! would be that shell, not Canopy.
   env -u WAYLAND_DISPLAY DISPLAY="$DISPLAY_NUM" GDK_BACKEND=x11 XDG_RUNTIME_DIR="$RUN/rt" \
-    CANOPY_BLOCKLISTS="${CANOPY_BLOCKLISTS-}" "$BIN" --data-dir "$RUN/data" "$@" >>"$RUN/canopy.log" 2>&1 &
+    CANOPY_SYNC_SECRET_STORE=file CANOPY_BLOCKLISTS="${CANOPY_BLOCKLISTS-}" \
+    "$BIN" --data-dir "$RUN/data" "$@" >>"$RUN/canopy.log" 2>&1 &
   echo $! >"$RUN/canopy.pid"
   wait_for "the Canopy window" 60 has_window
   sleep 2
@@ -262,9 +263,400 @@ cmd_cleanup() {
   echo "evidence kept in $EVIDENCE: $(ls "$EVIDENCE" | wc -l) files"
 }
 
+cmd_sync_pair() {
+  local bin="" server_bin=""
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --bin) bin=$(readlink -f "$2"); shift 2 ;;
+      --server-bin) server_bin=$(readlink -f "$2"); shift 2 ;;
+      *) die "sync-pair: unknown option $1" ;;
+    esac
+  done
+  local target_dir="${CARGO_TARGET_DIR:-$REPO/target}"
+  if [ -z "$bin" ]; then
+    (cd "$REPO" && cargo build --locked --quiet --features sync --bin canopy) || die "cargo build canopy --features sync failed"
+    bin="$target_dir/debug/canopy"
+  fi
+  if [ -z "$server_bin" ]; then
+    (cd "$REPO" && cargo build --locked --quiet -p canopy-sync-server --bin canopy-sync-server) || die "cargo build canopy-sync-server failed"
+    server_bin="$target_dir/debug/canopy-sync-server"
+  fi
+  [ -x "$bin" ] || die "no canopy binary at $bin"
+  [ -x "$server_bin" ] || die "no sync server binary at $server_bin"
+
+  mkdir -p "$RUNS" "$REPO/.cache/verify"
+  sp_run=$(mktemp -d -p "$RUNS" sp-XXXXXX)
+  sp_id=${sp_run##*/sp-}
+  sp_ev="$REPO/.cache/verify/sync-pair-$sp_id"
+  mkdir -p "$sp_ev"
+  mkdir -m 700 "$sp_run/rt-a" "$sp_run/rt-b" "$sp_run/rt-c" "$sp_run/srv"
+  mkdir -p "$sp_run/a" "$sp_run/b"
+
+  pids=()
+  sp_cleanup() {
+    local p
+    for p in "${pids[@]:-}"; do
+      alive "$p" && kill "$p" 2>/dev/null || true
+    done
+    sleep 1
+    for p in "${pids[@]:-}"; do
+      alive "$p" && kill -9 "$p" 2>/dev/null || true
+    done
+    if [ -n "${sp_run:-}" ]; then
+      for f in sync-server.log fixture.log a.log b.log c.log; do
+        [ -s "$sp_run/$f" ] && cp "$sp_run/$f" "$sp_ev/$f" 2>/dev/null || true
+      done
+      rm -rf "$sp_run"
+    fi
+  }
+  trap sp_cleanup EXIT INT TERM
+
+  # Sets sp_display; runs in this shell (not in $(...)) so pids+= reaches sp_cleanup.
+  sp_alloc_xvfb() {
+    local name=$1 n xvfb=""
+    for n in $(seq 200 299); do
+      [ -e "/tmp/.X$n-lock" ] || [ -e "/tmp/.X11-unix/X$n" ] && continue
+      Xvfb ":$n" -nolisten tcp -screen 0 1240x800x24 >"$sp_run/xvfb-$name.log" 2>&1 &
+      xvfb=$!
+      local deadline=$((SECONDS + 10))
+      while alive "$xvfb" && [ ! -S "/tmp/.X11-unix/X$n" ] && [ $SECONDS -lt $deadline ]; do sleep 0.2; done
+      if alive "$xvfb" && [ -S "/tmp/.X11-unix/X$n" ]; then
+        pids+=("$xvfb")
+        sp_display=":$n"
+        return 0
+      fi
+      kill "$xvfb" 2>/dev/null || true
+    done
+    die "no free X display between :200 and :299"
+  }
+
+  local disp_a disp_b disp_c sp_display
+  sp_alloc_xvfb a; disp_a=$sp_display
+  sp_alloc_xvfb b; disp_b=$sp_display
+  sp_alloc_xvfb c; disp_c=$sp_display
+
+  python3 -I "$SKILL/fixtures/server.py" 0 >"$sp_run/fixture.out" 2>"$sp_run/fixture.log" &
+  pids+=("$!")
+  wait_for "the fixture server" 10 test -s "$sp_run/fixture.out"
+  local fix_port
+  fix_port=$(head -1 "$sp_run/fixture.out")
+
+  local sync_port
+  sync_port=$(python3 -c "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1]); s.close()")
+  "$server_bin" init --data-dir "$sp_run/srv" --listen "127.0.0.1:$sync_port" --public-url "http://127.0.0.1:$sync_port" --signup invite >>"$sp_run/sync-server.log" 2>&1
+  local invite
+  invite=$("$server_bin" invite --data-dir "$sp_run/srv" | tail -1 | tr -d '[:space:]')
+  [ -n "$invite" ] || die "failed to generate invite code"
+  "$server_bin" serve --data-dir "$sp_run/srv" >>"$sp_run/sync-server.log" 2>&1 &
+  pids+=("$!")
+  wait_for "canopy-sync-server health" 15 curl -sf "http://127.0.0.1:$sync_port/v1/health"
+
+  sp_disp() { case $1 in a) echo "$disp_a" ;; b) echo "$disp_b" ;; c) echo "$disp_c" ;; esac; }
+  sp_rt() { echo "$sp_run/rt-$1"; }
+  sp_data() { echo "$sp_run/$1"; }
+  sp_xdo() { local who=$1; shift; env -u WAYLAND_DISPLAY DISPLAY="$(sp_disp "$who")" GDK_BACKEND=x11 XDG_RUNTIME_DIR="$(sp_rt "$who")" xdotool "$@"; }
+  sp_win() {
+    local who=$1 id best="" area=0 WIDTH HEIGHT
+    for id in $(sp_xdo "$who" search --onlyvisible --name Canopy 2>/dev/null || true); do
+      eval "$(sp_xdo "$who" getwindowgeometry --shell "$id" 2>/dev/null | grep -E '^(WIDTH|HEIGHT)=[0-9]+$')" || continue
+      if [ $((WIDTH * HEIGHT)) -gt "$area" ]; then area=$((WIDTH * HEIGHT)); best=$id; fi
+    done
+    [ -n "$best" ] || die "no visible Canopy window for profile $who"
+    echo "$best"
+  }
+  sp_has_win() { sp_xdo "$1" search --onlyvisible --name Canopy >/dev/null 2>&1; }
+  sp_start() {
+    local who=$1 label=$2
+    env -u WAYLAND_DISPLAY DISPLAY="$(sp_disp "$who")" GDK_BACKEND=x11 XDG_RUNTIME_DIR="$(sp_rt "$who")" \
+      CANOPY_BLOCKLISTS="" "$bin" --data-dir "$(sp_data "$who")" --secret-store file --device-name "$label" \
+      >>"$sp_run/$who.log" 2>&1 &
+    local pid=$!
+    pids+=("$pid")
+    echo "$pid" >"$sp_run/$who.pid"
+    wait_for "Canopy window ($who)" 60 sp_has_win "$who"
+    sleep 2
+  }
+  sp_quit() {
+    local who=$1 pid
+    pid=$(cat "$sp_run/$who.pid" 2>/dev/null || true)
+    alive "$pid" || return 0
+    sp_xdo "$who" windowfocus --sync "$(sp_win "$who")" key --clearmodifiers ctrl+q || true
+    wait_for "Canopy ($who) exit" 20 bash -c "! kill -0 $pid 2>/dev/null"
+  }
+  sp_key() { local who=$1; shift; sp_xdo "$who" windowfocus --sync "$(sp_win "$who")" key --clearmodifiers "$@"; sleep 0.35; }
+  sp_type() { local who=$1; shift; sp_xdo "$who" windowfocus --sync "$(sp_win "$who")" type --delay 20 -- "$*"; sleep 0.3; }
+  sp_click() {
+    local who=$1 x=$2 y=$3 btn=${4:-1}
+    sp_xdo "$who" windowfocus --sync "$(sp_win "$who")" mousemove --sync "$x" "$y" click "$btn"
+    sleep 0.6
+  }
+  sp_open() {
+    local who=$1 url=$2
+    env -u WAYLAND_DISPLAY DISPLAY="$(sp_disp "$who")" GDK_BACKEND=x11 XDG_RUNTIME_DIR="$(sp_rt "$who")" \
+      CANOPY_BLOCKLISTS="" "$bin" --data-dir "$(sp_data "$who")" "$url" >>"$sp_run/$who.log" 2>&1
+    sleep 2
+  }
+  sp_shot() {
+    local who=$1 name=$2
+    env -u WAYLAND_DISPLAY DISPLAY="$(sp_disp "$who")" GDK_BACKEND=x11 XDG_RUNTIME_DIR="$(sp_rt "$who")" \
+      import -window root "$sp_ev/$name.png"
+    echo "shot  $sp_ev/$name.png"
+  }
+  sp_sql() {
+    local db=$1 sql=$2
+    sqlite3 -readonly "file:$db?mode=ro" "$sql"
+  }
+  sp_dump_db() {
+    local who=$1 name=$2 db
+    db="$(sp_data "$who")/forest.sqlite3"
+    {
+      echo "=== sync_state ($who) ==="
+      sqlite3 -readonly -header "file:$db?mode=ro" "SELECT device_id, enrolled, next_seq, acked_seq FROM sync_state;"
+      echo "=== sync_devices ($who) ==="
+      sqlite3 -readonly -header "file:$db?mode=ro" "SELECT device_id, name, kind, retired FROM sync_devices;"
+      echo "=== tree_state ($who) ==="
+      sqlite3 -readonly -header "file:$db?mode=ro" "SELECT t.root_id, v.title, t.place, t.holder, t.library FROM tree_state t JOIN visits v ON v.id=t.root_id;"
+      echo "=== visits ($who) ==="
+      sqlite3 -readonly -header "file:$db?mode=ro" "SELECT id, parent_id, title, url, opened_at IS NOT NULL AS opened FROM visits ORDER BY created_at;"
+    } >"$sp_ev/$name.txt"
+  }
+  sp_wait_sql() {
+    local label=$1 db=$2 sql=$3 expected=$4 secs=${5:-20}
+    local deadline=$((SECONDS + secs)) got=""
+    while [ $SECONDS -lt $deadline ]; do
+      got=$(sp_sql "$db" "$sql" 2>/dev/null || true)
+      if [ "$got" = "$expected" ]; then return 0; fi
+      sleep 0.4
+    done
+    sp_shot a timeout-a 2>/dev/null || true
+    sp_shot b timeout-b 2>/dev/null || true
+    sp_shot c timeout-c 2>/dev/null || true
+    die "timed out waiting for $label (expected '$expected', got '$got')"
+  }
+  sp_set_theme() {
+    local who=$1 mode=$2
+    sp_click "$who" 1218 20
+    if [ "$mode" = light ]; then sp_click "$who" 1100 490; else sp_click "$who" 1024 490; fi
+    sp_key "$who" Escape
+  }
+
+  echo "== sync-pair run $sp_id (server 127.0.0.1:$sync_port, fixture :$fix_port, evidence $sp_ev)"
+  sp_start a "Profile A"
+  sp_start b "Profile B"
+
+  # 1. Sign up on A via Settings -> Sync
+  sp_click a 1218 20
+  sp_click a 1080 642
+  sp_key a shift+Tab
+  sp_key a Return
+  sp_key a Tab
+  sp_type a "http://127.0.0.1:$sync_port"
+  sp_key a Tab
+  sp_type a "pair@example.com"
+  sp_key a Tab
+  sp_type a "canopy-sync-pair-2026"
+  sp_key a Tab
+  sp_type a "$invite"
+  sp_key a Return
+  sp_wait_sql "A enrolled" "$sp_run/a/forest.sqlite3" "SELECT enrolled FROM sync_state" "1" 30
+  sp_wait_sql "A initial snapshot acked" "$sp_run/a/forest.sqlite3" "SELECT acked_seq >= 1 FROM sync_state" "1" 20
+  local dev_a
+  dev_a=$(sp_sql "$sp_run/a/forest.sqlite3" "SELECT device_id FROM sync_state")
+  sleep 0.5
+  sp_shot a 01-a-settings-sync-dark
+  sp_key a Escape
+  sp_click a 1218 20
+  sp_click a 1100 490
+  sp_click a 1080 642
+  sleep 0.4
+  sp_shot a 02-a-settings-sync-light
+  sp_key a Escape
+  sp_set_theme a dark
+  echo "ok    1. A signed up ($dev_a)"
+
+  # 2. A creates a tab with a waiting child, a saved tree, and a tree to delete
+  sp_open a "http://alpha.localhost:$fix_port/p/Rust_Async"
+  sp_click a 434 328 2
+  sleep 1
+  sp_wait_sql "A waiting child queued" "$sp_run/a/forest.sqlite3" "SELECT COUNT(*) FROM visits WHERE opened_at IS NULL" "1" 10
+  sp_open a "http://bonsai.localhost:$fix_port/p/Bonsai_Repotting"
+  # Right-click Bonsai tab (2nd tab, centered around x=400) -> Save for later (item 1)
+  sp_click a 400 20 3
+  sleep 0.3
+  sp_key a Down Return
+  sleep 0.8
+  sp_wait_sql "A saved Bonsai to shelf" "$sp_run/a/forest.sqlite3" "SELECT place FROM tree_state t JOIN visits v ON v.id=t.root_id WHERE v.url LIKE '%Bonsai_Repotting%'" "shelf" 10
+  sp_open a "http://temp.localhost:$fix_port/p/Temp_Delete"
+  sp_wait_sql "A uploaded all pending" "$sp_run/a/forest.sqlite3" "SELECT (SELECT COUNT(*) FROM sync_ledger WHERE out_seq=0) + (SELECT COUNT(*) FROM sync_outbox)" "0" 20
+  sp_dump_db a 03-a-db-ready
+  echo "ok    2. A created Rust_Async (+waiting child), Bonsai_Repotting (saved), Temp_Delete"
+
+  # 3. Sign in on B via Settings -> Sync
+  sp_click b 1218 20
+  sp_click b 1080 642
+  sp_type b "http://127.0.0.1:$sync_port"
+  sp_key b Tab
+  sp_type b "pair@example.com"
+  sp_key b Tab
+  sp_type b "canopy-sync-pair-2026"
+  sp_key b Return
+  sp_wait_sql "B enrolled" "$sp_run/b/forest.sqlite3" "SELECT enrolled FROM sync_state" "1" 30
+  sp_wait_sql "B sees Rust_Async elsewhere on A" "$sp_run/b/forest.sqlite3" "SELECT place || ':' || holder FROM tree_state t JOIN visits v ON v.id=t.root_id WHERE v.url LIKE '%Rust_Async%'" "elsewhere:$dev_a" 20
+  sp_wait_sql "B sees Profile A device name" "$sp_run/b/forest.sqlite3" "SELECT name FROM sync_devices WHERE device_id='$dev_a'" "Profile A" 15
+  local dev_b
+  dev_b=$(sp_sql "$sp_run/b/forest.sqlite3" "SELECT device_id FROM sync_state")
+  sp_key b Escape
+  sp_key b ctrl+e
+  sleep 0.8
+  sp_shot b 04-b-forest-on-a-dark
+  sp_key b Escape
+  sp_set_theme b light
+  sp_key b ctrl+e
+  sleep 0.8
+  sp_shot b 05-b-forest-on-a-light
+  sp_key b Escape
+  sp_set_theme b dark
+  sp_dump_db b 06-b-db-after-signin
+  echo "ok    3. B signed in ($dev_b) and shows A's tab in On Profile A"
+
+  # 4. Reading a waiting page on B clears A's dot without moving the tree
+  sp_key b ctrl+e
+  sleep 0.6
+  # Click the "Read: ..." waiting page chip under Rust_Async in #forest-elsewhere
+  sp_shot b 07a-b-before-read-waiting
+  sp_click b 100 747
+  sleep 2
+  sp_wait_sql "B opened waiting page" "$sp_run/b/forest.sqlite3" "SELECT COUNT(*) FROM visits WHERE opened_at IS NULL" "0" 15
+  sp_wait_sql "A dot cleared" "$sp_run/a/forest.sqlite3" "SELECT COUNT(*) FROM visits WHERE opened_at IS NULL" "0" 20
+  sp_wait_sql "Rust_Async still held by A on A" "$sp_run/a/forest.sqlite3" "SELECT place || ':' || holder FROM tree_state t JOIN visits v ON v.id=t.root_id WHERE v.url LIKE '%Rust_Async%'" "tab:$dev_a" 10
+  sp_wait_sql "Rust_Async still elsewhere on B" "$sp_run/b/forest.sqlite3" "SELECT place || ':' || holder FROM tree_state t JOIN visits v ON v.id=t.root_id WHERE v.url LIKE '%Rust_Async%'" "elsewhere:$dev_a" 10
+  sp_shot b 07b-b-after-read-waiting
+  sp_dump_db a 07c-a-db-dot-cleared
+  echo "ok    4. Reading waiting page on B cleared A's dot without moving the tree"
+
+  # 5. B continues Rust_Async ("Continue here") -> A shows it in "On Profile B"
+  sp_key b ctrl+e
+  sleep 0.6
+  sp_shot b 07d-b-before-continue
+  local continue_y
+  continue_y=$(python3 - "$sp_ev/07d-b-before-continue.png" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1])
+greens = [y for y in range(550, im.height) if im.getpixel((1140, y))[1] > im.getpixel((1140, y))[0] + 15]
+ranges = []
+for y in greens:
+    if not ranges or y > ranges[-1][1] + 2:
+        ranges.append([y, y])
+    else:
+        ranges[-1][1] = y
+if len(ranges) < 2:
+    raise SystemExit(f"expected >=2 Continue here buttons, found {ranges}")
+print((ranges[1][0] + ranges[1][1]) // 2)
+PY
+)
+  sp_click b 1140 "$continue_y"
+  sleep 2
+  sp_wait_sql "Rust_Async is tab on B" "$sp_run/b/forest.sqlite3" "SELECT place || ':' || holder FROM tree_state t JOIN visits v ON v.id=t.root_id WHERE v.url LIKE '%Rust_Async%'" "tab:$dev_b" 15
+  sp_wait_sql "Rust_Async is elsewhere on B from A" "$sp_run/a/forest.sqlite3" "SELECT place || ':' || holder FROM tree_state t JOIN visits v ON v.id=t.root_id WHERE v.url LIKE '%Rust_Async%'" "elsewhere:$dev_b" 20
+  sp_key a ctrl+e
+  sleep 0.8
+  sp_shot a 08-a-forest-on-b-dark
+  sp_key a Escape
+  sp_key a ctrl+t
+  sp_set_theme a light
+  sp_key a ctrl+e
+  sleep 0.8
+  sp_shot a 09-a-forest-on-b-light
+  sp_key a Escape
+  sp_set_theme a dark
+  sp_dump_db a 08-a-db-after-continue
+  echo "ok    5. B continued Rust_Async; A shows it in On Profile B"
+
+  # 6. Saved tree opened on B stays on A's shelf marked "open on Profile B"
+  sp_key b ctrl+t
+  sleep 0.8
+  sp_shot b 10a-b-start-shelf
+  sp_click b 420 625
+  sleep 2
+  sp_wait_sql "Bonsai is tab on B" "$sp_run/b/forest.sqlite3" "SELECT place || ':' || holder FROM tree_state t JOIN visits v ON v.id=t.root_id WHERE v.url LIKE '%Bonsai_Repotting%'" "tab:$dev_b" 15
+  sp_wait_sql "Bonsai stays shelf open on B on A" "$sp_run/a/forest.sqlite3" "SELECT place || ':' || holder FROM tree_state t JOIN visits v ON v.id=t.root_id WHERE v.url LIKE '%Bonsai_Repotting%'" "shelf:$dev_b" 20
+  sp_key a ctrl+t
+  sleep 0.8
+  sp_shot a 10b-a-shelf-open-on-b
+  sp_dump_db a 10c-a-db-shelf-open-on-b
+  echo "ok    6. Saved tree opened on B stays on A's shelf marked open on Profile B"
+
+  # 7. Delete on A removes pages on B (Temp_Delete is now the 1st tab on A)
+  sp_click a 180 20 3
+  sleep 0.3
+  sp_key a Up Return
+  sleep 1
+  sp_wait_sql "Temp_Delete removed on A" "$sp_run/a/forest.sqlite3" "SELECT COUNT(*) FROM visits WHERE url LIKE '%Temp_Delete%'" "0" 10
+  sp_wait_sql "Temp_Delete removed on B" "$sp_run/b/forest.sqlite3" "SELECT COUNT(*) FROM visits WHERE url LIKE '%Temp_Delete%'" "0" 20
+  sp_dump_db b 11-b-db-after-delete
+  echo "ok    7. Delete on A removed Temp_Delete on B"
+
+  # 8. Installation binding 1: copy A's data dir to Profile C
+  sp_open a "http://stay.localhost:$fix_port/p/Stay_On_A"
+  sp_wait_sql "Stay_On_A synced to B" "$sp_run/b/forest.sqlite3" "SELECT COUNT(*) FROM visits WHERE url LIKE '%Stay_On_A%'" "1" 20
+  sp_wait_sql "A outbox drained before copy" "$sp_run/a/forest.sqlite3" "SELECT (SELECT COUNT(*) FROM sync_ledger WHERE out_seq=0) + (SELECT COUNT(*) FROM sync_outbox)" "0" 20
+  local a_head_before_c
+  a_head_before_c=$(sp_sql "$sp_run/srv/sync.sqlite3" "SELECT COALESCE(MAX(seq),0) FROM items WHERE device_id='$dev_a'")
+
+  mkdir -p "$sp_run/c"
+  cp -a "$sp_run/a/." "$sp_run/c/"
+  rm -f "$sp_run/c/instance.sock" "$sp_run/c/instance.lock"
+  sp_start c "Profile C"
+  sp_key c ctrl+t
+  sleep 0.5
+  sp_click c 1218 20
+  sleep 0.4
+  sp_click c 1080 642
+  sleep 0.6
+  sp_shot c 12-c-copied-needs-signin
+  sp_type c "http://127.0.0.1:$sync_port"
+  sp_key c Tab
+  sp_type c "pair@example.com"
+  sp_key c Tab
+  sp_type c "canopy-sync-pair-2026"
+  sp_key c Return
+  sp_wait_sql "C enrolled as new device" "$sp_run/c/forest.sqlite3" "SELECT device_id != '$dev_a' FROM sync_state" "1" 30
+  sp_wait_sql "C sees Stay_On_A elsewhere on A" "$sp_run/c/forest.sqlite3" "SELECT place || ':' || holder FROM tree_state t JOIN visits v ON v.id=t.root_id WHERE v.url LIKE '%Stay_On_A%'" "elsewhere:$dev_a" 20
+  local a_head_after_c dev_c
+  a_head_after_c=$(sp_sql "$sp_run/srv/sync.sqlite3" "SELECT COALESCE(MAX(seq),0) FROM items WHERE device_id='$dev_a'")
+  dev_c=$(sp_sql "$sp_run/c/forest.sqlite3" "SELECT device_id FROM sync_state")
+  [ "$a_head_after_c" = "$a_head_before_c" ] || die "A stream head changed after C signed in ($a_head_before_c -> $a_head_after_c)"
+  sp_shot c 13-c-signed-in-new-device
+  sp_dump_db c 13-c-db-new-device
+  echo "ok    8. Copied profile C signed in as new device ($dev_c); A stream untouched at seq $a_head_after_c"
+
+  # 9. Installation binding 2: restore A's database from backup before its last batches
+  sqlite3 "$sp_run/a/forest.sqlite3" ".backup $sp_run/a-backup.sqlite3"
+  sp_open a "http://lost.localhost:$fix_port/p/Lost_Batch_Page"
+  sp_wait_sql "Lost_Batch_Page synced to B" "$sp_run/b/forest.sqlite3" "SELECT COUNT(*) FROM visits WHERE url LIKE '%Lost_Batch_Page%'" "1" 20
+  sp_wait_sql "A uploaded Lost_Batch_Page" "$sp_run/a/forest.sqlite3" "SELECT (SELECT COUNT(*) FROM sync_ledger WHERE out_seq=0) + (SELECT COUNT(*) FROM sync_outbox)" "0" 20
+
+  sp_quit a
+  rm -f "$sp_run/a/forest.sqlite3-wal" "$sp_run/a/forest.sqlite3-shm"
+  cp "$sp_run/a-backup.sqlite3" "$sp_run/a/forest.sqlite3"
+  sp_start a "Profile A"
+  sp_wait_sql "Restored A auto-reenrolled" "$sp_run/a/forest.sqlite3" "SELECT device_id != '$dev_a' FROM sync_state" "1" 30
+  local dev_a2
+  dev_a2=$(sp_sql "$sp_run/a/forest.sqlite3" "SELECT device_id FROM sync_state")
+  sp_wait_sql "Restored A kept Stay_On_A as tab" "$sp_run/a/forest.sqlite3" "SELECT place || ':' || holder FROM tree_state t JOIN visits v ON v.id=t.root_id WHERE v.url LIKE '%Stay_On_A%'" "tab:$dev_a2" 15
+  sp_wait_sql "Restored A recovered Lost_Batch_Page" "$sp_run/a/forest.sqlite3" "SELECT COUNT(*) FROM visits WHERE url LIKE '%Lost_Batch_Page%'" "1" 20
+  sp_wait_sql "Restored A kept Lost_Batch_Page as tab" "$sp_run/a/forest.sqlite3" "SELECT t.place FROM tree_state t JOIN visits v ON v.id=t.root_id WHERE v.url LIKE '%Lost_Batch_Page%'" "tab" 20
+  sp_shot a 14-a-restored-reenrolled
+  sp_dump_db a 14-a-db-restored
+  echo "ok    9. Restored A re-enrolled ($dev_a -> $dev_a2), kept tabs, recovered Lost_Batch_Page as a tab"
+  echo "evidence $sp_ev"
+}
+
 cmd=${1:-help}
 shift || true
 case $cmd in
   launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|session|quit|start|log|env|cleanup) "cmd_$cmd" "$@" ;;
-  *) echo "usage: canopy-verify launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|session|quit|start|log|env|cleanup. See $SKILL/SKILL.md" >&2; exit 2 ;;
+  sync-pair) cmd_sync_pair "$@" ;;
+  *) echo "usage: canopy-verify launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|session|quit|start|log|env|cleanup|sync-pair. See $SKILL/SKILL.md" >&2; exit 2 ;;
 esac

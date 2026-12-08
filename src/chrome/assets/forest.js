@@ -30,6 +30,10 @@ function renderForest() {
   $('canopy-back').hidden = f.view !== 'canopy' || !f.canopy?.back;
   $('forest-find').hidden = f.view !== 'history';
   $('forest-history').hidden = f.view !== 'history';
+  const elsewhere = $('forest-elsewhere');
+  const groups = f.view === 'canopy' ? (f.elsewhere ?? []) : [];
+  elsewhere.hidden = !groups.length;
+  if (groups.length) renderElsewhere(elsewhere, groups);
   if (f.view === 'canopy') renderCanopy(f.canopy);
   else renderHistory(f.history);
   const empty = f.view === 'canopy' ? null : f.history.empty;
@@ -37,8 +41,37 @@ function renderForest() {
   $('forest-empty').textContent = empty ?? '';
   if (within && (!$('forest').contains(document.activeElement) || !document.activeElement.getClientRects().length)) focusForest();
 }
+function renderElsewhere(container, groups) {
+  patchChildren(container, groups.map(g =>
+    `<div class="elsewhere-group" data-key="dev-${g.device}">`
+      + `<div class="elsewhere-head"><span>${esc(g.heading)}</span>${g.lastSeen ? `<small>${esc(g.lastSeen)}</small>` : ''}</div>`
+      + `<div class="elsewhere-list">`
+      + g.trees.map(t =>
+        `<div class="elsewhere-row" data-key="tree-${t.id}" data-id="${t.id}" data-tree-menu>`
+          + `<button class="elsewhere-open" data-elsewhere-open="${t.id}">`
+          + `<b>${esc(t.title)}</b><span class="elsewhere-meta">${esc(t.pages)}</span>`
+          + (t.saved ? '<span class="badge">Saved</span>' : '')
+          + (t.waiting ? `<span class="elsewhere-waiting">${t.waiting} waiting</span>` : '')
+          + `</button>`
+          + `<button class="elsewhere-continue" data-elsewhere-continue="${t.id}">Continue here</button>`
+          + (t.waitingPages?.length
+            ? `<div class="elsewhere-pages">${t.waitingPages.map(p => `<button class="elsewhere-page" data-elsewhere-page="${p.id}">Read: ${esc(p.title)}</button>`).join('')}</div>`
+            : '')
+          + `</div>`
+      ).join('')
+      + `</div></div>`
+  ).join(''));
+}
 function openForestTree(id) { treeAct(id, 'open'); }
-$('forest').addEventListener('click', e => { if (S.forest?.view === 'canopy') canopyClick(e); else forestHistoryClick(e); });
+$('forest').addEventListener('click', e => {
+  const cont = e.target.closest('[data-elsewhere-continue]');
+  if (cont) { post({ t: 'forest', do: 'continue', tree: cont.dataset.elsewhereContinue }); return; }
+  const page = e.target.closest('[data-elsewhere-page]');
+  if (page) { post({ t: 'forest', do: 'elsewhere-page', id: page.dataset.elsewherePage }); return; }
+  const open = e.target.closest('[data-elsewhere-open]');
+  if (open) { treeAct(open.dataset.elsewhereOpen, 'open'); return; }
+  if (S.forest?.view === 'canopy') canopyClick(e); else forestHistoryClick(e);
+});
 $('forest').addEventListener('contextmenu', (e) => {
   const el = e.target.closest('[data-tree-menu]');
   if (!el) return;
@@ -72,4 +105,15 @@ function forestFindKey(e, action) {
   return false;
 }
 
-function forestMenu(id) { return S.forest?.view === 'canopy' ? S.forest.canopy.items.find(i => i.id === id)?.menu : forestHistoryMenu(id); }
+function forestMenu(id) {
+  if (S.forest?.view === 'canopy') {
+    const item = S.forest.canopy.items.find(i => i.id === id);
+    if (item?.menu) return item.menu;
+    for (const g of S.forest.elsewhere ?? []) {
+      const t = g.trees.find(t => t.id === id);
+      if (t?.menu) return t.menu;
+    }
+    return null;
+  }
+  return forestHistoryMenu(id);
+}

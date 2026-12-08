@@ -76,6 +76,28 @@ pub struct Ui {
 
 impl Ui {
     pub fn new(data_dir: &Path) -> Result<Rc<Self>> {
+        #[cfg(feature = "sync")]
+        {
+            Self::new_with_sync(data_dir, crate::pages::SyncConfig::from_env())
+        }
+        #[cfg(not(feature = "sync"))]
+        {
+            Self::new_inner(data_dir)
+        }
+    }
+
+    #[cfg(feature = "sync")]
+    pub fn new_with_sync(
+        data_dir: &Path,
+        sync_config: crate::pages::SyncConfig,
+    ) -> Result<Rc<Self>> {
+        Self::new_inner(data_dir, sync_config)
+    }
+
+    fn new_inner(
+        data_dir: &Path,
+        #[cfg(feature = "sync")] sync_config: crate::pages::SyncConfig,
+    ) -> Result<Rc<Self>> {
         let browser = Browser::open(&data_dir.join("forest.sqlite3"))?;
         let window = gtk::Window::new(gtk::WindowType::Toplevel);
         window.set_title("Canopy");
@@ -101,6 +123,10 @@ impl Ui {
             column.rest(),
             column.placement(),
         );
+        #[cfg(feature = "sync")]
+        let pages =
+            Pages::mount_in_window_with_sync(&fixed, browser, data_dir, layout, sync_config)?;
+        #[cfg(not(feature = "sync"))]
         let pages = Pages::mount_in_window(&fixed, browser, data_dir, layout)?;
         let mail_origin = crate::mail::Origin::configured();
         let (shortcuts, shortcuts_problem) = ShortcutSettings::load(data_dir);
@@ -275,8 +301,15 @@ impl Ui {
                 PageEvent::Fullscreen(false) => {
                     ui.column_event(NativeColumnEvent::Fullscreen(false));
                 }
+                #[cfg(feature = "sync")]
+                PageEvent::Sync(status) => {
+                    ui.chrome.sync_status(&status);
+                    ui.schedule_refresh();
+                }
             }
         });
+        #[cfg(feature = "sync")]
+        ui.chrome.sync_status(&ui.pages.sync_status());
         let weak = Rc::downgrade(&ui);
         ui.shortcut_clicks.connect_pressed(move |gesture, _, _, _| {
             if let Some(ui) = weak.upgrade() {
@@ -570,6 +603,11 @@ impl Ui {
                     download,
                 })
                 .collect();
+            let sync_devices = browser
+                .sync_devices()?
+                .into_iter()
+                .map(|d| (d.id, d))
+                .collect();
             let mail_popup = self.mail_popup.get();
             Ok(ChromeFrame {
                 shown: browser.showings()?,
@@ -589,6 +627,7 @@ impl Ui {
                 files,
                 reading,
                 pending,
+                sync_devices,
             })
         })
     }
@@ -1099,6 +1138,11 @@ impl ChromeHost for Ui {
             }
             ChromeIntent::Find { session, action } => {
                 self.pages.find(FindTarget::Session(session), action);
+                Ok(())
+            }
+            #[cfg(feature = "sync")]
+            ChromeIntent::Sync(action) => {
+                self.pages.sync_request(action.into_request());
                 Ok(())
             }
         };
