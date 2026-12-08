@@ -3494,3 +3494,75 @@ fn init_sets_private_permissions_under_umask_022() {
         }
     }
 }
+
+#[test]
+fn own_digest_history_with_middle_cursor_and_concurrent_resend() {
+    let server = TestServer::start_open();
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "own-digests@example.org", "pw", None);
+
+    let mut expected_digests = Vec::new();
+    for seq in 1..=4u64 {
+        let digest = BASE64URL_NOPAD.encode(&[seq as u8; 32]);
+        assert_eq!(
+            put_item(
+                &server,
+                &agent,
+                (&alice.token, &alice.device_id),
+                (KIND_BATCH, seq, 1),
+                &digest,
+                b"fixture"
+            ),
+            201
+        );
+        expected_digests.push((seq, digest));
+    }
+
+    let full = get_streams(&server, &agent, &alice.token, "?wait=0");
+    assert_eq!(full.own.head, 4);
+    assert_eq!(full.own.digests, expected_digests);
+
+    let middle = get_streams(
+        &server,
+        &agent,
+        &alice.token,
+        &format!("?wait=0&since={}:2", alice.device_id),
+    );
+    assert_eq!(middle.own.head, 4);
+    assert_eq!(middle.own.digests, expected_digests[2..]);
+
+    let caught_up = get_streams(
+        &server,
+        &agent,
+        &alice.token,
+        &format!("?wait=0&since={}:4", alice.device_id),
+    );
+    assert_eq!(caught_up.own.head, 4);
+    assert!(caught_up.own.digests.is_empty());
+
+    let bob = sign_up_user(&server, &agent, "concurrent-resend@example.org", "pw", None);
+    let barrier = std::sync::Barrier::new(2);
+    let mut results = std::thread::scope(|s| {
+        let submit = || {
+            let agent = http_agent();
+            let digest = BASE64URL_NOPAD.encode(&[0x55; 32]);
+            barrier.wait();
+            put_item(
+                &server,
+                &agent,
+                (&bob.token, &bob.device_id),
+                (KIND_BATCH, 1, 1),
+                &digest,
+                b"fixture",
+            )
+        };
+        let other = s.spawn(submit);
+        [submit(), other.join().unwrap()]
+    });
+    results.sort();
+    assert_eq!(results, [200, 201]);
+    assert_eq!(
+        get_streams(&server, &agent, &bob.token, "?wait=0").own.head,
+        1
+    );
+}
