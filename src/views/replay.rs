@@ -136,6 +136,7 @@ impl Phone {
                     operation,
                 } => self.pending.push((*view, *id, operation.clone())),
                 EngineEffect::ScrollTo { .. } => {}
+                EngineEffect::ForgetPages(_) => {}
             }
         }
         if let Some(frame) = &update.frame {
@@ -273,6 +274,10 @@ impl Phone {
     }
 
     fn later(&mut self, page: &str, link: &str, text: &str) -> VisitId {
+        self.later_undo(page, link, text).0
+    }
+
+    fn later_undo(&mut self, page: &str, link: &str, text: &str) -> (VisitId, UndoToken) {
         let update = self.send(Input::OfferLink {
             from: self.here(page),
             url: url(link),
@@ -286,10 +291,11 @@ impl Phone {
             offer,
             choice: LinkChoice::Later,
         });
-        let [ChromeEffect::Queued(waiting)] = update.chrome[..] else {
-            panic!("queued: {:?}", update.chrome);
+        let [ChromeEffect::Undoable(undo)] = &update.chrome[..] else {
+            panic!("undoable: {:?}", update.chrome);
         };
-        waiting
+        assert_eq!(undo.message, "Saved for later");
+        (self.id(link), undo.token)
     }
 
     fn here(&self, page: &str) -> DocumentKey {
@@ -1169,7 +1175,9 @@ fn later_queues_under_the_page_that_offered_the_link() {
         choice: LinkChoice::Later,
     });
     let one = phone.id("https://example.org/one");
-    assert_eq!(update.chrome, [ChromeEffect::Queued(one)]);
+    assert!(
+        matches!(&update.chrome[..], [ChromeEffect::Undoable(undo)] if undo.message == "Saved for later")
+    );
     assert_eq!(phone.showing().next.as_ref().unwrap().page.id, one);
 
     let offer = phone.send(Input::OfferLink {
@@ -1255,7 +1263,7 @@ fn next_opens_a_waiting_page_under_this_page_before_a_newer_one() {
     phone.ack();
     phone.start(view, a);
     phone.history_go_to(view, 0);
-    let elsewhere_id = phone.later(a, elsewhere, "elsewhere");
+    let (elsewhere_id, elsewhere_undo) = phone.later_undo(a, elsewhere, "elsewhere");
     phone.send(Input::OpenPage(phone.id(b)));
     phone.ack();
     phone.load(view, b);
@@ -1266,7 +1274,7 @@ fn next_opens_a_waiting_page_under_this_page_before_a_newer_one() {
         expected: elsewhere_id,
     });
     assert!(stale.engine.is_empty());
-    phone.send(Input::UndoLater(elsewhere_id));
+    phone.send(Input::Undo(elsewhere_undo));
     assert_eq!(phone.showing().next.as_ref().unwrap().waiting, 1);
 
     let (opened_in, operation) = issue_of(&phone.send(Input::Next { expected: under_id }));
@@ -1306,10 +1314,9 @@ fn next_opens_a_waiting_page_under_this_page_before_a_newer_one() {
             Some(under),
         )
     );
-    assert!(matches!(
-        phone.views.send(Input::UndoLater(unknown())),
-        Err(Error::Gone(_))
-    ));
+    let stale_undo = phone.send(Input::Undo(elsewhere_undo));
+    assert!(stale_undo.engine.is_empty());
+    assert!(stale_undo.chrome.is_empty());
 }
 
 #[test]
@@ -1321,7 +1328,10 @@ fn a_hidden_root_gets_its_tree_state() {
     let second = phone.type_address(b, AddressScope::NewTree);
     assert_ne!(first, second);
     let tree_a = TreeId(phone.id(a));
-    let update = phone.send(Input::OpenTree(tree_a));
+    let update = phone.send(Input::OpenTree {
+        tree: tree_a,
+        page: None,
+    });
     assert_eq!(update.engine, [EngineEffect::Show(first)]);
     // The second view commits its root while hidden.
     phone.load(second, b);
@@ -1364,7 +1374,10 @@ fn the_live_cap_retires_the_least_recently_shown_view() {
     phone.ack();
     phone.load(third, c);
 
-    let update = phone.send(Input::OpenTree(TreeId(phone.id(a))));
+    let update = phone.send(Input::OpenTree {
+        tree: TreeId(phone.id(a)),
+        page: None,
+    });
     let (fourth, operation) = issue_of(&update);
     assert_eq!(operation, Operation::LoadUrl(url(a)));
     assert_eq!(
@@ -1951,7 +1964,10 @@ fn review_a_hidden_redirected_root_gets_a_state_row_and_an_event() {
     let first = phone.type_address(FIXTURE, AddressScope::NewTree);
     phone.load(first, FIXTURE);
     let second = phone.type_address(REDIRECT, AddressScope::NewTree);
-    phone.send(Input::OpenTree(TreeId(phone.id(FIXTURE))));
+    phone.send(Input::OpenTree {
+        tree: TreeId(phone.id(FIXTURE)),
+        page: None,
+    });
     phone.request(second, EXAMPLE, true);
     phone.load(second, EXAMPLE);
 
@@ -1968,7 +1984,10 @@ fn review_a_hidden_redirected_root_gets_a_state_row_and_an_event() {
         "a hidden commit records no arrival",
     );
 
-    phone.send(Input::OpenTree(TreeId(phone.id(EXAMPLE))));
+    phone.send(Input::OpenTree {
+        tree: TreeId(phone.id(EXAMPLE)),
+        page: None,
+    });
     assert_eq!(phone.showing().view, second);
     assert_eq!(
         phone.rows(),
@@ -2611,5 +2630,6 @@ fn the_tree_list_follows_tab_order_and_marks_the_tree_on_screen() {
     assert_eq!(trees[1].tree.id.root(), phone.id(EXAMPLE));
 }
 
+mod lifecycle;
 mod listener;
 mod round2;

@@ -392,7 +392,10 @@ fn same_document_back_preserves_a_sheet_from_the_same_page() {
         offer: offer.id,
         choice: LinkChoice::Later,
     });
-    assert_eq!(choice.chrome, [ChromeEffect::Queued(phone.id(B))]);
+    assert!(
+        matches!(&choice.chrome[..], [ChromeEffect::Undoable(undo)] if undo.message == "Saved for later")
+    );
+    assert!(phone.ids(B).len() == 1);
     assert_eq!(phone.event_pages(), before);
 }
 
@@ -473,7 +476,10 @@ fn reopening_a_hidden_tree_shows_the_page_its_view_reached() {
     let events = phone.event_pages();
     assert_eq!(phone.views.trees().unwrap()[0].resting.url, url(B));
 
-    let open = phone.send(Input::OpenTree(TreeId(phone.id(A))));
+    let open = phone.send(Input::OpenTree {
+        tree: TreeId(phone.id(A)),
+        page: None,
+    });
 
     assert_eq!(open.engine, [EngineEffect::Show(first)]);
     assert_eq!(phone.current().as_deref(), Some(B));

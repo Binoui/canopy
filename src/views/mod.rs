@@ -27,6 +27,8 @@
 //! (`listener`): each navigation arrives as one object, so its document is attributed
 //! exactly. Both paths share the slots, the in-page rule and every store write.
 
+mod lifecycle;
+mod library;
 mod listener;
 mod maps;
 mod view;
@@ -40,12 +42,20 @@ use crate::{
     browser::{
         policy::{self, BackFrom, BackTarget, StartupPage},
         Browser, ForestScope, LoadTicket, Navigation, NavigationTarget, SourceContext, TreeId,
-        Visibility, Visit, VisitId, VisitState,
+        Visibility, Visit, VisitId,
     },
     forest::{self, waiting::Waiting, ForestProjection, TreeSummary},
     naming,
 };
 use view::{Attempt, Committing, Kind, Owner, Path, Screen, Step, View};
+
+pub use crate::days::Transitions;
+pub use lifecycle::{
+    ActionSheet, PageAct, PageChoice, Subject, TreeAct, TreeChoice, Undo, UndoToken,
+};
+pub use library::{
+    Library, LibraryPlace, LibraryQuery, LibraryRow, LibrarySection, Queue, QueueRow,
+};
 
 const LIVE_LIMIT: usize = 2;
 
@@ -131,8 +141,23 @@ pub enum Input {
         expected: VisitId,
     },
     OpenPage(VisitId),
-    /// An island: the tree opens on its resting page.
-    OpenTree(TreeId),
+    /// Opens an open tab or reopens a tree from Shelf, History or Elsewhere; prefers `page` when drawn in it.
+    OpenTree {
+        tree: TreeId,
+        page: Option<VisitId>,
+    },
+    PageAct {
+        page: VisitId,
+        act: PageAct,
+    },
+    TreeAct {
+        tree: TreeId,
+        act: TreeAct,
+    },
+    Undo(UndoToken),
+    ForgetUndo(UndoToken),
+    ShowActions(Subject),
+    LocalZone(Transitions),
     /// System Back on the page `view` showed, with its list as the engine reported it then.
     /// `None` when the list is empty. Nothing happens once another view is shown.
     Back {
@@ -149,8 +174,6 @@ pub enum Input {
         offer: u64,
         choice: LinkChoice,
     },
-    /// Undo of Later: the waiting page and the waiting pages under it go away.
-    UndoLater(VisitId),
     /// A callback of one web view, stamped with the host's monotonic clock when it fired.
     Observe {
         view: ViewKey,
@@ -269,6 +292,8 @@ pub enum EngineEffect {
     Show(ViewKey),
     /// Scroll the page, in CSS pixels.
     ScrollTo { view: ViewKey, y: i64 },
+    /// Drop cached thumbnails for deleted pages.
+    ForgetPages(Vec<VisitId>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -285,8 +310,12 @@ pub enum Operation {
 pub enum ChromeEffect {
     /// Open the long-press sheet, Later first.
     LinkSheet(LinkOffer),
-    /// Later queued this page; the host can offer to undo it.
-    Queued(VisitId),
+    /// An action can be undone with this token until replaced or forgotten.
+    Undoable(Undo),
+    /// Open the action sheet for a page or tree.
+    Actions(ActionSheet),
+    /// Enter the page view after an explicit open, reopen or undo restore.
+    Reading(VisitId),
     /// Later was refused: the page that offered the link changed or is loading another.
     LaterRefused,
     /// Back has nothing left in this tree: zoom out to all trees.
@@ -436,8 +465,14 @@ pub struct Views {
     offer: Option<Offer>,
     serial: u64,
     revision: u64,
+    placed: u64,
     forest: Option<(u64, Arc<ForestProjection>)>,
+    library: Option<(u64, Arc<library::LibraryIndex>)>,
+    zone: Transitions,
+    undoable: Option<(UndoToken, lifecycle::Pending)>,
     frame: Option<Frame>,
+    #[cfg(test)]
+    pub(crate) library_builds: u64,
 }
 
 impl Views {
@@ -451,8 +486,14 @@ impl Views {
             offer: None,
             serial: 0,
             revision: 0,
+            placed: 0,
             forest: None,
+            library: None,
+            zone: Transitions::UTC,
+            undoable: None,
             frame: None,
+            #[cfg(test)]
+            library_builds: 0,
         }
     }
 
@@ -491,6 +532,8 @@ impl Views {
                 self.views.clear();
                 self.shown = None;
                 self.offer = None;
+                self.undoable = None;
+                self.library = None;
                 self.frame = None;
                 return Ok(update);
             }
@@ -501,12 +544,25 @@ impl Views {
             Input::Address { text, scope } => self.address(&text, scope, &mut update)?,
             Input::Retry { view, url } => self.retry(view, url, &mut update)?,
             Input::Next { expected } => self.next(expected, &mut update)?,
-            Input::OpenPage(page) => self.open(page, &mut update)?,
-            Input::OpenTree(tree) => self.open_tree(tree, &mut update)?,
+            Input::OpenPage(page) => {
+                self.open(page, &mut update)?;
+                update.chrome.push(ChromeEffect::Reading(page));
+            }
+            Input::OpenTree { tree, page } => self.open_tree(tree, page, &mut update)?,
+            Input::PageAct { page, act } => self.page_act(page, act, &mut update)?,
+            Input::TreeAct { tree, act } => self.tree_act(tree, act, &mut update)?,
+            Input::Undo(token) => self.undo(token, &mut update)?,
+            Input::ForgetUndo(token) => self.forget_undo(token),
+            Input::ShowActions(subject) => self.show_actions(subject, &mut update)?,
+            Input::LocalZone(zone) => {
+                if self.zone != zone {
+                    self.zone = zone;
+                    self.moved_places();
+                }
+            }
             Input::Back { view, history } => self.back(view, history, &mut update)?,
             Input::OfferLink { from, url, text } => self.offer_link(from, url, text, &mut update),
             Input::ChooseLink { offer, choice } => self.choose_link(offer, choice, &mut update)?,
-            Input::UndoLater(page) => self.undo_later(page)?,
             Input::Observe {
                 view,
                 at_ms,
@@ -530,7 +586,7 @@ impl Views {
 
     fn resume(&mut self, update: &mut Update) -> Result<(), Error> {
         let choice = policy::startup_choice(&mut self.browser)?;
-        self.touch();
+        self.moved_places();
         let page = match choice.page {
             StartupPage::Reload => self.forest()?.current(),
             StartupPage::Show(page) => Some(page),
@@ -631,15 +687,6 @@ impl Views {
             self.open(expected, update)?;
         }
         Ok(())
-    }
-
-    fn open_tree(&mut self, tree: TreeId, update: &mut Update) -> Result<(), Error> {
-        let forest = self.forest()?;
-        let summary = forest
-            .tree(tree)
-            .ok_or_else(|| Error::Gone("This tree is not open any more.".into()))?;
-        let rest = self.tree_target(&forest, summary);
-        self.open(rest, update)
     }
 
     /// The page a tree opens on. As on the desktop, it is the page the tree's most recently
@@ -811,7 +858,11 @@ impl Views {
                 match queued {
                     Some(page) => {
                         self.touch();
-                        update.chrome.push(ChromeEffect::Queued(page));
+                        self.leave_undo(
+                            lifecycle::Pending::Later { page },
+                            "Saved for later".into(),
+                            update,
+                        );
                     }
                     None => update.chrome.push(ChromeEffect::LaterRefused),
                 }
@@ -832,17 +883,6 @@ impl Views {
                 self.show(from.view, update);
             }
             LinkChoice::NewTree => self.new_tree(offer.url, update)?,
-        }
-        Ok(())
-    }
-
-    fn undo_later(&mut self, page: VisitId) -> Result<(), Error> {
-        if !self.browser.contains_visit(page)? {
-            return Err(Error::Gone("This page no longer exists.".into()));
-        }
-        if self.browser.visit(page)?.state == VisitState::Queued {
-            self.browser.dismiss(page)?;
-            self.touch();
         }
         Ok(())
     }
@@ -1341,6 +1381,12 @@ impl Views {
 
     fn touch(&mut self) {
         self.revision += 1;
+    }
+
+    fn moved_places(&mut self) {
+        self.touch();
+        self.placed += 1;
+        self.library = None;
     }
 
     fn forest(&mut self) -> Result<Arc<ForestProjection>, Error> {

@@ -643,6 +643,14 @@ impl Slots {
         }
     }
 
+    pub fn unbind(&mut self, mut drop: impl FnMut(VisitId) -> bool) {
+        for slot in &mut self.entries {
+            if slot.visit.is_some_and(&mut drop) {
+                slot.visit = None;
+            }
+        }
+    }
+
     pub fn index(&self) -> Option<usize> {
         self.index
     }
@@ -754,6 +762,32 @@ mod tests {
         slots.follow(&list(&["a", "b2", "c"], 1));
         slots.follow(&list(&["a", "b3"], 1));
         assert_eq!(slots.follow(&list(&["a", "b3", "c"], 2)), Step::Added);
+        assert_eq!(slots.current(), None);
+    }
+
+    #[test]
+    fn unbind_drops_matching_visits_and_keeps_others() {
+        let (a, b, c) = (visit(), visit(), visit());
+        let mut slots = Slots::default();
+        for (paths, index, page) in [
+            (&["a"][..], 0, a),
+            (&["a", "b"][..], 1, b),
+            (&["a", "b", "c"][..], 2, c),
+        ] {
+            slots.follow(&list(paths, index));
+            slots.bind(page);
+        }
+        slots.unbind(|id| id == b);
+        assert_eq!(slots.current(), Some(c));
+        assert_eq!(
+            slots.earlier(),
+            [BackEntry {
+                steps: 2,
+                visit: a,
+                changes_uri: true,
+            }]
+        );
+        slots.unbind(|id| id == c);
         assert_eq!(slots.current(), None);
     }
 }
