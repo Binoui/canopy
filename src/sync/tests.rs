@@ -498,6 +498,16 @@ fn two_profiles_sync_and_binding_cases() {
                 && fa.tree(TreeId(lost_root)).is_some()
         },
     );
+    wait_until(
+        &mut [&mut a_restored, &mut b, &mut c],
+        Duration::from_secs(10),
+        |ps| {
+            ps[0]
+                .forest()
+                .tree(TreeId(lost_root))
+                .is_some_and(|t| t.place.is_tab())
+        },
+    );
     assert!(
         a_restored
             .notices

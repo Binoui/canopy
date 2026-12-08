@@ -911,7 +911,10 @@ impl Applied {
 }
 
 pub(super) const SCHEMA_19_TABLES: &str = "
-CREATE TABLE sync_former (device_id TEXT PRIMARY KEY);
+CREATE TABLE sync_former (
+    device_id TEXT PRIMARY KEY,
+    successor INTEGER NOT NULL DEFAULT 0 CHECK (successor IN (0, 1))
+);
 CREATE TABLE sync_ledger (
     entity    TEXT NOT NULL,
     field     TEXT NOT NULL,
@@ -1233,22 +1236,41 @@ fn write_local(
     Ok(())
 }
 
-/// Claims for this database's current id every tree whose holder is `old`, with fresh stamps.
-fn claim_trees_held_by(tx: &Transaction<'_>, old: &str, wall_ms: i64) -> Result<()> {
-    let lives: Vec<String> = {
-        let mut stmt =
-            tx.prepare("SELECT life FROM tree_state WHERE holder = ?1 ORDER BY root_id")?;
+/// Claims for this database's current id every tree whose winning holder is a former id this
+/// database succeeded (`sync_former.successor`): an id retired when this database took over, by
+/// a sign-out, a removal or a re-enroll that retired it. Its trees are this database's tabs,
+/// including those that arrive later from its stream, such as the batches a restore lost. A
+/// former id still live elsewhere (a copy's original) keeps its trees. Returns whether it
+/// claimed any.
+fn claim_successor_trees(tx: &Transaction<'_>, clock: &mut Hlc, wall_ms: i64) -> Result<bool> {
+    let entities: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT l.entity FROM sync_ledger l
+             JOIN sync_former f ON f.successor = 1 AND l.value = json_quote(f.device_id)
+             WHERE l.field = 'holder'
+             ORDER BY l.entity",
+        )?;
         let out = stmt
-            .query_map([old], |r| r.get(0))?
+            .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         out
     };
-    let mut clock = read_clock(tx)?;
     let claim = Value::Device(places::device_id_on(tx)?).encode();
-    for life in lives {
-        let entity = Entity::Tree(TreeLife(life)).encode();
-        write_local(tx, &entity, Field::Holder, &claim, clock.issue(wall_ms))?;
+    for entity in &entities {
+        write_local(tx, entity, Field::Holder, &claim, clock.issue(wall_ms))?;
     }
+    Ok(!entities.is_empty())
+}
+
+/// Records `old` as a former id this database succeeded and claims the trees it holds.
+fn succeed(tx: &Transaction<'_>, old: &str, wall_ms: i64) -> Result<()> {
+    tx.execute(
+        "INSERT INTO sync_former(device_id, successor) VALUES (?1, 1)
+         ON CONFLICT(device_id) DO UPDATE SET successor = 1",
+        [old],
+    )?;
+    let mut clock = read_clock(tx)?;
+    claim_successor_trees(tx, &mut clock, wall_ms)?;
     write_clock(tx, &clock)?;
     Ok(())
 }
@@ -1768,6 +1790,9 @@ impl Browser {
                 params![item.device.to_string(), i64::try_from(item.seq)?],
             )?;
         }
+        if won {
+            claim_successor_trees(&tx, &mut clock, now_ms)?;
+        }
         if clock.state() != read {
             write_clock(&tx, &clock)?;
         }
@@ -1849,7 +1874,24 @@ impl Browser {
     /// First enrollment. The provisional id never left this database, so it becomes the
     /// enrolled id in every stamp and in every holder, release and arrival that names it,
     /// keeping (ms, n). Anything built under it is built again, from seq 1.
-    pub(crate) fn ledger_bind(&mut self, _: &Pass, bound_to: &str, device: DeviceId) -> Result<()> {
+    pub(crate) fn ledger_bind(
+        &mut self,
+        pass: &Pass,
+        bound_to: &str,
+        device: DeviceId,
+    ) -> Result<()> {
+        self.ledger_bind_succeeding(pass, bound_to, device, None)
+    }
+
+    /// `ledger_bind` for a database that also takes over `former`, an id the vault held and
+    /// the server retired when this database enrolled anew (see `succeed`).
+    pub(crate) fn ledger_bind_succeeding(
+        &mut self,
+        _: &Pass,
+        bound_to: &str,
+        device: DeviceId,
+        former: Option<DeviceId>,
+    ) -> Result<()> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1907,6 +1949,10 @@ impl Browser {
         tx.execute("DELETE FROM sync_outbox", [])?;
         tx.execute("UPDATE sync_ledger SET out_seq = 0 WHERE out_seq > 0", [])?;
         tx.execute("UPDATE sync_state SET applying = 0 WHERE singleton = 1", [])?;
+        if let Some(former) = former {
+            succeed(&tx, &former.to_string(), super::now_ms()?)?;
+            project::project(&tx, &HashMap::new())?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1988,7 +2034,7 @@ impl Browser {
             params![old_raw, acked_seq],
         )?;
         if old_retired {
-            claim_trees_held_by(&tx, &old_raw, wall_ms)?;
+            succeed(&tx, &old_raw, wall_ms)?;
         }
         project::project(&tx, &HashMap::new())?;
         tx.commit()?;
@@ -2018,10 +2064,6 @@ impl Browser {
             return Ok(());
         }
         tx.execute(
-            "INSERT OR IGNORE INTO sync_former(device_id) VALUES (?1)",
-            [&old_raw],
-        )?;
-        tx.execute(
             "INSERT INTO sync_cursors(device_id, seq) VALUES (?1, ?2)
              ON CONFLICT(device_id) DO UPDATE SET seq = MAX(seq, excluded.seq)",
             params![old_raw, acked_seq],
@@ -2034,7 +2076,7 @@ impl Browser {
         )?;
         tx.execute("UPDATE sync_ledger SET out_seq = 0 WHERE out_seq > 0", [])?;
         tx.execute("DELETE FROM sync_outbox", [])?;
-        claim_trees_held_by(&tx, &old_raw, wall_ms)?;
+        succeed(&tx, &old_raw, wall_ms)?;
         project::project(&tx, &HashMap::new())?;
         tx.commit()?;
         Ok(())

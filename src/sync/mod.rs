@@ -215,6 +215,8 @@ struct PumpState {
     digest_mismatch: bool,
     awaiting_own_check: bool,
     reenrolling: bool,
+    /// The vault's device this unenrolled database re-enrolls away from; binding takes it over.
+    succeeds: Option<DeviceId>,
     reported_keyring_unavailable: bool,
     needs_initial_snapshot: bool,
     snapshot_all_rows: bool,
@@ -243,6 +245,7 @@ impl Default for PumpState {
             digest_mismatch: false,
             awaiting_own_check: false,
             reenrolling: false,
+            succeeds: None,
             reported_keyring_unavailable: false,
             needs_initial_snapshot: false,
             snapshot_all_rows: false,
@@ -316,7 +319,14 @@ impl Sync {
                     Ok(binding) => {
                         let resumed = binding.enrolled && binding.device_id == device;
                         let enrolled_res = if !binding.enrolled {
-                            browser.ledger_bind(&pass, &bound_to, device)
+                            let former = st.succeeds.take();
+                            let res =
+                                browser.ledger_bind_succeeding(&pass, &bound_to, device, former);
+                            if res.is_ok() && former.is_some() {
+                                total_applied.forest_changed = true;
+                                any_applied = true;
+                            }
+                            res
                         } else if binding.device_id != device {
                             let old = binding.device_id;
                             let old_retired = retired_devices.contains(&old);
@@ -500,6 +510,7 @@ impl Sync {
                                 }
                             } else {
                                 st.reenrolling = true;
+                                st.succeeds = Some(device);
                                 let _ = self.to_worker.send(worker::Command::Reenroll {
                                     rebind: true,
                                     old: device,

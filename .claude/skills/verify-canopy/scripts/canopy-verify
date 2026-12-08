@@ -645,9 +645,10 @@ PY
   dev_a2=$(sp_sql "$sp_run/a/forest.sqlite3" "SELECT device_id FROM sync_state")
   sp_wait_sql "Restored A kept Stay_On_A as tab" "$sp_run/a/forest.sqlite3" "SELECT place || ':' || holder FROM tree_state t JOIN visits v ON v.id=t.root_id WHERE v.url LIKE '%Stay_On_A%'" "tab:$dev_a2" 15
   sp_wait_sql "Restored A recovered Lost_Batch_Page" "$sp_run/a/forest.sqlite3" "SELECT COUNT(*) FROM visits WHERE url LIKE '%Lost_Batch_Page%'" "1" 20
+  sp_wait_sql "Restored A kept Lost_Batch_Page as tab" "$sp_run/a/forest.sqlite3" "SELECT t.place FROM tree_state t JOIN visits v ON v.id=t.root_id WHERE v.url LIKE '%Lost_Batch_Page%'" "tab" 20
   sp_shot a 14-a-restored-reenrolled
   sp_dump_db a 14-a-db-restored
-  echo "ok    9. Restored A re-enrolled ($dev_a -> $dev_a2), kept tabs, recovered Lost_Batch_Page"
+  echo "ok    9. Restored A re-enrolled ($dev_a -> $dev_a2), kept tabs, recovered Lost_Batch_Page as a tab"
   echo "evidence $sp_ev"
 }
 
