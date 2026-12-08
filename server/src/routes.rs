@@ -853,6 +853,7 @@ async fn get_streams(
     if !initial.items.is_empty()
         || !initial.own.digests.is_empty()
         || initial.more
+        || devices_after.is_some()
         || wait_secs == 0
     {
         return Ok(Json(initial));

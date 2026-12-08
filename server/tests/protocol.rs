@@ -3978,3 +3978,109 @@ fn durable_row_overhead_bounds_tiny_items_and_retired_devices_and_reclaims() {
         "wipe must reclaim all item overhead and match remaining device row overhead"
     );
 }
+
+#[test]
+fn last_directory_continuation_page_returns_immediately_with_positive_wait() {
+    let dir = TempDir::new().unwrap();
+    let mut cfg = Config::from_parts(dir.path().to_path_buf(), ConfigFile::default());
+    cfg.signup = SignupMode::Open;
+    cfg.server_hash = ServerHashParams {
+        m_kib: 256,
+        t: 1,
+        p: 1,
+    };
+    let store = Store::open(&cfg.db_path()).unwrap();
+    let secret = ServerSecret::load_or_create(&cfg.secret_path()).unwrap();
+    let mut state = AppState::new(cfg, store, secret).unwrap();
+    state.streams_page_device_limit = 2;
+
+    let (addr_tx, addr_rx) = oneshot::channel::<SocketAddr>();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let handle = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let _ = addr_tx.send(listener.local_addr().unwrap());
+            canopy_sync_server::serve(listener, state, async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .unwrap();
+        });
+    });
+    let bound = addr_rx.blocking_recv().unwrap();
+    let base_url = format!("http://{bound}");
+    let agent = http_agent();
+
+    let kdf = fast_kdf();
+    let (auth_key, wrap_key) = split_stretched(&stretch("pw", &kdf));
+    let acct_bytes = rand_bytes::<16>();
+    let wrapped = aead_seal(
+        &wrap_key,
+        &key_wrap_aad(b"canopy-sync/v1/key", &acct_bytes, 1),
+        &rand_bytes::<32>(),
+    );
+    let dev_a = new_ulid();
+    let auth_b64 = BASE64URL_NOPAD.encode(&auth_key);
+    let mut s = agent
+        .post(&format!("{base_url}/v1/accounts"))
+        .send_json(&SignUp {
+            email: "dir-wait@example.com".to_owned(),
+            kdf,
+            auth_key: auth_b64.clone(),
+            wrapped_key: BASE64URL_NOPAD.encode(&wrapped),
+            account_id: BASE64URL_NOPAD.encode(&acct_bytes),
+            device_id: dev_a.clone(),
+            invite: None,
+        })
+        .unwrap();
+    assert_eq!(s.status().as_u16(), 201);
+    let tok_a: SignedUp = s.body_mut().read_json().unwrap();
+
+    for _ in 0..3 {
+        let mut r = agent
+            .post(&format!("{base_url}/v1/sessions"))
+            .send_json(&SignIn {
+                email: "dir-wait@example.com".to_owned(),
+                auth_key: auth_b64.clone(),
+                device_id: new_ulid(),
+            })
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 200);
+        let _: Session = r.body_mut().read_json().unwrap();
+    }
+
+    let mut res = agent
+        .get(&format!("{base_url}/v1/streams?wait=0"))
+        .header("authorization", &format!("Bearer {}", tok_a.token))
+        .call()
+        .unwrap();
+    let first: StreamsPage = res.body_mut().read_json().unwrap();
+    assert!(first.more);
+    let cursor = first.devices_cursor.expect("first page must have cursor");
+
+    let start = Instant::now();
+    let mut res = agent
+        .get(&format!(
+            "{base_url}/v1/streams?devices_after={cursor}&wait=2"
+        ))
+        .header("authorization", &format!("Bearer {}", tok_a.token))
+        .call()
+        .unwrap();
+    let last: StreamsPage = res.body_mut().read_json().unwrap();
+    let elapsed = start.elapsed();
+
+    let _ = shutdown_tx.send(());
+    handle.join().unwrap();
+
+    assert_eq!(last.devices.len(), 2);
+    assert!(!last.more);
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "last directory continuation page waited {elapsed:?} instead of returning immediately"
+    );
+}
