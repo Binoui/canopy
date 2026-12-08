@@ -26,10 +26,10 @@ pub(crate) const DEFAULT_KDF_T: u32 = 3;
 pub(crate) const DEFAULT_KDF_P: u32 = 1;
 pub(crate) const MAX_INFLATED_BYTES: usize = 64 * 1024 * 1024;
 
-// Upper bounds against an untrusted server advertising excessive KDF cost.
-const MAX_KDF_M_KIB: u32 = 512 * 1024;
-const MAX_KDF_T: u32 = 32;
-const MAX_KDF_P: u32 = 16;
+// Upper bounds against an untrusted server advertising excessive KDF cost on desktop or phone.
+const MAX_KDF_M_KIB: u32 = 256 * 1024;
+const MAX_KDF_T: u32 = 10;
+const MAX_KDF_P: u32 = 4;
 
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
@@ -332,6 +332,23 @@ fn stretch_raw(password: &[u8], salt: &[u8], m_kib: u32, t: u32, p: u32) -> Resu
 }
 
 pub(crate) fn stretch(password: &str, params: &KdfParams) -> Result<Stretched> {
+    ensure!(
+        params.m_kib >= DEFAULT_KDF_M_KIB
+            && params.t >= DEFAULT_KDF_T
+            && params.p >= DEFAULT_KDF_P,
+        "Server asked for weaker protection than Canopy allows"
+    );
+    stretch_raw(
+        password.as_bytes(),
+        &params.salt,
+        params.m_kib,
+        params.t,
+        params.p,
+    )
+}
+
+#[cfg(test)]
+fn stretch_for_test(password: &str, params: &KdfParams) -> Result<Stretched> {
     stretch_raw(
         password.as_bytes(),
         &params.salt,
@@ -749,71 +766,84 @@ mod tests {
     #[test]
     fn kdf_bounds_rejected() {
         let salt = [0x11; 16];
-        assert!(stretch(
-            "pw",
-            &KdfParams {
+        for over in [
+            KdfParams {
                 m_kib: MAX_KDF_M_KIB + 1,
-                t: 1,
-                p: 1,
-                salt
-            }
-        )
-        .is_err());
-        assert!(stretch(
-            "pw",
-            &KdfParams {
-                m_kib: 256,
+                t: DEFAULT_KDF_T,
+                p: DEFAULT_KDF_P,
+                salt,
+            },
+            KdfParams {
+                m_kib: DEFAULT_KDF_M_KIB,
                 t: MAX_KDF_T + 1,
-                p: 1,
-                salt
-            }
-        )
-        .is_err());
-        assert!(stretch(
-            "pw",
-            &KdfParams {
-                m_kib: 256,
-                t: 1,
+                p: DEFAULT_KDF_P,
+                salt,
+            },
+            KdfParams {
+                m_kib: DEFAULT_KDF_M_KIB,
+                t: DEFAULT_KDF_T,
                 p: MAX_KDF_P + 1,
-                salt
-            }
-        )
-        .is_err());
-        assert!(stretch(
-            "pw",
-            &KdfParams {
+                salt,
+            },
+        ] {
+            let err = stretch("pw", &over).unwrap_err();
+            assert!(
+                err.to_string().contains("exceeds limit"),
+                "unexpected error for over-limit params {over:?}: {err}"
+            );
+        }
+
+        for weak in [
+            KdfParams {
                 m_kib: 0,
-                t: 1,
-                p: 1,
-                salt
-            }
-        )
-        .is_err());
-        assert!(stretch(
-            "pw",
-            &KdfParams {
-                m_kib: 256,
+                t: DEFAULT_KDF_T,
+                p: DEFAULT_KDF_P,
+                salt,
+            },
+            KdfParams {
+                m_kib: DEFAULT_KDF_M_KIB,
                 t: 0,
-                p: 1,
-                salt
-            }
-        )
-        .is_err());
-        assert!(stretch(
-            "pw",
-            &KdfParams {
-                m_kib: 256,
-                t: 1,
+                p: DEFAULT_KDF_P,
+                salt,
+            },
+            KdfParams {
+                m_kib: DEFAULT_KDF_M_KIB,
+                t: DEFAULT_KDF_T,
                 p: 0,
-                salt
-            }
-        )
-        .is_err());
+                salt,
+            },
+            KdfParams {
+                m_kib: 8,
+                t: 1,
+                p: 1,
+                salt,
+            },
+            KdfParams {
+                m_kib: DEFAULT_KDF_M_KIB - 1,
+                t: DEFAULT_KDF_T,
+                p: DEFAULT_KDF_P,
+                salt,
+            },
+            KdfParams {
+                m_kib: DEFAULT_KDF_M_KIB,
+                t: DEFAULT_KDF_T - 1,
+                p: DEFAULT_KDF_P,
+                salt,
+            },
+        ] {
+            let err = stretch("pw", &weak).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("Server asked for weaker protection than Canopy allows"),
+                "unexpected error for weak params {weak:?}: {err}"
+            );
+        }
     }
 
     #[test]
     fn derived_keys_are_domain_separated() {
-        let stretched = stretch("correct horse battery staple", &fast_kdf([0x42; 16])).unwrap();
+        let stretched =
+            stretch_for_test("correct horse battery staple", &fast_kdf([0x42; 16])).unwrap();
         let (auth, wrap) = stretched.split();
         assert_ne!(auth.0.as_slice(), wrap.0.as_slice());
         assert_ne!(auth.0.as_slice(), stretched.0.as_slice());
@@ -836,8 +866,8 @@ mod tests {
     #[test]
     fn wrap_unwrap_wrong_password_and_tamper() {
         let params = fast_kdf([0x5a; 16]);
-        let (_, wrap_key) = stretch("good-password", &params).unwrap().split();
-        let (_, wrong_wrap) = stretch("wrong-password", &params).unwrap().split();
+        let (_, wrap_key) = stretch_for_test("good-password", &params).unwrap().split();
+        let (_, wrong_wrap) = stretch_for_test("wrong-password", &params).unwrap().split();
         let account = AccountId::generate().unwrap();
         let other_account = AccountId::generate().unwrap();
         let account_key = AccountKey::generate().unwrap();
@@ -1090,10 +1120,10 @@ mod tests {
         let f2 = KdfParams::with_random_salt(256, 2, 1).unwrap();
         assert_ne!(f1.salt, f2.salt);
 
-        let s1 = stretch("same-pass", &f1).unwrap();
-        let s1_repeat = stretch("same-pass", &f1).unwrap();
-        let s1_diff_pass = stretch("other-pass", &f1).unwrap();
-        let s2_diff_salt = stretch("same-pass", &f2).unwrap();
+        let s1 = stretch_for_test("same-pass", &f1).unwrap();
+        let s1_repeat = stretch_for_test("same-pass", &f1).unwrap();
+        let s1_diff_pass = stretch_for_test("other-pass", &f1).unwrap();
+        let s2_diff_salt = stretch_for_test("same-pass", &f2).unwrap();
         assert_eq!(s1.0.as_slice(), s1_repeat.0.as_slice());
         assert_ne!(s1.0.as_slice(), s1_diff_pass.0.as_slice());
         assert_ne!(s1.0.as_slice(), s2_diff_salt.0.as_slice());
@@ -1113,7 +1143,7 @@ mod tests {
 
     #[test]
     fn secrets_never_leak_through_debug() {
-        let stretched = stretch("super-secret-password", &fast_kdf([0xab; 16])).unwrap();
+        let stretched = stretch_for_test("super-secret-password", &fast_kdf([0xab; 16])).unwrap();
         let (auth, wrap) = stretched.split();
         let account_key = AccountKey::generate().unwrap();
         let stream = account_key.stream_key();
@@ -1162,7 +1192,7 @@ mod tests {
         let account_id = AccountId::generate().unwrap();
         let account_key = AccountKey::generate().unwrap();
         let kdf1 = fast_kdf([0x10; 16]);
-        let (auth1, wrap1) = stretch("pass-1", &kdf1).unwrap().split();
+        let (auth1, wrap1) = stretch_for_test("pass-1", &kdf1).unwrap().split();
         let wrapped1 = account_key.wrap(&wrap1, account_id, 1).unwrap();
         let sealed_meta1 =
             seal_device_meta(&account_key.device_key(), account_id, dev1, meta).unwrap();
@@ -1176,7 +1206,7 @@ mod tests {
         let (rec_auth, rec_wrap) = recovery.split();
         let rec_wrapped = account_key.wrap_recovery(&rec_wrap, account_id, 1).unwrap();
 
-        let (auth1_check, wrap1_dev2) = stretch("pass-1", &kdf1).unwrap().split();
+        let (auth1_check, wrap1_dev2) = stretch_for_test("pass-1", &kdf1).unwrap().split();
         assert_eq!(auth1_check.as_bytes(), auth1.as_bytes());
         let unwrapped_dev2 = AccountKey::unwrap(&wrapped1, &wrap1_dev2, account_id, 1).unwrap();
         assert_eq!(unwrapped_dev2.as_bytes(), account_key.as_bytes());
@@ -1189,7 +1219,7 @@ mod tests {
         );
 
         let kdf2 = fast_kdf([0x20; 16]);
-        let (_auth2, wrap2) = stretch("pass-2", &kdf2).unwrap().split();
+        let (_auth2, wrap2) = stretch_for_test("pass-2", &kdf2).unwrap().split();
         let wrapped2 = account_key.wrap(&wrap2, account_id, 1).unwrap();
         assert_eq!(
             AccountKey::unwrap(&wrapped2, &wrap2, account_id, 1)
@@ -1207,7 +1237,7 @@ mod tests {
             AccountKey::unwrap_recovery(&rec_wrapped, &rec_wrap_check, account_id, 1).unwrap();
         assert_eq!(recovered_key.as_bytes(), account_key.as_bytes());
         let kdf3 = fast_kdf([0x30; 16]);
-        let (_auth3, wrap3) = stretch("pass-3", &kdf3).unwrap().split();
+        let (_auth3, wrap3) = stretch_for_test("pass-3", &kdf3).unwrap().split();
         let wrapped3 = recovered_key.wrap(&wrap3, account_id, 1).unwrap();
         assert_eq!(
             AccountKey::unwrap(&wrapped3, &wrap3, account_id, 1)
@@ -1227,7 +1257,7 @@ mod tests {
         let fresh_account_key = AccountKey::generate().unwrap();
         assert_ne!(fresh_account_key.as_bytes(), account_key.as_bytes());
         let kdf4 = fast_kdf([0x40; 16]);
-        let (_auth4, wrap4) = stretch("pass-4", &kdf4).unwrap().split();
+        let (_auth4, wrap4) = stretch_for_test("pass-4", &kdf4).unwrap().split();
         let wrapped4 = fresh_account_key
             .wrap(&wrap4, account_id, new_epoch)
             .unwrap();
