@@ -64,7 +64,8 @@ impl Pages {
         let native = page.native.clone();
         // The page may move to another document while it answers. Its text is then not
         // this visit's.
-        super::visible_text(&*native, limit, move |text| {
+        let late = "The page did not give its text in time.";
+        super::visible_text(&*native, limit, late, move |text| {
             done(Some(text.and_then(|text| {
                 if source.retained() {
                     Ok(text)
