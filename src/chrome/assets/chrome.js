@@ -1189,6 +1189,7 @@ function renderPopover() {
     if (signedIn) {
       html += `<div class="menu-hint" id="sync-account-email">${esc(acct.email)}</div>`
         + `<div class="menu-hint" id="sync-account-status">${esc(syncStateLabel(st))} · ${esc(acct.host)}</div>`
+        + (st.kind === 'failed' && st.message ? `<div class="sync-error" id="sync-error">${esc(st.message)}</div>` : '')
         + '<div class="sync-actions">'
         + '<button class="sync-secondary" id="sync-now">Sync now</button>'
         + '<button class="sync-secondary" id="sync-signout">Sign out</button>'

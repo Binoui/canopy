@@ -73,6 +73,8 @@ pub(super) enum Command {
     PullerOffline(String),
     PullerUnauthorized,
     PullerStaleEpoch,
+    /// A pull failed in a way retrying will not fix soon; the session stays.
+    PullerFailed(String),
     Shutdown,
 }
 
@@ -101,6 +103,9 @@ pub(super) enum Event {
     },
     Devices(Vec<Device>),
     DebounceReady,
+    /// Streams the puller stopped reading because an item in them cannot be read, with why.
+    /// Every other stream goes on. Sent whenever the set grows.
+    Paused(Vec<(DeviceId, String)>),
     /// Sign out started: build and send every pending row now, then answer `Command::Flushed`.
     Flush,
     Status(Status),
@@ -615,6 +620,11 @@ impl Pusher {
                 }
             }
             Command::PullerUnauthorized => self.handle_removed(),
+            Command::PullerFailed(message) => {
+                if self.session.is_some() {
+                    self.emit_status(State::Failed { message }, None);
+                }
+            }
             Command::PullerStaleEpoch => self.handle_stale_epoch(),
         }
         true
@@ -1594,6 +1604,8 @@ struct PullResult {
     devices: Vec<Device>,
     own: OwnStream,
     digest_mismatch: bool,
+    /// Streams whose next item could not be read, with why. Their later items were skipped.
+    paused: Vec<(DeviceId, String)>,
 }
 
 fn run_puller(
@@ -1605,6 +1617,8 @@ fn run_puller(
 ) {
     let mut backoff = timings.initial_backoff;
     let mut last_stalled_cursors: Option<Vec<(DeviceId, u64)>> = None;
+    let mut paused: HashMap<DeviceId, String> = HashMap::new();
+    let mut paused_generation = None;
     loop {
         let (session, generation, cursors_version, own_cursor, peer_cursors, wait_secs) = {
             let (lock, cvar) = &*shared;
@@ -1643,7 +1657,12 @@ fn run_puller(
             }
         };
 
-        let result = fetch_all_streams(&session, own_cursor, &peer_cursors, wait_secs);
+        if paused_generation != Some(generation) {
+            paused.clear();
+            paused_generation = Some(generation);
+        }
+        let skip: HashSet<DeviceId> = paused.keys().copied().collect();
+        let result = fetch_all_streams(&session, own_cursor, &peer_cursors, &skip, wait_secs);
 
         let is_current = {
             let (lock, _) = &*shared;
@@ -1659,6 +1678,12 @@ fn run_puller(
         match result {
             Ok(batch) => {
                 backoff = timings.initial_backoff;
+                if !batch.paused.is_empty() {
+                    paused.extend(batch.paused);
+                    let _ = to_store.send(Event::Paused(
+                        paused.iter().map(|(d, m)| (*d, m.clone())).collect(),
+                    ));
+                }
                 let has_items = !batch.items.is_empty();
                 let own_ahead = own_cursor.is_some_and(|(_, acked)| batch.own.head > acked);
                 let _ = to_pusher.send(Command::PullerDevices(batch.devices.clone()));
@@ -1714,12 +1739,7 @@ fn run_puller(
                 backoff = (backoff * 2).min(timings.max_backoff);
             }
             Err(PullError::Fatal(msg)) => {
-                let _ = to_store.send(Event::Status(Status {
-                    state: State::Failed { message: msg },
-                    account: None,
-                    notice: None,
-                }));
-                (wake)();
+                let _ = to_pusher.send(Command::PullerFailed(msg));
                 wait_interruptible(&shared, generation, backoff);
                 backoff = (backoff * 2).min(timings.max_backoff);
             }
@@ -1739,16 +1759,24 @@ fn wait_interruptible(
     });
 }
 
+/// Fetches every stream past the cursors. `skip` lists paused streams, asked for past their
+/// end so the server sends none of their items. An item that cannot be read pauses its stream
+/// only: the rest of that stream is skipped and reported in `PullResult::paused`.
 fn fetch_all_streams(
     session: &PullerSession,
     own_cursor: Option<(DeviceId, u64)>,
     peer_cursors: &[(DeviceId, u64)],
+    skip: &HashSet<DeviceId>,
     initial_wait_secs: u64,
 ) -> Result<PullResult, PullError> {
     let mut since_map: HashMap<DeviceId, u64> = peer_cursors.iter().copied().collect();
     if let Some((own_dev, acked)) = own_cursor {
         since_map.insert(own_dev, acked);
     }
+    for &dev in skip {
+        since_map.insert(dev, u64::MAX);
+    }
+    let mut paused: Vec<(DeviceId, String)> = Vec::new();
     let mut devices_after: Option<DeviceId> = None;
     let mut all_items = Vec::new();
     let mut all_devices = Vec::new();
@@ -1793,32 +1821,20 @@ fn fetch_all_streams(
                 .device
                 .parse()
                 .map_err(|e| PullError::Fatal(format!("Invalid stream device id: {e}")))?;
-            let (kind, snapshot) = match item.kind.as_str() {
-                KIND_BATCH => (ItemKind::Batch, false),
-                KIND_SNAPSHOT => (ItemKind::Snapshot, true),
-                other => {
-                    return Err(PullError::Fatal(format!(
-                        "Unknown stream item kind: {other}"
-                    )));
+            if paused.iter().any(|(d, _)| *d == dev) {
+                continue;
+            }
+            match open_item(session, dev, &item) {
+                Ok(incoming) => {
+                    let entry = since_map.entry(dev).or_insert(0);
+                    *entry = (*entry).max(item.seq);
+                    all_items.push(incoming);
                 }
-            };
-            let env_bytes = BASE64URL_NOPAD
-                .decode(item.body.as_bytes())
-                .map_err(|e| PullError::Fatal(format!("Invalid envelope base64: {e}")))?;
-            let pos = Position {
-                account: session.account_id,
-                epoch: session.key_epoch,
-                device: dev,
-                kind,
-                seq: item.seq,
-            };
-            let plain = keys::open(&session.stream_key, &pos, &Envelope(env_bytes))
-                .map_err(|e| PullError::Fatal(format!("Failed opening stream envelope: {e}")))?;
-            let incoming = Incoming::decode_plain(dev, item.seq, snapshot, &plain)
-                .map_err(|e| PullError::Fatal(format!("Invalid batch plaintext: {e}")))?;
-            let entry = since_map.entry(dev).or_insert(0);
-            *entry = (*entry).max(item.seq);
-            all_items.push(incoming);
+                Err(why) => {
+                    since_map.insert(dev, u64::MAX);
+                    paused.push((dev, format!("item {}: {why}", item.seq)));
+                }
+            }
         }
 
         devices_after = match page.devices_cursor {
@@ -1854,7 +1870,34 @@ fn fetch_all_streams(
             digests: own_digests,
         },
         digest_mismatch,
+        paused,
     })
+}
+
+fn open_item(
+    session: &PullerSession,
+    dev: DeviceId,
+    item: &canopy_sync_wire::StreamItem,
+) -> Result<Incoming, String> {
+    let (kind, snapshot) = match item.kind.as_str() {
+        KIND_BATCH => (ItemKind::Batch, false),
+        KIND_SNAPSHOT => (ItemKind::Snapshot, true),
+        other => return Err(format!("unknown item kind {other}")),
+    };
+    let env_bytes = BASE64URL_NOPAD
+        .decode(item.body.as_bytes())
+        .map_err(|e| format!("invalid envelope encoding: {e}"))?;
+    let pos = Position {
+        account: session.account_id,
+        epoch: session.key_epoch,
+        device: dev,
+        kind,
+        seq: item.seq,
+    };
+    let plain = keys::open(&session.stream_key, &pos, &Envelope(env_bytes))
+        .map_err(|e| format!("cannot be decrypted: {e}"))?;
+    Incoming::decode_plain(dev, item.seq, snapshot, &plain)
+        .map_err(|e| format!("cannot be read: {e}"))
 }
 
 /// `sync_state.bound_to`: `server|account id|email`. The email lets a start without a keyring

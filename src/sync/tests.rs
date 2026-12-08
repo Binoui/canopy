@@ -985,3 +985,48 @@ fn vault_with_empty_stream_binds_to_its_device() {
         .unwrap();
     assert_eq!(devices, 1);
 }
+
+/// An item that cannot be read pauses its own stream only; the account stays shown and the
+/// other streams keep arriving.
+#[test]
+fn unreadable_item_pauses_only_its_stream() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Profile::open(root.path().join("pa"), "Pause A");
+    let mut b = Profile::open(root.path().join("pb"), "Pause B");
+    review_sign_up(&mut a, &server, "pause@example.com");
+    b.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "pause@example.com".to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    wait_until(&mut [&mut b], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    let bad = super::DeviceId(ulid::Ulid::new());
+    {
+        let conn = rusqlite::Connection::open(server._dir.path().join("sync.sqlite3")).unwrap();
+        let account: String = conn
+            .query_row("SELECT id FROM accounts", [], |r| r.get(0))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO devices(account_id, id, meta, created_at) VALUES (?1, ?2, x'', 0)",
+            rusqlite::params![account, bad.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO items(account_id, device_id, seq, kind, epoch, body, digest, stored_at)
+             VALUES (?1, ?2, 1, 'snapshot', 1, x'00010203', zeroblob(32), 0)",
+            rusqlite::params![account, bad.to_string()],
+        )
+        .unwrap();
+    }
+    let from_b = b.commit_root("https://after-bad.example/", "After the bad item");
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(15), |ps| {
+        ps[0].forest().tree(TreeId(from_b)).is_some()
+            && matches!(&ps[0].sync.status().state, State::Failed { message } if message.contains("paused"))
+    });
+    let status = a.sync.status();
+    eprintln!("paused stream: {:?}", status.state);
+    assert!(status.account.is_some(), "the account stays shown");
+}

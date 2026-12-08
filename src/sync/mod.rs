@@ -229,6 +229,7 @@ struct PumpState {
     last_snapshot_bytes: usize,
     last_pending_sent: Option<usize>,
     held: std::collections::HashMap<DeviceId, StreamHold>,
+    paused: Vec<(DeviceId, String)>,
     apply_error: Option<String>,
 }
 
@@ -258,6 +259,7 @@ impl Default for PumpState {
             last_snapshot_bytes: 0,
             last_pending_sent: None,
             held: std::collections::HashMap::new(),
+            paused: Vec::new(),
             apply_error: None,
         }
     }
@@ -363,6 +365,7 @@ impl Sync {
                             st.bytes_since_snapshot = 0;
                             st.cursors_dirty = true;
                             st.sent_initial_cursors = false;
+                            st.paused.clear();
                         }
                     }
                     Err(err) => st.apply_error = Some(err.to_string()),
@@ -381,6 +384,7 @@ impl Sync {
                     st.sent_initial_cursors = false;
                     st.cursors_dirty = false;
                     st.held.clear();
+                    st.paused.clear();
                     st.apply_error = browser.ledger_unbind(&pass).err().map(|e| e.to_string());
                 }
                 worker::Event::Acked {
@@ -424,6 +428,9 @@ impl Sync {
                 }
                 worker::Event::Flush => {
                     st.flushing = true;
+                }
+                worker::Event::Paused(paused) => {
+                    st.paused = paused;
                 }
                 worker::Event::Status(status) => {
                     st.last_worker_status = status;
@@ -647,6 +654,15 @@ impl Sync {
         if let Some(msg) = &st.apply_error {
             status.state = State::Failed {
                 message: msg.clone(),
+            };
+        } else if let Some((device, why)) = st.paused.first() {
+            let name = browser
+                .sync_devices()
+                .ok()
+                .and_then(|ds| ds.into_iter().find(|d| d.id == *device))
+                .map_or_else(|| device.to_string(), |d| d.name);
+            status.state = State::Failed {
+                message: format!("Changes from {name} are paused: {why}"),
             };
         } else if st
             .held
