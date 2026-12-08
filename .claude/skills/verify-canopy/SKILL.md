@@ -5,7 +5,7 @@ description: Drive a private Canopy window on its own Xvfb display and prove a c
 
 # Verify Canopy
 
-Canopy is a GTK and WebKitGTK desktop browser. Its chrome (tabs, strip, column, palette, forest) is an HTML view with no DevTools port, so you prove behavior with real keyboard and pointer input through `xdotool`, screenshots, and read-only queries on the run's own `forest.sqlite3`.
+Canopy is a GTK and WebKitGTK desktop browser. Its chrome (tabs, strip, column, palette, forest) is an HTML view with no DevTools port, so you prove behavior with real keyboard and pointer input through `xdotool`, screenshots, and read-only queries on the run's own `forest.sqlite3`. For the Android app, use the `verify-canopy-android` skill.
 
 Every command below goes through one script. Run it from the repository root:
 
