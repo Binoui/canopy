@@ -1442,6 +1442,7 @@ fn undo_repoints_only_the_arrivals_its_delete_nulled() {
 
 // ---- PR 3 second review: the re-checker's probes ---------------------------------------------
 
+/// B moves A's page `x` under C's new root, and A hears from B before C, so `x` waits on A.
 /// Returns the root it waits for.
 fn hold_on_a(a: &mut Device, b: &mut Device, c: &mut Device, x: VisitId) -> VisitId {
     let y = c.commit_root("https://destination.example/", "Destination");
@@ -1476,6 +1477,8 @@ fn local_records(d: &Device, page: VisitId) -> Records {
     }
 }
 
+/// Two of A's pages wait at once for the same root, each with a saved selection, a download
+/// and its arrival. When the root arrives both come back with their own records, and the
 /// delivery advances C's cursor.
 #[test]
 fn two_waiting_pages_return_together() {
@@ -1531,6 +1534,7 @@ fn two_waiting_pages_return_together() {
     a.check();
 }
 
+/// While `x` waits, A opens `z` and saves a selection there. When `x` returns, the handle of
 /// `x`'s selection still opens `x`'s text, and `z` stays the tree A read last.
 #[test]
 fn a_waiting_page_keeps_its_handles_and_history_order() {
@@ -1568,3 +1572,85 @@ fn a_waiting_page_keeps_its_handles_and_history_order() {
     assert_eq!(a.b.last_event_tree(&forest).unwrap(), Some(TreeId(z)));
     a.check();
 }
+
+/// An offline copy of A's file and A put the same branch away in the same millisecond, before
+/// the copy learns it is a copy. A's stamp wins, and it is below the clock the copy had when it
+/// re-enrolled. The copy's Undo is for its own put-away only, so A's mark stays on both.
+#[test]
+fn offline_copy_undo_leaves_the_originals_put_away() {
+    let sim = Sim::new();
+    let mut a = sim.device("A", 0);
+    let r = a.commit_root("https://x.example/", "X");
+    let child = a
+        .commit_child(r, "https://child.example/", "Child")
+        .unwrap();
+    a.read(r);
+    a.push();
+    let mut copy = sim.open_file("offline copy", a.backup().path);
+    sim.advance(1000);
+    assert!(copy.put_away(child));
+    let key = format!("p:{child}");
+    let (copys_mark, copys) = copy.row(&key, "settled").unwrap();
+    for i in 0..4 {
+        a.set_title(r, &format!("original {i}"));
+    }
+    assert!(a.put_away(child));
+    let (originals_mark, originals) = a.row(&key, "settled").unwrap();
+    assert!(originals > copys);
+    assert_eq!(originals_mark, copys_mark, "the same mark from both");
+    for i in 0..12 {
+        copy.set_title(r, &format!("copy {i}"));
+    }
+    assert!((originals.ms, originals.n) <= copy.hlc());
+    let fresh = super::DeviceId(ulid::Ulid::new());
+    sim.server_mut(|s| s.streams.insert(fresh, vec![]));
+    let wall = copy.wall();
+    copy.b
+        .ledger_reenroll_at(&Pass::for_test(), fresh, false, wall)
+        .unwrap();
+    a.push();
+    copy.pull();
+    assert_eq!(copy.row(&key, "settled").unwrap().1, originals);
+    assert!(copy.undo_put_away());
+    assert!(
+        copy.page(child).unwrap().settled_at.is_some(),
+        "A's put-away survives the copy's Undo"
+    );
+    copy.push();
+    a.pull();
+    assert!(a.page(child).unwrap().settled_at.is_some());
+    assert_converged(&[&a, &copy]);
+}
+
+/// A and B make opposite moves and C cuts B's drag. An offline copy of B's file from before
+/// the drag only edits a title, then re-enrolls. The repair it receives undoes B's drag, not
+/// anything the copy wrote, so the notice goes to B alone.
+#[test]
+fn offline_copy_gets_no_notice_for_the_originals_drag() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let mut c = sim.device("C", 0);
+    let x = b.commit_root("https://x.example/", "X");
+    let y = a.commit_root("https://y.example/", "Y");
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    let mut offline = sim.open_file("offline copy", b.backup().path);
+    assert!(a.attach(x, y));
+    sim.advance(5);
+    assert!(b.attach(y, x));
+    a.push();
+    b.push();
+    c.pull();
+    c.take_snapshot();
+    sim.advance(5000);
+    assert!(offline.set_title(x, "Only edit on the copy"));
+    let mut copy = offline.clone_as("copy");
+    drop(offline);
+    let got = copy.pull_only(&[c.id(), a.id(), b.id()]);
+    assert!(got.cut.is_empty(), "the copy dragged nothing");
+    assert_eq!(b.pull().cut, vec![TreeId(y)], "B's drag was undone");
+}
+
+/// A follows P to Q, moves Q to a tree of its own and deletes P, so Q's arrival loses its
+/// `from`. Q waits on A meanwhile, before or after the delete. Undoing the delete re-points the
+/// arrival at P's restored copy whether Q is back, still waiting, or started waiting after the
+/// `sync_held` keeps rows of waiting pages only. A held row of a page in the forest, of a gone
+/// page, or of a page the ledger never had fails the next apply, which keeps the cursor, and

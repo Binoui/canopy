@@ -826,11 +826,7 @@ impl Applied {
 }
 
 pub(super) const SCHEMA_19_TABLES: &str = "
-CREATE TABLE sync_former (
-    device_id TEXT PRIMARY KEY,
-    hlc_ms    INTEGER NOT NULL,
-    hlc_n     INTEGER NOT NULL
-);
+CREATE TABLE sync_former (device_id TEXT PRIMARY KEY);
 CREATE TABLE sync_ledger (
     entity    TEXT NOT NULL,
     field     TEXT NOT NULL,
@@ -840,8 +836,10 @@ CREATE TABLE sync_ledger (
     stamp_dev TEXT NOT NULL,
     stamp_cut INTEGER NOT NULL DEFAULT 0 CHECK (stamp_cut IN (0, 1)),
     out_seq   INTEGER,
+    mine      INTEGER NOT NULL CHECK (mine IN (0, 1)),
     PRIMARY KEY (entity, field),
-    CHECK (stamp_cut = 0 OR field = 'parent')
+    CHECK (stamp_cut = 0 OR field = 'parent'),
+    CHECK (stamp_cut = 0 OR mine = 0)
 ) WITHOUT ROWID;
 CREATE INDEX sync_ledger_out    ON sync_ledger(out_seq) WHERE out_seq IS NOT NULL;
 CREATE INDEX sync_ledger_parent ON sync_ledger(value)   WHERE field = 'parent';
@@ -880,22 +878,22 @@ pub(super) fn seed(tx: &Transaction<'_>) -> Result<()> {
         let expr = columns::codec_expr_for(field, "v", "");
         let name = field.name();
         tx.execute_batch(&format!(
-            "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-             SELECT 'p:' || v.id, '{name}', {expr}, v.created_at, 0, s.device_id, 0, 0
+            "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+             SELECT 'p:' || v.id, '{name}', {expr}, v.created_at, 0, s.device_id, 0, 0, 1
              FROM visits v, sync_state s WHERE s.singleton = 1;"
         ))?;
     }
     let child_parent = columns::codec_expr_for(Field::Parent, "v", "");
     tx.execute_batch(&format!(
-        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         SELECT 'p:' || v.id, 'parent', {child_parent}, v.created_at, 0, s.device_id, 0, 0
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         SELECT 'p:' || v.id, 'parent', {child_parent}, v.created_at, 0, s.device_id, 0, 0, 1
          FROM visits v, sync_state s
          WHERE v.parent_id IS NOT NULL AND s.singleton = 1;"
     ))?;
     let origin_expr = columns::codec_expr_for(Field::Origin, "o", "");
     tx.execute_batch(&format!(
-        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         SELECT 'p:' || o.visit_id, 'origin', {origin_expr}, v.created_at, 0, s.device_id, 0, 0
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         SELECT 'p:' || o.visit_id, 'origin', {origin_expr}, v.created_at, 0, s.device_id, 0, 0, 1
          FROM origins o
          JOIN visits v ON v.id = o.visit_id
          JOIN sync_state s ON s.singleton = 1;"
@@ -903,35 +901,35 @@ pub(super) fn seed(tx: &Transaction<'_>) -> Result<()> {
     let name_expr = columns::codec_expr_for(Field::Name, "t", "");
     let lib_expr = columns::codec_expr_for(Field::Library, "t", "");
     tx.execute_batch(&format!(
-        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         SELECT 'p:' || t.root_id, 'parent', json_array('root', t.life), v.created_at, 0, s.device_id, 0, 0
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         SELECT 'p:' || t.root_id, 'parent', json_array('root', t.life), v.created_at, 0, s.device_id, 0, 0, 1
          FROM tree_state t
          JOIN visits v ON v.id = t.root_id
          JOIN sync_state s ON s.singleton = 1;
-         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         SELECT 't:' || t.life, 'name', {name_expr}, t.library_at, 0, s.device_id, 0, 0
+         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         SELECT 't:' || t.life, 'name', {name_expr}, t.library_at, 0, s.device_id, 0, 0, 1
          FROM tree_state t, sync_state s WHERE s.singleton = 1;
-         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         SELECT 't:' || t.life, 'library', {lib_expr}, t.library_at, 0, s.device_id, 0, 0
+         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         SELECT 't:' || t.life, 'library', {lib_expr}, t.library_at, 0, s.device_id, 0, 0, 1
          FROM tree_state t, sync_state s WHERE s.singleton = 1;
-         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         SELECT 't:' || t.life, 'holder', json_quote(s.device_id), t.library_at, 0, s.device_id, 0, 0
+         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         SELECT 't:' || t.life, 'holder', json_quote(s.device_id), t.library_at, 0, s.device_id, 0, 0, 1
          FROM tree_state t, sync_state s
          WHERE s.singleton = 1 AND t.holder = s.device_id;"
     ))?;
     let legacy_arrival = columns::codec_expr_for(Field::Arrival, "e", "NULL");
     tx.execute_batch(&format!(
-        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         SELECT 'e:' || e.uid, 'arrival', {legacy_arrival}, e.at, 0, s.device_id, 0, 0
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         SELECT 'e:' || e.uid, 'arrival', {legacy_arrival}, e.at, 0, s.device_id, 0, 0, 1
          FROM visit_events e, sync_state s WHERE s.singleton = 1;"
     ))?;
     let bookmark_expr = columns::codec_expr_for(Field::Bookmark, "b", "");
     tx.execute_batch(&format!(
-        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         SELECT 'b:' || b.url, 'bookmark', {bookmark_expr}, b.added_at, 0, s.device_id, 0, 0
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         SELECT 'b:' || b.url, 'bookmark', {bookmark_expr}, b.added_at, 0, s.device_id, 0, 0, 1
          FROM bookmarks b, sync_state s WHERE s.singleton = 1;
-         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         SELECT 'd:' || d.key, 'declined', 'true', 0, 0, s.device_id, 0, 0
+         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         SELECT 'd:' || d.key, 'declined', 'true', 0, 0, s.device_id, 0, 0, 1
          FROM declined_suggestions d, sync_state s WHERE s.singleton = 1;
          UPDATE sync_state
          SET hlc_ms = MAX(0, COALESCE((SELECT MAX(stamp_ms) FROM sync_ledger), 0)),
@@ -1093,38 +1091,6 @@ pub(crate) fn decode_outgoing(
     Ok((device, seq, kind, min_reader, assertions))
 }
 
-/// The stamps this database issued: every stamp of its current id, and each former id's up
-/// to the clock at the rebind that left it behind. A former id's later stamps come from the
-/// copy that kept it, or are what a restored backup had lost, and count as received.
-pub(crate) struct Own {
-    me: DeviceId,
-    former: HashMap<DeviceId, (i64, u32)>,
-}
-
-impl Own {
-    pub(crate) fn read(conn: &rusqlite::Connection) -> Result<Self> {
-        let mut stmt = conn.prepare("SELECT device_id, hlc_ms, hlc_n FROM sync_former")?;
-        let raw: Vec<(String, i64, u32)> = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(Self {
-            me: places::device_id_on(conn)?,
-            former: raw
-                .into_iter()
-                .map(|(d, ms, n)| Ok((d.parse()?, (ms, n))))
-                .collect::<Result<_>>()?,
-        })
-    }
-
-    pub(crate) fn issued(&self, stamp: Stamp) -> bool {
-        stamp.device == self.me
-            || self
-                .former
-                .get(&stamp.device)
-                .is_some_and(|&upto| (stamp.ms, stamp.n) <= upto)
-    }
-}
-
 fn read_cursors(conn: &rusqlite::Connection) -> Result<Vec<(DeviceId, u64)>> {
     let mut stmt = conn.prepare("SELECT device_id, seq FROM sync_cursors ORDER BY device_id")?;
     let raw: Vec<(String, i64)> = stmt
@@ -1162,19 +1128,20 @@ fn write_local(
     stamp: Stamp,
 ) -> Result<()> {
     tx.execute(
-        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0)
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0, 1)
          ON CONFLICT(entity, field) DO UPDATE SET
            value = excluded.value, stamp_ms = excluded.stamp_ms, stamp_n = excluded.stamp_n,
-           stamp_dev = excluded.stamp_dev, stamp_cut = 0, out_seq = 0",
+           stamp_dev = excluded.stamp_dev, stamp_cut = 0, out_seq = 0, mine = 1",
         params![entity, field.name(), value, stamp.ms, stamp.n, stamp.device.to_string()],
     )?;
     Ok(())
 }
 
 /// Merges one remote assertion into its register and raises the clock to its stamp. A remote
-/// winner is not this device's to send, so it leaves the pending set. Returns whether the
-/// assertion won, and adds the page to `repaired` when it is a cycle repair that won.
+/// winner is not this device's to send, so it leaves the pending set, and not this database's
+/// own. Returns whether the assertion won. `repaired` holds the pages whose winning parent is a
+/// repair of the very edge this database wrote.
 fn merge_assertion(
     tx: &Transaction<'_>,
     clock: &mut Hlc,
@@ -1185,7 +1152,7 @@ fn merge_assertion(
     let entity = a.entity.encode();
     let current = tx
         .prepare_cached(
-            "SELECT value, stamp_ms, stamp_n, stamp_dev, stamp_cut FROM sync_ledger
+            "SELECT value, stamp_ms, stamp_n, stamp_dev, stamp_cut, mine FROM sync_ledger
              WHERE entity = ?1 AND field = ?2",
         )?
         .query_row(params![entity, a.raw_field], |r| {
@@ -1195,29 +1162,32 @@ fn merge_assertion(
                 r.get::<_, u32>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, i64>(4)? != 0,
+                r.get::<_, bool>(5)?,
             ))
         })
         .optional()?
-        .map(|(value, ms, n, device, cut)| -> Result<merge::Row> {
-            Ok(merge::Row {
-                value: Value::decode(&a.raw_field, &value)?.1,
-                stamp: Stamp {
+        .map(
+            |(value, ms, n, device, cut, mine)| -> Result<(merge::Row, bool)> {
+                let stamp = Stamp {
                     ms,
                     n,
                     device: device.parse()?,
                     cut,
-                },
-            })
-        })
+                };
+                let value = Value::decode(&a.raw_field, &value)?.1;
+                Ok((merge::Row { value, stamp }, mine))
+            },
+        )
         .transpose()?;
-    let won = merge::merge_row(current.as_ref(), a);
+    let won = merge::merge_row(current.as_ref().map(|(row, _)| row), a);
     if let Some(winner) = &won {
         tx.prepare_cached(
-            "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)
+            "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 0)
              ON CONFLICT(entity, field) DO UPDATE SET
                value = excluded.value, stamp_ms = excluded.stamp_ms, stamp_n = excluded.stamp_n,
-               stamp_dev = excluded.stamp_dev, stamp_cut = excluded.stamp_cut, out_seq = NULL",
+               stamp_dev = excluded.stamp_dev, stamp_cut = excluded.stamp_cut, out_seq = NULL,
+               mine = 0",
         )?
         .execute(params![
             entity,
@@ -1228,8 +1198,15 @@ fn merge_assertion(
             winner.stamp.device.to_string(),
             winner.stamp.cut,
         ])?;
-        if let (Entity::Page(page), true) = (&a.entity, winner.stamp.cut) {
-            repaired.insert(*page);
+        if let (Entity::Page(page), Some(Field::Parent)) = (&a.entity, a.field) {
+            let undid_mine = current
+                .as_ref()
+                .is_some_and(|(row, mine)| *mine && row.stamp.repair() == winner.stamp);
+            if undid_mine {
+                repaired.insert(*page);
+            } else {
+                repaired.remove(page);
+            }
         }
     }
     Ok(won.is_some())
@@ -1723,8 +1700,7 @@ impl Browser {
             "Re-enrolling needs a fresh device id."
         );
         tx.execute(
-            "INSERT OR IGNORE INTO sync_former(device_id, hlc_ms, hlc_n)
-             SELECT ?1, hlc_ms, hlc_n FROM sync_state WHERE singleton = 1",
+            "INSERT OR IGNORE INTO sync_former(device_id) VALUES (?1)",
             [&old_raw],
         )?;
         tx.execute(
@@ -1770,7 +1746,15 @@ impl Browser {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         let me: DeviceId = dev_raw.parse()?;
-        let own = Own::read(&self.connection)?;
+        let mine: HashSet<String> = {
+            let mut stmt = self.connection.prepare(
+                "SELECT substr(entity, 3) FROM sync_ledger WHERE field = 'arrival' AND mine = 1",
+            )?;
+            let out = stmt
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            out
+        };
         let snap = project::load_snapshot(&self.connection)?;
         if let Some((max_ms, max_n)) = snap.max_stamp {
             ensure!(
@@ -2000,7 +1984,7 @@ impl Browser {
                 match act_dev {
                     Some(d) => ensure!(d == named, "arrival device mismatch on {}", uid.0),
                     None => ensure!(
-                        exp.device.is_none() || (own.issued(*stamp) && named == stamp.device),
+                        exp.device.is_none() || (mine.contains(&uid.0) && named == stamp.device),
                         "arrival device mismatch on {}: received, yet counted as local",
                         uid.0
                     ),

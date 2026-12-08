@@ -157,8 +157,7 @@ fn snapshot_filters_gone_pages_and_respects_authors_and_repairs() {
 
     b.connection
         .execute(
-            "INSERT INTO sync_former(device_id, hlc_ms, hlc_n)
-             SELECT ?1, hlc_ms, hlc_n FROM sync_state",
+            "INSERT INTO sync_former(device_id) VALUES (?1)",
             [former.to_string()],
         )
         .unwrap();
@@ -170,13 +169,13 @@ fn snapshot_filters_gone_pages_and_respects_authors_and_repairs() {
         .unwrap();
     b.connection
         .execute(
-            "UPDATE sync_ledger SET stamp_dev = ?1 WHERE entity = ?2 AND field = 'url'",
+            "UPDATE sync_ledger SET stamp_dev = ?1, mine = 0 WHERE entity = ?2 AND field = 'url'",
             params![remote.to_string(), format!("p:{keep}")],
         )
         .unwrap();
     b.connection
         .execute(
-            "UPDATE sync_ledger SET stamp_dev = ?1, stamp_cut = 1 WHERE entity = ?2 AND field = 'parent'",
+            "UPDATE sync_ledger SET stamp_dev = ?1, stamp_cut = 1, mine = 0 WHERE entity = ?2 AND field = 'parent'",
             params![remote.to_string(), format!("p:{keep}")],
         )
         .unwrap();

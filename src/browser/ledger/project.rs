@@ -166,29 +166,25 @@ thread_local! {
 
 /// Projects the ledger into the tables and validates them. Writes each cycle repair the
 /// structure finds back to the ledger (`out_seq = 0`), so this device publishes it.
-/// `repaired` names the pages whose repair, made elsewhere, the caller merged as a winner.
+/// `repaired` names the pages whose parent this database wrote and a repair made elsewhere,
+/// merged by the caller, replaced.
 pub(crate) fn project(tx: &Transaction<'_>, repaired: &HashSet<VisitId>) -> Result<ProjectOutcome> {
     let me = places::device_id_on(tx)?;
-    let own = super::Own::read(tx)?;
     let mut snap = load_snapshot(tx)?;
     let mut st = merge::structure(&snap.graph);
-    let mut cut: Vec<TreeId> = repaired
-        .iter()
-        .filter(|p| {
-            snap.graph
-                .parent
-                .get(p)
-                .is_some_and(|&(_, stamp)| stamp.cut && own.issued(stamp))
-        })
-        .map(|&p| TreeId(p))
-        .collect();
+    let mut cut: Vec<TreeId> = repaired.iter().map(|&p| TreeId(p)).collect();
     if !st.cuts.is_empty() {
         for c in &st.cuts {
+            let mine: bool = tx.query_row(
+                "SELECT mine FROM sync_ledger WHERE entity = ?1 AND field = 'parent'",
+                [Entity::Page(c.page).encode()],
+                |r| r.get(0),
+            )?;
             write_repair(tx, &c.repair())?;
             snap.graph
                 .parent
                 .insert(c.page, (ParentValue::Root(c.life()), c.edge.repair()));
-            if own.issued(c.edge) {
+            if mine {
                 cut.push(TreeId(c.page));
             }
         }
@@ -254,11 +250,11 @@ pub(crate) fn project(tx: &Transaction<'_>, repaired: &HashSet<VisitId>) -> Resu
 
 fn write_repair(tx: &Transaction<'_>, repair: &super::Assertion) -> Result<()> {
     tx.execute(
-        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0)
          ON CONFLICT(entity, field) DO UPDATE SET
            value = excluded.value, stamp_ms = excluded.stamp_ms, stamp_n = excluded.stamp_n,
-           stamp_dev = excluded.stamp_dev, stamp_cut = excluded.stamp_cut, out_seq = 0",
+           stamp_dev = excluded.stamp_dev, stamp_cut = excluded.stamp_cut, out_seq = 0, mine = 0",
         params![
             repair.entity.encode(),
             repair.raw_field,

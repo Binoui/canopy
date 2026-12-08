@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use anyhow::{ensure, Context, Result};
-use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{params, Transaction, TransactionBehavior};
 
 use super::{forest_on, now_ms, Browser, Landing, TreeId, VisitId};
 use crate::forest::ForestProjection;
@@ -157,36 +157,19 @@ impl Browser {
     }
 
     /// Clears each head's mark while the winning `settled` row is still this put-away: the
-    /// batch's mark, written by this database. Marks only grow here, so no other put-away of
-    /// this database carries it; another device's, even a copy's in the same millisecond,
-    /// stays.
+    /// batch's mark, in a row this database wrote (`mine`). Marks only grow here, so no other
+    /// put-away of this database carries it; another device's, even a copy's under this
+    /// database's former id in the same millisecond, stays.
     pub fn undo_put_away(&mut self, batch: &BranchBatch) -> Result<Vec<VisitId>> {
         let tx = self.connection.transaction()?;
-        let own = super::ledger::Own::read(&tx)?;
         let mut restored = Vec::new();
         for &head in &batch.heads {
-            let written = tx
-                .query_row(
-                    "SELECT stamp_ms, stamp_n, stamp_dev FROM sync_ledger
-                     WHERE entity='p:'||?1 AND field='settled'",
-                    [head.to_string()],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)),
-                )
-                .optional()?;
-            let Some((ms, n, device)) = written else {
-                continue;
-            };
-            let stamp = super::ledger::Stamp {
-                ms,
-                n,
-                device: device.parse()?,
-                cut: false,
-            };
-            if own.issued(stamp)
-                && tx.execute(
-                    "UPDATE visits SET branch_settled_at=NULL WHERE id=?1 AND branch_settled_at=?2",
-                    params![head.to_string(), batch.mark],
-                )? != 0
+            if tx.execute(
+                "UPDATE visits SET branch_settled_at=NULL
+                 WHERE id=?1 AND branch_settled_at=?2
+                   AND (SELECT mine FROM sync_ledger WHERE entity='p:'||?1 AND field='settled')",
+                params![head.to_string(), batch.mark],
+            )? != 0
             {
                 restored.push(head);
             }
