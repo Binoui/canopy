@@ -159,4 +159,56 @@ class BackDispatchTest {
             ),
         )
     }
+
+    @Test
+    fun backClosesFindAfterSheetAndBeforePageBack() {
+        assertEquals(
+            BackAction.DismissSheet,
+            decideBack(
+                sheetOpen = true,
+                moving = false,
+                level = ZoomLevel.Page,
+                forestTab = ForestTab.Open,
+                hasShowing = true,
+                libraryFromStart = false,
+                findOpen = true,
+            ),
+        )
+        assertEquals(
+            BackAction.CloseFind,
+            decideBack(
+                sheetOpen = false,
+                moving = false,
+                level = ZoomLevel.Page,
+                forestTab = ForestTab.Open,
+                hasShowing = true,
+                libraryFromStart = false,
+                findOpen = true,
+            ),
+        )
+        assertEquals(
+            BackAction.None,
+            decideBack(
+                sheetOpen = false,
+                moving = true,
+                level = ZoomLevel.Page,
+                forestTab = ForestTab.Open,
+                hasShowing = true,
+                libraryFromStart = false,
+                findOpen = true,
+            ),
+        )
+        assertEquals(
+            BackAction.ZoomToPage,
+            decideBack(
+                sheetOpen = false,
+                moving = false,
+                level = ZoomLevel.Flow,
+                forestTab = ForestTab.Open,
+                hasShowing = true,
+                libraryFromStart = false,
+                findOpen = true,
+            ),
+        )
+    }
 }

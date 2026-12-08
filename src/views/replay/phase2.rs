@@ -1,0 +1,699 @@
+use super::*;
+
+const A: &str = "https://example.org/a";
+const A_REDIRECT: &str = "https://example.org/a-canonical";
+const B: &str = "https://example.org/b";
+const C: &str = "https://example.org/c";
+const BAD_CERT: &str = "https://expired.badssl.invalid/";
+
+const DRIVER_LOAD: NavigationFlags = NavigationFlags {
+    same_document: false,
+    reload: false,
+    history: false,
+    initiated_by_page: false,
+};
+
+const DRIVER_RELOAD: NavigationFlags = NavigationFlags {
+    reload: true,
+    ..DRIVER_LOAD
+};
+
+const DRIVER_TRAVERSAL: NavigationFlags = NavigationFlags {
+    history: true,
+    ..DRIVER_LOAD
+};
+
+const PAGE_LINK: NavigationFlags = NavigationFlags {
+    initiated_by_page: true,
+    ..DRIVER_LOAD
+};
+
+fn both_paths() -> [Phone; 2] {
+    [Phone::new(), Phone::listening()]
+}
+
+fn commit_page(phone: &mut Phone, view: ViewKey, at: &str, nav: u64, page: u64) {
+    if phone.listener {
+        phone.navigate(view, nav, at, DRIVER_LOAD);
+        phone.complete(
+            view,
+            nav,
+            at,
+            DRIVER_LOAD,
+            listener::committed(page),
+            listener::Entry::Push,
+        );
+    } else {
+        phone.load(view, at);
+    }
+}
+
+fn open_first_page(phone: &mut Phone, at: &str) -> ViewKey {
+    let view = phone.type_address(at, AddressScope::NewTree);
+    commit_page(phone, view, at, 1, 101);
+    view
+}
+
+fn follow_link(phone: &mut Phone, view: ViewKey, to: &str, nav: u64, page: u64) {
+    if phone.listener {
+        phone.press(view);
+        phone.navigate(view, nav, to, PAGE_LINK);
+        phone.complete(
+            view,
+            nav,
+            to,
+            PAGE_LINK,
+            listener::committed(page),
+            listener::Entry::Push,
+        );
+    } else {
+        phone.tap(view, to);
+    }
+}
+
+fn finish_reload(phone: &mut Phone, view: ViewKey, expected: &str, final_url: &str, nav: u64, page: u64) {
+    if phone.listener {
+        phone.navigate(view, nav, expected, DRIVER_RELOAD);
+        if final_url != expected {
+            phone.redirect(view, nav, final_url);
+        }
+        phone.complete(
+            view,
+            nav,
+            final_url,
+            DRIVER_RELOAD,
+            listener::committed(page),
+            listener::Entry::Same,
+        );
+    } else {
+        if final_url != expected {
+            phone.request(view, final_url, true);
+        }
+        phone.start(view, final_url);
+        phone.history_replace(view, final_url);
+    }
+}
+
+#[test]
+fn reload_restores_same_visit_and_handles_redirect_on_both_paths() {
+    for mut phone in both_paths() {
+        let view = open_first_page(&mut phone, A);
+        let original_id = phone.id(A);
+
+        let update = phone.send(Input::ViewAct {
+            view,
+            act: ViewAct::Reload,
+        });
+        assert_eq!(
+            issue_of(&update),
+            (view, Operation::Reload { expected: url(A) }),
+            "reload issues Operation::Reload for current address"
+        );
+        phone.ack();
+        assert_eq!(phone.showing().status, Status::Loading(url(A)));
+
+        finish_reload(&mut phone, view, A, A_REDIRECT, 2, 102);
+
+        assert_eq!(phone.showing().status, Status::Ready);
+        assert_eq!(
+            phone.showing().page.as_ref().unwrap().id,
+            original_id,
+            "reload keeps the same visit id"
+        );
+        assert_eq!(
+            phone.showing().address,
+            Some(url(A_REDIRECT)),
+            "redirected reload updates address"
+        );
+        assert_eq!(
+            phone.rows().pages.len(),
+            1,
+            "reload must not create a duplicate visit row"
+        );
+    }
+}
+
+#[test]
+fn reload_on_failed_screen_delegates_to_retry_on_both_paths() {
+    for mut phone in both_paths() {
+        let view = open_first_page(&mut phone, A);
+        phone.send(Input::Address {
+            text: NO_HOST.into(),
+            scope: AddressScope::ThisTree,
+        });
+        phone.ack();
+        if phone.listener {
+            phone.navigate(view, 2, NO_HOST, DRIVER_LOAD);
+            phone.complete(
+                view,
+                2,
+                NO_HOST,
+                DRIVER_LOAD,
+                NavigationEnd::ErrorPage {
+                    page: Some(102),
+                    reason: Some(FailureReason::HostNotFound),
+                },
+                listener::Entry::Push,
+            );
+        } else {
+            phone.start(view, NO_HOST);
+            phone.fail_with(view, NO_HOST, FailureReason::HostNotFound);
+            phone.history_push(view, NO_HOST);
+        }
+        assert_eq!(
+            phone.showing().status,
+            Status::Failed(Failure {
+                url: url(NO_HOST),
+                reason: FailureReason::HostNotFound,
+            })
+        );
+
+        let update = phone.send(Input::ViewAct {
+            view,
+            act: ViewAct::Reload,
+        });
+        assert_eq!(
+            issue_of(&update),
+            (view, Operation::LoadUrl(url(NO_HOST))),
+            "reload on a failed screen delegates to retry"
+        );
+        phone.ack();
+        commit_page(&mut phone, view, NO_HOST, 3, 103);
+        assert_eq!(phone.showing().status, Status::Ready);
+        assert_eq!(phone.showing().page.as_ref().unwrap().url, url(NO_HOST));
+    }
+}
+
+#[test]
+fn stop_before_start_abandons_pending_load_and_ignores_racing_start_on_both_paths() {
+    for mut phone in both_paths() {
+        let view = open_first_page(&mut phone, A);
+        let page_a = phone.id(A);
+
+        phone.send(Input::Address {
+            text: B.into(),
+            scope: AddressScope::ThisTree,
+        });
+        phone.ack();
+        assert_eq!(phone.showing().status, Status::Loading(url(B)));
+
+        let stopped = phone.send(Input::ViewAct {
+            view,
+            act: ViewAct::Stop,
+        });
+        assert_eq!(stopped.engine, [EngineEffect::Stop(view)]);
+        assert_eq!(phone.showing().status, Status::Ready);
+        assert_eq!(phone.showing().page.as_ref().unwrap().id, page_a);
+
+        let queued = phone.later(A, C, "Read later");
+        assert_eq!(phone.showing().next.as_ref().unwrap().page.id, queued);
+
+        if phone.listener {
+            phone.navigate(view, 2, B, DRIVER_LOAD);
+            phone.complete(
+                view,
+                2,
+                B,
+                DRIVER_LOAD,
+                listener::committed(102),
+                listener::Entry::Push,
+            );
+        } else {
+            phone.load(view, B);
+        }
+        assert_eq!(
+            phone.showing().page.as_ref().unwrap().id,
+            page_a,
+            "racing start after stop must not commit a new visit"
+        );
+        assert_eq!(
+            phone.showing().document,
+            None,
+            "racing document becomes Foreign"
+        );
+        assert!(
+            phone.rows().pages.iter().all(|(u, ..)| u != B),
+            "stopped load writes no visit row"
+        );
+    }
+}
+
+#[test]
+fn stop_in_flight_listener_navigation_drops_completion() {
+    let mut phone = Phone::listening();
+    let view = open_first_page(&mut phone, A);
+    let page_a = phone.id(A);
+
+    phone.send(Input::Address {
+        text: B.into(),
+        scope: AddressScope::ThisTree,
+    });
+    phone.ack();
+    phone.navigate(view, 2, B, DRIVER_LOAD);
+
+    let stopped = phone.send(Input::ViewAct {
+        view,
+        act: ViewAct::Stop,
+    });
+    assert_eq!(stopped.engine, [EngineEffect::Stop(view)]);
+    assert_eq!(phone.showing().status, Status::Ready);
+
+    phone.complete(
+        view,
+        2,
+        B,
+        DRIVER_LOAD,
+        NavigationEnd::ErrorPage {
+            page: Some(102),
+            reason: Some(FailureReason::TimedOut),
+        },
+        listener::Entry::Push,
+    );
+    assert_eq!(phone.showing().status, Status::Ready);
+    assert_eq!(phone.showing().page.as_ref().unwrap().id, page_a);
+    assert!(phone.rows().pages.iter().all(|(u, ..)| u != B));
+}
+
+#[test]
+fn stop_on_new_trees_first_load_retires_empty_view_and_reopens_previous_page_on_both_paths() {
+    for mut phone in both_paths() {
+        let first = open_first_page(&mut phone, A);
+        let page_a = phone.id(A);
+
+        let second = phone.type_address(B, AddressScope::NewTree);
+        assert_ne!(second, first);
+        assert_eq!(phone.showing().status, Status::Loading(url(B)));
+        if phone.listener {
+            phone.navigate(second, 2, B, DRIVER_LOAD);
+        }
+
+        let stopped = phone.send(Input::ViewAct {
+            view: second,
+            act: ViewAct::Stop,
+        });
+        assert!(
+            stopped.engine.contains(&EngineEffect::Retire(second)),
+            "empty first view is retired on stop: {:?}",
+            stopped.engine
+        );
+        assert!(
+            stopped.engine.contains(&EngineEffect::Show(first)),
+            "previous warm view is shown again: {:?}",
+            stopped.engine
+        );
+        assert_eq!(phone.showing().view, first);
+        assert_eq!(phone.showing().page.as_ref().unwrap().id, page_a);
+        assert_eq!(phone.showing().status, Status::Ready);
+    }
+}
+
+#[test]
+fn forward_traverses_bound_slot_falls_back_to_load_and_ignores_stale_target_on_both_paths() {
+    for mut phone in both_paths() {
+        let view = open_first_page(&mut phone, A);
+        follow_link(&mut phone, view, B, 2, 102);
+        let page_b = phone.id(B);
+
+        let back = phone.back();
+        assert!(matches!(
+            issue_of(&back).1,
+            Operation::Traverse { index: 0, .. }
+        ));
+        phone.ack();
+        if phone.listener {
+            phone.navigate(view, 3, A, DRIVER_TRAVERSAL);
+            phone.complete(
+                view,
+                3,
+                A,
+                DRIVER_TRAVERSAL,
+                listener::committed(103),
+                listener::Entry::At(0),
+            );
+        } else {
+            phone.start(view, A);
+            phone.history_go_to(view, 0);
+        }
+        assert_eq!(
+            phone.showing().forward.as_ref().map(|badge| badge.id),
+            Some(page_b),
+            "showing.forward exposes the child we stepped back from"
+        );
+
+        let forward = phone.send(Input::ViewAct {
+            view,
+            act: ViewAct::Forward { to: page_b },
+        });
+        assert!(
+            matches!(issue_of(&forward).1, Operation::Traverse { index: 1, .. }),
+            "bound later slot uses engine traversal: {:?}",
+            forward.engine
+        );
+        let double_tap = phone.send(Input::ViewAct {
+            view,
+            act: ViewAct::Forward { to: page_b },
+        });
+        assert!(
+            double_tap.engine.is_empty(),
+            "double-tapped forward while pending is ignored"
+        );
+        phone.ack();
+        if phone.listener {
+            phone.navigate(view, 4, B, DRIVER_TRAVERSAL);
+            phone.complete(
+                view,
+                4,
+                B,
+                DRIVER_TRAVERSAL,
+                listener::committed(104),
+                listener::Entry::At(1),
+            );
+        } else {
+            phone.start(view, B);
+            phone.history_go_to(view, 1);
+        }
+        assert_eq!(phone.showing().page.as_ref().unwrap().id, page_b);
+        assert_eq!(phone.showing().forward, None);
+
+        let stale = phone.send(Input::ViewAct {
+            view,
+            act: ViewAct::Forward { to: page_b },
+        });
+        assert!(stale.engine.is_empty(), "stale forward target is a no-op");
+
+        let back_again = phone.back();
+        assert!(matches!(
+            issue_of(&back_again).1,
+            Operation::Traverse { index: 0, .. }
+        ));
+        phone.ack();
+        if phone.listener {
+            phone.navigate(view, 5, A, DRIVER_TRAVERSAL);
+            phone.complete(
+                view,
+                5,
+                A,
+                DRIVER_TRAVERSAL,
+                listener::committed(105),
+                listener::Entry::At(0),
+            );
+        } else {
+            phone.start(view, A);
+            phone.history_go_to(view, 0);
+        }
+
+        let restarted = phone.restart();
+        let mut phone = restarted;
+        let restored_view = phone.ack()[0].0;
+        commit_page(&mut phone, restored_view, A, 1, 201);
+        assert_eq!(
+            phone.showing().forward.as_ref().map(|badge| badge.id),
+            Some(page_b),
+            "forward target survives restart even without engine back-forward slots"
+        );
+        let fallback = phone.send(Input::ViewAct {
+            view: restored_view,
+            act: ViewAct::Forward { to: page_b },
+        });
+        assert_eq!(
+            issue_of(&fallback),
+            (restored_view, Operation::LoadUrl(url(B))),
+            "without a bound later slot, forward falls back to restore LoadUrl"
+        );
+    }
+}
+
+#[test]
+fn set_bookmark_toggles_idempotently_and_updates_frame_on_both_paths() {
+    for mut phone in both_paths() {
+        let view = open_first_page(&mut phone, A);
+        assert!(!phone.showing().bookmarked);
+
+        phone.send(Input::ViewAct {
+            view,
+            act: ViewAct::SetBookmark { on: true },
+        });
+        assert!(phone.showing().bookmarked);
+
+        let duplicate = phone.send(Input::ViewAct {
+            view,
+            act: ViewAct::SetBookmark { on: true },
+        });
+        assert_eq!(duplicate.frame, None, "setting bookmark true twice is a no-op");
+        assert!(phone.showing().bookmarked);
+
+        phone.send(Input::ViewAct {
+            view,
+            act: ViewAct::SetBookmark { on: false },
+        });
+        assert!(!phone.showing().bookmarked);
+
+        let duplicate_off = phone.send(Input::ViewAct {
+            view,
+            act: ViewAct::SetBookmark { on: false },
+        });
+        assert_eq!(
+            duplicate_off.frame, None,
+            "setting bookmark false twice is a no-op"
+        );
+    }
+}
+
+#[test]
+fn desktop_site_configures_before_reload_and_reapplies_after_retirement_on_both_paths() {
+    for mut phone in both_paths() {
+        phone.send(Input::LiveLimit(1));
+        let first = open_first_page(&mut phone, A);
+        let page_a = phone.id(A);
+        assert!(!phone.showing().desktop);
+
+        let toggled = phone.send(Input::ViewAct {
+            view: first,
+            act: ViewAct::DesktopSite { on: true },
+        });
+        assert_eq!(toggled.engine.len(), 2);
+        assert_eq!(
+            toggled.engine[0],
+            EngineEffect::Configure {
+                view: first,
+                desktop: true,
+            }
+        );
+        assert!(matches!(
+            &toggled.engine[1],
+            EngineEffect::Issue {
+                view,
+                operation: Operation::Reload { expected },
+                ..
+            } if *view == first && *expected == url(A)
+        ));
+        assert!(phone.showing().desktop);
+
+        phone.ack();
+        finish_reload(&mut phone, first, A, A, 2, 102);
+        assert_eq!(phone.rows().pages.len(), 1, "desktop reload writes no duplicate row");
+
+        let second = phone.type_address(B, AddressScope::NewTree);
+        commit_page(&mut phone, second, B, 3, 103);
+        assert!(!phone.showing().desktop, "new tree starts with mobile site");
+
+        let reopened = phone.send(Input::OpenPage(page_a));
+        let configure_pos = reopened
+            .engine
+            .iter()
+            .position(|effect| matches!(effect, EngineEffect::Configure { desktop: true, .. }))
+            .expect("reopening retired desktop tree re-emits Configure(true)");
+        let issue_pos = reopened
+            .engine
+            .iter()
+            .position(|effect| matches!(effect, EngineEffect::Issue { .. }))
+            .expect("reopening retired tree issues LoadUrl");
+        assert!(
+            configure_pos < issue_pos,
+            "Configure must precede Issue on reopen: {:?}",
+            reopened.engine
+        );
+        assert!(phone.showing().desktop);
+    }
+}
+
+#[test]
+fn theme_persists_across_restart_and_appears_on_start_screen() {
+    let mut phone = Phone::new();
+    assert_eq!(phone.frame.as_ref().unwrap().theme, ThemeMode::Dark);
+    assert_eq!(phone.frame.as_ref().unwrap().showing, None);
+
+    let updated = phone.send(Input::Theme(ThemeMode::Light));
+    assert_eq!(updated.frame.as_ref().unwrap().theme, ThemeMode::Light);
+    assert_eq!(updated.frame.as_ref().unwrap().showing, None);
+
+    let phone = phone.restart();
+    assert_eq!(phone.frame.as_ref().unwrap().theme, ThemeMode::Light);
+    assert_eq!(phone.frame.as_ref().unwrap().showing, None);
+}
+
+#[test]
+fn dns_failure_carries_host_not_found_and_listener_accepts_error_before_or_after_completion() {
+    for mut phone in both_paths() {
+        let view = open_first_page(&mut phone, A);
+        phone.send(Input::Address {
+            text: NO_HOST.into(),
+            scope: AddressScope::ThisTree,
+        });
+        phone.ack();
+
+        if phone.listener {
+            phone.navigate(view, 2, NO_HOST, DRIVER_LOAD);
+            phone.fail_with(view, NO_HOST, FailureReason::HostNotFound);
+            phone.complete(
+                view,
+                2,
+                NO_HOST,
+                DRIVER_LOAD,
+                NavigationEnd::ErrorPage {
+                    page: Some(102),
+                    reason: None,
+                },
+                listener::Entry::Push,
+            );
+        } else {
+            phone.start(view, NO_HOST);
+            phone.fail_with(view, NO_HOST, FailureReason::HostNotFound);
+            phone.history_push(view, NO_HOST);
+        }
+        assert_eq!(
+            phone.showing().status,
+            Status::Failed(Failure {
+                url: url(NO_HOST),
+                reason: FailureReason::HostNotFound,
+            })
+        );
+    }
+
+    let mut phone = Phone::listening();
+    let view = open_first_page(&mut phone, A);
+    phone.send(Input::Address {
+        text: NO_HOST.into(),
+        scope: AddressScope::ThisTree,
+    });
+    phone.ack();
+    phone.navigate(view, 2, NO_HOST, DRIVER_LOAD);
+    phone.complete(
+        view,
+        2,
+        NO_HOST,
+        DRIVER_LOAD,
+        NavigationEnd::ErrorPage {
+            page: Some(102),
+            reason: None,
+        },
+        listener::Entry::Push,
+    );
+    assert_eq!(
+        phone.showing().status,
+        Status::Failed(Failure {
+            url: url(NO_HOST),
+            reason: FailureReason::Unknown,
+        })
+    );
+    phone.fail_with(view, NO_HOST, FailureReason::HostNotFound);
+    assert_eq!(
+        phone.showing().status,
+        Status::Failed(Failure {
+            url: url(NO_HOST),
+            reason: FailureReason::HostNotFound,
+        })
+    );
+}
+
+#[test]
+fn refused_certificate_enters_unreached_keeps_reason_and_dismisses_back_to_page_on_both_paths() {
+    for mut phone in both_paths() {
+        let view = open_first_page(&mut phone, A);
+        let page_a = phone.id(A);
+
+        phone.send(Input::Address {
+            text: BAD_CERT.into(),
+            scope: AddressScope::ThisTree,
+        });
+        phone.ack();
+        if phone.listener {
+            phone.navigate(view, 2, BAD_CERT, DRIVER_LOAD);
+            phone.fail_with(
+                view,
+                BAD_CERT,
+                FailureReason::Certificate(CertificateProblem::Expired),
+            );
+            phone.fail_with(view, BAD_CERT, FailureReason::CannotConnect);
+            phone.complete(
+                view,
+                2,
+                BAD_CERT,
+                DRIVER_LOAD,
+                NavigationEnd::NotCommitted,
+                listener::Entry::Same,
+            );
+        } else {
+            phone.fail_with(
+                view,
+                BAD_CERT,
+                FailureReason::Certificate(CertificateProblem::Expired),
+            );
+            phone.fail_with(view, BAD_CERT, FailureReason::CannotConnect);
+        }
+
+        assert_eq!(
+            phone.showing().status,
+            Status::Failed(Failure {
+                url: url(BAD_CERT),
+                reason: FailureReason::Certificate(CertificateProblem::Expired),
+            }),
+            "generic network error must not overwrite certificate reason"
+        );
+        assert_eq!(phone.showing().page.as_ref().unwrap().id, page_a);
+        assert_eq!(phone.showing().address, None);
+
+        let retried = phone.send(Input::Retry {
+            view,
+            url: url(BAD_CERT),
+        });
+        assert_eq!(issue_of(&retried), (view, Operation::LoadUrl(url(BAD_CERT))));
+        phone.ack();
+        if phone.listener {
+            phone.navigate(view, 3, BAD_CERT, DRIVER_LOAD);
+            phone.fail_with(
+                view,
+                BAD_CERT,
+                FailureReason::Certificate(CertificateProblem::Expired),
+            );
+            phone.complete(
+                view,
+                3,
+                BAD_CERT,
+                DRIVER_LOAD,
+                NavigationEnd::NotCommitted,
+                listener::Entry::Same,
+            );
+        } else {
+            phone.fail_with(
+                view,
+                BAD_CERT,
+                FailureReason::Certificate(CertificateProblem::Expired),
+            );
+        }
+        assert_eq!(
+            phone.showing().status,
+            Status::Failed(Failure {
+                url: url(BAD_CERT),
+                reason: FailureReason::Certificate(CertificateProblem::Expired),
+            })
+        );
+
+        let back = phone.back();
+        assert!(back.engine.is_empty(), "dismissing Unreached does not traverse engine");
+        assert!(back.chrome.is_empty(), "dismissing Unreached stays on the page underneath");
+        assert_eq!(phone.showing().status, Status::Ready);
+        assert_eq!(phone.showing().page.as_ref().unwrap().id, page_a);
+        assert_eq!(phone.showing().address, Some(url(A)));
+    }
+}

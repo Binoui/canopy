@@ -1,5 +1,9 @@
 package dev.canopy
 
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
 import android.net.Uri
 import android.view.View
 import android.widget.FrameLayout
@@ -66,6 +70,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalViewConfiguration
@@ -97,8 +102,10 @@ import uniffi.canopy_android.PageId
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
 import uniffi.canopy_android.Subject
+import uniffi.canopy_android.ThemeMode
 import uniffi.canopy_android.TreeAct
 import uniffi.canopy_android.TreeId
+import uniffi.canopy_android.ViewAct
 
 private const val LIBRARY_PAGE_SIZE = 50
 
@@ -126,10 +133,13 @@ private sealed interface ChromeSheet {
     data class Actions(val sheet: ActionSheet) : ChromeSheet
     data class Rename(val tree: TreeId, val initialName: String) : ChromeSheet
     data object Queue : ChromeSheet
+    data object PageMenu : ChromeSheet
+    data object Settings : ChromeSheet
 }
 
 internal enum class BackAction {
     DismissSheet,
+    CloseFind,
     ReturnToStart,
     ReturnToOpen,
     ZoomToPage,
@@ -144,9 +154,11 @@ internal fun decideBack(
     forestTab: ForestTab,
     hasShowing: Boolean,
     libraryFromStart: Boolean,
+    findOpen: Boolean = false,
 ): BackAction = when {
     sheetOpen -> BackAction.DismissSheet
     moving -> BackAction.None
+    findOpen && level == ZoomLevel.Page -> BackAction.CloseFind
     level == ZoomLevel.Islands && forestTab != ForestTab.Open ->
         if (!hasShowing && libraryFromStart) BackAction.ReturnToStart else BackAction.ReturnToOpen
     level == ZoomLevel.Islands && !hasShowing -> BackAction.ReturnToStart
@@ -159,10 +171,17 @@ private data class IslandSelection(val tree: TreeId, val entering: Boolean = tru
 private data class OpeningPage(val target: PageId, val from: Showing?)
 
 @Composable
-internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch: (PinchZoom?) -> Unit) {
+internal fun CanopyScreen(
+    browser: BrowserController,
+    pages: FrameLayout,
+    applyTheme: (ThemeMode, Boolean) -> Unit,
+    pinch: (PinchZoom?) -> Unit,
+) {
+    val context = LocalContext.current
     val frame by browser.frame.collectAsState()
     val error by browser.error.collectAsState()
     val panel by browser.panel.collectAsState()
+    val engine by browser.engine.collectAsState()
     val showing = frame?.showing
     val maps by browser.maps.collectAsState()
     var level by rememberSaveable { mutableStateOf(ZoomLevel.Page) }
@@ -230,7 +249,14 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
         }
     }
 
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors) {
+    val persistedTheme = frame?.theme
+    val themeMode = persistedTheme ?: ThemeMode.SYSTEM
+    val isDark = Appearance.dark(themeMode, isSystemInDarkTheme())
+    LaunchedEffect(persistedTheme, isDark) {
+        if (persistedTheme != null) applyTheme(persistedTheme, isDark)
+    }
+
+    MaterialTheme(colorScheme = if (isDark) DarkColors else LightColors) {
         val typography = MaterialTheme.typography
         val chipHeight = with(LocalDensity.current) {
             maxOf(48.dp, typography.titleSmall.lineHeight.toDp() + typography.bodySmall.lineHeight.toDp() + 8.dp)
@@ -283,6 +309,7 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                 }
 
                 val pinchDisabled = sheet != null ||
+                    engine.find != null ||
                     (level == ZoomLevel.Islands && (forestTab != ForestTab.Open || list))
                 val currentGestures = rememberUpdatedState(ZoomGestures(
                     level = level,
@@ -373,10 +400,12 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                     forestTab = forestTab,
                     hasShowing = showing != null,
                     libraryFromStart = libraryFromStart,
+                    findOpen = engine.find != null,
                 )
                 BackHandler(enabled = moving || backAction != BackAction.None) {
                     when (backAction) {
                         BackAction.DismissSheet -> dismiss()
+                        BackAction.CloseFind -> browser.stopFind()
                         BackAction.ReturnToStart -> {
                             libraryFromStart = false
                             forestTab = ForestTab.Open
@@ -527,19 +556,10 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                         if (level == ZoomLevel.Page && !moving && openingPage != null) {
                             CircularProgressIndicator(Modifier.align(Alignment.Center), color = CanopyGreen)
                         } else if (level == ZoomLevel.Page && !moving && failed != null) {
-                            Surface(Modifier.fillMaxSize()) {
-                                Column(
-                                    Modifier.fillMaxSize().padding(24.dp),
-                                    verticalArrangement = Arrangement.Center,
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                ) {
-                                    Text("Could not load", style = MaterialTheme.typography.titleLarge)
-                                    Text(failed.url, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Button(onClick = { browser.send(BrowserInput.Retry(showing.view, failed.url)) }) {
-                                        Text("Retry")
-                                    }
-                                }
-                            }
+                            LoadErrorOverlay(
+                                failure = failed.failure,
+                                onRetry = { browser.send(BrowserInput.Retry(showing.view, failed.failure.url)) },
+                            )
                         }
                         if (scene != null || level == ZoomLevel.Flow) {
                             val flowTree = selectedTree ?: showing?.tree?.id
@@ -566,6 +586,7 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                                 openAsList = list,
                                 onTab = { nextTab -> if (!moving) forestTab = nextTab },
                                 onToggleOpenList = { nextList -> if (!moving) list = nextList },
+                                onSettings = { if (!moving) sheet = ChromeSheet.Settings },
                                 modifier = if (scene != null) Modifier.zoomChrome(motion, ZoomLevel.Islands).clearAndSetSemantics {} else Modifier,
                             )
                         }
@@ -587,10 +608,21 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                                         forestTab = ForestTab.History
                                         level = ZoomLevel.Islands
                                     },
+                                    onOpenSettings = { sheet = ChromeSheet.Settings },
                                 )
                             }
                         }
                         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+                    }
+                    val activeFind = engine.find
+                    if (level == ZoomLevel.Page && !moving && activeFind != null) {
+                        FindBar(
+                            state = activeFind,
+                            onQueryChange = browser::find,
+                            onPrevious = { browser.findNext(false) },
+                            onNext = { browser.findNext(true) },
+                            onClose = browser::stopFind,
+                        )
                     }
                     if (level == ZoomLevel.Islands || showing != null) {
                         val drag = remember(currentGestures) { { currentGestures.value } }
@@ -604,6 +636,7 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                                     BrowserBar(
                                         level = barLevel,
                                         showing = showing?.takeIf { barLevel != ZoomLevel.Flow || selectedTree == null || it.tree?.id == selectedTree },
+                                        progress = engine.progress,
                                         pictures = browser.pictures,
                                         chipHeight = chipHeight,
                                         zoomOut = {
@@ -615,11 +648,7 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                                         },
                                         edit = {
                                             if (!moving) {
-                                                val url = when (val status = showing?.status) {
-                                                    is Status.Loading -> status.url
-                                                    is Status.Failed -> status.url
-                                                    else -> showing?.page?.url.orEmpty()
-                                                }
+                                                val url = activePageUrl(showing)
                                                 sheet = ChromeSheet.Address(
                                                     if (level == ZoomLevel.Page) url else "",
                                                     newTreeOnly = level == ZoomLevel.Islands,
@@ -634,6 +663,7 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                                             }
                                         },
                                         openQueue = openQueue,
+                                        openPageMenu = { if (!moving) sheet = ChromeSheet.PageMenu },
                                         modifier = if (moving) Modifier.zoomChrome(motion, barLevel).clearAndSetSemantics {} else Modifier,
                                     )
                                 }
@@ -697,6 +727,38 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                             browser.send(BrowserInput.PageAct(page, act))
                         },
                     )
+                    ChromeSheet.PageMenu -> showing?.let { current ->
+                        PageMenuSheet(
+                            showing = current,
+                            loading = current.status is Status.Loading || engine.progress in 1..99,
+                            dismiss = dismiss,
+                            onViewAct = { act ->
+                                browser.send(BrowserInput.ViewAct(current.view, act))
+                            },
+                            onFind = { browser.openFind() },
+                            onCopy = { url ->
+                                context.getSystemService(ClipboardManager::class.java)
+                                    ?.setPrimaryClip(ClipData.newPlainText("Link", url))
+                                snackbar.currentSnackbarData?.dismiss()
+                                scope.launch { snackbar.showSnackbar("Link copied") }
+                            },
+                            onShare = { url ->
+                                val share = Intent(Intent.ACTION_SEND)
+                                    .setType("text/plain")
+                                    .putExtra(Intent.EXTRA_TEXT, url)
+                                try {
+                                    context.startActivity(Intent.createChooser(share, null))
+                                } catch (_: ActivityNotFoundException) {
+                                }
+                            },
+                            onSettings = { sheet = ChromeSheet.Settings },
+                        )
+                    }
+                    ChromeSheet.Settings -> SettingsSheet(
+                        theme = themeMode,
+                        dismiss = dismiss,
+                        onTheme = { mode -> browser.send(BrowserInput.Theme(mode)) },
+                    )
                     null -> Unit
                 }
             }
@@ -705,7 +767,12 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
 }
 
 @Composable
-private fun StartScreen(open: (String) -> Unit, onOpenShelf: () -> Unit, onOpenHistory: () -> Unit) {
+private fun StartScreen(
+    open: (String) -> Unit,
+    onOpenShelf: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
     var address by rememberSaveable { mutableStateOf("") }
     val keyboard = LocalSoftwareKeyboardController.current
     val submit = {
@@ -747,6 +814,9 @@ private fun StartScreen(open: (String) -> Unit, onOpenShelf: () -> Unit, onOpenH
                 }
                 OutlinedButton(onClick = onOpenHistory, modifier = Modifier.weight(1f)) {
                     Text("History")
+                }
+                OutlinedButton(onClick = onOpenSettings, modifier = Modifier.weight(1f)) {
+                    Text("Settings")
                 }
             }
         }
@@ -807,6 +877,7 @@ private fun MapHeader(
 private fun BrowserBar(
     level: ZoomLevel,
     showing: Showing?,
+    progress: Int,
     pictures: MapPictures,
     chipHeight: Dp,
     zoomOut: () -> Unit,
@@ -814,20 +885,21 @@ private fun BrowserBar(
     newTree: () -> Unit,
     openNext: (PageId) -> Unit,
     openQueue: () -> Unit,
+    openPageMenu: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val page = showing?.page
     val host = when (val status = showing?.status) {
         is Status.Loading -> Uri.parse(status.url).host ?: status.url
-        is Status.Failed -> Uri.parse(status.url).host ?: status.url
+        is Status.Failed -> Uri.parse(status.failure.url).host ?: status.failure.url
         else -> page?.site.orEmpty()
     }
     val title = when (level) {
         ZoomLevel.Islands -> "Search or start a tree"
         ZoomLevel.Flow -> "Search or go to"
-        ZoomLevel.Page -> when (showing?.status) {
-            is Status.Failed -> "Could not load"
+        ZoomLevel.Page -> when (val status = showing?.status) {
+            is Status.Failed -> describeFailure(status.failure).title
             is Status.Loading -> host
             else -> page?.name?.ifBlank { host } ?: "Search or type a web address"
         }
@@ -871,7 +943,7 @@ private fun BrowserBar(
                     BarChip("New tree", newTree) { Text("+", style = MaterialTheme.typography.headlineSmall) }
                 } else showing?.next?.let { next ->
                     Surface(
-                        modifier = Modifier.widthIn(max = 152.dp).height(chipHeight),
+                        modifier = Modifier.widthIn(max = if (level == ZoomLevel.Page) 132.dp else 152.dp).height(chipHeight),
                         color = colors.primaryContainer,
                         contentColor = colors.onPrimaryContainer,
                         shape = RoundedCornerShape(18.dp),
@@ -902,10 +974,32 @@ private fun BrowserBar(
                         }
                     }
                 }
+                if (level == ZoomLevel.Page && showing != null) {
+                    Surface(
+                        onClick = openPageMenu,
+                        modifier = Modifier.size(48.dp).semantics { contentDescription = "Page menu" },
+                        color = Color.Transparent,
+                        contentColor = colors.onSurface,
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("⋮", style = MaterialTheme.typography.titleLarge)
+                        }
+                    }
+                }
             }
         }
-        if (level == ZoomLevel.Page && showing?.status is Status.Loading) {
-            LinearProgressIndicator(Modifier.fillMaxWidth(), color = CanopyGreen)
+        val loading = level == ZoomLevel.Page && (showing?.status is Status.Loading || progress in 1..99)
+        if (loading) {
+            if (progress in 1..99) {
+                LinearProgressIndicator(
+                    progress = { progress / 100f },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = CanopyGreen,
+                )
+            } else {
+                LinearProgressIndicator(Modifier.fillMaxWidth(), color = CanopyGreen)
+            }
         }
     }
 }

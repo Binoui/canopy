@@ -47,6 +47,7 @@ internal fun ForestHeader(
     openAsList: Boolean,
     onTab: (ForestTab) -> Unit,
     onToggleOpenList: (Boolean) -> Unit,
+    onSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -90,6 +91,17 @@ internal fun ForestHeader(
                         softWrap = false,
                     )
                 }
+            }
+        }
+        Surface(
+            onClick = onSettings,
+            modifier = Modifier.size(48.dp).semantics { contentDescription = "Settings" },
+            color = Color.Transparent,
+            contentColor = colors.onSurface,
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text("⚙", style = MaterialTheme.typography.titleLarge)
             }
         }
     }

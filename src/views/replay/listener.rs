@@ -49,7 +49,7 @@ const IN_PAGE_TRAVERSAL: NavigationFlags = NavigationFlags {
 };
 
 /// Where the committed entry sits in the engine's list.
-enum Entry {
+pub(super) enum Entry {
     /// After the current one, which drops the entries after it.
     Push,
     /// At the index a traversal went to.
@@ -58,22 +58,25 @@ enum Entry {
     Same,
 }
 
-fn committed(page: u64) -> NavigationEnd {
+pub(super) fn committed(page: u64) -> NavigationEnd {
     NavigationEnd::Committed { page: Some(page) }
 }
 
 fn error_page(page: u64) -> NavigationEnd {
-    NavigationEnd::ErrorPage { page: Some(page) }
+    NavigationEnd::ErrorPage {
+        page: Some(page),
+        reason: None,
+    }
 }
 
 impl Phone {
-    fn listening() -> Self {
+    pub(super) fn listening() -> Self {
         let mut phone = Self::new();
         phone.listener = true;
         phone
     }
 
-    fn navigate(&mut self, view: ViewKey, navigation: u64, to: &str, flags: NavigationFlags) {
+    pub(super) fn navigate(&mut self, view: ViewKey, navigation: u64, to: &str, flags: NavigationFlags) {
         let url = url(to);
         self.observe(
             view,
@@ -85,13 +88,13 @@ impl Phone {
         );
     }
 
-    fn redirect(&mut self, view: ViewKey, navigation: u64, to: &str) {
+    pub(super) fn redirect(&mut self, view: ViewKey, navigation: u64, to: &str) {
         let url = url(to);
         self.observe(view, Observation::NavigationRedirected { navigation, url });
     }
 
     /// The engine's list moves for a committed end, then the host reads it.
-    fn complete(
+    pub(super) fn complete(
         &mut self,
         view: ViewKey,
         navigation: u64,
@@ -175,7 +178,7 @@ fn the_phone_session_records_one_page_per_committed_navigation() {
         .at(27_851)
         .title(view, NO_HOST, "Web page not available");
     assert_eq!(phone.rows(), bonsai);
-    assert_eq!(phone.showing().status, Status::Failed(url(NO_HOST)));
+    assert_eq!(phone.showing().status, failed(NO_HOST));
     assert_eq!(phone.showing().document, None);
     assert_eq!(phone.showing().page.as_ref().unwrap().id, phone.id(BONSAI));
 
@@ -221,7 +224,7 @@ fn the_phone_session_records_one_page_per_committed_navigation() {
         .at(48_148)
         .complete(view, 8, NO_HOST, TRAVERSAL, error_page(9), Entry::At(1));
     assert_eq!(phone.rows(), example);
-    assert_eq!(phone.showing().status, Status::Failed(url(NO_HOST)));
+    assert_eq!(phone.showing().status, failed(NO_HOST));
 
     // phone-fragment.log: typed over the error page, so a child of the page under it. Then
     // the page moves between two fragments of its own document, page 11, with no tap.
@@ -482,7 +485,7 @@ fn a_failed_new_tree_plants_its_root_when_it_is_retried() {
     phone.navigate(view, 1, NO_HOST, TYPED);
     phone.complete(view, 1, NO_HOST, TYPED, error_page(2), Entry::Push);
     assert_eq!(phone.rows().pages, []);
-    assert_eq!(phone.showing().status, Status::Failed(url(NO_HOST)));
+    assert_eq!(phone.showing().status, failed(NO_HOST));
 
     phone.send(Input::Retry {
         view,

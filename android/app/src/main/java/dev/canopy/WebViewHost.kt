@@ -2,7 +2,6 @@ package dev.canopy
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -29,6 +28,7 @@ import androidx.annotation.MainThread
 import androidx.webkit.Navigation
 import androidx.webkit.NavigationListener
 import androidx.webkit.Page
+import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -41,6 +41,7 @@ import uniffi.canopy_android.BrowserInput
 import uniffi.canopy_android.Decision
 import uniffi.canopy_android.DocumentKey
 import uniffi.canopy_android.EngineEffect
+import uniffi.canopy_android.EngineFailure
 import uniffi.canopy_android.EngineHistory
 import uniffi.canopy_android.NavigationEvent
 import uniffi.canopy_android.Observation
@@ -49,19 +50,27 @@ import uniffi.canopy_android.Status
 import uniffi.canopy_android.ViewKey
 import uniffi.canopy_android.decide
 
+internal data class EngineChrome(
+    val progress: Int = 100,
+    val find: FindState? = null,
+)
+
 @MainThread
 internal class WebViewHost(
     private val container: FrameLayout,
     private val pictures: MapPictures,
     private val fullscreen: FullscreenVideo,
+    private val onChrome: (EngineChrome) -> Unit = {},
     private val send: (BrowserInput) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val views = mutableMapOf<ViewKey, MountedView>()
     private val popup = PopupTransport(container.context, main, ::outside)
+    private val find = FindSession()
     private var visible: ViewKey? = null
     private var showing: Showing? = null
     private var activityVisible = false
+    private var darkPages = false
 
     fun run(effect: EngineEffect) {
         when (effect) {
@@ -69,14 +78,29 @@ internal class WebViewHost(
             is EngineEffect.Retire -> retire(effect.view)
             is EngineEffect.Issue -> {
                 if (effect.view == visible) capture()
-                val slot = views[effect.view]?.slot
-                if (slot == null) send(BrowserInput.Issued(effect.view, effect.id, false))
-                else slot.issue(effect.id, effect.operation)
+                val mounted = views[effect.view]
+                if (mounted == null) {
+                    send(BrowserInput.Issued(effect.view, effect.id, false))
+                } else {
+                    mounted.updateProgress(0)
+                    val accepted = mounted.slot.issue(effect.id, effect.operation)
+                    if (!accepted) mounted.updateProgress(mounted.webView.progress)
+                }
+            }
+            is EngineEffect.Stop -> {
+                views[effect.view]?.let { mounted ->
+                    mounted.slot.stop()
+                    mounted.updateProgress(100)
+                }
+            }
+            is EngineEffect.Configure -> {
+                views[effect.view]?.configure(effect.desktop)
             }
             is EngineEffect.Show -> {
                 if (effect.view == visible) return
                 capture()
                 saveScroll()
+                if (find.open) applyFind(find.close())
                 visible?.let { previous ->
                     fullscreen.hide(previous)
                     views[previous]?.webView?.apply {
@@ -85,10 +109,12 @@ internal class WebViewHost(
                     }
                 }
                 visible = effect.view
-                views[effect.view]?.webView?.apply {
-                    visibility = View.VISIBLE
-                    if (activityVisible) onResume()
+                views[effect.view]?.let { mounted ->
+                    mounted.webView.visibility = View.VISIBLE
+                    if (activityVisible) mounted.webView.onResume()
+                    mounted.sampleProgress()
                 }
+                publishChrome()
             }
             is EngineEffect.ScrollTo -> views[effect.view]?.scrollTo(effect.y)
             is EngineEffect.ForgetPages -> pictures.removePages(effect.pages)
@@ -96,7 +122,35 @@ internal class WebViewHost(
     }
 
     fun present(showing: Showing?) {
+        val previous = this.showing
         this.showing = showing
+        if (find.open) {
+            val documentChanged = showing == null ||
+                showing.view != visible ||
+                showing.document != previous?.document ||
+                showing.status is Status.Failed
+            if (documentChanged) stopFind()
+        }
+    }
+
+    fun openFind() {
+        val mounted = visible?.let { views[it] } ?: return
+        applyFind(find.open(), mounted.webView)
+    }
+
+    fun find(query: String) {
+        val mounted = visible?.let { views[it] } ?: return
+        applyFind(find.updateQuery(query), mounted.webView)
+    }
+
+    fun findNext(forward: Boolean) {
+        if (!find.canStep()) return
+        visible?.let { views[it]?.webView }?.findNext(forward)
+    }
+
+    fun stopFind() {
+        if (!find.open) return
+        applyFind(find.close())
     }
 
     fun capture(): Bitmap? {
@@ -139,14 +193,14 @@ internal class WebViewHost(
         visible?.let { views[it]?.webView }?.let { if (foreground) it.onResume() else it.onPause() }
     }
 
-    fun updateAppearance() {
-        views.values.forEach { it.webView.updateAppearance() }
+    fun updateAppearance(dark: Boolean) {
+        darkPages = dark
+        views.values.forEach { it.webView.updateAppearance(dark) }
     }
 
-    private fun WebView.updateAppearance() {
+    private fun WebView.updateAppearance(dark: Boolean) {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-            val nightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, nightMode == Configuration.UI_MODE_NIGHT_YES)
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, dark)
         }
     }
 
@@ -159,14 +213,34 @@ internal class WebViewHost(
 
     fun close() {
         popup.close()
+        if (find.open) find.close()
         views.keys.toList().forEach(::retire)
+        onChrome(EngineChrome())
+    }
+
+    private fun applyFind(command: FindCommand, view: WebView? = visible?.let { views[it]?.webView }) {
+        when (command) {
+            FindCommand.None -> Unit
+            FindCommand.Clear -> view?.clearMatches()
+            is FindCommand.Search -> view?.findAllAsync(command.query)
+        }
+        publishChrome()
+    }
+
+    private fun publishChrome() {
+        val progress = visible?.let { views[it]?.progress } ?: 100
+        onChrome(EngineChrome(progress = progress, find = find.state()))
     }
 
     private fun retire(key: ViewKey) {
         val mounted = views.remove(key) ?: return
         fullscreen.hide(key)
         mounted.slot.retire()
-        if (visible == key) visible = null
+        if (visible == key) {
+            if (find.open) applyFind(find.close(), mounted.webView)
+            visible = null
+            publishChrome()
+        }
         container.removeView(mounted.webView)
         mounted.webView.destroy()
     }
@@ -197,8 +271,13 @@ internal class WebViewHost(
         var startedUrl: String? = null
             private set
         private var scale = container.resources.displayMetrics.density
+        var progress = 100
+            private set
+        private var desktop = false
 
         inner class ObservingWebView : WebView(container.context), PageEngine {
+            override fun url(): String? = super.getUrl()
+
             override fun history(): EngineHistory {
                 val history = copyBackForwardList()
                 return EngineHistory(
@@ -237,6 +316,7 @@ internal class WebViewHost(
         }
 
         val webView = ObservingWebView()
+        private val defaultUserAgent = webView.settings.userAgentString.orEmpty()
         val slot = WebViewSlot(key, webView, send)
         private val navigations = ObjectIds<Navigation>()
         private val pages = ObjectIds<Page>()
@@ -256,9 +336,14 @@ internal class WebViewHost(
                 displayZoomControls = false
                 setSupportMultipleWindows(true)
             }
-            webView.updateAppearance()
+            webView.updateAppearance(darkPages)
             webView.webViewClient = client()
             webView.webChromeClient = chromeClient()
+            webView.setFindListener { activeOrdinal, numberOfMatches, isDoneCounting ->
+                if (slot.alive && key == visible) {
+                    applyFind(find.onResult(activeOrdinal, numberOfMatches, isDoneCounting), webView)
+                }
+            }
             listening = WebViewFeature.isFeatureSupported(WebViewFeature.NAVIGATION_LISTENER) && try {
                 WebViewCompat.addNavigationListener(webView, NavigationEvents())
                 true
@@ -271,6 +356,42 @@ internal class WebViewHost(
                 webView,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
             )
+        }
+
+        fun sampleProgress() {
+            progress = webView.progress.coerceIn(0, 100)
+        }
+
+        fun updateProgress(value: Int) {
+            val clamped = value.coerceIn(0, 100)
+            if (progress != clamped) {
+                progress = clamped
+                if (key == visible) publishChrome()
+            }
+        }
+
+        fun configure(desktop: Boolean) {
+            if (this.desktop == desktop) return
+            this.desktop = desktop
+            val settings = webView.settings
+            settings.userAgentString = if (desktop) {
+                Appearance.desktopUserAgent(defaultUserAgent)
+            } else {
+                defaultUserAgent
+            }
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
+                try {
+                    val current = WebSettingsCompat.getUserAgentMetadata(settings)
+                    val updated = UserAgentMetadata.Builder(current)
+                        .setMobile(!desktop)
+                        .build()
+                    WebSettingsCompat.setUserAgentMetadata(settings, updated)
+                } catch (_: UnsupportedOperationException) {
+                } catch (_: IllegalArgumentException) {
+                }
+            }
         }
 
         fun saveScroll() {
@@ -310,20 +431,35 @@ internal class WebViewHost(
             }
         }
 
-        private fun event(navigation: Navigation) = NavigationEvent(
-            navigation = navigations.of(navigation),
-            url = navigation.url,
-            page = navigation.page?.let(pages::of),
-            sameDocument = navigation.isSameDocument,
-            reload = navigation.isReload,
-            history = navigation.isHistory,
-            back = navigation.isBack,
-            forward = navigation.isForward,
-            initiatedByPage = navigation.wasInitiatedByPage(),
-            committed = navigation.didCommit(),
-            errorPage = navigation.didCommitErrorPage(),
-            status = navigation.statusCode,
-        )
+        private fun event(navigation: Navigation): NavigationEvent {
+            val webError = if (WebViewFeature.isFeatureSupported(WebViewFeature.NAVIGATION_GET_WEB_RESOURCE_ERROR)) {
+                navigation.webResourceError
+            } else {
+                null
+            }
+            val errorCode = webError?.takeIf {
+                WebViewFeature.isFeatureSupported(WebViewFeature.WEB_RESOURCE_ERROR_GET_CODE)
+            }?.errorCode
+            val errorDescription = webError?.takeIf {
+                WebViewFeature.isFeatureSupported(WebViewFeature.WEB_RESOURCE_ERROR_GET_DESCRIPTION)
+            }?.description?.toString()
+            return NavigationEvent(
+                navigation = navigations.of(navigation),
+                url = navigation.url,
+                page = navigation.page?.let(pages::of),
+                sameDocument = navigation.isSameDocument,
+                reload = navigation.isReload,
+                history = navigation.isHistory,
+                back = navigation.isBack,
+                forward = navigation.isForward,
+                initiatedByPage = navigation.wasInitiatedByPage(),
+                committed = navigation.didCommit(),
+                errorPage = navigation.didCommitErrorPage(),
+                status = navigation.statusCode,
+                errorCode = errorCode,
+                errorDescription = errorDescription,
+            )
+        }
 
         private fun offerLink(): Boolean {
             tap = null
@@ -376,6 +512,7 @@ internal class WebViewHost(
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 startedUrl = url
+                updateProgress(0)
                 if (!listening) observe(Observation.Started(url))
             }
 
@@ -384,16 +521,26 @@ internal class WebViewHost(
             }
 
             override fun onPageFinished(view: WebView, url: String) {
+                updateProgress(100)
                 observe(Observation.Finished(url))
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (request.isForMainFrame && !listening) observe(Observation.Failed(request.url.toString()))
+                if (request.isForMainFrame) {
+                    updateProgress(100)
+                    observe(
+                        Observation.Failed(
+                            request.url.toString(),
+                            EngineFailure.Request(error.errorCode, error.description?.toString().orEmpty()),
+                        ),
+                    )
+                }
             }
 
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
                 handler.cancel()
-                if (!listening) observe(Observation.Failed(error.url))
+                updateProgress(100)
+                observe(Observation.Failed(error.url, EngineFailure.Certificate(error.primaryError)))
             }
 
             override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) {
@@ -410,6 +557,10 @@ internal class WebViewHost(
         }
 
         private fun chromeClient() = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                if (slot.alive) updateProgress(newProgress)
+            }
+
             override fun onShowCustomView(view: View, callback: CustomViewCallback) {
                 if (!slot.alive || key != visible || !webView.isShown) callback.onCustomViewHidden()
                 else fullscreen.show(key, view, callback)

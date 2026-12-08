@@ -84,12 +84,67 @@ class WebViewSlotTest {
         assertEquals(listOf(BrowserInput.Back(key, blank), BrowserInput.Back(key, current)), inputs)
     }
 
-    private class FakeEngine(private val current: EngineHistory = EngineHistory(emptyList(), -1)) : PageEngine {
-        var onLoad: (String) -> Unit = {}
-        val traversals = mutableListOf<Int>()
+    @Test
+    fun reloadRunsWhenUrlMatchesAndAcknowledgesBeforeCallbacks() {
+        val events = mutableListOf<Any>()
+        val engine = FakeEngine(currentUrl = url)
+        val slot = WebViewSlot(key, engine, { events.add(it) })
+        engine.onReload = {
+            events.add("reload")
+            slot.observe(9uL, Observation.Started(url))
+        }
 
+        slot.issue(3uL, Operation.Reload(url))
+
+        assertEquals(
+            listOf("reload", BrowserInput.Issued(key, 3uL, true), BrowserInput.Observe(key, 9uL, Observation.Started(url))),
+            events,
+        )
+    }
+
+    @Test
+    fun reloadIsRefusedWhenUrlDrifted() {
+        val inputs = mutableListOf<BrowserInput>()
+        val engine = FakeEngine(currentUrl = child)
+        var reloaded = false
+        engine.onReload = { reloaded = true }
+        val slot = WebViewSlot(key, engine, { inputs.add(it) })
+
+        slot.issue(4uL, Operation.Reload(url))
+
+        assertEquals(listOf(BrowserInput.Issued(key, 4uL, false)), inputs)
+        assertTrue(!reloaded)
+    }
+
+    @Test
+    fun stopForwardsToEngineOnlyWhileAlive() {
+        val engine = FakeEngine(currentUrl = url)
+        val slot = WebViewSlot(key, engine, {})
+
+        slot.stop()
+        assertEquals(1, engine.stops)
+
+        slot.retire()
+        slot.stop()
+        assertEquals(1, engine.stops)
+    }
+
+    private class FakeEngine(
+        private val current: EngineHistory = EngineHistory(emptyList(), -1),
+        private val currentUrl: String? = null,
+    ) : PageEngine {
+        var onLoad: (String) -> Unit = {}
+        var onReload: () -> Unit = {}
+        val traversals = mutableListOf<Int>()
+        var stops = 0
+
+        override fun url() = currentUrl
         override fun history() = current
         override fun loadUrl(url: String) = onLoad(url)
+        override fun reload() = onReload()
+        override fun stopLoading() {
+            stops++
+        }
         override fun canGoBackOrForward(step: Int) = true
         override fun goBackOrForward(step: Int) {
             traversals.add(step)
