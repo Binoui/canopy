@@ -13,6 +13,7 @@ use data_encoding::{BASE32_NOPAD, BASE64URL_NOPAD};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
+use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
 use crate::browser::DeviceId;
@@ -332,15 +333,12 @@ fn stretch_raw(password: &[u8], salt: &[u8], m_kib: u32, t: u32, p: u32) -> Resu
     Ok(Stretched(out))
 }
 
-pub(crate) fn stretch(password: &str, params: &KdfParams) -> Result<Stretched> {
-    ensure!(
-        params.m_kib >= DEFAULT_KDF_M_KIB
-            && params.t >= DEFAULT_KDF_T
-            && params.p >= DEFAULT_KDF_P,
-        "Server asked for weaker protection than Canopy allows"
-    );
+fn stretch_normalized(password: &str, params: &KdfParams) -> Result<Stretched> {
+    // RFC 8265 OpaqueString: normalize to NFC so keyboards/IMEs producing NFD derive the same keys.
+    let mut normalized = Zeroizing::new(String::with_capacity(password.len()));
+    normalized.extend(password.nfc());
     stretch_raw(
-        password.as_bytes(),
+        normalized.as_bytes(),
         &params.salt,
         params.m_kib,
         params.t,
@@ -348,15 +346,19 @@ pub(crate) fn stretch(password: &str, params: &KdfParams) -> Result<Stretched> {
     )
 }
 
+pub(crate) fn stretch(password: &str, params: &KdfParams) -> Result<Stretched> {
+    ensure!(
+        params.m_kib >= DEFAULT_KDF_M_KIB
+            && params.t >= DEFAULT_KDF_T
+            && params.p >= DEFAULT_KDF_P,
+        "Server asked for weaker protection than Canopy allows"
+    );
+    stretch_normalized(password, params)
+}
+
 #[cfg(test)]
 fn stretch_for_test(password: &str, params: &KdfParams) -> Result<Stretched> {
-    stretch_raw(
-        password.as_bytes(),
-        &params.salt,
-        params.m_kib,
-        params.t,
-        params.p,
-    )
+    stretch_normalized(password, params)
 }
 
 impl Stretched {
@@ -1173,6 +1175,23 @@ mod tests {
         assert_eq!(s1.0.as_slice(), s1_repeat.0.as_slice());
         assert_ne!(s1.0.as_slice(), s1_diff_pass.0.as_slice());
         assert_ne!(s1.0.as_slice(), s2_diff_salt.0.as_slice());
+    }
+
+    #[test]
+    fn stretch_normalizes_unicode_nfc_and_nfd() {
+        let params = KdfParams::default_with_salt([0x33; 16]);
+        let (auth_nfc, wrap_nfc) = stretch("caf\u{00e9}", &params).unwrap().split();
+        let (auth_nfd, wrap_nfd) = stretch("cafe\u{0301}", &params).unwrap().split();
+        assert_eq!(
+            auth_nfc.as_bytes(),
+            auth_nfd.as_bytes(),
+            "NFC and NFD spellings of the same password must derive the same auth key"
+        );
+        assert_eq!(
+            wrap_nfc.0.as_slice(),
+            wrap_nfd.0.as_slice(),
+            "NFC and NFD spellings of the same password must derive the same wrap key"
+        );
     }
 
     #[test]
