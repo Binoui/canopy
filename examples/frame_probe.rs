@@ -138,6 +138,7 @@ fn main() -> Result<()> {
             blocking: Default::default(),
             trees_help: true,
             theme: ThemeMode::Light,
+            sync_devices: Default::default(),
         };
         if title {
             use std::io::Write;

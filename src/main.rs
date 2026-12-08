@@ -56,6 +56,10 @@ fn main() {
 #[derive(Debug, PartialEq)]
 struct Invocation {
     data_dir: Option<PathBuf>,
+    #[cfg(feature = "sync")]
+    secret_store: Option<canopy::pages::SecretStoreKind>,
+    #[cfg(feature = "sync")]
+    device_name: Option<String>,
     command: Command,
 }
 
@@ -75,6 +79,10 @@ enum Command {
 
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation> {
     let mut data_dir = None;
+    #[cfg(feature = "sync")]
+    let mut secret_store = None;
+    #[cfg(feature = "sync")]
+    let mut device_name = None;
     let mut import = None;
     let mut helper = None;
     let mut urls = Vec::new();
@@ -106,9 +114,34 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation> {
                     args.next().context("--data-dir expects a path.")?,
                 ))
             }
+            #[cfg(feature = "sync")]
+            Some("--secret-store") => {
+                let kind = args
+                    .next()
+                    .and_then(|v| v.into_string().ok())
+                    .context("--secret-store expects keyring or file.")?;
+                secret_store = Some(match kind.as_str() {
+                    "keyring" => canopy::pages::SecretStoreKind::Keyring,
+                    "file" => canopy::pages::SecretStoreKind::File,
+                    other => bail!("Unknown --secret-store: {other}. Use keyring or file."),
+                });
+            }
+            #[cfg(feature = "sync")]
+            Some("--device-name") => {
+                let name = args
+                    .next()
+                    .and_then(|v| v.into_string().ok())
+                    .filter(|s| !s.trim().is_empty())
+                    .context("--device-name expects a non-empty name.")?;
+                device_name = Some(name);
+            }
             Some("--help" | "-h") => {
                 return Ok(Invocation {
                     data_dir,
+                    #[cfg(feature = "sync")]
+                    secret_store,
+                    #[cfg(feature = "sync")]
+                    device_name,
                     command: Command::Help,
                 })
             }
@@ -134,6 +167,10 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation> {
         }
         return Ok(Invocation {
             data_dir,
+            #[cfg(feature = "sync")]
+            secret_store,
+            #[cfg(feature = "sync")]
+            device_name,
             command: Command::Session { json, text },
         });
     }
@@ -145,11 +182,25 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation> {
         (None, Some(helper)) => Command::LoginHelper(helper),
         (None, None) => Command::Browse(urls),
     };
-    Ok(Invocation { data_dir, command })
+    Ok(Invocation {
+        data_dir,
+        #[cfg(feature = "sync")]
+        secret_store,
+        #[cfg(feature = "sync")]
+        device_name,
+        command,
+    })
 }
 
 fn run() -> Result<()> {
-    let Invocation { data_dir, command } = parse_args(std::env::args_os().skip(1))?;
+    let Invocation {
+        data_dir,
+        #[cfg(feature = "sync")]
+        secret_store,
+        #[cfg(feature = "sync")]
+        device_name,
+        command,
+    } = parse_args(std::env::args_os().skip(1))?;
     let urls = match command {
         Command::Help => {
             println!("{}", help());
@@ -199,6 +250,18 @@ fn run() -> Result<()> {
         std::env::set_var("CANOPY_BLOCKLISTS", DEFAULT_BLOCKLISTS.join(" "));
     }
     canopy::init_desktop()?;
+    #[cfg(feature = "sync")]
+    let ui = {
+        let mut sync_config = canopy::pages::SyncConfig::from_env();
+        if let Some(store) = secret_store {
+            sync_config.secret_store = store;
+        }
+        if let Some(name) = device_name {
+            sync_config.device_name = Some(name);
+        }
+        canopy::ui::Ui::new_with_sync(&data_dir, sync_config)?
+    };
+    #[cfg(not(feature = "sync"))]
     let ui = canopy::ui::Ui::new(&data_dir)?;
     ui.window.connect_delete_event(|_, _| {
         gtk::main_quit();
@@ -384,6 +447,10 @@ mod tests {
             .unwrap(),
             Invocation {
                 data_dir: Some("/tmp/c".into()),
+                #[cfg(feature = "sync")]
+                secret_store: None,
+                #[cfg(feature = "sync")]
+                device_name: None,
                 command: urls(&[
                     "https://example.org/a",
                     "https://example.com/",
@@ -432,6 +499,10 @@ mod tests {
             parse(&["--import-chrome", "/p", "--data-dir", "/d"]).unwrap(),
             Invocation {
                 data_dir: Some("/d".into()),
+                #[cfg(feature = "sync")]
+                secret_store: None,
+                #[cfg(feature = "sync")]
+                device_name: None,
                 command: Command::ImportChrome(Some("/p".into())),
             }
         );

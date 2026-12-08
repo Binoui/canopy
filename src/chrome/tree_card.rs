@@ -117,9 +117,22 @@ pub(super) fn card(forest: &ForestProjection, tree: &TreeSummary, current: bool)
         "waiting":tree.dot_count,"waitingTip":format!("{} waiting",tree.dot_count),"meta":format!("{pages} · {}",sites_line(&sites,2)),
         "mini":mini_value(forest,&miniature::miniature(forest,tree,Fit::CARD)),"menu":menu(tree)})
 }
-pub(super) fn shelf_card(forest: &ForestProjection, tree: &TreeSummary) -> Value {
+pub(super) fn shelf_card(
+    forest: &ForestProjection,
+    tree: &TreeSummary,
+    open_on_name: Option<&str>,
+) -> Value {
     let mut value = card(forest, tree, false);
     value["page"] = Value::Null;
+    if let Place::Shelf {
+        open_on: Some(_), ..
+    } = tree.place
+    {
+        value["badge"] = json!(format!(
+            "open on {}",
+            open_on_name.unwrap_or("another device")
+        ));
+    }
     value["meta"] = json!(tree.last_event_at.map_or_else(
         || plural(tree.page_count, "page"),
         |at| format!("{} · {}", plural(tree.page_count, "page"), ago(at))

@@ -735,6 +735,7 @@ mod tests {
             reading,
             pending: None,
             files: vec![],
+            sync_devices: Default::default(),
         }
     }
 
@@ -964,6 +965,7 @@ mod tests {
             reading: None,
             pending: None,
             files: vec![],
+            sync_devices: Default::default(),
         };
         let closed = super::frame(
             &frame,
@@ -1018,6 +1020,7 @@ mod tests {
             reading: None,
             pending: None,
             files: vec![],
+            sync_devices: Default::default(),
         };
         let value = super::frame(
             &frame,
@@ -1271,6 +1274,7 @@ mod tests {
             reading: None,
             pending: None,
             files: Vec::new(),
+            sync_devices: Default::default(),
         };
         let value = super::frame(
             &frame,
@@ -1308,6 +1312,7 @@ mod tests {
             reading: None,
             pending: None,
             files: Vec::new(),
+            sync_devices: Default::default(),
         };
         let value = super::frame(
             &frame,
@@ -1401,6 +1406,7 @@ mod tests {
                 file(2, ids[0], "/home/me/Saved files/data", 0, true),
                 file(3, ids[1], "/home/me/Saved files/report (1).pdf", 812, false),
             ],
+            sync_devices: Default::default(),
         };
         let value = super::frame(
             &frame,
@@ -1498,6 +1504,7 @@ mod tests {
             reading: None,
             pending: None,
             files: vec![],
+            sync_devices: Default::default(),
         };
         let value = super::frame(
             &frame,

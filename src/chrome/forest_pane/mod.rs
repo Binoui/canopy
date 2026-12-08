@@ -56,6 +56,8 @@ pub(super) enum Input {
     Escape,
     Toggle(View),
     Act { tree: Option<TreeId>, act: Act },
+    ContinueHere(TreeId),
+    ElsewherePage(crate::browser::VisitId),
     Undo(crate::browser::DeleteId),
 }
 impl Input {
@@ -74,6 +76,18 @@ impl Input {
                 act: Act::parse(m["act"].as_str().unwrap_or_default())
                     .context("Unknown tree action")?,
             },
+            Some("continue") => Self::ContinueHere(TreeId(
+                m["tree"]
+                    .as_str()
+                    .context("Missing tree for Continue here")?
+                    .parse()?,
+            )),
+            Some("elsewhere-page") => Self::ElsewherePage(
+                m["id"]
+                    .as_str()
+                    .context("Missing page for elsewhere open")?
+                    .parse()?,
+            ),
             Some("undo") => Self::Undo(
                 m["id"]
                     .as_str()
@@ -177,6 +191,21 @@ impl ForestPane {
                     }
                 });
         }
+        if let Input::ContinueHere(tree) = input {
+            if frame.forest.tree(tree).is_some() {
+                return Reply::Go(super::ChromeIntent::PlaceTree {
+                    tree,
+                    to: crate::browser::Move::Continue,
+                });
+            }
+            return Reply::Unchanged;
+        }
+        if let Input::ElsewherePage(id) = input {
+            if frame.forest.visit(id).is_some() {
+                return Reply::Go(super::ChromeIntent::Restore(id));
+            }
+            return Reply::Unchanged;
+        }
         if let Input::Undo(id) = input {
             return Reply::Act(super::ChromeIntent::UndoDelete(id));
         }
@@ -269,9 +298,11 @@ impl ForestPane {
                 )
             },
         );
+        let elsewhere = elsewhere_groups(frame);
         let value = json!({ "view": open.shown.view().name(), "query": open.shown.query(),
             "undo":open.undo.as_ref().map(|(id,text)|json!({"id":id.to_string(),"text":text,"label":"Undo"})),
             "count": count,
+            "elsewhere": elsewhere,
             "canopy": match &open.shown {Shown::Canopy(t)=>Some(t.value(frame,open.room)),_=>None},
             "history": match &mut open.shown { Shown::History(c) => Some(c.value(&frame.forest, index.as_ref().unwrap(), &*self.calendar)), _ => None } });
         if open.sent.as_ref() == Some(&value) {
@@ -280,6 +311,76 @@ impl ForestPane {
         open.sent = Some(value.clone());
         Reply::Show(value)
     }
+}
+
+fn elsewhere_groups(frame: &ChromeFrame) -> Vec<Value> {
+    use std::collections::BTreeMap;
+    let mut by_device: BTreeMap<crate::browser::DeviceId, Vec<&crate::forest::TreeSummary>> =
+        BTreeMap::new();
+    for tree in frame.forest.trees() {
+        if let Some(device) = tree.place.open_elsewhere() {
+            by_device.entry(device).or_default().push(tree);
+        }
+    }
+    if by_device.is_empty() {
+        return Vec::new();
+    }
+    let mut groups: Vec<_> = by_device
+        .into_iter()
+        .map(|(device, trees)| {
+            let info = frame.sync_devices.get(&device);
+            let name = info
+                .map_or("Another device", |d| d.name.as_str())
+                .to_owned();
+            let last_seen = info.and_then(|d| d.last_seen_ms);
+            (device, name, last_seen, trees)
+        })
+        .collect();
+    groups.sort_by(|a, b| {
+        b.2.unwrap_or(0)
+            .cmp(&a.2.unwrap_or(0))
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    groups
+        .into_iter()
+        .map(|(device, name, last_seen, trees)| {
+            let tree_values: Vec<Value> = trees
+                .into_iter()
+                .map(|tree| {
+                    let mut waiting_pages = Vec::new();
+                    let mut stack = vec![tree.id.root()];
+                    while let Some(id) = stack.pop() {
+                        if frame.forest.is_waiting(id) {
+                            if let Some(visit) = frame.forest.visit(id) {
+                                waiting_pages.push(json!({
+                                    "id": id.to_string(),
+                                    "title": visit.label(),
+                                }));
+                            }
+                        }
+                        stack.extend(frame.forest.children(id).iter().rev());
+                    }
+                    json!({
+                        "id": tree.id.root().to_string(),
+                        "title": tree.title,
+                        "pages": super::view::plural(tree.page_count, "page"),
+                        "waiting": tree.dot_count,
+                        "waitingPages": waiting_pages,
+                        "saved": matches!(tree.place, crate::browser::Place::Shelf { .. }),
+                        "menu": tree_card::menu(tree),
+                    })
+                })
+                .collect();
+            json!({
+                "device": device.to_string(),
+                "name": name,
+                "heading": format!("On {name}"),
+                "lastSeen": last_seen.map(super::view::ago),
+                "trees": tree_values,
+            })
+        })
+        .collect()
 }
 #[cfg(test)]
 mod tests {
@@ -354,6 +455,7 @@ mod tests {
             bookmarks: vec![],
             reading: None,
             files: vec![],
+            sync_devices: Default::default(),
         }
     }
     pub(super) fn value(reply: Reply) -> Value {
@@ -450,6 +552,51 @@ mod tests {
         assert!(matches!(
             p.input(Input::Toggle(View::Canopy), &f),
             Reply::Close
+        ));
+    }
+
+    #[test]
+    fn elsewhere_trees_group_by_device_and_continue_here_moves_tree() {
+        let mut f = fixture(2, 2);
+        let other = crate::browser::DeviceId(ulid::Ulid::new());
+        f.sync_devices.insert(
+            other,
+            crate::browser::ledger::SyncDeviceInfo {
+                id: other,
+                name: "Padman".into(),
+                kind: crate::browser::ledger::DeviceKind::Desktop,
+                last_seen_ms: Some(1_700_000_000_000),
+                retired: false,
+            },
+        );
+        let moved = f.forest.trees()[1].id;
+        change(&mut f, |states| {
+            let s = states.iter_mut().find(|s| s.root == moved).unwrap();
+            s.spot = Spot::Elsewhere { device: other };
+        });
+        let mut p = ForestPane::default();
+        let v = value(p.input(
+            Input::Open {
+                view: View::Canopy,
+                room: Room {
+                    width: 1196.,
+                    height: 600.,
+                },
+            },
+            &f,
+        ));
+        let groups = v["elsewhere"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["heading"], "On Padman");
+        assert_eq!(groups[0]["trees"][0]["id"], moved.root().to_string());
+
+        let reply = p.input(Input::ContinueHere(moved), &f);
+        assert!(matches!(
+            reply,
+            Reply::Go(super::super::ChromeIntent::PlaceTree {
+                tree,
+                to: crate::browser::Move::Continue,
+            }) if tree == moved
         ));
     }
 }
