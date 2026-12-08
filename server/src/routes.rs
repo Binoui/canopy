@@ -898,7 +898,6 @@ async fn get_streams(
             || !page.own.digests.is_empty()
             || page.more
             || page.key_epoch != initial.key_epoch
-            || page.own.head != initial.own.head
             || page.devices != initial.devices;
         if changed || !woke || Instant::now() >= deadline {
             return Ok(Json(page));
