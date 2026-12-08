@@ -1202,3 +1202,35 @@ fn legacy_snapshot_arrivals_are_remote() {
     assert!(!b.b.recent_pages(&forest, 20).unwrap().contains(&c));
     b.check();
 }
+
+/// A copy B and its still-active original A put the same branch away in the same millisecond,
+/// and A's later logical stamp wins. B's Undo is for B's own put-away, so A's mark stays.
+#[test]
+fn copy_undo_leaves_the_originals_put_away() {
+    let sim = Sim::new();
+    let mut a = sim.device("A", 0);
+    let r = a.commit_root("https://root.example/", "R");
+    let child = a.commit_child(r, "https://child.example/", "C").unwrap();
+    a.read(r);
+    a.push();
+    let mut b = a.clone_as("B");
+    sim.advance(1000);
+    assert!(b.put_away(child));
+    for i in 0..5 {
+        a.set_title(r, &format!("edit {i}"));
+    }
+    assert!(a.put_away(child));
+    a.push();
+    b.pull();
+    let (value, stamp) = b.row(&format!("p:{child}"), "settled").unwrap();
+    assert_eq!(stamp.device, a.id());
+    assert_eq!(value, sim.now().to_string(), "the same mark from both");
+    b.undo_put_away();
+    assert!(
+        b.page(child).unwrap().settled_at.is_some(),
+        "the original's put-away survives B's Undo"
+    );
+    full_exchange(&mut [&mut a, &mut b]);
+    assert!(a.page(child).unwrap().settled_at.is_some());
+    assert_converged(&[&a, &b]);
+}
