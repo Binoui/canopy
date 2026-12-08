@@ -246,7 +246,7 @@ pub enum Stow {
 /// Why the window's foreground holds a page. A command leaves that page's tree where it is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Held {
-    /// It is the page on screen.
+    /// The window rests on it: it is the page on screen, or the page the New tree tab covers.
     Shown,
     /// A load that has not committed is heading to it, or opening a page under it.
     Loading,
@@ -365,8 +365,8 @@ impl Browser {
             .find(|(_, page)| forest.tree_of(*page) == Some(tree));
         match holds {
             Some((Held::Shown, _)) => bail!(
-                "Canopy shows a page of the tree {id} now, and a command never changes the \
-                 page on screen."
+                "The Canopy window rests on the tree {id} now, and a command never changes \
+                 where it rests."
             ),
             Some((Held::Loading, _)) => bail!(
                 "Canopy is opening a page of the tree {id} now, and a command never changes \
@@ -2671,8 +2671,8 @@ mod tests {
             assert_eq!(
                 refusal(&mut b, t[0]),
                 format!(
-                    "Canopy shows a page of the tree {} now, and a command never changes the \
-                     page on screen.",
+                    "The Canopy window rests on the tree {} now, and a command never changes \
+                     where it rests.",
                     id(0)
                 )
             );

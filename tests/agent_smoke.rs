@@ -528,8 +528,8 @@ fn tabs(ui: &Ui) -> Vec<String> {
 
 fn shown_refusal(tree: VisitId) -> String {
     format!(
-        "Canopy shows a page of the tree {tree} now, and a command never changes the page on \
-         screen."
+        "The Canopy window rests on the tree {tree} now, and a command never changes where it \
+         rests."
     )
 }
 
@@ -662,6 +662,24 @@ fn putting_a_background_tree_away_leaves_the_screen_and_releases_its_pages() -> 
     f.shows("/slow-tree")?;
     assert_eq!(f.hits("/slow-tree"), 1);
     assert_eq!(tabs(&f.ui), [shown.to_string(), slow.to_string()]);
+    Ok(())
+}
+
+fn the_tree_under_the_new_tree_tab_is_not_put_away() -> Result<()> {
+    let f = Fixture::new()?;
+    let tree = f.root("/first")?;
+    f.click_switch(true)?;
+    common::key("ctrl+t")?;
+    common::wait("the New tree tab covers the page", || {
+        common::visible(&f.ui, "#new-tree-tab[aria-selected=true]")
+    })?;
+    for word in ["close", "save"] {
+        assert_eq!(
+            refusal(&f.ui, &[word, &tree.to_string()]),
+            shown_refusal(tree)
+        );
+    }
+    assert_eq!(tabs(&f.ui), [tree.to_string()]);
     Ok(())
 }
 
@@ -810,6 +828,10 @@ fn main() -> Result<()> {
         (
             "putting_a_background_tree_away_leaves_the_screen_and_releases_its_pages",
             putting_a_background_tree_away_leaves_the_screen_and_releases_its_pages,
+        ),
+        (
+            "the_tree_under_the_new_tree_tab_is_not_put_away",
+            the_tree_under_the_new_tree_tab_is_not_put_away,
         ),
         (
             "a_tree_with_a_page_playing_sound_is_not_put_away",

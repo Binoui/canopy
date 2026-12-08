@@ -2201,8 +2201,8 @@ mod tests {
             assert_eq!(
                 refusal(tabs.shown),
                 format!(
-                    "Canopy shows a page of the tree {} now, and a command never changes the \
-                     page on screen.",
+                    "The Canopy window rests on the tree {} now, and a command never changes \
+                     where it rests.",
                     tabs.shown
                 )
             );

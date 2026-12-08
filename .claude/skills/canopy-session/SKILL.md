@@ -169,7 +169,7 @@ $ canopy session save 01M9BJ4F6CCFTXK0HH2Z7Z942V
 
 Each refusal is one sentence, and nothing changes:
 
-- `Canopy shows a page of the tree TREE now, and a command never changes the page on screen.` The user is in that tree. Leave it open and say so.
+- `The Canopy window rests on the tree TREE now, and a command never changes where it rests.` The user is reading that tree, or has the New tree tab open over it. Leave it open and say so.
 - `Canopy is opening a page of the tree TREE now, ...` The user is on their way into that tree. Leave it open.
 - `Canopy is switching to or from a page of the tree TREE, so try again in a moment.` and `Canopy is switching pages, so try again in a moment.` The user is moving between pages. Wait a second and try once more.
 - `A page of the tree TREE is playing sound, and a command never stops what the user is listening to.` Leave the tree open. It can be put away once the sound has stopped.
