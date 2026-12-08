@@ -2335,8 +2335,9 @@ impl Pages {
     }
 
     /// Puts `tree` away for a command. Unlike `place_tree` it never lands, offers no Undo
-    /// and answers no form question. The page on screen, a pending load and a switch between
-    /// pages stay as they are, and a tree one of them touches is refused instead.
+    /// and answers no form question. The page on screen, a pending load, a switch between
+    /// pages and a page playing sound stay as they are, and a tree one of them touches is
+    /// refused instead.
     pub fn stow_tree(&self, tree: TreeId, to: crate::browser::Stow) -> Result<()> {
         let held = self.held()?;
         let moved = self.browser.borrow_mut().stow_tree(tree, to, &held)?;
@@ -2390,6 +2391,11 @@ impl Pages {
             .into_iter()
             .chain(loading.map(|visit| (Held::Loading, visit)))
             .chain(switching.map(|visit| (Held::Switching, visit)))
+            .chain(
+                self.playing_visits()
+                    .into_iter()
+                    .map(|visit| (Held::Playing, visit)),
+            )
             .collect())
     }
 

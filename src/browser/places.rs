@@ -252,6 +252,8 @@ pub enum Held {
     Loading,
     /// A switch between pages still shows it, or is bringing it to the screen.
     Switching,
+    /// It is playing sound the owner can hear, on screen or not.
+    Playing,
 }
 
 pub(crate) fn pin_after_drop(left: Option<bool>, right: Option<bool>, was: bool) -> bool {
@@ -373,6 +375,10 @@ impl Browser {
             Some((Held::Switching, _)) => bail!(
                 "Canopy is switching to or from a page of the tree {id}, so try again in a \
                  moment."
+            ),
+            Some((Held::Playing, _)) => bail!(
+                "A page of the tree {id} is playing sound, and a command never stops what \
+                 the user is listening to."
             ),
             None => {}
         }
@@ -2638,12 +2644,13 @@ mod tests {
     #[test]
     fn stow_refuses_a_tree_the_foreground_holds_or_another_device_has_open() {
         let mut b = browser();
-        let t = roots(&mut b, 5);
+        let t = roots(&mut b, 6);
         let id = |i: usize| t[i].root();
         let shown = page(&mut b, id(0));
         show(&b, shown);
         let loading = page(&mut b, id(1));
         let switching = page(&mut b, id(2));
+        let playing = page(&mut b, id(4));
         let other = DeviceId(ulid::Ulid::new());
         b.connection
             .execute(
@@ -2651,7 +2658,11 @@ mod tests {
                 params![id(3).to_string(), other.to_string()],
             )
             .unwrap();
-        let held = [(Held::Loading, loading), (Held::Switching, switching)];
+        let held = [
+            (Held::Loading, loading),
+            (Held::Switching, switching),
+            (Held::Playing, playing),
+        ];
         let unknown = TreeId(shown);
         let before = (b.tree_states().unwrap(), b.current_id().unwrap());
         for to in [Stow::History, Stow::Saved] {
@@ -2689,12 +2700,20 @@ mod tests {
                 )
             );
             assert_eq!(
+                refusal(&mut b, t[4]),
+                format!(
+                    "A page of the tree {} is playing sound, and a command never stops what \
+                     the user is listening to.",
+                    id(4)
+                )
+            );
+            assert_eq!(
                 refusal(&mut b, unknown),
                 format!("Canopy has no tree {shown}.")
             );
             assert_eq!((b.tree_states().unwrap(), b.current_id().unwrap()), before);
         }
-        assert!(b.stow_tree(t[4], Stow::History, &held).unwrap().is_some());
+        assert!(b.stow_tree(t[5], Stow::History, &held).unwrap().is_some());
     }
     #[test]
     fn a_saved_tree_open_on_another_device_stays_saved_and_is_not_closed_from_here() {

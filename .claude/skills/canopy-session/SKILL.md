@@ -172,6 +172,7 @@ Each refusal is one sentence, and nothing changes:
 - `Canopy shows a page of the tree TREE now, and a command never changes the page on screen.` The user is in that tree. Leave it open and say so.
 - `Canopy is opening a page of the tree TREE now, ...` The user is on their way into that tree. Leave it open.
 - `Canopy is switching to or from a page of the tree TREE, so try again in a moment.` and `Canopy is switching pages, so try again in a moment.` The user is moving between pages. Wait a second and try once more.
+- `A page of the tree TREE is playing sound, and a command never stops what the user is listening to.` Leave the tree open. It can be put away once the sound has stopped.
 - `The tree TREE is open on another device, so it cannot be put away from here.`
 - `ID is a page of the tree TREE, so pass that tree id.` You passed a page id. Use the tree id the sentence names.
 

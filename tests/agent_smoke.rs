@@ -65,6 +65,11 @@ impl Fixture {
                             "<form method=post action=/result><button id=send>Send</button></form>",
                         );
                     }
+                    if path == "/sound" {
+                        body.push_str(
+                            "<button id=tone onclick='const audio = new AudioContext(), tone = audio.createOscillator(), gain = audio.createGain(); gain.gain.value = 0.001; tone.connect(gain).connect(audio.destination); tone.start(); audio.resume()'>Play</button>",
+                        );
+                    }
                     let _ = write!(
                         stream,
                         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -660,6 +665,42 @@ fn putting_a_background_tree_away_leaves_the_screen_and_releases_its_pages() -> 
     Ok(())
 }
 
+fn a_tree_with_a_page_playing_sound_is_not_put_away() -> Result<()> {
+    let f = Fixture::new()?;
+    let sound = f.root("/sound")?;
+    let (x, y) = common::element_point(&f.ui, "tone")?;
+    common::click_at(x, y)?;
+    common::wait("WebKit reports the sound", || {
+        f.ui.pages.playing_visits().contains(&sound)
+    })?;
+    f.click_switch(true)?;
+    let shown = f.root("/shown")?;
+    common::wait("the page plays on while it is hidden", || {
+        f.ui.pages.hidden_visits().contains(&sound) && f.ui.pages.playing_visits().contains(&sound)
+    })?;
+    let all = [sound, shown].map(|tree| tree.to_string());
+    common::wait("two tabs", || tabs(&f.ui) == all)?;
+
+    let before = f.screen()?;
+    for word in ["close", "save"] {
+        assert_eq!(
+            refusal(&f.ui, &[word, &sound.to_string()]),
+            format!(
+                "A page of the tree {sound} is playing sound, and a command never stops what \
+                 the user is listening to."
+            )
+        );
+    }
+    common::pump(300);
+    assert_eq!(tabs(&f.ui), all, "the playing tree stays");
+    assert!(
+        f.ui.pages.playing_visits().contains(&sound),
+        "the sound goes on"
+    );
+    assert_eq!(f.screen()?, before);
+    Ok(())
+}
+
 fn a_form_question_stays_open_while_another_tree_is_put_away() -> Result<()> {
     let f = Fixture::new()?;
     let first = f.root("/first")?;
@@ -769,6 +810,10 @@ fn main() -> Result<()> {
         (
             "putting_a_background_tree_away_leaves_the_screen_and_releases_its_pages",
             putting_a_background_tree_away_leaves_the_screen_and_releases_its_pages,
+        ),
+        (
+            "a_tree_with_a_page_playing_sound_is_not_put_away",
+            a_tree_with_a_page_playing_sound_is_not_put_away,
         ),
         (
             "a_form_question_stays_open_while_another_tree_is_put_away",
