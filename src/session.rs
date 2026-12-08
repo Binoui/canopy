@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use crate::{
     browser::{PendingTarget, VisitId},
-    forest::{Dot, ForestProjection, TreeSummary},
+    forest::{stored_dot, Dot, ForestProjection, TreeSummary},
 };
 
 /// The window's state at one moment, gathered by the running Canopy.
@@ -44,7 +44,7 @@ pub fn describe(seen: &Seen) -> Value {
                 "shown": Some(tree.id) == shown_tree,
                 "waiting": tree.dot_count,
                 "last_page": tree.last_visit.to_string(),
-                "pages": pages(seen, tree),
+                "pages": pages(seen, tree, Closed::Hidden),
             })
         })
         .collect();
@@ -79,8 +79,17 @@ pub fn describe(seen: &Seen) -> Value {
     json!({ "shown": shown, "pending": pending, "tabs": tabs, "saved": saved })
 }
 
+/// Whether a listing includes the pages of closed branches. The session leaves them out, as
+/// the strip does. A tree listing includes them, marked "closed".
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum Closed {
+    Hidden,
+    Shown,
+}
+
 /// The tree's pages, parents before children and siblings oldest first, with their depth.
-fn pages(seen: &Seen, tree: &TreeSummary) -> Vec<Value> {
+/// Dismissed waiting pages are left out.
+pub(crate) fn pages(seen: &Seen, tree: &TreeSummary, closed: Closed) -> Vec<Value> {
     let forest = seen.forest;
     let mut pages = Vec::new();
     let mut stack = vec![(tree.id.root(), 0usize)];
@@ -89,7 +98,10 @@ fn pages(seen: &Seen, tree: &TreeSummary) -> Vec<Value> {
             continue;
         };
         let dot = forest.dot(id);
-        if forest.is_settled(id) || (visit.opened_at.is_none() && dot.is_none()) {
+        let settled = forest.is_settled(id);
+        if (settled && closed == Closed::Hidden)
+            || (visit.opened_at.is_none() && stored_dot(visit).is_none())
+        {
             continue;
         }
         let mut marks = Vec::new();
@@ -105,6 +117,9 @@ fn pages(seen: &Seen, tree: &TreeSummary) -> Vec<Value> {
                 marks.push("loaded");
             }
         }
+        if settled {
+            marks.push("closed");
+        }
         pages.push(json!({
             "id": id.to_string(),
             "parent": visit.parent.map(|p| p.to_string()),
@@ -118,16 +133,33 @@ fn pages(seen: &Seen, tree: &TreeSummary) -> Vec<Value> {
     pages
 }
 
+/// A page as one line of text: its title, then its address.
+pub(crate) fn line(page: &Value) -> String {
+    format!(
+        "{} — {}",
+        page["title"].as_str().unwrap_or(""),
+        page["url"].as_str().unwrap_or("")
+    )
+}
+
+/// The marks of a page, as the text forms print them after its line.
+pub(crate) fn marks(page: &Value) -> String {
+    let marks: Vec<&str> = page["marks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if marks.is_empty() {
+        String::new()
+    } else {
+        format!("  [{}]", marks.join(", "))
+    }
+}
+
 /// The session as text: the shown page, then each open tree with its pages indented.
 pub fn render(session: &Value) -> String {
     let mut out = String::new();
-    let line = |page: &Value| {
-        format!(
-            "{} — {}",
-            page["title"].as_str().unwrap_or(""),
-            page["url"].as_str().unwrap_or("")
-        )
-    };
     match &session["shown"] {
         Value::Null => out.push_str("Shown: nothing (New tree tab or start page)\n"),
         shown => {
@@ -165,17 +197,13 @@ pub fn render(session: &Value) -> String {
         );
         for page in pages {
             let depth = page["depth"].as_u64().unwrap_or(0) as usize;
-            let marks: Vec<&str> = page["marks"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect();
-            let _ = write!(out, "    {}{}", "  ".repeat(depth), line(page));
-            if !marks.is_empty() {
-                let _ = write!(out, "  [{}]", marks.join(", "));
-            }
-            out.push('\n');
+            let _ = writeln!(
+                out,
+                "    {}{}{}",
+                "  ".repeat(depth),
+                line(page),
+                marks(page)
+            );
         }
     }
     let saved = session["saved"].as_array().map_or(&[][..], Vec::as_slice);

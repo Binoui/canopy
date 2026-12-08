@@ -47,6 +47,26 @@ impl std::str::FromStr for VisitId {
     }
 }
 
+impl serde::Serialize for VisitId {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for VisitId {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(|_| {
+            serde::de::Error::invalid_value(serde::de::Unexpected::Str(&text), &"a page id")
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct TreeId(pub(crate) VisitId);
 
@@ -1404,6 +1424,18 @@ impl Browser {
         )?;
         let mut rows = statement.query([id])?;
         capture_from_row(rows.next()?.context("This saved text no longer exists.")?)
+    }
+
+    /// The saved text to read a page from: its newest page text, else its newest selection.
+    pub(crate) fn saved_text_id(&self, visit: VisitId) -> Result<Option<i64>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT id FROM captures WHERE visit_id=?1 ORDER BY kind='page' DESC, id DESC LIMIT 1",
+                [visit.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     pub fn captures(&self, visit: VisitId) -> Result<Vec<Capture>> {
