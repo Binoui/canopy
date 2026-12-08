@@ -3578,3 +3578,46 @@ fn own_digest_history_with_middle_cursor_and_concurrent_resend() {
         1
     );
 }
+
+#[test]
+fn store_open_records_schema_version_and_rejects_mismatched_databases() {
+    let dir = TempDir::new().unwrap();
+
+    let fresh_path = dir.path().join("fresh.sqlite3");
+    let _store = Store::open(&fresh_path).expect("fresh database must open");
+    let conn = Connection::open(&fresh_path).unwrap();
+    let version: i32 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, canopy_sync_server::store::SCHEMA_VERSION);
+    drop(conn);
+    drop(_store);
+    let _reopened = Store::open(&fresh_path).expect("reopening matching version must succeed");
+
+    let wrong_version_path = dir.path().join("wrong-version.sqlite3");
+    {
+        let c = Connection::open(&wrong_version_path).unwrap();
+        c.execute_batch("PRAGMA user_version = 99;").unwrap();
+    }
+    let err = Store::open(&wrong_version_path)
+        .err()
+        .expect("database with unknown schema version must be refused");
+    assert!(
+        err.to_string().contains("99"),
+        "error should report unexpected version, got: {err}"
+    );
+
+    let unversioned_path = dir.path().join("unversioned.sqlite3");
+    {
+        let c = Connection::open(&unversioned_path).unwrap();
+        c.execute_batch("CREATE TABLE accounts (id TEXT PRIMARY KEY);")
+            .unwrap();
+    }
+    let err = Store::open(&unversioned_path)
+        .err()
+        .expect("unversioned database with existing tables must be refused");
+    assert!(
+        err.to_string().contains("user_version=0"),
+        "error should report unversioned schema, got: {err}"
+    );
+}

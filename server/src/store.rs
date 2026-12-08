@@ -20,6 +20,7 @@ use crate::domain::{
 use crate::error::ApiError;
 use crate::SCHEMA;
 
+pub const SCHEMA_VERSION: i32 = 1;
 pub const RESET_TOKEN_TTL_SECS: i64 = 600;
 pub const RESET_CODE_TTL_SECS: i64 = 3600;
 pub const WIPED_SESSION_TTL_SECS: i64 = 90 * 24 * 3600;
@@ -121,7 +122,7 @@ impl Store {
                     })?;
             }
         }
-        let conn = Connection::open(path)
+        let mut conn = Connection::open(path)
             .with_context(|| format!("Failed to open SQLite database at {}", path.display()))?;
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
@@ -130,8 +131,44 @@ impl Store {
              PRAGMA busy_timeout = 5000;",
         )
         .context("Failed to configure SQLite pragmas")?;
-        conn.execute_batch(SCHEMA)
-            .context("Failed to initialize sync server schema")?;
+
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .context("Failed to start schema initialization transaction")?;
+        let user_version: i32 = tx
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .context("Failed to read SQLite schema version")?;
+        match user_version {
+            SCHEMA_VERSION => {}
+            0 => {
+                let table_count: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master
+                         WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .context("Failed to inspect existing SQLite tables")?;
+                if table_count > 0 {
+                    bail!(
+                        "Unsupported unversioned sync database at {} (found user_version=0 with {table_count} existing table(s), expected {SCHEMA_VERSION})",
+                        path.display()
+                    );
+                }
+                tx.execute_batch(SCHEMA)
+                    .context("Failed to initialize sync server schema")?;
+                tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
+                    .context("Failed to record sync server schema version")?;
+            }
+            other => {
+                bail!(
+                    "Unsupported sync database schema version at {} (found user_version={other}, expected {SCHEMA_VERSION})",
+                    path.display()
+                );
+            }
+        }
+        tx.commit()
+            .context("Failed to commit schema initialization transaction")?;
 
         crate::set_private_file_mode(path)?;
         let mut wal = path.as_os_str().to_os_string();
