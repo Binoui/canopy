@@ -323,10 +323,11 @@ fn stretch_raw(password: &[u8], salt: &[u8], m_kib: u32, t: u32, p: u32) -> Resu
     ensure!(p <= MAX_KDF_P, "Argon2id parallelism {p} exceeds limit");
     let argon_params = Params::new(m_kib, t, p, Some(32))
         .map_err(|err| anyhow!("Invalid Argon2id parameters: {err}"))?;
+    let mut blocks = Zeroizing::new(vec![argon2::Block::default(); argon_params.block_count()]);
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, argon_params);
     let mut out = Zeroizing::new([0u8; 32]);
     argon2
-        .hash_password_into(password, salt, &mut *out)
+        .hash_password_into_with_memory(password, salt, &mut *out, &mut blocks[..])
         .map_err(|err| anyhow!("Argon2id hashing failed: {err}"))?;
     Ok(Stretched(out))
 }
@@ -575,7 +576,52 @@ impl RecoverySecret {
 mod tests {
     use super::*;
     use data_encoding::HEXLOWER;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use ulid::Ulid;
+
+    struct ZeroizeSpyAlloc;
+
+    static BIG_FREED: AtomicUsize = AtomicUsize::new(0);
+    static BIG_FREED_NONZERO: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe impl GlobalAlloc for ZeroizeSpyAlloc {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // Match Argon2 block allocations (align >= Block) and ignore Vec<u8> buffers from parallel tests.
+            if layout.size() >= 32 * 1024 * 1024
+                && layout.align() >= std::mem::align_of::<argon2::Block>()
+            {
+                BIG_FREED.fetch_add(1, Ordering::SeqCst);
+                let slice = unsafe { std::slice::from_raw_parts(ptr, layout.size()) };
+                let nonzero = slice.iter().filter(|b| **b != 0).count();
+                BIG_FREED_NONZERO.fetch_add(nonzero, Ordering::SeqCst);
+            }
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static TEST_ALLOC: ZeroizeSpyAlloc = ZeroizeSpyAlloc;
+
+    #[test]
+    fn argon2_working_memory_is_zeroized_before_free() {
+        let before = BIG_FREED.load(Ordering::SeqCst);
+        let _ = stretch("hunter2-password", &KdfParams::default_with_salt([7; 16])).unwrap();
+        let after = BIG_FREED.load(Ordering::SeqCst);
+        let nonzero = BIG_FREED_NONZERO.load(Ordering::SeqCst);
+        assert!(
+            after > before,
+            "expected Argon2id to allocate and free its 64 MiB working buffer"
+        );
+        assert_eq!(
+            nonzero, 0,
+            "64 MiB Argon2 block memory freed with {nonzero} nonzero bytes"
+        );
+    }
 
     fn hex(s: &str) -> Vec<u8> {
         let compact: String = s.chars().filter(|c| !c.is_ascii_whitespace()).collect();
