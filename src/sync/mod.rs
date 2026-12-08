@@ -6,17 +6,22 @@ use url::Url;
 pub(crate) mod client;
 pub(crate) mod keys;
 pub(crate) mod secret_store;
+#[cfg(test)]
+mod tests;
 pub(crate) mod vault;
 pub(crate) mod worker;
 
-use crate::browser::ledger::OwnStream;
-pub use crate::browser::ledger::{Applied, DeviceKind, SyncDeviceInfo};
+pub use crate::browser::ledger::{Applied, DeviceKind, StreamHold, SyncDeviceInfo};
+use crate::browser::ledger::{Binding, OwnStream, VaultBinding};
 pub use crate::browser::DeviceId;
 use crate::browser::{Browser, TreeId};
 use crate::secret::Secret;
 pub use secret_store::FileSecret;
 #[cfg(feature = "desktop-profile")]
 pub use secret_store::KeyringSecret;
+
+const SNAPSHOT_BATCH_THRESHOLD: usize = 256;
+const SNAPSHOT_MIN_BYTES: usize = 1024 * 1024;
 
 /// Called from a worker thread when the store owner should `pump`.
 /// Must only schedule work on the store thread and return immediately.
@@ -181,13 +186,11 @@ pub enum Notice {
 pub struct Pass(());
 
 impl Pass {
-    #[allow(dead_code)]
     pub(crate) fn new() -> Self {
         Self(())
     }
 
     #[cfg(test)]
-    #[allow(dead_code)]
     pub(crate) fn for_test() -> Self {
         Self(())
     }
@@ -195,53 +198,77 @@ impl Pass {
 
 /// The sync handle. Lives beside `Browser` on the store thread.
 pub struct Sync {
-    #[allow(dead_code)]
     to_worker: mpsc::Sender<worker::Command>,
-    #[allow(dead_code)]
     from_worker: mpsc::Receiver<worker::Event>,
-    #[allow(dead_code)]
     state: RefCell<PumpState>,
-    #[allow(dead_code)]
-    threads: RefCell<Vec<std::thread::JoinHandle<()>>>,
+    handles: RefCell<Option<worker::Handles>>,
 }
 
-#[allow(dead_code)]
 struct PumpState {
     in_flight: Option<u64>,
-    last_local_write_ms: Option<i64>,
+    last_worker_status: Status,
     last_status: Option<Status>,
-    vault: crate::browser::ledger::VaultBinding,
+    vault: VaultBinding,
+    vault_loaded: bool,
     own: Option<OwnStream>,
+    digest_mismatch: bool,
+    awaiting_own_check: bool,
     reenrolling: bool,
+    reported_keyring_unavailable: bool,
     needs_initial_snapshot: bool,
     snapshot_all_rows: bool,
+    batch_ready: bool,
+    sent_initial_cursors: bool,
+    cursors_dirty: bool,
     batches_since_snapshot: usize,
     bytes_since_snapshot: usize,
     last_snapshot_bytes: usize,
+    last_pending_sent: Option<usize>,
+    held: std::collections::HashMap<DeviceId, StreamHold>,
+    apply_error: Option<String>,
+}
+
+impl Default for PumpState {
+    fn default() -> Self {
+        Self {
+            in_flight: None,
+            last_worker_status: Status::default(),
+            last_status: None,
+            vault: VaultBinding::Empty,
+            vault_loaded: false,
+            own: None,
+            digest_mismatch: false,
+            awaiting_own_check: false,
+            reenrolling: false,
+            reported_keyring_unavailable: false,
+            needs_initial_snapshot: false,
+            snapshot_all_rows: false,
+            batch_ready: false,
+            sent_initial_cursors: false,
+            cursors_dirty: false,
+            batches_since_snapshot: 0,
+            bytes_since_snapshot: 0,
+            last_snapshot_bytes: 0,
+            last_pending_sent: None,
+            held: std::collections::HashMap::new(),
+            apply_error: None,
+        }
+    }
 }
 
 impl Sync {
     pub fn start(start: Start) -> Self {
-        let _ = start;
-        let (to_worker, _rx) = mpsc::channel();
-        let (_tx, from_worker) = mpsc::channel();
+        Self::start_with_timings(start, worker::Timings::default())
+    }
+
+    pub(crate) fn start_with_timings(start: Start, timings: worker::Timings) -> Self {
+        let (to_worker, from_worker, handles) =
+            worker::spawn(start.device, start.secrets, start.wake, timings);
         Self {
             to_worker,
             from_worker,
-            state: RefCell::new(PumpState {
-                in_flight: None,
-                last_local_write_ms: None,
-                last_status: None,
-                vault: crate::browser::ledger::VaultBinding::Empty,
-                own: None,
-                reenrolling: false,
-                needs_initial_snapshot: false,
-                snapshot_all_rows: false,
-                batches_since_snapshot: 0,
-                bytes_since_snapshot: 0,
-                last_snapshot_bytes: 0,
-            }),
-            threads: RefCell::new(Vec::new()),
+            state: RefCell::new(PumpState::default()),
+            handles: RefCell::new(Some(handles)),
         }
     }
 
@@ -257,7 +284,340 @@ impl Sync {
         self.state.borrow().last_status.clone().unwrap_or_default()
     }
 
-    pub fn pump(&self, _browser: &mut Browser) -> Pump {
-        Pump::default()
+    pub fn pump(&self, browser: &mut Browser) -> Pump {
+        let pass = Pass::new();
+        let mut st = self.state.borrow_mut();
+
+        let mut received_items = Vec::new();
+        let mut latest_devices: Option<Vec<Device>> = None;
+        let mut notice_override: Option<Notice> = None;
+        let mut total_applied = Applied::default();
+        let mut any_applied = false;
+
+        while let Ok(event) = self.from_worker.try_recv() {
+            match event {
+                worker::Event::VaultLoaded(vault) => {
+                    st.vault = vault;
+                    st.vault_loaded = true;
+                    st.awaiting_own_check = matches!(vault, VaultBinding::Present(_));
+                    st.sent_initial_cursors = false;
+                }
+                worker::Event::SessionEstablished {
+                    bound_to,
+                    device,
+                    retired_devices,
+                    all_rows,
+                } => match browser.ledger_binding_state(&pass) {
+                    Ok(binding) => {
+                        let enrolled_res = if !binding.enrolled {
+                            browser.ledger_bind(&pass, &bound_to, device)
+                        } else if binding.device_id != device {
+                            let old = binding.device_id;
+                            let old_retired = retired_devices.contains(&old);
+                            let res = browser.ledger_reenroll_bound(
+                                &pass,
+                                Some(&bound_to),
+                                device,
+                                old_retired,
+                            );
+                            if res.is_ok() {
+                                notice_override = Some(Notice::NewDevice { previous: old });
+                                total_applied.forest_changed = true;
+                                any_applied = true;
+                            }
+                            res
+                        } else {
+                            Ok(())
+                        };
+                        if let Err(err) = enrolled_res {
+                            st.apply_error = Some(err.to_string());
+                        } else {
+                            st.apply_error = None;
+                            st.vault = VaultBinding::Present(device);
+                            st.vault_loaded = true;
+                            st.own = None;
+                            st.digest_mismatch = false;
+                            st.awaiting_own_check = false;
+                            st.reenrolling = false;
+                            st.reported_keyring_unavailable = false;
+                            st.in_flight = None;
+                            st.needs_initial_snapshot = true;
+                            st.snapshot_all_rows = all_rows;
+                            st.batches_since_snapshot = 0;
+                            st.bytes_since_snapshot = 0;
+                            st.cursors_dirty = true;
+                            st.sent_initial_cursors = false;
+                        }
+                    }
+                    Err(err) => st.apply_error = Some(err.to_string()),
+                },
+                worker::Event::SignedOut => {
+                    st.vault = VaultBinding::Empty;
+                    st.own = None;
+                    st.digest_mismatch = false;
+                    st.awaiting_own_check = false;
+                    st.reenrolling = false;
+                    st.in_flight = None;
+                    st.needs_initial_snapshot = false;
+                    st.snapshot_all_rows = false;
+                    st.batch_ready = false;
+                    st.sent_initial_cursors = false;
+                    st.cursors_dirty = false;
+                    st.held.clear();
+                    st.apply_error = None;
+                }
+                worker::Event::Acked {
+                    seq,
+                    bytes,
+                    is_snapshot,
+                } => {
+                    if let Err(err) = browser.ledger_acked(&pass, seq) {
+                        st.apply_error = Some(err.to_string());
+                    } else {
+                        if st.in_flight == Some(seq) {
+                            st.in_flight = None;
+                        }
+                        if is_snapshot {
+                            st.last_snapshot_bytes = bytes;
+                            st.batches_since_snapshot = 0;
+                            st.bytes_since_snapshot = 0;
+                        } else {
+                            st.batches_since_snapshot += 1;
+                            st.bytes_since_snapshot += bytes;
+                        }
+                        st.cursors_dirty = true;
+                    }
+                }
+                worker::Event::UploadFailed => {
+                    st.in_flight = None;
+                }
+                worker::Event::Received(items) => {
+                    received_items.extend(items);
+                }
+                worker::Event::Devices(devices) => {
+                    latest_devices = Some(devices);
+                }
+                worker::Event::OwnStream {
+                    own,
+                    digest_mismatch,
+                } => {
+                    st.own = Some(own);
+                    st.digest_mismatch |= digest_mismatch;
+                    st.awaiting_own_check = false;
+                }
+                worker::Event::DebounceReady => {
+                    st.batch_ready = true;
+                }
+                worker::Event::Status(status) => {
+                    st.last_worker_status = status;
+                }
+            }
+        }
+
+        if let Some(devices) = latest_devices {
+            let infos: Vec<SyncDeviceInfo> = devices
+                .iter()
+                .map(|d| SyncDeviceInfo {
+                    id: d.id,
+                    name: d.name.clone(),
+                    kind: d.kind,
+                    last_seen_ms: d.last_seen_ms,
+                    retired: d.retired,
+                })
+                .collect();
+            if let Err(err) = browser.ledger_sync_devices(&pass, &infos) {
+                st.apply_error = Some(err.to_string());
+            }
+            let retired: Vec<DeviceId> =
+                devices.iter().filter(|d| d.retired).map(|d| d.id).collect();
+            if !retired.is_empty() {
+                match browser.ledger_retired(&pass, &retired) {
+                    Ok(applied) => {
+                        if merge_applied(&mut total_applied, applied) {
+                            any_applied = true;
+                            st.batch_ready = true;
+                        }
+                    }
+                    Err(err) => st.apply_error = Some(err.to_string()),
+                }
+            }
+        }
+
+        if !received_items.is_empty() {
+            match browser.ledger_apply(&pass, received_items) {
+                Ok(applied) => {
+                    st.apply_error = None;
+                    st.held = applied.held.clone();
+                    if !applied.cut.is_empty() && notice_override.is_none() {
+                        if let Ok(me) = browser.ledger_device_id() {
+                            notice_override = Some(Notice::MoveUndone {
+                                other: me,
+                                trees: applied.cut.clone(),
+                            });
+                        }
+                    }
+                    if merge_applied(&mut total_applied, applied) {
+                        any_applied = true;
+                    }
+                }
+                Err(err) => {
+                    st.apply_error = Some(err.to_string());
+                }
+            }
+            st.cursors_dirty = true;
+        }
+
+        if st.vault_loaded {
+            match browser.ledger_check_binding(&pass, st.vault, st.own.as_ref(), st.digest_mismatch)
+            {
+                Ok(Binding::Unbound) => {}
+                Ok(Binding::Reenroll { rebind, old }) => {
+                    if !st.reenrolling {
+                        st.reenrolling = true;
+                        st.in_flight = None;
+                        let _ = self
+                            .to_worker
+                            .send(worker::Command::Reenroll { rebind, old });
+                    }
+                }
+                Ok(Binding::Ok) => {
+                    if matches!(st.vault, VaultBinding::Unavailable)
+                        && st.last_worker_status.account.is_none()
+                    {
+                        if !st.reported_keyring_unavailable {
+                            st.reported_keyring_unavailable = true;
+                            let _ = self
+                                .to_worker
+                                .send(worker::Command::KeyringUnavailableEnrolled);
+                        }
+                    } else if !st.reenrolling {
+                        if !st.awaiting_own_check && st.in_flight.is_none() {
+                            match browser.ledger_unacked(&pass) {
+                                Ok(unacked) if !unacked.is_empty() => {
+                                    let first = unacked.into_iter().next().unwrap();
+                                    st.in_flight = Some(first.seq);
+                                    let _ = self.to_worker.send(worker::Command::Upload(first));
+                                }
+                                Ok(_) => {
+                                    let should_snapshot = st.needs_initial_snapshot
+                                        || st.batches_since_snapshot >= SNAPSHOT_BATCH_THRESHOLD
+                                        || st.bytes_since_snapshot
+                                            >= st.last_snapshot_bytes.max(SNAPSHOT_MIN_BYTES);
+                                    if should_snapshot {
+                                        match browser
+                                            .ledger_take_snapshot(&pass, st.snapshot_all_rows)
+                                        {
+                                            Ok(snap) => {
+                                                st.needs_initial_snapshot = false;
+                                                st.snapshot_all_rows = false;
+                                                st.in_flight = Some(snap.seq);
+                                                let _ = self
+                                                    .to_worker
+                                                    .send(worker::Command::Upload(snap));
+                                            }
+                                            Err(err) => st.apply_error = Some(err.to_string()),
+                                        }
+                                    } else if st.batch_ready {
+                                        st.batch_ready = false;
+                                        match browser.ledger_take_batch(&pass) {
+                                            Ok(Some(batch)) => {
+                                                st.in_flight = Some(batch.seq);
+                                                let _ = self
+                                                    .to_worker
+                                                    .send(worker::Command::Upload(batch));
+                                            }
+                                            Ok(None) => {}
+                                            Err(err) => st.apply_error = Some(err.to_string()),
+                                        }
+                                    }
+                                }
+                                Err(err) => st.apply_error = Some(err.to_string()),
+                            }
+                        }
+
+                        if st.cursors_dirty || !st.sent_initial_cursors {
+                            if let (Ok(binding), Ok(peers)) = (
+                                browser.ledger_binding_state(&pass),
+                                browser.ledger_cursors(&pass),
+                            ) {
+                                let _ = self.to_worker.send(worker::Command::Cursors {
+                                    own: Some((binding.device_id, binding.acked_seq)),
+                                    peers,
+                                });
+                                st.cursors_dirty = false;
+                                st.sent_initial_cursors = true;
+                            }
+                        }
+                    }
+                }
+                Err(err) => st.apply_error = Some(err.to_string()),
+            }
+        }
+
+        let pending = browser.ledger_pending_count(&pass).unwrap_or(0);
+        if st.last_pending_sent != Some(pending) {
+            st.last_pending_sent = Some(pending);
+            let _ = self.to_worker.send(worker::Command::PendingCount(pending));
+        }
+
+        let mut status = st.last_worker_status.clone();
+        if let State::Offline { since_ms, .. } = status.state {
+            status.state = State::Offline { since_ms, pending };
+        }
+        if let Some(msg) = &st.apply_error {
+            status.state = State::Failed {
+                message: msg.clone(),
+            };
+        } else if st
+            .held
+            .values()
+            .any(|h| matches!(h, StreamHold::NeedsUpdate { .. }))
+        {
+            status.state = State::NeedsUpdate;
+        } else if let Some((&device, &StreamHold::ClockAhead { ahead_ms })) = st
+            .held
+            .iter()
+            .find(|(_, h)| matches!(h, StreamHold::ClockAhead { .. }))
+        {
+            status.state = State::ClockAhead { device, ahead_ms };
+        }
+        if let Some(notice) = notice_override {
+            status.notice = Some(notice);
+        }
+
+        let status_out = if st.last_status.as_ref() != Some(&status) {
+            st.last_status = Some(status.clone());
+            Some(status)
+        } else {
+            None
+        };
+
+        Pump {
+            applied: any_applied.then_some(total_applied),
+            status: status_out,
+        }
     }
+}
+
+impl Drop for Sync {
+    fn drop(&mut self) {
+        if let Some(handles) = self.handles.borrow_mut().take() {
+            handles.stop_puller();
+            let _ = self.to_worker.send(worker::Command::Shutdown);
+            let _ = handles.pusher.join();
+        }
+    }
+}
+
+fn merge_applied(dst: &mut Applied, src: Applied) -> bool {
+    let changed = src.forest_changed
+        || !src.removed.is_empty()
+        || !src.left_here.is_empty()
+        || !src.cut.is_empty();
+    dst.removed.extend(src.removed);
+    dst.left_here.extend(src.left_here);
+    dst.cut.extend(src.cut);
+    dst.forest_changed |= src.forest_changed;
+    dst.held.extend(src.held);
+    changed
 }

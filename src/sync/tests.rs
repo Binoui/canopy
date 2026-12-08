@@ -1,0 +1,545 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use canopy_sync_server::config::{Config, ConfigFile, ServerHashParams, SignupMode};
+use canopy_sync_server::crypto::ServerSecret;
+use canopy_sync_server::routes::AppState;
+use canopy_sync_server::store::Store;
+use url::Url;
+
+use crate::browser::{
+    Browser, Move, Navigation, NavigationTarget, Place, Slot, SourceContext, TreeId, Visibility,
+    VisitId,
+};
+use crate::forest::ForestProjection;
+use crate::secret::Secret;
+
+use super::worker::Timings;
+use super::{
+    DeviceKind, DeviceLabel, FileSecret, Notice, PasswordReason, Request, Start, State, Sync,
+};
+
+fn fast_timings() -> Timings {
+    Timings {
+        debounce: Duration::from_millis(40),
+        periodic_wake: Duration::from_secs(60),
+        poll_wait_secs: 2,
+        initial_backoff: Duration::from_millis(100),
+        max_backoff: Duration::from_secs(2),
+    }
+}
+
+struct TestServer {
+    url: Url,
+    store: Store,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+    _dir: tempfile::TempDir,
+}
+
+impl TestServer {
+    fn start(signup: SignupMode) -> Self {
+        let dir = tempfile::tempdir().expect("server tempdir");
+        let file = ConfigFile {
+            signup,
+            ..Default::default()
+        };
+        let mut config = Config::from_parts(dir.path().to_path_buf(), file);
+        // Fast server-side auth_key hashing for test speed; client Argon2id still runs at full params.
+        config.server_hash = ServerHashParams {
+            m_kib: 256,
+            t: 1,
+            p: 1,
+        };
+
+        let store = Store::open(&dir.path().join("sync.sqlite3")).expect("open server store");
+        let secret =
+            ServerSecret::load_or_create(&dir.path().join("server.secret")).expect("server secret");
+        let state = AppState::new(config, store.clone(), secret).expect("app state");
+
+        let (addr_tx, addr_rx) = std::sync::mpsc::channel();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let handle = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("tokio runtime");
+            rt.block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("bind");
+                let addr = listener.local_addr().expect("local addr");
+                let _ = addr_tx.send(addr);
+                let _ = canopy_sync_server::serve(listener, state, async {
+                    let _ = stop_rx.await;
+                })
+                .await;
+            });
+        });
+
+        let addr = addr_rx.recv().expect("server address");
+        let url = Url::parse(&format!("http://{addr}")).expect("server url");
+        Self {
+            url,
+            store,
+            shutdown: Some(stop_tx),
+            handle: Some(handle),
+            _dir: dir,
+        }
+    }
+
+    fn create_invite(&self) -> String {
+        self.store
+            .create_invites(1)
+            .expect("invite")
+            .into_iter()
+            .next()
+            .unwrap()
+    }
+
+    fn stream_head(&self, device: super::DeviceId) -> u64 {
+        let accounts = self.store.list_accounts().expect("list accounts");
+        assert_eq!(accounts.len(), 1);
+        let conn = rusqlite::Connection::open(self._dir.path().join("sync.sqlite3")).unwrap();
+        let head: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM items WHERE device_id = ?1",
+                [device.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        head as u64
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+struct Profile {
+    browser: Browser,
+    sync: Sync,
+    woken: Arc<AtomicBool>,
+    nav: Navigation,
+    notices: Vec<Notice>,
+}
+
+impl Profile {
+    fn open(dir: PathBuf, name: &str) -> Self {
+        std::fs::create_dir_all(&dir).unwrap();
+        let browser = Browser::open(&dir.join("forest.sqlite3")).expect("open browser");
+        let woken = Arc::new(AtomicBool::new(false));
+        let w = Arc::clone(&woken);
+        let sync = Sync::start_with_timings(
+            Start {
+                device: DeviceLabel {
+                    name: name.to_owned(),
+                    kind: DeviceKind::Desktop,
+                },
+                secrets: Box::new(FileSecret::for_data_dir(&dir)),
+                wake: Arc::new(move || {
+                    w.store(true, Ordering::SeqCst);
+                }),
+            },
+            fast_timings(),
+        );
+        Self {
+            browser,
+            sync,
+            woken,
+            nav: Navigation::default(),
+            notices: Vec::new(),
+        }
+    }
+
+    fn pump_once(&mut self) -> bool {
+        self.woken.store(false, Ordering::SeqCst);
+        let p = self.sync.pump(&mut self.browser);
+        if let Some(status) = &p.status {
+            if let Some(notice) = &status.notice {
+                self.notices.push(notice.clone());
+            }
+        }
+        p.applied.is_some() || p.status.is_some()
+    }
+
+    fn forest(&self) -> ForestProjection {
+        ForestProjection::from_snapshot(
+            self.browser.snapshot().unwrap(),
+            self.browser.tree_states().unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn commit_root(&mut self, url: &str, title: &str) -> VisitId {
+        let u = Url::parse(url).unwrap();
+        self.browser
+            .navigate(&mut self.nav, u.clone(), NavigationTarget::Root)
+            .unwrap();
+        let ticket = self.nav.pending_ticket().unwrap();
+        self.nav.started(ticket);
+        assert!(self
+            .browser
+            .commit_load(&mut self.nav, ticket, u, Visibility::Selected)
+            .unwrap());
+        let id = self.nav.current.as_ref().unwrap().visit;
+        self.browser.rename_tree(TreeId(id), title).unwrap();
+        self.sync.poke();
+        id
+    }
+
+    fn queue_child(&mut self, parent: VisitId, url: &str, label: &str) -> VisitId {
+        let u = Url::parse(url).unwrap();
+        let parent_url = self.browser.visit(parent).unwrap().url;
+        let child = self
+            .browser
+            .queue_link(
+                parent,
+                u,
+                SourceContext {
+                    page_url: parent_url,
+                    citation_url: None,
+                    link_text: label.to_owned(),
+                    excerpt: String::new(),
+                },
+            )
+            .unwrap();
+        self.sync.poke();
+        child
+    }
+
+    fn open_queued_page(&mut self, visit: VisitId) {
+        let u = self.browser.restore(&mut self.nav, visit).unwrap();
+        let ticket = self.nav.pending_ticket().unwrap();
+        self.nav.started(ticket);
+        assert!(self
+            .browser
+            .commit_load(&mut self.nav, ticket, u, Visibility::Selected)
+            .unwrap());
+        self.sync.poke();
+    }
+}
+
+fn wait_until(
+    profiles: &mut [&mut Profile],
+    timeout: Duration,
+    mut pred: impl FnMut(&[&Profile]) -> bool,
+) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        for p in profiles.iter_mut() {
+            p.pump_once();
+        }
+        let refs: Vec<&Profile> = profiles.iter().map(|p| &**p).collect();
+        if pred(&refs) {
+            return;
+        }
+        if Instant::now() >= deadline {
+            let states: Vec<_> = profiles
+                .iter()
+                .map(|p| format!("{:?}", p.sync.status().state))
+                .collect();
+            panic!("Timed out waiting for sync condition; states = {states:?}");
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn two_profiles_sync_and_binding_cases() {
+    let server = TestServer::start(SignupMode::Invite);
+    let invite = server.create_invite();
+    let root = tempfile::tempdir().unwrap();
+
+    let dir_a = root.path().join("profile-a");
+    let dir_b = root.path().join("profile-b");
+    let mut a = Profile::open(dir_a.clone(), "Profile A");
+    let mut b = Profile::open(dir_b.clone(), "Profile B");
+
+    // Sign up on A (with invite code) and wait until up to date.
+    a.sync.request(Request::SignUp {
+        server: server.url.clone(),
+        email: "alice@example.com".to_owned(),
+        password: Secret::new("correct-horse-battery-staple".to_owned()),
+        invite: Some(invite),
+    });
+    wait_until(&mut [&mut a], Duration::from_secs(15), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+
+    // A opens a tab with a waiting child, plus a saved tree, plus a tree to delete later.
+    let tab_a = a.commit_root("https://rust-lang.example/async", "Rust Async");
+    let waiting = a.queue_child(tab_a, "https://rust-lang.example/futures", "Futures");
+    let saved_root = a.commit_root("https://bonsai.example/repot", "Bonsai");
+    a.browser
+        .place_tree(TreeId(saved_root), Move::Shelf(Slot::End))
+        .unwrap();
+    let doom_root = a.commit_root("https://temp.example/delete-me", "Temporary");
+    a.sync.poke();
+
+    // Sign in on B.
+    b.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "alice@example.com".to_owned(),
+        password: Secret::new("correct-horse-battery-staple".to_owned()),
+    });
+
+    let dev_a = a.browser.ledger_device_id().unwrap();
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(15), |ps| {
+        let fb = ps[1].forest();
+        fb.tree(TreeId(tab_a))
+            .is_some_and(|t| t.place == Place::Elsewhere { device: dev_a } && t.dot_count == 1)
+            && fb.tree(TreeId(saved_root)).is_some()
+            && fb.tree(TreeId(doom_root)).is_some()
+            && ps[1]
+                .browser
+                .sync_devices()
+                .unwrap()
+                .iter()
+                .any(|d| d.id == dev_a && d.name == "Profile A")
+    });
+
+    // B reads A's waiting page without moving the tree -> A's dot clears, tree stays on A.
+    b.open_queued_page(waiting);
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(10), |ps| {
+        let fa = ps[0].forest();
+        let fb = ps[1].forest();
+        fa.tree(TreeId(tab_a))
+            .is_some_and(|t| t.place.is_tab() && t.dot_count == 0)
+            && fb
+                .tree(TreeId(tab_a))
+                .is_some_and(|t| t.place == Place::Elsewhere { device: dev_a } && t.dot_count == 0)
+    });
+
+    // B presses Continue here -> moves to B's tabs and A shows it in "On B".
+    let dev_b = b.browser.ledger_device_id().unwrap();
+    b.browser.place_tree(TreeId(tab_a), Move::Continue).unwrap();
+    b.sync.poke();
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(10), |ps| {
+        let fa = ps[0].forest();
+        let fb = ps[1].forest();
+        fb.tree(TreeId(tab_a)).is_some_and(|t| t.place.is_tab())
+            && fa
+                .tree(TreeId(tab_a))
+                .is_some_and(|t| t.place == Place::Elsewhere { device: dev_b })
+    });
+
+    // B opens the saved tree -> tab on B, stays on A's shelf marked "open on B".
+    b.browser
+        .place_tree(TreeId(saved_root), Move::Open)
+        .unwrap();
+    b.sync.poke();
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(10), |ps| {
+        let fa = ps[0].forest();
+        let fb = ps[1].forest();
+        fb.tree(TreeId(saved_root))
+            .is_some_and(|t| t.place.is_tab())
+            && fa.tree(TreeId(saved_root)).is_some_and(|t| {
+                matches!(
+                    t.place,
+                    Place::Shelf {
+                        open_on: Some(d),
+                        ..
+                    } if d == dev_b
+                )
+            })
+    });
+
+    // A deletes doom_root -> removed on B.
+    assert!(a.browser.delete_branch(doom_root).unwrap().is_some());
+    a.sync.poke();
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(10), |ps| {
+        ps[1].forest().tree(TreeId(doom_root)).is_none()
+    });
+
+    // ---- Installation binding 1: copy A's data dir to profile C ----
+    // First give A a local tab and let it sync cleanly.
+    let a_owned_tab = a.commit_root("https://stay-on-a.example/", "Stay on A");
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(10), |ps| {
+        ps[1].forest().tree(TreeId(a_owned_tab)).is_some()
+            && ps[0]
+                .browser
+                .ledger_pending_count(&super::Pass::for_test())
+                .unwrap()
+                == 0
+    });
+
+    let a_head_before_c = server.stream_head(dev_a);
+    let dir_c = root.path().join("profile-c");
+    std::fs::create_dir_all(&dir_c).unwrap();
+    for entry in std::fs::read_dir(&dir_a).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            std::fs::copy(entry.path(), dir_c.join(entry.file_name())).unwrap();
+        }
+    }
+
+    let mut c = Profile::open(dir_c.clone(), "Profile C");
+    wait_until(&mut [&mut c], Duration::from_secs(5), |ps| {
+        matches!(
+            ps[0].sync.status().state,
+            State::NeedsPassword {
+                reason: PasswordReason::CopiedProfile
+            }
+        )
+    });
+
+    c.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "alice@example.com".to_owned(),
+        password: Secret::new("correct-horse-battery-staple".to_owned()),
+    });
+    wait_until(
+        &mut [&mut a, &mut b, &mut c],
+        Duration::from_secs(15),
+        |ps| {
+            matches!(ps[2].sync.status().state, State::UpToDate { .. })
+                && ps[2].browser.ledger_device_id().unwrap() != dev_a
+                && ps[2]
+                    .forest()
+                    .tree(TreeId(a_owned_tab))
+                    .is_some_and(|t| t.place == Place::Elsewhere { device: dev_a })
+        },
+    );
+    let dev_c = c.browser.ledger_device_id().unwrap();
+    assert_ne!(dev_c, dev_a);
+    assert!(
+        c.notices
+            .iter()
+            .any(|n| *n == Notice::NewDevice { previous: dev_a }),
+        "C should report Notice::NewDevice"
+    );
+    assert_eq!(
+        server.stream_head(dev_a),
+        a_head_before_c,
+        "A's stream on the server must stay untouched by C"
+    );
+
+    // ---- Installation binding 2: restore A's database from a backup ----
+    // Back up A's forest.sqlite3 safely via SQLite VACUUM INTO before A makes one more batch.
+    let backup_path = root.path().join("a-backup.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(dir_a.join("forest.sqlite3")).unwrap();
+        conn.execute("VACUUM INTO ?1", [backup_path.to_str().unwrap()])
+            .expect("backup A's forest");
+    }
+
+    let lost_root = a.commit_root("https://lost-batch.example/recovered", "Lost Batch");
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(10), |ps| {
+        ps[1].forest().tree(TreeId(lost_root)).is_some()
+            && ps[0]
+                .browser
+                .ledger_pending_count(&super::Pass::for_test())
+                .unwrap()
+                == 0
+    });
+    assert!(server.stream_head(dev_a) > a_head_before_c);
+
+    // Stop A, restore the older backup into A's data dir (keeping A's vault), restart A.
+    drop(a);
+    let _ = std::fs::remove_file(dir_a.join("forest.sqlite3-wal"));
+    let _ = std::fs::remove_file(dir_a.join("forest.sqlite3-shm"));
+    std::fs::copy(&backup_path, dir_a.join("forest.sqlite3")).unwrap();
+
+    let mut a_restored = Profile::open(dir_a.clone(), "Profile A");
+    wait_until(
+        &mut [&mut a_restored, &mut b, &mut c],
+        Duration::from_secs(15),
+        |ps| {
+            let new_id = ps[0].browser.ledger_device_id().unwrap();
+            let fa = ps[0].forest();
+            new_id != dev_a
+                && fa
+                    .tree(TreeId(a_owned_tab))
+                    .is_some_and(|t| t.place.is_tab())
+                && fa.tree(TreeId(lost_root)).is_some()
+        },
+    );
+    assert!(
+        a_restored
+            .notices
+            .iter()
+            .any(|n| *n == Notice::NewDevice { previous: dev_a }),
+        "Restored A should report Notice::NewDevice"
+    );
+
+    // ---- Device removal (401 -> State::Removed) and SignOut ----
+    a_restored.sync.request(Request::RemoveDevice(dev_b));
+    wait_until(
+        &mut [&mut a_restored, &mut b],
+        Duration::from_secs(10),
+        |ps| ps[1].sync.status().state == State::Removed,
+    );
+    assert!(
+        b.forest().tree(TreeId(tab_a)).is_some(),
+        "Removed device keeps its local forest"
+    );
+
+    a_restored.sync.request(Request::SignOut);
+    wait_until(&mut [&mut a_restored], Duration::from_secs(10), |ps| {
+        ps[0].sync.status().state == State::Off
+    });
+    assert!(a_restored.notices.contains(&Notice::SignedOut));
+    assert!(
+        a_restored.forest().tree(TreeId(a_owned_tab)).is_some(),
+        "Sign-out keeps local forest and tabs"
+    );
+
+    // Signing back in after sign-out enrolls a new device and keeps its tabs.
+    let before_relogin = a_restored.browser.ledger_device_id().unwrap();
+    a_restored.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "alice@example.com".to_owned(),
+        password: Secret::new("correct-horse-battery-staple".to_owned()),
+    });
+    wait_until(&mut [&mut a_restored], Duration::from_secs(15), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+            && ps[0].browser.ledger_device_id().unwrap() != before_relogin
+    });
+    assert!(
+        a_restored
+            .forest()
+            .tree(TreeId(a_owned_tab))
+            .is_some_and(|t| t.place.is_tab()),
+        "Re-signing in after sign-out must keep tabs"
+    );
+}
+
+#[test]
+fn unreachable_server_reports_offline_and_keeps_pending_rows() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir_a = root.path().join("offline-a");
+    let mut a = Profile::open(dir_a.clone(), "Offline A");
+
+    a.sync.request(Request::SignUp {
+        server: server.url.clone(),
+        email: "offline@example.com".to_owned(),
+        password: Secret::new("offline-passphrase-123".to_owned()),
+        invite: None,
+    });
+    wait_until(&mut [&mut a], Duration::from_secs(15), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+
+    // Shut down the server and write a local tab while offline.
+    drop(server);
+    let tab = a.commit_root("https://offline.example/", "Offline Tab");
+    wait_until(
+        &mut [&mut a],
+        Duration::from_secs(10),
+        |ps| matches!(ps[0].sync.status().state, State::Offline { pending, .. } if pending > 0),
+    );
+    assert!(a.forest().tree(TreeId(tab)).is_some());
+}

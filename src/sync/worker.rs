@@ -1,9 +1,48 @@
-#![allow(dead_code)]
+use std::collections::{HashMap, HashSet};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::browser::ledger::{Incoming, Outgoing, OwnStream, VaultBinding};
+use canopy_sync_wire::{
+    DeviceHello, DeviceView, KdfInfo, Rebind, SignIn, SignUp, KDF_ALG_ARGON2ID, KIND_BATCH,
+    KIND_SNAPSHOT,
+};
+use data_encoding::BASE64URL_NOPAD;
+use zeroize::Zeroizing;
+
+use crate::browser::ledger::{Incoming, OutKind, Outgoing, OwnStream, VaultBinding};
 use crate::browser::DeviceId;
 
-use super::{Account, Request, Status};
+use super::client::{Client, ClientError, PutStatus};
+use super::keys::{
+    self, AccountId, AccountKey, DeviceKey, DigestKey, Envelope, ItemKind, KdfParams, Position,
+    SealedDeviceMeta, StreamKey, WrappedKey,
+};
+use super::vault::{SessionToken, VaultBlob, VAULT_VERSION};
+use super::{
+    Account, Device, DeviceKind, DeviceLabel, Notice, PasswordReason, Request, SecretError,
+    SecretStore, State, Status, Waker,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Timings {
+    pub debounce: Duration,
+    pub periodic_wake: Duration,
+    pub poll_wait_secs: u64,
+    pub initial_backoff: Duration,
+    pub max_backoff: Duration,
+}
+
+impl Default for Timings {
+    fn default() -> Self {
+        Self {
+            debounce: Duration::from_secs(1),
+            periodic_wake: Duration::from_secs(60),
+            poll_wait_secs: 25,
+            initial_backoff: Duration::from_secs(2),
+            max_backoff: Duration::from_secs(300),
+        }
+    }
+}
 
 pub(super) enum Command {
     Account(Request),
@@ -15,31 +54,1701 @@ pub(super) enum Command {
     },
     Reenroll {
         rebind: bool,
+        old: DeviceId,
     },
+    KeyringUnavailableEnrolled,
     PendingCount(usize),
-    WakeAfterMs(u64),
+    PullerDevices(Vec<Device>),
+    PullerHealthy,
+    PullerOffline(String),
+    PullerUnauthorized,
+    PullerStaleEpoch,
     Shutdown,
 }
 
 pub(super) enum Event {
     VaultLoaded(VaultBinding),
     Received(Vec<Incoming>),
-    Acked(u64),
-    Enrolled {
+    Acked {
+        seq: u64,
+        bytes: usize,
+        is_snapshot: bool,
+    },
+    UploadFailed,
+    SessionEstablished {
         bound_to: String,
         device: DeviceId,
-    },
-    Reenrolled {
-        bound_to: String,
-        new: DeviceId,
-        old: DeviceId,
-        old_retired: bool,
+        retired_devices: Vec<DeviceId>,
         all_rows: bool,
     },
+    SignedOut,
     OwnStream {
         own: OwnStream,
         digest_mismatch: bool,
     },
-    AccountInfo(Account),
+    Devices(Vec<Device>),
+    DebounceReady,
     Status(Status),
+}
+
+struct PullerSession {
+    client: Client,
+    account_id: AccountId,
+    key_epoch: u32,
+    device_id: DeviceId,
+    token: SessionToken,
+    stream_key: StreamKey,
+    device_key: DeviceKey,
+    sent_digests: Arc<Mutex<HashMap<u64, String>>>,
+}
+
+struct PullerShared {
+    session: Option<Arc<PullerSession>>,
+    generation: u64,
+    cursors_version: u64,
+    own_cursor: Option<(DeviceId, u64)>,
+    peer_cursors: Vec<(DeviceId, u64)>,
+    cursors_ready: bool,
+    foreground: bool,
+    immediate_pull: bool,
+    shutdown: bool,
+}
+
+impl PullerShared {
+    fn new() -> Self {
+        Self {
+            session: None,
+            generation: 0,
+            cursors_version: 0,
+            own_cursor: None,
+            peer_cursors: Vec::new(),
+            cursors_ready: false,
+            foreground: true,
+            immediate_pull: false,
+            shutdown: false,
+        }
+    }
+}
+
+struct ActiveSession {
+    client: Client,
+    blob: VaultBlob,
+    stream_key: StreamKey,
+    digest_key: DigestKey,
+    device_key: DeviceKey,
+    has_recovery: bool,
+    used_bytes: u64,
+    quota_bytes: u64,
+    devices: Vec<Device>,
+    sent_digests: Arc<Mutex<HashMap<u64, String>>>,
+}
+
+impl ActiveSession {
+    fn new(client: Client, blob: VaultBlob) -> Self {
+        let stream_key = blob.account_key.stream_key();
+        let digest_key = blob.account_key.digest_key();
+        let device_key = blob.account_key.device_key();
+        Self {
+            client,
+            blob,
+            stream_key,
+            digest_key,
+            device_key,
+            has_recovery: false,
+            used_bytes: 0,
+            quota_bytes: 0,
+            devices: Vec::new(),
+            sent_digests: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn bound_to(&self) -> String {
+        bound_to_string(self.client.server(), self.blob.account_id)
+    }
+
+    fn to_puller(&self) -> Arc<PullerSession> {
+        Arc::new(PullerSession {
+            client: self.client.clone(),
+            account_id: self.blob.account_id,
+            key_epoch: self.blob.key_epoch,
+            device_id: self.blob.device_id,
+            token: SessionToken::new(self.blob.session_token.expose().to_owned())
+                .expect("active session token is non-empty"),
+            stream_key: self.blob.account_key.stream_key(),
+            device_key: self.blob.account_key.device_key(),
+            sent_digests: Arc::clone(&self.sent_digests),
+        })
+    }
+
+    fn to_account(&self) -> Account {
+        Account {
+            server: self.blob.server.clone(),
+            email: self.blob.email.clone(),
+            this_device: self.blob.device_id,
+            devices: self.devices.clone(),
+            has_recovery_key: self.has_recovery,
+            used_bytes: self.used_bytes,
+            quota_bytes: self.quota_bytes,
+        }
+    }
+}
+
+struct UnlockTarget {
+    server: url::Url,
+    email: String,
+    all_rows: bool,
+}
+
+struct Pusher {
+    device: DeviceLabel,
+    secrets: Box<dyn SecretStore>,
+    timings: Timings,
+    to_store: mpsc::Sender<Event>,
+    wake: Waker,
+    puller: Arc<(Mutex<PullerShared>, Condvar)>,
+    session: Option<ActiveSession>,
+    unlock_target: Option<UnlockTarget>,
+    retry_upload: Option<Outgoing>,
+    retry_at: Option<Instant>,
+    backoff: Duration,
+    offline_since: Option<i64>,
+    pending_count: usize,
+    debounce_until: Option<Instant>,
+    next_periodic: Instant,
+    background_done: Option<Box<dyn FnOnce(State) + Send>>,
+    last_state: State,
+}
+
+pub(super) struct Handles {
+    pub pusher: std::thread::JoinHandle<()>,
+    puller_shared: Arc<(Mutex<PullerShared>, Condvar)>,
+}
+
+impl Handles {
+    pub(super) fn stop_puller(&self) {
+        let (lock, cvar) = &*self.puller_shared;
+        if let Ok(mut guard) = lock.lock() {
+            guard.shutdown = true;
+            guard.session = None;
+            guard.generation = guard.generation.wrapping_add(1);
+        }
+        cvar.notify_all();
+    }
+}
+
+pub(super) fn spawn(
+    device: DeviceLabel,
+    secrets: Box<dyn SecretStore>,
+    wake: Waker,
+    timings: Timings,
+) -> (mpsc::Sender<Command>, mpsc::Receiver<Event>, Handles) {
+    let (to_pusher, from_owner) = mpsc::channel();
+    let (to_store, from_worker) = mpsc::channel();
+    let puller_shared = Arc::new((Mutex::new(PullerShared::new()), Condvar::new()));
+
+    let puller_shared_bg = Arc::clone(&puller_shared);
+    let puller_to_pusher = to_pusher.clone();
+    let puller_to_store = to_store.clone();
+    let puller_wake = Arc::clone(&wake);
+    std::thread::Builder::new()
+        .name("canopy-sync-puller".into())
+        .spawn(move || {
+            run_puller(
+                puller_shared_bg,
+                puller_to_pusher,
+                puller_to_store,
+                puller_wake,
+                timings,
+            );
+        })
+        .expect("spawn canopy-sync-puller");
+
+    let puller_shared_for_pusher = Arc::clone(&puller_shared);
+    let pusher = std::thread::Builder::new()
+        .name("canopy-sync-pusher".into())
+        .spawn(move || {
+            let mut worker = Pusher {
+                device,
+                secrets,
+                timings,
+                to_store,
+                wake,
+                puller: puller_shared_for_pusher,
+                session: None,
+                unlock_target: None,
+                retry_upload: None,
+                retry_at: None,
+                backoff: timings.initial_backoff,
+                offline_since: None,
+                pending_count: 0,
+                debounce_until: None,
+                next_periodic: Instant::now() + timings.periodic_wake,
+                background_done: None,
+                last_state: State::Off,
+            };
+            worker.init_from_vault();
+            worker.run(from_owner);
+        })
+        .expect("spawn canopy-sync-pusher");
+
+    (
+        to_pusher,
+        from_worker,
+        Handles {
+            pusher,
+            puller_shared,
+        },
+    )
+}
+
+impl Pusher {
+    fn emit(&self, event: Event) {
+        let _ = self.to_store.send(event);
+        (self.wake)();
+    }
+
+    fn emit_status(&mut self, state: State, notice: Option<Notice>) {
+        self.last_state = state.clone();
+        let account = self.session.as_ref().map(ActiveSession::to_account);
+        self.emit(Event::Status(Status {
+            state,
+            account,
+            notice,
+        }));
+    }
+
+    fn publish_puller_session(&self, immediate: bool) {
+        let (lock, cvar) = &*self.puller;
+        if let Ok(mut guard) = lock.lock() {
+            guard.session = self.session.as_ref().map(ActiveSession::to_puller);
+            guard.generation = guard.generation.wrapping_add(1);
+            guard.cursors_ready = false;
+            guard.immediate_pull = immediate;
+        }
+        cvar.notify_all();
+    }
+
+    fn clear_puller_session(&self) {
+        let (lock, cvar) = &*self.puller;
+        if let Ok(mut guard) = lock.lock() {
+            guard.session = None;
+            guard.generation = guard.generation.wrapping_add(1);
+            guard.cursors_ready = false;
+            guard.immediate_pull = false;
+        }
+        cvar.notify_all();
+    }
+
+    fn init_from_vault(&mut self) {
+        match self.secrets.load() {
+            Ok(Some(raw)) => match VaultBlob::decode(&raw) {
+                Ok(blob) => match Client::new(blob.server.clone()) {
+                    Ok(client) => {
+                        let device_id = blob.device_id;
+                        self.session = Some(ActiveSession::new(client, blob));
+                        self.emit(Event::VaultLoaded(VaultBinding::Present(device_id)));
+                        self.emit_status(State::Working, None);
+                        self.refresh_account_info();
+                        if self.session.is_some() {
+                            self.publish_puller_session(true);
+                        }
+                    }
+                    Err(err) => {
+                        self.emit(Event::VaultLoaded(VaultBinding::Empty));
+                        self.emit_status(
+                            State::Failed {
+                                message: err.to_string(),
+                            },
+                            None,
+                        );
+                    }
+                },
+                Err(err) => {
+                    self.emit(Event::VaultLoaded(VaultBinding::Empty));
+                    self.emit_status(
+                        State::Failed {
+                            message: format!("Could not read saved sync credentials: {err}"),
+                        },
+                        None,
+                    );
+                }
+            },
+            Ok(None) => {
+                self.emit(Event::VaultLoaded(VaultBinding::Empty));
+                self.emit_status(State::Off, None);
+            }
+            Err(SecretError::Unavailable(_)) => {
+                self.emit(Event::VaultLoaded(VaultBinding::Unavailable));
+                self.emit_status(State::Off, None);
+            }
+            Err(SecretError::Failed(msg)) => {
+                self.emit(Event::VaultLoaded(VaultBinding::Empty));
+                self.emit_status(State::Failed { message: msg }, None);
+            }
+        }
+    }
+
+    fn run(&mut self, rx: mpsc::Receiver<Command>) {
+        loop {
+            let timeout = self.next_timeout();
+            match rx.recv_timeout(timeout) {
+                Ok(cmd) => {
+                    if !self.handle_command(cmd) {
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    self.handle_timers();
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        self.clear_puller_session();
+    }
+
+    fn next_timeout(&self) -> Duration {
+        let now = Instant::now();
+        let mut soonest = Duration::from_secs(5);
+        if let Some(until) = self.debounce_until {
+            soonest = soonest.min(until.saturating_duration_since(now));
+        }
+        if let Some(until) = self.retry_at {
+            soonest = soonest.min(until.saturating_duration_since(now));
+        }
+        if self.session.is_some() {
+            soonest = soonest.min(self.next_periodic.saturating_duration_since(now));
+        }
+        soonest.max(Duration::from_millis(10))
+    }
+
+    fn handle_timers(&mut self) {
+        let now = Instant::now();
+        if let Some(until) = self.debounce_until {
+            if now >= until {
+                self.debounce_until = None;
+                if self.session.is_some() {
+                    self.emit(Event::DebounceReady);
+                }
+            }
+        }
+        if let Some(until) = self.retry_at {
+            if now >= until {
+                self.retry_at = None;
+                if let Some(item) = self.retry_upload.take() {
+                    self.handle_upload(item);
+                }
+            }
+        }
+        if self.session.is_some() && now >= self.next_periodic {
+            self.next_periodic = now + self.timings.periodic_wake;
+            self.emit(Event::DebounceReady);
+        }
+    }
+
+    fn handle_command(&mut self, cmd: Command) -> bool {
+        match cmd {
+            Command::Shutdown => {
+                if let Some(done) = self.background_done.take() {
+                    done(self.last_state.clone());
+                }
+                return false;
+            }
+            Command::Account(req) => self.handle_request(req),
+            Command::Poke => {
+                if self.session.is_some() {
+                    self.debounce_until = Some(Instant::now() + self.timings.debounce);
+                }
+            }
+            Command::Upload(item) => self.handle_upload(item),
+            Command::Cursors { own, peers } => {
+                let (lock, cvar) = &*self.puller;
+                if let Ok(mut guard) = lock.lock() {
+                    guard.own_cursor = own;
+                    guard.peer_cursors = peers;
+                    guard.cursors_ready = true;
+                    guard.cursors_version = guard.cursors_version.wrapping_add(1);
+                }
+                cvar.notify_all();
+            }
+            Command::Reenroll { rebind, old } => self.handle_reenroll(rebind, old),
+            Command::KeyringUnavailableEnrolled => {
+                self.clear_puller_session();
+                self.emit_status(
+                    State::NeedsPassword {
+                        reason: PasswordReason::KeyringUnavailable,
+                    },
+                    None,
+                );
+            }
+            Command::PendingCount(count) => {
+                self.pending_count = count;
+                if let Some(since_ms) = self.offline_since {
+                    self.emit_status(
+                        State::Offline {
+                            since_ms,
+                            pending: count,
+                        },
+                        None,
+                    );
+                }
+            }
+            Command::PullerDevices(devices) => {
+                if let Some(session) = self.session.as_mut() {
+                    if session.devices != devices {
+                        session.devices = devices;
+                        let state = self.last_state.clone();
+                        self.emit_status(state, None);
+                    }
+                }
+            }
+            Command::PullerHealthy => {
+                if self.offline_since.take().is_some() || matches!(self.last_state, State::Working)
+                {
+                    self.backoff = self.timings.initial_backoff;
+                    if self.retry_upload.is_none() {
+                        self.emit_status(State::UpToDate { at_ms: now_ms() }, None);
+                    }
+                }
+            }
+            Command::PullerOffline(_msg) => {
+                if self.session.is_some() {
+                    let since_ms = *self.offline_since.get_or_insert_with(now_ms);
+                    self.emit_status(
+                        State::Offline {
+                            since_ms,
+                            pending: self.pending_count,
+                        },
+                        None,
+                    );
+                }
+            }
+            Command::PullerUnauthorized => self.handle_removed(),
+            Command::PullerStaleEpoch => self.handle_stale_epoch(),
+        }
+        true
+    }
+
+    fn handle_request(&mut self, req: Request) {
+        match req {
+            Request::SignUp {
+                server,
+                email,
+                password,
+                invite,
+            } => self.handle_sign_up(server, email, password.expose(), invite),
+            Request::SignIn {
+                server,
+                email,
+                password,
+            } => self.handle_sign_in(server, email, password.expose(), false),
+            Request::SignOut => self.handle_sign_out(),
+            Request::Unlock { password } => {
+                if let Some(target) = self.unlock_target.take() {
+                    self.handle_sign_in(
+                        target.server,
+                        target.email,
+                        password.expose(),
+                        target.all_rows,
+                    );
+                } else if let Some(session) = &self.session {
+                    let server = session.blob.server.clone();
+                    let email = session.blob.email.clone();
+                    self.handle_sign_in(server, email, password.expose(), false);
+                } else {
+                    self.emit_status(
+                        State::Failed {
+                            message: "Enter your server and email to sign in.".to_owned(),
+                        },
+                        None,
+                    );
+                }
+            }
+            Request::RenameDevice(name) => self.handle_rename_device(name),
+            Request::RemoveDevice(target) => self.handle_remove_device(target),
+            Request::Foreground(fg) => {
+                let (lock, cvar) = &*self.puller;
+                if let Ok(mut guard) = lock.lock() {
+                    guard.foreground = fg;
+                    if fg {
+                        guard.immediate_pull = true;
+                    }
+                }
+                cvar.notify_all();
+                if !fg && self.session.is_some() {
+                    self.debounce_until = None;
+                    self.emit(Event::DebounceReady);
+                }
+            }
+            Request::SyncNow => {
+                if self.session.is_some() {
+                    self.debounce_until = None;
+                    self.retry_at = None;
+                    self.backoff = self.timings.initial_backoff;
+                    if let Some(item) = self.retry_upload.take() {
+                        self.handle_upload(item);
+                    }
+                    self.emit(Event::DebounceReady);
+                    self.refresh_account_info();
+                    let (lock, cvar) = &*self.puller;
+                    if let Ok(mut guard) = lock.lock() {
+                        guard.immediate_pull = true;
+                    }
+                    cvar.notify_all();
+                }
+            }
+            Request::Background { done } => {
+                if self.session.is_none() {
+                    done(self.last_state.clone());
+                } else {
+                    self.background_done = Some(done);
+                    self.debounce_until = None;
+                    self.emit(Event::DebounceReady);
+                    let (lock, cvar) = &*self.puller;
+                    if let Ok(mut guard) = lock.lock() {
+                        guard.immediate_pull = true;
+                    }
+                    cvar.notify_all();
+                }
+            }
+            Request::ChangePassword { .. }
+            | Request::MakeRecoveryKey { .. }
+            | Request::Recover { .. }
+            | Request::ResetAccount { .. } => {
+                self.emit_status(
+                    State::Failed {
+                        message: "Account password management is not enabled yet.".to_owned(),
+                    },
+                    None,
+                );
+            }
+        }
+    }
+
+    fn handle_sign_up(
+        &mut self,
+        server: url::Url,
+        email: String,
+        password: &str,
+        invite: Option<String>,
+    ) {
+        self.emit_status(State::Working, None);
+        let client = match Client::new(server) {
+            Ok(c) => c,
+            Err(err) => {
+                self.emit_status(
+                    State::Failed {
+                        message: err.to_string(),
+                    },
+                    None,
+                );
+                return;
+            }
+        };
+        let kdf = match KdfParams::generate() {
+            Ok(k) => k,
+            Err(err) => {
+                self.emit_status(
+                    State::Failed {
+                        message: err.to_string(),
+                    },
+                    None,
+                );
+                return;
+            }
+        };
+        let stretched = match keys::stretch(password, &kdf) {
+            Ok(s) => s,
+            Err(err) => {
+                self.emit_status(
+                    State::Failed {
+                        message: err.to_string(),
+                    },
+                    None,
+                );
+                return;
+            }
+        };
+        let (auth_key, wrap_key) = stretched.split();
+        let account_key = match AccountKey::generate() {
+            Ok(k) => k,
+            Err(err) => {
+                self.emit_status(
+                    State::Failed {
+                        message: err.to_string(),
+                    },
+                    None,
+                );
+                return;
+            }
+        };
+        let device_id = DeviceId(ulid::Ulid::new());
+        let kdf_wire = KdfInfo {
+            alg: KDF_ALG_ARGON2ID.to_owned(),
+            m_kib: kdf.m_kib,
+            t: kdf.t,
+            p: kdf.p,
+            salt: BASE64URL_NOPAD.encode(&kdf.salt),
+        };
+        let auth_b64 = auth_key.to_base64url();
+
+        let mut created = None;
+        for _ in 0..3 {
+            let account_id = match AccountId::generate() {
+                Ok(id) => id,
+                Err(err) => {
+                    self.emit_status(
+                        State::Failed {
+                            message: err.to_string(),
+                        },
+                        None,
+                    );
+                    return;
+                }
+            };
+            let wrapped = match account_key.wrap(&wrap_key, account_id, 1) {
+                Ok(w) => w,
+                Err(err) => {
+                    self.emit_status(
+                        State::Failed {
+                            message: err.to_string(),
+                        },
+                        None,
+                    );
+                    return;
+                }
+            };
+            let req = SignUp {
+                email: email.clone(),
+                kdf: kdf_wire.clone(),
+                auth_key: (*auth_b64).clone(),
+                wrapped_key: BASE64URL_NOPAD.encode(&wrapped.0),
+                account_id: account_id.to_string(),
+                device_id: device_id.to_string(),
+                invite: invite.clone().filter(|s| !s.trim().is_empty()),
+            };
+            match client.sign_up(&req) {
+                Ok(signed_up) => {
+                    created = Some((account_id, signed_up));
+                    break;
+                }
+                Err(ClientError::Conflict(msg)) if msg.to_lowercase().contains("account_id") => {
+                    continue;
+                }
+                Err(err) => {
+                    self.emit_status(
+                        State::Failed {
+                            message: err.to_string(),
+                        },
+                        None,
+                    );
+                    return;
+                }
+            }
+        }
+        let Some((account_id, signed_up)) = created else {
+            self.emit_status(
+                State::Failed {
+                    message: "Could not allocate an account id.".to_owned(),
+                },
+                None,
+            );
+            return;
+        };
+        let token = match SessionToken::new(signed_up.token) {
+            Ok(t) => t,
+            Err(err) => {
+                self.emit_status(
+                    State::Failed {
+                        message: err.to_string(),
+                    },
+                    None,
+                );
+                return;
+            }
+        };
+        self.finish_enrollment(
+            client,
+            account_id,
+            email,
+            signed_up.key_epoch,
+            device_id,
+            token,
+            account_key,
+            false,
+        );
+    }
+
+    fn handle_sign_in(&mut self, server: url::Url, email: String, password: &str, all_rows: bool) {
+        self.emit_status(State::Working, None);
+        let client = match Client::new(server) {
+            Ok(c) => c,
+            Err(err) => {
+                self.emit_status(
+                    State::Failed {
+                        message: err.to_string(),
+                    },
+                    None,
+                );
+                return;
+            }
+        };
+        let kdf_wire = match client.prelogin(&email) {
+            Ok(k) => k,
+            Err(err) => {
+                self.emit_status(
+                    State::Failed {
+                        message: err.to_string(),
+                    },
+                    None,
+                );
+                return;
+            }
+        };
+        let kdf = match parse_kdf_info(&kdf_wire) {
+            Ok(k) => k,
+            Err(err) => {
+                self.emit_status(
+                    State::Failed {
+                        message: err.to_string(),
+                    },
+                    None,
+                );
+                return;
+            }
+        };
+        let stretched = match keys::stretch(password, &kdf) {
+            Ok(s) => s,
+            Err(err) => {
+                self.emit_status(
+                    State::Failed {
+                        message: err.to_string(),
+                    },
+                    None,
+                );
+                return;
+            }
+        };
+        let (auth_key, wrap_key) = stretched.split();
+        let auth_b64 = auth_key.to_base64url();
+        let device_id = DeviceId(ulid::Ulid::new());
+        let session = match client.sign_in(&SignIn {
+            email: email.clone(),
+            auth_key: (*auth_b64).clone(),
+            device_id: device_id.to_string(),
+        }) {
+            Ok(s) => s,
+            Err(err) => {
+                self.emit_status(
+                    State::Failed {
+                        message: err.to_string(),
+                    },
+                    None,
+                );
+                return;
+            }
+        };
+        let account_id: AccountId = match session.account_id.parse() {
+            Ok(id) => id,
+            Err(err) => {
+                self.emit_status(
+                    State::Failed {
+                        message: format!("Invalid account id from server: {err}"),
+                    },
+                    None,
+                );
+                return;
+            }
+        };
+        let wrapped_bytes = match BASE64URL_NOPAD.decode(session.wrapped_key.as_bytes()) {
+            Ok(b) => WrappedKey(b),
+            Err(err) => {
+                self.emit_status(
+                    State::Failed {
+                        message: format!("Invalid wrapped key from server: {err}"),
+                    },
+                    None,
+                );
+                return;
+            }
+        };
+        let account_key =
+            match AccountKey::unwrap(&wrapped_bytes, &wrap_key, account_id, session.key_epoch) {
+                Ok(k) => k,
+                Err(err) => {
+                    self.emit_status(
+                        State::Failed {
+                            message: err.to_string(),
+                        },
+                        None,
+                    );
+                    return;
+                }
+            };
+        let token = match SessionToken::new(session.token) {
+            Ok(t) => t,
+            Err(err) => {
+                self.emit_status(
+                    State::Failed {
+                        message: err.to_string(),
+                    },
+                    None,
+                );
+                return;
+            }
+        };
+        self.finish_enrollment(
+            client,
+            account_id,
+            email,
+            session.key_epoch,
+            device_id,
+            token,
+            account_key,
+            all_rows,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_enrollment(
+        &mut self,
+        client: Client,
+        account_id: AccountId,
+        email: String,
+        key_epoch: u32,
+        device_id: DeviceId,
+        token: SessionToken,
+        account_key: AccountKey,
+        all_rows: bool,
+    ) {
+        let device_key = account_key.device_key();
+        match seal_device_label(&device_key, account_id, device_id, &self.device) {
+            Ok(meta_b64) => {
+                if let Err(err) = client.put_device_meta(token.expose(), device_id, meta_b64) {
+                    self.emit_status(
+                        State::Failed {
+                            message: err.to_string(),
+                        },
+                        None,
+                    );
+                    return;
+                }
+            }
+            Err(err) => {
+                self.emit_status(
+                    State::Failed {
+                        message: err.to_string(),
+                    },
+                    None,
+                );
+                return;
+            }
+        }
+        let blob = VaultBlob {
+            version: VAULT_VERSION,
+            server: client.server().clone(),
+            account_id,
+            email,
+            key_epoch,
+            device_id,
+            session_token: token,
+            account_key,
+        };
+        if let Ok(encoded) = blob.encode() {
+            match self.secrets.save(&encoded) {
+                Ok(()) | Err(SecretError::Unavailable(_)) => {}
+                Err(SecretError::Failed(msg)) => {
+                    self.emit_status(State::Failed { message: msg }, None);
+                    return;
+                }
+            }
+        }
+        let mut active = ActiveSession::new(client, blob);
+        let mut retired_devices = Vec::new();
+        if let Ok(view) = active
+            .client
+            .get_account(active.blob.session_token.expose())
+        {
+            active.has_recovery = view.has_recovery;
+            active.used_bytes = view.used_bytes;
+            active.quota_bytes = view.quota_bytes;
+            active.devices =
+                decode_devices(&active.device_key, active.blob.account_id, &view.devices);
+            retired_devices = active
+                .devices
+                .iter()
+                .filter(|d| d.retired)
+                .map(|d| d.id)
+                .collect();
+        }
+        let bound_to = active.bound_to();
+        let devices = active.devices.clone();
+        self.session = Some(active);
+        self.retry_upload = None;
+        self.retry_at = None;
+        self.offline_since = None;
+        self.backoff = self.timings.initial_backoff;
+        self.emit(Event::Devices(devices));
+        self.emit(Event::SessionEstablished {
+            bound_to,
+            device: device_id,
+            retired_devices,
+            all_rows,
+        });
+        self.publish_puller_session(true);
+        self.emit_status(State::Working, None);
+    }
+
+    fn handle_sign_out(&mut self) {
+        self.clear_puller_session();
+        if let Some(session) = self.session.take() {
+            let _ = session.client.sign_out(session.blob.session_token.expose());
+        }
+        let _ = self.secrets.clear();
+        self.retry_upload = None;
+        self.retry_at = None;
+        self.offline_since = None;
+        self.debounce_until = None;
+        self.unlock_target = None;
+        self.emit(Event::SignedOut);
+        self.emit_status(State::Off, Some(Notice::SignedOut));
+    }
+
+    fn handle_reenroll(&mut self, rebind: bool, old: DeviceId) {
+        self.retry_upload = None;
+        self.retry_at = None;
+        if !rebind {
+            self.clear_puller_session();
+            if let Some(session) = self.session.take() {
+                self.unlock_target = Some(UnlockTarget {
+                    server: session.blob.server,
+                    email: session.blob.email,
+                    all_rows: false,
+                });
+            }
+            self.emit_status(
+                State::NeedsPassword {
+                    reason: PasswordReason::CopiedProfile,
+                },
+                None,
+            );
+            return;
+        }
+        if self.session.is_none() {
+            self.emit_status(
+                State::NeedsPassword {
+                    reason: PasswordReason::CopiedProfile,
+                },
+                None,
+            );
+            return;
+        }
+        self.emit_status(State::Working, None);
+        let session = self.session.as_mut().expect("session present");
+        let new_device = DeviceId(ulid::Ulid::new());
+        let meta_b64 = match seal_device_label(
+            &session.device_key,
+            session.blob.account_id,
+            new_device,
+            &self.device,
+        ) {
+            Ok(m) => m,
+            Err(err) => {
+                self.emit_status(
+                    State::Failed {
+                        message: err.to_string(),
+                    },
+                    None,
+                );
+                return;
+            }
+        };
+        let rebound = match session.client.rebind(
+            session.blob.session_token.expose(),
+            &Rebind {
+                device: DeviceHello {
+                    id: new_device.to_string(),
+                    meta: meta_b64,
+                },
+                retire_old: true,
+            },
+        ) {
+            Ok(r) => r,
+            Err(ClientError::Unauthorized(_)) => {
+                self.handle_removed();
+                return;
+            }
+            Err(ClientError::StaleEpoch(_)) => {
+                self.handle_stale_epoch();
+                return;
+            }
+            Err(err) if err.is_transient() => {
+                let since_ms = *self.offline_since.get_or_insert_with(now_ms);
+                self.emit_status(
+                    State::Offline {
+                        since_ms,
+                        pending: self.pending_count,
+                    },
+                    None,
+                );
+                return;
+            }
+            Err(err) => {
+                self.emit_status(
+                    State::Failed {
+                        message: err.to_string(),
+                    },
+                    None,
+                );
+                return;
+            }
+        };
+        let new_token = match SessionToken::new(rebound.token) {
+            Ok(t) => t,
+            Err(err) => {
+                self.emit_status(
+                    State::Failed {
+                        message: err.to_string(),
+                    },
+                    None,
+                );
+                return;
+            }
+        };
+        session.blob.device_id = new_device;
+        session.blob.session_token = new_token;
+        if let Ok(mut map) = session.sent_digests.lock() {
+            map.clear();
+        }
+        if let Ok(encoded) = session.blob.encode() {
+            let _ = self.secrets.save(&encoded);
+        }
+        let mut retired_devices = Vec::new();
+        if rebound.old_retired {
+            retired_devices.push(old);
+        }
+        if let Ok(view) = session
+            .client
+            .get_account(session.blob.session_token.expose())
+        {
+            session.has_recovery = view.has_recovery;
+            session.used_bytes = view.used_bytes;
+            session.quota_bytes = view.quota_bytes;
+            session.devices =
+                decode_devices(&session.device_key, session.blob.account_id, &view.devices);
+            for d in &session.devices {
+                if d.retired && !retired_devices.contains(&d.id) {
+                    retired_devices.push(d.id);
+                }
+            }
+        }
+        let bound_to = session.bound_to();
+        let devices = session.devices.clone();
+        self.emit(Event::Devices(devices));
+        self.emit(Event::SessionEstablished {
+            bound_to,
+            device: new_device,
+            retired_devices,
+            all_rows: false,
+        });
+        self.publish_puller_session(true);
+        self.emit_status(State::Working, None);
+    }
+
+    fn handle_rename_device(&mut self, name: String) {
+        let trimmed = name.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.device.name = trimmed;
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        match seal_device_label(
+            &session.device_key,
+            session.blob.account_id,
+            session.blob.device_id,
+            &self.device,
+        ) {
+            Ok(meta_b64) => {
+                match session.client.put_device_meta(
+                    session.blob.session_token.expose(),
+                    session.blob.device_id,
+                    meta_b64,
+                ) {
+                    Ok(()) => self.refresh_account_info(),
+                    Err(ClientError::Unauthorized(_)) => self.handle_removed(),
+                    Err(err) => self.emit_status(
+                        State::Failed {
+                            message: err.to_string(),
+                        },
+                        None,
+                    ),
+                }
+            }
+            Err(err) => self.emit_status(
+                State::Failed {
+                    message: err.to_string(),
+                },
+                None,
+            ),
+        }
+    }
+
+    fn handle_remove_device(&mut self, target: DeviceId) {
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        match session
+            .client
+            .delete_device(session.blob.session_token.expose(), target)
+        {
+            Ok(()) => self.refresh_account_info(),
+            Err(ClientError::Unauthorized(_)) => self.handle_removed(),
+            Err(err) => self.emit_status(
+                State::Failed {
+                    message: err.to_string(),
+                },
+                None,
+            ),
+        }
+    }
+
+    fn refresh_account_info(&mut self) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        match session
+            .client
+            .get_account(session.blob.session_token.expose())
+        {
+            Ok(view) => {
+                if view.key_epoch != session.blob.key_epoch {
+                    self.handle_stale_epoch();
+                    return;
+                }
+                session.has_recovery = view.has_recovery;
+                session.used_bytes = view.used_bytes;
+                session.quota_bytes = view.quota_bytes;
+                session.devices =
+                    decode_devices(&session.device_key, session.blob.account_id, &view.devices);
+                let devices = session.devices.clone();
+                self.emit(Event::Devices(devices));
+                let state = self.last_state.clone();
+                self.emit_status(state, None);
+            }
+            Err(ClientError::Unauthorized(_)) => self.handle_removed(),
+            Err(ClientError::StaleEpoch(_)) => self.handle_stale_epoch(),
+            Err(err) if err.is_transient() => {
+                let since_ms = *self.offline_since.get_or_insert_with(now_ms);
+                self.emit_status(
+                    State::Offline {
+                        since_ms,
+                        pending: self.pending_count,
+                    },
+                    None,
+                );
+            }
+            Err(err) => {
+                self.emit_status(
+                    State::Failed {
+                        message: err.to_string(),
+                    },
+                    None,
+                );
+            }
+        }
+    }
+
+    fn handle_upload(&mut self, item: Outgoing) {
+        let Some(session) = self.session.as_ref() else {
+            self.emit(Event::UploadFailed);
+            return;
+        };
+        let item_kind = match item.kind {
+            OutKind::Batch => ItemKind::Batch,
+            OutKind::Snapshot => ItemKind::Snapshot,
+        };
+        let pos = Position {
+            account: session.blob.account_id,
+            epoch: session.blob.key_epoch,
+            device: session.blob.device_id,
+            kind: item_kind,
+            seq: item.seq,
+        };
+        let digest = keys::digest(&session.digest_key, &item.body).to_base64url();
+        if let Ok(mut map) = session.sent_digests.lock() {
+            map.insert(item.seq, digest.clone());
+        }
+        let envelope = match keys::seal(&session.stream_key, &pos, &item.body) {
+            Ok(e) => e,
+            Err(err) => {
+                self.emit(Event::UploadFailed);
+                self.emit_status(
+                    State::Failed {
+                        message: err.to_string(),
+                    },
+                    None,
+                );
+                return;
+            }
+        };
+        match session.client.put_stream_item(
+            session.blob.session_token.expose(),
+            session.blob.device_id,
+            item.kind,
+            item.seq,
+            session.blob.key_epoch,
+            &digest,
+            &envelope.0,
+        ) {
+            Ok(PutStatus::Created | PutStatus::Duplicate) => {
+                self.offline_since = None;
+                self.backoff = self.timings.initial_backoff;
+                self.emit(Event::Acked {
+                    seq: item.seq,
+                    bytes: item.body.len(),
+                    is_snapshot: item.kind == OutKind::Snapshot,
+                });
+                self.emit_status(State::UpToDate { at_ms: now_ms() }, None);
+            }
+            Err(ClientError::Conflict(_)) => {
+                let old = session.blob.device_id;
+                self.handle_reenroll(true, old);
+            }
+            Err(ClientError::Unauthorized(_)) => {
+                self.emit(Event::UploadFailed);
+                self.handle_removed();
+            }
+            Err(ClientError::StaleEpoch(_)) => {
+                self.emit(Event::UploadFailed);
+                self.handle_stale_epoch();
+            }
+            Err(ClientError::PreconditionFailed(msg)) => {
+                self.emit(Event::UploadFailed);
+                let (lock, cvar) = &*self.puller;
+                if let Ok(mut guard) = lock.lock() {
+                    guard.immediate_pull = true;
+                }
+                cvar.notify_all();
+                self.emit_status(State::Failed { message: msg }, None);
+            }
+            Err(err) if err.is_transient() => {
+                let since_ms = *self.offline_since.get_or_insert_with(now_ms);
+                let delay = self.backoff;
+                self.backoff = (self.backoff * 2).min(self.timings.max_backoff);
+                self.retry_upload = Some(item);
+                self.retry_at = Some(Instant::now() + delay);
+                self.emit_status(
+                    State::Offline {
+                        since_ms,
+                        pending: self.pending_count.max(1),
+                    },
+                    None,
+                );
+            }
+            Err(err) => {
+                self.emit(Event::UploadFailed);
+                self.emit_status(
+                    State::Failed {
+                        message: err.to_string(),
+                    },
+                    None,
+                );
+            }
+        }
+    }
+
+    fn handle_removed(&mut self) {
+        self.clear_puller_session();
+        self.session = None;
+        self.retry_upload = None;
+        self.retry_at = None;
+        self.offline_since = None;
+        let _ = self.secrets.clear();
+        self.emit(Event::SignedOut);
+        self.emit_status(State::Removed, None);
+    }
+
+    fn handle_stale_epoch(&mut self) {
+        self.clear_puller_session();
+        if let Some(session) = self.session.take() {
+            self.unlock_target = Some(UnlockTarget {
+                server: session.blob.server,
+                email: session.blob.email,
+                all_rows: true,
+            });
+        }
+        self.retry_upload = None;
+        self.retry_at = None;
+        self.offline_since = None;
+        let _ = self.secrets.clear();
+        self.emit_status(
+            State::NeedsPassword {
+                reason: PasswordReason::AccountReset,
+            },
+            None,
+        );
+    }
+}
+
+enum PullError {
+    Unauthorized,
+    StaleEpoch,
+    Transient(String),
+    Fatal(String),
+}
+
+struct PullResult {
+    items: Vec<Incoming>,
+    devices: Vec<Device>,
+    own: OwnStream,
+    digest_mismatch: bool,
+}
+
+fn run_puller(
+    shared: Arc<(Mutex<PullerShared>, Condvar)>,
+    to_pusher: mpsc::Sender<Command>,
+    to_store: mpsc::Sender<Event>,
+    wake: Waker,
+    timings: Timings,
+) {
+    let mut backoff = timings.initial_backoff;
+    let mut last_stalled_cursors: Option<Vec<(DeviceId, u64)>> = None;
+    loop {
+        let (session, generation, cursors_version, own_cursor, peer_cursors, wait_secs) = {
+            let (lock, cvar) = &*shared;
+            let mut guard = match lock.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            loop {
+                if guard.shutdown {
+                    return;
+                }
+                if guard.session.is_some()
+                    && guard.cursors_ready
+                    && (guard.foreground || guard.immediate_pull)
+                {
+                    let session = guard.session.clone().unwrap();
+                    let wait = if guard.immediate_pull {
+                        guard.immediate_pull = false;
+                        0
+                    } else {
+                        timings.poll_wait_secs
+                    };
+                    break (
+                        session,
+                        guard.generation,
+                        guard.cursors_version,
+                        guard.own_cursor,
+                        guard.peer_cursors.clone(),
+                        wait,
+                    );
+                }
+                guard = match cvar.wait(guard) {
+                    Ok(g) => g,
+                    Err(p) => p.into_inner(),
+                };
+            }
+        };
+
+        let result = fetch_all_streams(&session, own_cursor, &peer_cursors, wait_secs);
+
+        let is_current = {
+            let (lock, _) = &*shared;
+            let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+            !guard.shutdown && guard.generation == generation
+        };
+        if !is_current {
+            backoff = timings.initial_backoff;
+            last_stalled_cursors = None;
+            continue;
+        }
+
+        match result {
+            Ok(batch) => {
+                backoff = timings.initial_backoff;
+                let has_items = !batch.items.is_empty();
+                let own_ahead = own_cursor.is_some_and(|(_, acked)| batch.own.head > acked);
+                let _ = to_pusher.send(Command::PullerDevices(batch.devices.clone()));
+                let _ = to_store.send(Event::Devices(batch.devices));
+                let _ = to_store.send(Event::OwnStream {
+                    own: batch.own,
+                    digest_mismatch: batch.digest_mismatch,
+                });
+                if has_items {
+                    let _ = to_store.send(Event::Received(batch.items));
+                }
+                let _ = to_pusher.send(Command::PullerHealthy);
+                (wake)();
+
+                if has_items || batch.digest_mismatch || own_ahead {
+                    let (lock, cvar) = &*shared;
+                    let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+                    let (guard, _) = cvar
+                        .wait_timeout_while(guard, Duration::from_secs(10), |g| {
+                            !g.shutdown
+                                && g.generation == generation
+                                && g.cursors_version == cursors_version
+                        })
+                        .unwrap_or_else(|p| p.into_inner());
+                    let new_peers = guard.peer_cursors.clone();
+                    let same_gen = guard.generation == generation && !guard.shutdown;
+                    drop(guard);
+                    if same_gen && has_items && new_peers == peer_cursors {
+                        let stall_delay = if last_stalled_cursors.as_ref() == Some(&peer_cursors) {
+                            (backoff * 2).min(timings.max_backoff)
+                        } else {
+                            timings.initial_backoff
+                        };
+                        backoff = stall_delay;
+                        last_stalled_cursors = Some(peer_cursors);
+                        wait_interruptible(&shared, generation, stall_delay);
+                    } else {
+                        last_stalled_cursors = None;
+                    }
+                }
+            }
+            Err(PullError::Unauthorized) => {
+                let _ = to_pusher.send(Command::PullerUnauthorized);
+                wait_interruptible(&shared, generation, Duration::from_secs(60));
+            }
+            Err(PullError::StaleEpoch) => {
+                let _ = to_pusher.send(Command::PullerStaleEpoch);
+                wait_interruptible(&shared, generation, Duration::from_secs(60));
+            }
+            Err(PullError::Transient(msg)) => {
+                let _ = to_pusher.send(Command::PullerOffline(msg));
+                wait_interruptible(&shared, generation, backoff);
+                backoff = (backoff * 2).min(timings.max_backoff);
+            }
+            Err(PullError::Fatal(msg)) => {
+                let _ = to_store.send(Event::Status(Status {
+                    state: State::Failed { message: msg },
+                    account: None,
+                    notice: None,
+                }));
+                (wake)();
+                wait_interruptible(&shared, generation, backoff);
+                backoff = (backoff * 2).min(timings.max_backoff);
+            }
+        }
+    }
+}
+
+fn wait_interruptible(
+    shared: &Arc<(Mutex<PullerShared>, Condvar)>,
+    generation: u64,
+    delay: Duration,
+) {
+    let (lock, cvar) = &**shared;
+    let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    let _ = cvar.wait_timeout_while(guard, delay, |g| {
+        !g.shutdown && g.generation == generation && !g.immediate_pull
+    });
+}
+
+fn fetch_all_streams(
+    session: &PullerSession,
+    own_cursor: Option<(DeviceId, u64)>,
+    peer_cursors: &[(DeviceId, u64)],
+    initial_wait_secs: u64,
+) -> Result<PullResult, PullError> {
+    let mut since_map: HashMap<DeviceId, u64> = peer_cursors.iter().copied().collect();
+    if let Some((own_dev, acked)) = own_cursor {
+        since_map.insert(own_dev, acked);
+    }
+    let mut devices_after: Option<DeviceId> = None;
+    let mut all_items = Vec::new();
+    let mut all_devices = Vec::new();
+    let mut seen_devices = HashSet::new();
+    let mut own_head = 0u64;
+    let mut own_digests = Vec::new();
+    let mut wait = initial_wait_secs;
+
+    for _ in 0..64 {
+        let mut since_vec: Vec<(DeviceId, u64)> = since_map.iter().map(|(&d, &s)| (d, s)).collect();
+        since_vec.sort_by_key(|(d, _)| *d);
+
+        let page = session
+            .client
+            .get_streams(session.token.expose(), &since_vec, devices_after, wait)
+            .map_err(|err| match err {
+                ClientError::Unauthorized(_) => PullError::Unauthorized,
+                ClientError::StaleEpoch(_) => PullError::StaleEpoch,
+                other if other.is_transient() => PullError::Transient(other.to_string()),
+                other => PullError::Fatal(other.to_string()),
+            })?;
+
+        if page.key_epoch != session.key_epoch {
+            return Err(PullError::StaleEpoch);
+        }
+
+        own_head = own_head.max(page.own.head);
+        for (seq, digest) in page.own.digests {
+            let entry = since_map.entry(session.device_id).or_insert(0);
+            *entry = (*entry).max(seq);
+            own_digests.push((seq, digest));
+        }
+
+        for decoded in decode_devices(&session.device_key, session.account_id, &page.devices) {
+            if seen_devices.insert(decoded.id) {
+                all_devices.push(decoded);
+            }
+        }
+
+        for item in page.items {
+            let dev: DeviceId = item
+                .device
+                .parse()
+                .map_err(|e| PullError::Fatal(format!("Invalid stream device id: {e}")))?;
+            let (kind, snapshot) = match item.kind.as_str() {
+                KIND_BATCH => (ItemKind::Batch, false),
+                KIND_SNAPSHOT => (ItemKind::Snapshot, true),
+                other => {
+                    return Err(PullError::Fatal(format!(
+                        "Unknown stream item kind: {other}"
+                    )));
+                }
+            };
+            let env_bytes = BASE64URL_NOPAD
+                .decode(item.body.as_bytes())
+                .map_err(|e| PullError::Fatal(format!("Invalid envelope base64: {e}")))?;
+            let pos = Position {
+                account: session.account_id,
+                epoch: session.key_epoch,
+                device: dev,
+                kind,
+                seq: item.seq,
+            };
+            let plain = keys::open(&session.stream_key, &pos, &Envelope(env_bytes))
+                .map_err(|e| PullError::Fatal(format!("Failed opening stream envelope: {e}")))?;
+            let incoming = Incoming::decode_plain(dev, item.seq, snapshot, &plain)
+                .map_err(|e| PullError::Fatal(format!("Invalid batch plaintext: {e}")))?;
+            let entry = since_map.entry(dev).or_insert(0);
+            *entry = (*entry).max(item.seq);
+            all_items.push(incoming);
+        }
+
+        devices_after = match page.devices_cursor {
+            Some(ref raw) => Some(
+                raw.parse()
+                    .map_err(|e| PullError::Fatal(format!("Invalid devices_cursor: {e}")))?,
+            ),
+            None => None,
+        };
+        if !page.more {
+            break;
+        }
+        wait = 0;
+    }
+
+    let mut digest_mismatch = false;
+    if let Ok(sent) = session.sent_digests.lock() {
+        for (seq, srv_digest) in &own_digests {
+            if let Some(local_digest) = sent.get(seq) {
+                if local_digest != srv_digest {
+                    digest_mismatch = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    Ok(PullResult {
+        items: all_items,
+        devices: all_devices,
+        own: OwnStream {
+            head: own_head,
+            digests: own_digests,
+        },
+        digest_mismatch,
+    })
+}
+
+fn bound_to_string(server: &url::Url, account_id: AccountId) -> String {
+    format!("{}|{account_id}", server.as_str().trim_end_matches('/'))
+}
+
+fn parse_kdf_info(info: &KdfInfo) -> anyhow::Result<KdfParams> {
+    anyhow::ensure!(
+        info.alg == KDF_ALG_ARGON2ID,
+        "Unsupported KDF algorithm: {}",
+        info.alg
+    );
+    let salt_bytes = BASE64URL_NOPAD
+        .decode(info.salt.as_bytes())
+        .map_err(|err| anyhow::anyhow!("Invalid KDF salt encoding: {err}"))?;
+    let salt: [u8; 16] = salt_bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("KDF salt must be 16 bytes"))?;
+    Ok(KdfParams {
+        m_kib: info.m_kib,
+        t: info.t,
+        p: info.p,
+        salt,
+    })
+}
+
+fn seal_device_label(
+    key: &DeviceKey,
+    account: AccountId,
+    device: DeviceId,
+    label: &DeviceLabel,
+) -> anyhow::Result<String> {
+    let payload = serde_json::json!({
+        "name": label.name,
+        "kind": label.kind.as_str(),
+    });
+    let bytes = Zeroizing::new(serde_json::to_vec(&payload)?);
+    let sealed = keys::seal_device_meta(key, account, device, &bytes)?;
+    Ok(BASE64URL_NOPAD.encode(&sealed.0))
+}
+
+fn decode_devices(key: &DeviceKey, account: AccountId, raw: &[DeviceView]) -> Vec<Device> {
+    let mut out = Vec::with_capacity(raw.len());
+    for view in raw {
+        let Ok(id) = view.id.parse::<DeviceId>() else {
+            continue;
+        };
+        let (name, kind) = if view.meta.is_empty() {
+            ("Canopy device".to_owned(), DeviceKind::Desktop)
+        } else {
+            decode_single_meta(key, account, id, &view.meta)
+                .unwrap_or_else(|| ("Canopy device".to_owned(), DeviceKind::Desktop))
+        };
+        out.push(Device {
+            id,
+            name,
+            kind,
+            last_seen_ms: view.last_seen_at.map(|secs| secs.saturating_mul(1000)),
+            retired: view.retired,
+        });
+    }
+    out
+}
+
+fn decode_single_meta(
+    key: &DeviceKey,
+    account: AccountId,
+    device: DeviceId,
+    meta_b64: &str,
+) -> Option<(String, DeviceKind)> {
+    let sealed = BASE64URL_NOPAD.decode(meta_b64.as_bytes()).ok()?;
+    let plain = keys::open_device_meta(key, account, device, &SealedDeviceMeta(sealed)).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&plain).ok()?;
+    let name = v.get("name")?.as_str()?.to_owned();
+    let kind = v
+        .get("kind")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|s| DeviceKind::parse(s).ok())
+        .unwrap_or(DeviceKind::Desktop);
+    Some((name, kind))
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
