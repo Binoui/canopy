@@ -153,6 +153,57 @@ pub enum LinkChoice {
     NewTree,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum ThemeMode {
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum ViewAct {
+    Reload,
+    Stop,
+    Forward { to: PageId },
+    SetBookmark { on: bool },
+    DesktopSite { on: bool },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum CertificateProblem {
+    Untrusted,
+    Expired,
+    NotYetValid,
+    WrongHost,
+    Invalid,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum FailureReason {
+    Offline,
+    HostNotFound,
+    CannotConnect,
+    TimedOut,
+    TooManyRedirects,
+    Unsafe,
+    Certificate { problem: CertificateProblem },
+    Other { description: String },
+    Unknown,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct Failure {
+    pub url: String,
+    pub reason: FailureReason,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum EngineFailure {
+    Request { code: i32, description: String },
+    Certificate { primary_error: i32 },
+    Unknown,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
 pub enum BrowserInput {
     Resume,
@@ -229,6 +280,13 @@ pub enum BrowserInput {
     ViewLost {
         view: ViewKey,
     },
+    ViewAct {
+        view: ViewKey,
+        act: ViewAct,
+    },
+    Theme {
+        mode: ThemeMode,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
@@ -255,6 +313,7 @@ pub enum Observation {
     },
     Failed {
         url: String,
+        failure: EngineFailure,
     },
     Scrolled {
         url: String,
@@ -294,6 +353,8 @@ pub struct NavigationEvent {
     pub committed: bool,
     pub error_page: bool,
     pub status: i32,
+    pub error_code: Option<i32>,
+    pub error_description: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, uniffi::Record)]
@@ -326,12 +387,20 @@ pub enum EngineEffect {
     ForgetPages {
         pages: Vec<PageId>,
     },
+    Stop {
+        view: ViewKey,
+    },
+    Configure {
+        view: ViewKey,
+        desktop: bool,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
 pub enum Operation {
     LoadUrl { url: String },
     Traverse { expected: EngineHistory, index: i32 },
+    Reload { expected: String },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
@@ -354,6 +423,7 @@ pub struct LinkOffer {
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
 pub struct Frame {
     pub revision: u64,
+    pub theme: ThemeMode,
     pub showing: Option<Showing>,
 }
 
@@ -362,16 +432,20 @@ pub struct Showing {
     pub view: ViewKey,
     pub document: Option<DocumentKey>,
     pub page: Option<PageBadge>,
+    pub address: Option<String>,
     pub tree: Option<TreeBadge>,
     pub status: Status,
     pub next: Option<NextUp>,
+    pub bookmarked: bool,
+    pub forward: Option<PageBadge>,
+    pub desktop: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
 pub enum Status {
     Ready,
     Loading { url: String },
-    Failed { url: String },
+    Failed { failure: Failure },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
@@ -552,8 +626,78 @@ impl BrowserInput {
                 views::Input::PopupTarget { from, url }
             }
             Self::ViewLost { view } => views::Input::ViewLost(view.into()),
+            Self::ViewAct { view, act } => views::Input::ViewAct {
+                view: view.into(),
+                act: act.parse()?,
+            },
+            Self::Theme { mode } => views::Input::Theme(mode.into()),
         }))
     }
+}
+
+impl ViewAct {
+    fn parse(self) -> Result<views::ViewAct, BrowserError> {
+        Ok(match self {
+            Self::Reload => views::ViewAct::Reload,
+            Self::Stop => views::ViewAct::Stop,
+            Self::Forward { to } => views::ViewAct::Forward { to: to.parse()? },
+            Self::SetBookmark { on } => views::ViewAct::SetBookmark { on },
+            Self::DesktopSite { on } => views::ViewAct::DesktopSite { on },
+        })
+    }
+}
+
+impl EngineFailure {
+    fn into_reason(self) -> views::FailureReason {
+        match self {
+            Self::Request { code, description } => parse_request_error(code, &description),
+            Self::Certificate { primary_error } => parse_certificate_error(primary_error),
+            Self::Unknown => views::FailureReason::Unknown,
+        }
+    }
+}
+
+fn parse_request_error(code: i32, description: &str) -> views::FailureReason {
+    let trimmed = description.trim();
+    if trimmed.contains("ERR_INTERNET_DISCONNECTED") {
+        return views::FailureReason::Offline;
+    }
+    if trimmed.contains("ERR_NAME_NOT_RESOLVED") {
+        return views::FailureReason::HostNotFound;
+    }
+    if trimmed.contains("ERR_CONNECTION_TIMED_OUT") || trimmed.contains("ERR_TIMED_OUT") {
+        return views::FailureReason::TimedOut;
+    }
+    if trimmed.contains("ERR_CONNECTION_REFUSED")
+        || trimmed.contains("ERR_CONNECTION_RESET")
+        || trimmed.contains("ERR_ADDRESS_UNREACHABLE")
+    {
+        return views::FailureReason::CannotConnect;
+    }
+    if trimmed.contains("ERR_TOO_MANY_REDIRECTS") {
+        return views::FailureReason::TooManyRedirects;
+    }
+    match code {
+        -2 => views::FailureReason::HostNotFound,
+        -6 => views::FailureReason::CannotConnect,
+        -8 => views::FailureReason::TimedOut,
+        -9 => views::FailureReason::TooManyRedirects,
+        -16 => views::FailureReason::Unsafe,
+        _ if !trimmed.is_empty() => views::FailureReason::Other(trimmed.to_owned()),
+        _ => views::FailureReason::Unknown,
+    }
+}
+
+fn parse_certificate_error(primary_error: i32) -> views::FailureReason {
+    let problem = match primary_error {
+        0 => views::CertificateProblem::NotYetValid,
+        1 => views::CertificateProblem::Expired,
+        2 => views::CertificateProblem::WrongHost,
+        3 => views::CertificateProblem::Untrusted,
+        4 | 5 => views::CertificateProblem::Invalid,
+        _ => views::CertificateProblem::Invalid,
+    };
+    views::FailureReason::Certificate(problem)
 }
 
 impl Observation {
@@ -580,7 +724,10 @@ impl Observation {
                 title,
             },
             Self::Finished { url } => views::Observation::Finished { url: web(url)? },
-            Self::Failed { url } => views::Observation::Failed { url: web(url)? },
+            Self::Failed { url, failure } => views::Observation::Failed {
+                url: web(url)?,
+                reason: failure.into_reason(),
+            },
             Self::Scrolled { url, y } => views::Observation::Scrolled { url: web(url)?, y },
             Self::Listening => views::Observation::Listening,
             Self::NavigationStarted { event } => views::Observation::NavigationStarted {
@@ -598,7 +745,22 @@ impl Observation {
                     flags: event.flags(),
                     end: match (event.committed, event.error_page) {
                         (true, false) => views::NavigationEnd::Committed { page: event.page },
-                        (true, true) => views::NavigationEnd::ErrorPage { page: event.page },
+                        (true, true) => {
+                            let reason = match (event.error_code, event.error_description.as_deref())
+                            {
+                                (Some(code), description) => {
+                                    Some(parse_request_error(code, description.unwrap_or("")))
+                                }
+                                (None, Some(description)) if !description.trim().is_empty() => {
+                                    Some(parse_request_error(0, description))
+                                }
+                                (None, _) => None,
+                            };
+                            views::NavigationEnd::ErrorPage {
+                                page: event.page,
+                                reason,
+                            }
+                        }
                         (false, _) => views::NavigationEnd::NotCommitted,
                     },
                     url: web(event.url)?,
@@ -673,6 +835,65 @@ impl From<AddressScope> for views::AddressScope {
     }
 }
 
+impl From<ThemeMode> for views::ThemeMode {
+    fn from(mode: ThemeMode) -> Self {
+        match mode {
+            ThemeMode::System => Self::System,
+            ThemeMode::Light => Self::Light,
+            ThemeMode::Dark => Self::Dark,
+        }
+    }
+}
+
+impl From<views::ThemeMode> for ThemeMode {
+    fn from(mode: views::ThemeMode) -> Self {
+        match mode {
+            views::ThemeMode::System => Self::System,
+            views::ThemeMode::Light => Self::Light,
+            views::ThemeMode::Dark => Self::Dark,
+        }
+    }
+}
+
+impl From<views::CertificateProblem> for CertificateProblem {
+    fn from(problem: views::CertificateProblem) -> Self {
+        match problem {
+            views::CertificateProblem::Untrusted => Self::Untrusted,
+            views::CertificateProblem::Expired => Self::Expired,
+            views::CertificateProblem::NotYetValid => Self::NotYetValid,
+            views::CertificateProblem::WrongHost => Self::WrongHost,
+            views::CertificateProblem::Invalid => Self::Invalid,
+        }
+    }
+}
+
+impl From<views::FailureReason> for FailureReason {
+    fn from(reason: views::FailureReason) -> Self {
+        match reason {
+            views::FailureReason::Offline => Self::Offline,
+            views::FailureReason::HostNotFound => Self::HostNotFound,
+            views::FailureReason::CannotConnect => Self::CannotConnect,
+            views::FailureReason::TimedOut => Self::TimedOut,
+            views::FailureReason::TooManyRedirects => Self::TooManyRedirects,
+            views::FailureReason::Unsafe => Self::Unsafe,
+            views::FailureReason::Certificate(problem) => Self::Certificate {
+                problem: problem.into(),
+            },
+            views::FailureReason::Other(description) => Self::Other { description },
+            views::FailureReason::Unknown => Self::Unknown,
+        }
+    }
+}
+
+impl From<views::Failure> for Failure {
+    fn from(views::Failure { url, reason }: views::Failure) -> Self {
+        Self {
+            url: url.into(),
+            reason: reason.into(),
+        }
+    }
+}
+
 impl From<LinkChoice> for views::LinkChoice {
     fn from(choice: LinkChoice) -> Self {
         match choice {
@@ -734,6 +955,11 @@ impl From<views::EngineEffect> for EngineEffect {
             views::EngineEffect::ForgetPages(pages) => Self::ForgetPages {
                 pages: pages.into_iter().map(Into::into).collect(),
             },
+            views::EngineEffect::Stop(view) => Self::Stop { view: view.into() },
+            views::EngineEffect::Configure { view, desktop } => Self::Configure {
+                view: view.into(),
+                desktop,
+            },
         }
     }
 }
@@ -745,6 +971,9 @@ impl From<views::Operation> for Operation {
             views::Operation::Traverse { expected, index } => Self::Traverse {
                 expected: expected.into(),
                 index: engine_index(index),
+            },
+            views::Operation::Reload { expected } => Self::Reload {
+                expected: expected.into(),
             },
         }
     }
@@ -772,9 +1001,16 @@ impl From<views::ChromeEffect> for ChromeEffect {
 }
 
 impl From<views::Frame> for Frame {
-    fn from(views::Frame { revision, showing }: views::Frame) -> Self {
+    fn from(
+        views::Frame {
+            revision,
+            theme,
+            showing,
+        }: views::Frame,
+    ) -> Self {
         Self {
             revision,
+            theme: theme.into(),
             showing: showing.map(Into::into),
         }
     }
@@ -786,18 +1022,26 @@ impl From<views::Showing> for Showing {
             view,
             document,
             page,
+            address,
             tree,
             status,
             next,
+            bookmarked,
+            forward,
+            desktop,
         }: views::Showing,
     ) -> Self {
         Self {
             view: view.into(),
             document: document.map(Into::into),
             page: page.map(Into::into),
+            address: address.map(Into::into),
             tree: tree.map(Into::into),
             status: status.into(),
             next: next.map(Into::into),
+            bookmarked,
+            forward: forward.map(Into::into),
+            desktop,
         }
     }
 }
@@ -807,7 +1051,9 @@ impl From<views::Status> for Status {
         match status {
             views::Status::Ready => Self::Ready,
             views::Status::Loading(url) => Self::Loading { url: url.into() },
-            views::Status::Failed(url) => Self::Failed { url: url.into() },
+            views::Status::Failed(failure) => Self::Failed {
+                failure: failure.into(),
+            },
         }
     }
 }
@@ -922,6 +1168,8 @@ mod tests {
             committed: false,
             error_page: false,
             status: 0,
+            error_code: None,
+            error_description: None,
         };
         let mut frame = None;
         for input in [
@@ -1354,6 +1602,195 @@ mod tests {
             .chrome
             .contains(&ChromeEffect::Reading { page: page.clone() }));
         assert_eq!(browser.trees().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn android_error_codes_and_ssl_errors_map_to_failure_reasons() {
+        assert_eq!(
+            parse_request_error(-2, "net::ERR_INTERNET_DISCONNECTED"),
+            views::FailureReason::Offline
+        );
+        assert_eq!(
+            parse_request_error(-2, "net::ERR_NAME_NOT_RESOLVED"),
+            views::FailureReason::HostNotFound
+        );
+        assert_eq!(
+            parse_request_error(-2, ""),
+            views::FailureReason::HostNotFound
+        );
+        assert_eq!(
+            parse_request_error(-6, "net::ERR_CONNECTION_REFUSED"),
+            views::FailureReason::CannotConnect
+        );
+        assert_eq!(
+            parse_request_error(-6, ""),
+            views::FailureReason::CannotConnect
+        );
+        assert_eq!(
+            parse_request_error(-8, "net::ERR_TIMED_OUT"),
+            views::FailureReason::TimedOut
+        );
+        assert_eq!(parse_request_error(-8, ""), views::FailureReason::TimedOut);
+        assert_eq!(
+            parse_request_error(-9, ""),
+            views::FailureReason::TooManyRedirects
+        );
+        assert_eq!(parse_request_error(-16, ""), views::FailureReason::Unsafe);
+        assert_eq!(
+            parse_request_error(-1, "  net::ERR_BLOCKED_BY_CLIENT  "),
+            views::FailureReason::Other("net::ERR_BLOCKED_BY_CLIENT".into())
+        );
+        assert_eq!(
+            parse_request_error(-1, "   "),
+            views::FailureReason::Unknown
+        );
+
+        assert_eq!(
+            parse_certificate_error(0),
+            views::FailureReason::Certificate(views::CertificateProblem::NotYetValid)
+        );
+        assert_eq!(
+            parse_certificate_error(1),
+            views::FailureReason::Certificate(views::CertificateProblem::Expired)
+        );
+        assert_eq!(
+            parse_certificate_error(2),
+            views::FailureReason::Certificate(views::CertificateProblem::WrongHost)
+        );
+        assert_eq!(
+            parse_certificate_error(3),
+            views::FailureReason::Certificate(views::CertificateProblem::Untrusted)
+        );
+        assert_eq!(
+            parse_certificate_error(4),
+            views::FailureReason::Certificate(views::CertificateProblem::Invalid)
+        );
+        assert_eq!(
+            parse_certificate_error(5),
+            views::FailureReason::Certificate(views::CertificateProblem::Invalid)
+        );
+        assert_eq!(
+            parse_certificate_error(99),
+            views::FailureReason::Certificate(views::CertificateProblem::Invalid)
+        );
+    }
+
+    #[test]
+    fn theme_view_actions_and_frame_fields_cross_the_door() {
+        let dir = tempfile::tempdir().unwrap();
+        let browser = MobileBrowser::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        let start = browser.send(BrowserInput::Resume).unwrap().frame.unwrap();
+        assert_eq!(start.theme, ThemeMode::Dark);
+        assert_eq!(start.showing, None);
+
+        let light = browser
+            .send(BrowserInput::Theme {
+                mode: ThemeMode::Light,
+            })
+            .unwrap()
+            .frame
+            .unwrap();
+        assert_eq!(light.theme, ThemeMode::Light);
+
+        let opened = browser
+            .send(BrowserInput::Address {
+                text: "example.org".into(),
+                scope: AddressScope::NewTree,
+            })
+            .unwrap();
+        let [EngineEffect::Mount { view }, EngineEffect::Issue { id, .. }, EngineEffect::Show { .. }] =
+            &opened.engine[..]
+        else {
+            panic!("mount, issue, show: {:?}", opened.engine);
+        };
+        let (view, issue) = (*view, *id);
+        let example = "https://example.org/".to_owned();
+        let mut frame = None;
+        for input in [
+            BrowserInput::Issued {
+                view,
+                issue,
+                accepted: true,
+            },
+            observe(
+                view,
+                Observation::Started {
+                    url: example.clone(),
+                },
+            ),
+            observe(
+                view,
+                Observation::HistoryChanged {
+                    url: example.clone(),
+                    history: EngineHistory {
+                        entries: vec![example.clone()],
+                        index: 0,
+                    },
+                },
+            ),
+        ] {
+            frame = browser.send(input).unwrap().frame.or(frame);
+        }
+        let showing = frame.unwrap().showing.unwrap();
+        assert_eq!(showing.address.as_deref(), Some(example.as_str()));
+        assert!(!showing.bookmarked);
+        assert!(!showing.desktop);
+        assert_eq!(showing.forward, None);
+
+        let bookmarked = browser
+            .send(BrowserInput::ViewAct {
+                view,
+                act: ViewAct::SetBookmark { on: true },
+            })
+            .unwrap()
+            .frame
+            .unwrap()
+            .showing
+            .unwrap();
+        assert!(bookmarked.bookmarked);
+
+        let desktop = browser
+            .send(BrowserInput::ViewAct {
+                view,
+                act: ViewAct::DesktopSite { on: true },
+            })
+            .unwrap();
+        assert_eq!(
+            desktop.engine.len(),
+            2,
+            "configure then reload: {:?}",
+            desktop.engine
+        );
+        assert_eq!(
+            desktop.engine[0],
+            EngineEffect::Configure {
+                view,
+                desktop: true
+            }
+        );
+        assert!(matches!(
+            &desktop.engine[1],
+            EngineEffect::Issue {
+                view: issued_view,
+                operation: Operation::Reload { expected },
+                ..
+            } if *issued_view == view && expected == &example
+        ));
+        assert!(desktop.frame.unwrap().showing.unwrap().desktop);
+
+        let bad_forward = browser.send(BrowserInput::ViewAct {
+            view,
+            act: ViewAct::Forward {
+                to: PageId {
+                    ulid: "not-a-ulid".into(),
+                },
+            },
+        });
+        assert!(matches!(bad_forward, Err(BrowserError::Input(_))));
+
+        let reopened = MobileBrowser::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        let resumed = reopened.send(BrowserInput::Resume).unwrap().frame.unwrap();
+        assert_eq!(resumed.theme, ThemeMode::Light);
     }
 }
 
