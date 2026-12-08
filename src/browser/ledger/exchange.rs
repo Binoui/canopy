@@ -366,7 +366,7 @@ impl Legacy {
 
 /// A copy of a device's database at one moment.
 pub(crate) struct Backup {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     pub(crate) id: DeviceId,
 }
 

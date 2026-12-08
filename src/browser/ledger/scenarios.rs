@@ -1376,3 +1376,32 @@ fn apply_latency() {
         );
     }
 }
+
+/// `design/model/scenarios.py` `equal_stamp_titles`: an original and an offline restored copy
+/// issue one stamp twice, for two titles. The larger wire encoding wins on both, in the model
+/// and here: `"can't"` sorts after `"able"`.
+#[test]
+fn equal_stamp_titles() {
+    let sim = Sim::new();
+    let mut a = sim.device("A", 0);
+    let p = a.commit_root("https://title.example/", "Base");
+    a.push();
+    let backup = a.backup();
+    let mut restored = sim.open_file("restored", backup.path.clone());
+    sim.advance(1000);
+    assert!(a.set_title(p, "can't"));
+    assert!(restored.set_title(p, "able"));
+    let key = format!("p:{p}");
+    assert_eq!(
+        a.row(&key, "title").unwrap().1,
+        restored.row(&key, "title").unwrap().1
+    );
+    a.push();
+    let mut b = restored.clone_as("B");
+    drop(restored);
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_converged(&[&a, &b]);
+    for d in [&a, &b] {
+        assert_eq!(d.title(p).unwrap(), "can't", "{}", d.name);
+    }
+}
