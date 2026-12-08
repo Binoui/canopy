@@ -343,8 +343,8 @@ internal fun CanopyScreen(browser: BrowserController, pages: FrameLayout, pinch:
                             }
                             is ChromeEffect.Reading -> {
                                 sheet = null
-                                // Tapping an open island starts a Flow zoom via selection.entering; keep that zoom intact.
-                                if (selection?.entering != true) {
+                                val zoomingIntoIsland = selection?.entering == true
+                                if (!zoomingIntoIsland) {
                                     selection = null
                                     forestTab = ForestTab.Open
                                     libraryFromStart = false

@@ -2,7 +2,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_OFFSET_SECONDS: i32 = 64_800;
 
-// The chrome is in English.
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -216,35 +215,42 @@ pub fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-// Howard Hinnant's proleptic Gregorian calendar algorithms (days relative to 1970-01-01).
+const DAYS_0000_03_01_TO_1970_01_01: i64 = 719_468;
+const DAYS_PER_400_YEARS: i64 = 146_097;
+const DAYS_PER_100_YEARS: i64 = 36_524;
+const DAYS_PER_4_YEARS: i64 = 1_460;
+const DAYS_PER_5_MONTHS: i64 = 153;
+const UNIX_EPOCH_THURSDAY_OFFSET: i64 = 3;
+
 fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
     let y = i64::from(year) - i64::from(month <= 2);
     let era = y.div_euclid(400);
     let yoe = y.rem_euclid(400);
     let m = i64::from(month);
     let d = i64::from(day);
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doy = (DAYS_PER_5_MONTHS * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    era * DAYS_PER_400_YEARS + doe - DAYS_0000_03_01_TO_1970_01_01
 }
 
 fn civil_from_days(z: i64) -> (i32, u8, u8) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let z = z + DAYS_0000_03_01_TO_1970_01_01;
+    let era = z.div_euclid(DAYS_PER_400_YEARS);
+    let doe = z.rem_euclid(DAYS_PER_400_YEARS);
+    let yoe = (doe - doe / DAYS_PER_4_YEARS + doe / DAYS_PER_100_YEARS
+        - doe / (DAYS_PER_400_YEARS - 1))
+        / 365;
     let y = yoe + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mp = (5 * doy + 2) / DAYS_PER_5_MONTHS;
+    let d = doy - (DAYS_PER_5_MONTHS * mp + 2) / 5 + 1;
     let m = mp + if mp < 10 { 3 } else { -9 };
     let year = y + i64::from(m <= 2);
     (year as i32, m as u8, d as u8)
 }
 
-// 1970-01-01 (ordinal 0) was Thursday (4 in 1=Mon..=7=Sun).
 fn weekday_from_ordinal(ordinal: i64) -> u8 {
-    ((ordinal + 3).rem_euclid(7) + 1) as u8
+    ((ordinal + UNIX_EPOCH_THURSDAY_OFFSET).rem_euclid(7) + 1) as u8
 }
 
 #[cfg(test)]
@@ -257,7 +263,6 @@ mod tests {
     }
 
     fn europe_paris_2026() -> Transitions {
-        // CET (+01:00) -> CEST (+02:00) on 2026-03-29T01:00Z, back to CET on 2026-10-25T01:00Z.
         Transitions::new(
             3600,
             vec![
@@ -331,10 +336,7 @@ mod tests {
         assert_eq!(june.date(), "2026-06-16");
         assert_eq!(june.clock(), "00:30");
         assert_eq!(june.when(&december), "Tue 16 Jun at 00:30");
-        assert_eq!(
-            june.timeline(&december),
-            ("June".into(), "16 Jun".into())
-        );
+        assert_eq!(june.timeline(&december), ("June".into(), "16 Jun".into()));
     }
 
     #[test]
@@ -387,7 +389,10 @@ mod tests {
             Civil::at(utc_ms(2026, 11, 3, 7, 0), &paris).timeline(&wed),
             ("Yesterday".into(), "08:00".into())
         );
-        assert_eq!(monday.timeline(&wed), ("Earlier this week".into(), "2 Nov".into()));
+        assert_eq!(
+            monday.timeline(&wed),
+            ("Earlier this week".into(), "2 Nov".into())
+        );
     }
 
     #[test]
@@ -399,7 +404,8 @@ mod tests {
         assert!(Transitions::new(0, vec![(2000, 3600), (1000, 7200)]).is_none());
         assert!(Transitions::new(0, vec![(1000, 3600), (1000, 7200)]).is_none());
 
-        let valid = Transitions::new(-MAX_OFFSET_SECONDS, vec![(1000, MAX_OFFSET_SECONDS)]).unwrap();
+        let valid =
+            Transitions::new(-MAX_OFFSET_SECONDS, vec![(1000, MAX_OFFSET_SECONDS)]).unwrap();
         assert_eq!(valid.offset_seconds(999), -MAX_OFFSET_SECONDS);
         assert_eq!(valid.offset_seconds(1000), MAX_OFFSET_SECONDS);
         assert_eq!(Transitions::fixed(-18_000).offset_seconds(0), -18_000);

@@ -553,7 +553,6 @@ fn forget_undo_drops_only_matching_token_and_detach_clears_undo() {
 #[test]
 fn library_groups_history_across_dst_searches_shelf_and_history_paginates_and_isolates_cache() {
     let mut phone = Phone::new();
-    // CET (+01:00) -> CEST (+02:00) on 2026-03-29T01:00Z.
     let paris = Transitions::new(3600, vec![(utc_ms(2026, 3, 29, 1, 0), 7200)]).unwrap();
     phone.send(Input::LocalZone(paris));
 

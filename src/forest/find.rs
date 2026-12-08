@@ -124,19 +124,9 @@ mod tests {
             "Overview of Borrow Checker",
         );
         let a_id = a.id;
-        let deep = visit(
-            Some(a_id),
-            3,
-            "https://b.org/two",
-            "Lifetimes Deep Dive",
-        );
+        let deep = visit(Some(a_id), 3, "https://b.org/two", "Lifetimes Deep Dive");
         let deep_id = deep.id;
-        let b = visit(
-            Some(root_id),
-            4,
-            "https://c.net/page",
-            "Lifetimes Summary",
-        );
+        let b = visit(Some(root_id), 4, "https://c.net/page", "Lifetimes Summary");
         let c = visit(Some(root_id), 5, "https://a.com/index", "Index");
         let forest = ForestProjection::from_snapshot(
             Snapshot {

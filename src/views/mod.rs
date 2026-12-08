@@ -27,8 +27,8 @@
 //! (`listener`): each navigation arrives as one object, so its document is attributed
 //! exactly. Both paths share the slots, the in-page rule and every store write.
 
-mod lifecycle;
 mod library;
+mod lifecycle;
 mod listener;
 mod maps;
 mod view;
@@ -50,11 +50,11 @@ use crate::{
 use view::{Attempt, Committing, Kind, Owner, Path, Screen, Step, View};
 
 pub use crate::days::Transitions;
-pub use lifecycle::{
-    ActionSheet, PageAct, PageChoice, Subject, TreeAct, TreeChoice, Undo, UndoToken,
-};
 pub use library::{
     Library, LibraryPlace, LibraryQuery, LibraryRow, LibrarySection, Queue, QueueRow,
+};
+pub use lifecycle::{
+    ActionSheet, PageAct, PageChoice, Subject, TreeAct, TreeChoice, Undo, UndoToken,
 };
 
 const LIVE_LIMIT: usize = 2;

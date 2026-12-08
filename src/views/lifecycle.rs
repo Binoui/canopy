@@ -481,7 +481,10 @@ impl Views {
             TreeAct::Shelve => {
                 let shown_in_tree = place
                     .is_tab()
-                    .then(|| self.shown_anchor().filter(|&p| open.tree_of(p) == Some(tree)))
+                    .then(|| {
+                        self.shown_anchor()
+                            .filter(|&p| open.tree_of(p) == Some(tree))
+                    })
                     .flatten();
                 let landing = self.browser.place_tree(tree, Move::Shelf(Slot::First))?;
                 if let Some(prior) = prior_for(place, shown_in_tree, landing) {
@@ -496,7 +499,10 @@ impl Views {
             TreeAct::Settle => {
                 let shown_in_tree = place
                     .is_tab()
-                    .then(|| self.shown_anchor().filter(|&p| open.tree_of(p) == Some(tree)))
+                    .then(|| {
+                        self.shown_anchor()
+                            .filter(|&p| open.tree_of(p) == Some(tree))
+                    })
                     .flatten();
                 let landing = self.browser.place_tree(tree, Move::History)?;
                 let message = if waiting > 0 {
@@ -544,13 +550,29 @@ impl Views {
     }
 
     pub(super) fn undo(&mut self, token: UndoToken, update: &mut Update) -> Result<(), Error> {
-        let Some((saved, pending)) = self.undoable.as_ref() else {
+        let Some((saved, _)) = self.undoable.as_ref() else {
             return Ok(());
         };
         if *saved != token {
             return Ok(());
         }
-        let reopen = match pending {
+        let reopen = self.apply_pending_undo()?;
+        self.undoable = None;
+        self.reconcile(Landing::Unchanged, update)?;
+        if let Some(rt) = reopen {
+            if self.still_at(rt.landed) && self.forest()?.is_drawn(rt.page) {
+                self.open(rt.page, update)?;
+                update.chrome.push(ChromeEffect::Reading(rt.page));
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_pending_undo(&mut self) -> Result<Option<ReturnTo>, Error> {
+        let Some((_, pending)) = self.undoable.as_ref() else {
+            return Ok(None);
+        };
+        Ok(match pending {
             Pending::Later { page } => {
                 if self.browser.contains_visit(*page)?
                     && self.browser.visit(*page)?.state == VisitState::Queued
@@ -594,29 +616,14 @@ impl Views {
                     })
                 })
             }
-        };
-        // Consume only after the store write succeeds so a transient store error stays retryable.
-        self.undoable = None;
-        self.reconcile(Landing::Unchanged, update)?;
-        if let Some(rt) = reopen {
-            if self.still_at(rt.landed) && self.forest()?.is_drawn(rt.page) {
-                self.open(rt.page, update)?;
-                update.chrome.push(ChromeEffect::Reading(rt.page));
-            }
-        }
-        Ok(())
+        })
     }
 
     pub(super) fn forget_undo(&mut self, token: UndoToken) {
         self.undoable.take_if(|(saved, _)| *saved == token);
     }
 
-    pub(super) fn leave_undo(
-        &mut self,
-        pending: Pending,
-        message: String,
-        update: &mut Update,
-    ) {
+    pub(super) fn leave_undo(&mut self, pending: Pending, message: String, update: &mut Update) {
         let token = UndoToken(self.next_serial());
         self.undoable = Some((token, pending));
         update
@@ -624,11 +631,7 @@ impl Views {
             .push(ChromeEffect::Undoable(Undo { token, message }));
     }
 
-    pub(super) fn reconcile(
-        &mut self,
-        landing: Landing,
-        update: &mut Update,
-    ) -> Result<(), Error> {
+    pub(super) fn reconcile(&mut self, landing: Landing, update: &mut Update) -> Result<(), Error> {
         self.moved_places();
         let open = self.forest()?;
         let gone: Vec<ViewKey> = self
@@ -722,11 +725,7 @@ impl Views {
     }
 }
 
-fn prior_for(
-    place: Place,
-    shown_in_tree: Option<VisitId>,
-    landing: Landing,
-) -> Option<TreePrior> {
+fn prior_for(place: Place, shown_in_tree: Option<VisitId>, landing: Landing) -> Option<TreePrior> {
     match place {
         Place::Tab { .. } => Some(TreePrior::Tab {
             return_to: shown_in_tree.map(|page| ReturnTo {
