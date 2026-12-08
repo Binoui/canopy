@@ -315,6 +315,20 @@ canopy session tree PAGE                  # every page of the tree PAGE is in
 
 All of them go through `instance.sock`, so they answer only for a running Canopy on the same data folder and never start one. A window started before a command existed says so, and needs one restart. Only processes running as you can reach the socket. `--text` and `read` give page text, mail included, so give them only to tools you would show those pages to. Coding agents learn the commands from the `canopy-session` skill in `.claude/skills`.
 
+### Let agents open pages and name trees
+
+Two commands change trees, so an agent can leave its sources in your browser as a named tree. They are off until you turn on **Settings → Let agents change trees**.
+
+```sh
+canopy session open ADDRESS...                # each address becomes a new tree
+canopy session open ADDRESS... --under PAGE   # each address waits under PAGE
+canopy session name TREE NAME...              # "" goes back to the automatic name
+```
+
+Neither command changes the page on screen, raises the window or takes the keyboard focus. A new tree is added at the end of the tabs with a dot, and its first page loads when you select the tab. With `--under`, each address becomes a waiting page under `PAGE`, as a middle-clicked link does, and Canopy loads it in the background as memory allows. `open` prints the id of each page. Opening an address that is already directly under `PAGE` gives that page back and adds nothing. `TREE` is the id of a tree's first page.
+
+While the switch is off, both commands fail with one sentence that says where to turn it on, and nothing is stored. Canopy keeps the switch in the file `agent-writes` in its data folder and reads that file only when it starts. No command and no message on the socket changes it. A program running as you can still edit your files, so the switch guards against an agent that follows the rules, not against a hostile program.
+
 ## Sandbox and video
 
 Canopy runs page and chrome processes inside WebKit's Linux sandbox, which needs `bubblewrap` and `xdg-dbus-proxy`. If the sandbox cannot start, WebKit stops with a fatal error. Setting `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1` starts Canopy without it, and Canopy then prints a warning.

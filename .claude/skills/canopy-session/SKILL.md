@@ -1,11 +1,11 @@
 ---
 name: canopy-session
-description: See what the user has open in Canopy, their tree-based web browser, and read what they have read - the page on screen, every open tree with its pages, trees saved for later, the text of any page by id, and a search over past pages. Use when the user points at something in their browser ("this page", "the article I'm reading", "my open tabs", "what I was looking at", "the docs I have open", "that page I read last week"), or when knowing their browsing would answer the question better than a web search.
+description: See what the user has open in Canopy, their tree-based web browser, and read what they have read - the page on screen, every open tree with its pages, trees saved for later, the text of any page by id, and a search over past pages. It can also open pages in the background and name a tree, when the user has allowed changes. Use when the user points at something in their browser ("this page", "the article I'm reading", "my open tabs", "what I was looking at", "the docs I have open", "that page I read last week"), when knowing their browsing would answer the question better than a web search, or when the user wants your sources collected in their browser as a named tree.
 ---
 
 # Canopy session
 
-Canopy is the user's browser. It keeps each tab as a tree of pages: a page opened from another page is its child. `canopy session` asks the running Canopy what it shows. It is read-only, takes about 40 ms, and never starts Canopy. Its `search`, `read` and `tree` commands reach every page Canopy remembers, and are read-only too.
+Canopy is the user's browser. It keeps each tab as a tree of pages: a page opened from another page is its child. `canopy session` asks the running Canopy what it shows. It is read-only, takes about 40 ms, and never starts Canopy. Its `search`, `read` and `tree` commands reach every page Canopy remembers, and are read-only too. Its `open` and `name` commands change trees, and work only after the user turns them on in Settings.
 
 ```sh
 canopy session                # text: shown page, open trees with pages indented, saved trees
@@ -104,10 +104,63 @@ canopy session read "$PAGE" --json | jq -r .text
 canopy session tree "$PAGE" --json | jq -r '.pages[] | select(.marks | index("loaded")) | .id'
 ```
 
+## Open pages and name a tree
+
+```sh
+canopy session open ADDRESS...                # each address becomes a new tree
+canopy session open ADDRESS... --under PAGE   # each address waits under PAGE
+canopy session name TREE NAME...              # "" goes back to the automatic name
+```
+
+These two commands change the user's trees. They work only while the user has **Settings → Let agents change trees** turned on. While it is off, each command fails with this sentence and changes nothing:
+
+```
+Changing trees from the command line is off. Turn it on in Canopy: Settings → Let agents change trees.
+```
+
+Pass that sentence to the user and stop. Only a click on that row turns changes on. Do not edit Canopy's files to get around it.
+
+Neither command changes what the user sees. The page on screen stays, the window is not raised, and the keyboard focus stays where it is. The new pages appear as a tab with a dot or as waiting pages, for the user to read when they choose.
+
+Collect your sources in one named tree:
+
+```
+$ ROOT=$(canopy session open https://tokio.rs/tokio/tutorial)
+$ canopy session open https://tokio.rs/tokio/tutorial/select https://blog.example/cancel --under "$ROOT"
+01M9BJ4F9357SAB1FY41DWYW5C
+01M9BJ4F93XE891QBJJD47KJRZ
+$ canopy session name "$ROOT" Tokio cancellation sources
+01M9BJ4F6CCFTXK0HH2Z7Z942V  Tokio cancellation sources (3 pages, 3 waiting) — open
+```
+
+- **`open` without `--under`** makes each address a new tree at the end of the tabs. Canopy keeps the tree's first page for later and does not load it until the user selects the tab, so `read` has no text for that page before then. Every call makes new trees, so do not repeat it.
+- **`open --under PAGE`** adds each address as a waiting page under PAGE, as a middle-clicked link does. When PAGE is in an open tree, Canopy loads the new pages in the background as memory allows. `tree` marks them `loaded`, and `read` then gives their live text. An address that already waits or was read directly under PAGE gives that page back, with `"new": false` in JSON, so repeating the call adds nothing.
+- **`open` prints** one page id per line, in the order of the addresses. A new tree's id is the id of its first page.
+- **`name`** takes a tree id, then the name as every word that follows. `""` goes back to the name Canopy picks. It prints the tree as the first line of `tree` does.
+
+`open` stores every address or none. It refuses, with one sentence that names the page, when:
+
+- An address is not a web address: `Cannot open WORD. It is not a web address.`
+- PAGE is unknown, or sits in a History tree, in a tree open on another device, or in a closed branch.
+- PAGE is itself still waiting. The sentence names its parent. Open the pages under the parent.
+
+`name` refuses a page id that is not a tree's first page, and names the tree id to pass: `ID is a page of the tree TREE, so pass that tree id.`
+
+JSON shapes:
+
+- `open`: `pages[]` with `id`, `tree`, `url`, `new` (false when the page already existed).
+- `name`: `id`, `name`, `place`, `page_count`, `waiting`.
+
+```sh
+ROOT=$(canopy session open "$URL" --json | jq -r '.pages[0].id')
+canopy session open "$A" "$B" --under "$ROOT" --json | jq -r '.pages[] | select(.new) | .id'
+```
+
 ## When it fails
 
 - `Canopy is not running on ...` — the user has no Canopy window open. Say so. Do not start it.
 - `Canopy did not answer. A Canopy started before this version cannot; restart it.` — the window predates `canopy session`. Ask the user to restart Canopy, and do not restart it yourself.
 - `The running Canopy is older than the canopy command. Restart it.` or `This Canopy does not understand the command ...` — the window was started before the command you used existed. Plain `canopy session` still works. Ask the user to restart Canopy for the rest.
+- `Changing trees from the command line is off. ...` — the user has not allowed `open` and `name`. Tell them the sentence. The read commands still work.
 - `command not found` — Canopy is usually installed at `~/.local/bin/canopy`.
 - A Canopy using another data folder: add `--data-dir PATH` anywhere on the line.

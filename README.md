@@ -70,7 +70,7 @@ Good to know:
 - Close Canopy and start it again: the trees and the page you were on are kept.
 - Your data lives in `~/.local/share/canopy`. To try Canopy without touching it, run `cargo run --locked -- --data-dir .data`.
 - `canopy --import-chrome` brings your Chrome history, bookmarks, cookies and saved passwords ([how it works](docs/guide.md#bring-your-chrome-history)).
-- `canopy session` prints the open trees and the page on screen, so coding agents can see what you are reading. `canopy session search`, `read` and `tree` let them search past pages and read any page's text ([details](docs/guide.md#let-agents-see-what-is-open)).
+- `canopy session` prints the open trees and the page on screen, so coding agents can see what you are reading. `canopy session search`, `read` and `tree` let them search past pages and read any page's text ([details](docs/guide.md#let-agents-see-what-is-open)). With **Settings → Let agents change trees** on, `canopy session open` and `name` let them leave their sources as a named tree without changing the page you are on.
 - If the window does not start, or video plays green on an NVIDIA card, see [Sandbox and video](docs/guide.md#sandbox-and-video).
 
 ## What it is
