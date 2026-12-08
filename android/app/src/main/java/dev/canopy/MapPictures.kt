@@ -41,6 +41,17 @@ internal class MapPictures(application: Application, private val scope: Coroutin
 
     fun savePage(page: PageId, bitmap: Bitmap) = save(Asset(Kind.PAGE, page.ulid), bitmap)
 
+    fun removePages(pages: List<PageId>) {
+        if (pages.isEmpty()) return
+        val assets = pages.map { Asset(Kind.PAGE, it.ulid) }.filter { it.validKey }
+        if (assets.isEmpty()) return
+        assets.forEach { memory.remove(it) }
+        changed.value++
+        scope.launch(disk) {
+            assets.forEach { file(it).delete() }
+        }
+    }
+
     fun saveIcon(site: String, bitmap: Bitmap) {
         if (bitmap.hasIconDetail()) save(Asset(Kind.ICON, site), bitmap)
     }

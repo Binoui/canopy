@@ -24,10 +24,11 @@ import uniffi.canopy_android.ChromeEffect
 import uniffi.canopy_android.FlowMap
 import uniffi.canopy_android.Frame
 import uniffi.canopy_android.Islands
+import uniffi.canopy_android.LibraryQuery
 import uniffi.canopy_android.MapRoom
 import uniffi.canopy_android.MobileBrowser
-import uniffi.canopy_android.TreeId
 import uniffi.canopy_android.TreeCard
+import uniffi.canopy_android.TreeId
 import uniffi.canopy_android.Update
 
 internal class OrderedMailbox<T> {
@@ -44,13 +45,25 @@ internal class OrderedMailbox<T> {
 
 internal data class BrowserMaps(val room: MapRoom, val flow: FlowMap?, val islands: Islands)
 
+internal sealed interface Panel {
+    data object Trees : Panel
+    data class Library(val query: LibraryQuery) : Panel
+    data object Queue : Panel
+}
+
+internal sealed interface PanelData {
+    data class Trees(val trees: List<TreeCard>) : PanelData
+    data class Library(val library: uniffi.canopy_android.LibraryList) : PanelData
+    data class Queue(val queue: uniffi.canopy_android.Queue?) : PanelData
+}
+
 @MainThread
 internal class BrowserController(application: Application) {
     private sealed interface Message {
         val attachment: Long
 
         data class Send(override val attachment: Long, val input: BrowserInput) : Message
-        data class ReadTrees(override val attachment: Long) : Message
+        data class ReadPanel(override val attachment: Long, val generation: Long, val panel: Panel) : Message
         data class ReadMaps(override val attachment: Long, val room: MapRoom, val tree: TreeId?) : Message
     }
 
@@ -63,16 +76,17 @@ internal class BrowserController(application: Application) {
     private val mailbox = OrderedMailbox<Message>()
     private val chromeEvents = Channel<ChromeMessage>(Channel.UNLIMITED)
     private val currentFrame = MutableStateFlow<Frame?>(null)
-    private val currentTrees = MutableStateFlow<List<TreeCard>?>(null)
+    private val currentPanel = MutableStateFlow<PanelData?>(null)
     private val currentMaps = MutableStateFlow<BrowserMaps?>(null)
     private val currentError = MutableStateFlow<String?>(null)
     private var attachment = 0L
+    private var panelGeneration = 0L
     private var host: WebViewHost? = null
 
     val pictures = MapPictures(application, scope)
     val maps = currentMaps.asStateFlow()
     val frame = currentFrame.asStateFlow()
-    val trees = currentTrees.asStateFlow()
+    val panel = currentPanel.asStateFlow()
     val error = currentError.asStateFlow()
     val chrome = chromeEvents.receiveAsFlow().filter { it.attachment == attachment }.map { it.effect }
 
@@ -107,10 +121,18 @@ internal class BrowserController(application: Application) {
                                 if (owner == attachment) currentMaps.value = maps
                             }
                         }
-                        is Message.ReadTrees -> {
-                            if (owner == attachment) {
-                                val trees = withContext(worker) { store.trees() }
-                                if (owner == attachment) currentTrees.value = trees
+                        is Message.ReadPanel -> {
+                            if (owner == attachment && message.generation == panelGeneration) {
+                                val data = withContext(worker) {
+                                    when (val request = message.panel) {
+                                        Panel.Trees -> PanelData.Trees(store.trees())
+                                        is Panel.Library -> PanelData.Library(store.library(request.query))
+                                        Panel.Queue -> PanelData.Queue(store.queue())
+                                    }
+                                }
+                                if (owner == attachment && message.generation == panelGeneration) {
+                                    currentPanel.value = data
+                                }
                             }
                         }
                     }
@@ -130,6 +152,7 @@ internal class BrowserController(application: Application) {
         host = WebViewHost(container, pictures, fullscreen) { input ->
             if (owner == attachment) send(input)
         }
+        send(BrowserInput.LocalZone(localZone()))
         send(BrowserInput.Resume)
         return owner
     }
@@ -151,10 +174,11 @@ internal class BrowserController(application: Application) {
         val detached = host ?: return
         detached.saveScroll()
         attachment++
+        panelGeneration++
         detached.close()
         host = null
         currentFrame.value = null
-        currentTrees.value = null
+        currentPanel.value = null
         currentMaps.value = null
         send(BrowserInput.DetachHost)
     }
@@ -179,8 +203,14 @@ internal class BrowserController(application: Application) {
         mailbox.send(Message.ReadMaps(attachment, room, tree))
     }
 
-    fun readTrees() {
-        mailbox.send(Message.ReadTrees(attachment))
+    fun readPanel(panel: Panel) {
+        val generation = ++panelGeneration
+        mailbox.send(Message.ReadPanel(attachment, generation, panel))
+    }
+
+    fun clearPanel() {
+        panelGeneration++
+        currentPanel.value = null
     }
 
     fun clearError() {
