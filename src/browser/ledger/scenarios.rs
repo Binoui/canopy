@@ -16,7 +16,7 @@ use url::Url;
 
 use super::{Stamp, StreamHold, Value};
 use crate::browser::places::{midpoint, shelf_key};
-use crate::browser::{CaptureKind, CapturePayload, ForestScope, VisitId};
+use crate::browser::{CaptureKind, CapturePayload, ForestScope, TreeId, VisitId};
 
 fn only(d: &Device, address: &str) -> VisitId {
     let found = d.find(address);
@@ -1233,4 +1233,38 @@ fn copy_undo_leaves_the_originals_put_away() {
     full_exchange(&mut [&mut a, &mut b]);
     assert!(a.page(child).unwrap().settled_at.is_some());
     assert_converged(&[&a, &b]);
+}
+
+/// A and B make opposite moves; C sees both, cuts B's newer drag and publishes the repair in a
+/// snapshot. B receives the repair with A's move: B's own drag was undone, so B gets the
+/// notice, once.
+#[test]
+fn received_repair_of_own_move_notifies() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let mut c = sim.device("C", 0);
+    let x = b.commit_root("https://x.example/", "X");
+    let y = a.commit_root("https://y.example/", "Y");
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    assert!(a.attach(x, y));
+    sim.advance(5);
+    assert!(b.attach(y, x));
+    a.push();
+    b.push();
+    c.pull();
+    c.take_snapshot();
+    let first = b.pull();
+    assert_eq!(b.parent(y), None);
+    let (_, stamp) = b.row(&format!("p:{y}"), "parent").unwrap();
+    assert!(stamp.cut && stamp.device == b.id());
+    assert_eq!(first.cut, vec![TreeId(y)], "B's drag was undone");
+    assert!(b.pull().cut.is_empty(), "no second notice");
+    let rows = sim.server(|s| s.archive.iter().flat_map(rows_of).collect::<Vec<_>>());
+    assert!(
+        b.b.ledger_remerge(&rows).unwrap().cut.is_empty(),
+        "nor on a replay"
+    );
+    let a_first = a.pull();
+    assert!(a_first.cut.is_empty(), "A's drag stands");
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    assert_converged(&[&a, &b, &c]);
 }

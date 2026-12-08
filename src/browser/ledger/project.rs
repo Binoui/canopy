@@ -166,12 +166,22 @@ thread_local! {
 
 /// Projects the ledger into the tables and validates them. Writes each cycle repair the
 /// structure finds back to the ledger (`out_seq = 0`), so this device publishes it.
-pub(crate) fn project(tx: &Transaction<'_>) -> Result<ProjectOutcome> {
+/// `repaired` names the pages whose repair, made elsewhere, the caller merged as a winner.
+pub(crate) fn project(tx: &Transaction<'_>, repaired: &HashSet<VisitId>) -> Result<ProjectOutcome> {
     let me = places::device_id_on(tx)?;
     let own = super::Own::read(tx)?;
     let mut snap = load_snapshot(tx)?;
     let mut st = merge::structure(&snap.graph);
-    let mut cut = Vec::new();
+    let mut cut: Vec<TreeId> = repaired
+        .iter()
+        .filter(|p| {
+            snap.graph
+                .parent
+                .get(p)
+                .is_some_and(|&(_, stamp)| stamp.cut && own.issued(stamp))
+        })
+        .map(|&p| TreeId(p))
+        .collect();
     if !st.cuts.is_empty() {
         for c in &st.cuts {
             write_repair(tx, &c.repair())?;
@@ -182,10 +192,11 @@ pub(crate) fn project(tx: &Transaction<'_>) -> Result<ProjectOutcome> {
                 cut.push(TreeId(c.page));
             }
         }
-        cut.sort_by_key(|t| t.root().0);
         st = merge::structure(&snap.graph);
         ensure!(st.cuts.is_empty(), "A cycle remained after its repair.");
     }
+    cut.sort_by_key(|t| t.root().0);
+    cut.dedup();
     #[cfg(test)]
     if let Some(fault) = FAULT.get() {
         fault(&mut st);

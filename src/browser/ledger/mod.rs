@@ -806,7 +806,8 @@ pub struct Applied {
     pub removed: HashSet<VisitId>,
     /// Trees that were tabs here and are not any more. The foreground page never moves.
     pub left_here: Vec<TreeId>,
-    /// Trees the cycle rule made out of this device's own drags, for the notice.
+    /// Trees the cycle rule made out of this device's own drags, for the notice: cut here, or
+    /// cut elsewhere and received in this apply.
     pub cut: Vec<TreeId>,
     pub forest_changed: bool,
     pub held: HashMap<DeviceId, StreamHold>,
@@ -1172,8 +1173,14 @@ fn write_local(
 }
 
 /// Merges one remote assertion into its register and raises the clock to its stamp. A remote
-/// winner is not this device's to send, so it leaves the pending set.
-fn merge_assertion(tx: &Transaction<'_>, clock: &mut Hlc, a: &Assertion) -> Result<()> {
+/// winner is not this device's to send, so it leaves the pending set. Adds the page to
+/// `repaired` when the assertion is a cycle repair that now wins.
+fn merge_assertion(
+    tx: &Transaction<'_>,
+    clock: &mut Hlc,
+    a: &Assertion,
+    repaired: &mut HashSet<VisitId>,
+) -> Result<()> {
     clock.observe(a.stamp);
     let entity = a.entity.encode();
     let current = tx
@@ -1220,6 +1227,9 @@ fn merge_assertion(tx: &Transaction<'_>, clock: &mut Hlc, a: &Assertion) -> Resu
             winner.stamp.device.to_string(),
             winner.stamp.cut,
         ])?;
+        if let (Entity::Page(page), true) = (&a.entity, winner.stamp.cut) {
+            repaired.insert(*page);
+        }
     }
     Ok(())
 }
@@ -1489,6 +1499,7 @@ impl Browser {
         let mut cursors: HashMap<DeviceId, u64> = read_cursors(&tx)?.into_iter().collect();
         let mut clock = read_clock(&tx)?;
         let mut held = HashMap::new();
+        let mut repaired = HashSet::new();
         for item in incoming {
             if item.device == me || held.contains_key(&item.device) {
                 continue;
@@ -1522,7 +1533,7 @@ impl Browser {
                 continue;
             }
             for assertion in &item.assertions {
-                merge_assertion(&tx, &mut clock, assertion)?;
+                merge_assertion(&tx, &mut clock, assertion, &mut repaired)?;
             }
             cursors.insert(item.device, item.seq);
             tx.execute(
@@ -1532,7 +1543,7 @@ impl Browser {
             )?;
         }
         write_clock(&tx, &clock)?;
-        let applied = Applied::from_projection(project::project(&tx)?, held);
+        let applied = Applied::from_projection(project::project(&tx, &repaired)?, held);
         tx.commit()?;
         Ok(applied)
     }
@@ -1545,11 +1556,12 @@ impl Browser {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut clock = read_clock(&tx)?;
+        let mut repaired = HashSet::new();
         for row in rows {
-            merge_assertion(&tx, &mut clock, row)?;
+            merge_assertion(&tx, &mut clock, row, &mut repaired)?;
         }
         write_clock(&tx, &clock)?;
-        let applied = Applied::from_projection(project::project(&tx)?, HashMap::new());
+        let applied = Applied::from_projection(project::project(&tx, &repaired)?, HashMap::new());
         tx.commit()?;
         Ok(applied)
     }
@@ -1591,7 +1603,7 @@ impl Browser {
         }
         if added {
             write_clock(&tx, &clock)?;
-            project::project(&tx)?;
+            project::project(&tx, &HashSet::new())?;
         }
         tx.commit()?;
         Ok(())
@@ -1730,7 +1742,7 @@ impl Browser {
             }
             write_clock(&tx, &clock)?;
         }
-        project::project(&tx)?;
+        project::project(&tx, &HashSet::new())?;
         tx.commit()?;
         Ok(())
     }
