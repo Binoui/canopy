@@ -311,6 +311,7 @@ impl Sync {
                     all_rows,
                 } => match browser.ledger_binding_state(&pass) {
                     Ok(binding) => {
+                        let resumed = binding.enrolled && binding.device_id == device;
                         let enrolled_res = if !binding.enrolled {
                             browser.ledger_bind(&pass, &bound_to, device)
                         } else if binding.device_id != device {
@@ -339,11 +340,11 @@ impl Sync {
                             st.vault_loaded = true;
                             st.own = None;
                             st.digest_mismatch = false;
-                            st.awaiting_own_check = false;
+                            st.awaiting_own_check = resumed;
                             st.reenrolling = false;
                             st.reported_keyring_unavailable = false;
                             st.in_flight = None;
-                            st.needs_initial_snapshot = true;
+                            st.needs_initial_snapshot = !resumed;
                             st.snapshot_all_rows = all_rows;
                             st.batches_since_snapshot = 0;
                             st.bytes_since_snapshot = 0;
@@ -492,9 +493,28 @@ impl Sync {
                     {
                         if !st.reported_keyring_unavailable {
                             st.reported_keyring_unavailable = true;
-                            let _ = self
-                                .to_worker
-                                .send(worker::Command::KeyringUnavailableEnrolled);
+                            match browser.ledger_binding_state(&pass).map(|b| {
+                                let account =
+                                    b.bound_to.as_deref().and_then(worker::parse_bound_to);
+                                (account, b.device_id)
+                            }) {
+                                Ok((Some((server, email)), device)) => {
+                                    let _ = self.to_worker.send(
+                                        worker::Command::KeyringUnavailableEnrolled {
+                                            server,
+                                            email,
+                                            device,
+                                        },
+                                    );
+                                }
+                                Ok((None, _)) => {
+                                    st.apply_error = Some(
+                                        "The system keyring is unavailable and this profile does not record its sync account. Sign out, then sign in again."
+                                            .to_owned(),
+                                    );
+                                }
+                                Err(err) => st.apply_error = Some(err.to_string()),
+                            }
                         }
                     } else if !st.reenrolling {
                         if !st.awaiting_own_check && st.in_flight.is_none() {

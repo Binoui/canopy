@@ -59,7 +59,12 @@ pub(super) enum Command {
         rebind: bool,
         old: DeviceId,
     },
-    KeyringUnavailableEnrolled,
+    /// Enrolled database, no keyring: ask for the password to resume `device`.
+    KeyringUnavailableEnrolled {
+        server: url::Url,
+        email: String,
+        device: DeviceId,
+    },
     PendingCount(usize),
     /// The owner sent every pending row and has nothing in flight, answering `Event::Flush`.
     Flushed,
@@ -169,7 +174,7 @@ impl ActiveSession {
     }
 
     fn bound_to(&self) -> String {
-        bound_to_string(self.client.server(), self.blob.account_id)
+        bound_to_string(self.client.server(), self.blob.account_id, &self.blob.email)
     }
 
     fn to_puller(&self) -> Arc<PullerSession> {
@@ -212,6 +217,8 @@ struct UnlockTarget {
     server: url::Url,
     email: String,
     all_rows: bool,
+    /// Without a keyring: the device this database is enrolled as, which signing in resumes.
+    resume: Option<DeviceId>,
 }
 
 struct Pusher {
@@ -329,7 +336,23 @@ impl Pusher {
 
     fn emit_status(&mut self, state: State, notice: Option<Notice>) {
         self.last_state = state.clone();
-        let account = self.session.as_ref().map(ActiveSession::to_account);
+        let account = self
+            .session
+            .as_ref()
+            .map(ActiveSession::to_account)
+            .or_else(|| {
+                let target = self.unlock_target.as_ref()?;
+                let device = target.resume?;
+                matches!(state, State::NeedsPassword { .. }).then(|| Account {
+                    server: target.server.clone(),
+                    email: target.email.clone(),
+                    this_device: device,
+                    devices: Vec::new(),
+                    has_recovery_key: false,
+                    used_bytes: 0,
+                    quota_bytes: 0,
+                })
+            });
         self.emit(Event::Status(Status {
             state,
             account,
@@ -501,8 +524,18 @@ impl Pusher {
                 cvar.notify_all();
             }
             Command::Reenroll { rebind, old } => self.handle_reenroll(rebind, old),
-            Command::KeyringUnavailableEnrolled => {
+            Command::KeyringUnavailableEnrolled {
+                server,
+                email,
+                device,
+            } => {
                 self.clear_puller_session();
+                self.unlock_target = Some(UnlockTarget {
+                    server,
+                    email,
+                    all_rows: false,
+                    resume: Some(device),
+                });
                 self.emit_status(
                     State::NeedsPassword {
                         reason: PasswordReason::KeyringUnavailable,
@@ -575,20 +608,24 @@ impl Pusher {
                 server,
                 email,
                 password,
-            } => self.handle_sign_in(server, email, password.expose(), false),
+            } => {
+                let resume = self
+                    .unlock_target
+                    .as_ref()
+                    .filter(|t| t.server == server && t.email == email)
+                    .and_then(|t| t.resume);
+                self.handle_sign_in(server, email, password.expose(), false, resume);
+            }
             Request::SignOut => self.handle_sign_out(),
             Request::Unlock { password } => {
-                if let Some(target) = self.unlock_target.take() {
-                    self.handle_sign_in(
-                        target.server,
-                        target.email,
-                        password.expose(),
-                        target.all_rows,
-                    );
+                if let Some(target) = &self.unlock_target {
+                    let (server, email) = (target.server.clone(), target.email.clone());
+                    let (all_rows, resume) = (target.all_rows, target.resume);
+                    self.handle_sign_in(server, email, password.expose(), all_rows, resume);
                 } else if let Some(session) = &self.session {
                     let server = session.blob.server.clone();
                     let email = session.blob.email.clone();
-                    self.handle_sign_in(server, email, password.expose(), false);
+                    self.handle_sign_in(server, email, password.expose(), false, None);
                 } else {
                     self.emit_status(
                         State::Failed {
@@ -815,7 +852,14 @@ impl Pusher {
         );
     }
 
-    fn handle_sign_in(&mut self, server: url::Url, email: String, password: &str, all_rows: bool) {
+    fn handle_sign_in(
+        &mut self,
+        server: url::Url,
+        email: String,
+        password: &str,
+        all_rows: bool,
+        resume: Option<DeviceId>,
+    ) {
         self.emit_status(State::Working, None);
         let client = match Client::new(server) {
             Ok(c) => c,
@@ -867,12 +911,21 @@ impl Pusher {
         };
         let (auth_key, wrap_key) = stretched.split();
         let auth_b64 = auth_key.to_base64url();
-        let device_id = DeviceId(ulid::Ulid::new());
-        let session = match client.sign_in(&SignIn {
-            email: email.clone(),
-            auth_key: (*auth_b64).clone(),
-            device_id: device_id.to_string(),
-        }) {
+        let sign_in = |device_id: DeviceId| {
+            client.sign_in(&SignIn {
+                email: email.clone(),
+                auth_key: (*auth_b64).clone(),
+                device_id: device_id.to_string(),
+            })
+        };
+        let mut device_id = resume.unwrap_or_else(|| DeviceId(ulid::Ulid::new()));
+        let mut signed_in = sign_in(device_id);
+        if resume.is_some() && matches!(signed_in, Err(ClientError::Conflict(_))) {
+            // The device was removed while this installation was closed: enroll a new one.
+            device_id = DeviceId(ulid::Ulid::new());
+            signed_in = sign_in(device_id);
+        }
+        let session = match signed_in {
             Ok(s) => s,
             Err(err) => {
                 self.emit_status(
@@ -1020,6 +1073,7 @@ impl Pusher {
         let bound_to = active.bound_to();
         let devices = active.devices.clone();
         self.session = Some(active);
+        self.unlock_target = None;
         self.signing_out = None;
         self.retry_upload = None;
         self.retry_at = None;
@@ -1102,6 +1156,7 @@ impl Pusher {
                     server: session.blob.server,
                     email: session.blob.email,
                     all_rows: false,
+                    resume: None,
                 });
             }
             self.emit_status(
@@ -1487,6 +1542,7 @@ impl Pusher {
                 server: session.blob.server,
                 email: session.blob.email,
                 all_rows: true,
+                resume: None,
             });
         }
         self.retry_upload = None;
@@ -1777,8 +1833,22 @@ fn fetch_all_streams(
     })
 }
 
-fn bound_to_string(server: &url::Url, account_id: AccountId) -> String {
-    format!("{}|{account_id}", server.as_str().trim_end_matches('/'))
+/// `sync_state.bound_to`: `server|account id|email`. The email lets a start without a keyring
+/// name the account and sign in again as the same device.
+fn bound_to_string(server: &url::Url, account_id: AccountId, email: &str) -> String {
+    format!(
+        "{}|{account_id}|{email}",
+        server.as_str().trim_end_matches('/')
+    )
+}
+
+/// The server and email in a `bound_to` written by `bound_to_string`.
+pub(super) fn parse_bound_to(bound_to: &str) -> Option<(url::Url, String)> {
+    let mut parts = bound_to.splitn(3, '|');
+    let server = url::Url::parse(parts.next()?).ok()?;
+    let _account = parts.next()?;
+    let email = parts.next()?.to_owned();
+    Some((server, email))
 }
 
 fn parse_kdf_info(info: &KdfInfo) -> anyhow::Result<KdfParams> {

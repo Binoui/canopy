@@ -802,3 +802,87 @@ fn sign_out_retries_a_failed_revoke() {
         "the retried revoke retired the device on the server"
     );
 }
+
+struct NoKeyring;
+impl super::SecretStore for NoKeyring {
+    fn load(&self) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, super::SecretError> {
+        Err(super::SecretError::Unavailable("no keyring".into()))
+    }
+    fn save(&self, _: &[u8]) -> Result<(), super::SecretError> {
+        Err(super::SecretError::Unavailable("no keyring".into()))
+    }
+    fn clear(&self) -> Result<(), super::SecretError> {
+        Err(super::SecretError::Unavailable("no keyring".into()))
+    }
+}
+
+/// Without a keyring, the next start asks for the password and Unlock resumes sync.
+#[test]
+fn review_keyring_unavailable_unlock() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("nk");
+    std::fs::create_dir_all(&dir).unwrap();
+    let open = |dir: &std::path::Path| {
+        let browser = Browser::open(&dir.join("forest.sqlite3")).unwrap();
+        let woken = Arc::new(AtomicBool::new(false));
+        let w = Arc::clone(&woken);
+        let sync = Sync::start_with_timings(
+            Start {
+                device: DeviceLabel {
+                    name: "No keyring".into(),
+                    kind: DeviceKind::Desktop,
+                },
+                secrets: Box::new(NoKeyring),
+                wake: Arc::new(move || w.store(true, Ordering::SeqCst)),
+            },
+            fast_timings(),
+        );
+        Profile {
+            browser,
+            sync,
+            woken,
+            nav: Navigation::default(),
+            notices: Vec::new(),
+        }
+    };
+    let mut a = open(&dir);
+    review_sign_up(&mut a, &server, "nokeyring@example.com");
+    let device = a.browser.ledger_device_id().unwrap();
+    drop(a);
+    let mut a = open(&dir);
+    pump_for(&mut a, Duration::from_secs(2));
+    let first = a.sync.status();
+    a.sync.request(Request::Unlock {
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    pump_for(&mut a, Duration::from_secs(5));
+    let after = a.sync.status().state;
+    eprintln!(
+        "REVIEW no keyring: at start {:?} (account shown: {}), after Unlock {after:?}",
+        first.state,
+        first.account.is_some()
+    );
+    assert!(matches!(after, State::UpToDate { .. }));
+    assert_eq!(
+        first.state,
+        State::NeedsPassword {
+            reason: PasswordReason::KeyringUnavailable
+        }
+    );
+    assert_eq!(
+        first.account.map(|acct| (acct.email, acct.this_device)),
+        Some(("nokeyring@example.com".to_owned(), device)),
+        "the prompt names the account"
+    );
+    assert_eq!(
+        a.browser.ledger_device_id().unwrap(),
+        device,
+        "Unlock resumes the same device"
+    );
+    let devices: i64 = rusqlite::Connection::open(server._dir.path().join("sync.sqlite3"))
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM devices", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(devices, 1, "no new device per launch");
+}
