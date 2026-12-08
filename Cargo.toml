@@ -224,6 +224,12 @@ harness = false
 required-features = ["gui-smoke"]
 
 [[test]]
+name = "agent_smoke"
+path = "tests/agent_smoke.rs"
+harness = false
+required-features = ["gui-smoke"]
+
+[[test]]
 name = "resend_smoke"
 path = "tests/resend_smoke.rs"
 harness = false
