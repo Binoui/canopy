@@ -36,8 +36,10 @@ pub mod import;
 mod key_store;
 #[cfg(feature = "desktop-profile")]
 pub mod logins;
-#[cfg(feature = "desktop-profile")]
+#[cfg(any(feature = "desktop-profile", feature = "sync"))]
 pub mod secret;
+#[cfg(feature = "sync")]
+pub mod sync;
 
 /// NVIDIA's decoders, which cannot start inside the sandbox. Left at their normal rank,
 /// some of them fail without letting a software decoder take over (AV1 does).
