@@ -1,0 +1,165 @@
+# Canopy sync server
+
+`canopy-sync-server` is a multi-user, self-hostable sync server for Canopy. It stores one append-only stream of opaque encrypted envelopes per device in a single SQLite database. The server never receives passwords, wrapping keys, or account keys, and it cannot read anyone's browsing.
+
+## Operator visibility and threat model
+
+An operator who reads the database or watches traffic can see:
+
+- Account email addresses and creation times.
+- Device counts, device ULIDs (which encode creation time), and retirement times.
+- Encrypted item sizes, upload times, and whether two uploads to the same sequence number had equal plaintext digests.
+- Per-account KDF parameters, salts, Argon2id hashes of `auth_key`, wrapped account keys, and client IP addresses.
+
+An operator cannot see:
+
+- URLs, page titles, tree structure, read marks, or Later marks.
+- Device names (sealed with a key derived from the account key).
+- Page counts or which pages changed in a batch.
+
+Clients verify sequence numbers through AEAD associated data, so clients detect sequence gaps. Clients cannot detect a malicious server that withholds new items or replays an older snapshot. That trust model matches Firefox Sync.
+
+## Run a local server
+
+Build the binary from the repository root:
+
+```sh
+cargo build -p canopy-sync-server
+```
+
+Initialize a data directory and start the server on loopback:
+
+```sh
+DATA_DIR=$(mktemp -d)
+BIN=target/debug/canopy-sync-server
+
+$BIN init --data-dir "$DATA_DIR" --listen 127.0.0.1:8787 --public-url http://127.0.0.1:8787
+$BIN serve --data-dir "$DATA_DIR"
+```
+
+The default registration mode is `invite`. Pass `--signup open` to `init` or set `signup = "open"` in `config.toml` for open registration, or `signup = "closed"` to block new accounts. In `open` mode, `POST /v1/accounts` returns `409 Conflict` when an email is already registered (matching Firefox Accounts and most services); both `prelogin` and sign-up are rate-limited per IP and per email, and email-confirmed enrollment is deferred to a later PR.
+
+Place a reverse proxy such as `tailscale serve` or Caddy in front of `127.0.0.1:8787` to terminate TLS in production. When running behind a reverse proxy, list the proxy's peer address in `trusted_proxies` in `config.toml` (for example `trusted_proxies = ["127.0.0.1", "::1"]`) so per-IP rate limits use the client address from `X-Forwarded-For` instead of grouping every user under the proxy's address. Requests from peers not in `trusted_proxies` ignore `X-Forwarded-For`.
+
+## Admin commands
+
+Run admin commands against the same `--data-dir` (or set `CANOPY_SYNC_DATA_DIR`):
+
+```sh
+$BIN invite --data-dir "$DATA_DIR" --count 1
+$BIN list-accounts --data-dir "$DATA_DIR"
+$BIN reset-code --data-dir "$DATA_DIR" alice@example.com
+$BIN set-quota --data-dir "$DATA_DIR" alice@example.com 512M
+$BIN delete-account --data-dir "$DATA_DIR" alice@example.com
+```
+
+## Curl walkthrough
+
+This walkthrough exercises health, prelogin, invite sign-up, device metadata, stream upload, idempotent resend, stream polling, account listing, and sign-out against a local server.
+
+Start the server in one terminal and keep `DATA_DIR` and `BIN` set in a second terminal:
+
+```sh
+BASE=http://127.0.0.1:8787
+INVITE=$($BIN invite --data-dir "$DATA_DIR")
+```
+
+1. Check health:
+
+```sh
+curl -fsS "$BASE/v1/health"
+```
+
+Expected output is `{"ok":true}`.
+
+2. Request prelogin parameters for an unregistered email (returns a stable fake salt):
+
+```sh
+curl -fsS -X POST "$BASE/v1/prelogin" \
+	-H 'content-type: application/json' \
+	-d '{"email":"alice@example.com"}'
+```
+
+3. Sign up with the invite code (using base64url values for keys, account ID, and salt):
+
+```sh
+ACCOUNT_ID=$(head -c 16 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')
+SALT=$(head -c 16 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')
+AUTH_KEY=$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')
+WRAPPED_KEY=$(head -c 73 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')
+DEVICE_A=01J00000000000000000000001
+
+SIGNUP=$(curl -fsS -X POST "$BASE/v1/accounts" \
+	-H 'content-type: application/json' \
+	-d "{
+		\"email\":\"alice@example.com\",
+		\"kdf\":{\"alg\":\"argon2id\",\"m_kib\":65536,\"t\":3,\"p\":1,\"salt\":\"$SALT\"},
+		\"auth_key\":\"$AUTH_KEY\",
+		\"wrapped_key\":\"$WRAPPED_KEY\",
+		\"account_id\":\"$ACCOUNT_ID\",
+		\"device_id\":\"$DEVICE_A\",
+		\"invite\":\"$INVITE\"
+	}")
+TOKEN_A=$(printf '%s' "$SIGNUP" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+```
+
+4. Upload sealed device metadata for device A:
+
+```sh
+SEALED_META=$(printf 'opaque-sealed-meta' | base64 | tr '+/' '-_' | tr -d '=\n')
+curl -fsS -o /dev/null -w '%{http_code}\n' -X PUT "$BASE/v1/devices/$DEVICE_A/meta" \
+	-H "authorization: Bearer $TOKEN_A" \
+	-H 'content-type: application/json' \
+	-d "{\"meta\":\"$SEALED_META\"}"
+```
+
+Expected status is `204`.
+
+5. Upload batch 1 and resend it with different envelope bytes and the same digest:
+
+```sh
+DIGEST=$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')
+curl -fsS -o /dev/null -w '%{http_code}\n' -X PUT "$BASE/v1/streams/$DEVICE_A/batches/1" \
+	-H "authorization: Bearer $TOKEN_A" \
+	-H 'X-Canopy-Epoch: 1' \
+	-H "X-Canopy-Digest: $DIGEST" \
+	--data-binary 'opaque-envelope-attempt-1'
+
+curl -fsS -o /dev/null -w '%{http_code}\n' -X PUT "$BASE/v1/streams/$DEVICE_A/batches/1" \
+	-H "authorization: Bearer $TOKEN_A" \
+	-H 'X-Canopy-Epoch: 1' \
+	-H "X-Canopy-Digest: $DIGEST" \
+	--data-binary 'opaque-envelope-attempt-2-new-nonce'
+```
+
+Expected statuses are `201` on the first upload and `200` on the resend.
+
+6. Sign in a second device and poll streams to read device A's batch:
+
+```sh
+DEVICE_B=01J00000000000000000000002
+SIGNIN=$(curl -fsS -X POST "$BASE/v1/sessions" \
+	-H 'content-type: application/json' \
+	-d "{\"email\":\"alice@example.com\",\"auth_key\":\"$AUTH_KEY\",\"device_id\":\"$DEVICE_B\"}")
+TOKEN_B=$(printf '%s' "$SIGNIN" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+
+curl -fsS "$BASE/v1/streams?wait=0" -H "authorization: Bearer $TOKEN_B"
+```
+
+The response lists `items` containing device A's batch at `seq: 1`, `devices` with both devices, and `own.head: 0`.
+
+7. Inspect account state and sign out device A:
+
+```sh
+curl -fsS "$BASE/v1/account" -H "authorization: Bearer $TOKEN_B"
+curl -fsS -o /dev/null -w '%{http_code}\n' -X DELETE "$BASE/v1/sessions/current" \
+	-H "authorization: Bearer $TOKEN_A"
+```
+
+Expected sign-out status is `204`. Device A's token is revoked, its device entry shows `retired: true`, and its stream stays readable for device B.
+
+8. Verify operator account listing:
+
+```sh
+$BIN list-accounts --data-dir "$DATA_DIR"
+```

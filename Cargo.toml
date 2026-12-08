@@ -6,16 +6,17 @@ rust-version = "1.92"
 description = "A personal browser where browsing forms trees."
 license = "MIT"
 
-# Commands at the root act on the desktop package; `-p canopy-android` selects the phone's door.
+# Commands at the root act on the desktop package; `-p canopy-android` selects the phone's door,
+# and `-p canopy-sync-server` selects the sync server.
 [workspace]
-members = [".", "android/core"]
+members = [".", "android/core", "crates/sync-wire", "server"]
 default-members = ["."]
 
 [features]
 default = ["desktop"]
 desktop = ["desktop-profile", "dep:adblock", "dep:gtk", "dep:gdk", "dep:glib", "dep:gio", "dep:webkit2gtk", "dep:wry", "dep:javascriptcore", "dep:soup3"]
 desktop-profile = ["dep:aes", "dep:cbc", "dep:pbkdf2", "dep:sha1", "dep:sha2", "dep:aes-gcm", "dep:zeroize", "dep:secret-service"]
-sync = ["dep:argon2", "dep:chacha20poly1305", "dep:data-encoding", "dep:getrandom", "dep:hkdf", "dep:hmac", "dep:miniz_oxide", "dep:sha2", "dep:unicode-normalization", "dep:zeroize"]
+sync = ["dep:argon2", "dep:canopy-sync-wire", "dep:chacha20poly1305", "dep:data-encoding", "dep:getrandom", "dep:hkdf", "dep:hmac", "dep:miniz_oxide", "dep:sha2", "dep:unicode-normalization", "dep:zeroize"]
 gui-smoke = ["desktop"]
 
 [dependencies]
@@ -41,6 +42,7 @@ sha2 = { version = "0.10", optional = true }
 aes-gcm = { version = "0.10", optional = true }
 zeroize = { version = "1", optional = true }
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"], optional = true }
+canopy-sync-wire = { path = "crates/sync-wire", optional = true }
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"], optional = true }
 data-encoding = { version = "2", optional = true }
 getrandom = { version = "0.3", optional = true }

@@ -20,21 +20,13 @@ use crate::secret::Secret;
 
 type HmacSha256 = Hmac<Sha256>;
 
+pub(crate) use canopy_sync_wire::{DEFAULT_KDF_M_KIB, DEFAULT_KDF_P, DEFAULT_KDF_T};
+use canopy_sync_wire::{MAX_KDF_M_KIB, MAX_KDF_P, MAX_KDF_T, MIN_KDF_M_KIB, MIN_KDF_P, MIN_KDF_T};
+
 #[allow(dead_code)]
 pub(crate) const ENVELOPE_VERSION: u8 = 1;
 #[allow(dead_code)]
-pub(crate) const DEFAULT_KDF_M_KIB: u32 = 65_536;
-#[allow(dead_code)]
-pub(crate) const DEFAULT_KDF_T: u32 = 3;
-#[allow(dead_code)]
-pub(crate) const DEFAULT_KDF_P: u32 = 1;
-#[allow(dead_code)]
 pub(crate) const MAX_INFLATED_BYTES: usize = 64 * 1024 * 1024;
-
-// Upper bounds against an untrusted server advertising excessive KDF cost on desktop or phone.
-const MAX_KDF_M_KIB: u32 = 256 * 1024;
-const MAX_KDF_T: u32 = 10;
-const MAX_KDF_P: u32 = 4;
 
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
@@ -376,7 +368,7 @@ fn stretch_normalized(password: &str, params: &KdfParams) -> Result<Stretched> {
 #[allow(dead_code)]
 pub(crate) fn stretch(password: &str, params: &KdfParams) -> Result<Stretched> {
     ensure!(
-        params.m_kib >= DEFAULT_KDF_M_KIB && params.t >= DEFAULT_KDF_T && params.p >= DEFAULT_KDF_P,
+        params.m_kib >= MIN_KDF_M_KIB && params.t >= MIN_KDF_T && params.p >= MIN_KDF_P,
         "Server asked for weaker protection than Canopy allows"
     );
     stretch_normalized(password, params)
