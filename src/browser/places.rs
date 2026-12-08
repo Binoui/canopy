@@ -789,7 +789,9 @@ pub struct Deleted {
     heads: Vec<(VisitId, Option<VisitId>)>,
     visits: std::collections::HashSet<VisitId>,
     tables: Vec<Rows>,
-    nulled: Vec<(i64, String)>,
+    /// Surviving arrivals whose `from` the delete nulled, by uid (row ids get reused), with
+    /// the page they came from.
+    nulled: Vec<(String, String)>,
     declined: Vec<String>,
     /// Trees whose last page was deleted: (that page, the page they resume at now).
     retargeted: Vec<(VisitId, VisitId)>,
@@ -1137,7 +1139,7 @@ impl Browser {
             }
         }
         tables.push(Rows::read(&tx, "tree_state", "root_id IN deleting")?);
-        let nulled=tx.prepare("SELECT id,from_visit_id FROM visit_events WHERE from_visit_id IN deleting AND visit_id NOT IN deleting")?.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let nulled=tx.prepare("SELECT uid,from_visit_id FROM visit_events WHERE from_visit_id IN deleting AND visit_id NOT IN deleting")?.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         let roots: Vec<TreeId> = heads
             .iter()
             .filter(|(_, parent)| parent.is_none())
@@ -1256,11 +1258,11 @@ impl Browser {
         for table in &deleted.tables {
             table.restore_fresh(&tx, &id_map, me)?;
         }
-        for (row, from) in &deleted.nulled {
+        for (uid, from) in &deleted.nulled {
             let mapped = id_map.get(from).unwrap_or(from);
             tx.execute(
-                "UPDATE visit_events SET from_visit_id=?2 WHERE id=?1 AND from_visit_id IS NULL",
-                params![row, mapped],
+                "UPDATE visit_events SET from_visit_id=?2 WHERE uid=?1 AND from_visit_id IS NULL",
+                params![uid, mapped],
             )?;
         }
         for key in &deleted.declined {

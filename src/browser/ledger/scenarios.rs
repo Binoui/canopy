@@ -1405,3 +1405,37 @@ fn equal_stamp_titles() {
         assert_eq!(d.title(p).unwrap(), "can't", "{}", d.name);
     }
 }
+
+// ---- Found by the convergence fuzz (seed 9960) ------------------------------------------------
+
+/// An undo puts back the `from` its delete nulled on a surviving page's arrival. That arrival
+/// can be gone by then (here another device deletes its page), and the row id it had goes to
+/// the next insert: the undo's own copy of the deleted page's arrival. Re-pointing by row id
+/// made that copy come from itself.
+#[test]
+fn undo_repoints_only_the_arrivals_its_delete_nulled() {
+    let (_sim, mut a, mut b) = pair((0, 0));
+    let p = a.commit_root("https://p.example/", "P");
+    let q = a.commit_child(p, "https://q.example/", "Q").unwrap();
+    assert!(a.detach(q));
+    full_exchange(&mut [&mut a, &mut b]);
+    assert!(a.delete(p));
+    assert!(b.delete(q));
+    b.push();
+    a.pull();
+    assert!(!a.has(q));
+    a.commit_root("https://z.example/", "Z");
+    assert!(a.undo());
+    a.check();
+    let looped: i64 =
+        a.b.connection
+            .query_row(
+                "SELECT COUNT(*) FROM visit_events WHERE from_visit_id = visit_id",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(looped, 0, "no arrival comes from its own page");
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_converged(&[&a, &b]);
+}
