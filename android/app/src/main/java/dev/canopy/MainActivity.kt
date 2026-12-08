@@ -1,19 +1,24 @@
 package dev.canopy
 
+import android.app.UiModeManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
+import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.view.MotionEvent
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
 import uniffi.canopy_android.BrowserInput
+import uniffi.canopy_android.ThemeMode
 
 class MainActivity : ComponentActivity() {
     private val browser get() = (application as CanopyApplication).browser
@@ -27,20 +32,49 @@ class MainActivity : ComponentActivity() {
     }
     private var attachment = 0L
     private var zoomPinch: PinchZoom? = null
+    private var themeMode = ThemeMode.SYSTEM
+    private var resolvedDark = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        resolvedDark = isSystemNight(resources.configuration)
+        applySystemBars(resolvedDark)
         val pages = FrameLayout(this)
         attachment = browser.attach(pages, fullscreen)
+        browser.setPageAppearance(attachment, resolvedDark)
         ContextCompat.registerReceiver(
             this,
             timezoneReceiver,
             IntentFilter(Intent.ACTION_TIMEZONE_CHANGED),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
-        setContent { CanopyScreen(browser, pages) { zoomPinch = it } }
+        setContent {
+            CanopyScreen(
+                browser = browser,
+                pages = pages,
+                applyTheme = ::applyTheme,
+                pinch = { zoomPinch = it },
+            )
+        }
     }
+
+    private fun applyTheme(mode: ThemeMode, dark: Boolean) {
+        themeMode = mode
+        resolvedDark = dark
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            getSystemService(UiModeManager::class.java)?.setApplicationNightMode(Appearance.nightMode(mode))
+        }
+        applySystemBars(dark)
+        browser.setPageAppearance(attachment, dark)
+    }
+
+    private fun applySystemBars(dark: Boolean) {
+        val style = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }
+        enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+    }
+
+    private fun isSystemNight(configuration: Configuration): Boolean =
+        (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (!fullscreen.active && zoomPinch?.handle(event) {
@@ -64,9 +98,10 @@ class MainActivity : ComponentActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         ResourcesCompat.ThemeCompat.rebase(theme)
-        enableEdgeToEdge()
+        resolvedDark = Appearance.dark(themeMode, isSystemNight(newConfig))
+        applySystemBars(resolvedDark)
         fullscreen.updateInsets()
-        browser.updatePageAppearance(attachment)
+        browser.setPageAppearance(attachment, resolvedDark)
     }
 
     override fun onStop() {

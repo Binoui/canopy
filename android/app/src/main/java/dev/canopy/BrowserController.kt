@@ -79,6 +79,7 @@ internal class BrowserController(application: Application) {
     private val currentPanel = MutableStateFlow<PanelData?>(null)
     private val currentMaps = MutableStateFlow<BrowserMaps?>(null)
     private val currentError = MutableStateFlow<String?>(null)
+    private val currentEngine = MutableStateFlow(EngineChrome())
     private var attachment = 0L
     private var panelGeneration = 0L
     private var host: WebViewHost? = null
@@ -88,6 +89,7 @@ internal class BrowserController(application: Application) {
     val frame = currentFrame.asStateFlow()
     val panel = currentPanel.asStateFlow()
     val error = currentError.asStateFlow()
+    val engine = currentEngine.asStateFlow()
     val chrome = chromeEvents.receiveAsFlow().filter { it.attachment == attachment }.map { it.effect }
 
     init {
@@ -149,7 +151,15 @@ internal class BrowserController(application: Application) {
     fun attach(container: FrameLayout, fullscreen: FullscreenVideo): Long {
         detach(attachment)
         val owner = ++attachment
-        host = WebViewHost(container, pictures, fullscreen) { input ->
+        currentEngine.value = EngineChrome()
+        host = WebViewHost(
+            container = container,
+            pictures = pictures,
+            fullscreen = fullscreen,
+            onChrome = { chrome ->
+                if (owner == attachment) currentEngine.value = chrome
+            },
+        ) { input ->
             if (owner == attachment) send(input)
         }
         send(BrowserInput.LocalZone(localZone()))
@@ -165,8 +175,8 @@ internal class BrowserController(application: Application) {
         if (owner == attachment) host?.setForeground(foreground)
     }
 
-    fun updatePageAppearance(owner: Long) {
-        if (owner == attachment) host?.updateAppearance()
+    fun setPageAppearance(owner: Long, dark: Boolean) {
+        if (owner == attachment) host?.updateAppearance(dark)
     }
 
     fun detach(owner: Long) {
@@ -180,6 +190,7 @@ internal class BrowserController(application: Application) {
         currentFrame.value = null
         currentPanel.value = null
         currentMaps.value = null
+        currentEngine.value = EngineChrome()
         send(BrowserInput.DetachHost)
     }
 
@@ -189,6 +200,22 @@ internal class BrowserController(application: Application) {
 
     fun back() {
         host?.back()
+    }
+
+    fun openFind() {
+        host?.openFind()
+    }
+
+    fun find(query: String) {
+        host?.find(query)
+    }
+
+    fun findNext(forward: Boolean) {
+        host?.findNext(forward)
+    }
+
+    fun stopFind() {
+        host?.stopFind()
     }
 
     fun capturePage(): Bitmap? = host?.capture()
