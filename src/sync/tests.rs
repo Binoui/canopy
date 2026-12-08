@@ -1030,3 +1030,89 @@ fn unreadable_item_pauses_only_its_stream() {
     eprintln!("paused stream: {:?}", status.state);
     assert!(status.account.is_some(), "the account stays shown");
 }
+
+/// After the account is wiped (reset without a recovery key), an installation still holding its
+/// old token hears 410 and asks for the new password; it is not told it was removed (401).
+#[test]
+fn wiped_account_answers_old_token_with_410() {
+    use canopy_sync_wire::{Credentials, KdfInfo, Reset, ResetBegin, ResetBegun};
+    use data_encoding::BASE64URL_NOPAD;
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("wipe");
+    let mut a = Profile::open(dir.clone(), "Wiped A");
+    review_sign_up(&mut a, &server, "wipe@example.com");
+    drop(a);
+    let vault = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|e| e.file_name().to_string_lossy().starts_with("sync-vault-"))
+        .unwrap()
+        .path();
+    let old_token = super::vault::VaultBlob::decode(&std::fs::read(vault).unwrap())
+        .unwrap()
+        .session_token
+        .expose()
+        .to_owned();
+
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let code = server.store.create_reset_code("wipe@example.com").unwrap();
+    let begun: ResetBegun = agent
+        .post(server.url.join("/v1/reset/begin").unwrap().as_str())
+        .send_json(&ResetBegin {
+            email: "wipe@example.com".to_owned(),
+            code,
+        })
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    let reset = agent
+        .post(server.url.join("/v1/reset").unwrap().as_str())
+        .send_json(&Reset {
+            reset_token: begun.reset_token,
+            new: Credentials {
+                kdf: KdfInfo {
+                    alg: canopy_sync_wire::KDF_ALG_ARGON2ID.to_owned(),
+                    m_kib: canopy_sync_wire::DEFAULT_KDF_M_KIB,
+                    t: canopy_sync_wire::DEFAULT_KDF_T,
+                    p: canopy_sync_wire::DEFAULT_KDF_P,
+                    salt: BASE64URL_NOPAD.encode(&[3; 16]),
+                },
+                auth_key: BASE64URL_NOPAD.encode(&[5; 32]),
+                wrapped_key: BASE64URL_NOPAD.encode(&[7; 73]),
+            },
+            device_id: super::DeviceId(ulid::Ulid::new()).to_string(),
+        })
+        .unwrap();
+    assert_eq!(reset.status().as_u16(), 200, "the wipe went through");
+    let old_session = agent
+        .get(server.url.join("/v1/account").unwrap().as_str())
+        .header("Authorization", &format!("Bearer {old_token}"))
+        .call()
+        .unwrap();
+    assert_eq!(
+        old_session.status().as_u16(),
+        410,
+        "the server answers the old token with 410"
+    );
+
+    let mut a = Profile::open(dir, "Wiped A");
+    wait_until(&mut [&mut a], Duration::from_secs(10), |ps| {
+        matches!(
+            ps[0].sync.status().state,
+            State::NeedsPassword { .. } | State::Removed
+        )
+    });
+    let state = a.sync.status().state;
+    eprintln!("after wipe: {state:?}");
+    assert_eq!(
+        state,
+        State::NeedsPassword {
+            reason: PasswordReason::AccountReset
+        }
+    );
+}
