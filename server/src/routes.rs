@@ -711,8 +711,10 @@ async fn recovery_reset(
     let device_id = DeviceId::parse(&req.device_id)?;
 
     let store = state.store.clone();
-    run_blocking(move || store.validate_reset_token(&reset_token_hash, ResetTokenPurpose::Recovery))
-        .await?;
+    run_blocking(move || {
+        store.validate_reset_token(&reset_token_hash, ResetTokenPurpose::Recovery)
+    })
+    .await?;
 
     let hash_params = state.config.server_hash;
     let new_auth_hash = run_hash_job(&state, move || {

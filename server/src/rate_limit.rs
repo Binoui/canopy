@@ -213,10 +213,12 @@ mod tests {
 
     #[test]
     fn hard_cap_enforced_and_amortized_expiry_reclaims_refilled_keys() {
-        let mut cfg = RateLimitConfig::default();
-        cfg.prelogin_per_ip = RateLimitRule {
-            capacity: 2,
-            window_secs: 10,
+        let cfg = RateLimitConfig {
+            prelogin_per_ip: RateLimitRule {
+                capacity: 2,
+                window_secs: 10,
+            },
+            ..RateLimitConfig::default()
         };
         let limiter = RateLimiter::with_max_keys(cfg, 2);
         let t0 = Instant::now();
@@ -224,8 +226,12 @@ mod tests {
         let ip2 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2));
         let ip3 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 3));
 
-        assert!(limiter.check_at(LimitBucket::Prelogin, ip1, None, t0).is_ok());
-        assert!(limiter.check_at(LimitBucket::Prelogin, ip2, None, t0).is_ok());
+        assert!(limiter
+            .check_at(LimitBucket::Prelogin, ip1, None, t0)
+            .is_ok());
+        assert!(limiter
+            .check_at(LimitBucket::Prelogin, ip2, None, t0)
+            .is_ok());
 
         let err = limiter
             .check_at(LimitBucket::Prelogin, ip3, None, t0)

@@ -113,6 +113,7 @@ impl Store {
                     .read(true)
                     .write(true)
                     .create(true)
+                    .truncate(false)
                     .mode(0o600)
                     .open(path)
                     .with_context(|| {
@@ -628,7 +629,10 @@ impl Store {
         })
     }
 
-    pub fn lookup_account_auth_hash(&self, account_id: &str) -> Result<AccountAuthLookup, ApiError> {
+    pub fn lookup_account_auth_hash(
+        &self,
+        account_id: &str,
+    ) -> Result<AccountAuthLookup, ApiError> {
         let conn = self.lock();
         conn.query_row(
             "SELECT auth_hash, cred_version FROM accounts WHERE id = ?1",
@@ -1299,7 +1303,11 @@ impl Store {
             .map_err(db_err)?
             .unwrap_or(false);
         if !active {
-            return Err(session_revoked_error(&conn, &auth.token_hash, now_unix_secs())?);
+            return Err(session_revoked_error(
+                &conn,
+                &auth.token_hash,
+                now_unix_secs(),
+            )?);
         }
 
         let key_epoch: u32 = conn
@@ -1377,7 +1385,12 @@ impl Store {
             .map_err(db_err)?;
         let mut own_digests = own_stmt
             .query_map(
-                params![auth.account_id, auth.device_id, own_since_i64, max_digests_i64],
+                params![
+                    auth.account_id,
+                    auth.device_id,
+                    own_since_i64,
+                    max_digests_i64
+                ],
                 |r| {
                     let seq_i64: i64 = r.get(0)?;
                     let digest: Vec<u8> = r.get(1)?;
@@ -1611,7 +1624,11 @@ fn ensure_session_active_tx(tx: &Transaction<'_>, auth: &AuthContext) -> Result<
         .map_err(db_err)?
         .unwrap_or(false);
     if !active {
-        return Err(session_revoked_error(tx, &auth.token_hash, now_unix_secs())?);
+        return Err(session_revoked_error(
+            tx,
+            &auth.token_hash,
+            now_unix_secs(),
+        )?);
     }
     Ok(())
 }
@@ -1690,7 +1707,9 @@ fn ensure_device_slot_tx(
             .optional()
             .map_err(db_err)?;
         let Some((prune_id, meta_len_i64)) = prunable else {
-            return Err(ApiError::insufficient_storage("account device limit reached"));
+            return Err(ApiError::insufficient_storage(
+                "account device limit reached",
+            ));
         };
         tx.execute(
             "DELETE FROM devices WHERE account_id = ?1 AND id = ?2",

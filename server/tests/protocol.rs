@@ -2950,7 +2950,10 @@ fn admission_controls_hash_semaphore_prehash_validation_polls_and_connections() 
     let _ = excess_stream.write_all(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n");
     let mut buf = [0u8; 64];
     let n = excess_stream.read(&mut buf).unwrap_or(0);
-    assert_eq!(n, 0, "excess connection beyond max_connections must be closed");
+    assert_eq!(
+        n, 0,
+        "excess connection beyond max_connections must be closed"
+    );
     drop(held_stream);
 }
 
@@ -2963,7 +2966,7 @@ fn device_cap_prunes_empty_retired_and_counts_metadata_in_quota() {
     let agent = http_agent();
     let alice = sign_up_user(&server, &agent, "bounded@example.com", "pw", None);
 
-    let meta_100 = BASE64URL_NOPAD.encode(&vec![0x11u8; 100]);
+    let meta_100 = BASE64URL_NOPAD.encode(&[0x11u8; 100]);
     assert_eq!(
         agent
             .put(&server.url(&format!("/v1/devices/{}/meta", alice.device_id)))
@@ -2985,9 +2988,12 @@ fn device_cap_prunes_empty_retired_and_counts_metadata_in_quota() {
         .body_mut()
         .read_json()
         .unwrap();
-    assert_eq!(acct.used_bytes, 100, "device metadata must count toward quota");
+    assert_eq!(
+        acct.used_bytes, 100,
+        "device metadata must count toward quota"
+    );
 
-    let meta_300 = BASE64URL_NOPAD.encode(&vec![0x22u8; 300]);
+    let meta_300 = BASE64URL_NOPAD.encode(&[0x22u8; 300]);
     assert_eq!(
         agent
             .put(&server.url(&format!("/v1/devices/{}/meta", alice.device_id)))
@@ -3019,7 +3025,7 @@ fn device_cap_prunes_empty_retired_and_counts_metadata_in_quota() {
         "rebind metadata exceeding quota must be rejected with 507"
     );
 
-    let meta_20 = BASE64URL_NOPAD.encode(&vec![0x33u8; 20]);
+    let meta_20 = BASE64URL_NOPAD.encode(&[0x33u8; 20]);
     assert_eq!(
         agent
             .put(&server.url(&format!("/v1/devices/{}/meta", alice.device_id)))
@@ -3100,8 +3106,14 @@ fn device_cap_prunes_empty_retired_and_counts_metadata_in_quota() {
         .unwrap();
     let ids: Vec<&str> = acct_after.devices.iter().map(|d| d.id.as_str()).collect();
     assert_eq!(ids.len(), 3);
-    assert!(!ids.contains(&dev3.as_str()), "empty retired device must be pruned");
-    assert!(ids.contains(&dev2.as_str()), "retired device with stream must be kept");
+    assert!(
+        !ids.contains(&dev3.as_str()),
+        "empty retired device must be pruned"
+    );
+    assert!(
+        ids.contains(&dev2.as_str()),
+        "retired device with stream must be kept"
+    );
 
     let dev5_resp = agent
         .post(&server.url("/v1/sessions"))
