@@ -10,9 +10,13 @@ use super::exchange::{
     assert_converged, full_exchange, live_ledger, pair, rows_of, synced_view, Device, Legacy,
     LegacyPage, LegacyTree, Rng, Sim, DAY, HOUR,
 };
+use std::path::Path;
+
+use url::Url;
+
 use super::{Stamp, StreamHold, Value};
 use crate::browser::places::{midpoint, shelf_key};
-use crate::browser::VisitId;
+use crate::browser::{CaptureKind, CapturePayload, VisitId};
 
 fn only(d: &Device, address: &str) -> VisitId {
     let found = d.find(address);
@@ -1032,4 +1036,102 @@ fn put_away_vs_read_and_undo() {
         }
         assert_converged(&[&a, &b]);
     }
+}
+
+// ---- PR 3 review: the reviewer's probes ------------------------------------------------------
+
+/// A's page X waits on A for a parent A has not received: B moved it under C's new root Y, and
+/// A hears from B before C. X leaves A's forest meanwhile, and its capture, download, scroll
+/// position and local arrival come back with it once Y arrives. A page A opens meanwhile took
+/// the arrival's local id, so the arrival comes back after it.
+#[test]
+fn waiting_page_keeps_local_records() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let mut c = sim.device("C", 0);
+    let u = Url::parse("https://work.example/").unwrap();
+    let x = a.commit_root(u.as_str(), "Work");
+    let payload = CapturePayload {
+        document_url: u.clone(),
+        citation_url: None,
+        title: "Selection".into(),
+        text: "Keep this".into(),
+        kind: CaptureKind::Selection,
+    };
+    a.b.save_capture(x, &u, payload).unwrap().unwrap();
+    a.b.record_download(x, Path::new("record.pdf"), 12, None)
+        .unwrap();
+    a.b.set_scroll(x, 640).unwrap();
+    let records = |d: &Device| {
+        (
+            d.b.captures(x).unwrap().len(),
+            d.b.downloads().unwrap().len(),
+            d.b.scroll(x).ok().flatten(),
+            local_arrival_ids(d, x).len(),
+        )
+    };
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    let before = records(&a);
+    assert_eq!(before, (1, 1, Some(640), 1));
+    let held_id = local_arrival_ids(&a, x)[0];
+    let y = c.commit_root("https://destination.example/", "Destination");
+    c.push();
+    b.pull_only(&[c.id()]);
+    b.continue_here(y);
+    assert!(b.attach(x, y));
+    b.push();
+    let first = a.pull_only(&[b.id()]);
+    assert!(first.removed.contains(&x), "X waits for Y");
+    assert!(!a.has(x));
+    a.check();
+    let z = a.commit_root("https://meanwhile.example/", "Meanwhile");
+    assert_eq!(local_arrival_ids(&a, z), [held_id]);
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    assert_converged(&[&a, &b, &c]);
+    assert_eq!(a.parent(x), Some(y));
+    assert_eq!(records(&a), before, "X's local records came back with it");
+    assert!(local_arrival_ids(&a, x)[0] > held_id);
+}
+
+/// The same wait, then B deletes X: the winning `gone` takes A's held records with it.
+#[test]
+fn held_records_go_with_a_winning_delete() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let mut c = sim.device("C", 0);
+    let u = Url::parse("https://work.example/").unwrap();
+    let x = a.commit_root(u.as_str(), "Work");
+    a.b.record_download(x, Path::new("record.pdf"), 12, None)
+        .unwrap();
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    let y = c.commit_root("https://destination.example/", "Destination");
+    c.push();
+    b.pull_only(&[c.id()]);
+    b.continue_here(y);
+    assert!(b.attach(x, y));
+    b.push();
+    a.pull_only(&[b.id()]);
+    assert!(!a.has(x));
+    assert!(b.delete(x));
+    b.push();
+    a.pull_only(&[b.id()]);
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    assert_converged(&[&a, &b, &c]);
+    assert!(!a.has(x));
+    assert!(a.b.downloads().unwrap().is_empty());
+    let held: i64 =
+        a.b.connection
+            .query_row("SELECT count(*) FROM sync_held", [], |r| r.get(0))
+            .unwrap();
+    assert_eq!(held, 0, "nothing waits for a gone page");
+}
+
+fn local_arrival_ids(d: &Device, page: VisitId) -> Vec<i64> {
+    let mut stmt = d
+        .b
+        .connection
+        .prepare("SELECT id FROM visit_events WHERE visit_id = ?1 AND device IS NULL ORDER BY id")
+        .unwrap();
+    stmt.query_map([page.to_string()], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
 }

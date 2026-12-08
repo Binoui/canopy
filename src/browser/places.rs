@@ -1022,7 +1022,7 @@ impl Rows {
         Ok(())
     }
 }
-fn visit_references(tx: &Transaction) -> Result<Vec<(String, String, String)>> {
+pub(crate) fn visit_references(tx: &Transaction) -> Result<Vec<(String, String, String)>> {
     let mut stmt=tx.prepare("SELECT m.name,f.\"from\",f.on_delete FROM sqlite_master m,pragma_foreign_key_list(m.name) f WHERE m.type='table' AND f.\"table\"='visits' ORDER BY m.name,f.\"from\"")?;
     let rows = stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?

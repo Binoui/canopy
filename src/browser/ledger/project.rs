@@ -9,6 +9,7 @@ use anyhow::{bail, ensure, Result};
 use rusqlite::{params, Connection, Transaction};
 use url::Url;
 
+use super::columns::{Class, COLUMNS};
 use super::merge::{self, PageGraph, Structure};
 use super::{
     places, Arrival, ArrivalKind, BookmarkValue, DeviceId, DeviceMeta, Entity, EventUid, Field,
@@ -193,9 +194,19 @@ pub(crate) fn project(tx: &Transaction<'_>) -> Result<ProjectOutcome> {
     let before = Before::read(tx)?;
     tx.execute("UPDATE sync_state SET applying = 1 WHERE singleton = 1", [])?;
     tx.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
+    let held = Held::read(tx)?;
+    let waiting: Vec<VisitId> = before
+        .visits
+        .keys()
+        .copied()
+        .filter(|id| !st.materialized.contains(id) && !snap.graph.gone.contains(id))
+        .collect();
+    held.hold(tx, &waiting)?;
     let mut changed = clear_current(tx, &before, &st, &snap)?;
     changed |= drop_trees(tx, &before, &st)?;
     changed |= write_visits(tx, &before, &st, &snap)?;
+    held.put_back(tx, |id| st.materialized.contains(id))?;
+    held.drop_pages(tx, |id| snap.graph.gone.contains(id))?;
     changed |= write_arrivals(tx, &st, &snap, me, &former)?;
     changed |= write_trees(tx, &before, &st, &snap, me)?;
     places::compact_tabs(tx)?;
@@ -728,8 +739,167 @@ fn write_trees(
     Ok(changed)
 }
 
+/// Rows of pages the ledger keeps but does not project for now: a page waiting for its
+/// parent, its url, or an opened page in its tree. A merge cannot rebuild them (captures,
+/// downloads, the arrival log's local order, scroll position), so they wait in `sync_held`,
+/// one JSON object per row, and come back with the page. Only a winning `gone` drops them.
+struct Held {
+    /// Each table whose rows leave with their page (`ON DELETE CASCADE` on `visits`): its
+    /// page column, its columns, and its integer key if it has one.
+    tables: Vec<(String, String, Vec<String>, Option<String>)>,
+    /// Pages with held rows.
+    pages: HashSet<VisitId>,
+}
+
+fn json_row(columns: &[impl AsRef<str>]) -> String {
+    let pairs: Vec<String> = columns
+        .iter()
+        .map(|c| format!("'{0}', \"{0}\"", c.as_ref()))
+        .collect();
+    format!("json_object({})", pairs.join(", "))
+}
+
+fn local_visit_columns() -> Vec<&'static str> {
+    COLUMNS
+        .iter()
+        .filter(|c| c.table == "visits" && matches!(c.class, Class::Local(_)))
+        .map(|c| c.column)
+        .collect()
+}
+
+fn id_list(pages: impl IntoIterator<Item = VisitId>) -> String {
+    serde_json::Value::from_iter(pages.into_iter().map(|p| p.to_string())).to_string()
+}
+
+impl Held {
+    fn read(tx: &Transaction<'_>) -> Result<Self> {
+        let mut tables = Vec::new();
+        for (table, column, action) in places::visit_references(tx)? {
+            if action != "CASCADE" {
+                continue;
+            }
+            let info: Vec<(String, String, i64)> = tx
+                .prepare("SELECT name, type, pk FROM pragma_table_info(?1) ORDER BY cid")?
+                .query_map([&table], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let keys: Vec<&(String, String, i64)> = info.iter().filter(|c| c.2 > 0).collect();
+            let integer_key = match keys[..] {
+                [(name, kind, _)] if kind.eq_ignore_ascii_case("INTEGER") => Some(name.clone()),
+                _ => None,
+            };
+            let columns = info.into_iter().map(|c| c.0).collect();
+            tables.push((table, column, columns, integer_key));
+        }
+        let pages = tx
+            .prepare("SELECT DISTINCT visit_id FROM sync_held")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .map(|id| Ok(id?.parse()?))
+            .collect::<Result<_>>()?;
+        Ok(Self { tables, pages })
+    }
+
+    /// Copies the rows of `pages`, about to leave `visits`, into `sync_held`.
+    fn hold(&self, tx: &Transaction<'_>, pages: &[VisitId]) -> Result<()> {
+        if pages.is_empty() {
+            return Ok(());
+        }
+        let ids = id_list(pages.iter().copied());
+        for (table, column, columns, _) in &self.tables {
+            tx.execute(
+                &format!(
+                    "INSERT INTO sync_held(visit_id, tbl, row)
+                     SELECT \"{column}\", ?2, {} FROM \"{table}\"
+                     WHERE \"{column}\" IN (SELECT value FROM json_each(?1))",
+                    json_row(columns)
+                ),
+                params![ids, table],
+            )?;
+        }
+        tx.execute(
+            &format!(
+                "INSERT INTO sync_held(visit_id, tbl, row)
+                 SELECT id, 'visits', {} FROM visits WHERE id IN (SELECT value FROM json_each(?1))",
+                json_row(&local_visit_columns())
+            ),
+            [ids],
+        )?;
+        Ok(())
+    }
+
+    /// Puts back the rows of held pages projected again. A row keeps its integer key unless
+    /// a newer row took it meanwhile; then it takes a fresh one, after every kept key.
+    fn put_back(&self, tx: &Transaction<'_>, back: impl Fn(&VisitId) -> bool) -> Result<()> {
+        let pages: Vec<VisitId> = self.pages.iter().copied().filter(back).collect();
+        if pages.is_empty() {
+            return Ok(());
+        }
+        let ids = id_list(pages);
+        let held = "tbl = ?2 AND visit_id IN (SELECT value FROM json_each(?1))";
+        for (table, _, columns, key) in &self.tables {
+            let mut order = "rowid".to_owned();
+            if let Some(key) = key {
+                tx.execute(
+                    &format!(
+                        "UPDATE sync_held SET row = json_remove(row, '$.{key}')
+                         WHERE {held}
+                           AND json_extract(row, '$.{key}') IN (SELECT \"{key}\" FROM \"{table}\")"
+                    ),
+                    params![ids, table],
+                )?;
+                order = format!("json_extract(row, '$.{key}') IS NULL, rowid");
+            }
+            let names: Vec<String> = columns.iter().map(|c| format!("\"{c}\"")).collect();
+            let values: Vec<String> = columns
+                .iter()
+                .map(|c| format!("json_extract(row, '$.{c}')"))
+                .collect();
+            tx.execute(
+                &format!(
+                    "INSERT INTO \"{table}\"({}) SELECT {} FROM sync_held WHERE {held} ORDER BY {order}",
+                    names.join(", "),
+                    values.join(", ")
+                ),
+                params![ids, table],
+            )?;
+        }
+        let set: Vec<String> = local_visit_columns()
+            .iter()
+            .map(|c| {
+                format!(
+                    "\"{c}\" = (SELECT json_extract(row, '$.{c}') FROM sync_held
+                                 WHERE tbl = 'visits' AND visit_id = visits.id)"
+                )
+            })
+            .collect();
+        tx.execute(
+            &format!(
+                "UPDATE visits SET {} WHERE id IN (SELECT value FROM json_each(?1))",
+                set.join(", ")
+            ),
+            [&ids],
+        )?;
+        tx.execute(
+            "DELETE FROM sync_held WHERE visit_id IN (SELECT value FROM json_each(?1))",
+            [&ids],
+        )?;
+        Ok(())
+    }
+
+    /// Drops the held rows of pages a winning `gone` deleted for good.
+    fn drop_pages(&self, tx: &Transaction<'_>, gone: impl Fn(&VisitId) -> bool) -> Result<()> {
+        let pages: Vec<VisitId> = self.pages.iter().copied().filter(gone).collect();
+        if !pages.is_empty() {
+            tx.execute(
+                "DELETE FROM sync_held WHERE visit_id IN (SELECT value FROM json_each(?1))",
+                [id_list(pages)],
+            )?;
+        }
+        Ok(())
+    }
+}
+
 /// Deletes pages no longer materialized (gone, waiting, or in a hidden tree). Their origins,
-/// captures, downloads and arrivals go by cascade, as after a local delete.
+/// captures, downloads and arrivals go by cascade; a waiting page's were held first.
 fn remove_visits(
     tx: &Transaction<'_>,
     before: &Before,

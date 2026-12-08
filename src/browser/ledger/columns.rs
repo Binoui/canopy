@@ -139,6 +139,11 @@ pub(crate) const COLUMNS: &[Column] = &[
         "*",
         Local("projection of device rows and the server's listing"),
     ),
+    c(
+        "sync_held",
+        "*",
+        Local("this device's rows of pages waiting in the ledger"),
+    ),
 ];
 
 /// Writes that do not come from one column changing.

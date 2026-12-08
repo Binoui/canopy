@@ -854,6 +854,12 @@ CREATE TABLE sync_devices (
     last_seen INTEGER,
     retired   INTEGER NOT NULL DEFAULT 0 CHECK (retired IN (0, 1))
 );
+CREATE TABLE sync_held (
+    visit_id TEXT NOT NULL,
+    tbl      TEXT NOT NULL,
+    row      TEXT NOT NULL
+);
+CREATE INDEX sync_held_visit ON sync_held(visit_id);
 ";
 
 pub(super) fn seed(tx: &Transaction<'_>) -> Result<()> {
@@ -956,7 +962,8 @@ pub(super) fn drop_for_legacy_18(c: &Connection) -> Result<()> {
          DROP TABLE IF EXISTS sync_ledger;
          DROP TABLE IF EXISTS sync_outbox;
          DROP TABLE IF EXISTS sync_cursors;
-         DROP TABLE IF EXISTS sync_devices;",
+         DROP TABLE IF EXISTS sync_devices;
+         DROP TABLE IF EXISTS sync_held;",
     )?;
     Ok(())
 }
@@ -1793,6 +1800,17 @@ impl Browser {
             actual_visits.len(),
             st.materialized.len()
         );
+        let mut stmt = self
+            .connection
+            .prepare("SELECT DISTINCT visit_id FROM sync_held")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: VisitId = row.get::<_, String>(0)?.parse()?;
+            ensure!(
+                !st.materialized.contains(&id) && !snap.graph.gone.contains(&id),
+                "sync_held keeps rows of page {id}, which is no longer waiting"
+            );
+        }
 
         let mut actual_origins: HashMap<VisitId, Origin> = HashMap::new();
         {
