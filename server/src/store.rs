@@ -21,6 +21,14 @@ use crate::error::ApiError;
 use crate::SCHEMA;
 
 pub const SCHEMA_VERSION: i32 = 1;
+/// Fixed quota charge per row in `items` to bound durable row and B-tree index
+/// overhead (account_id, device_id, seq, kind, epoch, 32-byte digest, stored_at,
+/// record header, and primary-key index entry).
+pub const ITEM_ROW_OVERHEAD_BYTES: u64 = 256;
+/// Fixed quota charge per row in `devices` to bound durable row and B-tree
+/// index overhead (account_id, id, timestamps, record header, and primary-key
+/// index entry), including retired devices that retain streams.
+pub const DEVICE_ROW_OVERHEAD_BYTES: u64 = 128;
 pub const RESET_TOKEN_TTL_SECS: i64 = 600;
 pub const RESET_CODE_TTL_SECS: i64 = 3600;
 pub const WIPED_SESSION_TTL_SECS: i64 = 90 * 24 * 3600;
@@ -304,11 +312,17 @@ impl Store {
                 return Err(ApiError::conflict("email already registered"));
             }
 
+            if input.quota_bytes < DEVICE_ROW_OVERHEAD_BYTES {
+                return Err(ApiError::insufficient_storage("account quota exceeded"));
+            }
+            let initial_used_i64 = i64::try_from(DEVICE_ROW_OVERHEAD_BYTES)
+                .map_err(|_| ApiError::internal("used_bytes exceeds SQLite range"))?;
+
             tx.execute(
                 "INSERT INTO accounts (
                     id, email, kdf, auth_hash, wrapped_key, key_epoch,
                     quota_bytes, used_bytes, created_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, 0, ?7)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8)",
                 params![
                     input.account_id.as_str(),
                     input.email.as_str(),
@@ -316,6 +330,7 @@ impl Store {
                     input.auth_hash,
                     input.wrapped_key.as_bytes(),
                     quota_i64,
+                    initial_used_i64,
                     now,
                 ],
             )
@@ -410,7 +425,8 @@ impl Store {
             }
 
             ensure_device_id_unused(tx, account_id, device_id)?;
-            ensure_device_slot_tx(tx, account_id, max_devices)?;
+            ensure_device_slot_tx(tx, account_id, max_devices, DEVICE_ROW_OVERHEAD_BYTES)?;
+            charge_account_quota_tx(tx, account_id, 0, DEVICE_ROW_OVERHEAD_BYTES, false)?;
 
             tx.execute(
                 "INSERT INTO devices (account_id, id, meta, created_at, last_seen_at, retired_at)
@@ -508,8 +524,10 @@ impl Store {
                 .map_err(db_err)?;
             }
 
-            ensure_device_slot_tx(tx, &auth.account_id, max_devices)?;
-            charge_account_quota_tx(tx, &auth.account_id, 0, meta.as_bytes().len() as u64, false)?;
+            let new_device_charge =
+                DEVICE_ROW_OVERHEAD_BYTES.saturating_add(meta.as_bytes().len() as u64);
+            ensure_device_slot_tx(tx, &auth.account_id, max_devices, new_device_charge)?;
+            charge_account_quota_tx(tx, &auth.account_id, 0, new_device_charge, false)?;
 
             tx.execute(
                 "INSERT INTO devices (account_id, id, meta, created_at, last_seen_at, retired_at)
@@ -942,7 +960,8 @@ impl Store {
             )
             .map_err(db_err)?;
 
-            ensure_device_slot_tx(tx, &account_id, max_devices)?;
+            ensure_device_slot_tx(tx, &account_id, max_devices, DEVICE_ROW_OVERHEAD_BYTES)?;
+            charge_account_quota_tx(tx, &account_id, 0, DEVICE_ROW_OVERHEAD_BYTES, false)?;
 
             tx.execute(
                 "INSERT INTO devices (account_id, id, meta, created_at, last_seen_at, retired_at)
@@ -1126,15 +1145,29 @@ impl Store {
             )
             .map_err(db_err)?;
 
+            let remaining_devices_i64: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM devices WHERE account_id = ?1",
+                    params![account_id],
+                    |r| r.get(0),
+                )
+                .map_err(db_err)?;
+            let remaining_devices = u64::try_from(remaining_devices_i64.max(0)).unwrap_or(0);
+            let retired_overhead_i64 = i64::try_from(
+                remaining_devices.saturating_mul(DEVICE_ROW_OVERHEAD_BYTES),
+            )
+            .map_err(|_| ApiError::internal("used_bytes exceeds SQLite range"))?;
+
             tx.execute(
                 "UPDATE accounts
-                 SET key_epoch = ?1, used_bytes = 0,
-                     kdf = ?2, auth_hash = ?3, wrapped_key = ?4,
+                 SET key_epoch = ?1, used_bytes = ?2,
+                     kdf = ?3, auth_hash = ?4, wrapped_key = ?5,
                      cred_version = cred_version + 1,
                      recovery_auth_hash = NULL, recovery_wrapped_key = NULL
-                 WHERE id = ?5",
+                 WHERE id = ?6",
                 params![
                     target_epoch,
+                    retired_overhead_i64,
                     new_kdf.to_json(),
                     new_auth_hash,
                     new_wrapped_key.as_bytes(),
@@ -1143,7 +1176,8 @@ impl Store {
             )
             .map_err(db_err)?;
 
-            ensure_device_slot_tx(tx, &account_id, max_devices)?;
+            ensure_device_slot_tx(tx, &account_id, max_devices, DEVICE_ROW_OVERHEAD_BYTES)?;
+            charge_account_quota_tx(tx, &account_id, 0, DEVICE_ROW_OVERHEAD_BYTES, false)?;
 
             tx.execute(
                 "INSERT INTO devices (account_id, id, meta, created_at, last_seen_at, retired_at)
@@ -1246,15 +1280,18 @@ impl Store {
 
             let used_bytes = u64::try_from(used_bytes_i64.max(0)).unwrap_or(0);
             let quota_bytes = u64::try_from(quota_bytes_i64.max(0)).unwrap_or(0);
-            let body_len = body.len() as u64;
+            let item_charge = (body.len() as u64)
+                .checked_add(ITEM_ROW_OVERHEAD_BYTES)
+                .ok_or_else(|| ApiError::insufficient_storage("quota exceeded"))?;
 
             let reclaimed: u64 = if kind == ItemKind::Snapshot {
+                let overhead_i64 = ITEM_ROW_OVERHEAD_BYTES as i64;
                 let sum: i64 = tx
                     .query_row(
-                        "SELECT COALESCE(SUM(LENGTH(body)), 0)
+                        "SELECT COALESCE(SUM(LENGTH(body) + ?4), 0)
                          FROM items
                          WHERE account_id = ?1 AND device_id = ?2 AND seq < ?3",
-                        params![auth.account_id, auth.device_id, seq_i64],
+                        params![auth.account_id, auth.device_id, seq_i64, overhead_i64],
                         |r| r.get(0),
                     )
                     .map_err(db_err)?;
@@ -1265,7 +1302,7 @@ impl Store {
 
             let new_used = used_bytes
                 .saturating_sub(reclaimed)
-                .checked_add(body_len)
+                .checked_add(item_charge)
                 .ok_or_else(|| ApiError::insufficient_storage("quota exceeded"))?;
 
             let within_quota = match kind {
@@ -1715,6 +1752,7 @@ fn ensure_device_slot_tx(
     tx: &Transaction<'_>,
     account_id: &str,
     max_devices: usize,
+    incoming_bytes: u64,
 ) -> Result<(), ApiError> {
     let cap = max_devices.max(1);
     let active_i64: i64 = tx
@@ -1731,6 +1769,18 @@ fn ensure_device_slot_tx(
         ));
     }
 
+    let (used_bytes_i64, quota_bytes_i64): (i64, i64) = tx
+        .query_row(
+            "SELECT used_bytes, quota_bytes FROM accounts WHERE id = ?1",
+            params![account_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(db_err)?
+        .ok_or_else(|| ApiError::unauthorized("account not found"))?;
+    let mut used_bytes = u64::try_from(used_bytes_i64.max(0)).unwrap_or(0);
+    let quota_bytes = u64::try_from(quota_bytes_i64.max(0)).unwrap_or(0);
+
     let total_i64: i64 = tx
         .query_row(
             "SELECT COUNT(*) FROM devices WHERE account_id = ?1",
@@ -1739,12 +1789,13 @@ fn ensure_device_slot_tx(
         )
         .map_err(db_err)?;
     let mut total = usize::try_from(total_i64.max(0)).unwrap_or(usize::MAX);
-    while total >= cap {
+    while total >= cap || used_bytes.saturating_add(incoming_bytes) > quota_bytes {
         let Some((prune_id, meta_len_i64)) = find_oldest_empty_retired_device_tx(tx, account_id)?
         else {
             break;
         };
-        prune_retired_device_tx(tx, account_id, &prune_id, meta_len_i64)?;
+        let reclaimed = prune_retired_device_tx(tx, account_id, &prune_id, meta_len_i64)?;
+        used_bytes = used_bytes.saturating_sub(reclaimed);
         total -= 1;
     }
     Ok(())
@@ -1777,21 +1828,21 @@ fn prune_retired_device_tx(
     account_id: &str,
     prune_id: &str,
     meta_len_i64: i64,
-) -> Result<(), ApiError> {
+) -> Result<u64, ApiError> {
     tx.execute(
         "DELETE FROM devices WHERE account_id = ?1 AND id = ?2",
         params![account_id, prune_id],
     )
     .map_err(db_err)?;
-    let meta_len = meta_len_i64.max(0);
-    if meta_len > 0 {
-        tx.execute(
-            "UPDATE accounts SET used_bytes = MAX(0, used_bytes - ?1) WHERE id = ?2",
-            params![meta_len, account_id],
-        )
-        .map_err(db_err)?;
-    }
-    Ok(())
+    let reclaimed = DEVICE_ROW_OVERHEAD_BYTES
+        .saturating_add(u64::try_from(meta_len_i64.max(0)).unwrap_or(0));
+    let reclaimed_i64 = i64::try_from(reclaimed).unwrap_or(i64::MAX);
+    tx.execute(
+        "UPDATE accounts SET used_bytes = MAX(0, used_bytes - ?1) WHERE id = ?2",
+        params![reclaimed_i64, account_id],
+    )
+    .map_err(db_err)?;
+    Ok(reclaimed)
 }
 
 fn charge_account_quota_tx(

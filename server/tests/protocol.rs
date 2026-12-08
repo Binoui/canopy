@@ -11,7 +11,9 @@ use canopy_sync_server::config::{
 use canopy_sync_server::crypto::ServerSecret;
 use canopy_sync_server::rate_limit::{LimitBucket, RateLimiter};
 use canopy_sync_server::routes::AppState;
-use canopy_sync_server::store::Store;
+use canopy_sync_server::store::{
+    Store, DEVICE_ROW_OVERHEAD_BYTES, ITEM_ROW_OVERHEAD_BYTES,
+};
 use canopy_sync_wire::{
     AccountView, BatchPlain, Credentials, DeviceHello, DeviceMetaPut, HealthView, KdfInfo,
     PasswordChange, Prelogin, Rebind, Rebound, RecoveryBegin, RecoveryBegun, RecoveryReset,
@@ -961,7 +963,8 @@ fn snapshot_replaces_prior_items_and_paginates() {
         .read_json()
         .unwrap();
     assert_eq!(
-        acct.used_bytes, 180,
+        acct.used_bytes,
+        2 * DEVICE_ROW_OVERHEAD_BYTES + 2 * ITEM_ROW_OVERHEAD_BYTES + 180,
         "superseded batches 1..3 must not count toward used_bytes"
     );
 }
@@ -1069,8 +1072,9 @@ fn long_poll_wakes_within_100ms_of_upload() {
 
 #[test]
 fn quota_enforced_with_compaction_allowed() {
-    let server = TestServer::start(|cfg, _| {
-        cfg.quota_bytes = 500;
+    let batch_cost = ITEM_ROW_OVERHEAD_BYTES + 200;
+    let server = TestServer::start(move |cfg, _| {
+        cfg.quota_bytes = DEVICE_ROW_OVERHEAD_BYTES + 2 * batch_cost + 100;
     });
     let agent = http_agent();
     let alice = sign_up_user(&server, &agent, "alice@example.com", "pw", None);
@@ -1109,7 +1113,13 @@ fn quota_enforced_with_compaction_allowed() {
         507
     );
 
-    server.store.set_quota("alice@example.com", 300).unwrap();
+    server
+        .store
+        .set_quota(
+            "alice@example.com",
+            DEVICE_ROW_OVERHEAD_BYTES + ITEM_ROW_OVERHEAD_BYTES + 300,
+        )
+        .unwrap();
 
     assert_eq!(
         put_item(
@@ -1263,7 +1273,7 @@ fn reset_wipes_items_and_bumps_epoch() {
         .read_json()
         .unwrap();
     assert_eq!(acct.key_epoch, 2);
-    assert_eq!(acct.used_bytes, 0);
+    assert_eq!(acct.used_bytes, 2 * DEVICE_ROW_OVERHEAD_BYTES);
     let active_devices: Vec<&str> = acct
         .devices
         .iter()
@@ -2959,9 +2969,10 @@ fn admission_controls_hash_semaphore_prehash_validation_polls_and_connections() 
 
 #[test]
 fn device_cap_prunes_empty_retired_and_counts_metadata_in_quota() {
-    let server = TestServer::start(|cfg, _| {
+    let quota = 5 * DEVICE_ROW_OVERHEAD_BYTES + ITEM_ROW_OVERHEAD_BYTES + 250;
+    let server = TestServer::start(move |cfg, _| {
         cfg.limits.max_devices_per_account = 3;
-        cfg.quota_bytes = 250;
+        cfg.quota_bytes = quota;
     });
     let agent = http_agent();
     let alice = sign_up_user(&server, &agent, "bounded@example.com", "pw", None);
@@ -2989,17 +3000,18 @@ fn device_cap_prunes_empty_retired_and_counts_metadata_in_quota() {
         .read_json()
         .unwrap();
     assert_eq!(
-        acct.used_bytes, 100,
-        "device metadata must count toward quota"
+        acct.used_bytes,
+        DEVICE_ROW_OVERHEAD_BYTES + 100,
+        "device row overhead and metadata must count toward quota"
     );
 
-    let meta_300 = BASE64URL_NOPAD.encode(&[0x22u8; 300]);
+    let meta_over = BASE64URL_NOPAD.encode(&vec![0x22u8; (quota as usize) + 1]);
     assert_eq!(
         agent
             .put(&server.url(&format!("/v1/devices/{}/meta", alice.device_id)))
             .header("authorization", &format!("Bearer {}", alice.token))
             .send_json(&DeviceMetaPut {
-                meta: meta_300.clone(),
+                meta: meta_over.clone(),
             })
             .unwrap()
             .status()
@@ -3014,7 +3026,7 @@ fn device_cap_prunes_empty_retired_and_counts_metadata_in_quota() {
         .send_json(&Rebind {
             device: DeviceHello {
                 id: new_ulid(),
-                meta: meta_300,
+                meta: meta_over,
             },
             retire_old: false,
         })
@@ -3772,5 +3784,197 @@ fn recovery_and_signin_succeed_at_active_device_cap_with_retained_stream() {
         streams2.items.len(),
         2,
         "both retained streams remain readable after sign-out and replacement sign-in"
+    );
+}
+
+#[test]
+fn durable_row_overhead_bounds_tiny_items_and_retired_devices_and_reclaims() {
+    let tiny_item_cost = ITEM_ROW_OVERHEAD_BYTES + 1;
+    let initial_quota = DEVICE_ROW_OVERHEAD_BYTES + 2 * tiny_item_cost;
+    let server = TestServer::start(move |cfg, _| {
+        cfg.limits.max_devices_per_account = 2;
+        cfg.quota_bytes = initial_quota;
+    });
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "overhead@example.com", "pw", None);
+
+    let read_used = |token: &str| -> u64 {
+        let acct: AccountView = agent
+            .get(&server.url("/v1/account"))
+            .header("authorization", &format!("Bearer {token}"))
+            .call()
+            .unwrap()
+            .body_mut()
+            .read_json()
+            .unwrap();
+        acct.used_bytes
+    };
+
+    assert_eq!(read_used(&alice.token), DEVICE_ROW_OVERHEAD_BYTES);
+
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 1, 1),
+            &BASE64URL_NOPAD.encode(&[1u8; 32]),
+            b"a",
+        ),
+        201
+    );
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 2, 1),
+            &BASE64URL_NOPAD.encode(&[2u8; 32]),
+            b"b",
+        ),
+        201
+    );
+    assert_eq!(read_used(&alice.token), initial_quota);
+
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 3, 1),
+            &BASE64URL_NOPAD.encode(&[3u8; 32]),
+            b"c",
+        ),
+        507,
+        "third 1-byte item must hit quota via per-item durable overhead"
+    );
+
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_SNAPSHOT, 3, 1),
+            &BASE64URL_NOPAD.encode(&[4u8; 32]),
+            b"s",
+        ),
+        201,
+        "snapshot compaction must reclaim per-row overhead of superseded items"
+    );
+    assert_eq!(
+        read_used(&alice.token),
+        DEVICE_ROW_OVERHEAD_BYTES + tiny_item_cost
+    );
+
+    assert_eq!(
+        agent
+            .delete(&server.url("/v1/sessions/current"))
+            .header("authorization", &format!("Bearer {}", alice.token))
+            .call()
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+
+    let dev2 = new_ulid();
+    let sess2 = sign_in_device(
+        &server,
+        &agent,
+        "overhead@example.com",
+        &alice.auth_key_b64,
+        &dev2,
+    );
+    assert_eq!(
+        read_used(&sess2.token),
+        2 * DEVICE_ROW_OVERHEAD_BYTES + tiny_item_cost
+    );
+
+    assert_eq!(
+        agent
+            .delete(&server.url("/v1/sessions/current"))
+            .header("authorization", &format!("Bearer {}", sess2.token))
+            .call()
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+
+    let dev3 = new_ulid();
+    let sess3 = sign_in_device(
+        &server,
+        &agent,
+        "overhead@example.com",
+        &alice.auth_key_b64,
+        &dev3,
+    );
+    assert_eq!(
+        read_used(&sess3.token),
+        2 * DEVICE_ROW_OVERHEAD_BYTES + tiny_item_cost,
+        "pruning empty retired dev2 must reclaim its device row overhead"
+    );
+
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&sess3.token, &dev3),
+            (KIND_BATCH, 1, 1),
+            &BASE64URL_NOPAD.encode(&[5u8; 32]),
+            b"x",
+        ),
+        507,
+        "item upload beyond remaining quota (with 2 device rows) must fail with 507"
+    );
+
+    let code = server
+        .store
+        .create_reset_code("overhead@example.com")
+        .unwrap();
+    let mut begin_resp = agent
+        .post(&server.url("/v1/reset/begin"))
+        .send_json(&ResetBegin {
+            email: "overhead@example.com".to_owned(),
+            code,
+        })
+        .unwrap();
+    assert_eq!(begin_resp.status().as_u16(), 200);
+    let begun: ResetBegun = begin_resp.body_mut().read_json().unwrap();
+
+    let new_kdf = fast_kdf();
+    let (new_auth, new_wrap) = split_stretched(&stretch("pw2", &new_kdf));
+    let new_wrapped = aead_seal(
+        &new_wrap,
+        &key_wrap_aad(b"canopy-sync/v1/key", &alice.account_id_bytes, 2),
+        &rand_bytes::<32>(),
+    );
+    let mut wipe_resp = agent
+        .post(&server.url("/v1/reset"))
+        .send_json(&Reset {
+            reset_token: begun.reset_token,
+            new: Credentials {
+                kdf: new_kdf,
+                auth_key: BASE64URL_NOPAD.encode(&new_auth),
+                wrapped_key: BASE64URL_NOPAD.encode(&new_wrapped),
+            },
+            device_id: new_ulid(),
+        })
+        .unwrap();
+    assert_eq!(wipe_resp.status().as_u16(), 200);
+    let wiped_sess: Session = wipe_resp.body_mut().read_json().unwrap();
+
+    let acct_after_wipe: AccountView = agent
+        .get(&server.url("/v1/account"))
+        .header("authorization", &format!("Bearer {}", wiped_sess.token))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    assert_eq!(
+        acct_after_wipe.used_bytes,
+        (acct_after_wipe.devices.len() as u64) * DEVICE_ROW_OVERHEAD_BYTES,
+        "wipe must reclaim all item overhead and match remaining device row overhead"
     );
 }
