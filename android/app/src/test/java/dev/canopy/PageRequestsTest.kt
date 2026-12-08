@@ -136,7 +136,9 @@ class PageRequestsTest {
         val requests = PageRequests(port, isVisible = { false }, publish = {})
         val results = mutableListOf<Array<Uri>?>()
 
-        assertFalse(requests.openFileChooser(ViewKey(2uL), FileOrder(emptyList(), false)) { results.add(it) })
+        // WebChromeClient.onShowFileChooser requires returning true after canceling via onReceiveValue(null),
+        // otherwise Chromium invokes the callback a second time and throws IllegalStateException.
+        assertTrue(requests.openFileChooser(ViewKey(2uL), FileOrder(emptyList(), false)) { results.add(it) })
         assertEquals(1, results.size)
         assertNull(results.single())
         assertTrue(port.fileRequests.isEmpty())

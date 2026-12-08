@@ -384,7 +384,7 @@ internal class PopupOverlay(
         ): Boolean {
             if (current !== active) {
                 filePathCallback.onReceiveValue(null)
-                return false
+                return true
             }
             val order = FileOrder(
                 acceptMimeTypes = normalizeAcceptTypes(

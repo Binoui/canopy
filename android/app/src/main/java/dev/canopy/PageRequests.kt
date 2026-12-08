@@ -300,7 +300,7 @@ internal class PageRequests(
     ): Boolean {
         if (!isVisible(view)) {
             callback(null)
-            return false
+            return true
         }
         fileRequests.remove(view)?.let { old ->
             port.cancelRequest(old.key)

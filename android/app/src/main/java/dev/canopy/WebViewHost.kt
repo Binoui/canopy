@@ -657,7 +657,7 @@ internal class WebViewHost(
             ): Boolean {
                 if (!slot.alive) {
                     filePathCallback.onReceiveValue(null)
-                    return false
+                    return true
                 }
                 val order = FileOrder(
                     acceptMimeTypes = normalizeAcceptTypes(
