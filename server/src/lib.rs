@@ -187,7 +187,13 @@ pub async fn serve(
     state: AppState,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
-    let max_connections = state.config.limits.max_connections.max(1);
+    let max_connections = state.config.limits.max_connections;
+    if max_connections == 0 || max_connections > Semaphore::MAX_PERMITS {
+        anyhow::bail!(
+            "max_connections must be between 1 and {}",
+            Semaphore::MAX_PERMITS
+        );
+    }
     let limited = LimitedListener {
         inner: listener,
         semaphore: Arc::new(Semaphore::new(max_connections)),

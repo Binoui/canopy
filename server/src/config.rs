@@ -198,6 +198,14 @@ impl ConfigFile {
         {
             bail!("all server limits must be greater than zero");
         }
+        if self.limits.max_concurrent_hashes > tokio::sync::Semaphore::MAX_PERMITS
+            || self.limits.max_connections > tokio::sync::Semaphore::MAX_PERMITS
+        {
+            bail!(
+                "max_concurrent_hashes and max_connections must not exceed {}",
+                tokio::sync::Semaphore::MAX_PERMITS
+            );
+        }
         Ok(())
     }
 

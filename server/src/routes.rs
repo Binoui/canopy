@@ -211,6 +211,22 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(config: Config, store: Store, secret: ServerSecret) -> anyhow::Result<Self> {
+        if config.limits.max_concurrent_hashes == 0
+            || config.limits.max_concurrent_hashes > Semaphore::MAX_PERMITS
+        {
+            anyhow::bail!(
+                "max_concurrent_hashes must be between 1 and {}",
+                Semaphore::MAX_PERMITS
+            );
+        }
+        if config.limits.max_connections == 0
+            || config.limits.max_connections > Semaphore::MAX_PERMITS
+        {
+            anyhow::bail!(
+                "max_connections must be between 1 and {}",
+                Semaphore::MAX_PERMITS
+            );
+        }
         let dummy_hash = make_dummy_hash(config.server_hash)?;
         let rate_limiter = Arc::new(RateLimiter::new(config.rate_limit.clone()));
         let hash_semaphore = Arc::new(Semaphore::new(config.limits.max_concurrent_hashes));
@@ -280,13 +296,14 @@ impl FromRequestParts<AppState> for ClientIp {
                     .extensions
                     .get::<ConnectInfo<SocketAddr>>()
                     .map(|ConnectInfo(addr)| addr.ip())
-            })
-            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+            });
 
-        let ip = if state.config.trusted_proxies.contains(&peer_ip) {
-            extract_forwarded_ip(&parts.headers, &state.config.trusted_proxies).unwrap_or(peer_ip)
-        } else {
-            peer_ip
+        let ip = match peer_ip {
+            Some(peer) if state.config.trusted_proxies.contains(&peer) => {
+                extract_forwarded_ip(&parts.headers, &state.config.trusted_proxies).unwrap_or(peer)
+            }
+            Some(peer) => peer,
+            None => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         };
         Ok(Self(ip))
     }

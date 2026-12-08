@@ -4163,3 +4163,95 @@ fn get_account_checks_session_and_wipe_marker_in_same_transaction() {
         "pre-wipe AuthContext must receive 410 Gone via wipe-marker path"
     );
 }
+
+#[test]
+fn config_rejects_limits_above_semaphore_max_and_unknown_peer_is_untrusted() {
+    let over = tokio::sync::Semaphore::MAX_PERMITS + 1;
+    let mut hash_cfg = ConfigFile::default();
+    hash_cfg.limits.max_concurrent_hashes = over;
+    assert!(
+        hash_cfg.validate().is_err(),
+        "max_concurrent_hashes above Semaphore::MAX_PERMITS must be rejected"
+    );
+
+    let mut conn_cfg = ConfigFile::default();
+    conn_cfg.limits.max_connections = over;
+    assert!(
+        conn_cfg.validate().is_err(),
+        "max_connections above Semaphore::MAX_PERMITS must be rejected"
+    );
+
+    let dir = TempDir::new().unwrap();
+    let mut cfg = Config::from_parts(dir.path().to_path_buf(), ConfigFile::default());
+    cfg.trusted_proxies = vec![
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+    ];
+    cfg.rate_limit.prelogin_per_ip = RateLimitRule {
+        capacity: 1,
+        window_secs: 60,
+    };
+    cfg.rate_limit.prelogin_per_email = RateLimitRule {
+        capacity: 100,
+        window_secs: 60,
+    };
+    cfg.server_hash = ServerHashParams {
+        m_kib: 256,
+        t: 1,
+        p: 1,
+    };
+    let store = Store::open(&cfg.db_path()).unwrap();
+    let secret = ServerSecret::load_or_create(&cfg.secret_path()).unwrap();
+    let state = AppState::new(cfg, store, secret).unwrap();
+
+    let (addr_tx, addr_rx) = oneshot::channel::<SocketAddr>();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let handle = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let _ = addr_tx.send(listener.local_addr().unwrap());
+            let app = canopy_sync_server::routes::router(state);
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+                .unwrap();
+        });
+    });
+
+    let bound = addr_rx.blocking_recv().unwrap();
+    let base_url = format!("http://{bound}");
+    let agent = http_agent();
+
+    let r1 = agent
+        .post(&format!("{base_url}/v1/prelogin"))
+        .header("x-forwarded-for", "203.0.113.1")
+        .send_json(&Prelogin {
+            email: "unknown-peer-1@example.com".to_owned(),
+        })
+        .unwrap();
+    assert_eq!(r1.status().as_u16(), 200);
+
+    let r2 = agent
+        .post(&format!("{base_url}/v1/prelogin"))
+        .header("x-forwarded-for", "203.0.113.2")
+        .send_json(&Prelogin {
+            email: "unknown-peer-2@example.com".to_owned(),
+        })
+        .unwrap();
+    let status2 = r2.status().as_u16();
+
+    let _ = shutdown_tx.send(());
+    handle.join().unwrap();
+
+    assert_eq!(
+        status2, 429,
+        "request without ConnectInfo must never synthesize trusted loopback or trust X-Forwarded-For"
+    );
+}
