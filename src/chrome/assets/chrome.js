@@ -64,7 +64,7 @@ const S = {
   forest: null,
   forestWants: 'canopy',
   layout: null,
-  bookmarkFilter: { kind: 'all' },
+  bookmarkChoice: { kind: 'all' },
   bookmarksExpanded: false,
   bookmarkFoldersExpanded: false,
 };
@@ -1022,6 +1022,67 @@ function renderPopover() {
       closePopover(false);
       intent('bookmark', { action: 'remove', id: bm.id });
     };
+  } else if (kind === 'bookmark-folder') {
+    const folder = findBookmarkFolder(data);
+    if (!folder) { closePopover(false); return; }
+    popover.innerHTML = '<button class="menu-row" role="menuitem" data-bm-folder-menu="rename"><span class="grow">Rename folder…</span></button>'
+      + '<div class="menu-separator"></div>'
+      + `<button class="menu-row bm-danger-row" role="menuitem" data-bm-folder-menu="delete"><span class="grow">Delete folder and its ${bookmarkCountLabel(folder.count)}</span></button>`;
+    popover.querySelector('[data-bm-folder-menu="rename"]').onclick = () => {
+      const anchor = S.popover.anchor;
+      closePopover(false);
+      openFolderRename(anchor, folder);
+    };
+    popover.querySelector('[data-bm-folder-menu="delete"]').onclick = () => {
+      closePopover(false);
+      intent('bookmark', { action: 'remove-folder', folder: folder.name });
+    };
+  } else if (kind === 'folder-rename') {
+    S.popover.form = true;
+    popover.setAttribute('aria-label', 'Rename folder');
+    popover.innerHTML = '<form class="bm-editor" id="bm-folder-rename-form" novalidate>'
+      + '<div class="menu-heading">Rename folder</div>'
+      + `<label class="bm-field" for="bm-folder-name"><span>Folder name</span><input id="bm-folder-name" class="menu-input" maxlength="80" placeholder="Leave empty to unfile" autocomplete="off" value="${esc(data.value)}"></label>`
+      + '<div id="bm-folder-hint" class="bm-folder-hint"></div>'
+      + `<div id="bm-folder-error" class="bm-error" role="alert"${data.error ? '' : ' hidden'}>${esc(data.error)}</div>`
+      + '<div class="bm-editor-actions">'
+      + '<div class="spacer"></div>'
+      + '<button type="button" id="bm-folder-cancel" class="sync-secondary">Cancel</button>'
+      + '<button type="submit" id="bm-folder-save" class="sync-primary">Save</button>'
+      + '</div></form>';
+    const input = $('bm-folder-name');
+    const hint = $('bm-folder-hint');
+    const syncHint = () => {
+      const target = input.value.trim();
+      data.value = input.value;
+      if (!target) {
+        hint.textContent = 'Leave empty to move its bookmarks to Unfiled.';
+      } else if (target === data.from) {
+        hint.textContent = 'Enter a new name, an existing folder to merge into, or leave empty to unfile.';
+      } else {
+        const existing = findBookmarkFolder(target);
+        hint.textContent = existing
+          ? `Merge into "${existing.name}" (${bookmarkCountLabel(existing.count)}).`
+          : `Rename "${data.from}" to "${target}".`;
+      }
+    };
+    syncHint();
+    input.addEventListener('input', syncHint);
+    $('bm-folder-cancel').addEventListener('click', () => closePopover());
+    $('bm-folder-rename-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (data.pending) return;
+      const target = input.value.trim();
+      if (target === data.from) {
+        closePopover();
+        return;
+      }
+      data.pending = true;
+      data.error = '';
+      if ($('bm-folder-save')) $('bm-folder-save').disabled = true;
+      if ($('bm-folder-error')) { $('bm-folder-error').hidden = true; $('bm-folder-error').textContent = ''; }
+      intent('bookmark', { action: 'rename-folder', token: data.token, folder: data.from, to: target });
+    });
   } else if (kind === 'bookmark-editor') {
     S.popover.form = true;
     popover.setAttribute('aria-label', data.mode === 'add' ? 'Add bookmark' : 'Edit bookmark');
@@ -1825,21 +1886,52 @@ function scheduleBookmarkFocusAfterRemove(id) {
   pendingBookmarkFocus = next ? { kind: 'bookmark', id: next.dataset.id } : { kind: 'add' };
 }
 
-function resolveBookmarkFilter(b) {
-  const f = S.bookmarkFilter;
-  if (f.kind === 'folder' && !b.folders.some((folder) => folder.name === f.name)) {
-    S.bookmarkFilter = { kind: 'all' };
-  } else if (f.kind === 'unfiled' && b.unfiledCount === 0) {
-    S.bookmarkFilter = { kind: 'all' };
+function bookmarkCountLabel(count) {
+  return count === 1 ? '1 bookmark' : `${count} bookmarks`;
+}
+
+function findBookmarkFolder(name) {
+  return S.frame?.start?.bookmarks?.folders?.find((f) => f.name === name) ?? null;
+}
+
+function openFolderRename(anchor, folder) {
+  const data = {
+    token: ++nextBookmarkToken,
+    pending: false,
+    from: folder.name,
+    count: folder.count,
+    value: folder.name,
+    error: '',
+  };
+  openPopover('folder-rename', anchor, data);
+  const input = $('bm-folder-name');
+  if (input) {
+    input.focus();
+    input.select();
   }
-  return S.bookmarkFilter;
+}
+
+function bookmarkFilter(b) {
+  const choice = S.bookmarkChoice;
+  if (choice.kind === 'folder' && !b.folders.some((folder) => folder.name === choice.name)) {
+    return { kind: 'all' };
+  }
+  if (choice.kind === 'unfiled' && b.folders.length === 0) {
+    return { kind: 'all' };
+  }
+  return choice;
 }
 
 function bookmarksBand(start) {
   const b = start.bookmarks;
-  const filter = resolveBookmarkFilter(b);
+  const filter = bookmarkFilter(b);
   const count = b.total > 0 ? `<span class="bm-count">${b.total}</span>` : '';
-  const head = `<div class="band-head"><span>Bookmarks</span>${count}<span class="grow"></span>`
+  const activeFolder = filter.kind === 'folder' ? b.folders.find((f) => f.name === filter.name) : null;
+  const folderControls = activeFolder
+    ? `<button class="bm-folder-btn" data-start="rename-folder" data-id="${esc(activeFolder.name)}" title="Rename folder" aria-label="Rename folder ${esc(activeFolder.name)}">${icon('pencil')}<span>Rename</span></button>`
+      + `<button class="bm-folder-btn bm-folder-delete" data-start="delete-folder" data-id="${esc(activeFolder.name)}" title="Delete folder" aria-label="Delete folder ${esc(activeFolder.name)} and its ${bookmarkCountLabel(activeFolder.count)}">${icon('close')}<span>Delete folder</span></button>`
+    : '';
+  const head = `<div class="band-head"><span>Bookmarks</span>${count}<span class="grow"></span>${folderControls}`
     + (b.empty ? '' : '<button class="bm-add-btn" data-start="add-bookmark">+ Add</button>') + '</div>';
   if (b.empty) {
     return '<section class="bm-band">' + head
@@ -1848,8 +1940,10 @@ function bookmarksBand(start) {
   }
   let tabsHtml = '';
   if (b.folders.length > 0) {
-    const tabs = [{ kind: 'all', label: 'All', count: b.total }];
-    if (b.unfiledCount > 0) tabs.push({ kind: 'unfiled', label: 'Unfiled', count: b.unfiledCount });
+    const tabs = [
+      { kind: 'all', label: 'All', count: b.total },
+      { kind: 'unfiled', label: 'Unfiled', count: b.unfiledCount },
+    ];
     const visibleFolders = S.bookmarkFoldersExpanded ? b.folders : b.folders.slice(0, 10);
     if (filter.kind === 'folder' && !visibleFolders.some((f) => f.name === filter.name)) {
       const active = b.folders.find((f) => f.name === filter.name);
@@ -1871,12 +1965,15 @@ function bookmarksBand(start) {
   const filtered = filter.kind === 'all' ? b.items
     : filter.kind === 'unfiled' ? b.items.filter((r) => r.folder === null)
     : b.items.filter((r) => r.folder === filter.name);
+  if (filter.kind === 'unfiled' && filtered.length === 0) {
+    return `<section class="bm-band">${head}${tabsHtml}<div class="bm-folder-empty"><div class="hint-line">No unfiled bookmarks yet. Drag a bookmark here or click + Add.</div></div></section>`;
+  }
   const limit = 12;
   const visible = (!S.bookmarksExpanded && filtered.length > limit) ? filtered.slice(0, limit) : filtered;
   const cards = visible.map((r) => {
     const meta = filter.kind === 'all' && r.folder ? `${r.host} · ${r.folder}` : r.host;
     return `<div class="bm-card" data-bm-id="${r.id}">`
-      + `<button class="bm-main" data-start="bookmark" data-id="${r.id}" title="${esc(r.label + '\n' + r.url)}">`
+      + `<button class="bm-main" draggable="true" data-start="bookmark" data-id="${r.id}" title="${esc(r.label + '\n' + r.url)}">`
       + `<span class="bm-fav">${fav(r.url, true, 16)}</span>`
       + `<span class="bm-text"><span class="bm-title">${esc(r.label)}</span><span class="bm-meta">${esc(meta)}</span></span>`
       + '</button>'
@@ -1895,8 +1992,16 @@ const BANDS = [bookmarksBand, shelfBand, suggestedBand];
 const START = {
   bookmark: { open: (id) => { closePopover(false); uncoverForPage(); intent('open-bookmark', { id: Number(id) }); }, menu: 'bookmark' },
   'add-bookmark': { open: (_, el) => {
-    const defaultFolder = S.bookmarkFilter.kind === 'folder' ? S.bookmarkFilter.name : '';
+    const filter = S.frame?.start?.bookmarks ? bookmarkFilter(S.frame.start.bookmarks) : { kind: 'all' };
+    const defaultFolder = filter.kind === 'folder' ? filter.name : '';
     openBookmarkEditor(el, { mode: 'add', showUrl: true, defaultFolder });
+  } },
+  'rename-folder': { open: (name, el) => {
+    const folder = findBookmarkFolder(name);
+    if (folder) openFolderRename(el, folder);
+  } },
+  'delete-folder': { open: (name) => {
+    if (findBookmarkFolder(name)) intent('bookmark', { action: 'remove-folder', folder: name });
   } },
   'edit-bookmark': { open: (id, el) => {
     const bm = findBookmark(id);
@@ -1959,14 +2064,14 @@ function renderStart() {
   if (!S.frame?.start || S.surface !== 'start') return;
   const paint = JSON.stringify({
     start: S.frame.start,
-    filter: S.bookmarkFilter,
+    effectiveFilter: bookmarkFilter(S.frame.start.bookmarks),
     expanded: S.bookmarksExpanded,
     foldersExpanded: S.bookmarkFoldersExpanded,
   });
   if (S.startPaint === paint) return;
   S.startPaint = paint;
   const focused = document.activeElement?.closest('[data-start], [data-bm-filter]');
-  const anchor = S.popover?.anchor.closest('[data-start]');
+  const anchor = S.popover?.anchor.closest('[data-start], [data-bm-filter]');
   const find = (el) => el && [...$('start-content').querySelectorAll('[data-start]')].find((n) => n.dataset.start === el.dataset.start && n.dataset.id === el.dataset.id);
   const findTab = (el) => el?.dataset.bmFilter && [...$('start-content').querySelectorAll('[data-bm-filter]')].find(
     (n) => n.dataset.bmFilter === el.dataset.bmFilter && (n.dataset.bmFolder ?? '') === (el.dataset.bmFolder ?? '')
@@ -1984,7 +2089,7 @@ function renderStart() {
     if (next) next.focus(); else focusStart();
   }
   if (anchor) {
-    const next = find(anchor);
+    const next = findTab(anchor) ?? find(anchor);
     if (next) {
       S.popover.anchor = next;
       setTooltip(next, next.getAttribute('title'));
@@ -2495,7 +2600,31 @@ window.canopy = {
     openBookmarkEditor($('bookmark-button'), { mode: 'edit', bookmark: bm, showUrl: false });
   },
   bookmarkReply(reply) {
-    if (!reply || !S.popover || S.popover.kind !== 'bookmark-editor' || S.popover.data.token !== reply.token) return;
+    if (!reply || !S.popover || S.popover.data?.token !== reply.token) return;
+    if (S.popover.kind === 'folder-rename') {
+      if (reply.ok) {
+        S.bookmarkChoice = reply.folder == null ? { kind: 'unfiled' } : { kind: 'folder', name: reply.folder };
+        S.bookmarksExpanded = false;
+        S.startPaint = null;
+        closePopover();
+        renderStart();
+        return;
+      }
+      const data = S.popover.data;
+      data.pending = false;
+      data.error = reply.error ?? 'Could not rename folder.';
+      if ($('bm-folder-save')) $('bm-folder-save').disabled = false;
+      const err = $('bm-folder-error');
+      if (err) {
+        err.textContent = data.error;
+        err.hidden = false;
+      }
+      $('bm-folder-name')?.focus();
+      positionPopover(S.popover.anchor, S.popover.anchor);
+      syncLayer();
+      return;
+    }
+    if (S.popover.kind !== 'bookmark-editor') return;
     if (reply.ok) {
       closePopover();
       return;
@@ -2761,7 +2890,7 @@ for (const container of [$('start-content'), $('popover')]) {
     const filterTab = event.target.closest('[data-bm-filter]');
     if (filterTab) {
       const kind = filterTab.dataset.bmFilter;
-      S.bookmarkFilter = kind === 'folder' ? { kind: 'folder', name: filterTab.dataset.bmFolder } : { kind };
+      S.bookmarkChoice = kind === 'folder' ? { kind: 'folder', name: filterTab.dataset.bmFolder } : { kind };
       S.bookmarksExpanded = false;
       S.startPaint = null;
       renderStart();
@@ -2771,6 +2900,14 @@ for (const container of [$('start-content'), $('popover')]) {
     if (el) START[el.dataset.start]?.open(el.dataset.id, el);
   });
   container.addEventListener('contextmenu', (event) => {
+    const folderTab = event.target.closest('.bm-folder-tab[data-bm-filter="folder"]');
+    if (folderTab) {
+      event.preventDefault();
+      openPopover('bookmark-folder', folderTab, folderTab.dataset.bmFolder);
+      post({ t: 'focus', target: 'chrome' });
+      $('popover').querySelector('button')?.focus();
+      return;
+    }
     const el = event.target.closest('[data-start]');
     const menu = el && START[el.dataset.start]?.menu;
     if (!menu) return;
@@ -2792,13 +2929,28 @@ $('start-content').addEventListener('keydown', (event) => {
       : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
     const next = tabs[nextIdx];
     const kind = next.dataset.bmFilter;
-    S.bookmarkFilter = kind === 'folder' ? { kind: 'folder', name: next.dataset.bmFolder } : { kind };
+    S.bookmarkChoice = kind === 'folder' ? { kind: 'folder', name: next.dataset.bmFolder } : { kind };
     S.bookmarksExpanded = false;
     S.startPaint = null;
     renderStart();
     const focused = $('start-content').querySelector('[role="tab"][aria-selected="true"]');
     focused?.focus();
     return;
+  }
+  if (tab?.dataset.bmFilter === 'folder' && !event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey) {
+    if (event.key === 'F2') {
+      event.preventDefault();
+      const folder = findBookmarkFolder(tab.dataset.bmFolder);
+      if (folder) openFolderRename(tab, folder);
+      return;
+    }
+    if (event.key === 'Delete') {
+      event.preventDefault();
+      openPopover('bookmark-folder', tab, tab.dataset.bmFolder);
+      post({ t: 'focus', target: 'chrome' });
+      $('popover').querySelector('[data-bm-folder-menu="delete"]')?.focus();
+      return;
+    }
   }
   const bmEl = event.target.closest('.bm-main[data-start="bookmark"]');
   if (bmEl && !event.ctrlKey && !event.altKey && !event.metaKey) {
@@ -2847,8 +2999,11 @@ $('find-previous').addEventListener('click', () => findIntent('previous'));
 $('find-next').addEventListener('click', () => findIntent('next'));
 $('find-close').addEventListener('click', () => findIntent('close'));
 
-const treeDragType = 'application/x-canopy-tree';
-const pageDragType = 'application/x-canopy-page';
+const DRAG_TYPES = {
+  tree: 'application/x-canopy-tree',
+  page: 'application/x-canopy-page',
+  bookmark: 'application/x-canopy-bookmark',
+};
 let pagePress = null;
 let nativeDrag = null;
 
@@ -2873,6 +3028,10 @@ function clearDragCue() {
   $('tab-row').classList.remove('drop-target');
   $('tab-row').style.removeProperty('--tab-drop-x');
   for (const el of document.querySelectorAll('.page-drop-allowed, .page-drop-refused')) el.classList.remove('page-drop-allowed', 'page-drop-refused');
+  for (const el of document.querySelectorAll('[data-drop]')) {
+    delete el.dataset.drop;
+    delete el.dataset.dropAxis;
+  }
   $('page-drag-warning').hidden = true;
 }
 
@@ -2927,18 +3086,73 @@ function pageDropAt(event) {
   return { to: { kind: 'own-tree', place }, gap };
 }
 
+function bookmarkDropAt(event) {
+  const drag = nativeDrag;
+  const tab = event.target.closest('.bm-folder-tab[data-bm-filter]');
+  if (tab) {
+    const kind = tab.dataset.bmFilter;
+    if (kind === 'all') { drag.last = null; return null; }
+    const drop = {
+      kind: 'tab',
+      element: tab,
+      to: kind === 'unfiled' ? { end: null } : { end: tab.dataset.bmFolder },
+    };
+    drag.last = drop;
+    return drop;
+  }
+  const card = event.target.closest('.bm-card[data-bm-id]');
+  if (card) {
+    const id = Number(card.dataset.bmId);
+    if (id === drag.id) { drag.last = null; return null; }
+    const grid = card.closest('.bm-grid');
+    const cols = grid ? getComputedStyle(grid).gridTemplateColumns.trim().split(/\s+/).length : 1;
+    const axis = cols > 1 ? 'x' : 'y';
+    const rect = card.getBoundingClientRect();
+    const after = axis === 'x'
+      ? event.clientX >= rect.left + rect.width / 2
+      : event.clientY >= rect.top + rect.height / 2;
+    const drop = {
+      kind: 'card',
+      element: card,
+      grid,
+      axis,
+      edge: after ? 'after' : 'before',
+      to: after ? { after: id } : { before: id },
+    };
+    drag.last = drop;
+    return drop;
+  }
+  if (event.target.closest('.bm-grid') && drag.last?.kind === 'card' && drag.last.element.isConnected) {
+    return drag.last;
+  }
+  drag.last = null;
+  return null;
+}
+
+function paintBookmarkDrop(drop) {
+  if (drop.kind === 'tab') {
+    drop.element.classList.add('page-drop-allowed');
+  } else {
+    drop.element.dataset.drop = drop.edge;
+    drop.element.dataset.dropAxis = drop.axis;
+  }
+}
+
 function localDrag(event) {
-  return nativeDrag && [...event.dataTransfer.types].includes(nativeDrag.kind === 'tree' ? treeDragType : pageDragType);
+  return nativeDrag && [...event.dataTransfer.types].includes(DRAG_TYPES[nativeDrag.kind]);
 }
 
 document.addEventListener('dragstart', () => motion.finish(), true);
 document.addEventListener('dragstart', event => {
   const tab = event.target.closest('#tab-row .tab');
   const page = pageElement(event.target, '[data-drag-source]');
+  const bmMain = !S.overlay && !S.popover && !S.palette && !S.reader && !S.formReturn
+    ? event.target.closest('.bm-main[data-start="bookmark"]')
+    : null;
   if (tab && !event.target.closest('[data-settle]')) {
     nativeDrag = { kind: 'tree', tree: tab.dataset.id, source: tab };
     pagePress = null;
-    event.dataTransfer.setData(treeDragType, nativeDrag.tree);
+    event.dataTransfer.setData(DRAG_TYPES.tree, nativeDrag.tree);
   } else if (page && pagePress?.source === page) {
     nativeDrag = pagePress;
     const image = document.createElement('div');
@@ -2947,7 +3161,20 @@ document.addEventListener('dragstart', event => {
     document.body.appendChild(image);
     nativeDrag.image = image;
     event.dataTransfer.setDragImage(image, 16, 16);
-    event.dataTransfer.setData(pageDragType, JSON.stringify({ head: nativeDrag.head, gesture: nativeDrag.request }));
+    event.dataTransfer.setData(DRAG_TYPES.page, JSON.stringify({ head: nativeDrag.head, gesture: nativeDrag.request }));
+  } else if (bmMain) {
+    const card = bmMain.closest('.bm-card');
+    const id = Number(bmMain.dataset.id);
+    const bm = findBookmark(id);
+    nativeDrag = { kind: 'bookmark', id, source: card, last: null };
+    pagePress = null;
+    const image = document.createElement('div');
+    image.className = 'page-drag-image';
+    image.textContent = bm?.label ?? bmMain.querySelector('.bm-title')?.textContent ?? '';
+    document.body.appendChild(image);
+    nativeDrag.image = image;
+    event.dataTransfer.setDragImage(image, 16, 16);
+    event.dataTransfer.setData(DRAG_TYPES.bookmark, String(id));
   } else {
     event.preventDefault();
     return;
@@ -2973,6 +3200,14 @@ function nativeDragOver(event) {
     paintGap(drop);
     return;
   }
+  if (nativeDrag.kind === 'bookmark') {
+    const drop = bookmarkDropAt(event);
+    if (!drop) { event.dataTransfer.dropEffect = 'none'; return; }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    paintBookmarkDrop(drop);
+    return;
+  }
   const drop = pageDropAt(event);
   event.dataTransfer.dropEffect = drop.to ? 'move' : 'none';
   drop.element?.classList.add(drop.to ? 'page-drop-allowed' : 'page-drop-refused');
@@ -2988,7 +3223,10 @@ document.addEventListener('dragenter', nativeDragOver);
 document.addEventListener('dragover', nativeDragOver);
 document.addEventListener('dragleave', event => {
   if (!nativeDrag) return;
-  if (!event.relatedTarget || !document.body.contains(event.relatedTarget)) clearDragCue();
+  if (!event.relatedTarget || !document.body.contains(event.relatedTarget)) {
+    if (nativeDrag.kind === 'bookmark') nativeDrag.last = null;
+    clearDragCue();
+  }
 });
 document.addEventListener('drop', event => {
   if (!localDrag(event)) return;
@@ -2996,14 +3234,21 @@ document.addEventListener('drop', event => {
   event.stopPropagation();
   const drag = nativeDrag;
   if (drag.kind === 'tree') {
-    const drop = event.target.closest('#tab-row') && event.dataTransfer.getData(treeDragType) === drag.tree
+    const drop = event.target.closest('#tab-row') && event.dataTransfer.getData(DRAG_TYPES.tree) === drag.tree
       ? tabDropAt(event.clientX, drag.tree) : null;
     finishNativeDrag();
     if (drop) intent('place-tree', { id: drag.tree, place: 'tabs', before: drop.before });
     return;
   }
+  if (drag.kind === 'bookmark') {
+    const valid = event.dataTransfer.getData(DRAG_TYPES.bookmark) === String(drag.id);
+    const drop = valid ? bookmarkDropAt(event) : null;
+    finishNativeDrag();
+    if (drop?.to) intent('bookmark', { action: 'move', id: drag.id, to: drop.to });
+    return;
+  }
   let payload;
-  try { payload = JSON.parse(event.dataTransfer.getData(pageDragType)); } catch { finishNativeDrag(); return; }
+  try { payload = JSON.parse(event.dataTransfer.getData(DRAG_TYPES.page)); } catch { finishNativeDrag(); return; }
   const drop = payload.head === drag.head && payload.gesture === drag.request ? pageDropAt(event) : null;
   finishNativeDrag();
   if (drop?.to) intent('move-branch', { head: drag.head, to: drop.to });

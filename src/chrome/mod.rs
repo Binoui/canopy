@@ -1680,87 +1680,28 @@ impl Inner {
     }
 
     fn bookmark_intent(&self, message: &Value) -> Option<ChromeIntent> {
-        use crate::browser::{Bookmark, BookmarkAction, BookmarkDraft, BookmarkId, BookmarkUndoId};
-        let action = message["action"].as_str()?;
-        let editor_token = message["token"].as_u64();
-        let reply_error = |field: &str, error: String| {
-            if let Some(token) = editor_token {
-                self.call(
-                    "bookmarkReply",
-                    &[json!({ "token": token, "ok": false, "field": field, "error": error })],
-                );
-            }
-        };
-        match action {
-            "add" => {
-                let raw_url = message["url"].as_str().unwrap_or_default();
-                let raw_title = message["title"].as_str().unwrap_or_default();
-                let raw_folder = message["folder"].as_str();
-                match BookmarkDraft::from_input(raw_url, raw_title, raw_folder) {
-                    Ok(draft) => Some(ChromeIntent::Bookmark {
-                        action: BookmarkAction::Add(draft),
-                        editor_token,
-                    }),
-                    Err(err) => {
-                        reply_error("url", err.to_string());
-                        None
-                    }
-                }
-            }
-            "current" => Some(ChromeIntent::Bookmark {
-                action: BookmarkAction::BookmarkCurrent,
-                editor_token: None,
-            }),
-            "toggle" => Some(ChromeIntent::Bookmark {
-                action: BookmarkAction::ToggleCurrent,
-                editor_token: None,
-            }),
-            "update" => {
-                let id = BookmarkId::from_raw(message["id"].as_i64()?);
-                let raw_url = message["url"].as_str().unwrap_or_default();
-                let raw_title = message["title"].as_str().unwrap_or_default();
-                let raw_folder = message["folder"].as_str();
-                let draft = match BookmarkDraft::from_input(raw_url, raw_title, raw_folder) {
-                    Ok(draft) => draft,
-                    Err(err) => {
-                        reply_error("url", err.to_string());
-                        return None;
-                    }
-                };
-                let expected = message["original"].as_object().and_then(|orig| {
-                    let url = Url::parse(orig.get("url")?.as_str()?).ok()?;
-                    let title = orig.get("title")?.as_str()?.to_owned();
-                    let folder = orig
-                        .get("folder")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_owned);
-                    Some(Bookmark {
-                        id,
-                        url,
-                        title,
-                        folder,
-                    })
-                });
-                Some(ChromeIntent::Bookmark {
-                    action: BookmarkAction::Update {
-                        id,
-                        expected,
-                        draft,
-                    },
-                    editor_token,
-                })
-            }
-            "remove" => Some(ChromeIntent::Bookmark {
-                action: BookmarkAction::Remove(crate::browser::BookmarkSelection::One(
-                    BookmarkId::from_raw(message["id"].as_i64()?),
-                )),
+        match parse_bookmark_intent(message) {
+            BookmarkIntentParse::Intent {
+                action,
+                editor_token,
+            } => Some(ChromeIntent::Bookmark {
+                action: *action,
                 editor_token,
             }),
-            "undo-remove" => Some(ChromeIntent::Bookmark {
-                action: BookmarkAction::UndoRemove(BookmarkUndoId::parse(message["id"].as_str()?)?),
-                editor_token: None,
-            }),
-            _ => None,
+            BookmarkIntentParse::Error {
+                token,
+                field,
+                error,
+            } => {
+                if let Some(token) = token {
+                    self.call(
+                        "bookmarkReply",
+                        &[json!({ "token": token, "ok": false, "field": field, "error": error })],
+                    );
+                }
+                None
+            }
+            BookmarkIntentParse::Ignore => None,
         }
     }
 
@@ -2251,6 +2192,175 @@ fn sync_status_value(status: &crate::sync::Status) -> Value {
     })
 }
 
+enum BookmarkIntentParse {
+    Intent {
+        action: Box<crate::browser::BookmarkAction>,
+        editor_token: Option<u64>,
+    },
+    Error {
+        token: Option<u64>,
+        field: &'static str,
+        error: String,
+    },
+    Ignore,
+}
+
+fn parse_bookmark_slot(value: &Value) -> Option<crate::browser::BookmarkSlot> {
+    use crate::browser::{BookmarkId, BookmarkSlot, FolderName};
+    let obj = value.as_object()?;
+    if let Some(before) = obj.get("before") {
+        return Some(BookmarkSlot::Before(BookmarkId::from_raw(before.as_i64()?)));
+    }
+    if let Some(after) = obj.get("after") {
+        return Some(BookmarkSlot::After(BookmarkId::from_raw(after.as_i64()?)));
+    }
+    if let Some(end) = obj.get("end") {
+        return match end {
+            Value::Null => Some(BookmarkSlot::End(None)),
+            Value::String(folder) => {
+                Some(BookmarkSlot::End(Some(FolderName::from_existing(folder)?)))
+            }
+            _ => None,
+        };
+    }
+    None
+}
+
+fn parse_bookmark_intent(message: &Value) -> BookmarkIntentParse {
+    use crate::browser::{
+        Bookmark, BookmarkAction, BookmarkDraft, BookmarkId, BookmarkSelection, BookmarkSlot,
+        BookmarkUndoId, FolderName,
+    };
+    let Some(action) = message["action"].as_str() else {
+        return BookmarkIntentParse::Ignore;
+    };
+    let editor_token = message["token"].as_u64();
+    let ok = |action: BookmarkAction, editor_token: Option<u64>| BookmarkIntentParse::Intent {
+        action: Box::new(action),
+        editor_token,
+    };
+    match action {
+        "add" => {
+            let raw_url = message["url"].as_str().unwrap_or_default();
+            let raw_title = message["title"].as_str().unwrap_or_default();
+            let raw_folder = message["folder"].as_str();
+            match BookmarkDraft::from_input(raw_url, raw_title, raw_folder) {
+                Ok(draft) => ok(BookmarkAction::Add(draft), editor_token),
+                Err(err) => BookmarkIntentParse::Error {
+                    token: editor_token,
+                    field: err.field(),
+                    error: err.to_string(),
+                },
+            }
+        }
+        "current" => ok(BookmarkAction::BookmarkCurrent, None),
+        "toggle" => ok(BookmarkAction::ToggleCurrent, None),
+        "update" => {
+            let Some(id) = message["id"].as_i64().map(BookmarkId::from_raw) else {
+                return BookmarkIntentParse::Ignore;
+            };
+            let raw_url = message["url"].as_str().unwrap_or_default();
+            let raw_title = message["title"].as_str().unwrap_or_default();
+            let raw_folder = message["folder"].as_str();
+            let draft = match BookmarkDraft::from_input(raw_url, raw_title, raw_folder) {
+                Ok(draft) => draft,
+                Err(err) => {
+                    return BookmarkIntentParse::Error {
+                        token: editor_token,
+                        field: err.field(),
+                        error: err.to_string(),
+                    };
+                }
+            };
+            let expected = message["original"].as_object().and_then(|orig| {
+                let url = Url::parse(orig.get("url")?.as_str()?).ok()?;
+                let title = orig.get("title")?.as_str()?.to_owned();
+                let folder = orig
+                    .get("folder")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
+                Some(Bookmark {
+                    id,
+                    url,
+                    title,
+                    folder,
+                })
+            });
+            ok(
+                BookmarkAction::Update {
+                    id,
+                    expected,
+                    draft,
+                },
+                editor_token,
+            )
+        }
+        "move" => {
+            let Some(id) = message["id"].as_i64().map(BookmarkId::from_raw) else {
+                return BookmarkIntentParse::Ignore;
+            };
+            let Some(to) = parse_bookmark_slot(&message["to"]) else {
+                return BookmarkIntentParse::Ignore;
+            };
+            ok(
+                BookmarkAction::Place {
+                    what: BookmarkSelection::One(id),
+                    to,
+                },
+                editor_token,
+            )
+        }
+        "rename-folder" => {
+            let Some(from) = message["folder"]
+                .as_str()
+                .and_then(FolderName::from_existing)
+            else {
+                return BookmarkIntentParse::Ignore;
+            };
+            let to = match message.get("to") {
+                Some(Value::Null) => None,
+                Some(Value::String(raw)) => FolderName::parse(raw),
+                _ => return BookmarkIntentParse::Ignore,
+            };
+            ok(
+                BookmarkAction::Place {
+                    what: BookmarkSelection::Folder(from),
+                    to: BookmarkSlot::End(to),
+                },
+                editor_token,
+            )
+        }
+        "remove" => {
+            let Some(id) = message["id"].as_i64().map(BookmarkId::from_raw) else {
+                return BookmarkIntentParse::Ignore;
+            };
+            ok(
+                BookmarkAction::Remove(BookmarkSelection::One(id)),
+                editor_token,
+            )
+        }
+        "remove-folder" => {
+            let Some(folder) = message["folder"]
+                .as_str()
+                .and_then(FolderName::from_existing)
+            else {
+                return BookmarkIntentParse::Ignore;
+            };
+            ok(
+                BookmarkAction::Remove(BookmarkSelection::Folder(folder)),
+                editor_token,
+            )
+        }
+        "undo-remove" => {
+            let Some(id) = message["id"].as_str().and_then(BookmarkUndoId::parse) else {
+                return BookmarkIntentParse::Ignore;
+            };
+            ok(BookmarkAction::UndoRemove(id), None)
+        }
+        _ => BookmarkIntentParse::Ignore,
+    }
+}
+
 #[cfg(test)]
 mod forest_asset_tests {
     #[test]
@@ -2326,5 +2436,123 @@ mod forest_asset_tests {
             SCRIPT.find("  forest(value").unwrap()
                 < SCRIPT.find("for (const kind of ['present'").unwrap()
         );
+    }
+
+    #[test]
+    fn bookmark_intent_parses_move_rename_and_remove_folder() {
+        use crate::browser::{
+            BookmarkAction, BookmarkId, BookmarkSelection, BookmarkSlot, FolderName,
+        };
+
+        let BookmarkIntentParse::Intent { action, .. } = parse_bookmark_intent(&json!({
+            "action": "move",
+            "id": 7,
+            "to": { "before": 3 }
+        })) else {
+            panic!("expected move before intent");
+        };
+        assert_eq!(
+            *action,
+            BookmarkAction::Place {
+                what: BookmarkSelection::One(BookmarkId::from_raw(7)),
+                to: BookmarkSlot::Before(BookmarkId::from_raw(3)),
+            }
+        );
+
+        let BookmarkIntentParse::Intent { action, .. } = parse_bookmark_intent(&json!({
+            "action": "move",
+            "id": 7,
+            "to": { "end": null }
+        })) else {
+            panic!("expected move end unfiled intent");
+        };
+        assert_eq!(
+            *action,
+            BookmarkAction::Place {
+                what: BookmarkSelection::One(BookmarkId::from_raw(7)),
+                to: BookmarkSlot::End(None),
+            }
+        );
+
+        let BookmarkIntentParse::Intent { action, .. } = parse_bookmark_intent(&json!({
+            "action": "move",
+            "id": 7,
+            "to": { "end": " Work " }
+        })) else {
+            panic!("expected move end padded folder intent");
+        };
+        assert_eq!(
+            *action,
+            BookmarkAction::Place {
+                what: BookmarkSelection::One(BookmarkId::from_raw(7)),
+                to: BookmarkSlot::End(Some(FolderName::from_existing(" Work ").unwrap())),
+            }
+        );
+
+        let BookmarkIntentParse::Intent {
+            action,
+            editor_token,
+        } = parse_bookmark_intent(&json!({
+            "action": "rename-folder",
+            "folder": " Work ",
+            "to": "  Team  ",
+            "token": 42
+        }))
+        else {
+            panic!("expected rename-folder intent");
+        };
+        assert_eq!(editor_token, Some(42));
+        assert_eq!(
+            *action,
+            BookmarkAction::Place {
+                what: BookmarkSelection::Folder(FolderName::from_existing(" Work ").unwrap()),
+                to: BookmarkSlot::End(FolderName::parse("Team")),
+            }
+        );
+
+        let BookmarkIntentParse::Intent { action, .. } = parse_bookmark_intent(&json!({
+            "action": "rename-folder",
+            "folder": "Team",
+            "to": "   ",
+            "token": 43
+        })) else {
+            panic!("expected unfile rename-folder intent");
+        };
+        assert_eq!(
+            *action,
+            BookmarkAction::Place {
+                what: BookmarkSelection::Folder(FolderName::from_existing("Team").unwrap()),
+                to: BookmarkSlot::End(None),
+            }
+        );
+
+        let BookmarkIntentParse::Intent { action, .. } = parse_bookmark_intent(&json!({
+            "action": "remove-folder",
+            "folder": "Team"
+        })) else {
+            panic!("expected remove-folder intent");
+        };
+        assert_eq!(
+            *action,
+            BookmarkAction::Remove(BookmarkSelection::Folder(
+                FolderName::from_existing("Team").unwrap()
+            ))
+        );
+
+        for malformed in [
+            json!({ "action": "move", "id": 7, "to": { "end": "   " } }),
+            json!({ "action": "move", "id": 7, "to": {} }),
+            json!({ "action": "rename-folder", "folder": "   ", "to": "Team" }),
+            json!({ "action": "rename-folder", "folder": "Team" }),
+            json!({ "action": "remove-folder", "folder": "" }),
+        ] {
+            assert!(
+                matches!(
+                    parse_bookmark_intent(&malformed),
+                    BookmarkIntentParse::Ignore
+                ),
+                "expected Ignore for {malformed}"
+            );
+        }
     }
 }
