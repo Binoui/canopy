@@ -198,7 +198,9 @@ fn main() -> Result<()> {
         "canopy.state().rows.findIndex(r=>r.title==='Reading bookmark')",
     )?;
     ui.dispatch(ChromeIntent::Bookmark {
-        action: canopy::browser::BookmarkAction::Remove(bookmark.id),
+        action: canopy::browser::BookmarkAction::Remove(canopy::browser::BookmarkSelection::One(
+            bookmark.id,
+        )),
         editor_token: None,
     });
     refresh(&ui)?;

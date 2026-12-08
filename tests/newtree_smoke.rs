@@ -636,7 +636,7 @@ fn bookmarks(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
         chrome(ui, "document.querySelectorAll('.bm-card').length").is_ok_and(|v| v == 1)
     })?;
     for bm in browser.bookmarks()? {
-        browser.remove_bookmark(bm.id)?;
+        browser.remove_bookmarks(&canopy::browser::BookmarkSelection::One(bm.id))?;
     }
 
     let mut imported = Vec::new();
@@ -846,7 +846,7 @@ fn bookmarks(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
     assert!(expanded_tabs > collapsed_tabs);
     for bm in browser.bookmarks()? {
         if bm.title != "Weekend" {
-            browser.remove_bookmark(bm.id)?;
+            browser.remove_bookmarks(&canopy::browser::BookmarkSelection::One(bm.id))?;
         }
     }
     println!("PASS bookmark grid, folder-only render, folder tabs, inline expand, + Add validation, edit, remove+Undo, Delete/F2, palette, and dark/light shots.");

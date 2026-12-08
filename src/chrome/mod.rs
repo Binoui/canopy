@@ -1751,7 +1751,9 @@ impl Inner {
                 })
             }
             "remove" => Some(ChromeIntent::Bookmark {
-                action: BookmarkAction::Remove(BookmarkId::from_raw(message["id"].as_i64()?)),
+                action: BookmarkAction::Remove(crate::browser::BookmarkSelection::One(
+                    BookmarkId::from_raw(message["id"].as_i64()?),
+                )),
                 editor_token,
             }),
             "undo-remove" => Some(ChromeIntent::Bookmark {
