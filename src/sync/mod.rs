@@ -144,6 +144,8 @@ pub enum Request {
     },
     RenameDevice(String),
     RemoveDevice(DeviceId),
+    /// The person read `Notice::CredentialsNotSaved`.
+    DismissNotice,
     Foreground(bool),
     SyncNow,
     Background {
@@ -224,6 +226,10 @@ pub enum Notice {
     /// Signed out here without telling the server, which still lists this device until the next
     /// sign-in or start that can tell it.
     SignedOutLocally,
+    /// The keyring worked at start but refused the current credentials, with why: sync goes on
+    /// in memory and a restart asks for the password. Stays until a save succeeds or the person
+    /// dismisses it.
+    CredentialsNotSaved(String),
     ClockSkew {
         device: DeviceId,
     },

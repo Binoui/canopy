@@ -1185,7 +1185,11 @@ function renderPopover() {
     const acct = sync.account;
     const signedIn = !!acct && st.kind !== 'needs_password' && st.kind !== 'off' && st.kind !== 'removed';
     let html = '<div class="menu-heading">Sync</div>';
-    if (sync.notice) html += `<div class="sync-notice" id="sync-notice">${esc(sync.notice.text)}</div>`;
+    if (sync.notice) {
+      html += `<div class="sync-notice" id="sync-notice">${esc(sync.notice.text)}`
+        + (sync.notice.dismissable ? ' <button class="sync-secondary" id="sync-dismiss">Dismiss</button>' : '')
+        + '</div>';
+    }
     if (signedIn) {
       html += `<div class="menu-hint" id="sync-account-email">${esc(acct.email)}</div>`
         + `<div class="menu-hint" id="sync-account-status">${esc(syncStateLabel(st))} · ${esc(acct.host)}</div>`
@@ -1283,6 +1287,8 @@ function renderPopover() {
       bindInput('sync-invite', 'invite');
       $('sync-submit').onclick = submitAuth;
     }
+    const dismiss = $('sync-dismiss');
+    if (dismiss) dismiss.onclick = () => post({ t: 'sync', action: 'dismiss' });
   } else if (kind === 'settings') {
     const theme = S.frame?.theme ?? 'dark';
     const rest = S.layout?.column.rest ?? 'rail';

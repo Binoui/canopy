@@ -258,6 +258,12 @@ struct Pusher {
     wake: Waker,
     puller: Arc<(Mutex<PullerShared>, Condvar)>,
     session: Option<ActiveSession>,
+    /// The keyring answered at start (or took a save since): a failed save is news. A keyring
+    /// unavailable from the start makes every session memory-only on purpose.
+    vault_works: bool,
+    /// Why the session's credentials are not in the keyring, until a save succeeds or the
+    /// person dismisses it.
+    unsaved: Option<String>,
     unlock_target: Option<UnlockTarget>,
     /// Ids signed out here without the server's confirmation; the next session tells it.
     forget: Vec<DeviceId>,
@@ -333,6 +339,8 @@ pub(super) fn spawn(
                 wake,
                 puller: puller_shared_for_pusher,
                 session: None,
+                vault_works: false,
+                unsaved: None,
                 unlock_target: None,
                 forget: Vec::new(),
                 retry_upload: None,
@@ -370,6 +378,12 @@ impl Pusher {
 
     fn emit_status(&mut self, state: State, notice: Option<Notice>) {
         self.last_state = state.clone();
+        let notice = notice.or_else(|| {
+            self.unsaved
+                .clone()
+                .filter(|_| self.session.is_some())
+                .map(Notice::CredentialsNotSaved)
+        });
         let account = self
             .session
             .as_ref()
@@ -416,8 +430,45 @@ impl Pusher {
         cvar.notify_all();
     }
 
+    /// Saves an encoded `VaultBlob` to the keyring and keeps the outcome for the status.
+    fn save_vault(
+        &mut self,
+        encoded: anyhow::Result<Zeroizing<Vec<u8>>>,
+    ) -> Result<(), SecretError> {
+        let saved = encoded
+            .map_err(|err| SecretError::Failed(err.to_string()))
+            .and_then(|encoded| self.secrets.save(&encoded));
+        match &saved {
+            Ok(()) => {
+                self.vault_works = true;
+                self.unsaved = None;
+            }
+            Err(SecretError::Unavailable(_)) if !self.vault_works => {}
+            Err(SecretError::Unavailable(msg) | SecretError::Failed(msg)) => {
+                self.unsaved = Some(msg.clone());
+            }
+        }
+        saved
+    }
+
+    /// Tries again to save credentials the keyring refused, until it takes them.
+    fn retry_save(&mut self) {
+        if self.unsaved.is_none() {
+            return;
+        }
+        let Some(encoded) = self.session.as_ref().map(|s| s.blob.encode()) else {
+            return;
+        };
+        if self.save_vault(encoded).is_ok() {
+            let state = self.last_state.clone();
+            self.emit_status(state, None);
+        }
+    }
+
     fn init_from_vault(&mut self) {
-        match self.secrets.load() {
+        let loaded = self.secrets.load();
+        self.vault_works = loaded.is_ok();
+        match loaded {
             Ok(Some(raw)) => match VaultBlob::decode(&raw) {
                 Ok(blob) => match Client::new(blob.server.clone()) {
                     Ok(client) => {
@@ -545,6 +596,7 @@ impl Pusher {
         if self.session.is_some() && now >= self.next_periodic {
             self.next_periodic = now + self.timings.periodic_wake;
             self.emit(Event::DebounceReady);
+            self.retry_save();
         }
         if let Some(SigningOut::Flushing { until } | SigningOut::RevokeAt(until)) = self.signing_out
         {
@@ -736,6 +788,12 @@ impl Pusher {
                 }
             }
             Request::RenameDevice(name) => self.handle_rename_device(name),
+            Request::DismissNotice => {
+                if self.unsaved.take().is_some() {
+                    let state = self.last_state.clone();
+                    self.emit_status(state, None);
+                }
+            }
             Request::RemoveDevice(target) => self.handle_remove_device(target),
             Request::Foreground(fg) => {
                 let (lock, cvar) = &*self.puller;
@@ -767,6 +825,7 @@ impl Pusher {
                     self.emit(Event::DebounceReady);
                     self.refresh_account_info();
                     self.forget_signed_out();
+                    self.retry_save();
                     let (lock, cvar) = &*self.puller;
                     if let Ok(mut guard) = lock.lock() {
                         guard.immediate_pull = true;
@@ -1152,14 +1211,10 @@ impl Pusher {
             session_token: token,
             account_key,
         };
-        if let Ok(encoded) = blob.encode() {
-            match self.secrets.save(&encoded) {
-                Ok(()) | Err(SecretError::Unavailable(_)) => {}
-                Err(SecretError::Failed(msg)) => {
-                    self.emit_status(State::Failed { message: msg }, None);
-                    return;
-                }
-            }
+        if let Err(SecretError::Failed(msg)) = self.save_vault(blob.encode()) {
+            self.unsaved = None;
+            self.emit_status(State::Failed { message: msg }, None);
+            return;
         }
         let mut active = ActiveSession::new(client, blob);
         let mut retired_devices = Vec::new();
@@ -1393,13 +1448,6 @@ impl Pusher {
         if let Ok(mut map) = session.sent_digests.lock() {
             map.clear();
         }
-        let saved = match session.blob.encode() {
-            Ok(encoded) => match self.secrets.save(&encoded) {
-                Ok(()) | Err(SecretError::Unavailable(_)) => Ok(()),
-                Err(SecretError::Failed(msg)) => Err(msg),
-            },
-            Err(err) => Err(err.to_string()),
-        };
         let mut retired_devices = Vec::new();
         if rebound.old_retired {
             retired_devices.push(old);
@@ -1421,6 +1469,7 @@ impl Pusher {
         }
         let bound_to = session.bound_to();
         let devices = session.devices.clone();
+        let encoded = session.blob.encode();
         self.emit(Event::Devices(devices));
         self.emit(Event::SessionEstablished {
             bound_to,
@@ -1429,17 +1478,8 @@ impl Pusher {
             all_rows: false,
         });
         self.publish_puller_session(true);
-        match saved {
-            Ok(()) => self.emit_status(State::Working, None),
-            Err(msg) => self.emit_status(
-                State::Failed {
-                    message: format!(
-                        "Could not save the new sync credentials ({msg}); after a restart this device will have to sign in again."
-                    ),
-                },
-                None,
-            ),
-        }
+        let _ = self.save_vault(encoded);
+        self.emit_status(State::Working, None);
     }
 
     fn handle_rename_device(&mut self, name: String) {

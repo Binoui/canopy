@@ -870,6 +870,11 @@ fn review_keyring_unavailable_unlock() {
     );
     assert!(matches!(after, State::UpToDate { .. }));
     assert_eq!(
+        a.sync.status().notice,
+        None,
+        "without a keyring the session is memory-only on purpose"
+    );
+    assert_eq!(
         first.state,
         State::NeedsPassword {
             reason: PasswordReason::KeyringUnavailable
@@ -1490,4 +1495,73 @@ fn rebind_recovers_when_quota_restored() {
         a.sync.status().state
     );
     assert!(enrolled(&a));
+}
+
+/// A keyring that loads but refuses saves while `fail` is set, as `unavailable` or as a failure.
+struct RefusingSave {
+    file: FileSecret,
+    fail: Arc<AtomicBool>,
+    unavailable: bool,
+}
+
+impl super::SecretStore for RefusingSave {
+    fn load(&self) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, super::SecretError> {
+        self.file.load()
+    }
+    fn save(&self, blob: &[u8]) -> Result<(), super::SecretError> {
+        match (self.fail.load(Ordering::SeqCst), self.unavailable) {
+            (false, _) => self.file.save(blob),
+            (true, true) => Err(super::SecretError::Unavailable("keyring locked".into())),
+            (true, false) => Err(super::SecretError::Failed("disk full".into())),
+        }
+    }
+    fn clear(&self) -> Result<(), super::SecretError> {
+        self.file.clear()
+    }
+}
+
+/// After a rebind the keyring refuses the new credentials: the warning stays while sync goes
+/// on, and leaves when a save succeeds or the person dismisses it.
+fn rebind_save_refused(unavailable: bool) {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let email = format!("rebind-save-{unavailable}@example.com");
+    let dir = restore_pre_sync_backup(&server, root.path(), &email);
+    let fail = Arc::new(AtomicBool::new(true));
+    let secrets = Box::new(RefusingSave {
+        file: FileSecret::for_data_dir(&dir),
+        fail: Arc::clone(&fail),
+        unavailable,
+    });
+    let mut a = Profile::open_with(&dir, "Restore", secrets, here(&dir));
+    wait_until(&mut [&mut a], Duration::from_secs(10), |ps| {
+        enrolled(ps[0]) && matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    pump_for(&mut a, Duration::from_millis(500));
+    let status = a.sync.status();
+    eprintln!("Rebind save refused (unavailable={unavailable}): {status:?}");
+    assert!(matches!(status.state, State::UpToDate { .. }));
+    assert!(
+        matches!(status.notice, Some(Notice::CredentialsNotSaved(_))),
+        "the warning outlasts the session's later statuses"
+    );
+    if unavailable {
+        fail.store(false, Ordering::SeqCst);
+        a.sync.request(Request::SyncNow);
+    } else {
+        a.sync.request(Request::DismissNotice);
+    }
+    wait_until(&mut [&mut a], Duration::from_secs(5), |ps| {
+        ps[0].sync.status().notice.is_none()
+    });
+}
+
+#[test]
+fn rebind_save_unavailable_warns_until_saved() {
+    rebind_save_refused(true);
+}
+
+#[test]
+fn rebind_save_failed_warns_until_dismissed() {
+    rebind_save_refused(false);
 }

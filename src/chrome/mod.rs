@@ -274,6 +274,7 @@ pub enum SyncIntent {
     RenameDevice(String),
     RemoveDevice(crate::browser::DeviceId),
     SyncNow,
+    DismissNotice,
 }
 
 #[cfg(feature = "sync")]
@@ -305,6 +306,7 @@ impl SyncIntent {
             Self::RenameDevice(name) => crate::sync::Request::RenameDevice(name),
             Self::RemoveDevice(id) => crate::sync::Request::RemoveDevice(id),
             Self::SyncNow => crate::sync::Request::SyncNow,
+            Self::DismissNotice => crate::sync::Request::DismissNotice,
         }
     }
 }
@@ -2074,6 +2076,7 @@ fn parse_sync_intent(message: &mut Value) -> Result<SyncIntent> {
             text("device")?.parse().context("Invalid device id")?,
         )),
         "sync-now" => Ok(SyncIntent::SyncNow),
+        "dismiss" => Ok(SyncIntent::DismissNotice),
         other => anyhow::bail!("Unknown sync action: {other}"),
     }
 }
@@ -2134,6 +2137,7 @@ fn sync_status_value(status: &crate::sync::Status) -> Value {
     let notice = status.notice.as_ref().map(|n| match n {
         Notice::SignedOut => json!({ "kind": "signed_out", "text": "Signed out of sync. Your local trees are kept." }),
         Notice::SignedOutLocally => json!({ "kind": "signed_out_locally", "text": "Signed out on this device. The server still lists it: Canopy tells the server at your next sign-in, or retries when the system keyring is available. Your local trees are kept." }),
+        Notice::CredentialsNotSaved(why) => json!({ "kind": "credentials_not_saved", "dismissable": true, "text": format!("Could not save the sync sign-in to the system keyring ({why}). Sync goes on until Canopy closes; after a restart it asks for your password.") }),
         Notice::NewDevice { .. } => json!({ "kind": "new_device", "text": "This copy of Canopy now syncs as a new device." }),
         Notice::PasswordChanged => json!({ "kind": "password_changed", "text": "Sync password changed." }),
         Notice::RecoveryKey(_) => json!({ "kind": "recovery_key", "text": "Recovery key created." }),
