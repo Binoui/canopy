@@ -415,6 +415,28 @@ mod tests {
             assert_eq!(invocation.data_dir, Some(PathBuf::from("/d")), "{line:?}");
             assert_eq!(invocation.command, session(true, false), "{line:?}");
         }
+        let page = "01JEXK3V7Q8N4M2P6R9T0W1Y2Z";
+        let read = parse(&[
+            "session",
+            "read",
+            page,
+            "--data-dir",
+            "/d",
+            "--capture",
+            "3",
+        ])
+        .unwrap();
+        assert_eq!(read.data_dir, Some(PathBuf::from("/d")));
+        assert_eq!(
+            read.command,
+            Command::Ask(Call {
+                ask: agent::Ask::Look(agent::Look::Read {
+                    page: page.parse().unwrap(),
+                    capture: Some(3),
+                }),
+                json: false,
+            })
+        );
         assert!(command(&["--json"]).is_err(), "--json belongs to session");
         assert!(command(&["session", "example.org"]).is_err());
         assert!(command(&["example.org", "session"]).is_err());

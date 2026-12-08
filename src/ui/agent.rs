@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::Ui;
 use crate::{
     agent::{self, Ask, Host, TEXT_LIMIT},
-    browser::Browser,
+    browser::{Browser, VisitId},
     forest::ForestProjection,
     session::Seen,
 };
@@ -38,5 +38,9 @@ impl Host for Ui {
 
     fn shown_text(&self, done: Box<dyn FnOnce(Result<String>)>) {
         self.pages.selected_text(TEXT_LIMIT, done)
+    }
+
+    fn page_text(&self, page: VisitId, done: Box<dyn FnOnce(Option<Result<String>>)>) {
+        self.pages.page_text(page, TEXT_LIMIT, done)
     }
 }

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::{
-    browser::{Browser, Place, VisitId},
+    browser::{Browser, Capture, CaptureKind, Place, VisitId},
     forest::{ForestProjection, TreeSummary},
     session::{self, Closed, Seen},
 };
@@ -42,6 +42,14 @@ pub enum Look {
     /// `canopy session search WORDS...`: past pages whose saved text, title, address or
     /// incoming link holds the words.
     Search { terms: String },
+    /// `canopy session read PAGE [--capture ID]`: a page's text. Live when the window holds
+    /// the page, else the text saved when it was read. With `capture`, exactly that saved
+    /// text.
+    Read {
+        page: VisitId,
+        #[serde(default)]
+        capture: Option<i64>,
+    },
     /// `canopy session tree PAGE`: every page of the tree `page` is in, wherever that tree
     /// is kept.
     Tree { page: VisitId },
@@ -96,6 +104,13 @@ impl<'a> Args<'a> {
             Some("search") => Look::Search {
                 terms: self.words()?,
             },
+            Some("read") => {
+                let capture = self.capture()?;
+                Look::Read {
+                    page: self.page()?,
+                    capture,
+                }
+            }
             Some("tree") => Look::Tree { page: self.page()? },
             Some(other) => bail!("canopy session has no command {other}. Use --help."),
         };
@@ -139,6 +154,18 @@ impl<'a> Args<'a> {
         Ok(words.join(" "))
     }
 
+    /// `--capture ID`, wherever it stands.
+    fn capture(&mut self) -> Result<Option<i64>> {
+        let Some(at) = self.rest.iter().position(|word| *word == "--capture") else {
+            return Ok(None);
+        };
+        self.rest.remove(at);
+        let id = (at < self.rest.len()).then(|| self.rest.remove(at));
+        id.and_then(|id| id.parse().ok())
+            .map(Some)
+            .context("--capture expects a saved text's id, as canopy session search prints it.")
+    }
+
     fn page(&mut self) -> Result<VisitId> {
         let word = self
             .word()
@@ -156,6 +183,10 @@ pub(crate) trait Host {
     fn look<T>(&self, read: impl FnOnce(&Browser, &Seen) -> Result<T>) -> Result<T>;
     /// The visible text of the page on screen, cut at `TEXT_LIMIT`.
     fn shown_text(&self, done: Box<dyn FnOnce(Result<String>)>);
+    /// The visible text of `page`, cut at `TEXT_LIMIT`, when the window holds the page:
+    /// shown, hidden in memory, or loaded in the background. `None` when it does not.
+    /// Nothing is loaded or shown to answer.
+    fn page_text(&self, page: VisitId, done: Box<dyn FnOnce(Option<Result<String>>)>);
 }
 
 /// Answers `ask`, now or once a page has given its text. `done` runs exactly once.
@@ -184,7 +215,94 @@ fn answer_look(look: Look, host: &impl Host, done: impl FnOnce(Result<Value>) + 
         Look::Search { terms } => {
             done(host.look(|browser, seen| search_answer(browser, seen.forest, &terms)))
         }
+        Look::Read { page, capture } => {
+            let known = host.look(|browser, seen| Known::of(browser, seen.forest, page, capture));
+            match known {
+                Ok(known) if capture.is_none() => {
+                    host.page_text(page, Box::new(move |live| done(known.read(live))))
+                }
+                Ok(known) => done(known.read(None)),
+                Err(error) => done(Err(error)),
+            }
+        }
         Look::Tree { page } => done(host.look(|_, seen| tree_answer(seen, page))),
+    }
+}
+
+/// What the store knows of a page before the page itself is asked for its text.
+struct Known {
+    /// `{"id","title","url","tree"}`.
+    page: Value,
+    waiting: bool,
+    saved: Option<Capture>,
+}
+
+impl Known {
+    /// `saved` is the saved text `capture` names, which must be this page's. Without
+    /// `capture` it is the page's newest saved page text, else its newest saved selection.
+    fn of(
+        browser: &Browser,
+        forest: &ForestProjection,
+        page: VisitId,
+        capture: Option<i64>,
+    ) -> Result<Self> {
+        let visit = forest.visit(page).with_context(|| no_page(page))?;
+        let saved = match capture {
+            Some(id) => {
+                let saved = browser.capture(id)?;
+                if saved.visit != page {
+                    bail!(
+                        "Saved text {id} belongs to page {}, not to {page}.",
+                        saved.visit
+                    );
+                }
+                Some(saved)
+            }
+            None => browser
+                .saved_text_id(page)?
+                .map(|id| browser.capture(id))
+                .transpose()?,
+        };
+        Ok(Self {
+            page: json!({
+                "id": page.to_string(),
+                "title": visit.label(),
+                "url": visit.url.as_str(),
+                "tree": tree_of(forest, page)?.id.root().to_string(),
+            }),
+            waiting: forest.is_waiting(page),
+            saved,
+        })
+    }
+
+    /// Live text wins, since it is the page as it is now. Saved text answers when the window
+    /// does not hold the page or the page gave nothing. With neither, one sentence says why.
+    fn read(self, live: Option<Result<String>>) -> Result<Value> {
+        let (from, capture, text) = match (live, self.saved) {
+            (Some(Ok(text)), _) if !text.trim().is_empty() => ("live", None, text),
+            (_, Some(saved)) => {
+                let from = match saved.kind {
+                    CaptureKind::Page => "saved",
+                    CaptureKind::Selection => "selection",
+                };
+                (from, Some(saved.id), saved.text)
+            }
+            (Some(Err(error)), None) => return Err(error),
+            (Some(Ok(_)), None) => bail!("This page is loaded and shows no text."),
+            (None, None) if self.waiting => bail!(
+                "This page is waiting and has not loaded yet. Read it again once canopy \
+                 session tree marks it loaded."
+            ),
+            (None, None) => bail!(
+                "Canopy kept no text for this page, and the page is not loaded now. It keeps \
+                 text only for pages read while Settings → Remember pages is on."
+            ),
+        };
+        let mut answer = self.page;
+        answer["from"] = from.into();
+        answer["capture"] = capture.into();
+        answer["text"] = text.into();
+        Ok(answer)
     }
 }
 
@@ -255,6 +373,7 @@ pub fn render(ask: &Ask, answer: &Value) -> String {
     match ask {
         Ask::Look(Look::Session { .. }) => session::render(answer),
         Ask::Look(Look::Search { .. }) => render_search(answer),
+        Ask::Look(Look::Read { .. }) => render_read(answer),
         Ask::Look(Look::Tree { .. }) => render_tree(answer),
     }
 }
@@ -298,6 +417,21 @@ fn render_search(answer: &Value) -> String {
         );
     }
     out
+}
+
+/// The page on one line, where its text comes from on the next, then the text.
+fn render_read(answer: &Value) -> String {
+    let from = match (answer["from"].as_str(), answer["capture"].as_i64()) {
+        (Some("saved"), Some(capture)) => format!("Saved text {capture}."),
+        (Some("selection"), Some(capture)) => format!("Saved selection {capture}."),
+        _ => "Live text.".into(),
+    };
+    format!(
+        "{}  {}\n{from}\n\n{}\n",
+        answer["id"].as_str().unwrap_or(""),
+        session::line(answer),
+        answer["text"].as_str().unwrap_or("")
+    )
 }
 
 /// The tree on one line, then each page on a line that starts with its id, indented under
@@ -412,6 +546,21 @@ mod tests {
                 true
             )
         );
+        let read = |capture| Look::Read {
+            page: page(),
+            capture,
+        };
+        assert_eq!(
+            call(&["session", "read", PAGE]).unwrap(),
+            look(read(None), false)
+        );
+        for line in [
+            &["session", "read", PAGE, "--capture", "12", "--json"][..],
+            &["session", "read", "--capture", "12", PAGE, "--json"],
+            &["session", "--json", "read", "--capture", "12", PAGE],
+        ] {
+            assert_eq!(call(line).unwrap(), look(read(Some(12)), true), "{line:?}");
+        }
         assert_eq!(
             call(&["session", "tree", PAGE]).unwrap(),
             look(Look::Tree { page: page() }, false)
@@ -448,6 +597,10 @@ mod tests {
             "canopy session tree does not take --text. Use --help."
         );
         assert!(refusal(&["session", "tree", PAGE, PAGE]).contains("does not take"));
+        assert_eq!(
+            refusal(&["session", "tree", PAGE, "--capture", "12"]),
+            "canopy session tree does not take --capture. Use --help."
+        );
     }
 
     #[test]
@@ -462,6 +615,19 @@ mod tests {
         );
         assert!(refusal(&["session", "tree", "example.org"])
             .starts_with("example.org is not a page id."));
+        assert_eq!(
+            refusal(&["session", "read"]),
+            "canopy session read expects a page id."
+        );
+        for line in [
+            &["session", "read", PAGE, "--capture"][..],
+            &["session", "read", PAGE, "--capture", "newest"],
+        ] {
+            assert!(
+                refusal(line).starts_with("--capture expects a saved text's id"),
+                "{line:?}"
+            );
+        }
     }
 
     fn encode(ask: &Ask) -> Value {
@@ -491,10 +657,27 @@ mod tests {
             Ask::Look(Look::Search {
                 terms: "select cancellation".into(),
             }),
+            Ask::Look(Look::Read {
+                page: page(),
+                capture: None,
+            }),
+            Ask::Look(Look::Read {
+                page: page(),
+                capture: Some(12),
+            }),
             Ask::Look(Look::Tree { page: page() }),
         ] {
             assert_eq!(decode(encode(&ask)).unwrap().unwrap(), ask);
         }
+        assert_eq!(
+            decode(json!({ "query": "read", "page": PAGE }))
+                .unwrap()
+                .unwrap(),
+            Ask::Look(Look::Read {
+                page: page(),
+                capture: None
+            })
+        );
         assert_eq!(
             encode(&Ask::Look(Look::Tree { page: page() })),
             json!({ "query": "tree", "page": PAGE })
@@ -514,6 +697,14 @@ mod tests {
                 "a page id",
             ),
             (json!({ "query": "tree" }), "page"),
+            (
+                json!({ "query": "read", "page": PAGE, "load": true }),
+                "load",
+            ),
+            (
+                json!({ "query": "read", "page": PAGE, "capture": "newest" }),
+                "read",
+            ),
             (json!({ "query": "search", "terms": ["a"] }), "search"),
         ] {
             let error = decode(message.clone())
@@ -632,6 +823,14 @@ mod tests {
                 Some(text) => text.clone().map_err(|error| anyhow!(error)),
                 None => Err(anyhow!("No page is shown.")),
             })
+        }
+
+        fn page_text(&self, page: VisitId, done: Box<dyn FnOnce(Option<Result<String>>)>) {
+            done(
+                self.live
+                    .get(&page)
+                    .map(|text| text.clone().map_err(|error| anyhow!(error))),
+            )
         }
     }
 
@@ -900,5 +1099,190 @@ mod tests {
                 window.old, window.kestrel
             )
         );
+    }
+
+    fn read(host: &FakeHost, page: VisitId) -> Result<Value> {
+        host.ask(Look::Read {
+            page,
+            capture: None,
+        })
+    }
+
+    #[test]
+    fn read_gives_the_live_text_of_a_page_the_window_holds_before_any_saved_text() {
+        let mut window = window();
+        let waiting = read(&window.host, window.waiting).unwrap();
+        assert_eq!(
+            waiting,
+            json!({
+                "id": window.waiting.to_string(),
+                "title": "example.org",
+                "url": "https://example.org/waiting",
+                "tree": window.root.to_string(),
+                "from": "live",
+                "capture": null,
+                "text": "Words of the waiting page.",
+            })
+        );
+        window
+            .host
+            .live
+            .insert(window.child, Ok("The child as it is now.".into()));
+        let saved = window
+            .host
+            .remember("The child when it was read.", CaptureKind::Page);
+        let child = read(&window.host, window.child).unwrap();
+        assert_eq!(
+            (&child["from"], &child["text"]),
+            (&json!("live"), &json!("The child as it is now."))
+        );
+        let exact = window
+            .host
+            .ask(Look::Read {
+                page: window.child,
+                capture: Some(saved),
+            })
+            .unwrap();
+        assert_eq!(exact["from"], "saved");
+        assert_eq!(exact["capture"], saved);
+        assert_eq!(exact["text"], "The child when it was read.");
+    }
+
+    #[test]
+    fn read_gives_the_newest_saved_page_text_of_a_page_that_is_not_loaded() {
+        let mut host = FakeHost::new();
+        let article = host.show("article", NavigationTarget::Root);
+        host.remember("First draft.", CaptureKind::Page);
+        let newest = host.remember("Second draft.", CaptureKind::Page);
+        host.remember("A selection made later.", CaptureKind::Selection);
+        let answer = read(&host, article).unwrap();
+        assert_eq!(answer["from"], "saved");
+        assert_eq!(answer["capture"], newest);
+        assert_eq!(answer["text"], "Second draft.");
+        assert_eq!(
+            render(
+                &Ask::Look(Look::Read {
+                    page: article,
+                    capture: None
+                }),
+                &answer
+            ),
+            format!(
+                "{article}  example.org — https://example.org/article\nSaved text {newest}.\n\nSecond draft.\n"
+            )
+        );
+    }
+
+    #[test]
+    fn read_falls_back_to_a_saved_selection_and_says_that_it_is_one() {
+        let mut host = FakeHost::new();
+        let article = host.show("article", NavigationTarget::Root);
+        let selection = host.remember("Only this part was kept.", CaptureKind::Selection);
+        let answer = read(&host, article).unwrap();
+        assert_eq!(answer["from"], "selection");
+        assert_eq!(answer["capture"], selection);
+        assert_eq!(answer["text"], "Only this part was kept.");
+    }
+
+    #[test]
+    fn read_uses_saved_text_when_the_loaded_page_gives_nothing() {
+        let mut host = FakeHost::new();
+        let article = host.show("article", NavigationTarget::Root);
+        host.remember("Kept earlier.", CaptureKind::Page);
+        for live in [Err("It did not answer.".to_owned()), Ok("  \n".to_owned())] {
+            host.live.insert(article, live);
+            let answer = read(&host, article).unwrap();
+            assert_eq!(
+                (&answer["from"], &answer["text"]),
+                (&json!("saved"), &json!("Kept earlier."))
+            );
+        }
+    }
+
+    #[test]
+    fn read_of_a_page_with_no_text_says_why_in_one_sentence() {
+        let mut window = window();
+        window.host.live.clear();
+        let refusal = |host: &FakeHost, page| read(host, page).unwrap_err().to_string();
+        assert!(refusal(&window.host, window.waiting)
+            .starts_with("This page is waiting and has not loaded yet."),);
+        assert!(refusal(&window.host, window.root)
+            .starts_with("Canopy kept no text for this page, and the page is not loaded now."));
+        assert_eq!(
+            refusal(&window.host, page()),
+            format!("Canopy has no page {PAGE}.")
+        );
+        window.host.live.insert(window.root, Ok(String::new()));
+        assert_eq!(
+            refusal(&window.host, window.root),
+            "This page is loaded and shows no text."
+        );
+        window
+            .host
+            .live
+            .insert(window.root, Err("It did not answer.".into()));
+        assert_eq!(refusal(&window.host, window.root), "It did not answer.");
+    }
+
+    #[test]
+    fn read_refuses_a_saved_text_that_belongs_to_another_page() {
+        let window = window();
+        let error = window
+            .host
+            .ask(Look::Read {
+                page: window.root,
+                capture: Some(window.kestrel),
+            })
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            format!(
+                "Saved text {} belongs to page {}, not to {}.",
+                window.kestrel, window.old, window.root
+            )
+        );
+        assert!(window
+            .host
+            .ask(Look::Read {
+                page: window.old,
+                capture: Some(window.kestrel + 1000),
+            })
+            .is_err());
+    }
+
+    #[test]
+    fn no_read_changes_the_store() {
+        let window = window();
+        let stored = |host: &FakeHost| {
+            (
+                host.browser.snapshot().unwrap(),
+                host.browser.tree_states().unwrap(),
+                host.browser.captures(window.old).unwrap(),
+            )
+        };
+        let before = stored(&window.host);
+        for look in [
+            Look::Session { text: true },
+            Look::Search {
+                terms: "kestrel".into(),
+            },
+            Look::Tree { page: window.old },
+            Look::Read {
+                page: window.old,
+                capture: None,
+            },
+            Look::Read {
+                page: window.waiting,
+                capture: None,
+            },
+            Look::Read {
+                page: window.root,
+                capture: None,
+            },
+        ] {
+            let _ = window.host.ask(look);
+        }
+        assert!(before == stored(&window.host));
     }
 }
