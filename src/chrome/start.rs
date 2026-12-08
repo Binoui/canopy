@@ -159,44 +159,36 @@ pub(super) fn bookmark_label(b: &crate::browser::Bookmark) -> &str {
     }
 }
 
-fn bookmarks(bookmarks: &[crate::browser::Bookmark]) -> Value {
+pub(super) struct FolderSummary<'a> {
+    pub name: &'a str,
+    pub count: usize,
+}
+
+pub(super) fn bookmark_folders(bookmarks: &[crate::browser::Bookmark]) -> Vec<FolderSummary<'_>> {
     use std::collections::BTreeMap;
-    let row = |b: &crate::browser::Bookmark| json!({"id":b.id.get(), "label":bookmark_label(b), "url":b.url.as_str()});
-    let top: Vec<_> = bookmarks.iter().filter(|b| b.folder.is_none()).collect();
-    let count = if top.len() > 16 { 15 } else { top.len() };
-    let mut folders = BTreeMap::<&str, Vec<_>>::new();
+    let mut counts = BTreeMap::<&str, usize>::new();
     for b in bookmarks {
         if let Some(name) = b.folder.as_deref() {
-            folders.entry(name).or_default().push(b);
+            *counts.entry(name).or_insert(0) += 1;
         }
     }
-    let mut folders: Vec<_> = folders.into_iter().collect();
-    folders.sort_by(|(a, aa), (b, bb)| bb.len().cmp(&aa.len()).then(a.cmp(b)));
-    let width = |name: &str, count: usize| {
-        super::view::text_width(name, 11., 0.56)
-            + super::view::text_width(&count.to_string(), 11., 0.56)
-            + 42.
-    };
-    let total: f64 = folders
-        .iter()
-        .map(|(name, rows)| width(name, rows.len()))
-        .sum();
-    let mut room = if total > 520. { 456. } else { 520. };
-    let mut visible = 0;
-    for (name, rows) in &folders {
-        room -= width(name, rows.len());
-        if room < 0. {
-            break;
-        }
-        visible += 1;
-    }
-    let folder = |(name, rows): &(&str, Vec<&crate::browser::Bookmark>)| json!({"name":name,"count":rows.len(),"rows":rows.iter().map(|b| row(b)).collect::<Vec<_>>()});
+    let mut folders: Vec<_> = counts
+        .into_iter()
+        .map(|(name, count)| FolderSummary { name, count })
+        .collect();
+    folders.sort_by(|a, b| b.count.cmp(&a.count).then(a.name.cmp(b.name)));
+    folders
+}
+
+fn bookmarks(bookmarks: &[crate::browser::Bookmark]) -> Value {
+    let folders = bookmark_folders(bookmarks);
+    let unfiled_count = bookmarks.iter().filter(|b| b.folder.is_none()).count();
     json!({
-        "tiles": top[..count].iter().map(|b| row(b)).collect::<Vec<_>>(),
-        "more": (top.len() > count).then(|| json!({"label":format!("{} more", top.len()-count),"rows":top[count..].iter().map(|b| row(b)).collect::<Vec<_>>() })),
-        "folders": folders[..visible].iter().map(folder).collect::<Vec<_>>(),
-        "hidden": (visible < folders.len()).then(|| json!({"label":format!("{} more", folders.len()-visible),"folders":folders[visible..].iter().map(folder).collect::<Vec<_>>() })),
         "empty": bookmarks.is_empty(),
+        "total": bookmarks.len(),
+        "unfiledCount": unfiled_count,
+        "folders": folders.iter().map(|f| json!({"name": f.name, "count": f.count})).collect::<Vec<_>>(),
+        "items": bookmarks.iter().map(super::view::bookmark_value).collect::<Vec<_>>(),
     })
 }
 
@@ -205,7 +197,7 @@ mod bookmark_tests {
     use super::*;
     use crate::browser::{Browser, ImportedBookmark};
     #[test]
-    fn bookmark_band_has_sixteen_cells_with_n_more_and_sorted_folder_chips() {
+    fn bookmark_band_returns_flat_items_and_sorted_folder_counts() {
         let dir = tempfile::tempdir().unwrap();
         let mut b = Browser::open(&dir.path().join("db")).unwrap();
         let mut input = Vec::new();
@@ -217,32 +209,60 @@ mod bookmark_tests {
                 visits: 17 - i,
             });
         }
-        for i in 0..20 {
+        for i in 0..3 {
             input.push(ImportedBookmark {
-                url: url::Url::parse(&format!("https://example.org/folder/{i}")).unwrap(),
-                title: "Folder".into(),
-                folder: format!("Bookmarks bar › Folder {i}"),
+                url: url::Url::parse(&format!("https://docs.example.org/{i}")).unwrap(),
+                title: format!("Doc {i}"),
+                folder: "Bookmarks bar › Docs".into(),
                 visits: 0,
             });
         }
+        input.push(ImportedBookmark {
+            url: url::Url::parse("https://work.example.org/0").unwrap(),
+            title: "Work".into(),
+            folder: "Bookmarks bar › Work".into(),
+            visits: 0,
+        });
         b.import_pages("test", &[], &input).unwrap();
         let rows = b.bookmarks().unwrap();
         let band = bookmarks(&rows);
-        assert_eq!(band["tiles"].as_array().unwrap().len(), 15);
-        assert_eq!(band["more"]["label"], "2 more");
-        assert_eq!(band["tiles"][0]["label"], "example.org");
-        assert_eq!(band["more"]["rows"][0]["url"], "https://example.org/15");
-        assert_eq!(band["folders"][0]["name"], "Folder 0");
-        assert_eq!(
-            band["folders"].as_array().unwrap().len()
-                + band["hidden"]["folders"].as_array().unwrap().len(),
-            20
-        );
+        assert_eq!(band["empty"], false);
+        assert_eq!(band["total"], 21);
+        assert_eq!(band["unfiledCount"], 17);
+        assert_eq!(band["items"].as_array().unwrap().len(), 21);
+        assert_eq!(band["items"][0]["label"], "example.org");
+        assert_eq!(band["items"][0]["host"], "example.org");
+        assert_eq!(band["items"][0]["folder"], Value::Null);
+        assert_eq!(band["folders"][0], json!({"name": "Docs", "count": 3}));
+        assert_eq!(band["folders"][1], json!({"name": "Work", "count": 1}));
         assert_eq!(bookmarks(&[])["empty"], true);
+        assert_eq!(bookmarks(&[])["total"], 0);
         b.remove_bookmark(rows[16].id).unwrap();
         let band = bookmarks(&b.bookmarks().unwrap());
-        assert_eq!(band["tiles"].as_array().unwrap().len(), 16);
-        assert!(band["more"].is_null());
+        assert_eq!(band["unfiledCount"], 16);
+        assert_eq!(band["total"], 20);
+    }
+
+    #[test]
+    fn folder_only_bookmarks_still_populate_items_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = Browser::open(&dir.path().join("db")).unwrap();
+        b.import_pages(
+            "test",
+            &[],
+            &[ImportedBookmark {
+                url: url::Url::parse("https://rust-lang.org/").unwrap(),
+                title: "Rust".into(),
+                folder: "Other bookmarks › Reading".into(),
+                visits: 1,
+            }],
+        )
+        .unwrap();
+        let band = bookmarks(&b.bookmarks().unwrap());
+        assert_eq!(band["empty"], false);
+        assert_eq!(band["unfiledCount"], 0);
+        assert_eq!(band["items"].as_array().unwrap().len(), 1);
+        assert_eq!(band["items"][0]["folder"], "Other bookmarks › Reading");
     }
 }
 
@@ -298,22 +318,31 @@ pub(super) fn open(s: &crate::suggest::Suggestion) -> super::ChromeIntent {
         },
     }
 }
-pub(super) fn keep(s: &crate::suggest::Suggestion) -> super::ChromeIntent {
+pub(super) fn keep(s: &crate::suggest::Suggestion) -> Option<super::ChromeIntent> {
+    use crate::browser::{BookmarkAction, BookmarkDraft, BookmarkUrl};
     use crate::suggest::{site, Suggestion};
-    match s {
+    Some(match s {
         Suggestion::Page { url, title, .. } => super::ChromeIntent::Bookmark {
-            url: url.clone(),
-            title: title.clone(),
+            action: BookmarkAction::Add(BookmarkDraft::new(
+                BookmarkUrl::try_from_url(url.clone()).ok()?,
+                title,
+                None,
+            )),
+            editor_token: None,
         },
         Suggestion::Tree { tree, .. } => super::ChromeIntent::PlaceTree {
             tree: *tree,
             to: crate::browser::Move::Shelf(crate::browser::Slot::First),
         },
         Suggestion::Path { first, .. } => super::ChromeIntent::Bookmark {
-            url: first.clone(),
-            title: site(first).into(),
+            action: BookmarkAction::Add(BookmarkDraft::new(
+                BookmarkUrl::try_from_url(first.clone()).ok()?,
+                site(first),
+                None,
+            )),
+            editor_token: None,
         },
-    }
+    })
 }
 
 pub(super) fn help(keys: &crate::shortcuts::Presentation) -> Value {
