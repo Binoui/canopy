@@ -4084,3 +4084,82 @@ fn last_directory_continuation_page_returns_immediately_with_positive_wait() {
         "last directory continuation page waited {elapsed:?} instead of returning immediately"
     );
 }
+
+#[test]
+fn get_account_checks_session_and_wipe_marker_in_same_transaction() {
+    let server = TestServer::start_open();
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "tx-account@example.com", "pw", None);
+
+    let alice_hash = canopy_sync_server::crypto::sha256(alice.token.as_bytes());
+    let alice_auth = server
+        .store
+        .authenticate(&alice_hash)
+        .expect("initial auth must succeed");
+
+    let dev2 = new_ulid();
+    let sess2 = sign_in_device(
+        &server,
+        &agent,
+        "tx-account@example.com",
+        &alice.auth_key_b64,
+        &dev2,
+    );
+    let sess2_hash = canopy_sync_server::crypto::sha256(sess2.token.as_bytes());
+    let sess2_auth = server
+        .store
+        .authenticate(&sess2_hash)
+        .expect("second device auth must succeed");
+
+    server.store.sign_out(&sess2_auth).unwrap();
+    let revoked_err = server
+        .store
+        .get_account(&sess2_auth)
+        .expect_err("signed-out session must not read account after in-flight sign-out");
+    assert_eq!(revoked_err.status.as_u16(), 401);
+
+    let code = server
+        .store
+        .create_reset_code("tx-account@example.com")
+        .unwrap();
+    let mut begin_resp = agent
+        .post(&server.url("/v1/reset/begin"))
+        .send_json(&ResetBegin {
+            email: "tx-account@example.com".to_owned(),
+            code,
+        })
+        .unwrap();
+    assert_eq!(begin_resp.status().as_u16(), 200);
+    let begun: ResetBegun = begin_resp.body_mut().read_json().unwrap();
+
+    let new_kdf = fast_kdf();
+    let (new_auth, new_wrap) = split_stretched(&stretch("pw2", &new_kdf));
+    let new_wrapped = aead_seal(
+        &new_wrap,
+        &key_wrap_aad(b"canopy-sync/v1/key", &alice.account_id_bytes, 2),
+        &rand_bytes::<32>(),
+    );
+    let wipe_resp = agent
+        .post(&server.url("/v1/reset"))
+        .send_json(&Reset {
+            reset_token: begun.reset_token,
+            new: Credentials {
+                kdf: new_kdf,
+                auth_key: BASE64URL_NOPAD.encode(&new_auth),
+                wrapped_key: BASE64URL_NOPAD.encode(&new_wrapped),
+            },
+            device_id: new_ulid(),
+        })
+        .unwrap();
+    assert_eq!(wipe_resp.status().as_u16(), 200);
+
+    let wiped_err = server
+        .store
+        .get_account(&alice_auth)
+        .expect_err("pre-wipe AuthContext must not observe post-wipe account metadata");
+    assert_eq!(
+        wiped_err.status.as_u16(),
+        410,
+        "pre-wipe AuthContext must receive 410 Gone via wipe-marker path"
+    );
+}

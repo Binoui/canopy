@@ -197,6 +197,17 @@ impl Store {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn read_tx<T, F>(&self, f: F) -> Result<T, ApiError>
+    where
+        F: FnOnce(&Transaction<'_>) -> Result<T, ApiError>,
+    {
+        let mut conn = self.lock();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Deferred)
+            .map_err(|err| ApiError::from(anyhow::Error::from(err)))?;
+        f(&tx)
+    }
+
     fn write_tx<T, F>(&self, f: F) -> Result<T, ApiError>
     where
         F: FnOnce(&Transaction<'_>) -> Result<T, ApiError>,
@@ -576,39 +587,41 @@ impl Store {
     }
 
     pub fn get_account(&self, auth: &AuthContext) -> Result<AccountView, ApiError> {
-        let conn = self.lock();
-        let (email, key_epoch, used_bytes, quota_bytes, has_recovery): (
-            String,
-            u32,
-            i64,
-            i64,
-            bool,
-        ) = conn
-            .query_row(
-                "SELECT email, key_epoch, used_bytes, quota_bytes, recovery_auth_hash IS NOT NULL
-                 FROM accounts WHERE id = ?1",
-                params![auth.account_id],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(db_err)?
-            .ok_or_else(|| ApiError::unauthorized("account not found"))?;
-        let devices = list_devices_conn(&conn, &auth.account_id)?;
-        Ok(AccountView {
-            email,
-            key_epoch,
-            used_bytes: u64::try_from(used_bytes.max(0)).unwrap_or(0),
-            quota_bytes: u64::try_from(quota_bytes.max(0)).unwrap_or(0),
-            has_recovery,
-            devices,
+        self.read_tx(|tx| {
+            ensure_session_active_tx(tx, auth)?;
+            let (email, key_epoch, used_bytes, quota_bytes, has_recovery): (
+                String,
+                u32,
+                i64,
+                i64,
+                bool,
+            ) = tx
+                .query_row(
+                    "SELECT email, key_epoch, used_bytes, quota_bytes, recovery_auth_hash IS NOT NULL
+                     FROM accounts WHERE id = ?1",
+                    params![auth.account_id],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(db_err)?
+                .ok_or_else(|| ApiError::unauthorized("account not found"))?;
+            let devices = list_devices_conn(tx, &auth.account_id)?;
+            Ok(AccountView {
+                email,
+                key_epoch,
+                used_bytes: u64::try_from(used_bytes.max(0)).unwrap_or(0),
+                quota_bytes: u64::try_from(quota_bytes.max(0)).unwrap_or(0),
+                has_recovery,
+                devices,
+            })
         })
     }
 
