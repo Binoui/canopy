@@ -84,6 +84,26 @@ impl std::str::FromStr for TreeId {
     }
 }
 
+impl serde::Serialize for TreeId {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for TreeId {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(|_| {
+            serde::de::Error::invalid_value(serde::de::Unexpected::Str(&text), &"a tree id")
+        })
+    }
+}
+
 /// Which trees a forest projection includes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ForestScope {

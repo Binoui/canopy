@@ -448,6 +448,7 @@ mod tests {
             live: Default::default(),
             playing: Default::default(),
             capture_enabled: true,
+            agent_writes: false,
             blocking: Default::default(),
             trees_help: true,
             theme: crate::browser::ThemeMode::Dark,

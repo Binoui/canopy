@@ -1294,6 +1294,7 @@ function renderPopover() {
     const rest = S.layout?.column.rest ?? 'rail';
     const page = current();
     const blocking = S.frame?.blocking;
+    const agentWrites = S.frame?.agentWrites;
     const site = pageShows() ? blocking?.site : null;
     const onPage = !!(page && visit(page));
     const bookmarked = !!S.frame?.bookmarked;
@@ -1331,6 +1332,7 @@ function renderPopover() {
       + (S.sync ? `<button class="menu-row" role="menuitem" id="menu-sync" data-key="sync" aria-haspopup="dialog"><span class="grow">Sync</span><span class="menu-detail">${esc(syncSummary(S.sync))}</span></button>` : '')
       + captureRow()
       + switchRow('blocking', blocking)
+      + switchRow('agent-writes', agentWrites)
       + `<button class="menu-row" role="menuitem" id="recent-errors" data-key="errors"><span class="grow">Recent errors</span>${S.errors.unread ? '<i class="error-dot"></i>' : ''}</button>`
       + '<div class="menu-separator" data-key="quit-separator"></div>'
       + item('menu-quit', 'Quit', 'quit'));
@@ -1354,6 +1356,7 @@ function renderPopover() {
     $('show-trees-help').onclick = () => { closePopover(false); intent('trees-help', { show: true }); };
     wireCaptureRow();
     if (blocking) act('blocking', () => intent('blocking', { on: !blocking.on }));
+    if (agentWrites) act('agent-writes', () => intent('agent-writes', { on: !agentWrites.on }));
     if (site) act('site-blocking', () => intent('block-site', {
       on: !site.on, origin: site.origin, document: site.document,
     }));
@@ -1392,7 +1395,7 @@ function syncSummary(sync) {
 
 function switchRow(id, row) {
   if (!row) return '';
-  return `<button class="menu-row" role="switch" aria-checked="${row.on}" id="${id}" data-key="${id}"><span class="grow">${esc(row.label)}</span>${row.detail ? `<span class="menu-detail">${esc(row.detail)}</span>` : ''}<span class="switch" aria-hidden="true"></span></button>`;
+  return `<button class="menu-row" role="switch" aria-checked="${row.on}" id="${id}" data-key="${id}"${row.title ? ` title="${esc(row.title)}"` : ''}><span class="grow">${esc(row.label)}</span>${row.detail ? `<span class="menu-detail">${esc(row.detail)}</span>` : ''}<span class="switch" aria-hidden="true"></span></button>`;
 }
 
 function captureRow() {
