@@ -1487,6 +1487,17 @@ impl Browser {
         Ok(self.connection.last_insert_rowid())
     }
 
+    pub fn has_download(&self, visit: VisitId, path: &Path) -> Result<bool> {
+        let Some(path) = path.to_str() else {
+            return Ok(false);
+        };
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM downloads WHERE visit_id=?1 AND path=?2)",
+            params![visit.to_string(), path],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn download(&self, id: i64) -> Result<Download> {
         let mut statement = self.connection.prepare(
             "SELECT id, visit_id, path, size, source_url, saved_at FROM downloads WHERE id=?1",

@@ -35,6 +35,7 @@ mod view;
 
 use std::{
     collections::{BTreeMap, HashSet},
+    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
@@ -220,9 +221,19 @@ pub enum Input {
         url: Url,
         text: String,
     },
+    /// A long-press on an image in `from`.
+    OfferImage {
+        from: DocumentKey,
+        src: Url,
+    },
     ChooseLink {
         offer: u64,
         choice: LinkChoice,
+    },
+    /// A completed download attached to the page that started it.
+    Saved {
+        page: VisitId,
+        file: SavedFile,
     },
     /// A callback of one web view, stamped with the host's monotonic clock when it fired.
     Observe {
@@ -374,6 +385,8 @@ pub enum Operation {
 pub enum ChromeEffect {
     /// Open the long-press sheet, Later first.
     LinkSheet(LinkOffer),
+    /// Open the image long-press sheet.
+    ImageSheet(ImageOffer),
     /// An action can be undone with this token until replaced or forgotten.
     Undoable(Undo),
     /// Open the action sheet for a page or tree.
@@ -393,6 +406,20 @@ pub struct LinkOffer {
     pub id: u64,
     pub url: Url,
     pub text: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ImageOffer {
+    pub id: u64,
+    pub page: VisitId,
+    pub url: Url,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SavedFile {
+    pub path: PathBuf,
+    pub size: u64,
+    pub source: Option<Url>,
 }
 
 /// What the screen shows.
@@ -568,11 +595,18 @@ pub fn plan_popup(opener: PopupOpener, first: PopupFirst) -> PopupPlan {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OfferKind {
+    Link,
+    Image,
+}
+
 struct Offer {
     id: u64,
     from: DocumentKey,
     url: Url,
     text: String,
+    kind: OfferKind,
 }
 
 struct PageFacts {
@@ -696,7 +730,9 @@ impl Views {
             }
             Input::Back { view, history } => self.back(view, history, &mut update)?,
             Input::OfferLink { from, url, text } => self.offer_link(from, url, text, &mut update),
+            Input::OfferImage { from, src } => self.offer_image(from, src, &mut update),
             Input::ChooseLink { offer, choice } => self.choose_link(offer, choice, &mut update)?,
+            Input::Saved { page, file } => self.saved(page, file)?,
             Input::Observe {
                 view,
                 at_ms,
@@ -971,7 +1007,7 @@ impl Views {
     }
 
     fn offer_link(&mut self, from: DocumentKey, url: Url, text: String, update: &mut Update) {
-        if !self.shows(from) || web_url(url.as_str()).is_err() {
+        if !self.active_document(from) || web_url(url.as_str()).is_err() {
             return;
         }
         let id = self.next_serial();
@@ -985,7 +1021,39 @@ impl Views {
             from,
             url,
             text,
+            kind: OfferKind::Link,
         });
+    }
+
+    fn offer_image(&mut self, from: DocumentKey, src: Url, update: &mut Update) {
+        if !self.active_document(from) || web_url(src.as_str()).is_err() {
+            return;
+        }
+        let id = self.next_serial();
+        update.chrome.push(ChromeEffect::ImageSheet(ImageOffer {
+            id,
+            page: from.page,
+            url: src.clone(),
+        }));
+        self.offer = Some(Offer {
+            id,
+            from,
+            url: src,
+            text: String::new(),
+            kind: OfferKind::Image,
+        });
+    }
+
+    fn saved(&mut self, page: VisitId, file: SavedFile) -> Result<(), Error> {
+        if !self.browser.contains_visit(page)? {
+            return Ok(());
+        }
+        if self.browser.has_download(page, &file.path)? {
+            return Ok(());
+        }
+        self.browser
+            .record_download(page, &file.path, file.size, file.source.as_ref())?;
+        Ok(())
     }
 
     fn choose_link(
@@ -1010,6 +1078,9 @@ impl Views {
             });
         match choice {
             LinkChoice::Later => {
+                if offer.kind == OfferKind::Image {
+                    return Ok(());
+                }
                 let queued = match document {
                     Some((view, document)) => self.browser.queue_from_document(
                         &view.navigation,
