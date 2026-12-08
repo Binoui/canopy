@@ -251,8 +251,9 @@ impl<'a> Args<'a> {
         })
     }
 
-    /// Every word left, joined with spaces. A name may hold any word, one that starts with
-    /// `--` included, so nothing after the tree id is read as a flag.
+    /// Every word left, joined with spaces. A word that starts with `--` is part of the name,
+    /// except `--json` and the options `main.rs` takes out of every line before this runs
+    /// (`-h`, `--help`, `--data-dir`, `--secret-store`, `--device-name`).
     fn name(&mut self) -> Result<String> {
         if self.rest.is_empty() {
             bail!(

@@ -52,7 +52,8 @@ kept for later and not loaded until you select it. With --under, each ADDRESS wa
 under PAGE instead, as a middle-clicked link does, and loads in the background. It
 prints the id of each page and never changes the page on screen. session name gives the
 tree TREE the name NAME, and \"\" goes back to the automatic name. TREE is the id of a
-tree's first page.
+tree's first page. NAME cannot hold the words --json, -h, --help, --data-dir,
+--secret-store or --device-name, which stay options wherever they stand.
 
 --login-helper chooses where saved logins are kept, from the next start of Canopy.
 NAME is a password manager's helper, a program called canopy-login-NAME next to
@@ -487,6 +488,45 @@ mod tests {
         assert!(command(&["session", "example.org"]).is_err());
         assert!(command(&["example.org", "session"]).is_err());
         assert!(command(&["session", "--import-chrome"]).is_err());
+    }
+
+    #[test]
+    fn a_tree_name_holds_every_word_but_the_options_of_the_line() {
+        let page = "01M9BJ4F6CCFTXK0HH2Z7Z942V";
+        let named = |words: &[&str]| {
+            let line = [&["session", "name", page][..], words].concat();
+            parse(&line).unwrap()
+        };
+        let name = |invocation: &Invocation| match &invocation.command {
+            Command::Ask(Call {
+                ask: agent::Ask::Change(agent::Change::Name { name, .. }),
+                json,
+            }) => (name.clone(), *json),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            name(&named(&["--draft", "-x", "--", "notes"])),
+            ("--draft -x -- notes".into(), false)
+        );
+        assert_eq!(
+            name(&named(&["Rust", "--json", "async"])),
+            ("Rust async".into(), true)
+        );
+        for help in ["-h", "--help"] {
+            assert_eq!(named(&["Rust", help, "async"]).command, Command::Help);
+        }
+        let moved = named(&["Rust", "--data-dir", "/d", "async"]);
+        assert_eq!(name(&moved), ("Rust async".into(), false));
+        assert_eq!(moved.data_dir, Some(PathBuf::from("/d")));
+        #[cfg(feature = "sync")]
+        {
+            let device = named(&["Rust", "--device-name", "Laptop", "async"]);
+            assert_eq!(name(&device), ("Rust async".into(), false));
+            assert_eq!(device.device_name.as_deref(), Some("Laptop"));
+            let store = named(&["Rust", "--secret-store", "file", "async"]);
+            assert_eq!(name(&store), ("Rust async".into(), false));
+            assert!(store.secret_store.is_some());
+        }
     }
 
     #[test]

@@ -136,7 +136,7 @@ $ canopy session name "$ROOT" Tokio cancellation sources
 - **`open` without `--under`** makes each address a new tree at the end of the tabs. Canopy keeps the tree's first page for later and does not load it until the user selects the tab, so `read` has no text for that page before then. Every call makes new trees, so do not repeat it.
 - **`open --under PAGE`** adds each address as a waiting page under PAGE, as a middle-clicked link does. When PAGE is in an open tree, Canopy loads the new pages in the background as memory allows. `tree` marks them `loaded`, and `read` then gives their live text. An address that already waits or was read directly under PAGE gives that page back, with `"new": false` in JSON, so repeating the call adds nothing.
 - **`open` prints** one page id per line, in the order of the addresses. A new tree's id is the id of its first page.
-- **`name`** takes a tree id, then the name as every word that follows. `""` goes back to the name Canopy picks. It prints the tree as the first line of `tree` does.
+- **`name`** takes a tree id, then the name as every word that follows. A name cannot hold the words `--json`, `-h`, `--help`, `--data-dir`, `--secret-store` or `--device-name`, because Canopy reads those as options wherever they stand. `""` goes back to the name Canopy picks. It prints the tree as the first line of `tree` does.
 
 `open` stores every address or none. It refuses, with one sentence that names the page, when:
 
