@@ -233,6 +233,15 @@ enum SigningOut {
     RevokeAt(Instant),
 }
 
+/// A rebind the server did not complete. `at` set: retried then (a transient failure, with
+/// backoff); unset: parked until Sync now or a quota change.
+#[derive(Clone, Copy)]
+struct PendingRebind {
+    old: DeviceId,
+    retire_old: bool,
+    at: Option<Instant>,
+}
+
 struct UnlockTarget {
     server: url::Url,
     email: String,
@@ -257,6 +266,7 @@ struct Pusher {
     /// item is parked until something changes: Sync now, a quota change, a restart.
     retry_upload: Option<Outgoing>,
     retry_at: Option<Instant>,
+    rebind: Option<PendingRebind>,
     signing_out: Option<SigningOut>,
     backoff: Duration,
     offline_since: Option<i64>,
@@ -327,6 +337,7 @@ pub(super) fn spawn(
                 forget: Vec::new(),
                 retry_upload: None,
                 retry_at: None,
+                rebind: None,
                 signing_out: None,
                 backoff: timings.initial_backoff,
                 offline_since: None,
@@ -497,6 +508,9 @@ impl Pusher {
         if let Some(until) = self.retry_at {
             soonest = soonest.min(until.saturating_duration_since(now));
         }
+        if let Some(until) = self.rebind.and_then(|r| r.at) {
+            soonest = soonest.min(until.saturating_duration_since(now));
+        }
         if self.session.is_some() {
             soonest = soonest.min(self.next_periodic.saturating_duration_since(now));
         }
@@ -524,6 +538,9 @@ impl Pusher {
                     self.handle_upload(item);
                 }
             }
+        }
+        if let Some(pending) = self.rebind.filter(|r| r.at.is_some_and(|at| now >= at)) {
+            self.handle_reenroll(true, pending.old, pending.retire_old);
         }
         if self.session.is_some() && now >= self.next_periodic {
             self.next_periodic = now + self.timings.periodic_wake;
@@ -737,6 +754,9 @@ impl Pusher {
             Request::SyncNow => {
                 if matches!(self.signing_out, Some(SigningOut::RevokeAt(_))) {
                     self.revoke();
+                } else if let Some(pending) = self.rebind.filter(|_| self.session.is_some()) {
+                    self.backoff = self.timings.initial_backoff;
+                    self.handle_reenroll(true, pending.old, pending.retire_old);
                 } else if self.session.is_some() {
                     self.debounce_until = None;
                     self.retry_at = None;
@@ -1166,6 +1186,7 @@ impl Pusher {
         self.signing_out = None;
         self.retry_upload = None;
         self.retry_at = None;
+        self.rebind = None;
         self.offline_since = None;
         self.backoff = self.timings.initial_backoff;
         self.emit(Event::Devices(devices));
@@ -1240,6 +1261,7 @@ impl Pusher {
         let _ = self.secrets.clear();
         self.retry_upload = None;
         self.retry_at = None;
+        self.rebind = None;
         self.offline_since = None;
         self.debounce_until = None;
         self.unlock_target = None;
@@ -1252,6 +1274,7 @@ impl Pusher {
     fn handle_reenroll(&mut self, rebind: bool, old: DeviceId, retire_old: bool) {
         self.retry_upload = None;
         self.retry_at = None;
+        self.rebind = None;
         if !rebind {
             self.clear_puller_session();
             if let Some(session) = self.session.take() {
@@ -1319,6 +1342,13 @@ impl Pusher {
                 return;
             }
             Err(err) if err.is_transient() => {
+                let delay = jittered(self.backoff);
+                self.backoff = (self.backoff * 2).min(self.timings.max_backoff);
+                self.rebind = Some(PendingRebind {
+                    old,
+                    retire_old,
+                    at: Some(Instant::now() + delay),
+                });
                 let since_ms = *self.offline_since.get_or_insert_with(now_ms);
                 self.emit_status(
                     State::Offline {
@@ -1330,9 +1360,16 @@ impl Pusher {
                 return;
             }
             Err(err) => {
+                self.rebind = Some(PendingRebind {
+                    old,
+                    retire_old,
+                    at: None,
+                });
                 self.emit_status(
                     State::Failed {
-                        message: err.to_string(),
+                        message: format!(
+                            "Could not move this copy to a new device id: {err}. Canopy tries again on Sync now."
+                        ),
                     },
                     None,
                 );
@@ -1487,6 +1524,11 @@ impl Pusher {
                 let devices = session.devices.clone();
                 if room_changed && self.retry_upload.is_some() && self.retry_at.is_none() {
                     self.retry_at = Some(Instant::now());
+                }
+                if let Some(pending) = self.rebind.as_mut().filter(|r| r.at.is_none()) {
+                    if room_changed {
+                        pending.at = Some(Instant::now());
+                    }
                 }
                 self.emit(Event::Devices(devices));
                 let state = self.last_state.clone();
@@ -1645,6 +1687,7 @@ impl Pusher {
         self.signing_out = None;
         self.retry_upload = None;
         self.retry_at = None;
+        self.rebind = None;
         self.offline_since = None;
         let _ = self.secrets.clear();
         self.emit(Event::Disconnected(Disconnect::Removed));
@@ -1664,6 +1707,7 @@ impl Pusher {
         }
         self.retry_upload = None;
         self.retry_at = None;
+        self.rebind = None;
         self.offline_since = None;
         let _ = self.secrets.clear();
         self.emit_status(

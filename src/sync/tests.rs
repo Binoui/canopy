@@ -1438,3 +1438,56 @@ fn pending_sign_out_without_its_keyring_finishes_locally() {
         .unwrap()
         .is_empty());
 }
+
+/// Restores a backup taken before the first sign-in over an enrolled profile whose vault and
+/// stream remain, so the next start must move to a new device id.
+fn restore_pre_sync_backup(server: &TestServer, root: &std::path::Path, email: &str) -> PathBuf {
+    let dir = root.join("pre");
+    let backup = root.join("pre.sqlite3");
+    let mut a = Profile::open(dir.clone(), "Restore");
+    a.commit_root("https://restore.example/", "Pre-enrollment");
+    rusqlite::Connection::open(dir.join("forest.sqlite3"))
+        .unwrap()
+        .execute("VACUUM INTO ?1", [backup.to_str().unwrap()])
+        .unwrap();
+    review_sign_up(&mut a, server, email);
+    drop(a);
+    let _ = std::fs::remove_file(dir.join("forest.sqlite3-wal"));
+    let _ = std::fs::remove_file(dir.join("forest.sqlite3-shm"));
+    std::fs::copy(backup, dir.join("forest.sqlite3")).unwrap();
+    dir
+}
+
+fn enrolled(p: &Profile) -> bool {
+    p.browser
+        .ledger_binding_state(&super::Pass::for_test())
+        .unwrap()
+        .enrolled
+}
+
+/// A rebind refused for quota recovers on Sync now once the quota allows it.
+#[test]
+fn rebind_recovers_when_quota_restored() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = restore_pre_sync_backup(&server, root.path(), "rebind@example.com");
+    server.store.set_quota("rebind@example.com", 1).unwrap();
+    let mut a = Profile::open(dir, "Restore");
+    wait_until(
+        &mut [&mut a],
+        Duration::from_secs(8),
+        |ps| matches!(&ps[0].sync.status().state, State::Failed { message } if message.contains("quota")),
+    );
+    server
+        .store
+        .set_quota("rebind@example.com", 1 << 30)
+        .unwrap();
+    a.sync.request(Request::SyncNow);
+    pump_for(&mut a, Duration::from_secs(4));
+    eprintln!(
+        "Restored quota, Sync now: enrolled={}, state={:?}",
+        enrolled(&a),
+        a.sync.status().state
+    );
+    assert!(enrolled(&a));
+}
