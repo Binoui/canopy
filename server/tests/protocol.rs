@@ -3115,7 +3115,16 @@ fn device_cap_prunes_empty_retired_and_counts_metadata_in_quota() {
         "retired device with stream must be kept"
     );
 
-    let dev5_resp = agent
+    let dev5 = new_ulid();
+    let _sess5 = sign_in_device(
+        &server,
+        &agent,
+        "bounded@example.com",
+        &alice.auth_key_b64,
+        &dev5,
+    );
+
+    let dev6_resp = agent
         .post(&server.url("/v1/sessions"))
         .send_json(&SignIn {
             email: "bounded@example.com".to_owned(),
@@ -3124,9 +3133,9 @@ fn device_cap_prunes_empty_retired_and_counts_metadata_in_quota() {
         })
         .unwrap();
     assert_eq!(
-        dev5_resp.status().as_u16(),
+        dev6_resp.status().as_u16(),
         507,
-        "device enrollment must fail with 507 when no empty retired device can be pruned"
+        "device enrollment must fail with 507 once active device cap is reached"
     );
 }
 
@@ -3619,5 +3628,149 @@ fn store_open_records_schema_version_and_rejects_mismatched_databases() {
     assert!(
         err.to_string().contains("user_version=0"),
         "error should report unversioned schema, got: {err}"
+    );
+}
+
+#[test]
+fn recovery_and_signin_succeed_at_active_device_cap_with_retained_stream() {
+    let server = TestServer::start(|cfg, _| {
+        cfg.limits.max_devices_per_account = 1;
+    });
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "cap-one@example.com", "pw1", None);
+
+    let digest = BASE64URL_NOPAD.encode(&[9u8; 32]);
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 1, 1),
+            &digest,
+            b"retained stream item",
+        ),
+        201
+    );
+
+    let blocked_signin = agent
+        .post(&server.url("/v1/sessions"))
+        .send_json(&SignIn {
+            email: "cap-one@example.com".to_owned(),
+            auth_key: alice.auth_key_b64.clone(),
+            device_id: new_ulid(),
+        })
+        .unwrap();
+    assert_eq!(
+        blocked_signin.status().as_u16(),
+        507,
+        "second active device must be rejected at active cap 1"
+    );
+
+    let rec_secret = rand_bytes::<20>();
+    let (rec_auth, rec_wrap) = split_recovery(&rec_secret);
+    let rec_wrapped = aead_seal(
+        &rec_wrap,
+        &key_wrap_aad(b"canopy-sync/v1/recovery-key", &alice.account_id_bytes, 1),
+        &alice.account_key,
+    );
+    let rec_auth_b64 = BASE64URL_NOPAD.encode(&rec_auth);
+    assert_eq!(
+        agent
+            .put(&server.url("/v1/recovery"))
+            .header("authorization", &format!("Bearer {}", alice.token))
+            .send_json(&RecoverySet {
+                auth_key: alice.auth_key_b64.clone(),
+                recovery_auth: rec_auth_b64.clone(),
+                recovery_wrapped_key: BASE64URL_NOPAD.encode(&rec_wrapped),
+            })
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+
+    let mut begin_resp = agent
+        .post(&server.url("/v1/recovery/begin"))
+        .send_json(&RecoveryBegin {
+            email: "cap-one@example.com".to_owned(),
+            recovery_auth: rec_auth_b64,
+        })
+        .unwrap();
+    assert_eq!(begin_resp.status().as_u16(), 200);
+    let grant: RecoveryBegun = begin_resp.body_mut().read_json().unwrap();
+
+    let new_kdf = fast_kdf();
+    let (new_auth, new_wrap) = split_stretched(&stretch("pw2", &new_kdf));
+    let new_auth_b64 = BASE64URL_NOPAD.encode(&new_auth);
+    let new_wrapped = aead_seal(
+        &new_wrap,
+        &key_wrap_aad(b"canopy-sync/v1/key", &alice.account_id_bytes, 1),
+        &alice.account_key,
+    );
+    let dev_recovered = new_ulid();
+    let mut rec_resp = agent
+        .post(&server.url("/v1/recovery/reset"))
+        .send_json(&RecoveryReset {
+            reset_token: grant.reset_token,
+            new: Credentials {
+                kdf: new_kdf,
+                auth_key: new_auth_b64.clone(),
+                wrapped_key: BASE64URL_NOPAD.encode(&new_wrapped),
+            },
+            device_id: dev_recovered.clone(),
+        })
+        .unwrap();
+    assert_eq!(
+        rec_resp.status().as_u16(),
+        200,
+        "recovery must succeed at active device cap 1 even with a retained stream"
+    );
+    let recovered_session: Session = rec_resp.body_mut().read_json().unwrap();
+
+    let streams = get_streams(&server, &agent, &recovered_session.token, "?wait=0");
+    assert_eq!(
+        streams.items.len(),
+        1,
+        "retained stream from retired device must survive recovery"
+    );
+    assert_eq!(streams.items[0].device, alice.device_id);
+
+    let digest2 = BASE64URL_NOPAD.encode(&[10u8; 32]);
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&recovered_session.token, &dev_recovered),
+            (KIND_BATCH, 1, 1),
+            &digest2,
+            b"second retained item",
+        ),
+        201
+    );
+
+    assert_eq!(
+        agent
+            .delete(&server.url("/v1/sessions/current"))
+            .header("authorization", &format!("Bearer {}", recovered_session.token))
+            .call()
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+
+    let dev_after_signout = new_ulid();
+    let signed_in = sign_in_device(
+        &server,
+        &agent,
+        "cap-one@example.com",
+        &new_auth_b64,
+        &dev_after_signout,
+    );
+    let streams2 = get_streams(&server, &agent, &signed_in.token, "?wait=0");
+    assert_eq!(
+        streams2.items.len(),
+        2,
+        "both retained streams remain readable after sign-out and replacement sign-in"
     );
 }

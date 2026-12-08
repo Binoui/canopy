@@ -1717,51 +1717,79 @@ fn ensure_device_slot_tx(
     max_devices: usize,
 ) -> Result<(), ApiError> {
     let cap = max_devices.max(1);
-    let count_i64: i64 = tx
+    let active_i64: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM devices WHERE account_id = ?1 AND retired_at IS NULL",
+            params![account_id],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    let active = usize::try_from(active_i64.max(0)).unwrap_or(usize::MAX);
+    if active >= cap {
+        return Err(ApiError::insufficient_storage(
+            "account device limit reached",
+        ));
+    }
+
+    let total_i64: i64 = tx
         .query_row(
             "SELECT COUNT(*) FROM devices WHERE account_id = ?1",
             params![account_id],
             |r| r.get(0),
         )
         .map_err(db_err)?;
-    let mut count = usize::try_from(count_i64.max(0)).unwrap_or(usize::MAX);
-    while count >= cap {
-        let prunable: Option<(String, i64)> = tx
-            .query_row(
-                "SELECT d.id, LENGTH(d.meta)
-                 FROM devices d
-                 WHERE d.account_id = ?1
-                   AND d.retired_at IS NOT NULL
-                   AND NOT EXISTS (
-                       SELECT 1 FROM items i
-                       WHERE i.account_id = d.account_id AND i.device_id = d.id
-                   )
-                 ORDER BY d.retired_at ASC, d.created_at ASC, d.id ASC
-                 LIMIT 1",
-                params![account_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(db_err)?;
-        let Some((prune_id, meta_len_i64)) = prunable else {
-            return Err(ApiError::insufficient_storage(
-                "account device limit reached",
-            ));
+    let mut total = usize::try_from(total_i64.max(0)).unwrap_or(usize::MAX);
+    while total >= cap {
+        let Some((prune_id, meta_len_i64)) = find_oldest_empty_retired_device_tx(tx, account_id)?
+        else {
+            break;
         };
+        prune_retired_device_tx(tx, account_id, &prune_id, meta_len_i64)?;
+        total -= 1;
+    }
+    Ok(())
+}
+
+fn find_oldest_empty_retired_device_tx(
+    tx: &Transaction<'_>,
+    account_id: &str,
+) -> Result<Option<(String, i64)>, ApiError> {
+    tx.query_row(
+        "SELECT d.id, LENGTH(d.meta)
+         FROM devices d
+         WHERE d.account_id = ?1
+           AND d.retired_at IS NOT NULL
+           AND NOT EXISTS (
+               SELECT 1 FROM items i
+               WHERE i.account_id = d.account_id AND i.device_id = d.id
+           )
+         ORDER BY d.retired_at ASC, d.created_at ASC, d.id ASC
+         LIMIT 1",
+        params![account_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .map_err(db_err)
+}
+
+fn prune_retired_device_tx(
+    tx: &Transaction<'_>,
+    account_id: &str,
+    prune_id: &str,
+    meta_len_i64: i64,
+) -> Result<(), ApiError> {
+    tx.execute(
+        "DELETE FROM devices WHERE account_id = ?1 AND id = ?2",
+        params![account_id, prune_id],
+    )
+    .map_err(db_err)?;
+    let meta_len = meta_len_i64.max(0);
+    if meta_len > 0 {
         tx.execute(
-            "DELETE FROM devices WHERE account_id = ?1 AND id = ?2",
-            params![account_id, prune_id],
+            "UPDATE accounts SET used_bytes = MAX(0, used_bytes - ?1) WHERE id = ?2",
+            params![meta_len, account_id],
         )
         .map_err(db_err)?;
-        let meta_len = meta_len_i64.max(0);
-        if meta_len > 0 {
-            tx.execute(
-                "UPDATE accounts SET used_bytes = MAX(0, used_bytes - ?1) WHERE id = ?2",
-                params![meta_len, account_id],
-            )
-            .map_err(db_err)?;
-        }
-        count -= 1;
     }
     Ok(())
 }
