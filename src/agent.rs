@@ -12,7 +12,7 @@ use url::Url;
 use crate::{
     address,
     browser::{Browser, Capture, CaptureKind, Place, Planted, Stow, TreeId, VisitId},
-    forest::{ForestProjection, TreeSummary},
+    forest::{Dot, ForestProjection, TreeSummary},
     session::{self, Closed, Seen},
 };
 
@@ -257,8 +257,9 @@ impl<'a> Args<'a> {
         })
     }
 
-    /// Every word left, joined with spaces. A name may hold any word, one that starts with
-    /// `--` included, so nothing after the tree id is read as a flag.
+    /// Every word left, joined with spaces. A word that starts with `--` is part of the name,
+    /// except `--json` and the options `main.rs` takes out of every line before this runs
+    /// (`-h`, `--help`, `--data-dir`, `--secret-store`, `--device-name`).
     fn name(&mut self) -> Result<String> {
         if self.rest.is_empty() {
             bail!(
@@ -364,7 +365,7 @@ fn put_away(host: &impl Host, tree: TreeId, to: Stow) -> Result<Value> {
 struct Known {
     /// `{"id","title","url","tree"}`.
     page: Value,
-    waiting: bool,
+    dot: Option<Dot>,
     saved: Option<Capture>,
 }
 
@@ -401,7 +402,7 @@ impl Known {
                 "url": visit.url.as_str(),
                 "tree": tree_of(forest, page)?.id.root().to_string(),
             }),
-            waiting: forest.is_waiting(page),
+            dot: forest.dot(page),
             saved,
         })
     }
@@ -420,14 +421,20 @@ impl Known {
             }
             (Some(Err(error)), None) => return Err(error),
             (Some(Ok(_)), None) => bail!("This page is loaded and shows no text."),
-            (None, None) if self.waiting => bail!(
-                "This page is waiting and has not loaded yet. Read it again once canopy \
-                 session tree marks it loaded."
-            ),
-            (None, None) => bail!(
-                "Canopy kept no text for this page, and the page is not loaded now. It keeps \
-                 text only for pages read while Settings → Remember pages is on."
-            ),
+            (None, None) => match self.dot {
+                Some(Dot::Queued { .. }) => bail!(
+                    "This page is waiting and has not loaded yet. Read it again once canopy \
+                     session tree marks it loaded."
+                ),
+                Some(Dot::Kept { .. }) => bail!(
+                    "This page is kept for later and is not loaded now. It loads when the \
+                     user opens it."
+                ),
+                None => bail!(
+                    "Canopy kept no text for this page, and the page is not loaded now. It \
+                     keeps text only for pages read while Settings → Remember pages is on."
+                ),
+            },
         };
         let mut answer = self.page;
         answer["from"] = from.into();
@@ -1970,6 +1977,11 @@ mod tests {
             assert_eq!((&tab["shown"], &tab["waiting"]), (&json!(false), &json!(1)));
             assert_eq!(tab["pages"][0]["marks"], json!(["waiting"]));
         }
+        let first = roots[0].parse().unwrap();
+        assert_eq!(
+            read(&window.host, first).unwrap_err().to_string(),
+            "This page is kept for later and is not loaded now. It loads when the user opens it."
+        );
         assert_eq!(tabs[1]["name"], "tokio.rs");
     }
 

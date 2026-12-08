@@ -482,10 +482,11 @@ pub struct Pages {
 }
 
 /// The visible text of the document in `native`, cut at `limit` characters. A page that has
-/// not answered in 3 s gives an error, so a stuck page cannot hold the asker.
+/// not answered in 3 s gives the error `late`, so a stuck page cannot hold the asker.
 fn visible_text(
     native: &dyn EngineView,
     limit: usize,
+    late: &'static str,
     done: impl FnOnce(Result<String>) + 'static,
 ) {
     let done = Rc::new(RefCell::new(Some(done)));
@@ -495,9 +496,7 @@ fn visible_text(
         move || {
             cancel.cancel();
             if let Some(done) = done.borrow_mut().take() {
-                done(Err(anyhow::anyhow!(
-                    "The page did not give its text in time."
-                )));
+                done(Err(anyhow::anyhow!(late)));
             }
         }
     });
@@ -1450,7 +1449,12 @@ impl Pages {
         else {
             return done(Err(anyhow::anyhow!("No page is shown.")));
         };
-        visible_text(&*native, limit, done);
+        visible_text(
+            &*native,
+            limit,
+            "The shown page did not give its text in time.",
+            done,
+        );
     }
 
     /// Current documents of retained, previously shown pages; no database reads.

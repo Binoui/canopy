@@ -234,6 +234,8 @@ body[data-find] #search-pill :is(span, kbd) { display: none; }
 .segmented { display: flex; gap: 2px; margin: 4px 8px 6px; padding: 2px; border-radius: 8px; background: var(--hover); }
 .segmented button { flex: 1; padding: 4px 0; border-radius: 6px; color: var(--muted); font-size: 11.5px; }
 .segmented button[aria-pressed="true"] { background: var(--bg); color: var(--text); box-shadow: 0 1px 2px var(--shadow); }
+.menu-choice { padding-block: 2px; }
+.menu-choice .segmented { flex: none; width: 190px; margin: 0; }
 
 /* ---------- shared actions ---------- */
 .card-meta { font-size: 11.5px; color: var(--muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
