@@ -1808,3 +1808,61 @@ fn held_rows_belong_to_waiting_pages() {
             .unwrap();
     assert!(!kept);
 }
+
+/// A received assertion with a newer clock that still loses (B's stamp on A's `opened`, with
+/// an older value order) changes no row, yet A's clock observes it and B's cursor moves past it.
+#[test]
+fn a_losing_newer_assertion_moves_the_cursor_and_the_clock() {
+    let (_sim, mut a, mut b) = pair((0, 0));
+    let x = a.commit_root("https://sample.example/", "Sample");
+    full_exchange(&mut [&mut a, &mut b]);
+    let mut row = a
+        .ledger_rows()
+        .into_iter()
+        .find(|r| r.entity == super::Entity::Page(x) && r.field == Some(super::Field::Opened))
+        .unwrap();
+    let kept = a.row(&format!("p:{x}"), "opened").unwrap();
+    row.stamp.device = b.id();
+    row.stamp.ms = a.hlc().0 + 500;
+    let observed = (row.stamp.ms, row.stamp.n);
+    let pass = Pass::for_test();
+    let seq =
+        a.b.ledger_cursors(&pass)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.0 == b.id())
+            .map_or(1, |e| e.1 + 1);
+    let item = Incoming {
+        device: b.id(),
+        seq,
+        snapshot: false,
+        min_reader: 1,
+        assertions: vec![row],
+    };
+    let wall = a.wall();
+    let applied = a.b.ledger_apply_at(&pass, vec![item], wall).unwrap();
+    assert!(!applied.forest_changed && applied.held.is_empty());
+    assert_eq!(a.row(&format!("p:{x}"), "opened").unwrap(), kept);
+    assert_eq!(a.hlc(), observed);
+    assert!(a.b.ledger_cursors(&pass).unwrap().contains(&(b.id(), seq)));
+    a.check();
+}
+
+/// The debug checker rejects an arrival A received from B but counts as its own.
+#[test]
+fn checker_rejects_a_received_arrival_counted_as_local() {
+    let (_sim, mut a, mut b) = pair((0, 0));
+    let x = b.commit_root("https://remote.example/", "Remote");
+    full_exchange(&mut [&mut a, &mut b]);
+    a.check();
+    let relabeled =
+        a.b.connection
+            .execute(
+                "UPDATE visit_events SET device = NULL WHERE visit_id = ?1",
+                [x.to_string()],
+            )
+            .unwrap();
+    assert!(relabeled > 0);
+    let error = a.b.ledger_check().unwrap_err();
+    assert!(error.to_string().contains("arrival device mismatch"));
+}
