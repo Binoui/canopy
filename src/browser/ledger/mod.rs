@@ -23,15 +23,67 @@ use super::{places, Browser, DeviceId, TreeId, VisitId};
 
 /// Proof that the caller is the sync engine. A private field keeps `Pages` and `Views` from
 /// touching the ledger directly.
+#[cfg(feature = "sync")]
+pub(crate) use crate::sync::Pass;
+
+#[cfg(not(feature = "sync"))]
 #[allow(dead_code)]
 pub(crate) struct Pass(());
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "sync")))]
 #[allow(dead_code)]
 impl Pass {
     pub(crate) fn for_test() -> Self {
         Self(())
     }
+}
+
+/// Vault binding observed at startup before consulting the database.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum VaultBinding {
+    Present(DeviceId),
+    Empty,
+    Unavailable,
+}
+
+/// Server's report of this device's own stream head and recent digests.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct OwnStream {
+    pub head: u64,
+    pub digests: Vec<(u64, String)>,
+}
+
+/// Result of the installation binding check.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Binding {
+    Unbound,
+    Ok,
+    Reenroll { rebind: bool, old: DeviceId },
+}
+
+/// Snapshot of `sync_state` relevant to binding and batching.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct BindingState {
+    pub device_id: DeviceId,
+    pub enrolled: bool,
+    pub bound_to: Option<String>,
+    pub next_seq: u64,
+    pub acked_seq: u64,
+}
+
+/// Device directory entry stored in `sync_devices` for UI labels ("On <name>").
+#[allow(dead_code)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SyncDeviceInfo {
+    pub id: DeviceId,
+    pub name: String,
+    pub kind: DeviceKind,
+    pub last_seen_ms: Option<i64>,
+    pub retired: bool,
 }
 
 /// Hybrid logical clock stamp plus the cycle-repair cut bit. Total order: `(ms, n, device, cut)`.
