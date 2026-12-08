@@ -297,19 +297,17 @@ async fn sign_in(
     let lookup = run_blocking(move || store.lookup_signin(&email)).await?;
     let dummy_hash = state.dummy_hash.clone();
 
-    let account_id = run_blocking(move || {
-        match lookup {
-            Some(found) => {
-                if verify_auth_secret(auth_secret.as_bytes(), &found.auth_hash) {
-                    Ok(found.account_id)
-                } else {
-                    Err(ApiError::unauthorized("invalid credentials"))
-                }
-            }
-            None => {
-                let _ = verify_auth_secret(auth_secret.as_bytes(), &dummy_hash);
+    let account_id = run_blocking(move || match lookup {
+        Some(found) => {
+            if verify_auth_secret(auth_secret.as_bytes(), &found.auth_hash) {
+                Ok(found.account_id)
+            } else {
                 Err(ApiError::unauthorized("invalid credentials"))
             }
+        }
+        None => {
+            let _ = verify_auth_secret(auth_secret.as_bytes(), &dummy_hash);
+            Err(ApiError::unauthorized("invalid credentials"))
         }
     })
     .await?;
@@ -694,10 +692,8 @@ async fn put_stream_item(
 
     let store = state.store.clone();
     let account_id = auth.account_id.clone();
-    let outcome = run_blocking(move || {
-        store.put_stream_item(&auth, kind, seq, epoch, digest, &body)
-    })
-    .await?;
+    let outcome =
+        run_blocking(move || store.put_stream_item(&auth, kind, seq, epoch, digest, &body)).await?;
 
     match outcome {
         PutOutcome::Created => {

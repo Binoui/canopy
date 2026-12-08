@@ -102,9 +102,7 @@ fn parse_byte_size(raw: &str) -> Result<u64> {
                 .trim()
                 .parse()
                 .with_context(|| format!("invalid byte size '{raw}'"))?;
-            return value
-                .checked_mul(mult)
-                .context("byte size overflows u64");
+            return value.checked_mul(mult).context("byte size overflows u64");
         }
     }
     bail!("invalid byte size '{raw}'")
@@ -150,8 +148,9 @@ async fn main() -> Result<()> {
         Command::Serve { listen } => {
             tracing_subscriber::fmt()
                 .with_env_filter(
-                    EnvFilter::try_from_default_env()
-                        .unwrap_or_else(|_| EnvFilter::new("canopy_sync_server=info,tower_http=info")),
+                    EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                        EnvFilter::new("canopy_sync_server=info,tower_http=info")
+                    }),
                 )
                 .init();
 

@@ -290,7 +290,11 @@ impl Store {
         .map_err(db_err)
     }
 
-    pub fn finish_signin(&self, account_id: &str, device_id: &DeviceId) -> Result<Session, ApiError> {
+    pub fn finish_signin(
+        &self,
+        account_id: &str,
+        device_id: &DeviceId,
+    ) -> Result<Session, ApiError> {
         let now = now_unix_secs();
         let (token, token_hash) = generate_token()?;
 
@@ -366,24 +370,6 @@ impl Store {
                 token_hash: *token_hash,
             })
         })
-    }
-
-    pub fn is_session_active(&self, token_hash: &[u8; 32]) -> Result<bool, ApiError> {
-        let conn = self.lock();
-        let active: bool = conn
-            .query_row(
-                "SELECT 1
-                 FROM sessions s
-                 JOIN devices d
-                   ON d.account_id = s.account_id AND d.id = s.device_id
-                 WHERE s.token_hash = ?1 AND d.retired_at IS NULL",
-                params![token_hash.as_slice()],
-                |_| Ok(true),
-            )
-            .optional()
-            .map_err(db_err)?
-            .unwrap_or(false);
-        Ok(active)
     }
 
     pub fn rebind_session(
@@ -480,7 +466,15 @@ impl Store {
                 "SELECT email, key_epoch, used_bytes, quota_bytes, recovery_auth_hash IS NOT NULL
                  FROM accounts WHERE id = ?1",
                 params![auth.account_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
             .optional()
             .map_err(db_err)?
@@ -897,8 +891,11 @@ impl Store {
                 params![account_id],
             )
             .map_err(db_err)?;
-            tx.execute("DELETE FROM items WHERE account_id = ?1", params![account_id])
-                .map_err(db_err)?;
+            tx.execute(
+                "DELETE FROM items WHERE account_id = ?1",
+                params![account_id],
+            )
+            .map_err(db_err)?;
             tx.execute(
                 "DELETE FROM sessions WHERE account_id = ?1",
                 params![account_id],

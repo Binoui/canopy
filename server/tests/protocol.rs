@@ -1,0 +1,2399 @@
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::process::Command;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use argon2::{Algorithm, Argon2, Params, Version};
+use canopy_sync_server::config::{
+    Config, ConfigFile, RateLimitConfig, RateLimitRule, ServerHashParams, SignupMode,
+};
+use canopy_sync_server::crypto::ServerSecret;
+use canopy_sync_server::rate_limit::{LimitBucket, RateLimiter};
+use canopy_sync_server::routes::AppState;
+use canopy_sync_server::store::Store;
+use canopy_sync_wire::{
+    AccountView, BatchPlain, Credentials, DeviceHello, DeviceMetaPut, HealthView, KdfInfo,
+    PasswordChange, Prelogin, Rebind, Rebound, RecoveryBegin, RecoveryBegun, RecoveryReset,
+    RecoverySet, Reset, ResetBegin, ResetBegun, ResetRequest, Session, SignIn, SignUp, SignedUp,
+    StreamsPage, HEADER_DIGEST, HEADER_EPOCH, KDF_ALG_ARGON2ID, KIND_BATCH, KIND_SNAPSHOT,
+};
+use chacha20poly1305::{
+    aead::{Aead, KeyInit, Payload},
+    XChaCha20Poly1305, XNonce,
+};
+use data_encoding::BASE64URL_NOPAD;
+use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
+use rusqlite::Connection;
+use sha2::Sha256;
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use ulid::Ulid;
+use url::Url;
+
+type HmacSha256 = Hmac<Sha256>;
+
+const ENVELOPE_VERSION: u8 = 1;
+
+struct TestServer {
+    base_url: String,
+    dir: TempDir,
+    store: Store,
+    shutdown: Option<oneshot::Sender<()>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl TestServer {
+    fn start(configure: impl FnOnce(&mut Config, &mut usize)) -> Self {
+        let dir = TempDir::new().expect("create temp dir");
+        let mut config = Config::from_parts(
+            dir.path().to_path_buf(),
+            ConfigFile {
+                listen: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+                public_url: Url::parse("http://127.0.0.1:0").unwrap(),
+                signup: SignupMode::Open,
+                quota_bytes: 256 * 1024 * 1024,
+                max_body_bytes: 4 * 1024 * 1024,
+                rate_limit: RateLimitConfig {
+                    prelogin_per_ip: RateLimitRule {
+                        capacity: 1000,
+                        window_secs: 60,
+                    },
+                    prelogin_per_email: RateLimitRule {
+                        capacity: 1000,
+                        window_secs: 60,
+                    },
+                    signup_per_ip: RateLimitRule {
+                        capacity: 1000,
+                        window_secs: 60,
+                    },
+                    signup_per_email: RateLimitRule {
+                        capacity: 1000,
+                        window_secs: 60,
+                    },
+                    signin_per_ip: RateLimitRule {
+                        capacity: 1000,
+                        window_secs: 60,
+                    },
+                    signin_per_email: RateLimitRule {
+                        capacity: 1000,
+                        window_secs: 60,
+                    },
+                    reset_per_ip: RateLimitRule {
+                        capacity: 1000,
+                        window_secs: 60,
+                    },
+                    reset_per_email: RateLimitRule {
+                        capacity: 1000,
+                        window_secs: 60,
+                    },
+                },
+            },
+        );
+        config.server_hash = ServerHashParams {
+            m_kib: 256,
+            t: 1,
+            p: 1,
+        };
+
+        let mut page_budget = canopy_sync_server::store::STREAMS_PAGE_BUDGET_BYTES;
+        configure(&mut config, &mut page_budget);
+
+        let store = Store::open(&config.db_path()).expect("open test store");
+        let secret = ServerSecret::load_or_create(&config.secret_path()).expect("create secret");
+        let mut state = AppState::new(config, store.clone(), secret).expect("build app state");
+        state.streams_page_budget_bytes = page_budget;
+
+        let (addr_tx, addr_rx) = oneshot::channel::<SocketAddr>();
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+
+        let handle = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("build tokio runtime");
+            rt.block_on(async move {
+                let listener = TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("bind ephemeral port");
+                let bound = listener.local_addr().expect("local addr");
+                let _ = addr_tx.send(bound);
+                canopy_sync_server::serve(listener, state, async {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+                .expect("serve exited cleanly");
+            });
+        });
+
+        let bound = addr_rx.blocking_recv().expect("receive bound address");
+        Self {
+            base_url: format!("http://{bound}"),
+            dir,
+            store,
+            shutdown: Some(shutdown_tx),
+            handle: Some(handle),
+        }
+    }
+
+    fn start_open() -> Self {
+        Self::start(|_, _| {})
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base_url)
+    }
+
+    fn db_path(&self) -> std::path::PathBuf {
+        self.dir.path().join("sync.sqlite3")
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn http_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build()
+        .into()
+}
+
+fn rand_bytes<const N: usize>() -> [u8; N] {
+    let mut out = [0u8; N];
+    getrandom::fill(&mut out).expect("getrandom");
+    out
+}
+
+fn new_ulid() -> String {
+    Ulid::new().to_string()
+}
+
+fn hkdf_32(ikm: &[u8], info: &[u8]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    Hkdf::<Sha256>::new(None, ikm)
+        .expand(info, &mut out)
+        .expect("hkdf expand");
+    out
+}
+
+fn stretch(password: &str, kdf: &KdfInfo) -> [u8; 32] {
+    let salt = BASE64URL_NOPAD.decode(kdf.salt.as_bytes()).unwrap();
+    let params = Params::new(kdf.m_kib, kdf.t, kdf.p, Some(32)).unwrap();
+    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut out = [0u8; 32];
+    argon
+        .hash_password_into(password.as_bytes(), &salt, &mut out)
+        .unwrap();
+    out
+}
+
+fn split_stretched(stretched: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
+    (
+        hkdf_32(stretched, b"canopy-sync/v1/auth"),
+        hkdf_32(stretched, b"canopy-sync/v1/wrap"),
+    )
+}
+
+fn split_recovery(secret: &[u8; 20]) -> ([u8; 32], [u8; 32]) {
+    (
+        hkdf_32(secret, b"canopy-sync/v1/recovery-auth"),
+        hkdf_32(secret, b"canopy-sync/v1/recovery-wrap"),
+    )
+}
+
+fn push_field(aad: &mut Vec<u8>, bytes: &[u8]) {
+    aad.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+    aad.extend_from_slice(bytes);
+}
+
+fn key_wrap_aad(domain: &[u8], account_id: &[u8; 16], epoch: u32) -> Vec<u8> {
+    let mut aad = Vec::new();
+    push_field(&mut aad, domain);
+    aad.push(ENVELOPE_VERSION);
+    push_field(&mut aad, account_id);
+    aad.extend_from_slice(&epoch.to_be_bytes());
+    aad
+}
+
+fn stream_aad(account_id: &[u8; 16], epoch: u32, device_id: &str, kind: &str, seq: u64) -> Vec<u8> {
+    let dev_bytes = device_id.parse::<Ulid>().unwrap().to_bytes();
+    let mut aad = Vec::new();
+    push_field(&mut aad, b"canopy-sync/v1/stream");
+    aad.push(ENVELOPE_VERSION);
+    push_field(&mut aad, account_id);
+    aad.extend_from_slice(&epoch.to_be_bytes());
+    push_field(&mut aad, &dev_bytes);
+    push_field(&mut aad, kind.as_bytes());
+    aad.extend_from_slice(&seq.to_be_bytes());
+    aad
+}
+
+fn device_meta_aad(account_id: &[u8; 16], device_id: &str) -> Vec<u8> {
+    let dev_bytes = device_id.parse::<Ulid>().unwrap().to_bytes();
+    let mut aad = Vec::new();
+    push_field(&mut aad, b"canopy-sync/v1/device-meta");
+    aad.push(ENVELOPE_VERSION);
+    push_field(&mut aad, account_id);
+    push_field(&mut aad, &dev_bytes);
+    aad
+}
+
+fn aead_seal(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> Vec<u8> {
+    let nonce = rand_bytes::<24>();
+    let cipher = XChaCha20Poly1305::new(key.into());
+    let ct = cipher
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
+        .unwrap();
+    let mut out = Vec::with_capacity(1 + 24 + ct.len());
+    out.push(ENVELOPE_VERSION);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&ct);
+    out
+}
+
+fn aead_open(key: &[u8; 32], aad: &[u8], envelope: &[u8]) -> Vec<u8> {
+    assert_eq!(envelope[0], ENVELOPE_VERSION);
+    let cipher = XChaCha20Poly1305::new(key.into());
+    cipher
+        .decrypt(
+            XNonce::from_slice(&envelope[1..25]),
+            Payload {
+                msg: &envelope[25..],
+                aad,
+            },
+        )
+        .expect("AEAD open must succeed")
+}
+
+fn hmac_digest(digest_key: &[u8; 32], plaintext: &[u8]) -> String {
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(digest_key).unwrap();
+    mac.update(plaintext);
+    BASE64URL_NOPAD.encode(&mac.finalize().into_bytes())
+}
+
+fn seal_batch(
+    account_key: &[u8; 32],
+    account_id: &[u8; 16],
+    epoch: u32,
+    device_id: &str,
+    kind: &str,
+    seq: u64,
+    plaintext: &[u8],
+) -> (Vec<u8>, String) {
+    let stream_key = hkdf_32(account_key, b"canopy-sync/v1/streams");
+    let digest_key = hkdf_32(account_key, b"canopy-sync/v1/digest");
+    let compressed = miniz_oxide::deflate::compress_to_vec(plaintext, 6);
+    let aad = stream_aad(account_id, epoch, device_id, kind, seq);
+    let env = aead_seal(&stream_key, &aad, &compressed);
+    let digest = hmac_digest(&digest_key, plaintext);
+    (env, digest)
+}
+
+fn open_batch(
+    account_key: &[u8; 32],
+    account_id: &[u8; 16],
+    epoch: u32,
+    device_id: &str,
+    kind: &str,
+    seq: u64,
+    envelope: &[u8],
+) -> Vec<u8> {
+    let stream_key = hkdf_32(account_key, b"canopy-sync/v1/streams");
+    let aad = stream_aad(account_id, epoch, device_id, kind, seq);
+    let compressed = aead_open(&stream_key, &aad, envelope);
+    miniz_oxide::inflate::decompress_to_vec(&compressed).unwrap()
+}
+
+fn fast_kdf() -> KdfInfo {
+    KdfInfo {
+        alg: KDF_ALG_ARGON2ID.to_owned(),
+        m_kib: 256,
+        t: 1,
+        p: 1,
+        salt: BASE64URL_NOPAD.encode(&rand_bytes::<16>()),
+    }
+}
+
+struct SignedUpAccount {
+    account_id_bytes: [u8; 16],
+    account_id: String,
+    account_key: [u8; 32],
+    auth_key_b64: String,
+    device_id: String,
+    token: String,
+}
+
+fn sign_up_user(
+    server: &TestServer,
+    agent: &ureq::Agent,
+    email: &str,
+    password: &str,
+    invite: Option<String>,
+) -> SignedUpAccount {
+    let kdf = fast_kdf();
+    let stretched = stretch(password, &kdf);
+    let (auth_key, wrap_key) = split_stretched(&stretched);
+    let account_id_bytes = rand_bytes::<16>();
+    let account_id = BASE64URL_NOPAD.encode(&account_id_bytes);
+    let account_key = rand_bytes::<32>();
+    let wrapped = aead_seal(
+        &wrap_key,
+        &key_wrap_aad(b"canopy-sync/v1/key", &account_id_bytes, 1),
+        &account_key,
+    );
+    let device_id = new_ulid();
+    let auth_key_b64 = BASE64URL_NOPAD.encode(&auth_key);
+
+    let req = SignUp {
+        email: email.to_owned(),
+        kdf,
+        auth_key: auth_key_b64.clone(),
+        wrapped_key: BASE64URL_NOPAD.encode(&wrapped),
+        account_id: account_id.clone(),
+        device_id: device_id.clone(),
+        invite,
+    };
+    let mut resp = agent
+        .post(&server.url("/v1/accounts"))
+        .send_json(&req)
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 201, "sign-up must return 201");
+    let body: SignedUp = resp.body_mut().read_json().unwrap();
+    assert_eq!(body.key_epoch, 1);
+
+    SignedUpAccount {
+        account_id_bytes,
+        account_id,
+        account_key,
+        auth_key_b64,
+        device_id,
+        token: body.token,
+    }
+}
+
+fn sign_in_device(
+    server: &TestServer,
+    agent: &ureq::Agent,
+    email: &str,
+    auth_key_b64: &str,
+    device_id: &str,
+) -> Session {
+    let mut resp = agent
+        .post(&server.url("/v1/sessions"))
+        .send_json(&SignIn {
+            email: email.to_owned(),
+            auth_key: auth_key_b64.to_owned(),
+            device_id: device_id.to_owned(),
+        })
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200, "sign-in must return 200");
+    resp.body_mut().read_json().unwrap()
+}
+
+fn put_item(
+    server: &TestServer,
+    agent: &ureq::Agent,
+    creds: (&str, &str),
+    slot: (&str, u64, u32),
+    digest: &str,
+    body: &[u8],
+) -> u16 {
+    let (token, device_id) = creds;
+    let (kind, seq, epoch) = slot;
+    let path = match kind {
+        KIND_SNAPSHOT => format!("/v1/streams/{device_id}/snapshot/{seq}"),
+        _ => format!("/v1/streams/{device_id}/batches/{seq}"),
+    };
+    agent
+        .put(&server.url(&path))
+        .header("authorization", &format!("Bearer {token}"))
+        .header(HEADER_EPOCH, &epoch.to_string())
+        .header(HEADER_DIGEST, digest)
+        .send(body)
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+fn get_streams(server: &TestServer, agent: &ureq::Agent, token: &str, query: &str) -> StreamsPage {
+    let mut resp = agent
+        .get(&server.url(&format!("/v1/streams{query}")))
+        .header("authorization", &format!("Bearer {token}"))
+        .call()
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    resp.body_mut().read_json().unwrap()
+}
+
+#[test]
+fn health_and_prelogin_fake_salt_are_stable() {
+    let server = TestServer::start_open();
+    let agent = http_agent();
+
+    let mut health = agent.get(&server.url("/v1/health")).call().unwrap();
+    assert_eq!(health.status().as_u16(), 200);
+    let view: HealthView = health.body_mut().read_json().unwrap();
+    assert!(view.ok);
+
+    let mut r1 = agent
+        .post(&server.url("/v1/prelogin"))
+        .send_json(&Prelogin {
+            email: "nobody@example.com".to_owned(),
+        })
+        .unwrap();
+    assert_eq!(r1.status().as_u16(), 200);
+    let k1: KdfInfo = r1.body_mut().read_json().unwrap();
+
+    let mut r2 = agent
+        .post(&server.url("/v1/prelogin"))
+        .send_json(&Prelogin {
+            email: "NOBODY@example.com".to_owned(),
+        })
+        .unwrap();
+    let k2: KdfInfo = r2.body_mut().read_json().unwrap();
+    assert_eq!(k1, k2, "fake salt must be deterministic for unknown emails");
+    assert_eq!(k1.alg, KDF_ALG_ARGON2ID);
+    assert_eq!(
+        BASE64URL_NOPAD.decode(k1.salt.as_bytes()).unwrap().len(),
+        16
+    );
+
+    let mut r3 = agent
+        .post(&server.url("/v1/prelogin"))
+        .send_json(&Prelogin {
+            email: "other@example.com".to_owned(),
+        })
+        .unwrap();
+    let k3: KdfInfo = r3.body_mut().read_json().unwrap();
+    assert_ne!(
+        k1.salt, k3.salt,
+        "different unknown emails get different salts"
+    );
+
+    let real_kdf = fast_kdf();
+    let stretched = stretch("pw", &real_kdf);
+    let (auth_key, wrap_key) = split_stretched(&stretched);
+    let acct_bytes = rand_bytes::<16>();
+    let wrapped = aead_seal(
+        &wrap_key,
+        &key_wrap_aad(b"canopy-sync/v1/key", &acct_bytes, 1),
+        &rand_bytes::<32>(),
+    );
+    let resp = agent
+        .post(&server.url("/v1/accounts"))
+        .send_json(&SignUp {
+            email: "alice@example.com".to_owned(),
+            kdf: real_kdf.clone(),
+            auth_key: BASE64URL_NOPAD.encode(&auth_key),
+            wrapped_key: BASE64URL_NOPAD.encode(&wrapped),
+            account_id: BASE64URL_NOPAD.encode(&acct_bytes),
+            device_id: new_ulid(),
+            invite: None,
+        })
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 201);
+
+    let mut real_pre = agent
+        .post(&server.url("/v1/prelogin"))
+        .send_json(&Prelogin {
+            email: "ALICE@EXAMPLE.COM".to_owned(),
+        })
+        .unwrap();
+    let returned: KdfInfo = real_pre.body_mut().read_json().unwrap();
+    assert_eq!(returned, real_kdf);
+}
+
+#[test]
+fn signup_modes_and_collisions_enforced() {
+    let agent = http_agent();
+
+    let invite_server = TestServer::start(|cfg, _| {
+        cfg.signup = SignupMode::Invite;
+    });
+    let codes = invite_server.store.create_invites(1).unwrap();
+    let code = codes[0].clone();
+
+    let make_signup =
+        |email: &str, account_id: String, device_id: String, invite: Option<String>| {
+            let kdf = fast_kdf();
+            let (auth_key, wrap_key) = split_stretched(&stretch("pw", &kdf));
+            let acct_bytes: [u8; 16] = BASE64URL_NOPAD
+                .decode(account_id.as_bytes())
+                .unwrap()
+                .try_into()
+                .unwrap();
+            let wrapped = aead_seal(
+                &wrap_key,
+                &key_wrap_aad(b"canopy-sync/v1/key", &acct_bytes, 1),
+                &rand_bytes::<32>(),
+            );
+            SignUp {
+                email: email.to_owned(),
+                kdf,
+                auth_key: BASE64URL_NOPAD.encode(&auth_key),
+                wrapped_key: BASE64URL_NOPAD.encode(&wrapped),
+                account_id,
+                device_id,
+                invite,
+            }
+        };
+
+    let acct_id = BASE64URL_NOPAD.encode(&rand_bytes::<16>());
+    let dev1 = new_ulid();
+    let no_invite = agent
+        .post(&invite_server.url("/v1/accounts"))
+        .send_json(make_signup(
+            "alice@example.com",
+            acct_id.clone(),
+            dev1.clone(),
+            None,
+        ))
+        .unwrap();
+    assert_eq!(no_invite.status().as_u16(), 403);
+
+    let bad_invite = agent
+        .post(&invite_server.url("/v1/accounts"))
+        .send_json(make_signup(
+            "alice@example.com",
+            acct_id.clone(),
+            dev1.clone(),
+            Some("wrong-code".to_owned()),
+        ))
+        .unwrap();
+    assert_eq!(bad_invite.status().as_u16(), 403);
+
+    let signup_req = make_signup(
+        "alice@example.com",
+        acct_id.clone(),
+        dev1.clone(),
+        Some(code.clone()),
+    );
+    let alice_auth = signup_req.auth_key.clone();
+    let ok = agent
+        .post(&invite_server.url("/v1/accounts"))
+        .send_json(&signup_req)
+        .unwrap();
+    assert_eq!(ok.status().as_u16(), 201);
+
+    let reused_invite = agent
+        .post(&invite_server.url("/v1/accounts"))
+        .send_json(make_signup(
+            "bob@example.com",
+            BASE64URL_NOPAD.encode(&rand_bytes::<16>()),
+            new_ulid(),
+            Some(code),
+        ))
+        .unwrap();
+    assert_eq!(reused_invite.status().as_u16(), 403);
+
+    let extra_codes = invite_server.store.create_invites(2).unwrap();
+    let acct_clash = agent
+        .post(&invite_server.url("/v1/accounts"))
+        .send_json(make_signup(
+            "bob@example.com",
+            acct_id,
+            new_ulid(),
+            Some(extra_codes[0].clone()),
+        ))
+        .unwrap();
+    assert_eq!(acct_clash.status().as_u16(), 409);
+
+    let email_clash = agent
+        .post(&invite_server.url("/v1/accounts"))
+        .send_json(make_signup(
+            "ALICE@example.com",
+            BASE64URL_NOPAD.encode(&rand_bytes::<16>()),
+            new_ulid(),
+            Some(extra_codes[1].clone()),
+        ))
+        .unwrap();
+    assert_eq!(email_clash.status().as_u16(), 409);
+
+    let reused_dev = agent
+        .post(&invite_server.url("/v1/sessions"))
+        .send_json(&SignIn {
+            email: "alice@example.com".to_owned(),
+            auth_key: alice_auth,
+            device_id: dev1,
+        })
+        .unwrap();
+    assert_eq!(reused_dev.status().as_u16(), 409);
+
+    let closed_server = TestServer::start(|cfg, _| {
+        cfg.signup = SignupMode::Closed;
+    });
+    let closed_code = closed_server
+        .store
+        .create_invites(1)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let closed_resp = agent
+        .post(&closed_server.url("/v1/accounts"))
+        .send_json(make_signup(
+            "charlie@example.com",
+            BASE64URL_NOPAD.encode(&rand_bytes::<16>()),
+            new_ulid(),
+            Some(closed_code),
+        ))
+        .unwrap();
+    assert_eq!(closed_resp.status().as_u16(), 403);
+}
+
+#[test]
+fn upload_idempotence_conflict_gap_epoch_and_body_limit() {
+    let server = TestServer::start(|cfg, _| {
+        cfg.max_body_bytes = 1024;
+    });
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "alice@example.com", "pw", None);
+
+    let plaintext = br#"{"format":1,"rows":[]}"#;
+    let (env1, digest1) = seal_batch(
+        &alice.account_key,
+        &alice.account_id_bytes,
+        1,
+        &alice.device_id,
+        KIND_BATCH,
+        1,
+        plaintext,
+    );
+    let (env1_resend, digest1_resend) = seal_batch(
+        &alice.account_key,
+        &alice.account_id_bytes,
+        1,
+        &alice.device_id,
+        KIND_BATCH,
+        1,
+        plaintext,
+    );
+    assert_ne!(
+        env1, env1_resend,
+        "fresh random nonce produces different ciphertext bytes"
+    );
+    assert_eq!(
+        digest1, digest1_resend,
+        "same plaintext produces equal keyed digest"
+    );
+
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 1, 1),
+            &digest1,
+            &env1
+        ),
+        201
+    );
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 1, 1),
+            &digest1_resend,
+            &env1_resend
+        ),
+        200
+    );
+
+    let (env1_diff, digest1_diff) = seal_batch(
+        &alice.account_key,
+        &alice.account_id_bytes,
+        1,
+        &alice.device_id,
+        KIND_BATCH,
+        1,
+        br#"{"format":1,"rows":[["p:1","title",[1,0],"other"]]}"#,
+    );
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 1, 1),
+            &digest1_diff,
+            &env1_diff
+        ),
+        409
+    );
+
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 3, 1),
+            &digest1,
+            &env1
+        ),
+        412
+    );
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 2, 2),
+            &digest1,
+            &env1
+        ),
+        410
+    );
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &new_ulid()),
+            (KIND_BATCH, 1, 1),
+            &digest1,
+            &env1
+        ),
+        403
+    );
+
+    let oversized = vec![0xAB; 1025];
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 2, 1),
+            &digest1,
+            &oversized
+        ),
+        413
+    );
+
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 0, 1),
+            &digest1,
+            &env1
+        ),
+        400,
+        "seq 0 must be rejected"
+    );
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 2, 1),
+            &digest1,
+            b""
+        ),
+        400,
+        "empty upload body must be rejected"
+    );
+    assert_eq!(
+        agent
+            .put(&server.url(&format!("/v1/streams/{}/batches/2", alice.device_id)))
+            .header("authorization", &format!("Bearer {}", alice.token))
+            .header(HEADER_DIGEST, &digest1)
+            .send(&env1)
+            .unwrap()
+            .status()
+            .as_u16(),
+        400,
+        "missing X-Canopy-Epoch header must be rejected"
+    );
+    assert_eq!(
+        agent
+            .put(&server.url(&format!("/v1/streams/{}/batches/2", alice.device_id)))
+            .header("authorization", &format!("Bearer {}", alice.token))
+            .header(HEADER_EPOCH, "1")
+            .send(&env1)
+            .unwrap()
+            .status()
+            .as_u16(),
+        400,
+        "missing X-Canopy-Digest header must be rejected"
+    );
+
+    let own_page = get_streams(&server, &agent, &alice.token, "?wait=0");
+    assert_eq!(own_page.own.head, 1);
+    assert_eq!(own_page.own.digests, vec![(1, digest1.clone())]);
+
+    let own_after = get_streams(
+        &server,
+        &agent,
+        &alice.token,
+        &format!("?since={}:1&wait=0", alice.device_id),
+    );
+    assert_eq!(own_after.own.head, 1);
+    assert!(own_after.own.digests.is_empty());
+}
+
+#[test]
+fn snapshot_replaces_prior_items_and_paginates() {
+    let server = TestServer::start(|_, page_budget| {
+        *page_budget = 120;
+    });
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "alice@example.com", "pw", None);
+
+    for seq in 1..=3 {
+        let body = vec![seq as u8; 80];
+        let digest = BASE64URL_NOPAD.encode(&[seq as u8; 32]);
+        assert_eq!(
+            put_item(
+                &server,
+                &agent,
+                (&alice.token, &alice.device_id),
+                (KIND_BATCH, seq, 1),
+                &digest,
+                &body
+            ),
+            201
+        );
+    }
+
+    let snap_body = vec![0x44; 90];
+    let snap_digest = BASE64URL_NOPAD.encode(&[0x44; 32]);
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_SNAPSHOT, 4, 1),
+            &snap_digest,
+            &snap_body
+        ),
+        201
+    );
+
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_SNAPSHOT, 4, 1),
+            &snap_digest,
+            &[0x45; 95]
+        ),
+        200
+    );
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 2, 1),
+            &BASE64URL_NOPAD.encode(&[2u8; 32]),
+            &[2u8; 80]
+        ),
+        409
+    );
+
+    let batch5_body = vec![0x55; 90];
+    let batch5_digest = BASE64URL_NOPAD.encode(&[0x55; 32]);
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 5, 1),
+            &batch5_digest,
+            &batch5_body
+        ),
+        201
+    );
+
+    let dev_b = new_ulid();
+    let sess_b = sign_in_device(
+        &server,
+        &agent,
+        "alice@example.com",
+        &alice.auth_key_b64,
+        &dev_b,
+    );
+
+    let page1 = get_streams(&server, &agent, &sess_b.token, "?wait=0");
+    assert_eq!(page1.items.len(), 1);
+    assert_eq!(page1.items[0].seq, 4);
+    assert_eq!(page1.items[0].kind, KIND_SNAPSHOT);
+    assert!(page1.more);
+
+    let page2 = get_streams(
+        &server,
+        &agent,
+        &sess_b.token,
+        &format!("?since={}:4&wait=0", alice.device_id),
+    );
+    assert_eq!(page2.items.len(), 1);
+    assert_eq!(page2.items[0].seq, 5);
+    assert_eq!(page2.items[0].kind, KIND_BATCH);
+    assert!(!page2.more);
+
+    let acct: AccountView = agent
+        .get(&server.url("/v1/account"))
+        .header("authorization", &format!("Bearer {}", sess_b.token))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    assert_eq!(
+        acct.used_bytes, 180,
+        "superseded batches 1..3 must not count toward used_bytes"
+    );
+}
+
+#[test]
+fn long_poll_wakes_within_100ms_of_upload() {
+    let server = TestServer::start_open();
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "alice@example.com", "pw", None);
+
+    let dev_b = new_ulid();
+    let sess_b = sign_in_device(
+        &server,
+        &agent,
+        "alice@example.com",
+        &alice.auth_key_b64,
+        &dev_b,
+    );
+
+    let poll_url = server.url("/v1/streams?wait=10");
+    let token_b = sess_b.token.clone();
+    let started = Arc::new(std::sync::Barrier::new(2));
+    let started_bg = started.clone();
+
+    let poller = std::thread::spawn(move || {
+        let bg_agent = http_agent();
+        started_bg.wait();
+        let mut resp = bg_agent
+            .get(&poll_url)
+            .header("authorization", &format!("Bearer {token_b}"))
+            .call()
+            .unwrap();
+        let finished_at = Instant::now();
+        assert_eq!(resp.status().as_u16(), 200);
+        let page: StreamsPage = resp.body_mut().read_json().unwrap();
+        (page, finished_at)
+    });
+
+    started.wait();
+    std::thread::sleep(Duration::from_millis(80));
+
+    let upload_started = Instant::now();
+    let digest = BASE64URL_NOPAD.encode(&[0x77; 32]);
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 1, 1),
+            &digest,
+            b"wake-payload"
+        ),
+        201
+    );
+
+    let (page, woke_at) = poller.join().unwrap();
+    let wake_latency = woke_at.saturating_duration_since(upload_started);
+    assert!(
+        wake_latency < Duration::from_millis(100),
+        "long poll took {:?}, expected < 100ms",
+        wake_latency
+    );
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].seq, 1);
+    assert_eq!(page.items[0].digest, digest);
+
+    let poll_url_revoke = server.url(&format!("/v1/streams?since={}:1&wait=10", alice.device_id));
+    let token_b_revoke = sess_b.token.clone();
+    let started2 = Arc::new(std::sync::Barrier::new(2));
+    let started2_bg = started2.clone();
+    let poller2 = std::thread::spawn(move || {
+        let bg_agent = http_agent();
+        started2_bg.wait();
+        let resp = bg_agent
+            .get(&poll_url_revoke)
+            .header("authorization", &format!("Bearer {token_b_revoke}"))
+            .call()
+            .unwrap();
+        (resp.status().as_u16(), Instant::now())
+    });
+
+    started2.wait();
+    std::thread::sleep(Duration::from_millis(80));
+    let revoke_started = Instant::now();
+    let del_status = agent
+        .delete(&server.url(&format!("/v1/devices/{dev_b}")))
+        .header("authorization", &format!("Bearer {}", alice.token))
+        .call()
+        .unwrap()
+        .status()
+        .as_u16();
+    assert_eq!(del_status, 204);
+
+    let (revoke_code, revoke_woke) = poller2.join().unwrap();
+    assert_eq!(
+        revoke_code, 401,
+        "long poll must wake with 401 when its device is removed"
+    );
+    assert!(
+        revoke_woke.saturating_duration_since(revoke_started) < Duration::from_millis(100),
+        "long poll revocation wake took {:?}",
+        revoke_woke.saturating_duration_since(revoke_started)
+    );
+}
+
+#[test]
+fn quota_enforced_with_compaction_allowed() {
+    let server = TestServer::start(|cfg, _| {
+        cfg.quota_bytes = 500;
+    });
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "alice@example.com", "pw", None);
+
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 1, 1),
+            &BASE64URL_NOPAD.encode(&[1u8; 32]),
+            &[1u8; 200]
+        ),
+        201
+    );
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 2, 1),
+            &BASE64URL_NOPAD.encode(&[2u8; 32]),
+            &[2u8; 200]
+        ),
+        201
+    );
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 3, 1),
+            &BASE64URL_NOPAD.encode(&[3u8; 32]),
+            &[3u8; 200]
+        ),
+        507
+    );
+
+    server.store.set_quota("alice@example.com", 300).unwrap();
+
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_SNAPSHOT, 3, 1),
+            &BASE64URL_NOPAD.encode(&[3u8; 32]),
+            &[3u8; 350]
+        ),
+        201,
+        "a snapshot that shrinks used_bytes must succeed even when still above quota"
+    );
+
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_SNAPSHOT, 4, 1),
+            &BASE64URL_NOPAD.encode(&[4u8; 32]),
+            &[4u8; 400]
+        ),
+        507,
+        "a snapshot that grows over quota must be rejected"
+    );
+
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_SNAPSHOT, 4, 1),
+            &BASE64URL_NOPAD.encode(&[5u8; 32]),
+            &[5u8; 250]
+        ),
+        201
+    );
+}
+
+#[test]
+fn reset_wipes_items_and_bumps_epoch() {
+    let server = TestServer::start_open();
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "alice@example.com", "pw1", None);
+
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 1, 1),
+            &BASE64URL_NOPAD.encode(&[1u8; 32]),
+            b"old-epoch-item"
+        ),
+        201
+    );
+
+    let code = server.store.create_reset_code("alice@example.com").unwrap();
+    let req_status = agent
+        .post(&server.url("/v1/reset/request"))
+        .send_json(&ResetRequest {
+            email: "alice@example.com".to_owned(),
+        })
+        .unwrap()
+        .status()
+        .as_u16();
+    assert_eq!(req_status, 202);
+
+    let mut begin_resp = agent
+        .post(&server.url("/v1/reset/begin"))
+        .send_json(&ResetBegin {
+            email: "alice@example.com".to_owned(),
+            code: code.clone(),
+        })
+        .unwrap();
+    assert_eq!(begin_resp.status().as_u16(), 200);
+    let begun: ResetBegun = begin_resp.body_mut().read_json().unwrap();
+    assert_eq!(begun.account_id, alice.account_id);
+    assert_eq!(begun.key_epoch, 2);
+
+    let reuse_code = agent
+        .post(&server.url("/v1/reset/begin"))
+        .send_json(&ResetBegin {
+            email: "alice@example.com".to_owned(),
+            code,
+        })
+        .unwrap();
+    assert_eq!(reuse_code.status().as_u16(), 401);
+
+    let new_kdf = fast_kdf();
+    let (new_auth, new_wrap) = split_stretched(&stretch("pw2", &new_kdf));
+    let new_account_key = rand_bytes::<32>();
+    let new_wrapped = aead_seal(
+        &new_wrap,
+        &key_wrap_aad(
+            b"canopy-sync/v1/key",
+            &alice.account_id_bytes,
+            begun.key_epoch,
+        ),
+        &new_account_key,
+    );
+    let dev_b = new_ulid();
+    let reset_req = Reset {
+        reset_token: begun.reset_token,
+        new: Credentials {
+            kdf: new_kdf,
+            auth_key: BASE64URL_NOPAD.encode(&new_auth),
+            wrapped_key: BASE64URL_NOPAD.encode(&new_wrapped),
+        },
+        device_id: dev_b.clone(),
+    };
+    let mut finish_resp = agent
+        .post(&server.url("/v1/reset"))
+        .send_json(&reset_req)
+        .unwrap();
+    assert_eq!(finish_resp.status().as_u16(), 200);
+    let sess_b: Session = finish_resp.body_mut().read_json().unwrap();
+    assert_eq!(sess_b.key_epoch, 2);
+    assert!(!sess_b.has_recovery);
+
+    let reuse_token = agent
+        .post(&server.url("/v1/reset"))
+        .send_json(&reset_req)
+        .unwrap();
+    assert_eq!(reuse_token.status().as_u16(), 401);
+
+    let old_token_check = agent
+        .get(&server.url("/v1/account"))
+        .header("authorization", &format!("Bearer {}", alice.token))
+        .call()
+        .unwrap();
+    assert_eq!(old_token_check.status().as_u16(), 401);
+
+    let acct: AccountView = agent
+        .get(&server.url("/v1/account"))
+        .header("authorization", &format!("Bearer {}", sess_b.token))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    assert_eq!(acct.key_epoch, 2);
+    assert_eq!(acct.used_bytes, 0);
+
+    let streams = get_streams(&server, &agent, &sess_b.token, "?wait=0");
+    assert_eq!(streams.key_epoch, 2);
+    assert!(streams.items.is_empty());
+
+    let digest = BASE64URL_NOPAD.encode(&[9u8; 32]);
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&sess_b.token, &dev_b),
+            (KIND_BATCH, 1, 1),
+            &digest,
+            b"stale"
+        ),
+        410
+    );
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&sess_b.token, &dev_b),
+            (KIND_BATCH, 1, 2),
+            &digest,
+            b"fresh"
+        ),
+        201
+    );
+}
+
+#[test]
+fn rebind_retires_old_device_and_returns_working_token() {
+    let server = TestServer::start_open();
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "alice@example.com", "pw", None);
+
+    let digest1 = BASE64URL_NOPAD.encode(&[1u8; 32]);
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 1, 1),
+            &digest1,
+            b"from-old"
+        ),
+        201
+    );
+
+    let dev_a2 = new_ulid();
+    let meta_a2 = BASE64URL_NOPAD.encode(b"sealed-a2");
+    let mut rebind_resp = agent
+        .post(&server.url("/v1/sessions/rebind"))
+        .header("authorization", &format!("Bearer {}", alice.token))
+        .send_json(&Rebind {
+            device: DeviceHello {
+                id: dev_a2.clone(),
+                meta: meta_a2.clone(),
+            },
+            retire_old: true,
+        })
+        .unwrap();
+    assert_eq!(rebind_resp.status().as_u16(), 200);
+    let rebound: Rebound = rebind_resp.body_mut().read_json().unwrap();
+    assert!(rebound.old_retired);
+
+    let old_token_status = agent
+        .get(&server.url("/v1/account"))
+        .header("authorization", &format!("Bearer {}", alice.token))
+        .call()
+        .unwrap()
+        .status()
+        .as_u16();
+    assert_eq!(old_token_status, 401);
+
+    let acct: AccountView = agent
+        .get(&server.url("/v1/account"))
+        .header("authorization", &format!("Bearer {}", rebound.token))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    assert_eq!(acct.devices.len(), 2);
+    let old_view = acct
+        .devices
+        .iter()
+        .find(|d| d.id == alice.device_id)
+        .unwrap();
+    let new_view = acct.devices.iter().find(|d| d.id == dev_a2).unwrap();
+    assert!(old_view.retired);
+    assert!(!new_view.retired);
+    assert_eq!(new_view.meta, meta_a2);
+
+    let streams = get_streams(&server, &agent, &rebound.token, "?wait=0");
+    assert_eq!(streams.items.len(), 1);
+    assert_eq!(streams.items[0].device, alice.device_id);
+    assert_eq!(streams.items[0].seq, 1);
+
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&rebound.token, &dev_a2),
+            (KIND_BATCH, 1, 1),
+            &BASE64URL_NOPAD.encode(&[2u8; 32]),
+            b"from-a2"
+        ),
+        201
+    );
+
+    let dev_a3 = new_ulid();
+    let mut keep_resp = agent
+        .post(&server.url("/v1/sessions/rebind"))
+        .header("authorization", &format!("Bearer {}", rebound.token))
+        .send_json(&Rebind {
+            device: DeviceHello {
+                id: dev_a3.clone(),
+                meta: BASE64URL_NOPAD.encode(b"sealed-a3"),
+            },
+            retire_old: false,
+        })
+        .unwrap();
+    assert_eq!(keep_resp.status().as_u16(), 200);
+    let rebound2: Rebound = keep_resp.body_mut().read_json().unwrap();
+    assert!(!rebound2.old_retired);
+
+    let acct2: AccountView = agent
+        .get(&server.url("/v1/account"))
+        .header("authorization", &format!("Bearer {}", rebound2.token))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    let a2_view = acct2.devices.iter().find(|d| d.id == dev_a2).unwrap();
+    assert!(!a2_view.retired);
+}
+
+#[test]
+fn retired_device_stream_remains_served_and_accounts_stay_isolated() {
+    let server = TestServer::start_open();
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "alice@example.com", "alice-pw", None);
+    let bob = sign_up_user(&server, &agent, "bob@example.com", "bob-pw", None);
+
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_SNAPSHOT, 1, 1),
+            &BASE64URL_NOPAD.encode(&[0x11; 32]),
+            b"alice-snap-1"
+        ),
+        201
+    );
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 2, 1),
+            &BASE64URL_NOPAD.encode(&[0x12; 32]),
+            b"alice-batch-2"
+        ),
+        201
+    );
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&bob.token, &bob.device_id),
+            (KIND_BATCH, 1, 1),
+            &BASE64URL_NOPAD.encode(&[0x21; 32]),
+            b"bob-batch-1"
+        ),
+        201
+    );
+
+    let signout_status = agent
+        .delete(&server.url("/v1/sessions/current"))
+        .header("authorization", &format!("Bearer {}", alice.token))
+        .call()
+        .unwrap()
+        .status()
+        .as_u16();
+    assert_eq!(signout_status, 204);
+
+    assert_eq!(
+        agent
+            .get(&server.url("/v1/account"))
+            .header("authorization", &format!("Bearer {}", alice.token))
+            .call()
+            .unwrap()
+            .status()
+            .as_u16(),
+        401
+    );
+
+    let alice_dev_b = new_ulid();
+    let sess_b = sign_in_device(
+        &server,
+        &agent,
+        "alice@example.com",
+        &alice.auth_key_b64,
+        &alice_dev_b,
+    );
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&sess_b.token, &alice_dev_b),
+            (KIND_BATCH, 1, 1),
+            &BASE64URL_NOPAD.encode(&[0x13; 32]),
+            b"alice-b-batch-1"
+        ),
+        201
+    );
+
+    let alice_dev_c = new_ulid();
+    let sess_c = sign_in_device(
+        &server,
+        &agent,
+        "alice@example.com",
+        &alice.auth_key_b64,
+        &alice_dev_c,
+    );
+    let del_b = agent
+        .delete(&server.url(&format!("/v1/devices/{alice_dev_b}")))
+        .header("authorization", &format!("Bearer {}", sess_c.token))
+        .call()
+        .unwrap()
+        .status()
+        .as_u16();
+    assert_eq!(del_b, 204);
+    assert_eq!(
+        agent
+            .get(&server.url("/v1/account"))
+            .header("authorization", &format!("Bearer {}", sess_b.token))
+            .call()
+            .unwrap()
+            .status()
+            .as_u16(),
+        401
+    );
+
+    let alice_dev_d = new_ulid();
+    let sess_d = sign_in_device(
+        &server,
+        &agent,
+        "alice@example.com",
+        &alice.auth_key_b64,
+        &alice_dev_d,
+    );
+    let d_streams = get_streams(&server, &agent, &sess_d.token, "?wait=0");
+    assert_eq!(
+        d_streams.items.len(),
+        3,
+        "retired streams A and B stay served"
+    );
+    assert!(d_streams.items.iter().all(|it| it.device != bob.device_id));
+    assert!(
+        d_streams
+            .devices
+            .iter()
+            .find(|d| d.id == alice.device_id)
+            .unwrap()
+            .retired
+    );
+    assert!(
+        d_streams
+            .devices
+            .iter()
+            .find(|d| d.id == alice_dev_b)
+            .unwrap()
+            .retired
+    );
+    assert!(!d_streams.devices.iter().any(|d| d.id == bob.device_id));
+
+    let bob_streams = get_streams(&server, &agent, &bob.token, "?wait=0");
+    assert!(bob_streams.items.is_empty());
+    assert_eq!(bob_streams.devices.len(), 1);
+    assert_eq!(bob_streams.devices[0].id, bob.device_id);
+
+    assert_eq!(
+        agent
+            .delete(&server.url(&format!("/v1/devices/{}", bob.device_id)))
+            .header("authorization", &format!("Bearer {}", sess_d.token))
+            .call()
+            .unwrap()
+            .status()
+            .as_u16(),
+        404
+    );
+    assert_eq!(
+        agent
+            .put(&server.url(&format!("/v1/devices/{}/meta", bob.device_id)))
+            .header("authorization", &format!("Bearer {}", sess_d.token))
+            .send_json(&DeviceMetaPut {
+                meta: BASE64URL_NOPAD.encode(b"hijack"),
+            })
+            .unwrap()
+            .status()
+            .as_u16(),
+        403
+    );
+}
+
+#[test]
+fn rate_limits_enforced_per_ip_and_per_email() {
+    let server = TestServer::start(|cfg, _| {
+        let tight = RateLimitRule {
+            capacity: 2,
+            window_secs: 60,
+        };
+        cfg.rate_limit = RateLimitConfig {
+            prelogin_per_ip: tight,
+            prelogin_per_email: tight,
+            signup_per_ip: tight,
+            signup_per_email: tight,
+            signin_per_ip: tight,
+            signin_per_email: tight,
+            reset_per_ip: tight,
+            reset_per_email: tight,
+        };
+    });
+    let agent = http_agent();
+
+    for i in 0..2 {
+        let resp = agent
+            .post(&server.url("/v1/sessions"))
+            .send_json(&SignIn {
+                email: "alice@example.com".to_owned(),
+                auth_key: BASE64URL_NOPAD.encode(&[i; 32]),
+                device_id: new_ulid(),
+            })
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 401);
+    }
+    let blocked = agent
+        .post(&server.url("/v1/sessions"))
+        .send_json(&SignIn {
+            email: "alice@example.com".to_owned(),
+            auth_key: BASE64URL_NOPAD.encode(&[9; 32]),
+            device_id: new_ulid(),
+        })
+        .unwrap();
+    assert_eq!(blocked.status().as_u16(), 429);
+    assert!(blocked.headers().get("retry-after").is_some());
+
+    for i in 0..2 {
+        let resp = agent
+            .post(&server.url("/v1/accounts"))
+            .send_json(&SignUp {
+                email: format!("u{i}@example.com"),
+                kdf: fast_kdf(),
+                auth_key: BASE64URL_NOPAD.encode(&[i; 32]),
+                wrapped_key: BASE64URL_NOPAD.encode(&[i; 73]),
+                account_id: BASE64URL_NOPAD.encode(&rand_bytes::<16>()),
+                device_id: new_ulid(),
+                invite: None,
+            })
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 201);
+    }
+    let signup_blocked = agent
+        .post(&server.url("/v1/accounts"))
+        .send_json(&SignUp {
+            email: "u3@example.com".to_owned(),
+            kdf: fast_kdf(),
+            auth_key: BASE64URL_NOPAD.encode(&[3; 32]),
+            wrapped_key: BASE64URL_NOPAD.encode(&[3; 73]),
+            account_id: BASE64URL_NOPAD.encode(&rand_bytes::<16>()),
+            device_id: new_ulid(),
+            invite: None,
+        })
+        .unwrap();
+    assert_eq!(signup_blocked.status().as_u16(), 429);
+
+    let limiter = RateLimiter::new(RateLimitConfig {
+        signin_per_ip: RateLimitRule {
+            capacity: 10,
+            window_secs: 60,
+        },
+        signin_per_email: RateLimitRule {
+            capacity: 2,
+            window_secs: 60,
+        },
+        ..RateLimitConfig::default()
+    });
+    let ip1 = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+    let ip2 = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
+    let ip3 = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+    assert!(limiter
+        .check(LimitBucket::SignIn, ip1, Some("target@example.com"))
+        .is_ok());
+    assert!(limiter
+        .check(LimitBucket::SignIn, ip2, Some("target@example.com"))
+        .is_ok());
+    assert!(
+        limiter
+            .check(LimitBucket::SignIn, ip3, Some("target@example.com"))
+            .is_err(),
+        "per-email limit must block even across distinct client IPs"
+    );
+    assert!(
+        limiter
+            .check(LimitBucket::SignIn, ip3, Some("other@example.com"))
+            .is_ok(),
+        "other emails must stay unaffected"
+    );
+}
+
+#[test]
+fn gemini_8_protocol() {
+    let server = TestServer::start_open();
+    let agent = http_agent();
+    let email = "protocol@example.com";
+
+    let pw1 = "initial-password-1";
+    let kdf1 = fast_kdf();
+    let (auth1, wrap1) = split_stretched(&stretch(pw1, &kdf1));
+    let account_id_bytes = rand_bytes::<16>();
+    let account_id = BASE64URL_NOPAD.encode(&account_id_bytes);
+    let account_key1 = rand_bytes::<32>();
+    let wrapped1 = aead_seal(
+        &wrap1,
+        &key_wrap_aad(b"canopy-sync/v1/key", &account_id_bytes, 1),
+        &account_key1,
+    );
+    let dev1 = new_ulid();
+    let mut su_resp = agent
+        .post(&server.url("/v1/accounts"))
+        .send_json(&SignUp {
+            email: email.to_owned(),
+            kdf: kdf1,
+            auth_key: BASE64URL_NOPAD.encode(&auth1),
+            wrapped_key: BASE64URL_NOPAD.encode(&wrapped1),
+            account_id: account_id.clone(),
+            device_id: dev1.clone(),
+            invite: None,
+        })
+        .unwrap();
+    assert_eq!(su_resp.status().as_u16(), 201);
+    let su: SignedUp = su_resp.body_mut().read_json().unwrap();
+    assert_eq!(su.key_epoch, 1);
+
+    let dev_key1 = hkdf_32(&account_key1, b"canopy-sync/v1/devices");
+    let meta1 = aead_seal(
+        &dev_key1,
+        &device_meta_aad(&account_id_bytes, &dev1),
+        b"Desktop 1",
+    );
+    assert_eq!(
+        agent
+            .put(&server.url(&format!("/v1/devices/{dev1}/meta")))
+            .header("authorization", &format!("Bearer {}", su.token))
+            .send_json(&DeviceMetaPut {
+                meta: BASE64URL_NOPAD.encode(&meta1),
+            })
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+
+    let dev2 = new_ulid();
+    let pre2: KdfInfo = agent
+        .post(&server.url("/v1/prelogin"))
+        .send_json(&Prelogin {
+            email: email.to_owned(),
+        })
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    let (auth2, wrap2) = split_stretched(&stretch(pw1, &pre2));
+    let sess2 = sign_in_device(
+        &server,
+        &agent,
+        email,
+        &BASE64URL_NOPAD.encode(&auth2),
+        &dev2,
+    );
+    assert_eq!(sess2.account_id, account_id);
+    assert_eq!(sess2.key_epoch, 1);
+    let unwrapped_key = aead_open(
+        &wrap2,
+        &key_wrap_aad(b"canopy-sync/v1/key", &account_id_bytes, sess2.key_epoch),
+        &BASE64URL_NOPAD
+            .decode(sess2.wrapped_key.as_bytes())
+            .unwrap(),
+    );
+    assert_eq!(unwrapped_key.as_slice(), &account_key1);
+    let dev2_key = hkdf_32(&account_key1, b"canopy-sync/v1/devices");
+    let meta2 = aead_seal(
+        &dev2_key,
+        &device_meta_aad(&account_id_bytes, &dev2),
+        b"Phone 2",
+    );
+    assert_eq!(
+        agent
+            .put(&server.url(&format!("/v1/devices/{dev2}/meta")))
+            .header("authorization", &format!("Bearer {}", sess2.token))
+            .send_json(&DeviceMetaPut {
+                meta: BASE64URL_NOPAD.encode(&meta2),
+            })
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+
+    let pw2 = "rotated-password-2";
+    let kdf2 = fast_kdf();
+    let (new_auth2, new_wrap2) = split_stretched(&stretch(pw2, &kdf2));
+    let rewrapped2 = aead_seal(
+        &new_wrap2,
+        &key_wrap_aad(b"canopy-sync/v1/key", &account_id_bytes, 1),
+        &account_key1,
+    );
+    let pw_change_status = agent
+        .post(&server.url("/v1/password"))
+        .header("authorization", &format!("Bearer {}", su.token))
+        .send_json(&PasswordChange {
+            auth_key: BASE64URL_NOPAD.encode(&auth1),
+            new: Credentials {
+                kdf: kdf2,
+                auth_key: BASE64URL_NOPAD.encode(&new_auth2),
+                wrapped_key: BASE64URL_NOPAD.encode(&rewrapped2),
+            },
+        })
+        .unwrap()
+        .status()
+        .as_u16();
+    assert_eq!(pw_change_status, 204);
+    assert_eq!(
+        agent
+            .get(&server.url("/v1/account"))
+            .header("authorization", &format!("Bearer {}", sess2.token))
+            .call()
+            .unwrap()
+            .status()
+            .as_u16(),
+        200,
+        "password change must keep other sessions active"
+    );
+
+    let recovery_secret = rand_bytes::<20>();
+    let (rec_auth, rec_wrap) = split_recovery(&recovery_secret);
+    let rec_wrapped_key = aead_seal(
+        &rec_wrap,
+        &key_wrap_aad(b"canopy-sync/v1/recovery-key", &account_id_bytes, 1),
+        &account_key1,
+    );
+    assert_eq!(
+        agent
+            .put(&server.url("/v1/recovery"))
+            .header("authorization", &format!("Bearer {}", su.token))
+            .send_json(&RecoverySet {
+                auth_key: BASE64URL_NOPAD.encode(&new_auth2),
+                recovery_auth: BASE64URL_NOPAD.encode(&rec_auth),
+                recovery_wrapped_key: BASE64URL_NOPAD.encode(&rec_wrapped_key),
+            })
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+
+    let (env_before_rec, dig_before_rec) = seal_batch(
+        &account_key1,
+        &account_id_bytes,
+        1,
+        &dev1,
+        KIND_BATCH,
+        1,
+        b"survives-recovery-reset",
+    );
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&su.token, &dev1),
+            (KIND_BATCH, 1, 1),
+            &dig_before_rec,
+            &env_before_rec
+        ),
+        201
+    );
+
+    let pw3 = "recovered-password-3";
+    let dev3 = new_ulid();
+    let pre3: KdfInfo = agent
+        .post(&server.url("/v1/prelogin"))
+        .send_json(&Prelogin {
+            email: email.to_owned(),
+        })
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    let rec_begun: RecoveryBegun = agent
+        .post(&server.url("/v1/recovery/begin"))
+        .send_json(&RecoveryBegin {
+            email: email.to_owned(),
+            recovery_auth: BASE64URL_NOPAD.encode(&rec_auth),
+        })
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    let rec_acct_bytes: [u8; 16] = BASE64URL_NOPAD
+        .decode(rec_begun.account_id.as_bytes())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let recovered_key = aead_open(
+        &rec_wrap,
+        &key_wrap_aad(
+            b"canopy-sync/v1/recovery-key",
+            &rec_acct_bytes,
+            rec_begun.key_epoch,
+        ),
+        &BASE64URL_NOPAD
+            .decode(rec_begun.recovery_wrapped_key.as_bytes())
+            .unwrap(),
+    );
+    assert_eq!(recovered_key.as_slice(), &account_key1);
+
+    let kdf3 = KdfInfo {
+        salt: BASE64URL_NOPAD.encode(&rand_bytes::<16>()),
+        ..pre3
+    };
+    let (auth3, wrap3) = split_stretched(&stretch(pw3, &kdf3));
+    let wrapped3 = aead_seal(
+        &wrap3,
+        &key_wrap_aad(b"canopy-sync/v1/key", &rec_acct_bytes, rec_begun.key_epoch),
+        &recovered_key,
+    );
+
+    assert_eq!(
+        agent
+            .post(&server.url("/v1/reset"))
+            .send_json(&Reset {
+                reset_token: rec_begun.reset_token.clone(),
+                new: Credentials {
+                    kdf: kdf3.clone(),
+                    auth_key: BASE64URL_NOPAD.encode(&auth3),
+                    wrapped_key: BASE64URL_NOPAD.encode(&wrapped3),
+                },
+                device_id: dev3.clone(),
+            })
+            .unwrap()
+            .status()
+            .as_u16(),
+        401,
+        "recovery reset token must be rejected by POST /v1/reset"
+    );
+
+    let mut rec_reset_resp = agent
+        .post(&server.url("/v1/recovery/reset"))
+        .send_json(&RecoveryReset {
+            reset_token: rec_begun.reset_token,
+            new: Credentials {
+                kdf: kdf3,
+                auth_key: BASE64URL_NOPAD.encode(&auth3),
+                wrapped_key: BASE64URL_NOPAD.encode(&wrapped3),
+            },
+            device_id: dev3.clone(),
+        })
+        .unwrap();
+    assert_eq!(rec_reset_resp.status().as_u16(), 200);
+    let sess3: Session = rec_reset_resp.body_mut().read_json().unwrap();
+    assert_eq!(sess3.key_epoch, 1);
+    assert!(!sess3.has_recovery);
+
+    let meta3 = aead_seal(
+        &dev_key1,
+        &device_meta_aad(&rec_acct_bytes, &dev3),
+        b"Recovered Laptop",
+    );
+    assert_eq!(
+        agent
+            .put(&server.url(&format!("/v1/devices/{dev3}/meta")))
+            .header("authorization", &format!("Bearer {}", sess3.token))
+            .send_json(&DeviceMetaPut {
+                meta: BASE64URL_NOPAD.encode(&meta3),
+            })
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+
+    assert_eq!(
+        agent
+            .get(&server.url("/v1/account"))
+            .header("authorization", &format!("Bearer {}", sess2.token))
+            .call()
+            .unwrap()
+            .status()
+            .as_u16(),
+        401,
+        "recovery reset must revoke earlier sessions"
+    );
+    let streams_after_rec = get_streams(&server, &agent, &sess3.token, "?wait=0");
+    assert_eq!(streams_after_rec.items.len(), 1);
+    let decrypted = open_batch(
+        &account_key1,
+        &rec_acct_bytes,
+        1,
+        &dev1,
+        KIND_BATCH,
+        1,
+        &BASE64URL_NOPAD
+            .decode(streams_after_rec.items[0].body.as_bytes())
+            .unwrap(),
+    );
+    assert_eq!(decrypted, b"survives-recovery-reset");
+
+    let pw4 = "wipe-reset-password-4";
+    let dev4 = new_ulid();
+    let pre4: KdfInfo = agent
+        .post(&server.url("/v1/prelogin"))
+        .send_json(&Prelogin {
+            email: email.to_owned(),
+        })
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    assert_eq!(
+        agent
+            .post(&server.url("/v1/reset/request"))
+            .send_json(&ResetRequest {
+                email: email.to_owned(),
+            })
+            .unwrap()
+            .status()
+            .as_u16(),
+        202
+    );
+    let reset_code = server.store.create_reset_code(email).unwrap();
+    let reset_begun: ResetBegun = agent
+        .post(&server.url("/v1/reset/begin"))
+        .send_json(&ResetBegin {
+            email: email.to_owned(),
+            code: reset_code,
+        })
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    assert_eq!(reset_begun.key_epoch, 2);
+
+    let reset_acct_bytes: [u8; 16] = BASE64URL_NOPAD
+        .decode(reset_begun.account_id.as_bytes())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let account_key2 = rand_bytes::<32>();
+    let kdf4 = KdfInfo {
+        salt: BASE64URL_NOPAD.encode(&rand_bytes::<16>()),
+        ..pre4
+    };
+    let (auth4, wrap4) = split_stretched(&stretch(pw4, &kdf4));
+    let wrapped4 = aead_seal(
+        &wrap4,
+        &key_wrap_aad(
+            b"canopy-sync/v1/key",
+            &reset_acct_bytes,
+            reset_begun.key_epoch,
+        ),
+        &account_key2,
+    );
+
+    assert_eq!(
+        agent
+            .post(&server.url("/v1/recovery/reset"))
+            .send_json(&RecoveryReset {
+                reset_token: reset_begun.reset_token.clone(),
+                new: Credentials {
+                    kdf: kdf4.clone(),
+                    auth_key: BASE64URL_NOPAD.encode(&auth4),
+                    wrapped_key: BASE64URL_NOPAD.encode(&wrapped4),
+                },
+                device_id: dev4.clone(),
+            })
+            .unwrap()
+            .status()
+            .as_u16(),
+        401,
+        "wipe reset token must be rejected by POST /v1/recovery/reset"
+    );
+
+    let sess4: Session = agent
+        .post(&server.url("/v1/reset"))
+        .send_json(&Reset {
+            reset_token: reset_begun.reset_token,
+            new: Credentials {
+                kdf: kdf4,
+                auth_key: BASE64URL_NOPAD.encode(&auth4),
+                wrapped_key: BASE64URL_NOPAD.encode(&wrapped4),
+            },
+            device_id: dev4.clone(),
+        })
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    assert_eq!(sess4.key_epoch, 2);
+
+    let dev_key2 = hkdf_32(&account_key2, b"canopy-sync/v1/devices");
+    let meta4 = aead_seal(
+        &dev_key2,
+        &device_meta_aad(&reset_acct_bytes, &dev4),
+        b"Fresh Device 4",
+    );
+    assert_eq!(
+        agent
+            .put(&server.url(&format!("/v1/devices/{dev4}/meta")))
+            .header("authorization", &format!("Bearer {}", sess4.token))
+            .send_json(&DeviceMetaPut {
+                meta: BASE64URL_NOPAD.encode(&meta4),
+            })
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+    let streams_after_wipe = get_streams(&server, &agent, &sess4.token, "?wait=0");
+    assert!(streams_after_wipe.items.is_empty());
+    assert_eq!(streams_after_wipe.key_epoch, 2);
+}
+
+#[test]
+fn operator_visibility_db_dump_has_no_plaintext() {
+    let server = TestServer::start_open();
+    let agent = http_agent();
+
+    let fixture_password = "correct-horse-battery-staple-99";
+    let fixture_url = "https://secret-canopy-tree.example/private-research";
+    let fixture_title = "Confidential Canopy Forest Title";
+    let fixture_device_a = "Robofix Workstation";
+    let fixture_device_b = "Nothing Phone 2";
+
+    let alice = sign_up_user(&server, &agent, "alice@example.com", fixture_password, None);
+    let dev_key = hkdf_32(&alice.account_key, b"canopy-sync/v1/devices");
+    let meta_a = aead_seal(
+        &dev_key,
+        &device_meta_aad(&alice.account_id_bytes, &alice.device_id),
+        fixture_device_a.as_bytes(),
+    );
+    assert_eq!(
+        agent
+            .put(&server.url(&format!("/v1/devices/{}/meta", alice.device_id)))
+            .header("authorization", &format!("Bearer {}", alice.token))
+            .send_json(&DeviceMetaPut {
+                meta: BASE64URL_NOPAD.encode(&meta_a),
+            })
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+
+    let batch = BatchPlain {
+        format: 1,
+        min_reader: 1,
+        device: alice.device_id.clone(),
+        seq: 1,
+        kind: KIND_BATCH.to_owned(),
+        rows: vec![
+            serde_json::json!([
+                "p:01J0000000000000000000000A",
+                "url",
+                [1_700_000_000, 0],
+                fixture_url
+            ]),
+            serde_json::json!([
+                "p:01J0000000000000000000000A",
+                "title",
+                [1_700_000_000, 1],
+                fixture_title
+            ]),
+        ],
+    };
+    let batch_json = serde_json::to_vec(&batch).unwrap();
+    let (envelope, digest) = seal_batch(
+        &alice.account_key,
+        &alice.account_id_bytes,
+        1,
+        &alice.device_id,
+        KIND_BATCH,
+        1,
+        &batch_json,
+    );
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&alice.token, &alice.device_id),
+            (KIND_BATCH, 1, 1),
+            &digest,
+            &envelope
+        ),
+        201
+    );
+
+    let dev_b = new_ulid();
+    let sess_b = sign_in_device(
+        &server,
+        &agent,
+        "alice@example.com",
+        &alice.auth_key_b64,
+        &dev_b,
+    );
+    let meta_b = aead_seal(
+        &dev_key,
+        &device_meta_aad(&alice.account_id_bytes, &dev_b),
+        fixture_device_b.as_bytes(),
+    );
+    assert_eq!(
+        agent
+            .put(&server.url(&format!("/v1/devices/{dev_b}/meta")))
+            .header("authorization", &format!("Bearer {}", sess_b.token))
+            .send_json(&DeviceMetaPut {
+                meta: BASE64URL_NOPAD.encode(&meta_b),
+            })
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+
+    let page = get_streams(&server, &agent, &sess_b.token, "?wait=0");
+    assert_eq!(page.items.len(), 1);
+    let opened_json = open_batch(
+        &alice.account_key,
+        &alice.account_id_bytes,
+        1,
+        &alice.device_id,
+        KIND_BATCH,
+        1,
+        &BASE64URL_NOPAD
+            .decode(page.items[0].body.as_bytes())
+            .unwrap(),
+    );
+    let roundtripped: BatchPlain = serde_json::from_slice(&opened_json).unwrap();
+    assert_eq!(roundtripped, batch);
+
+    server.store.checkpoint_wal().unwrap();
+    let raw_db = std::fs::read(server.db_path()).unwrap();
+
+    let account_key_b64 = BASE64URL_NOPAD.encode(&alice.account_key);
+    let forbidden_needles: Vec<(&str, &[u8])> = vec![
+        ("fixture URL", fixture_url.as_bytes()),
+        ("fixture host", b"secret-canopy-tree"),
+        ("fixture title", fixture_title.as_bytes()),
+        ("device A name", fixture_device_a.as_bytes()),
+        ("device B name", fixture_device_b.as_bytes()),
+        ("password", fixture_password.as_bytes()),
+        ("raw account_key", &alice.account_key),
+        ("base64 account_key", account_key_b64.as_bytes()),
+        ("auth_key", alice.auth_key_b64.as_bytes()),
+        ("bearer token A", alice.token.as_bytes()),
+        ("bearer token B", sess_b.token.as_bytes()),
+    ];
+
+    for (label, needle) in forbidden_needles {
+        assert!(
+            !raw_db.windows(needle.len()).any(|w| w == needle),
+            "server database must not contain {label}"
+        );
+    }
+
+    let conn = Connection::open(server.db_path()).unwrap();
+    let item_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        item_count, 1,
+        "operator DB dump must verify non-empty stored ciphertext"
+    );
+    let device_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM devices", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(device_count, 2);
+}
+
+#[test]
+fn production_argon2id_hash_params_stored() {
+    let server = TestServer::start(|cfg, _| {
+        cfg.server_hash = ServerHashParams::default();
+    });
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "prodhash@example.com", "pw", None);
+
+    let sess = sign_in_device(
+        &server,
+        &agent,
+        "prodhash@example.com",
+        &alice.auth_key_b64,
+        &new_ulid(),
+    );
+    assert_eq!(sess.account_id, alice.account_id);
+
+    let conn = Connection::open(server.db_path()).unwrap();
+    let hash: String = conn
+        .query_row(
+            "SELECT auth_hash FROM accounts WHERE email = 'prodhash@example.com'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        hash.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"),
+        "unexpected PHC hash format: {hash}"
+    );
+}
+
+#[test]
+fn admin_cli_commands_work_end_to_end() {
+    let bin = env!("CARGO_BIN_EXE_canopy-sync-server");
+    let dir = TempDir::new().unwrap();
+    let data_dir = dir.path().to_str().unwrap();
+
+    let init = Command::new(bin)
+        .args([
+            "init",
+            "--data-dir",
+            data_dir,
+            "--listen",
+            "127.0.0.1:0",
+            "--public-url",
+            "https://sync.example.com",
+        ])
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "init failed: {:?}", init);
+    assert!(dir.path().join("config.toml").exists());
+    assert!(dir.path().join("server.secret").exists());
+    assert!(dir.path().join("sync.sqlite3").exists());
+
+    let invite = Command::new(bin)
+        .args(["invite", "--data-dir", data_dir, "--count", "2"])
+        .output()
+        .unwrap();
+    assert!(invite.status.success(), "invite failed: {:?}", invite);
+    let invite_stdout = String::from_utf8(invite.stdout).unwrap();
+    let invite_codes: Vec<&str> = invite_stdout.lines().collect();
+    assert_eq!(invite_codes.len(), 2);
+
+    let store = Store::open(&dir.path().join("sync.sqlite3")).unwrap();
+    let cfg = Config::from_data_dir(dir.path().to_path_buf()).unwrap();
+    assert_eq!(cfg.signup, SignupMode::Invite);
+
+    let kdf = fast_kdf();
+    let (auth_key, wrap_key) = split_stretched(&stretch("cli-pw", &kdf));
+    let acct_bytes = rand_bytes::<16>();
+    let wrapped = aead_seal(
+        &wrap_key,
+        &key_wrap_aad(b"canopy-sync/v1/key", &acct_bytes, 1),
+        &rand_bytes::<32>(),
+    );
+    store
+        .create_account(canopy_sync_server::store::CreateAccountInput {
+            account_id: canopy_sync_server::domain::AccountId::parse(
+                &BASE64URL_NOPAD.encode(&acct_bytes),
+            )
+            .unwrap(),
+            email: canopy_sync_server::domain::Email::parse("cli@example.com").unwrap(),
+            kdf: canopy_sync_server::domain::ValidatedKdf::parse(kdf).unwrap(),
+            auth_hash: canopy_sync_server::crypto::hash_auth_secret(
+                &auth_key,
+                ServerHashParams {
+                    m_kib: 256,
+                    t: 1,
+                    p: 1,
+                },
+            )
+            .unwrap(),
+            wrapped_key: canopy_sync_server::domain::WrappedKeyBytes::parse(
+                &BASE64URL_NOPAD.encode(&wrapped),
+                "wrapped_key",
+            )
+            .unwrap(),
+            device_id: canopy_sync_server::domain::DeviceId::parse(&new_ulid()).unwrap(),
+            invite_hash: Some(canopy_sync_server::crypto::sha256(
+                invite_codes[0].as_bytes(),
+            )),
+            signup_mode: SignupMode::Invite,
+            quota_bytes: cfg.quota_bytes,
+        })
+        .unwrap();
+
+    let set_quota = Command::new(bin)
+        .args([
+            "set-quota",
+            "--data-dir",
+            data_dir,
+            "cli@example.com",
+            "64M",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        set_quota.status.success(),
+        "set-quota failed: {:?}",
+        set_quota
+    );
+
+    let list = Command::new(bin)
+        .args(["list-accounts", "--data-dir", data_dir])
+        .output()
+        .unwrap();
+    assert!(list.status.success());
+    let list_out = String::from_utf8(list.stdout).unwrap();
+    assert!(list_out.contains("cli@example.com"));
+    assert!(list_out.contains(&(64 * 1024 * 1024).to_string()));
+
+    let reset_code = Command::new(bin)
+        .args(["reset-code", "--data-dir", data_dir, "cli@example.com"])
+        .output()
+        .unwrap();
+    assert!(reset_code.status.success());
+    let code_str = String::from_utf8(reset_code.stdout).unwrap();
+    assert!(!code_str.trim().is_empty());
+
+    let delete = Command::new(bin)
+        .args(["delete-account", "--data-dir", data_dir, "cli@example.com"])
+        .output()
+        .unwrap();
+    assert!(delete.status.success());
+
+    let list_after = Command::new(bin)
+        .args(["list-accounts", "--data-dir", data_dir])
+        .output()
+        .unwrap();
+    assert!(list_after.status.success());
+    let after_out = String::from_utf8(list_after.stdout).unwrap();
+    assert!(after_out.contains("No accounts."));
+}

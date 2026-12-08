@@ -11,7 +11,9 @@ use std::net::SocketAddr;
 use anyhow::{Context, Result};
 use tokio::net::TcpListener;
 
-use crate::config::{Config, ConfigFile, SignupMode, CONFIG_FILE_NAME, DB_FILE_NAME, SECRET_FILE_NAME};
+use crate::config::{
+    Config, ConfigFile, SignupMode, CONFIG_FILE_NAME, DB_FILE_NAME, SECRET_FILE_NAME,
+};
 use crate::crypto::ServerSecret;
 use crate::routes::{router, AppState};
 use crate::store::Store;
