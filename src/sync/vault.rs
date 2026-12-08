@@ -95,6 +95,19 @@ fn require_secret(extracted: ExtractedSecret, field: &str) -> Result<Zeroizing<S
     }
 }
 
+struct CountingWriter(usize);
+
+impl Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 impl VaultBlob {
     pub(crate) fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
         ensure!(
@@ -106,26 +119,68 @@ impl VaultBlob {
         ensure!(!self.email.is_empty(), "Vault email cannot be empty");
         ensure!(self.key_epoch >= 1, "Vault key_epoch must be at least 1");
 
+        let version_str = self.version.to_string();
         let server_json = serde_json::to_string(self.server.as_str())?;
         let account_id_json = serde_json::to_string(&self.account_id.to_string())?;
         let email_json = serde_json::to_string(&self.email)?;
+        let epoch_str = self.key_epoch.to_string();
         let device_id_json = serde_json::to_string(&self.device_id.to_string())?;
-        let token_json = Zeroizing::new(serde_json::to_string(self.session_token.expose())?);
-        let key_b64 = Zeroizing::new(BASE64URL_NOPAD.encode(self.account_key.as_bytes()));
 
-        let mut out = Zeroizing::new(Vec::with_capacity(256));
-        write!(
-            out,
-            "{{\"version\":{},\"server\":{},\"account_id\":{},\"email\":{},\"key_epoch\":{},\"device_id\":{},\"session_token\":{},\"account_key\":\"{}\"}}",
-            self.version,
-            server_json,
-            account_id_json,
-            email_json,
-            self.key_epoch,
-            device_id_json,
-            token_json.as_str(),
-            key_b64.as_str(),
-        )?;
+        // Measure the JSON-escaped token first so `out` is allocated at its exact size and never
+        // reallocates an unwiped intermediate copy of the session token.
+        let mut token_len = CountingWriter(0);
+        serde_json::to_writer(&mut token_len, self.session_token.expose())?;
+
+        let mut key_b64 = Zeroizing::new([0u8; 43]);
+        BASE64URL_NOPAD.encode_mut(self.account_key.as_bytes(), &mut *key_b64);
+
+        const PREFIX_VERSION: &[u8] = br#"{"version":"#;
+        const PREFIX_SERVER: &[u8] = br#","server":"#;
+        const PREFIX_ACCOUNT_ID: &[u8] = br#","account_id":"#;
+        const PREFIX_EMAIL: &[u8] = br#","email":"#;
+        const PREFIX_EPOCH: &[u8] = br#","key_epoch":"#;
+        const PREFIX_DEVICE_ID: &[u8] = br#","device_id":"#;
+        const PREFIX_TOKEN: &[u8] = br#","session_token":"#;
+        const PREFIX_KEY: &[u8] = br#","account_key":""#;
+        const SUFFIX: &[u8] = br#""}"#;
+
+        let exact_len = PREFIX_VERSION.len()
+            + version_str.len()
+            + PREFIX_SERVER.len()
+            + server_json.len()
+            + PREFIX_ACCOUNT_ID.len()
+            + account_id_json.len()
+            + PREFIX_EMAIL.len()
+            + email_json.len()
+            + PREFIX_EPOCH.len()
+            + epoch_str.len()
+            + PREFIX_DEVICE_ID.len()
+            + device_id_json.len()
+            + PREFIX_TOKEN.len()
+            + token_len.0
+            + PREFIX_KEY.len()
+            + key_b64.len()
+            + SUFFIX.len();
+
+        let mut out = Zeroizing::new(Vec::with_capacity(exact_len));
+        out.extend_from_slice(PREFIX_VERSION);
+        out.extend_from_slice(version_str.as_bytes());
+        out.extend_from_slice(PREFIX_SERVER);
+        out.extend_from_slice(server_json.as_bytes());
+        out.extend_from_slice(PREFIX_ACCOUNT_ID);
+        out.extend_from_slice(account_id_json.as_bytes());
+        out.extend_from_slice(PREFIX_EMAIL);
+        out.extend_from_slice(email_json.as_bytes());
+        out.extend_from_slice(PREFIX_EPOCH);
+        out.extend_from_slice(epoch_str.as_bytes());
+        out.extend_from_slice(PREFIX_DEVICE_ID);
+        out.extend_from_slice(device_id_json.as_bytes());
+        out.extend_from_slice(PREFIX_TOKEN);
+        serde_json::to_writer(&mut *out, self.session_token.expose())?;
+        out.extend_from_slice(PREFIX_KEY);
+        out.extend_from_slice(&*key_b64);
+        out.extend_from_slice(SUFFIX);
+        debug_assert_eq!(out.len(), exact_len);
         Ok(out)
     }
 
@@ -260,6 +315,34 @@ mod tests {
         let decoded = VaultBlob::decode(&encoded).unwrap();
         assert_eq!(decoded.email, blob.email);
         assert_eq!(decoded.session_token.expose(), blob.session_token.expose());
+    }
+
+    #[test]
+    fn vault_blob_encode_does_not_reallocate() {
+        let token = BASE64URL_NOPAD.encode(&[0x5a; 32]);
+        let blob = VaultBlob {
+            version: VAULT_VERSION,
+            server: Url::parse("https://alfred.tail1234.ts.net").unwrap(),
+            account_id: AccountId::generate().unwrap(),
+            email: "someone@example.com".to_owned(),
+            key_epoch: 1,
+            device_id: DeviceId(Ulid::new()),
+            session_token: SessionToken::new(token).unwrap(),
+            account_key: AccountKey::generate().unwrap(),
+        };
+        let out = blob.encode().unwrap();
+        assert_eq!(
+            out.capacity(),
+            out.len(),
+            "VaultBlob::encode buffer reallocated (len={} cap={})",
+            out.len(),
+            out.capacity()
+        );
+
+        let mut big = blob;
+        big.session_token = SessionToken::new(format!("tok\"\\{}\n", "x".repeat(512))).unwrap();
+        let big_out = big.encode().unwrap();
+        assert_eq!(big_out.capacity(), big_out.len());
     }
 
     #[test]
