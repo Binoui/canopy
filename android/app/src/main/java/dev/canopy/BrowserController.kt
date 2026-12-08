@@ -27,6 +27,7 @@ import uniffi.canopy_android.Islands
 import uniffi.canopy_android.LibraryQuery
 import uniffi.canopy_android.MapRoom
 import uniffi.canopy_android.MobileBrowser
+import uniffi.canopy_android.PageId
 import uniffi.canopy_android.TreeCard
 import uniffi.canopy_android.TreeId
 import uniffi.canopy_android.Update
@@ -60,11 +61,10 @@ internal sealed interface PanelData {
 @MainThread
 internal class BrowserController(application: Application) {
     private sealed interface Message {
-        val attachment: Long
-
-        data class Send(override val attachment: Long, val input: BrowserInput) : Message
-        data class ReadPanel(override val attachment: Long, val generation: Long, val panel: Panel) : Message
-        data class ReadMaps(override val attachment: Long, val room: MapRoom, val tree: TreeId?) : Message
+        data class Send(val attachment: Long, val input: BrowserInput) : Message
+        data class SendGlobal(val input: BrowserInput) : Message
+        data class ReadPanel(val attachment: Long, val generation: Long, val panel: Panel) : Message
+        data class ReadMaps(val attachment: Long, val room: MapRoom, val tree: TreeId?) : Message
     }
 
     private data class ChromeMessage(val attachment: Long, val effect: ChromeEffect)
@@ -75,6 +75,7 @@ internal class BrowserController(application: Application) {
     }.asCoroutineDispatcher()
     private val mailbox = OrderedMailbox<Message>()
     private val chromeEvents = Channel<ChromeMessage>(Channel.UNLIMITED)
+    private val noticesChannel = Channel<String>(Channel.UNLIMITED)
     private val currentFrame = MutableStateFlow<Frame?>(null)
     private val currentPanel = MutableStateFlow<PanelData?>(null)
     private val currentMaps = MutableStateFlow<BrowserMaps?>(null)
@@ -83,6 +84,12 @@ internal class BrowserController(application: Application) {
     private var attachment = 0L
     private var panelGeneration = 0L
     private var host: WebViewHost? = null
+    private val downloads = Downloads(
+        context = application,
+        scope = scope,
+        onSaved = { page, file -> sendGlobal(BrowserInput.Saved(page, file)) },
+        onNotice = { noticesChannel.trySend(it) },
+    )
 
     val pictures = MapPictures(application, scope)
     val maps = currentMaps.asStateFlow()
@@ -90,6 +97,7 @@ internal class BrowserController(application: Application) {
     val panel = currentPanel.asStateFlow()
     val error = currentError.asStateFlow()
     val engine = currentEngine.asStateFlow()
+    val notices = noticesChannel.receiveAsFlow()
     val chrome = chromeEvents.receiveAsFlow().filter { it.attachment == attachment }.map { it.effect }
 
     init {
@@ -101,10 +109,10 @@ internal class BrowserController(application: Application) {
                 return@launch
             }
             mailbox.receiveAll { message ->
-                val owner = message.attachment
                 try {
                     when (message) {
                         is Message.Send -> {
+                            val owner = message.attachment
                             val update = withContext(worker) {
                                 val input = message.input
                                 if (BuildConfig.DEBUG) Log.d(DRIVER_TAG, "Input ${input.replayLine()}")
@@ -114,7 +122,18 @@ internal class BrowserController(application: Application) {
                             }
                             if (owner == attachment) publish(update)
                         }
+                        is Message.SendGlobal -> {
+                            val update = withContext(worker) {
+                                val input = message.input
+                                if (BuildConfig.DEBUG) Log.d(DRIVER_TAG, "Input ${input.replayLine()}")
+                                store.send(input).also {
+                                    if (BuildConfig.DEBUG) Log.d(DRIVER_TAG, "Update ${it.replayLine()}")
+                                }
+                            }
+                            if (host != null) publish(update)
+                        }
                         is Message.ReadMaps -> {
+                            val owner = message.attachment
                             if (owner == attachment) {
                                 val room = message.room
                                 val maps = withContext(worker) {
@@ -124,6 +143,7 @@ internal class BrowserController(application: Application) {
                             }
                         }
                         is Message.ReadPanel -> {
+                            val owner = message.attachment
                             if (owner == attachment && message.generation == panelGeneration) {
                                 val data = withContext(worker) {
                                     when (val request = message.panel) {
@@ -140,7 +160,13 @@ internal class BrowserController(application: Application) {
                     }
                 } catch (error: BrowserException) {
                     if (BuildConfig.DEBUG) Log.d(DRIVER_TAG, "Error ${error.message}")
-                    if (owner == attachment) {
+                    val matchesAttachment = when (message) {
+                        is Message.Send -> message.attachment == attachment
+                        is Message.ReadMaps -> message.attachment == attachment
+                        is Message.ReadPanel -> message.attachment == attachment
+                        is Message.SendGlobal -> host != null
+                    }
+                    if (matchesAttachment) {
                         currentError.value = error.message ?: "Canopy could not complete that action."
                     }
                 }
@@ -148,7 +174,12 @@ internal class BrowserController(application: Application) {
         }
     }
 
-    fun attach(container: FrameLayout, popups: FrameLayout, fullscreen: FullscreenVideo): Long {
+    fun attach(
+        container: FrameLayout,
+        popups: FrameLayout,
+        fullscreen: FullscreenVideo,
+        activityPort: ActivityPort,
+    ): Long {
         detach(attachment)
         val owner = ++attachment
         currentEngine.value = EngineChrome()
@@ -157,6 +188,8 @@ internal class BrowserController(application: Application) {
             popupsLayer = popups,
             pictures = pictures,
             fullscreen = fullscreen,
+            port = activityPort,
+            downloads = downloads,
             onChrome = { chrome ->
                 if (owner == attachment) currentEngine.value = chrome
             },
@@ -197,6 +230,27 @@ internal class BrowserController(application: Application) {
 
     fun send(input: BrowserInput) {
         mailbox.send(Message.Send(attachment, input))
+    }
+
+    fun sendGlobal(input: BrowserInput) {
+        mailbox.send(Message.SendGlobal(input))
+    }
+
+    fun answerPrompt(id: Long, allow: Boolean) {
+        host?.answerPrompt(id, allow)
+    }
+
+    fun downloadImage(page: PageId, url: String) {
+        downloads.start(
+            DownloadOrder(
+                page = page,
+                url = url,
+                userAgent = host?.activeUserAgent().orEmpty(),
+                contentDisposition = null,
+                mimeType = null,
+                contentLength = -1L,
+            ),
+        )
     }
 
     fun back() {
