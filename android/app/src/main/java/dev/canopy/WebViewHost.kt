@@ -1,11 +1,8 @@
 package dev.canopy
 
-import android.content.ActivityNotFoundException
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.net.Uri
 import android.net.http.SslError
 import android.os.Handler
 import android.os.Looper
@@ -32,7 +29,6 @@ import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import java.net.URISyntaxException
 import java.util.IdentityHashMap
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -45,6 +41,7 @@ import uniffi.canopy_android.EngineFailure
 import uniffi.canopy_android.EngineHistory
 import uniffi.canopy_android.NavigationEvent
 import uniffi.canopy_android.Observation
+import uniffi.canopy_android.PopupOpener
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
 import uniffi.canopy_android.ViewKey
@@ -53,11 +50,13 @@ import uniffi.canopy_android.decide
 internal data class EngineChrome(
     val progress: Int = 100,
     val find: FindState? = null,
+    val popup: PopupChrome? = null,
 )
 
 @MainThread
 internal class WebViewHost(
     private val container: FrameLayout,
+    private val popupsLayer: FrameLayout,
     private val pictures: MapPictures,
     private val fullscreen: FullscreenVideo,
     private val onChrome: (EngineChrome) -> Unit = {},
@@ -65,7 +64,18 @@ internal class WebViewHost(
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val views = mutableMapOf<ViewKey, MountedView>()
-    private val popup = PopupTransport(container.context, main, ::outside)
+    private var popupChrome: PopupChrome? = null
+    private val popups = PopupOverlay(
+        layer = popupsLayer,
+        main = main,
+        asPage = { from, url ->
+            views[from.view]?.slot?.emit(BrowserInput.PageAsked(from, url))
+        },
+        publish = { chrome ->
+            popupChrome = chrome
+            publishChrome()
+        },
+    )
     private val find = FindSession()
     private var visible: ViewKey? = null
     private var showing: Showing? = null
@@ -103,6 +113,7 @@ internal class WebViewHost(
                 if (find.open) applyFind(find.close())
                 visible?.let { previous ->
                     fullscreen.hide(previous)
+                    popups.closeFor(previous)
                     views[previous]?.webView?.apply {
                         if (activityVisible) onPause()
                         visibility = View.INVISIBLE
@@ -191,11 +202,13 @@ internal class WebViewHost(
     fun setForeground(foreground: Boolean) {
         activityVisible = foreground
         visible?.let { views[it]?.webView }?.let { if (foreground) it.onResume() else it.onPause() }
+        popups.setForeground(foreground)
     }
 
     fun updateAppearance(dark: Boolean) {
         darkPages = dark
         views.values.forEach { it.webView.updateAppearance(dark) }
+        popups.updateAppearance(dark)
     }
 
     private fun WebView.updateAppearance(dark: Boolean) {
@@ -211,8 +224,19 @@ internal class WebViewHost(
         visible?.let { views[it]?.slot?.back() }
     }
 
+    fun popupBack(): Boolean = popups.back()
+
+    fun closePopup() {
+        popups.close()
+    }
+
+    fun retryPopup() {
+        popups.retry()
+    }
+
     fun close() {
-        popup.close()
+        popups.close()
+        popupChrome = null
         if (find.open) find.close()
         views.keys.toList().forEach(::retire)
         onChrome(EngineChrome())
@@ -229,12 +253,13 @@ internal class WebViewHost(
 
     private fun publishChrome() {
         val progress = visible?.let { views[it]?.progress } ?: 100
-        onChrome(EngineChrome(progress = progress, find = find.state()))
+        onChrome(EngineChrome(progress = progress, find = find.state(), popup = popupChrome))
     }
 
     private fun retire(key: ViewKey) {
         val mounted = views.remove(key) ?: return
         fullscreen.hide(key)
+        popups.closeFor(key)
         mounted.slot.retire()
         if (visible == key) {
             if (find.open) applyFind(find.close(), mounted.webView)
@@ -243,25 +268,6 @@ internal class WebViewHost(
         }
         container.removeView(mounted.webView)
         mounted.webView.destroy()
-    }
-
-    private fun outside(url: String) {
-        try {
-            val parsed = if (url.startsWith("intent:", ignoreCase = true)) {
-                Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
-            } else {
-                Intent(Intent.ACTION_VIEW, Uri.parse(url))
-            }
-            val target = parsed.data ?: return
-            if (decide(target.toString(), true) == Decision.REFUSE) return
-            val intent = Intent(Intent.ACTION_VIEW, target)
-                .addCategory(Intent.CATEGORY_BROWSABLE)
-                .setPackage(parsed.`package`)
-            container.context.startActivity(intent)
-        } catch (_: ActivityNotFoundException) {
-        } catch (_: SecurityException) {
-        } catch (_: URISyntaxException) {
-        }
     }
 
     private inner class MountedView(private val key: ViewKey) {
@@ -495,7 +501,9 @@ internal class WebViewHost(
                         false
                     }
                     Decision.OUTSIDE -> {
-                        outside(url)
+                        launchOutside(container.context, url) { fallback ->
+                            document()?.let { slot.emit(BrowserInput.PageAsked(it, fallback)) }
+                        }
                         true
                     }
                     Decision.REFUSE -> true
@@ -582,9 +590,15 @@ internal class WebViewHost(
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, result: Message): Boolean {
                 if (!isUserGesture) return false
                 val from = document() ?: return false
-                return popup.start(result) { url ->
-                    slot.emit(BrowserInput.PopupTarget(from, url))
+                val hit = webView.hitTestResult
+                val opener = if (isDialog) {
+                    PopupOpener.Script
+                } else when (hit.type) {
+                    WebView.HitTestResult.SRC_ANCHOR_TYPE -> PopupOpener.Link(hit.extra)
+                    WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> PopupOpener.Link(null)
+                    else -> PopupOpener.Script
                 }
+                return popups.open(key, from, opener, darkPages, result)
             }
         }
     }

@@ -1,11 +1,14 @@
 package dev.canopy
 
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -15,6 +18,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -39,6 +43,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import uniffi.canopy_android.Failure
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
@@ -415,6 +420,84 @@ internal fun LoadErrorOverlay(
                 )
                 Button(onClick = onRetry) {
                     Text("Retry")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PopupOverlayChrome(
+    popup: PopupChrome,
+    layer: FrameLayout,
+    onClose: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = colors.surface,
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            Surface(color = colors.surfaceContainerLow) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(
+                        Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Text(
+                            popup.origin,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (popup.title.isNotBlank() && popup.title != popup.origin) {
+                            Text(
+                                popup.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = onClose,
+                        modifier = Modifier.size(48.dp).semantics { contentDescription = "Close popup" },
+                        color = Color.Transparent,
+                        contentColor = colors.onSurface,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("×", style = MaterialTheme.typography.titleLarge)
+                        }
+                    }
+                }
+            }
+            if (popup.progress in 1..99) {
+                LinearProgressIndicator(
+                    progress = { popup.progress / 100f },
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                )
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                AndroidView(
+                    factory = {
+                        (layer.parent as? ViewGroup)?.removeView(layer)
+                        layer
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                popup.failure?.let { failure ->
+                    LoadErrorOverlay(
+                        failure = failure,
+                        onRetry = onRetry,
+                    )
                 }
             }
         }

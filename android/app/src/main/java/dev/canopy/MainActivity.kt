@@ -40,8 +40,13 @@ class MainActivity : ComponentActivity() {
         resolvedDark = isSystemNight(resources.configuration)
         applySystemBars(resolvedDark)
         val pages = FrameLayout(this)
-        attachment = browser.attach(pages, fullscreen)
+        val popups = FrameLayout(this)
+        attachment = browser.attach(pages, popups, fullscreen)
         browser.setPageAppearance(attachment, resolvedDark)
+        extractIncomingUrl(intent, restored = savedInstanceState != null)?.let { url ->
+            setIntent(Intent(Intent.ACTION_MAIN))
+            browser.send(BrowserInput.Incoming(url))
+        }
         ContextCompat.registerReceiver(
             this,
             timezoneReceiver,
@@ -52,9 +57,19 @@ class MainActivity : ComponentActivity() {
             CanopyScreen(
                 browser = browser,
                 pages = pages,
+                popups = popups,
                 applyTheme = ::applyTheme,
                 pinch = { zoomPinch = it },
             )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractIncomingUrl(intent, restored = false)?.let { url ->
+            setIntent(Intent(Intent.ACTION_MAIN))
+            browser.send(BrowserInput.Incoming(url))
         }
     }
 
@@ -77,7 +92,7 @@ class MainActivity : ComponentActivity() {
         (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (!fullscreen.active && zoomPinch?.handle(event) {
+        if (!fullscreen.active && browser.engine.value.popup == null && zoomPinch?.handle(event) {
                 val cancel = MotionEvent.obtain(event)
                 cancel.action = MotionEvent.ACTION_CANCEL
                 try {

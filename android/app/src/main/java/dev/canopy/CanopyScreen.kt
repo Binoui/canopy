@@ -137,8 +137,16 @@ private sealed interface ChromeSheet {
     data object Settings : ChromeSheet
 }
 
+internal enum class PopupBack {
+    None,
+    History,
+    Close,
+}
+
 internal enum class BackAction {
     DismissSheet,
+    PopupBack,
+    ClosePopup,
     CloseFind,
     ReturnToStart,
     ReturnToOpen,
@@ -155,8 +163,11 @@ internal fun decideBack(
     hasShowing: Boolean,
     libraryFromStart: Boolean,
     findOpen: Boolean = false,
+    popup: PopupBack = PopupBack.None,
 ): BackAction = when {
     sheetOpen -> BackAction.DismissSheet
+    popup == PopupBack.History -> BackAction.PopupBack
+    popup == PopupBack.Close -> BackAction.ClosePopup
     moving -> BackAction.None
     findOpen && level == ZoomLevel.Page -> BackAction.CloseFind
     level == ZoomLevel.Islands && forestTab != ForestTab.Open ->
@@ -174,6 +185,7 @@ private data class OpeningPage(val target: PageId, val from: Showing?)
 internal fun CanopyScreen(
     browser: BrowserController,
     pages: FrameLayout,
+    popups: FrameLayout,
     applyTheme: (ThemeMode, Boolean) -> Unit,
     pinch: (PinchZoom?) -> Unit,
 ) {
@@ -309,6 +321,7 @@ internal fun CanopyScreen(
                 }
 
                 val pinchDisabled = sheet != null ||
+                    engine.popup != null ||
                     engine.find != null ||
                     (level == ZoomLevel.Islands && (forestTab != ForestTab.Open || list))
                 val currentGestures = rememberUpdatedState(ZoomGestures(
@@ -384,6 +397,17 @@ internal fun CanopyScreen(
                                     }
                                 }
                             }
+                            ChromeEffect.EnterPage -> {
+                                motion.cancel()
+                                sheet = null
+                                selection = null
+                                openingPage = null
+                                forestTab = ForestTab.Open
+                                libraryFromStart = false
+                                level = ZoomLevel.Page
+                                browser.stopFind()
+                                browser.closePopup()
+                            }
                             ChromeEffect.LaterRefused -> {
                                 snackbar.currentSnackbarData?.dismiss()
                                 launch { snackbar.showSnackbar("The page changed. Link wasn’t saved.") }
@@ -393,6 +417,11 @@ internal fun CanopyScreen(
                     }
                 }
 
+                val popupBack = when {
+                    engine.popup == null -> PopupBack.None
+                    engine.popup?.canGoBack == true -> PopupBack.History
+                    else -> PopupBack.Close
+                }
                 val backAction = decideBack(
                     sheetOpen = sheet != null,
                     moving = moving,
@@ -401,10 +430,13 @@ internal fun CanopyScreen(
                     hasShowing = showing != null,
                     libraryFromStart = libraryFromStart,
                     findOpen = engine.find != null,
+                    popup = popupBack,
                 )
                 BackHandler(enabled = moving || backAction != BackAction.None) {
                     when (backAction) {
                         BackAction.DismissSheet -> dismiss()
+                        BackAction.PopupBack -> browser.popupBack()
+                        BackAction.ClosePopup -> browser.closePopup()
                         BackAction.CloseFind -> browser.stopFind()
                         BackAction.ReturnToStart -> {
                             libraryFromStart = false
@@ -671,14 +703,17 @@ internal fun CanopyScreen(
                         }
                     }
                 }
+                engine.popup?.let { activePopup ->
+                    PopupOverlayChrome(
+                        popup = activePopup,
+                        layer = popups,
+                        onClose = browser::closePopup,
+                        onRetry = browser::retryPopup,
+                    )
+                }
                 when (val openSheet = sheet) {
                     is ChromeSheet.Address -> AddressSheet(openSheet.url, openSheet.newTreeOnly, dismiss) { text, scope ->
                         dismiss()
-                        selection = null
-                        openingPage = null
-                        forestTab = ForestTab.Open
-                        libraryFromStart = false
-                        level = ZoomLevel.Page
                         browser.send(BrowserInput.Address(text, scope))
                     }
                     is ChromeSheet.Link -> LinkSheet(openSheet.offer, browser.pictures, dismiss) {

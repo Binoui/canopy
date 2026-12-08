@@ -119,6 +119,13 @@ internal class ZoomMotion(private val scope: CoroutineScope) {
         }
     }
 
+    fun cancel() {
+        animation?.cancel()
+        animation = null
+        gesture = null
+        scene = null
+    }
+
     private class ZoomDrag(val start: Float, val furthest: Int, var time: Long, var velocity: Float = 0f)
 
     private companion object {
