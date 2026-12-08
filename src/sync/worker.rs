@@ -48,6 +48,12 @@ impl Default for Timings {
 }
 
 pub(super) enum Command {
+    /// The owner read the database after `Event::VaultLoaded`: `revoke` lists the ids signed
+    /// out here that the server has not confirmed. Syncing starts only now, after any of them
+    /// this vault can sign out.
+    Begin {
+        revoke: Vec<DeviceId>,
+    },
     Account(Request),
     Poke,
     Upload(Outgoing),
@@ -98,6 +104,10 @@ pub(super) enum Event {
     },
     /// Signed out or removed: the database unbinds and remembers why.
     Disconnected(Disconnect),
+    /// Sign out began for the session's device; the database keeps it until `Forgotten`.
+    SigningOut,
+    /// The server confirmed this id signed out.
+    Forgotten(DeviceId),
     OwnStream {
         own: OwnStream,
         digest_mismatch: bool,
@@ -240,6 +250,8 @@ struct Pusher {
     puller: Arc<(Mutex<PullerShared>, Condvar)>,
     session: Option<ActiveSession>,
     unlock_target: Option<UnlockTarget>,
+    /// Ids signed out here without the server's confirmation; the next session tells it.
+    forget: Vec<DeviceId>,
     /// The item the owner handed over and the server has not acked. The owner sends nothing
     /// else until it is acked, so a failure never makes it resend. With `retry_at` unset the
     /// item is parked until something changes: Sync now, a quota change, a restart.
@@ -312,6 +324,7 @@ pub(super) fn spawn(
                 puller: puller_shared_for_pusher,
                 session: None,
                 unlock_target: None,
+                forget: Vec::new(),
                 retry_upload: None,
                 retry_at: None,
                 signing_out: None,
@@ -406,10 +419,6 @@ impl Pusher {
                             bound_to: Some(bound_to),
                         });
                         self.emit_status(State::Working, None);
-                        self.refresh_account_info();
-                        if self.session.is_some() {
-                            self.publish_puller_session(true);
-                        }
                     }
                     Err(err) => {
                         self.emit(Event::VaultLoaded {
@@ -536,6 +545,7 @@ impl Pusher {
                 }
                 return false;
             }
+            Command::Begin { revoke } => self.begin(revoke),
             Command::Account(req) => self.handle_request(req),
             Command::Poke => {
                 if self.session.is_some() {
@@ -631,6 +641,44 @@ impl Pusher {
         true
     }
 
+    fn begin(&mut self, revoke: Vec<DeviceId>) {
+        self.forget = revoke;
+        let Some(me) = self.session.as_ref().map(|s| s.blob.device_id) else {
+            return;
+        };
+        if self.forget.contains(&me) {
+            self.forget.retain(|d| *d != me);
+            self.revoke();
+            return;
+        }
+        self.refresh_account_info();
+        if self.session.is_some() {
+            self.publish_puller_session(true);
+            self.forget_signed_out();
+        }
+    }
+
+    /// Tells the server, through this session, to forget the ids signed out here without its
+    /// confirmation. A failure keeps them for Sync now or the next start.
+    fn forget_signed_out(&mut self) {
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        let mut kept = Vec::new();
+        for device in std::mem::take(&mut self.forget) {
+            match session
+                .client
+                .delete_device(session.blob.session_token.expose(), device)
+            {
+                Ok(()) | Err(ClientError::Rejected { status: 404, .. }) => {
+                    self.emit(Event::Forgotten(device));
+                }
+                Err(_) => kept.push(device),
+            }
+        }
+        self.forget = kept;
+    }
+
     fn handle_request(&mut self, req: Request) {
         match req {
             Request::SignUp {
@@ -698,6 +746,7 @@ impl Pusher {
                     }
                     self.emit(Event::DebounceReady);
                     self.refresh_account_info();
+                    self.forget_signed_out();
                     let (lock, cvar) = &*self.puller;
                     if let Ok(mut guard) = lock.lock() {
                         guard.immediate_pull = true;
@@ -1128,13 +1177,24 @@ impl Pusher {
         });
         self.publish_puller_session(true);
         self.emit_status(State::Working, None);
+        self.forget_signed_out();
     }
 
     fn handle_sign_out(&mut self) {
         if self.session.is_none() {
-            self.finish_sign_out();
+            match self.unlock_target.take().and_then(|t| t.resume) {
+                // The keyring-unavailable prompt: no token to revoke with. This device stops
+                // here and the server hears of it later.
+                Some(device) => {
+                    self.forget.push(device);
+                    self.emit(Event::Disconnected(Disconnect::SignOutPending));
+                    self.emit_status(State::Off, Some(Notice::SignedOutLocally));
+                }
+                None => self.finish_sign_out(),
+            }
             return;
         }
+        self.emit(Event::SigningOut);
         self.signing_out = Some(SigningOut::Flushing {
             until: Instant::now() + self.timings.sign_out_flush,
         });
@@ -1152,6 +1212,7 @@ impl Pusher {
         };
         match session.client.sign_out(session.blob.session_token.expose()) {
             Ok(()) | Err(ClientError::Unauthorized(_) | ClientError::StaleEpoch(_)) => {
+                self.emit(Event::Forgotten(session.blob.device_id));
                 self.finish_sign_out();
             }
             Err(err) => {

@@ -2133,6 +2133,7 @@ fn sync_status_value(status: &crate::sync::Status) -> Value {
     });
     let notice = status.notice.as_ref().map(|n| match n {
         Notice::SignedOut => json!({ "kind": "signed_out", "text": "Signed out of sync. Your local trees are kept." }),
+        Notice::SignedOutLocally => json!({ "kind": "signed_out_locally", "text": "Signed out on this device. The server still lists it: Canopy tells the server at your next sign-in, or retries when the system keyring is available. Your local trees are kept." }),
         Notice::NewDevice { .. } => json!({ "kind": "new_device", "text": "This copy of Canopy now syncs as a new device." }),
         Notice::PasswordChanged => json!({ "kind": "password_changed", "text": "Sync password changed." }),
         Notice::RecoveryKey(_) => json!({ "kind": "recovery_key", "text": "Recovery key created." }),

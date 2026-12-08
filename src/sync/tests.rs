@@ -1253,6 +1253,17 @@ fn restore_keeps_a_tree_closed_after_the_backup() {
     );
 }
 
+fn retired_on_server(server: &TestServer, device: super::DeviceId) -> bool {
+    rusqlite::Connection::open(server._dir.path().join("sync.sqlite3"))
+        .unwrap()
+        .query_row(
+            "SELECT retired_at IS NOT NULL FROM devices WHERE id = ?1",
+            [device.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
 /// A device removed elsewhere still says Removed after a restart, until the person signs in.
 #[test]
 fn removed_survives_restart() {
@@ -1296,4 +1307,134 @@ fn removed_survives_restart() {
         State::Removed,
         "signing in again ends Removed"
     );
+}
+
+/// A sign-out whose revoke could not reach the server is finished at the next start, before
+/// anything else syncs.
+#[test]
+fn pending_sign_out_survives_restart() {
+    let mut server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("restart");
+    let mut a = Profile::open(dir.clone(), "Offline");
+    review_sign_up(&mut a, &server, "reopen@example.com");
+    let device = a.browser.ledger_device_id().unwrap();
+    server.stop();
+    a.sync.request(Request::SignOut);
+    wait_until(
+        &mut [&mut a],
+        Duration::from_secs(8),
+        |ps| matches!(&ps[0].sync.status().state, State::Failed { message } if message.contains("Could not sign out")),
+    );
+    drop(a);
+    let server = server.restart(SignupMode::Open);
+    let mut a = Profile::open(dir, "Offline");
+    pump_for(&mut a, Duration::from_secs(4));
+    let state = a.sync.status().state;
+    eprintln!("Restart after pending revoke: {state:?}");
+    assert_eq!(state, State::Off);
+    assert!(
+        retired_on_server(&server, device),
+        "the server was told at the next start"
+    );
+}
+
+/// Sign out from the keyring-unavailable password prompt disconnects this device and says the
+/// server is not told yet; the next sign-in tells it.
+#[test]
+fn sign_out_without_keyring_tells_the_server_at_next_sign_in() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("nk-out");
+    let open = |dir: &std::path::Path| {
+        Profile::open_with(dir, "No keyring", Box::new(NoKeyring), here(dir))
+    };
+    let mut a = open(&dir);
+    review_sign_up(&mut a, &server, "nk-out@example.com");
+    let device = a.browser.ledger_device_id().unwrap();
+    drop(a);
+    let mut a = open(&dir);
+    wait_until(&mut [&mut a], Duration::from_secs(5), |ps| {
+        ps[0].sync.status().state
+            == State::NeedsPassword {
+                reason: PasswordReason::KeyringUnavailable,
+            }
+    });
+    a.sync.request(Request::SignOut);
+    wait_until(&mut [&mut a], Duration::from_secs(5), |ps| {
+        ps[0].sync.status().state == State::Off
+    });
+    let status = a.sync.status();
+    eprintln!("Sign out from the password prompt: {status:?}");
+    assert_eq!(status.notice, Some(Notice::SignedOutLocally));
+    assert!(
+        !retired_on_server(&server, device),
+        "no server sign-out happened"
+    );
+    drop(a);
+    let mut a = open(&dir);
+    pump_for(&mut a, Duration::from_secs(1));
+    assert_eq!(
+        (a.sync.status().state, a.sync.status().notice),
+        (State::Off, Some(Notice::SignedOutLocally)),
+        "the pending sign-out is remembered"
+    );
+    a.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "nk-out@example.com".to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    wait_until(&mut [&mut a], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    pump_for(&mut a, Duration::from_millis(500));
+    assert_ne!(a.browser.ledger_device_id().unwrap(), device);
+    assert!(
+        retired_on_server(&server, device),
+        "the next sign-in told the server"
+    );
+}
+
+/// A sign-out still waiting for the server when the keyring disappears: the next start
+/// disconnects here rather than asking for the password, and the next sign-in tells the server.
+#[test]
+fn pending_sign_out_without_its_keyring_finishes_locally() {
+    let mut server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("lost-keyring");
+    let mut a = Profile::open(dir.clone(), "Lost keyring");
+    review_sign_up(&mut a, &server, "lost-keyring@example.com");
+    let device = a.browser.ledger_device_id().unwrap();
+    server.stop();
+    a.sync.request(Request::SignOut);
+    wait_until(
+        &mut [&mut a],
+        Duration::from_secs(8),
+        |ps| matches!(&ps[0].sync.status().state, State::Failed { message } if message.contains("Could not sign out")),
+    );
+    drop(a);
+    let server = server.restart(SignupMode::Open);
+    let mut a = Profile::open_with(&dir, "Lost keyring", Box::new(NoKeyring), here(&dir));
+    pump_for(&mut a, Duration::from_secs(1));
+    let status = a.sync.status();
+    eprintln!("Pending sign-out, keyring gone: {status:?}");
+    assert_eq!(
+        (status.state, status.notice),
+        (State::Off, Some(Notice::SignedOutLocally))
+    );
+    a.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "lost-keyring@example.com".to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    wait_until(&mut [&mut a], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    pump_for(&mut a, Duration::from_millis(300));
+    assert!(retired_on_server(&server, device));
+    assert!(a
+        .browser
+        .ledger_revoke_pending(&super::Pass::for_test())
+        .unwrap()
+        .is_empty());
 }

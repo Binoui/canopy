@@ -53,6 +53,8 @@ pub(crate) enum VaultBinding {
 pub(crate) enum Disconnect {
     SignedOut,
     Removed,
+    /// Signed out here; the server still lists the device (`sync_revoke`).
+    SignOutPending,
 }
 
 impl Disconnect {
@@ -60,6 +62,7 @@ impl Disconnect {
         match self {
             Self::SignedOut => "signed_out",
             Self::Removed => "removed",
+            Self::SignOutPending => "sign_out_pending",
         }
     }
 
@@ -67,6 +70,7 @@ impl Disconnect {
         match raw {
             "signed_out" => Ok(Self::SignedOut),
             "removed" => Ok(Self::Removed),
+            "sign_out_pending" => Ok(Self::SignOutPending),
             other => anyhow::bail!("Unknown sync_state.disconnect: {other}"),
         }
     }
@@ -967,6 +971,7 @@ CREATE TABLE sync_outbox (
     body BLOB NOT NULL
 );
 CREATE TABLE sync_cursors (device_id TEXT PRIMARY KEY, seq INTEGER NOT NULL);
+CREATE TABLE sync_revoke (device_id TEXT PRIMARY KEY);
 CREATE TABLE sync_devices (
     device_id TEXT PRIMARY KEY,
     name      TEXT NOT NULL,
@@ -1082,6 +1087,7 @@ pub(super) fn drop_for_legacy_18(c: &Connection) -> Result<()> {
          DROP TABLE IF EXISTS sync_ledger;
          DROP TABLE IF EXISTS sync_outbox;
          DROP TABLE IF EXISTS sync_cursors;
+         DROP TABLE IF EXISTS sync_revoke;
          DROP TABLE IF EXISTS sync_devices;
          DROP TABLE IF EXISTS sync_held;",
     )?;
@@ -2146,7 +2152,8 @@ impl Browser {
     /// empty vault now reads as signed out rather than as a copy, and the next sign-in enrolls
     /// like a first one. The trees the old id held are claimed by the provisional id, so tabs
     /// stay tabs, and that first enrollment rewrites those claims to the enrolled id.
-    /// `why` is kept in `sync_state.disconnect` until `ledger_clear_disconnect`.
+    /// `why` is kept in `sync_state.disconnect` until `ledger_clear_disconnect`. Signed out
+    /// without telling the server (`SignOutPending`), the enrolled id joins `sync_revoke`.
     pub(crate) fn ledger_unbind(&mut self, pass: &Pass, why: Disconnect) -> Result<()> {
         self.ledger_unbind_at(pass, why, super::now_ms()?)
     }
@@ -2169,6 +2176,12 @@ impl Browser {
             "UPDATE sync_state SET disconnect = ?1 WHERE singleton = 1",
             [why.as_str()],
         )?;
+        if enrolled && why == Disconnect::SignOutPending {
+            tx.execute(
+                "INSERT OR IGNORE INTO sync_revoke(device_id) VALUES (?1)",
+                [&old_raw],
+            )?;
+        }
         if !enrolled {
             tx.commit()?;
             return Ok(());
@@ -2190,6 +2203,37 @@ impl Browser {
         succeed(&tx, &old_raw, u64::try_from(acked_seq)?, wall_ms)?;
         project::project(&tx, &HashMap::new())?;
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Sign out started: the enrolled id stays in `sync_revoke` until the server confirms, so
+    /// a restart finishes it.
+    pub(crate) fn ledger_sign_out_started(&mut self, _: &Pass) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR IGNORE INTO sync_revoke(device_id)
+             SELECT device_id FROM sync_state WHERE singleton = 1 AND enrolled = 1",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// Device ids signed out here that the server has not yet confirmed forgetting.
+    pub(crate) fn ledger_revoke_pending(&self, _: &Pass) -> Result<Vec<DeviceId>> {
+        let mut stmt = self
+            .connection
+            .prepare("SELECT device_id FROM sync_revoke ORDER BY device_id")?;
+        let raw: Vec<String> = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        raw.iter().map(|d| Ok(d.parse()?)).collect()
+    }
+
+    /// The server confirmed `device` signed out.
+    pub(crate) fn ledger_forgotten(&mut self, _: &Pass, device: DeviceId) -> Result<()> {
+        self.connection.execute(
+            "DELETE FROM sync_revoke WHERE device_id = ?1",
+            [device.to_string()],
+        )?;
         Ok(())
     }
 

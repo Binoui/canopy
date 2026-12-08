@@ -221,6 +221,9 @@ pub enum Notice {
     RecoveryKey(Secret),
     PasswordChanged,
     SignedOut,
+    /// Signed out here without telling the server, which still lists this device until the next
+    /// sign-in or start that can tell it.
+    SignedOutLocally,
     ClockSkew {
         device: DeviceId,
     },
@@ -259,6 +262,8 @@ struct PumpState {
     installation: Option<Installation>,
     /// `sync_state.disconnect` as last read or written.
     disconnect: Option<Disconnect>,
+    /// `sync_revoke`: ids signed out here the server has not confirmed.
+    revoke: Vec<DeviceId>,
     /// The person asked to sign in or up: the next pump forgets why sync stopped.
     acted: bool,
     in_flight: Option<u64>,
@@ -295,6 +300,7 @@ impl Default for PumpState {
         Self {
             installation: None,
             disconnect: None,
+            revoke: Vec::new(),
             acted: false,
             in_flight: None,
             last_worker_status: Status::default(),
@@ -380,10 +386,16 @@ impl Sync {
         while let Ok(event) = self.from_worker.try_recv() {
             match event {
                 worker::Event::VaultLoaded { vault, bound_to } => {
-                    match browser.ledger_binding_state(&pass) {
-                        Ok(binding) => st.disconnect = binding.disconnect,
+                    match begin(browser, &pass, vault) {
+                        Ok((disconnect, revoke)) => {
+                            st.disconnect = disconnect;
+                            st.revoke = revoke;
+                        }
                         Err(err) => st.apply_error = Some(err.to_string()),
                     }
+                    let _ = self.to_worker.send(worker::Command::Begin {
+                        revoke: st.revoke.clone(),
+                    });
                     st.vault = vault;
                     st.vault_bound_to = bound_to;
                     st.vault_loaded = true;
@@ -472,10 +484,26 @@ impl Sync {
                     st.paused.clear();
                     st.apply_error = browser
                         .ledger_unbind(&pass, why)
+                        .and_then(|()| browser.ledger_revoke_pending(&pass))
+                        .map(|revoke| st.revoke = revoke)
                         .err()
                         .map(|e| e.to_string());
                     st.disconnect = Some(why);
                     st.acted = false;
+                }
+                worker::Event::SigningOut => {
+                    st.apply_error = browser
+                        .ledger_sign_out_started(&pass)
+                        .and_then(|()| browser.ledger_revoke_pending(&pass))
+                        .map(|revoke| st.revoke = revoke)
+                        .err()
+                        .map(|e| e.to_string());
+                }
+                worker::Event::Forgotten(device) => {
+                    st.revoke.retain(|d| *d != device);
+                    if let Err(err) = browser.ledger_forgotten(&pass, device) {
+                        st.apply_error = Some(err.to_string());
+                    }
                 }
                 worker::Event::Acked {
                     seq,
@@ -611,7 +639,7 @@ impl Sync {
                     if let (VaultBinding::Present(device), Some(bound_to)) =
                         (st.vault, st.vault_bound_to.clone())
                     {
-                        if st.reenrolling {
+                        if st.reenrolling || st.revoke.contains(&device) {
                         } else if let Some(head) = st.own.as_ref().map(|own| own.head) {
                             if head == 0 && !st.digest_mismatch {
                                 match browser.ledger_bind_succeeding(
@@ -760,8 +788,14 @@ impl Sync {
         }
 
         let mut status = st.last_worker_status.clone();
-        if status.state == State::Off && st.disconnect == Some(Disconnect::Removed) {
-            status.state = State::Removed;
+        if status.state == State::Off {
+            match st.disconnect {
+                Some(Disconnect::Removed) => status.state = State::Removed,
+                Some(Disconnect::SignOutPending) if status.notice.is_none() => {
+                    status.notice = Some(Notice::SignedOutLocally);
+                }
+                _ => {}
+            }
         }
         if let State::Offline { since_ms, .. } = status.state {
             status.state = State::Offline { since_ms, pending };
@@ -818,6 +852,25 @@ impl Drop for Sync {
             let _ = handles.pusher.join();
         }
     }
+}
+
+/// Reads why sync stopped and the ids still to sign out at start. A sign-out this vault cannot
+/// finish (its keyring is gone or holds another device) disconnects the database here and now.
+fn begin(
+    browser: &mut Browser,
+    pass: &Pass,
+    vault: VaultBinding,
+) -> anyhow::Result<(Option<Disconnect>, Vec<DeviceId>)> {
+    let binding = browser.ledger_binding_state(pass)?;
+    let revoke = browser.ledger_revoke_pending(pass)?;
+    if binding.enrolled
+        && revoke.contains(&binding.device_id)
+        && vault != VaultBinding::Present(binding.device_id)
+    {
+        browser.ledger_unbind(pass, Disconnect::SignOutPending)?;
+        return Ok((Some(Disconnect::SignOutPending), revoke));
+    }
+    Ok((binding.disconnect, revoke))
 }
 
 fn merge_applied(dst: &mut Applied, src: Applied) -> bool {
