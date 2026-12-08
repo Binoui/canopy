@@ -1173,14 +1173,14 @@ fn write_local(
 }
 
 /// Merges one remote assertion into its register and raises the clock to its stamp. A remote
-/// winner is not this device's to send, so it leaves the pending set. Adds the page to
-/// `repaired` when the assertion is a cycle repair that now wins.
+/// winner is not this device's to send, so it leaves the pending set. Returns whether the
+/// assertion won, and adds the page to `repaired` when it is a cycle repair that won.
 fn merge_assertion(
     tx: &Transaction<'_>,
     clock: &mut Hlc,
     a: &Assertion,
     repaired: &mut HashSet<VisitId>,
-) -> Result<()> {
+) -> Result<bool> {
     clock.observe(a.stamp);
     let entity = a.entity.encode();
     let current = tx
@@ -1210,7 +1210,8 @@ fn merge_assertion(
             })
         })
         .transpose()?;
-    if let Some(winner) = merge::merge_row(current.as_ref(), a) {
+    let won = merge::merge_row(current.as_ref(), a);
+    if let Some(winner) = &won {
         tx.prepare_cached(
             "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)
@@ -1231,7 +1232,7 @@ fn merge_assertion(
             repaired.insert(*page);
         }
     }
-    Ok(())
+    Ok(won.is_some())
 }
 
 #[allow(dead_code)]
@@ -1483,9 +1484,9 @@ impl Browser {
     /// Each item continues its stream from `sync_cursors`. A gap, a newer reader, or a stamp
     /// more than `MAX_AHEAD_MS` past `now_ms` stops that stream at the item: its later items
     /// wait for the next apply and the other streams go on. Every merged stamp raises the
-    /// clock. The projection then writes the tables and `forest_on` validates them, and any
-    /// broken invariant rolls the whole apply back, cursors included. Re-applying an item
-    /// changes nothing.
+    /// clock. When a merged row won, the projection then writes the tables and `forest_on`
+    /// validates them, and any broken invariant rolls the whole apply back, cursors included.
+    /// Re-applying an item writes nothing.
     pub(crate) fn ledger_apply_at(
         &mut self,
         _: &Pass,
@@ -1498,8 +1499,10 @@ impl Browser {
         let me = places::device_id_on(&tx)?;
         let mut cursors: HashMap<DeviceId, u64> = read_cursors(&tx)?.into_iter().collect();
         let mut clock = read_clock(&tx)?;
+        let read = clock.state();
         let mut held = HashMap::new();
         let mut repaired = HashSet::new();
+        let mut won = false;
         for item in incoming {
             if item.device == me || held.contains_key(&item.device) {
                 continue;
@@ -1533,7 +1536,7 @@ impl Browser {
                 continue;
             }
             for assertion in &item.assertions {
-                merge_assertion(&tx, &mut clock, assertion, &mut repaired)?;
+                won |= merge_assertion(&tx, &mut clock, assertion, &mut repaired)?;
             }
             cursors.insert(item.device, item.seq);
             tx.execute(
@@ -1542,8 +1545,15 @@ impl Browser {
                 params![item.device.to_string(), i64::try_from(item.seq)?],
             )?;
         }
-        write_clock(&tx, &clock)?;
-        let applied = Applied::from_projection(project::project(&tx, &repaired)?, held);
+        if clock.state() != read {
+            write_clock(&tx, &clock)?;
+        }
+        let projected = if won {
+            project::project(&tx, &repaired)?
+        } else {
+            project::ProjectOutcome::default()
+        };
+        let applied = Applied::from_projection(projected, held);
         tx.commit()?;
         Ok(applied)
     }

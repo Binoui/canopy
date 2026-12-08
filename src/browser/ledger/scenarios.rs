@@ -14,7 +14,7 @@ use std::path::Path;
 
 use url::Url;
 
-use super::{Stamp, StreamHold, Value};
+use super::{Incoming, Pass, Stamp, StreamHold, Value};
 use crate::browser::places::{midpoint, shelf_key};
 use crate::browser::{CaptureKind, CapturePayload, ForestScope, TreeId, VisitId};
 
@@ -1283,4 +1283,96 @@ fn retirement_only_poll_changes_the_forest() {
     assert_eq!(b.tree(root).unwrap().place, "history");
     assert!(received.forest_changed);
     assert!(!b.pull().forest_changed, "once");
+}
+
+/// An apply that brings no new winner writes nothing: a delivery already applied, a stream held
+/// at a gap, an empty poll.
+#[test]
+fn apply_without_new_winners_writes_nothing() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let r = b.commit_root("https://r.example/", "R");
+    b.push();
+    a.pull();
+    b.set_title(r, "renamed");
+    b.push();
+    let id = b.id();
+    let last = sim.server(|s| s.streams[&id].last().unwrap().clone());
+    let item = Incoming::from_outgoing(&last).unwrap();
+    let pass = Pass::for_test();
+    let wall = a.wall();
+    let applied =
+        a.b.ledger_apply_at(&pass, vec![item.clone()], wall)
+            .unwrap();
+    assert!(applied.forest_changed);
+    let mut held = item.clone();
+    held.seq += 2;
+    for (case, input) in [
+        ("already applied", vec![item]),
+        ("held at a gap", vec![held]),
+        ("empty", vec![]),
+    ] {
+        let before = a.b.connection.total_changes();
+        let out = a.b.ledger_apply_at(&pass, input, wall).unwrap();
+        assert!(!out.forest_changed, "{case}");
+        assert_eq!(
+            a.b.connection.total_changes(),
+            before,
+            "{case}: no row written"
+        );
+        assert_eq!(
+            out.held.contains_key(&id),
+            case == "held at a gap",
+            "{case}"
+        );
+    }
+    a.check();
+}
+
+/// The reviewer's timing of `ledger_apply_at` on a private copy of a real forest, 31 samples
+/// per case: `CANOPY_APPLY_TIMING=<copy> cargo test --release apply_latency -- --ignored`.
+#[test]
+#[ignore = "timing: set CANOPY_APPLY_TIMING to a private copy of a forest"]
+fn apply_latency() {
+    let sim = Sim::new();
+    let path = std::env::var("CANOPY_APPLY_TIMING").expect("CANOPY_APPLY_TIMING");
+    let mut a = sim.open_file("A", path.into());
+    let mut b = sim.device("B", 0);
+    let r = b.commit_root("https://timing.example/", "Timing");
+    b.push();
+    a.pull();
+    a.b.connection
+        .execute_batch("PRAGMA synchronous=FULL")
+        .unwrap();
+    for mode in ["one title", "already applied", "all held", "empty"] {
+        let mut times = vec![];
+        for i in 0..31 {
+            b.set_title(r, &format!("{mode}{i}"));
+            b.push();
+            let id = b.id();
+            let last = sim.server(|s| s.streams[&id].last().unwrap().clone());
+            let mut item = Incoming::from_outgoing(&last).unwrap();
+            let pass = Pass::for_test();
+            if mode != "one title" {
+                a.b.ledger_apply_at(&pass, vec![item.clone()], a.wall())
+                    .unwrap();
+            }
+            if mode == "all held" {
+                item.seq += 1;
+                item.min_reader = 99;
+            }
+            let input = if mode == "empty" { vec![] } else { vec![item] };
+            let start = std::time::Instant::now();
+            let out = a.b.ledger_apply_at(&pass, input, a.wall()).unwrap();
+            times.push(start.elapsed().as_micros());
+            assert_eq!(out.held.len(), usize::from(mode == "all held"));
+            assert_eq!(out.forest_changed, mode == "one title");
+        }
+        times.sort_unstable();
+        eprintln!(
+            "{mode} n={} p50={} us p95={} us",
+            times.len(),
+            times[15],
+            times[29]
+        );
+    }
 }
