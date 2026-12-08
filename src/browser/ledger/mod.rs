@@ -915,7 +915,8 @@ impl Applied {
 pub(super) const SCHEMA_19_TABLES: &str = "
 CREATE TABLE sync_former (
     device_id TEXT PRIMARY KEY,
-    successor INTEGER NOT NULL DEFAULT 0 CHECK (successor IN (0, 1))
+    successor INTEGER NOT NULL DEFAULT 0 CHECK (successor IN (0, 1)),
+    through   INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE sync_ledger (
     entity    TEXT NOT NULL,
@@ -1242,34 +1243,61 @@ fn write_local(
 /// database succeeded (`sync_former.successor`): an id retired when this database took over, by
 /// a sign-out, a removal or a re-enroll that retired it. Its trees are this database's tabs,
 /// including those that arrive later from its stream, such as the batches a restore lost. A
-/// former id still live elsewhere (a copy's original) keeps its trees. Returns whether it
-/// claimed any.
+/// former id still live elsewhere (a copy's original) keeps its trees. A claim a release ended
+/// (a tree closed to History) stays ended, and nothing is claimed for a former id until its
+/// stream is applied through `sync_former.through`, its head when this database took over, so
+/// a release a restore lost is read before the claim. Returns whether it claimed any.
 fn claim_successor_trees(tx: &Transaction<'_>, clock: &mut Hlc, wall_ms: i64) -> Result<bool> {
-    let entities: Vec<String> = {
+    let held: Vec<(String, i64, u32, String, Option<String>)> = {
         let mut stmt = tx.prepare(
-            "SELECT l.entity FROM sync_ledger l
+            "SELECT l.entity, l.stamp_ms, l.stamp_n, l.stamp_dev, r.value
+             FROM sync_ledger l
              JOIN sync_former f ON f.successor = 1 AND l.value = json_quote(f.device_id)
-             WHERE l.field = 'holder'
+             LEFT JOIN sync_cursors c ON c.device_id = f.device_id
+             LEFT JOIN sync_ledger r ON r.entity = l.entity AND r.field = 'released'
+             WHERE l.field = 'holder' AND COALESCE(c.seq, 0) >= f.through
              ORDER BY l.entity",
         )?;
         let out = stmt
-            .query_map([], |r| r.get(0))?
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
             .collect::<rusqlite::Result<_>>()?;
         out
     };
     let claim = Value::Device(places::device_id_on(tx)?).encode();
-    for entity in &entities {
-        write_local(tx, entity, Field::Holder, &claim, clock.issue(wall_ms))?;
+    let mut claimed = false;
+    for (entity, ms, n, device, released) in held {
+        let stamp = Stamp {
+            ms,
+            n,
+            device: device.parse()?,
+            cut: false,
+        };
+        let released = match released
+            .map(|raw| Value::decode("released", &raw))
+            .transpose()?
+        {
+            Some((_, Value::Stamp(s))) => Some(s),
+            _ => None,
+        };
+        if merge::released_claim(stamp, released) {
+            continue;
+        }
+        write_local(tx, &entity, Field::Holder, &claim, clock.issue(wall_ms))?;
+        claimed = true;
     }
-    Ok(!entities.is_empty())
+    Ok(claimed)
 }
 
-/// Records `old` as a former id this database succeeded and claims the trees it holds.
-fn succeed(tx: &Transaction<'_>, old: &str, wall_ms: i64) -> Result<()> {
+/// Records `old` as a former id this database succeeded, whose stream is known up to
+/// `through`, and claims the trees it holds once that much of it is applied.
+fn succeed(tx: &Transaction<'_>, old: &str, through: u64, wall_ms: i64) -> Result<()> {
     tx.execute(
-        "INSERT INTO sync_former(device_id, successor) VALUES (?1, 1)
-         ON CONFLICT(device_id) DO UPDATE SET successor = 1",
-        [old],
+        "INSERT INTO sync_former(device_id, successor, through) VALUES (?1, 1, ?2)
+         ON CONFLICT(device_id) DO UPDATE SET successor = 1,
+                                              through = MAX(through, excluded.through)",
+        params![old, i64::try_from(through)?],
     )?;
     let mut clock = read_clock(tx)?;
     claim_successor_trees(tx, &mut clock, wall_ms)?;
@@ -1765,6 +1793,7 @@ impl Browser {
         let mut held = HashMap::new();
         let mut own_parents = HashMap::new();
         let mut won = false;
+        let mut advanced = false;
         for item in incoming {
             if item.device == me || held.contains_key(&item.device) {
                 continue;
@@ -1801,14 +1830,15 @@ impl Browser {
                 won |= merge_assertion(&tx, &mut clock, assertion, &mut own_parents)?;
             }
             cursors.insert(item.device, item.seq);
+            advanced = true;
             tx.execute(
                 "INSERT INTO sync_cursors(device_id, seq) VALUES (?1, ?2)
                  ON CONFLICT(device_id) DO UPDATE SET seq = excluded.seq",
                 params![item.device.to_string(), i64::try_from(item.seq)?],
             )?;
         }
-        if won {
-            claim_successor_trees(&tx, &mut clock, now_ms)?;
+        if advanced {
+            won |= claim_successor_trees(&tx, &mut clock, now_ms)?;
         }
         if clock.state() != read {
             write_clock(&tx, &clock)?;
@@ -1901,14 +1931,15 @@ impl Browser {
     }
 
     /// `ledger_bind` for a database that also takes over `former`, an id the vault held and
-    /// the server retired when this database enrolled anew (see `succeed`).
+    /// the server retired when this database enrolled anew, with its stream's head on the
+    /// server (see `succeed`).
     pub(crate) fn ledger_bind_succeeding(
         &mut self,
         _: &Pass,
         bound_to: &str,
         installation: Option<&str>,
         device: DeviceId,
-        former: Option<DeviceId>,
+        former: Option<(DeviceId, u64)>,
     ) -> Result<()> {
         let tx = self
             .connection
@@ -1967,8 +1998,8 @@ impl Browser {
         tx.execute("DELETE FROM sync_outbox", [])?;
         tx.execute("UPDATE sync_ledger SET out_seq = 0 WHERE out_seq > 0", [])?;
         tx.execute("UPDATE sync_state SET applying = 0 WHERE singleton = 1", [])?;
-        if let Some(former) = former {
-            succeed(&tx, &former.to_string(), super::now_ms()?)?;
+        if let Some((former, head)) = former {
+            succeed(&tx, &former.to_string(), head, super::now_ms()?)?;
             project::project(&tx, &HashMap::new())?;
         }
         tx.commit()?;
@@ -1987,9 +2018,11 @@ impl Browser {
         new: DeviceId,
         old_retired: bool,
     ) -> Result<()> {
-        self.ledger_reenroll_at_bound(pass, None, None, new, old_retired, super::now_ms()?)
+        self.ledger_reenroll_at_bound(pass, None, new, old_retired, None, super::now_ms()?)
     }
 
+    /// `old_head`: the old id's stream head on the server, when known; its trees are claimed
+    /// once its stream is applied that far.
     pub(crate) fn ledger_reenroll_bound(
         &mut self,
         pass: &Pass,
@@ -1997,13 +2030,14 @@ impl Browser {
         installation: Option<&str>,
         new: DeviceId,
         old_retired: bool,
+        old_head: Option<u64>,
     ) -> Result<()> {
         self.ledger_reenroll_at_bound(
             pass,
-            Some(bound_to),
-            Some(installation),
+            Some((bound_to, installation)),
             new,
             old_retired,
+            old_head,
             super::now_ms()?,
         )
     }
@@ -2015,18 +2049,18 @@ impl Browser {
         old_retired: bool,
         wall_ms: i64,
     ) -> Result<()> {
-        self.ledger_reenroll_at_bound(pass, None, None, new, old_retired, wall_ms)
+        self.ledger_reenroll_at_bound(pass, None, new, old_retired, None, wall_ms)
     }
 
-    /// `installation`: `Some` records the installation that re-enrolled (itself `None` when
-    /// the machine has no id); `None` keeps the recorded one.
+    /// `bound`: the account and the installation (`None` without a machine id) that
+    /// re-enrolled; `None` keeps the recorded ones.
     fn ledger_reenroll_at_bound(
         &mut self,
         _: &Pass,
-        bound_to: Option<&str>,
-        installation: Option<Option<&str>>,
+        bound: Option<(&str, Option<&str>)>,
         new: DeviceId,
         old_retired: bool,
+        old_head: Option<u64>,
         wall_ms: i64,
     ) -> Result<()> {
         let tx = self
@@ -2056,9 +2090,9 @@ impl Browser {
              WHERE singleton = 1",
             params![
                 new.to_string(),
-                bound_to,
-                installation.is_some(),
-                installation.flatten()
+                bound.map(|(bound_to, _)| bound_to),
+                bound.is_some(),
+                bound.and_then(|(_, installation)| installation)
             ],
         )?;
         tx.execute("UPDATE sync_ledger SET out_seq = 0 WHERE out_seq > 0", [])?;
@@ -2069,7 +2103,8 @@ impl Browser {
             params![old_raw, acked_seq],
         )?;
         if old_retired {
-            succeed(&tx, &old_raw, wall_ms)?;
+            let acked = u64::try_from(acked_seq)?;
+            succeed(&tx, &old_raw, old_head.unwrap_or(acked).max(acked), wall_ms)?;
         }
         project::project(&tx, &HashMap::new())?;
         tx.commit()?;
@@ -2112,7 +2147,7 @@ impl Browser {
         )?;
         tx.execute("UPDATE sync_ledger SET out_seq = 0 WHERE out_seq > 0", [])?;
         tx.execute("DELETE FROM sync_outbox", [])?;
-        succeed(&tx, &old_raw, wall_ms)?;
+        succeed(&tx, &old_raw, u64::try_from(acked_seq)?, wall_ms)?;
         project::project(&tx, &HashMap::new())?;
         tx.commit()?;
         Ok(())

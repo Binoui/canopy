@@ -260,8 +260,9 @@ struct PumpState {
     digest_mismatch: bool,
     awaiting_own_check: bool,
     reenrolling: bool,
-    /// The vault's device this unenrolled database re-enrolls away from; binding takes it over.
-    succeeds: Option<DeviceId>,
+    /// The vault's device this unenrolled database re-enrolls away from, with its stream's
+    /// head; binding takes it over.
+    succeeds: Option<(DeviceId, u64)>,
     reported_keyring_unavailable: bool,
     needs_initial_snapshot: bool,
     snapshot_all_rows: bool,
@@ -394,6 +395,7 @@ impl Sync {
                                 installation,
                                 device,
                                 old_retired,
+                                st.own.as_ref().map(|own| own.head),
                             );
                             if res.is_ok() {
                                 notice_override = Some(Notice::NewDevice { previous: old });
@@ -571,8 +573,8 @@ impl Sync {
                         (st.vault, st.vault_bound_to.clone())
                     {
                         if st.reenrolling {
-                        } else if let Some(own) = &st.own {
-                            if own.head == 0 && !st.digest_mismatch {
+                        } else if let Some(head) = st.own.as_ref().map(|own| own.head) {
+                            if head == 0 && !st.digest_mismatch {
                                 match browser.ledger_bind_succeeding(
                                     &pass,
                                     &bound_to,
@@ -588,7 +590,7 @@ impl Sync {
                                 }
                             } else {
                                 st.reenrolling = true;
-                                st.succeeds = Some(device);
+                                st.succeeds = Some((device, head));
                                 let _ = self.to_worker.send(worker::Command::Reenroll {
                                     rebind: true,
                                     old: device,

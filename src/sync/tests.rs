@@ -1172,3 +1172,81 @@ fn copy_on_another_machine_without_keyring_enrolls_a_new_device() {
         ps[0].forest().tree(TreeId(page)).is_some()
     });
 }
+
+/// Signing out keeps a tree closed to History closed: the release ended the old id's claim, so
+/// the provisional id does not claim it again.
+#[test]
+fn history_stays_closed_on_unbind() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Profile::open(dir.path().to_owned(), "History");
+    let pass = super::Pass::for_test();
+    p.browser
+        .ledger_bind(&pass, "fixture", super::DeviceId(ulid::Ulid::new()))
+        .unwrap();
+    let tab = TreeId(p.commit_root("https://open.example/", "Open tree"));
+    let tree = TreeId(p.commit_root("https://history.example/", "Closed tree"));
+    p.browser.place_tree(tree, Move::History).unwrap();
+    let before = p.forest().tree(tree).unwrap().place;
+    p.browser.ledger_unbind(&pass).unwrap();
+    let after = p.forest().tree(tree).unwrap().place;
+    eprintln!("Closed tree before unbind {before:?}, after {after:?}");
+    assert_eq!(before, after);
+    assert!(
+        p.forest().tree(tab).unwrap().place.is_tab(),
+        "tabs stay tabs"
+    );
+}
+
+/// A backup restored after a tree was closed elsewhere in its own stream: the restore reads its
+/// former stream through its head before it claims that id's trees, so the later release wins
+/// and the tree stays in History.
+#[test]
+fn restore_keeps_a_tree_closed_after_the_backup() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("restore-history");
+    let backup = root.path().join("enrolled.sqlite3");
+    let mut a = Profile::open(dir.clone(), "Restore");
+    review_sign_up(&mut a, &server, "restore-history@example.com");
+    let kept = TreeId(a.commit_root("https://kept.example/", "Kept tab"));
+    let closed = TreeId(a.commit_root("https://closed.example/", "Closed later"));
+    let settled = |ps: &[&Profile]| {
+        ps[0]
+            .browser
+            .ledger_pending_count(&super::Pass::for_test())
+            .unwrap()
+            == 0
+            && matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    };
+    wait_until(&mut [&mut a], Duration::from_secs(10), settled);
+    rusqlite::Connection::open(dir.join("forest.sqlite3"))
+        .unwrap()
+        .execute("VACUUM INTO ?1", [backup.to_str().unwrap()])
+        .unwrap();
+    a.browser.place_tree(closed, Move::History).unwrap();
+    a.sync.poke();
+    wait_until(&mut [&mut a], Duration::from_secs(10), settled);
+    drop(a);
+    let _ = std::fs::remove_file(dir.join("forest.sqlite3-wal"));
+    let _ = std::fs::remove_file(dir.join("forest.sqlite3-shm"));
+    std::fs::copy(&backup, dir.join("forest.sqlite3")).unwrap();
+    let mut a = Profile::open(dir, "Restore");
+    wait_until(&mut [&mut a], Duration::from_secs(15), |ps| {
+        ps[0]
+            .notices
+            .iter()
+            .any(|n| matches!(n, Notice::NewDevice { .. }))
+            && settled(ps)
+    });
+    pump_for(&mut a, Duration::from_secs(1));
+    let place = a.forest().tree(closed).unwrap().place;
+    eprintln!("Tree closed after the backup, after restore: {place:?}");
+    assert!(
+        !place.is_tab(),
+        "the release after the backup holds: {place:?}"
+    );
+    assert!(
+        a.forest().tree(kept).unwrap().place.is_tab(),
+        "tabs stay tabs"
+    );
+}

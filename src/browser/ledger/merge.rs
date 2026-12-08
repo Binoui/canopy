@@ -280,10 +280,15 @@ pub(crate) fn effective_holder(
     retired: &HashSet<DeviceId>,
 ) -> Option<DeviceId> {
     let (device, claim) = records.holder?;
-    if records.released.is_some_and(|released| released >= claim) || retired.contains(&device) {
+    if released_claim(claim, records.released) || retired.contains(&device) {
         return None;
     }
     Some(device)
+}
+
+/// Whether the release register ended the claim stamped `claim`.
+pub(crate) fn released_claim(claim: Stamp, released: Option<Stamp>) -> bool {
+    released.is_some_and(|released| released >= claim)
 }
 
 #[cfg(test)]
