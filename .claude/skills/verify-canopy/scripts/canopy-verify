@@ -311,6 +311,7 @@ cmd_sync_pair() {
   }
   trap sp_cleanup EXIT INT TERM
 
+  # Sets sp_display; runs in this shell (not in $(...)) so pids+= reaches sp_cleanup.
   sp_alloc_xvfb() {
     local name=$1 n xvfb=""
     for n in $(seq 200 299); do
@@ -321,7 +322,7 @@ cmd_sync_pair() {
       while alive "$xvfb" && [ ! -S "/tmp/.X11-unix/X$n" ] && [ $SECONDS -lt $deadline ]; do sleep 0.2; done
       if alive "$xvfb" && [ -S "/tmp/.X11-unix/X$n" ]; then
         pids+=("$xvfb")
-        echo ":$n"
+        sp_display=":$n"
         return 0
       fi
       kill "$xvfb" 2>/dev/null || true
@@ -329,10 +330,10 @@ cmd_sync_pair() {
     die "no free X display between :200 and :299"
   }
 
-  local disp_a disp_b disp_c
-  disp_a=$(sp_alloc_xvfb a)
-  disp_b=$(sp_alloc_xvfb b)
-  disp_c=$(sp_alloc_xvfb c)
+  local disp_a disp_b disp_c sp_display
+  sp_alloc_xvfb a; disp_a=$sp_display
+  sp_alloc_xvfb b; disp_b=$sp_display
+  sp_alloc_xvfb c; disp_c=$sp_display
 
   python3 -I "$SKILL/fixtures/server.py" 0 >"$sp_run/fixture.out" 2>"$sp_run/fixture.log" &
   pids+=("$!")

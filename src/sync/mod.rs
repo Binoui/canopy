@@ -469,17 +469,20 @@ impl Sync {
         }
 
         if !received_items.is_empty() {
+            let sender = received_items.last().map(|item| item.device);
             match browser.ledger_apply(&pass, received_items) {
                 Ok(applied) => {
                     st.apply_error = None;
                     st.held = applied.held.clone();
-                    if !applied.cut.is_empty() && notice_override.is_none() {
-                        if let Ok(me) = browser.ledger_device_id() {
-                            notice_override = Some(Notice::MoveUndone {
-                                other: me,
-                                trees: applied.cut.clone(),
-                            });
-                        }
+                    // The cut comes from rows merged in this apply; it names their sender (the
+                    // last one when several devices arrived together).
+                    if let (false, None, Some(other)) =
+                        (applied.cut.is_empty(), &notice_override, sender)
+                    {
+                        notice_override = Some(Notice::MoveUndone {
+                            other,
+                            trees: applied.cut.clone(),
+                        });
                     }
                     if merge_applied(&mut total_applied, applied) {
                         any_applied = true;

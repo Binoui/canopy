@@ -7,7 +7,7 @@ use canopy_sync_wire::{
     KIND_SNAPSHOT,
 };
 use data_encoding::BASE64URL_NOPAD;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::browser::ledger::{Incoming, OutKind, Outgoing, OwnStream, VaultBinding};
 use crate::browser::DeviceId;
@@ -552,7 +552,7 @@ impl Pusher {
                 }
                 cvar.notify_all();
             }
-            Command::Reenroll { rebind, old } => self.handle_reenroll(rebind, old),
+            Command::Reenroll { rebind, old } => self.handle_reenroll(rebind, old, true),
             Command::KeyringUnavailableEnrolled {
                 server,
                 email,
@@ -825,7 +825,7 @@ impl Pusher {
                     return;
                 }
             };
-            let req = SignUp {
+            let mut req = SignUp {
                 email: email.clone(),
                 kdf: kdf_wire.clone(),
                 auth_key: (*auth_b64).clone(),
@@ -834,7 +834,9 @@ impl Pusher {
                 device_id: device_id.to_string(),
                 invite: invite.clone().filter(|s| !s.trim().is_empty()),
             };
-            match client.sign_up(&req) {
+            let result = client.sign_up(&req);
+            req.auth_key.zeroize();
+            match result {
                 Ok(signed_up) => {
                     created = Some((account_id, signed_up));
                     break;
@@ -946,11 +948,14 @@ impl Pusher {
         let (auth_key, wrap_key) = stretched.split();
         let auth_b64 = auth_key.to_base64url();
         let sign_in = |device_id: DeviceId| {
-            client.sign_in(&SignIn {
+            let mut req = SignIn {
                 email: email.clone(),
                 auth_key: (*auth_b64).clone(),
                 device_id: device_id.to_string(),
-            })
+            };
+            let result = client.sign_in(&req);
+            req.auth_key.zeroize();
+            result
         };
         let mut device_id = resume.unwrap_or_else(|| DeviceId(ulid::Ulid::new()));
         let mut signed_in = sign_in(device_id);
@@ -1180,7 +1185,9 @@ impl Pusher {
         self.emit_status(State::Off, Some(Notice::SignedOut));
     }
 
-    fn handle_reenroll(&mut self, rebind: bool, old: DeviceId) {
+    /// `retire_old`: the old id is this installation's own past (a restored backup), so the
+    /// rebind retires it. A 409 means another live copy writes that stream, and it keeps it.
+    fn handle_reenroll(&mut self, rebind: bool, old: DeviceId, retire_old: bool) {
         self.retry_upload = None;
         self.retry_at = None;
         if !rebind {
@@ -1237,7 +1244,7 @@ impl Pusher {
                     id: new_device.to_string(),
                     meta: meta_b64,
                 },
-                retire_old: true,
+                retire_old,
             },
         ) {
             Ok(r) => r,
@@ -1287,9 +1294,13 @@ impl Pusher {
         if let Ok(mut map) = session.sent_digests.lock() {
             map.clear();
         }
-        if let Ok(encoded) = session.blob.encode() {
-            let _ = self.secrets.save(&encoded);
-        }
+        let saved = match session.blob.encode() {
+            Ok(encoded) => match self.secrets.save(&encoded) {
+                Ok(()) | Err(SecretError::Unavailable(_)) => Ok(()),
+                Err(SecretError::Failed(msg)) => Err(msg),
+            },
+            Err(err) => Err(err.to_string()),
+        };
         let mut retired_devices = Vec::new();
         if rebound.old_retired {
             retired_devices.push(old);
@@ -1319,7 +1330,17 @@ impl Pusher {
             all_rows: false,
         });
         self.publish_puller_session(true);
-        self.emit_status(State::Working, None);
+        match saved {
+            Ok(()) => self.emit_status(State::Working, None),
+            Err(msg) => self.emit_status(
+                State::Failed {
+                    message: format!(
+                        "Could not save the new sync credentials ({msg}); after a restart this device will have to sign in again."
+                    ),
+                },
+                None,
+            ),
+        }
     }
 
     fn handle_rename_device(&mut self, name: String) {
@@ -1490,7 +1511,7 @@ impl Pusher {
             }
             Err(ClientError::Conflict(_)) => {
                 let old = session.blob.device_id;
-                self.handle_reenroll(true, old);
+                self.handle_reenroll(true, old, false);
             }
             Err(ClientError::Unauthorized(_)) => self.handle_removed(),
             Err(ClientError::StaleEpoch(_)) => self.handle_stale_epoch(),

@@ -1271,8 +1271,9 @@ impl Inner {
     }
 
     fn handle(self: &Rc<Self>, body: &str) -> Result<()> {
-        let message: Value = serde_json::from_str(body)?;
-        match message["t"].as_str().unwrap_or_default() {
+        let mut message: Value = serde_json::from_str(body)?;
+        let kind = message["t"].as_str().unwrap_or_default().to_owned();
+        match kind.as_str() {
             "ready" => {
                 self.ready.set(true);
                 let queued = std::mem::take(&mut *self.queue.borrow_mut());
@@ -1482,7 +1483,7 @@ impl Inner {
             }
             #[cfg(feature = "sync")]
             "sync" => {
-                let action = parse_sync_intent(&message)?;
+                let action = parse_sync_intent(&mut message)?;
                 if let Some(host) = self.host() {
                     host.dispatch(ChromeIntent::Sync(action));
                 }
@@ -2025,8 +2026,14 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
 }
 
 #[cfg(feature = "sync")]
-fn parse_sync_intent(message: &Value) -> Result<SyncIntent> {
+fn parse_sync_intent(message: &mut Value) -> Result<SyncIntent> {
     use crate::secret::Secret;
+    // The password moves out of the message into a `Secret`, which wipes it on drop.
+    let password = match message.get_mut("password").map(Value::take) {
+        Some(Value::String(s)) if !s.is_empty() => Some(Secret::new(s)),
+        _ => None,
+    };
+    let message = &*message;
     let text = |key: &str| -> Result<String> {
         let s = message[key]
             .as_str()
@@ -2035,13 +2042,9 @@ fn parse_sync_intent(message: &Value) -> Result<SyncIntent> {
             .with_context(|| format!("Missing {key}"))?;
         Ok(s.to_owned())
     };
-    let secret = |key: &str| -> Result<Secret> {
-        let s = message[key]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .with_context(|| format!("Missing {key}"))?;
-        Ok(Secret::new(s.to_owned()))
-    };
+    let mut password = password;
+    let mut secret =
+        |key: &str| -> Result<Secret> { password.take().with_context(|| format!("Missing {key}")) };
     let server = || -> Result<Url> {
         let raw = text("server")?;
         Url::parse(&raw).context("Enter a valid server URL (https://… or http://127.0.0.1:…)")
