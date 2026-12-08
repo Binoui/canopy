@@ -46,6 +46,8 @@ use url::Url;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SecretStoreKind {
     Keyring,
+    /// The plaintext file vault, for tests and private verify runs only.
+    #[cfg(any(test, debug_assertions, feature = "gui-smoke"))]
     File,
 }
 
@@ -59,10 +61,13 @@ pub struct SyncConfig {
 #[cfg(feature = "sync")]
 impl SyncConfig {
     pub fn from_env() -> Self {
+        #[cfg(any(test, debug_assertions, feature = "gui-smoke"))]
         let secret_store = match std::env::var("CANOPY_SYNC_SECRET_STORE").ok().as_deref() {
             Some("file") => SecretStoreKind::File,
             _ => SecretStoreKind::Keyring,
         };
+        #[cfg(not(any(test, debug_assertions, feature = "gui-smoke")))]
+        let secret_store = SecretStoreKind::Keyring;
         let device_name = std::env::var("CANOPY_SYNC_DEVICE_NAME")
             .ok()
             .map(|s| s.trim().to_owned())
@@ -73,6 +78,7 @@ impl SyncConfig {
         }
     }
 
+    #[cfg(any(test, debug_assertions, feature = "gui-smoke"))]
     pub fn for_tests() -> Self {
         Self {
             secret_store: SecretStoreKind::File,
@@ -540,6 +546,7 @@ impl Pages {
         #[cfg(feature = "sync")]
         let sync = {
             let secrets: Box<dyn crate::sync::SecretStore> = match sync_config.secret_store {
+                #[cfg(any(test, debug_assertions, feature = "gui-smoke"))]
                 SecretStoreKind::File => Box::new(crate::sync::FileSecret::for_data_dir(data_dir)),
                 SecretStoreKind::Keyring => {
                     Box::new(crate::sync::KeyringSecret::for_data_dir(data_dir))

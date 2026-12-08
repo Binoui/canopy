@@ -16,6 +16,7 @@ use crate::browser::ledger::{Binding, OwnStream, VaultBinding};
 pub use crate::browser::DeviceId;
 use crate::browser::{Browser, TreeId};
 use crate::secret::Secret;
+#[cfg(any(test, debug_assertions, feature = "gui-smoke"))]
 pub use secret_store::FileSecret;
 #[cfg(feature = "desktop-profile")]
 pub use secret_store::KeyringSecret;

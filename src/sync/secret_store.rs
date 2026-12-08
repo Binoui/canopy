@@ -1,4 +1,6 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(test, debug_assertions, feature = "gui-smoke"))]
+use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -15,12 +17,15 @@ pub(crate) fn data_dir_namespace(data_dir: &Path) -> String {
         .collect()
 }
 
-/// File-backed vault for tests and private `canopy-verify` runs.
+/// File-backed vault for tests and private `canopy-verify` runs. It holds the account key in
+/// plaintext, so release builds leave it out.
 /// Keyed by the canonical data directory hash so copying a data dir does not transfer its binding.
+#[cfg(any(test, debug_assertions, feature = "gui-smoke"))]
 pub struct FileSecret {
     path: PathBuf,
 }
 
+#[cfg(any(test, debug_assertions, feature = "gui-smoke"))]
 impl FileSecret {
     pub fn for_data_dir(data_dir: &Path) -> Self {
         let namespace = data_dir_namespace(data_dir);
@@ -30,6 +35,7 @@ impl FileSecret {
     }
 }
 
+#[cfg(any(test, debug_assertions, feature = "gui-smoke"))]
 impl SecretStore for FileSecret {
     fn load(&self) -> Result<Option<Zeroizing<Vec<u8>>>, SecretError> {
         match std::fs::read(&self.path) {

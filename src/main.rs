@@ -80,6 +80,10 @@ enum Command {
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation> {
     let mut data_dir = None;
     #[cfg(feature = "sync")]
+    #[cfg_attr(
+        not(any(test, debug_assertions, feature = "gui-smoke")),
+        allow(unused_mut)
+    )]
     let mut secret_store = None;
     #[cfg(feature = "sync")]
     let mut device_name = None;
@@ -114,7 +118,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation> {
                     args.next().context("--data-dir expects a path.")?,
                 ))
             }
-            #[cfg(feature = "sync")]
+            #[cfg(all(feature = "sync", any(test, debug_assertions, feature = "gui-smoke")))]
             Some("--secret-store") => {
                 let kind = args
                     .next()
