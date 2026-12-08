@@ -101,8 +101,24 @@ pub struct AccountSummary {
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("Failed to create directory {}", parent.display()))?;
+            if !parent.as_os_str().is_empty() && !parent.exists() {
+                crate::create_private_dir(parent)?;
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            if !path.exists() {
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .mode(0o600)
+                    .open(path)
+                    .with_context(|| {
+                        format!("Failed to pre-create SQLite database at {}", path.display())
+                    })?;
+            }
         }
         let conn = Connection::open(path)
             .with_context(|| format!("Failed to open SQLite database at {}", path.display()))?;
@@ -115,6 +131,15 @@ impl Store {
         .context("Failed to configure SQLite pragmas")?;
         conn.execute_batch(SCHEMA)
             .context("Failed to initialize sync server schema")?;
+
+        crate::set_private_file_mode(path)?;
+        let mut wal = path.as_os_str().to_os_string();
+        wal.push("-wal");
+        crate::set_private_file_mode(Path::new(&wal))?;
+        let mut shm = path.as_os_str().to_os_string();
+        shm.push("-shm");
+        crate::set_private_file_mode(Path::new(&shm))?;
+
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })

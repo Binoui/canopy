@@ -114,8 +114,7 @@ pub fn init_data_dir(
     public_url: Option<url::Url>,
     signup: Option<SignupMode>,
 ) -> Result<Config> {
-    std::fs::create_dir_all(data_dir)
-        .with_context(|| format!("Failed to create data dir {}", data_dir.display()))?;
+    create_private_dir(data_dir)?;
 
     let config_path = data_dir.join(CONFIG_FILE_NAME);
     let file = if config_path.exists() {
@@ -132,12 +131,49 @@ pub fn init_data_dir(
             cfg.signup = mode;
         }
         cfg.save(&config_path)?;
+        set_private_file_mode(&config_path)?;
         cfg
     };
 
     let _secret = ServerSecret::load_or_create(&data_dir.join(SECRET_FILE_NAME))?;
     let _store = Store::open(&data_dir.join(DB_FILE_NAME))?;
     Ok(Config::from_parts(data_dir.to_path_buf(), file))
+}
+
+pub(crate) fn create_private_dir(path: &std::path::Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)
+            .with_context(|| format!("Failed to create directory {}", path.display()))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("Failed to set permissions on {}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(path)
+            .with_context(|| format!("Failed to create directory {}", path.display()))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn set_private_file_mode(path: &std::path::Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if path.exists() {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("Failed to set permissions on {}", path.display()))?;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
 }
 
 pub fn build_state(config: Config) -> Result<AppState> {

@@ -3460,3 +3460,37 @@ fn kdf_validation_matches_client_range() {
         "wire signup with cheap KDF must be rejected with 400"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn init_sets_private_permissions_under_umask_022() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = env!("CARGO_BIN_EXE_canopy-sync-server");
+    let parent = TempDir::new().unwrap();
+    let data_dir = parent.path().join("private-data");
+
+    let status = Command::new("sh")
+        .args([
+            "-c",
+            r#"umask 022 && "$1" init --data-dir "$2" --listen 127.0.0.1:0 --public-url https://sync.example.com"#,
+            "sh",
+            bin,
+            data_dir.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "init under umask 022 must succeed");
+
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&data_dir), 0o700, "data_dir must be 0700");
+    assert_eq!(mode(&data_dir.join("config.toml")), 0o600);
+    assert_eq!(mode(&data_dir.join("server.secret")), 0o600);
+    assert_eq!(mode(&data_dir.join("sync.sqlite3")), 0o600);
+    for sidecar in ["sync.sqlite3-wal", "sync.sqlite3-shm"] {
+        let path = data_dir.join(sidecar);
+        if path.exists() {
+            assert_eq!(mode(&path), 0o600, "{sidecar} must be 0600");
+        }
+    }
+}
