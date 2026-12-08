@@ -561,6 +561,7 @@ impl Pages {
                 wake: std::sync::Arc::new(move || {
                     let _ = sync_tx.try_send(());
                 }),
+                installation: crate::sync::Installation::of(data_dir),
             })
         };
         let pages = Rc::new_cyclic(|me| Self {

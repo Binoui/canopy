@@ -55,6 +55,49 @@ pub struct Start {
     pub device: DeviceLabel,
     pub secrets: Box<dyn SecretStore>,
     pub wake: Waker,
+    /// `Installation::of(data_dir)`; `None` on a machine without an id.
+    pub installation: Option<Installation>,
+}
+
+/// The machine and data folder a database runs from, hashed. The database records the one
+/// that enrolled it; a database started by another installation is a copy, whatever the
+/// keyring holds, and only the installation that enrolled it resumes its device id.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Installation(String);
+
+impl Installation {
+    /// `None` when neither `/etc/machine-id` nor `/var/lib/dbus/machine-id` holds an id.
+    pub fn of(data_dir: &std::path::Path) -> Option<Self> {
+        ["/etc/machine-id", "/var/lib/dbus/machine-id"]
+            .iter()
+            .find_map(|path| {
+                let id = std::fs::read_to_string(path).ok()?;
+                let id = id.trim();
+                (!id.is_empty()).then(|| Self::on_machine(id, data_dir))
+            })
+    }
+
+    pub(crate) fn on_machine(machine_id: &str, data_dir: &std::path::Path) -> Self {
+        use sha2::{Digest, Sha256};
+        let canonical = data_dir
+            .canonicalize()
+            .unwrap_or_else(|_| data_dir.to_path_buf());
+        let mut hash = Sha256::new();
+        hash.update(b"canopy installation\0");
+        hash.update(machine_id.as_bytes());
+        hash.update([0]);
+        hash.update(canonical.as_os_str().as_encoded_bytes());
+        Self(
+            hash.finalize()[..16]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        )
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -206,6 +249,7 @@ pub struct Sync {
 }
 
 struct PumpState {
+    installation: Option<Installation>,
     in_flight: Option<u64>,
     last_worker_status: Status,
     last_status: Option<Status>,
@@ -237,6 +281,7 @@ struct PumpState {
 impl Default for PumpState {
     fn default() -> Self {
         Self {
+            installation: None,
             in_flight: None,
             last_worker_status: Status::default(),
             last_status: None,
@@ -277,7 +322,10 @@ impl Sync {
         Self {
             to_worker,
             from_worker,
-            state: RefCell::new(PumpState::default()),
+            state: RefCell::new(PumpState {
+                installation: start.installation,
+                ..PumpState::default()
+            }),
             handles: RefCell::new(Some(handles)),
         }
     }
@@ -297,6 +345,8 @@ impl Sync {
     pub fn pump(&self, browser: &mut Browser) -> Pump {
         let pass = Pass::new();
         let mut st = self.state.borrow_mut();
+        let installation = st.installation.clone();
+        let installation = installation.as_ref().map(Installation::as_str);
 
         let mut received_items = Vec::new();
         let mut latest_devices: Option<Vec<Device>> = None;
@@ -323,8 +373,13 @@ impl Sync {
                         let resumed = binding.enrolled && binding.device_id == device;
                         let enrolled_res = if !binding.enrolled {
                             let former = st.succeeds.take();
-                            let res =
-                                browser.ledger_bind_succeeding(&pass, &bound_to, device, former);
+                            let res = browser.ledger_bind_succeeding(
+                                &pass,
+                                &bound_to,
+                                installation,
+                                device,
+                                former,
+                            );
                             if res.is_ok() && former.is_some() {
                                 total_applied.forest_changed = true;
                                 any_applied = true;
@@ -335,7 +390,8 @@ impl Sync {
                             let old_retired = retired_devices.contains(&old);
                             let res = browser.ledger_reenroll_bound(
                                 &pass,
-                                Some(&bound_to),
+                                &bound_to,
+                                installation,
                                 device,
                                 old_retired,
                             );
@@ -499,8 +555,13 @@ impl Sync {
             st.batch_ready = true;
         }
         if st.vault_loaded {
-            match browser.ledger_check_binding(&pass, st.vault, st.own.as_ref(), st.digest_mismatch)
-            {
+            match browser.ledger_check_binding(
+                &pass,
+                st.vault,
+                installation,
+                st.own.as_ref(),
+                st.digest_mismatch,
+            ) {
                 Ok(Binding::Unbound) => {
                     // A vault but no enrollment here: a backup from before the first sign-in,
                     // or a crash between saving the vault and binding. The vault's stream on the
@@ -512,7 +573,13 @@ impl Sync {
                         if st.reenrolling {
                         } else if let Some(own) = &st.own {
                             if own.head == 0 && !st.digest_mismatch {
-                                match browser.ledger_bind(&pass, &bound_to, device) {
+                                match browser.ledger_bind_succeeding(
+                                    &pass,
+                                    &bound_to,
+                                    installation,
+                                    device,
+                                    None,
+                                ) {
                                     Ok(()) => {
                                         st.needs_initial_snapshot = true;
                                         st.cursors_dirty = true;

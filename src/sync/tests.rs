@@ -167,9 +167,24 @@ struct Profile {
     notices: Vec<Notice>,
 }
 
+/// This test machine's installation for `dir`.
+fn here(dir: &std::path::Path) -> Option<super::Installation> {
+    Some(super::Installation::on_machine("test-machine", dir))
+}
+
 impl Profile {
     fn open(dir: PathBuf, name: &str) -> Self {
-        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = Box::new(FileSecret::for_data_dir(&dir));
+        Self::open_with(&dir, name, secrets, here(&dir))
+    }
+
+    fn open_with(
+        dir: &std::path::Path,
+        name: &str,
+        secrets: Box<dyn super::SecretStore>,
+        installation: Option<super::Installation>,
+    ) -> Self {
+        std::fs::create_dir_all(dir).unwrap();
         let browser = Browser::open(&dir.join("forest.sqlite3")).expect("open browser");
         let woken = Arc::new(AtomicBool::new(false));
         let w = Arc::clone(&woken);
@@ -179,10 +194,11 @@ impl Profile {
                     name: name.to_owned(),
                     kind: DeviceKind::Desktop,
                 },
-                secrets: Box::new(FileSecret::for_data_dir(&dir)),
+                secrets,
                 wake: Arc::new(move || {
                     w.store(true, Ordering::SeqCst);
                 }),
+                installation,
             },
             fast_timings(),
         );
@@ -832,29 +848,8 @@ fn review_keyring_unavailable_unlock() {
     let server = TestServer::start(SignupMode::Open);
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("nk");
-    std::fs::create_dir_all(&dir).unwrap();
     let open = |dir: &std::path::Path| {
-        let browser = Browser::open(&dir.join("forest.sqlite3")).unwrap();
-        let woken = Arc::new(AtomicBool::new(false));
-        let w = Arc::clone(&woken);
-        let sync = Sync::start_with_timings(
-            Start {
-                device: DeviceLabel {
-                    name: "No keyring".into(),
-                    kind: DeviceKind::Desktop,
-                },
-                secrets: Box::new(NoKeyring),
-                wake: Arc::new(move || w.store(true, Ordering::SeqCst)),
-            },
-            fast_timings(),
-        );
-        Profile {
-            browser,
-            sync,
-            woken,
-            nav: Navigation::default(),
-            notices: Vec::new(),
-        }
+        Profile::open_with(dir, "No keyring", Box::new(NoKeyring), here(dir))
     };
     let mut a = open(&dir);
     review_sign_up(&mut a, &server, "nokeyring@example.com");
@@ -1115,4 +1110,65 @@ fn wiped_account_answers_old_token_with_410() {
             reason: PasswordReason::AccountReset
         }
     );
+}
+
+/// A database copied to another machine at the same path, with no keyring on either side,
+/// cannot pass for the original: it signs in as a new device and the original keeps its
+/// session.
+#[test]
+fn copy_on_another_machine_without_keyring_enrolls_a_new_device() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("same-path");
+    let mut a = Profile::open_with(&dir, "Original", Box::new(NoKeyring), here(&dir));
+    review_sign_up(&mut a, &server, "copy@example.com");
+    let original = a.browser.ledger_device_id().unwrap();
+    let copy_dir = root.path().join("other-machine");
+    std::fs::create_dir_all(&copy_dir).unwrap();
+    rusqlite::Connection::open(dir.join("forest.sqlite3"))
+        .unwrap()
+        .execute(
+            "VACUUM INTO ?1",
+            [copy_dir.join("forest.sqlite3").to_str().unwrap()],
+        )
+        .unwrap();
+    let elsewhere = super::Installation::on_machine("another-machine", &dir);
+    let mut copy = Profile::open_with(&copy_dir, "Copy", Box::new(NoKeyring), Some(elsewhere));
+    pump_for(&mut copy, Duration::from_secs(1));
+    let prompt = copy.sync.status();
+    copy.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "copy@example.com".to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    wait_until(&mut [&mut copy], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    let copied_as = copy.browser.ledger_device_id().unwrap();
+    eprintln!(
+        "copy on another machine: prompt {prompt:?}, enrolled as {copied_as} (original {original})"
+    );
+    assert_eq!(
+        prompt.state,
+        State::NeedsPassword {
+            reason: PasswordReason::CopiedProfile
+        }
+    );
+    assert_ne!(copied_as, original, "the copy enrolls a new device id");
+    let page = a.commit_root("https://original.example/after-copy", "Original after copy");
+    wait_until(&mut [&mut a], Duration::from_secs(10), |ps| {
+        ps[0]
+            .browser
+            .ledger_pending_count(&super::Pass::for_test())
+            .unwrap()
+            == 0
+    });
+    assert!(
+        matches!(a.sync.status().state, State::UpToDate { .. }),
+        "the original's session stays valid: {:?}",
+        a.sync.status().state
+    );
+    wait_until(&mut [&mut copy], Duration::from_secs(10), |ps| {
+        ps[0].forest().tree(TreeId(page)).is_some()
+    });
 }

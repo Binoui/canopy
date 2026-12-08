@@ -651,6 +651,7 @@ pub(super) fn migrate_19(tx: &Transaction) -> Result<()> {
              hlc_ms       INTEGER NOT NULL DEFAULT 0,
              hlc_n        INTEGER NOT NULL DEFAULT 0,
              bound_to     TEXT,
+             installation TEXT,
              next_seq     INTEGER NOT NULL DEFAULT 1,
              acked_seq    INTEGER NOT NULL DEFAULT 0,
              CHECK (enrolled = 0 OR bound_to IS NOT NULL)

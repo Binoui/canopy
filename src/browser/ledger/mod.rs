@@ -71,6 +71,8 @@ pub(crate) struct BindingState {
     pub device_id: DeviceId,
     pub enrolled: bool,
     pub bound_to: Option<String>,
+    /// The installation (machine and data folder) that enrolled this database, hashed.
+    pub installation: Option<String>,
     pub next_seq: u64,
     pub acked_seq: u64,
 }
@@ -1359,31 +1361,46 @@ impl Browser {
     }
 
     pub(crate) fn ledger_binding_state(&self, _: &Pass) -> Result<BindingState> {
-        let (dev_raw, enrolled, bound_to, next_seq, acked_seq): (
+        let (dev_raw, enrolled, bound_to, installation, next_seq, acked_seq): (
             String,
             bool,
+            Option<String>,
             Option<String>,
             i64,
             i64,
         ) = self.connection.query_row(
-            "SELECT device_id, enrolled, bound_to, next_seq, acked_seq
+            "SELECT device_id, enrolled, bound_to, installation, next_seq, acked_seq
              FROM sync_state WHERE singleton = 1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )?;
         Ok(BindingState {
             device_id: dev_raw.parse()?,
             enrolled,
             bound_to,
+            installation,
             next_seq: u64::try_from(next_seq).context("Negative next_seq in sync_state")?,
             acked_seq: u64::try_from(acked_seq).context("Negative acked_seq in sync_state")?,
         })
     }
 
+    /// `installation`: this start's machine and data folder, hashed; `None` when the machine
+    /// has no id. A database enrolled by another installation is a copy whatever the vault
+    /// holds, and without a machine id only the vault can prove this is the same installation.
     pub(crate) fn ledger_check_binding(
         &self,
         pass: &Pass,
         vault: VaultBinding,
+        installation: Option<&str>,
         own: Option<&OwnStream>,
         digest_mismatch: bool,
     ) -> Result<Binding> {
@@ -1391,20 +1408,20 @@ impl Browser {
         if !state.enrolled {
             return Ok(Binding::Unbound);
         }
-        match vault {
-            VaultBinding::Present(device) if device != state.device_id => {
-                return Ok(Binding::Reenroll {
-                    rebind: false,
-                    old: state.device_id,
-                });
+        let copied = match vault {
+            VaultBinding::Present(device) => {
+                device != state.device_id || state.installation.as_deref() != installation
             }
-            VaultBinding::Empty => {
-                return Ok(Binding::Reenroll {
-                    rebind: false,
-                    old: state.device_id,
-                });
+            VaultBinding::Empty => true,
+            VaultBinding::Unavailable => {
+                installation.is_none() || state.installation.as_deref() != installation
             }
-            VaultBinding::Present(_) | VaultBinding::Unavailable => {}
+        };
+        if copied {
+            return Ok(Binding::Reenroll {
+                rebind: false,
+                old: state.device_id,
+            });
         }
         if digest_mismatch || own.is_some_and(|o| o.head >= state.next_seq) {
             return Ok(Binding::Reenroll {
@@ -1880,7 +1897,7 @@ impl Browser {
         bound_to: &str,
         device: DeviceId,
     ) -> Result<()> {
-        self.ledger_bind_succeeding(pass, bound_to, device, None)
+        self.ledger_bind_succeeding(pass, bound_to, None, device, None)
     }
 
     /// `ledger_bind` for a database that also takes over `former`, an id the vault held and
@@ -1889,6 +1906,7 @@ impl Browser {
         &mut self,
         _: &Pass,
         bound_to: &str,
+        installation: Option<&str>,
         device: DeviceId,
         former: Option<DeviceId>,
     ) -> Result<()> {
@@ -1905,10 +1923,10 @@ impl Browser {
         let new = device.to_string();
         tx.execute("UPDATE sync_state SET applying = 1 WHERE singleton = 1", [])?;
         tx.execute(
-            "UPDATE sync_state SET device_id = ?1, enrolled = 1, bound_to = ?2, next_seq = 1,
-                                   acked_seq = 0
+            "UPDATE sync_state SET device_id = ?1, enrolled = 1, bound_to = ?2, installation = ?3,
+                                   next_seq = 1, acked_seq = 0
              WHERE singleton = 1",
-            params![new, bound_to],
+            params![new, bound_to, installation],
         )?;
         tx.execute(
             "UPDATE tree_state SET holder = ?2 WHERE holder = ?1",
@@ -1969,17 +1987,25 @@ impl Browser {
         new: DeviceId,
         old_retired: bool,
     ) -> Result<()> {
-        self.ledger_reenroll_bound(pass, None, new, old_retired)
+        self.ledger_reenroll_at_bound(pass, None, None, new, old_retired, super::now_ms()?)
     }
 
     pub(crate) fn ledger_reenroll_bound(
         &mut self,
         pass: &Pass,
-        bound_to: Option<&str>,
+        bound_to: &str,
+        installation: Option<&str>,
         new: DeviceId,
         old_retired: bool,
     ) -> Result<()> {
-        self.ledger_reenroll_at_bound(pass, bound_to, new, old_retired, super::now_ms()?)
+        self.ledger_reenroll_at_bound(
+            pass,
+            Some(bound_to),
+            Some(installation),
+            new,
+            old_retired,
+            super::now_ms()?,
+        )
     }
 
     pub(crate) fn ledger_reenroll_at(
@@ -1989,13 +2015,16 @@ impl Browser {
         old_retired: bool,
         wall_ms: i64,
     ) -> Result<()> {
-        self.ledger_reenroll_at_bound(pass, None, new, old_retired, wall_ms)
+        self.ledger_reenroll_at_bound(pass, None, None, new, old_retired, wall_ms)
     }
 
+    /// `installation`: `Some` records the installation that re-enrolled (itself `None` when
+    /// the machine has no id); `None` keeps the recorded one.
     fn ledger_reenroll_at_bound(
         &mut self,
         _: &Pass,
         bound_to: Option<&str>,
+        installation: Option<Option<&str>>,
         new: DeviceId,
         old_retired: bool,
         wall_ms: i64,
@@ -2021,10 +2050,16 @@ impl Browser {
             "UPDATE sync_state
              SET device_id = ?1,
                  bound_to = COALESCE(?2, bound_to),
+                 installation = CASE WHEN ?3 THEN ?4 ELSE installation END,
                  next_seq = 1,
                  acked_seq = 0
              WHERE singleton = 1",
-            params![new.to_string(), bound_to],
+            params![
+                new.to_string(),
+                bound_to,
+                installation.is_some(),
+                installation.flatten()
+            ],
         )?;
         tx.execute("UPDATE sync_ledger SET out_seq = 0 WHERE out_seq > 0", [])?;
         tx.execute("DELETE FROM sync_outbox", [])?;
@@ -2070,7 +2105,8 @@ impl Browser {
         )?;
         tx.execute(
             "UPDATE sync_state
-             SET device_id = ?1, enrolled = 0, bound_to = NULL, next_seq = 1, acked_seq = 0
+             SET device_id = ?1, enrolled = 0, bound_to = NULL, installation = NULL,
+                 next_seq = 1, acked_seq = 0
              WHERE singleton = 1",
             [DeviceId(ulid::Ulid::new()).to_string()],
         )?;

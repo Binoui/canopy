@@ -918,21 +918,33 @@ fn binding_checks_and_device_directory_and_plain_decode() {
     let pass = Pass::for_test();
 
     assert_eq!(
-        b.ledger_check_binding(&pass, VaultBinding::Empty, None, false)
+        b.ledger_check_binding(&pass, VaultBinding::Empty, Some("here"), None, false)
             .unwrap(),
         Binding::Unbound
     );
 
     let dev1 = DeviceId(ulid::Ulid::new());
-    b.ledger_bind(&pass, "https://sync.example|acct1", dev1)
-        .unwrap();
+    b.ledger_bind_succeeding(
+        &pass,
+        "https://sync.example|acct1",
+        Some("here"),
+        dev1,
+        None,
+    )
+    .unwrap();
     assert_eq!(
-        b.ledger_check_binding(&pass, VaultBinding::Present(dev1), None, false)
-            .unwrap(),
+        b.ledger_check_binding(
+            &pass,
+            VaultBinding::Present(dev1),
+            Some("here"),
+            None,
+            false
+        )
+        .unwrap(),
         Binding::Ok
     );
     assert_eq!(
-        b.ledger_check_binding(&pass, VaultBinding::Empty, None, false)
+        b.ledger_check_binding(&pass, VaultBinding::Empty, Some("here"), None, false)
             .unwrap(),
         Binding::Reenroll {
             rebind: false,
@@ -941,8 +953,14 @@ fn binding_checks_and_device_directory_and_plain_decode() {
     );
     let other = DeviceId(ulid::Ulid::new());
     assert_eq!(
-        b.ledger_check_binding(&pass, VaultBinding::Present(other), None, false)
-            .unwrap(),
+        b.ledger_check_binding(
+            &pass,
+            VaultBinding::Present(other),
+            Some("here"),
+            None,
+            false
+        )
+        .unwrap(),
         Binding::Reenroll {
             rebind: false,
             old: dev1
@@ -952,6 +970,7 @@ fn binding_checks_and_device_directory_and_plain_decode() {
         b.ledger_check_binding(
             &pass,
             VaultBinding::Present(dev1),
+            Some("here"),
             Some(&OwnStream {
                 head: 1,
                 digests: vec![]
@@ -965,7 +984,7 @@ fn binding_checks_and_device_directory_and_plain_decode() {
         }
     );
     assert_eq!(
-        b.ledger_check_binding(&pass, VaultBinding::Present(dev1), None, true)
+        b.ledger_check_binding(&pass, VaultBinding::Present(dev1), Some("here"), None, true)
             .unwrap(),
         Binding::Reenroll {
             rebind: true,
@@ -973,10 +992,26 @@ fn binding_checks_and_device_directory_and_plain_decode() {
         }
     );
     assert_eq!(
-        b.ledger_check_binding(&pass, VaultBinding::Unavailable, None, false)
+        b.ledger_check_binding(&pass, VaultBinding::Unavailable, Some("here"), None, false)
             .unwrap(),
         Binding::Ok
     );
+    let copy = Binding::Reenroll {
+        rebind: false,
+        old: dev1,
+    };
+    for (vault, installation) in [
+        (VaultBinding::Present(dev1), Some("another machine")),
+        (VaultBinding::Unavailable, Some("another machine")),
+        (VaultBinding::Unavailable, None),
+    ] {
+        assert_eq!(
+            b.ledger_check_binding(&pass, vault, installation, None, false)
+                .unwrap(),
+            copy,
+            "{vault:?} on {installation:?} is a copy"
+        );
+    }
 
     let snap = b.ledger_take_snapshot(&pass, false).unwrap();
     let decoded = Incoming::decode_plain(dev1, snap.seq, true, &snap.body).unwrap();
