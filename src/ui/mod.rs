@@ -730,11 +730,12 @@ impl Ui {
     }
 
     fn toggle_bookmark(&self) {
-        use crate::browser::BookmarkToggle;
-        let toast = match self.pages.toggle_current_bookmark() {
-            Ok(BookmarkToggle::Added) => Toast::Info("Bookmarked".into()),
-            Ok(BookmarkToggle::Removed) => Toast::Info("Bookmark removed".into()),
-            Ok(BookmarkToggle::NoPage) => Toast::Info("No page to bookmark".into()),
+        use crate::browser::{BookmarkAction, BookmarkOutcome};
+        let toast = match self.pages.bookmark_action(BookmarkAction::ToggleCurrent) {
+            Ok(BookmarkOutcome::Added(_)) => Toast::Info("Bookmarked".into()),
+            Ok(BookmarkOutcome::Removed { .. }) => Toast::Info("Bookmark removed".into()),
+            Ok(BookmarkOutcome::NoPage) => Toast::Info("No page to bookmark".into()),
+            Ok(_) => return,
             Err(error) => Toast::Error(error.to_string()),
         };
         self.schedule_refresh();
@@ -1000,7 +1001,15 @@ impl ChromeHost for Ui {
             ChromeIntent::CancelContinuation => Ok(()),
             ChromeIntent::OpenPath { first, second } => self.pages.open_path(first, second),
             ChromeIntent::Bookmark { url, title } => {
-                let result = self.pages.bookmark(&url, &title);
+                let result = crate::browser::BookmarkUrl::try_from_url(url)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|url| {
+                        self.pages
+                            .bookmark_action(crate::browser::BookmarkAction::Add(
+                                crate::browser::BookmarkDraft::new(url, &title, None),
+                            ))
+                    })
+                    .map(|_| ());
                 self.schedule_refresh();
                 result
             }
@@ -1040,7 +1049,10 @@ impl ChromeHost for Ui {
                 result
             }
             ChromeIntent::RemoveBookmark(id) => {
-                let result = self.pages.remove_bookmark(id);
+                let result = self
+                    .pages
+                    .bookmark_action(crate::browser::BookmarkAction::Remove(id))
+                    .map(|_| ());
                 self.schedule_refresh();
                 result
             }

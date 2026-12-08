@@ -1041,7 +1041,11 @@ fn chrome_fill(ui: &Ui, data: &std::path::Path) -> Result<()> {
         .collect();
     browser.replace_imported("test", &pages)?;
     for page in &pages[..8] {
-        browser.bookmark(&page.url, &page.title)?;
+        browser.add_bookmark(canopy::browser::BookmarkDraft::new(
+            canopy::browser::BookmarkUrl::try_from_url(page.url.clone())?,
+            &page.title,
+            None,
+        ))?;
     }
     browser.decline(&canopy::suggest::SuggestionKey::Page(pages[8].url.clone()))?;
     ui.dispatch(ChromeIntent::SetTheme(ThemeMode::Dark));

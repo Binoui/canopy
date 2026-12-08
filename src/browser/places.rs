@@ -1767,8 +1767,15 @@ mod tests {
                 [format!("tree {id}")],
             )
             .unwrap();
-        b.bookmark(&url::Url::parse("https://example.org").unwrap(), "Kept")
-            .unwrap();
+        b.add_bookmark(crate::browser::BookmarkDraft::new(
+            crate::browser::BookmarkUrl::try_from_url(
+                url::Url::parse("https://example.org").unwrap(),
+            )
+            .unwrap(),
+            "Kept",
+            None,
+        ))
+        .unwrap();
     }
     #[derive(Debug, Eq, PartialEq)]
     struct NodeSig {

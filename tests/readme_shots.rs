@@ -320,7 +320,14 @@ fn build(ui: &Ui, film: &Film) -> Result<[TreeId; 2]> {
         ("http://slowrail.example/", "Slowrail"),
         ("http://templegardens.example/", "Temple Gardens"),
     ] {
-        ui.pages.bookmark(&web_url(address)?, title)?;
+        ui.pages
+            .bookmark_action(canopy::browser::BookmarkAction::Add(
+                canopy::browser::BookmarkDraft::new(
+                    canopy::browser::BookmarkUrl::try_from_url(web_url(address)?)?,
+                    title,
+                    None,
+                ),
+            ))?;
     }
     for tree in settled {
         ui.pages.place_tree(tree, Move::History)?;

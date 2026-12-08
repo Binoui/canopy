@@ -311,7 +311,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut b = crate::browser::Browser::open(&dir.path().join("db")).unwrap();
         for (title, url) in pages {
-            b.bookmark(&Url::parse(url).unwrap(), title).unwrap();
+            b.add_bookmark(crate::browser::BookmarkDraft::new(
+                crate::browser::BookmarkUrl::try_from_url(Url::parse(url).unwrap()).unwrap(),
+                title,
+                None,
+            ))
+            .unwrap();
         }
         b.bookmarks().unwrap()
     }
