@@ -6,9 +6,10 @@ rust-version = "1.92"
 description = "A personal browser where browsing forms trees."
 license = "MIT"
 
-# Commands at the root act on the desktop package; `-p canopy-android` selects the phone's door.
+# Commands at the root act on the desktop package; `-p canopy-android` selects the phone's door,
+# and `-p canopy-sync-server` selects the sync server.
 [workspace]
-members = [".", "android/core"]
+members = [".", "android/core", "crates/sync-wire", "server"]
 default-members = ["."]
 
 [features]
