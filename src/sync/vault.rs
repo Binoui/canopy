@@ -57,7 +57,7 @@ impl fmt::Debug for VaultBlob {
             .field("account_id", &self.account_id)
             .field("email", &self.email)
             .field("key_epoch", &self.key_epoch)
-            .field("device_id", &self.device_id)
+            .field("device_id", &self.device_id.to_string())
             .field("session_token", &self.session_token)
             .field("account_key", &self.account_key)
             .finish()
@@ -207,5 +207,164 @@ impl VaultBlob {
             session_token,
             account_key,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ulid::Ulid;
+
+    fn sample_blob() -> VaultBlob {
+        VaultBlob {
+            version: VAULT_VERSION,
+            server: Url::parse("https://alfred.tailnet.ts.net").unwrap(),
+            account_id: AccountId::generate().unwrap(),
+            email: "alice@example.com".to_owned(),
+            key_epoch: 1,
+            device_id: DeviceId(Ulid::new()),
+            session_token: SessionToken::new("tok_secret_value_12345".to_owned()).unwrap(),
+            account_key: AccountKey::generate().unwrap(),
+        }
+    }
+
+    #[test]
+    fn vault_blob_roundtrip_and_device_binding() {
+        let original = sample_blob();
+        let encoded = original.encode().unwrap();
+        let decoded = VaultBlob::decode(&encoded).unwrap();
+
+        assert_eq!(decoded.version, original.version);
+        assert_eq!(decoded.server, original.server);
+        assert_eq!(decoded.account_id, original.account_id);
+        assert_eq!(decoded.email, original.email);
+        assert_eq!(decoded.key_epoch, original.key_epoch);
+        assert_eq!(decoded.device_id, original.device_id);
+        assert_eq!(
+            decoded.session_token.expose(),
+            original.session_token.expose()
+        );
+        assert_eq!(
+            decoded.account_key.as_bytes(),
+            original.account_key.as_bytes()
+        );
+    }
+
+    #[test]
+    fn vault_blob_escapes_special_characters() {
+        let mut blob = sample_blob();
+        blob.email = "a\"b\\c@example.com".to_owned();
+        blob.session_token = SessionToken::new("tok\"with\\quotes\nline".to_owned()).unwrap();
+
+        let encoded = blob.encode().unwrap();
+        let decoded = VaultBlob::decode(&encoded).unwrap();
+        assert_eq!(decoded.email, blob.email);
+        assert_eq!(decoded.session_token.expose(), blob.session_token.expose());
+    }
+
+    #[test]
+    fn vault_blob_debug_redacts_secrets() {
+        let blob = sample_blob();
+        let dbg = format!("{blob:?}");
+        assert!(dbg.contains("SessionToken(..)"));
+        assert!(dbg.contains("AccountKey(..)"));
+        assert!(!dbg.contains(blob.session_token.expose()));
+        assert!(!dbg.contains(&BASE64URL_NOPAD.encode(blob.account_key.as_bytes())));
+        assert!(dbg.contains(&blob.device_id.to_string()));
+        assert!(dbg.contains(&blob.email));
+    }
+
+    #[test]
+    fn vault_blob_rejects_bad_versions_and_fields() {
+        let blob = sample_blob();
+        let encoded = blob.encode().unwrap();
+        let base: serde_json::Map<String, Value> = match serde_json::from_slice(&encoded).unwrap() {
+            Value::Object(m) => m,
+            _ => unreachable!(),
+        };
+
+        let mut future = serde_json::Map::new();
+        future.insert("version".to_owned(), Value::from(2));
+        let err = VaultBlob::decode(&serde_json::to_vec(&future).unwrap()).unwrap_err();
+        assert!(err.to_string().contains("Unsupported vault version: 2"));
+
+        let mut v0 = base.clone();
+        v0.insert("version".to_owned(), Value::from(0));
+        assert!(VaultBlob::decode(&serde_json::to_vec(&v0).unwrap()).is_err());
+
+        for field in [
+            "version",
+            "server",
+            "account_id",
+            "email",
+            "key_epoch",
+            "device_id",
+            "session_token",
+            "account_key",
+        ] {
+            let mut missing = base.clone();
+            missing.remove(field);
+            assert!(
+                VaultBlob::decode(&serde_json::to_vec(&missing).unwrap()).is_err(),
+                "missing field {field} must be rejected"
+            );
+        }
+
+        let mut bad_scheme = base.clone();
+        bad_scheme.insert("server".to_owned(), Value::from("file:///etc/passwd"));
+        assert!(VaultBlob::decode(&serde_json::to_vec(&bad_scheme).unwrap()).is_err());
+
+        let mut bad_epoch = base.clone();
+        bad_epoch.insert("key_epoch".to_owned(), Value::from(0));
+        assert!(VaultBlob::decode(&serde_json::to_vec(&bad_epoch).unwrap()).is_err());
+
+        let mut bad_email = base.clone();
+        bad_email.insert("email".to_owned(), Value::from(""));
+        assert!(VaultBlob::decode(&serde_json::to_vec(&bad_email).unwrap()).is_err());
+
+        let mut bad_token = base.clone();
+        bad_token.insert("session_token".to_owned(), Value::from(""));
+        assert!(VaultBlob::decode(&serde_json::to_vec(&bad_token).unwrap()).is_err());
+
+        let mut bad_device = base.clone();
+        bad_device.insert("device_id".to_owned(), Value::from("not-a-ulid"));
+        assert!(VaultBlob::decode(&serde_json::to_vec(&bad_device).unwrap()).is_err());
+
+        let mut bad_account = base.clone();
+        bad_account.insert("account_id".to_owned(), Value::from("short"));
+        assert!(VaultBlob::decode(&serde_json::to_vec(&bad_account).unwrap()).is_err());
+
+        let mut short_key = base.clone();
+        short_key.insert(
+            "account_key".to_owned(),
+            Value::from(BASE64URL_NOPAD.encode(&[0u8; 16])),
+        );
+        assert!(VaultBlob::decode(&serde_json::to_vec(&short_key).unwrap()).is_err());
+
+        let mut bad_key = base.clone();
+        bad_key.insert("account_key".to_owned(), Value::from("!!!"));
+        assert!(VaultBlob::decode(&serde_json::to_vec(&bad_key).unwrap()).is_err());
+
+        assert!(VaultBlob::decode(b"not json").is_err());
+        assert!(VaultBlob::decode(b"[]").is_err());
+        assert!(VaultBlob::decode(&encoded[..encoded.len() / 2]).is_err());
+
+        let mut invalid_ver = sample_blob();
+        invalid_ver.version = 2;
+        assert!(invalid_ver.encode().is_err());
+
+        let mut invalid_email = sample_blob();
+        invalid_email.email.clear();
+        assert!(invalid_email.encode().is_err());
+
+        let mut invalid_epoch = sample_blob();
+        invalid_epoch.key_epoch = 0;
+        assert!(invalid_epoch.encode().is_err());
+
+        let mut invalid_scheme = sample_blob();
+        invalid_scheme.server = Url::parse("ftp://example.com").unwrap();
+        assert!(invalid_scheme.encode().is_err());
+
+        assert!(SessionToken::new(String::new()).is_err());
     }
 }

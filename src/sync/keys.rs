@@ -314,34 +314,31 @@ impl Digest {
     }
 }
 
-fn stretch_bytes(password: &[u8], params: &KdfParams) -> Result<Stretched> {
+fn stretch_raw(password: &[u8], salt: &[u8], m_kib: u32, t: u32, p: u32) -> Result<Stretched> {
     ensure!(
-        params.m_kib <= MAX_KDF_M_KIB,
-        "Argon2id memory {} KiB exceeds limit",
-        params.m_kib
+        m_kib <= MAX_KDF_M_KIB,
+        "Argon2id memory {m_kib} KiB exceeds limit"
     );
-    ensure!(
-        params.t <= MAX_KDF_T,
-        "Argon2id iterations {} exceeds limit",
-        params.t
-    );
-    ensure!(
-        params.p <= MAX_KDF_P,
-        "Argon2id parallelism {} exceeds limit",
-        params.p
-    );
-    let argon_params = Params::new(params.m_kib, params.t, params.p, Some(32))
+    ensure!(t <= MAX_KDF_T, "Argon2id iterations {t} exceeds limit");
+    ensure!(p <= MAX_KDF_P, "Argon2id parallelism {p} exceeds limit");
+    let argon_params = Params::new(m_kib, t, p, Some(32))
         .map_err(|err| anyhow!("Invalid Argon2id parameters: {err}"))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, argon_params);
     let mut out = Zeroizing::new([0u8; 32]);
     argon2
-        .hash_password_into(password, &params.salt, &mut *out)
+        .hash_password_into(password, salt, &mut *out)
         .map_err(|err| anyhow!("Argon2id hashing failed: {err}"))?;
     Ok(Stretched(out))
 }
 
 pub(crate) fn stretch(password: &str, params: &KdfParams) -> Result<Stretched> {
-    stretch_bytes(password.as_bytes(), params)
+    stretch_raw(
+        password.as_bytes(),
+        &params.salt,
+        params.m_kib,
+        params.t,
+        params.p,
+    )
 }
 
 impl Stretched {
@@ -554,5 +551,741 @@ impl RecoverySecret {
         let auth = RecoveryAuthKey(hkdf_expand_32(&*self.0, INFO_RECOVERY_AUTH));
         let wrap = RecoveryWrapKey(hkdf_expand_32(&*self.0, INFO_RECOVERY_WRAP));
         (auth, wrap)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use data_encoding::HEXLOWER;
+    use ulid::Ulid;
+
+    fn hex(s: &str) -> Vec<u8> {
+        let compact: String = s.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+        HEXLOWER.decode(compact.as_bytes()).expect("valid hex")
+    }
+
+    fn fast_kdf(salt: [u8; 16]) -> KdfParams {
+        KdfParams {
+            m_kib: 256,
+            t: 2,
+            p: 1,
+            salt,
+        }
+    }
+
+    fn sample_position(account: AccountId, device: DeviceId) -> Position {
+        Position {
+            account,
+            epoch: 1,
+            device,
+            kind: ItemKind::Batch,
+            seq: 7,
+        }
+    }
+
+    #[test]
+    fn kat_argon2id_phc_reference_vectors() {
+        struct Argon2Kat {
+            m_kib: u32,
+            t: u32,
+            p: u32,
+            password: &'static [u8],
+            salt: &'static [u8],
+            expected_hex: &'static str,
+        }
+
+        let cases = [
+            Argon2Kat {
+                m_kib: 256,
+                t: 2,
+                p: 1,
+                password: b"password",
+                salt: b"somesalt",
+                expected_hex: "9dfeb910e80bad0311fee20f9c0e2b12c17987b4cac90c2ef54d5b3021c68bfe",
+            },
+            Argon2Kat {
+                m_kib: 256,
+                t: 2,
+                p: 2,
+                password: b"password",
+                salt: b"somesalt",
+                expected_hex: "6d093c501fd5999645e0ea3bf620d7b8be7fd2db59c20d9fff9539da2bf57037",
+            },
+            Argon2Kat {
+                m_kib: 65_536,
+                t: 2,
+                p: 1,
+                password: b"password",
+                salt: b"somesalt",
+                expected_hex: "09316115d5cf24ed5a15a31a3ba326e5cf32edc24702987c02b6566f61913cf7",
+            },
+        ];
+
+        for case in cases {
+            let stretched =
+                stretch_raw(case.password, case.salt, case.m_kib, case.t, case.p).unwrap();
+            assert_eq!(stretched.0.as_slice(), hex(case.expected_hex).as_slice());
+        }
+    }
+
+    #[test]
+    fn kat_hkdf_sha256_rfc5869() {
+        let cases: &[(&str, &str, &str, &str)] = &[
+            (
+                "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                "000102030405060708090a0b0c",
+                "f0f1f2f3f4f5f6f7f8f9",
+                "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865",
+            ),
+            (
+                "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\
+                 202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f\
+                 404142434445464748494a4b4c4d4e4f",
+                "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f\
+                 808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f\
+                 a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+                "b0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf\
+                 d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeef\
+                 f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+                "b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c\
+                 59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71\
+                 cc30c58179ec3e87c14c01d5c1f3434f1d87",
+            ),
+            (
+                "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+                "",
+                "",
+                "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8",
+            ),
+        ];
+
+        for &(ikm_hex, salt_hex, info_hex, okm_hex) in cases {
+            let ikm = hex(ikm_hex);
+            let salt_bytes = hex(salt_hex);
+            let salt = if salt_bytes.is_empty() {
+                None
+            } else {
+                Some(salt_bytes.as_slice())
+            };
+            let info = hex(info_hex);
+            let expected = hex(okm_hex);
+            let mut out = vec![0u8; expected.len()];
+            hkdf_derive(salt, &ikm, &info, &mut out).unwrap();
+            assert_eq!(out, expected);
+        }
+    }
+
+    #[test]
+    fn kat_hmac_sha256_rfc4231() {
+        let cases: &[(&[u8], &[u8], &str)] = &[
+            (
+                &[0x0b; 20],
+                b"Hi There",
+                "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
+            ),
+            (
+                b"Jefe",
+                b"what do ya want for nothing?",
+                "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+            ),
+            (
+                &[0xaa; 20],
+                &[0xdd; 50],
+                "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe",
+            ),
+            (
+                &[
+                    0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,
+                    0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19,
+                ],
+                &[0xcd; 50],
+                "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b",
+            ),
+        ];
+
+        for &(key, data, expected_hex) in cases {
+            assert_eq!(
+                digest_bytes(key, data).as_slice(),
+                hex(expected_hex).as_slice()
+            );
+        }
+    }
+
+    #[test]
+    fn kat_xchacha20poly1305_draft_appendix_a1() {
+        let key: [u8; 32] = [
+            0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d,
+            0x8e, 0x8f, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0x9b,
+            0x9c, 0x9d, 0x9e, 0x9f,
+        ];
+        let nonce: [u8; 24] = [
+            0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d,
+            0x4e, 0x4f, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57,
+        ];
+        let aad: [u8; 12] = [
+            0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7,
+        ];
+        let plaintext = b"Ladies and Gentlemen of the class of '99: \
+            If I could offer you only one tip for the future, sunscreen would be it.";
+        let expected_ct = hex(
+            "bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb\
+             731c7f1b0b4aa6440bf3a82f4eda7e39ae64c6708c54c216cb96b72e1213b452\
+             2f8c9ba40db5d945b11b69b982c1bb9e3f3fac2bc369488f76b2383565d3fff9\
+             21f9664c97637da9768812f615c68b13b52e",
+        );
+        let expected_tag = hex("c0875924c1c7987947deafd8780acf49");
+
+        let envelope = seal_aead_with_nonce(&key, &nonce, &aad, plaintext).unwrap();
+        assert_eq!(envelope[0], ENVELOPE_VERSION);
+        assert_eq!(&envelope[1..25], &nonce);
+        assert_eq!(&envelope[25..envelope.len() - 16], expected_ct.as_slice());
+        assert_eq!(&envelope[envelope.len() - 16..], expected_tag.as_slice());
+
+        let opened = open_aead(&key, &aad, &envelope, "auth error").unwrap();
+        assert_eq!(opened.as_slice(), plaintext);
+    }
+
+    #[test]
+    fn kdf_bounds_rejected() {
+        let salt = [0x11; 16];
+        assert!(stretch(
+            "pw",
+            &KdfParams {
+                m_kib: MAX_KDF_M_KIB + 1,
+                t: 1,
+                p: 1,
+                salt
+            }
+        )
+        .is_err());
+        assert!(stretch(
+            "pw",
+            &KdfParams {
+                m_kib: 256,
+                t: MAX_KDF_T + 1,
+                p: 1,
+                salt
+            }
+        )
+        .is_err());
+        assert!(stretch(
+            "pw",
+            &KdfParams {
+                m_kib: 256,
+                t: 1,
+                p: MAX_KDF_P + 1,
+                salt
+            }
+        )
+        .is_err());
+        assert!(stretch(
+            "pw",
+            &KdfParams {
+                m_kib: 0,
+                t: 1,
+                p: 1,
+                salt
+            }
+        )
+        .is_err());
+        assert!(stretch(
+            "pw",
+            &KdfParams {
+                m_kib: 256,
+                t: 0,
+                p: 1,
+                salt
+            }
+        )
+        .is_err());
+        assert!(stretch(
+            "pw",
+            &KdfParams {
+                m_kib: 256,
+                t: 1,
+                p: 0,
+                salt
+            }
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn derived_keys_are_domain_separated() {
+        let stretched = stretch("correct horse battery staple", &fast_kdf([0x42; 16])).unwrap();
+        let (auth, wrap) = stretched.split();
+        assert_ne!(auth.0.as_slice(), wrap.0.as_slice());
+        assert_ne!(auth.0.as_slice(), stretched.0.as_slice());
+        assert_ne!(wrap.0.as_slice(), stretched.0.as_slice());
+
+        let account_key = AccountKey::generate().unwrap();
+        let stream = account_key.stream_key();
+        let dig = account_key.digest_key();
+        let dev = account_key.device_key();
+        assert_ne!(stream.0.as_slice(), dig.0.as_slice());
+        assert_ne!(stream.0.as_slice(), dev.0.as_slice());
+        assert_ne!(dig.0.as_slice(), dev.0.as_slice());
+        assert_ne!(stream.0.as_slice(), account_key.0.as_slice());
+
+        let recovery = RecoverySecret::generate().unwrap();
+        let (rec_auth, rec_wrap) = recovery.split();
+        assert_ne!(rec_auth.0.as_slice(), rec_wrap.0.as_slice());
+    }
+
+    #[test]
+    fn wrap_unwrap_wrong_password_and_tamper() {
+        let params = fast_kdf([0x5a; 16]);
+        let (_, wrap_key) = stretch("good-password", &params).unwrap().split();
+        let (_, wrong_wrap) = stretch("wrong-password", &params).unwrap().split();
+        let account = AccountId::generate().unwrap();
+        let other_account = AccountId::generate().unwrap();
+        let account_key = AccountKey::generate().unwrap();
+
+        let wrapped = account_key.wrap(&wrap_key, account, 1).unwrap();
+        let unwrapped = AccountKey::unwrap(&wrapped, &wrap_key, account, 1).unwrap();
+        assert_eq!(unwrapped.as_bytes(), account_key.as_bytes());
+
+        let err = AccountKey::unwrap(&wrapped, &wrong_wrap, account, 1).unwrap_err();
+        assert!(err.to_string().contains("Wrong password"));
+
+        assert!(AccountKey::unwrap(&wrapped, &wrap_key, other_account, 1).is_err());
+        assert!(AccountKey::unwrap(&wrapped, &wrap_key, account, 2).is_err());
+        assert!(AccountKey::unwrap(&wrapped, &wrap_key, account, 0).is_err());
+
+        let rec_key = RecoveryWrapKey(Zeroizing::new(*wrap_key.0));
+        assert!(
+            AccountKey::unwrap_recovery(
+                &RecoveryWrappedKey(wrapped.0.clone()),
+                &rec_key,
+                account,
+                1,
+            )
+            .is_err(),
+            "password wrapping must not open as a recovery wrapping"
+        );
+
+        for idx in 0..wrapped.0.len() {
+            let mut mutated = wrapped.0.clone();
+            mutated[idx] ^= 0x01;
+            assert!(
+                AccountKey::unwrap(&WrappedKey(mutated), &wrap_key, account, 1).is_err(),
+                "byte flip at index {idx} must be rejected"
+            );
+        }
+
+        for len in [0, 1, 24, 40] {
+            let truncated = WrappedKey(wrapped.0[..len].to_vec());
+            assert!(AccountKey::unwrap(&truncated, &wrap_key, account, 1).is_err());
+        }
+    }
+
+    #[test]
+    fn seal_open_roundtrip_aad_and_byte_tamper() {
+        let account_key = AccountKey::generate().unwrap();
+        let stream_key = account_key.stream_key();
+        let other_stream_key = AccountKey::generate().unwrap().stream_key();
+        let account = AccountId::generate().unwrap();
+        let device = DeviceId(Ulid::new());
+        let pos = sample_position(account, device);
+        let plaintext =
+            br#"{"format":1,"min_reader":1,"rows":[["p:1","url",[1,0],"https://example.com"]]}"#;
+
+        let envelope = seal(&stream_key, &pos, plaintext).unwrap();
+        let opened = open(&stream_key, &pos, &envelope).unwrap();
+        assert_eq!(opened, plaintext);
+
+        let empty_env = seal(&stream_key, &pos, b"").unwrap();
+        assert_eq!(open(&stream_key, &pos, &empty_env).unwrap(), b"");
+
+        assert!(open(&other_stream_key, &pos, &envelope).is_err());
+
+        let bad_account = Position {
+            account: AccountId::generate().unwrap(),
+            ..pos
+        };
+        assert!(open(&stream_key, &bad_account, &envelope).is_err());
+
+        let bad_epoch = Position { epoch: 2, ..pos };
+        assert!(open(&stream_key, &bad_epoch, &envelope).is_err());
+
+        let bad_device = Position {
+            device: DeviceId(Ulid::new()),
+            ..pos
+        };
+        assert!(open(&stream_key, &bad_device, &envelope).is_err());
+
+        let bad_kind = Position {
+            kind: ItemKind::Snapshot,
+            ..pos
+        };
+        assert!(open(&stream_key, &bad_kind, &envelope).is_err());
+
+        let bad_seq = Position {
+            seq: pos.seq + 1,
+            ..pos
+        };
+        assert!(open(&stream_key, &bad_seq, &envelope).is_err());
+
+        let mut bad_ver = envelope.0.clone();
+        bad_ver[0] = 2;
+        let err = open(&stream_key, &pos, &Envelope(bad_ver)).unwrap_err();
+        assert!(err.to_string().contains("Unsupported envelope version"));
+
+        for idx in 0..envelope.0.len() {
+            let mut mutated = envelope.0.clone();
+            mutated[idx] ^= 0x80;
+            assert!(
+                open(&stream_key, &pos, &Envelope(mutated)).is_err(),
+                "byte flip at index {idx} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn open_rejects_inflated_payload_over_cap() {
+        let account_key = AccountKey::generate().unwrap();
+        let stream_key = account_key.stream_key();
+        let pos = sample_position(AccountId::generate().unwrap(), DeviceId(Ulid::new()));
+
+        let oversized = vec![0u8; MAX_INFLATED_BYTES + 1];
+        let compressed = miniz_oxide::deflate::compress_to_vec(&oversized, 1);
+        let aad = stream_aad(ENVELOPE_VERSION, &pos);
+        let envelope = Envelope(seal_aead(&stream_key.0, &aad, &compressed).unwrap());
+
+        let err = open(&stream_key, &pos, &envelope).unwrap_err();
+        assert!(err.to_string().contains("inflate"));
+    }
+
+    #[test]
+    fn device_meta_roundtrip_and_tamper() {
+        let account_key = AccountKey::generate().unwrap();
+        let device_key = account_key.device_key();
+        let account = AccountId::generate().unwrap();
+        let other_account = AccountId::generate().unwrap();
+        let device = DeviceId(Ulid::new());
+        let other_device = DeviceId(Ulid::new());
+        let payload = br#"{"name":"Robofix","kind":"desktop"}"#;
+
+        let sealed = seal_device_meta(&device_key, account, device, payload).unwrap();
+        assert_eq!(
+            open_device_meta(&device_key, account, device, &sealed).unwrap(),
+            payload
+        );
+
+        assert!(open_device_meta(&device_key, other_account, device, &sealed).is_err());
+        assert!(open_device_meta(&device_key, account, other_device, &sealed).is_err());
+
+        for idx in 0..sealed.0.len() {
+            let mut mutated = sealed.0.clone();
+            mutated[idx] ^= 0x04;
+            assert!(
+                open_device_meta(&device_key, account, device, &SealedDeviceMeta(mutated)).is_err(),
+                "device meta byte flip at {idx} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn digest_is_stable_across_reseals_and_keyed_per_account() {
+        let key_a = AccountKey::generate().unwrap();
+        let key_b = AccountKey::generate().unwrap();
+        let pos = sample_position(AccountId::generate().unwrap(), DeviceId(Ulid::new()));
+        let plaintext = b"batch plaintext bytes";
+
+        let env1 = seal(&key_a.stream_key(), &pos, plaintext).unwrap();
+        let env2 = seal(&key_a.stream_key(), &pos, plaintext).unwrap();
+        assert_ne!(env1.0, env2.0);
+
+        let dig_key_a = key_a.digest_key();
+        let d1 = digest(&dig_key_a, plaintext);
+        let d2 = digest(&dig_key_a, plaintext);
+        assert_eq!(d1, d2);
+        assert!(verify_digest(&dig_key_a, plaintext, &d1));
+
+        let mut flipped = d1;
+        flipped.0[0] ^= 0x01;
+        assert!(!verify_digest(&dig_key_a, plaintext, &flipped));
+
+        let d_other_plain = digest(&dig_key_a, b"different plaintext");
+        assert_ne!(d1, d_other_plain);
+
+        let d_other_account = digest(&key_b.digest_key(), plaintext);
+        assert_ne!(d1, d_other_account);
+
+        let parsed = Digest::from_base64url(&d1.to_base64url()).unwrap();
+        assert_eq!(parsed, d1);
+        assert!(Digest::from_base64url("not-valid-b64!").is_err());
+        assert!(Digest::from_base64url("AAAA").is_err());
+    }
+
+    #[test]
+    fn recovery_secret_display_parse_and_wrap() {
+        let secret = RecoverySecret::generate().unwrap();
+        let shown = secret.display();
+        let text = shown.expose();
+        assert_eq!(text.len(), 39);
+        assert_eq!(text.split('-').count(), 8);
+        assert!(text.split('-').all(|g| g.len() == 4));
+
+        let parsed_exact = RecoverySecret::parse(text).unwrap();
+        let mangled = format!("  {} \n ", text.to_lowercase().replace('-', " "));
+        let parsed_mangled = RecoverySecret::parse(&mangled).unwrap();
+        let no_sep = text.replace('-', "");
+        let parsed_no_sep = RecoverySecret::parse(&no_sep).unwrap();
+        assert_eq!(parsed_exact.0.as_slice(), secret.0.as_slice());
+        assert_eq!(parsed_mangled.0.as_slice(), secret.0.as_slice());
+        assert_eq!(parsed_no_sep.0.as_slice(), secret.0.as_slice());
+
+        assert!(RecoverySecret::parse("").is_err());
+        assert!(RecoverySecret::parse(&no_sep[..31]).is_err());
+        assert!(RecoverySecret::parse(&format!("{no_sep}A")).is_err());
+        assert!(RecoverySecret::parse(&format!("0{}", &no_sep[1..])).is_err());
+        assert!(RecoverySecret::parse(&format!("é{}", &no_sep[1..])).is_err());
+
+        let account = AccountId::generate().unwrap();
+        let account_key = AccountKey::generate().unwrap();
+        let (rec_auth_1, rec_wrap_1) = secret.split();
+        let (rec_auth_2, rec_wrap_2) = parsed_mangled.split();
+        assert_eq!(rec_auth_1.as_bytes(), rec_auth_2.as_bytes());
+
+        let wrapped = account_key.wrap_recovery(&rec_wrap_1, account, 1).unwrap();
+        let unwrapped = AccountKey::unwrap_recovery(&wrapped, &rec_wrap_2, account, 1).unwrap();
+        assert_eq!(unwrapped.as_bytes(), account_key.as_bytes());
+
+        let other_recovery = RecoverySecret::generate().unwrap();
+        let (_, wrong_rec_wrap) = other_recovery.split();
+        let err = AccountKey::unwrap_recovery(&wrapped, &wrong_rec_wrap, account, 1).unwrap_err();
+        assert!(err.to_string().contains("Wrong recovery key"));
+
+        assert!(AccountKey::unwrap_recovery(
+            &wrapped,
+            &rec_wrap_2,
+            AccountId::generate().unwrap(),
+            1,
+        )
+        .is_err());
+        assert!(AccountKey::unwrap_recovery(&wrapped, &rec_wrap_2, account, 2).is_err());
+        for idx in 0..wrapped.0.len() {
+            let mut mutated = wrapped.0.clone();
+            mutated[idx] ^= 0x01;
+            assert!(
+                AccountKey::unwrap_recovery(&RecoveryWrappedKey(mutated), &rec_wrap_2, account, 1,)
+                    .is_err(),
+                "recovery wrapped byte flip at index {idx} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn kdf_random_salt_and_stretch_sensitivity() {
+        let p1 = KdfParams::generate().unwrap();
+        let p2 = KdfParams::generate().unwrap();
+        assert_eq!(p1.m_kib, DEFAULT_KDF_M_KIB);
+        assert_eq!(p1.t, DEFAULT_KDF_T);
+        assert_eq!(p1.p, DEFAULT_KDF_P);
+        assert_ne!(p1.salt, p2.salt);
+
+        let f1 = KdfParams::with_random_salt(256, 2, 1).unwrap();
+        let f2 = KdfParams::with_random_salt(256, 2, 1).unwrap();
+        assert_ne!(f1.salt, f2.salt);
+
+        let s1 = stretch("same-pass", &f1).unwrap();
+        let s1_repeat = stretch("same-pass", &f1).unwrap();
+        let s1_diff_pass = stretch("other-pass", &f1).unwrap();
+        let s2_diff_salt = stretch("same-pass", &f2).unwrap();
+        assert_eq!(s1.0.as_slice(), s1_repeat.0.as_slice());
+        assert_ne!(s1.0.as_slice(), s1_diff_pass.0.as_slice());
+        assert_ne!(s1.0.as_slice(), s2_diff_salt.0.as_slice());
+    }
+
+    #[test]
+    fn account_id_roundtrip_and_validation() {
+        let id = AccountId::generate().unwrap();
+        let text = id.to_string();
+        assert_eq!(text.len(), 22);
+        let parsed: AccountId = text.parse().unwrap();
+        assert_eq!(parsed, id);
+        assert!("".parse::<AccountId>().is_err());
+        assert!("not*base64".parse::<AccountId>().is_err());
+        assert!("AAAA".parse::<AccountId>().is_err());
+    }
+
+    #[test]
+    fn secrets_never_leak_through_debug() {
+        let stretched = stretch("super-secret-password", &fast_kdf([0xab; 16])).unwrap();
+        let (auth, wrap) = stretched.split();
+        let account_key = AccountKey::generate().unwrap();
+        let stream = account_key.stream_key();
+        let dig = account_key.digest_key();
+        let dev = account_key.device_key();
+        let recovery = RecoverySecret::generate().unwrap();
+        let shown = recovery.display();
+        let (rec_auth, rec_wrap) = recovery.split();
+
+        let checks: &[(String, &[u8])] = &[
+            (format!("{stretched:?}"), &*stretched.0),
+            (format!("{auth:?}"), &*auth.0),
+            (format!("{wrap:?}"), &*wrap.0),
+            (format!("{account_key:?}"), &*account_key.0),
+            (format!("{stream:?}"), &*stream.0),
+            (format!("{dig:?}"), &*dig.0),
+            (format!("{dev:?}"), &*dev.0),
+            (format!("{recovery:?}"), &*recovery.0),
+            (format!("{rec_auth:?}"), &*rec_auth.0),
+            (format!("{rec_wrap:?}"), &*rec_wrap.0),
+        ];
+
+        for (debug_str, raw) in checks {
+            assert!(
+                debug_str.ends_with("(..)"),
+                "unexpected Debug output: {debug_str}"
+            );
+            assert!(!debug_str.contains(&HEXLOWER.encode(raw)));
+            assert!(!debug_str.contains(&BASE64URL_NOPAD.encode(raw)));
+            assert!(!debug_str.contains(&format!("{}", raw[0])));
+        }
+
+        let shown_debug = format!("{shown:?}");
+        assert_eq!(shown_debug, "Secret(..)");
+        assert!(!shown_debug.contains(&shown.expose()[..4]));
+    }
+
+    #[test]
+    fn protocol_model_account_flows_order() {
+        let dev1 = DeviceId(Ulid::new());
+        let dev2 = DeviceId(Ulid::new());
+        let dev3 = DeviceId(Ulid::new());
+        let dev4 = DeviceId(Ulid::new());
+        let meta = br#"{"name":"Robofix","kind":"desktop"}"#;
+
+        let account_id = AccountId::generate().unwrap();
+        let account_key = AccountKey::generate().unwrap();
+        let kdf1 = fast_kdf([0x10; 16]);
+        let (auth1, wrap1) = stretch("pass-1", &kdf1).unwrap().split();
+        let wrapped1 = account_key.wrap(&wrap1, account_id, 1).unwrap();
+        let sealed_meta1 =
+            seal_device_meta(&account_key.device_key(), account_id, dev1, meta).unwrap();
+        assert_eq!(
+            open_device_meta(&account_key.device_key(), account_id, dev1, &sealed_meta1).unwrap(),
+            meta,
+            "sign up seals device meta after minting account_id and account_key"
+        );
+
+        let recovery = RecoverySecret::generate().unwrap();
+        let (rec_auth, rec_wrap) = recovery.split();
+        let rec_wrapped = account_key.wrap_recovery(&rec_wrap, account_id, 1).unwrap();
+
+        let (auth1_check, wrap1_dev2) = stretch("pass-1", &kdf1).unwrap().split();
+        assert_eq!(auth1_check.as_bytes(), auth1.as_bytes());
+        let unwrapped_dev2 = AccountKey::unwrap(&wrapped1, &wrap1_dev2, account_id, 1).unwrap();
+        assert_eq!(unwrapped_dev2.as_bytes(), account_key.as_bytes());
+        let sealed_meta2 =
+            seal_device_meta(&unwrapped_dev2.device_key(), account_id, dev2, meta).unwrap();
+        assert_eq!(
+            open_device_meta(&account_key.device_key(), account_id, dev2, &sealed_meta2).unwrap(),
+            meta,
+            "sign in unwraps account_key before sealing device meta"
+        );
+
+        let kdf2 = fast_kdf([0x20; 16]);
+        let (_auth2, wrap2) = stretch("pass-2", &kdf2).unwrap().split();
+        let wrapped2 = account_key.wrap(&wrap2, account_id, 1).unwrap();
+        assert_eq!(
+            AccountKey::unwrap(&wrapped2, &wrap2, account_id, 1)
+                .unwrap()
+                .as_bytes(),
+            account_key.as_bytes(),
+            "password change keeps account_key and epoch"
+        );
+        assert!(AccountKey::unwrap(&wrapped2, &wrap1, account_id, 1).is_err());
+
+        let rec_parsed = RecoverySecret::parse(recovery.display().expose()).unwrap();
+        let (rec_auth_check, rec_wrap_check) = rec_parsed.split();
+        assert_eq!(rec_auth_check.as_bytes(), rec_auth.as_bytes());
+        let recovered_key =
+            AccountKey::unwrap_recovery(&rec_wrapped, &rec_wrap_check, account_id, 1).unwrap();
+        assert_eq!(recovered_key.as_bytes(), account_key.as_bytes());
+        let kdf3 = fast_kdf([0x30; 16]);
+        let (_auth3, wrap3) = stretch("pass-3", &kdf3).unwrap().split();
+        let wrapped3 = recovered_key.wrap(&wrap3, account_id, 1).unwrap();
+        assert_eq!(
+            AccountKey::unwrap(&wrapped3, &wrap3, account_id, 1)
+                .unwrap()
+                .as_bytes(),
+            account_key.as_bytes(),
+            "recovery reset preserves account_key under new password"
+        );
+        let sealed_meta3 =
+            seal_device_meta(&recovered_key.device_key(), account_id, dev3, meta).unwrap();
+        assert_eq!(
+            open_device_meta(&account_key.device_key(), account_id, dev3, &sealed_meta3).unwrap(),
+            meta
+        );
+
+        let new_epoch = 2;
+        let fresh_account_key = AccountKey::generate().unwrap();
+        assert_ne!(fresh_account_key.as_bytes(), account_key.as_bytes());
+        let kdf4 = fast_kdf([0x40; 16]);
+        let (_auth4, wrap4) = stretch("pass-4", &kdf4).unwrap().split();
+        let wrapped4 = fresh_account_key
+            .wrap(&wrap4, account_id, new_epoch)
+            .unwrap();
+        assert_eq!(
+            AccountKey::unwrap(&wrapped4, &wrap4, account_id, new_epoch)
+                .unwrap()
+                .as_bytes(),
+            fresh_account_key.as_bytes()
+        );
+        assert!(AccountKey::unwrap(&wrapped4, &wrap4, account_id, 1).is_err());
+        let sealed_meta4 =
+            seal_device_meta(&fresh_account_key.device_key(), account_id, dev4, meta).unwrap();
+        assert_eq!(
+            open_device_meta(
+                &fresh_account_key.device_key(),
+                account_id,
+                dev4,
+                &sealed_meta4
+            )
+            .unwrap(),
+            meta
+        );
+        assert!(
+            open_device_meta(&account_key.device_key(), account_id, dev4, &sealed_meta4).is_err()
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn argon2id_default_params_timing() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let params = KdfParams::default_with_salt([0x77; 16]);
+        let mut samples_ms = Vec::with_capacity(7);
+        let mut first_out = None;
+        for _ in 0..7 {
+            let start = Instant::now();
+            let stretched = stretch(black_box("benchmark-passphrase"), black_box(&params)).unwrap();
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            let bytes: [u8; 32] = *black_box(&*stretched.0);
+            if let Some(prev) = first_out {
+                assert_eq!(bytes, prev);
+            } else {
+                first_out = Some(bytes);
+            }
+            samples_ms.push(elapsed_ms);
+        }
+        samples_ms.sort_by(|a, b| a.total_cmp(b));
+        let median = samples_ms[samples_ms.len() / 2];
+        let min = samples_ms[0];
+        let max = *samples_ms.last().unwrap();
+        println!(
+            "argon2id(m={} KiB, t={}, p={}): median={median:.2} ms, range={min:.2}..{max:.2} ms, runs={}",
+            params.m_kib,
+            params.t,
+            params.p,
+            samples_ms.len()
+        );
     }
 }
