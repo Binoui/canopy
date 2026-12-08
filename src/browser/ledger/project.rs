@@ -28,7 +28,7 @@ pub(crate) struct LedgerSnapshot {
     pub dismissed: HashMap<VisitId, Option<i64>>,
     pub settled: HashMap<VisitId, Option<i64>>,
     pub origins: HashMap<VisitId, Origin>,
-    pub arrivals: HashMap<EventUid, Arrival>,
+    pub arrivals: HashMap<EventUid, (Arrival, Stamp)>,
     pub bookmarks: HashMap<Url, BookmarkValue>,
     pub declined: HashSet<String>,
     pub devices: HashMap<DeviceId, DeviceMeta>,
@@ -128,7 +128,7 @@ pub(crate) fn load_snapshot(conn: &Connection) -> Result<LedgerSnapshot> {
                 snap.graph.trees.entry(life).or_default().library = Some(lib);
             }
             (Entity::Event(uid), Field::Arrival, Value::Arrival(arr)) => {
-                snap.arrivals.insert(uid, arr);
+                snap.arrivals.insert(uid, (arr, stamp));
             }
             (Entity::Bookmark(u), Field::Bookmark, Value::Bookmark(Some(b))) => {
                 snap.bookmarks.insert(u, b);
@@ -168,7 +168,7 @@ thread_local! {
 /// structure finds back to the ledger (`out_seq = 0`), so this device publishes it.
 pub(crate) fn project(tx: &Transaction<'_>) -> Result<ProjectOutcome> {
     let me = places::device_id_on(tx)?;
-    let former = super::read_former(tx)?;
+    let own = super::Own::read(tx)?;
     let mut snap = load_snapshot(tx)?;
     let mut st = merge::structure(&snap.graph);
     let mut cut = Vec::new();
@@ -178,7 +178,7 @@ pub(crate) fn project(tx: &Transaction<'_>) -> Result<ProjectOutcome> {
             snap.graph
                 .parent
                 .insert(c.page, (ParentValue::Root(c.life()), c.edge.repair()));
-            if c.edge.device == me || former.contains(&c.edge.device) {
+            if own.issued(c.edge) {
                 cut.push(TreeId(c.page));
             }
         }
@@ -207,7 +207,7 @@ pub(crate) fn project(tx: &Transaction<'_>) -> Result<ProjectOutcome> {
     changed |= write_visits(tx, &before, &st, &snap)?;
     held.put_back(tx, |id| st.materialized.contains(id))?;
     held.drop_pages(tx, |id| snap.graph.gone.contains(id))?;
-    changed |= write_arrivals(tx, &st, &snap, me, &former)?;
+    changed |= write_arrivals(tx, &st, &snap)?;
     changed |= write_trees(tx, &before, &st, &snap, me)?;
     places::compact_tabs(tx)?;
     let removed = remove_visits(tx, &before, &st)?;
@@ -484,15 +484,18 @@ fn write_visits(
     Ok(changed)
 }
 
-/// Arrivals of materialized pages. Another device's arrival gets a high local id, which the
-/// local readers ignore (they filter `device IS NULL`); the order among new rows is (at, uid).
-fn write_arrivals(
-    tx: &Transaction<'_>,
-    st: &Structure,
-    snap: &LedgerSnapshot,
-    me: DeviceId,
-    former: &HashSet<DeviceId>,
-) -> Result<bool> {
+/// The device an arrival names. A legacy arrival names none and comes from the device that
+/// wrote its row.
+pub(crate) fn named_device(arrival: &Arrival, stamp: Stamp) -> DeviceId {
+    arrival.device.unwrap_or(stamp.device)
+}
+
+/// Arrivals of materialized pages. A row already in the table keeps its attribution: this
+/// database's own history stays local (`device IS NULL`), whatever stamp later wins. A row this
+/// call inserts was received, so it names its device, even this one's (another device's undo
+/// copies the arrivals it restores), and gets a high local id, which the local readers ignore.
+/// The order among new rows is (at, uid).
+fn write_arrivals(tx: &Transaction<'_>, st: &Structure, snap: &LedgerSnapshot) -> Result<bool> {
     struct Have {
         id: i64,
         device: Option<String>,
@@ -524,14 +527,14 @@ fn write_arrivals(
             );
         }
     }
-    let mut want: Vec<(&str, &Arrival)> = snap
+    let mut want: Vec<(&str, &Arrival, Stamp)> = snap
         .arrivals
         .iter()
-        .filter(|(_, a)| st.materialized.contains(&a.page))
-        .map(|(uid, a)| (uid.0.as_str(), a))
+        .filter(|(_, (a, _))| st.materialized.contains(&a.page))
+        .map(|(uid, (a, stamp))| (uid.0.as_str(), a, *stamp))
         .collect();
-    want.sort_by(|(ua, a), (ub, b)| (a.at, *ua).cmp(&(b.at, *ub)));
-    let wanted: HashSet<&str> = want.iter().map(|(uid, _)| *uid).collect();
+    want.sort_by(|(ua, a, _), (ub, b, _)| (a.at, *ua).cmp(&(b.at, *ub)));
+    let wanted: HashSet<&str> = want.iter().map(|(uid, _, _)| *uid).collect();
 
     let mut changed = false;
     let mut delete = tx.prepare("DELETE FROM visit_events WHERE id = ?1")?;
@@ -549,17 +552,17 @@ fn write_arrivals(
         "UPDATE visit_events SET device = ?2, visit_id = ?3, from_visit_id = ?4, kind = ?5, at = ?6
          WHERE id = ?1",
     )?;
-    for (uid, a) in want {
-        let device = match a.device {
-            Some(d) if d != me && !former.contains(&d) => Some(d.to_string()),
-            _ => None,
-        };
+    for (uid, a, stamp) in want {
+        let named = named_device(a, stamp).to_string();
         let from = a.from.filter(|f| st.materialized.contains(f));
         match have.get(uid) {
             Some(h) => {
                 // An undo re-points `from` at the restored copy of a deleted page; the ledger
                 // still names the gone page, so a materialized local `from` is kept then.
                 let from = from.or(h.from_visit_id.filter(|f| st.materialized.contains(f)));
+                // Local stays local; a received legacy arrival names whichever migrated
+                // database's stamp wins now.
+                let device = h.device.as_ref().map(|_| named.clone());
                 if h.device != device
                     || h.visit_id != a.page
                     || h.from_visit_id != from
@@ -580,7 +583,7 @@ fn write_arrivals(
             None => {
                 insert.execute(params![
                     uid,
-                    device,
+                    named,
                     a.page.to_string(),
                     from.map(|f| f.to_string()),
                     a.kind.as_str(),

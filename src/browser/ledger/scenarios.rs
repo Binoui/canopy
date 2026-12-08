@@ -16,7 +16,7 @@ use url::Url;
 
 use super::{Stamp, StreamHold, Value};
 use crate::browser::places::{midpoint, shelf_key};
-use crate::browser::{CaptureKind, CapturePayload, VisitId};
+use crate::browser::{CaptureKind, CapturePayload, ForestScope, VisitId};
 
 fn only(d: &Device, address: &str) -> VisitId {
     let found = d.find(address);
@@ -1134,4 +1134,71 @@ fn local_arrival_ids(d: &Device, page: VisitId) -> Vec<i64> {
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap()
+}
+
+/// A copy of A's database re-enrolls as B while A goes on. A child A opens afterwards reaches
+/// B as A's arrival, never as one of B's own, so it stays out of B's Ctrl+Tab history.
+#[test]
+fn copied_device_history_stays_remote() {
+    let sim = Sim::new();
+    let mut a = sim.device("A", 0);
+    let r = a.commit_root("https://root.example/", "R");
+    a.push();
+    let mut b = a.clone_as("B");
+    let child = a
+        .commit_child(r, "https://original-only.example/", "A only")
+        .unwrap();
+    a.push();
+    b.pull();
+    assert!(b.has(child));
+    assert!(
+        local_arrival_ids(&b, child).is_empty(),
+        "A's arrival is A's"
+    );
+    assert!(
+        !local_arrival_ids(&b, r).is_empty(),
+        "the shared history stays B's own"
+    );
+    let forest = b.b.forest(ForestScope::All).unwrap();
+    assert!(!b.b.recent_pages(&forest, 20).unwrap().contains(&child));
+    b.check();
+}
+
+/// A migrates a schema-18 profile and uploads a snapshot; B, a fresh device, imports it. A's
+/// legacy arrivals are A's on B, so a page B never read stays out of B's Ctrl+Tab history.
+#[test]
+fn legacy_snapshot_arrivals_are_remote() {
+    let sim = Sim::new();
+    let legacy = Legacy::build(
+        &sim,
+        &["r", "c"].map(|k| LegacyPage {
+            key: k.into(),
+            parent: (k == "c").then(|| "r".into()),
+            url: format!("https://{k}.example/"),
+            title: k.into(),
+            created: 10,
+            opened: Some(20),
+        }),
+        &[LegacyTree {
+            root: "r".into(),
+            place: "tab",
+            at: 20,
+            name: None,
+        }],
+        &[("r".into(), 20), ("c".into(), 22)],
+    );
+    let mut a = sim.migrate("A", &legacy);
+    let mut b = sim.device("B", 0);
+    a.take_snapshot();
+    b.pull();
+    let c = legacy.ids["c"];
+    assert!(
+        !local_arrival_ids(&a, c).is_empty(),
+        "A's legacy arrival is A's own"
+    );
+    assert!(local_arrival_ids(&b, c).is_empty(), "and A's on B");
+    b.read(legacy.ids["r"]);
+    let forest = b.b.forest(ForestScope::All).unwrap();
+    assert!(!b.b.recent_pages(&forest, 20).unwrap().contains(&c));
+    b.check();
 }

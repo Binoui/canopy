@@ -825,7 +825,11 @@ impl Applied {
 }
 
 pub(super) const SCHEMA_19_TABLES: &str = "
-CREATE TABLE sync_former (device_id TEXT PRIMARY KEY);
+CREATE TABLE sync_former (
+    device_id TEXT PRIMARY KEY,
+    hlc_ms    INTEGER NOT NULL,
+    hlc_n     INTEGER NOT NULL
+);
 CREATE TABLE sync_ledger (
     entity    TEXT NOT NULL,
     field     TEXT NOT NULL,
@@ -1088,14 +1092,36 @@ pub(crate) fn decode_outgoing(
     Ok((device, seq, kind, min_reader, assertions))
 }
 
-fn read_former(conn: &rusqlite::Connection) -> Result<HashSet<DeviceId>> {
-    let mut stmt = conn.prepare("SELECT device_id FROM sync_former")?;
-    let raw: Vec<String> = stmt
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    raw.into_iter()
-        .map(|s| s.parse().map_err(anyhow::Error::from))
-        .collect()
+/// The stamps this database issued: every stamp of its current id, and each former id's up
+/// to the clock at the rebind that left it behind. A former id's later stamps come from the
+/// copy that kept it, or are what a restored backup had lost, and count as received.
+pub(crate) struct Own {
+    me: DeviceId,
+    former: HashMap<DeviceId, (i64, u32)>,
+}
+
+impl Own {
+    pub(crate) fn read(conn: &rusqlite::Connection) -> Result<Self> {
+        let mut stmt = conn.prepare("SELECT device_id, hlc_ms, hlc_n FROM sync_former")?;
+        let raw: Vec<(String, i64, u32)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Self {
+            me: places::device_id_on(conn)?,
+            former: raw
+                .into_iter()
+                .map(|(d, ms, n)| Ok((d.parse()?, (ms, n))))
+                .collect::<Result<_>>()?,
+        })
+    }
+
+    pub(crate) fn issued(&self, stamp: Stamp) -> bool {
+        stamp.device == self.me
+            || self
+                .former
+                .get(&stamp.device)
+                .is_some_and(|&upto| (stamp.ms, stamp.n) <= upto)
+    }
 }
 
 fn read_cursors(conn: &rusqlite::Connection) -> Result<Vec<(DeviceId, u64)>> {
@@ -1672,7 +1698,8 @@ impl Browser {
             "Re-enrolling needs a fresh device id."
         );
         tx.execute(
-            "INSERT OR IGNORE INTO sync_former(device_id) VALUES (?1)",
+            "INSERT OR IGNORE INTO sync_former(device_id, hlc_ms, hlc_n)
+             SELECT ?1, hlc_ms, hlc_n FROM sync_state WHERE singleton = 1",
             [&old_raw],
         )?;
         tx.execute(
@@ -1718,7 +1745,7 @@ impl Browser {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         let me: DeviceId = dev_raw.parse()?;
-        let former = read_former(&self.connection)?;
+        let own = Own::read(&self.connection)?;
         let snap = project::load_snapshot(&self.connection)?;
         if let Some((max_ms, max_n)) = snap.max_stamp {
             ensure!(
@@ -1908,10 +1935,10 @@ impl Browser {
             st.roots.len()
         );
 
-        let expected_events: HashMap<EventUid, Arrival> = snap
+        let expected_events: HashMap<EventUid, (Arrival, Stamp)> = snap
             .arrivals
             .into_iter()
-            .filter(|(_, arr)| st.materialized.contains(&arr.page))
+            .filter(|(_, (arr, _))| st.materialized.contains(&arr.page))
             .collect();
         let mut actual_event_uids: HashSet<EventUid> = HashSet::new();
         {
@@ -1921,7 +1948,7 @@ impl Browser {
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
                 let uid = EventUid(row.get(0)?);
-                let Some(exp) = expected_events.get(&uid) else {
+                let Some((exp, stamp)) = expected_events.get(&uid) else {
                     bail!(
                         "visit_events contains uid {} not projected from sync_ledger",
                         uid.0
@@ -1940,12 +1967,19 @@ impl Browser {
                 let act_kind = ArrivalKind::parse(&row.get::<_, String>(4)?)?;
                 let act_at: i64 = row.get(5)?;
 
-                let exp_dev = match exp.device {
-                    None => None,
-                    Some(d) if d == me || former.contains(&d) => None,
-                    Some(d) => Some(d),
-                };
-                ensure!(act_dev == exp_dev, "arrival device mismatch on {}", uid.0);
+                // A received row names its device; a local one is history this database
+                // wrote itself, under an id it held then. The table, not the ledger, says which.
+                // A legacy arrival names no device and has a uid made from its legacy row, so
+                // every database migrated from that file holds it under the one winning stamp.
+                let named = project::named_device(exp, *stamp);
+                match act_dev {
+                    Some(d) => ensure!(d == named, "arrival device mismatch on {}", uid.0),
+                    None => ensure!(
+                        exp.device.is_none() || (own.issued(*stamp) && named == stamp.device),
+                        "arrival device mismatch on {}: received, yet counted as local",
+                        uid.0
+                    ),
+                }
                 ensure!(act_page == exp.page, "arrival page mismatch on {}", uid.0);
                 ensure!(act_kind == exp.kind, "arrival kind mismatch on {}", uid.0);
                 ensure!(act_at == exp.at, "arrival at mismatch on {}", uid.0);

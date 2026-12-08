@@ -1723,7 +1723,8 @@ mod tests {
         let former = DeviceId(ulid::Ulid::new());
         b.connection
             .execute(
-                "INSERT INTO sync_former(device_id) VALUES (?1)",
+                "INSERT INTO sync_former(device_id, hlc_ms, hlc_n)
+                 SELECT ?1, hlc_ms, hlc_n FROM sync_state",
                 [former.to_string()],
             )
             .unwrap();
