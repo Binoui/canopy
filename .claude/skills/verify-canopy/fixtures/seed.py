@@ -23,8 +23,10 @@ def ulid(at):
 
 
 db = sqlite3.connect(DB, timeout=5)
-assert db.execute('PRAGMA user_version').fetchone()[0] == 18, 'seed requires schema 18'
+assert db.execute('PRAGMA user_version').fetchone()[0] == 19, 'seed requires schema 19'
 db.execute('PRAGMA foreign_keys = ON')
+device_id = db.execute('SELECT device_id FROM sync_state WHERE singleton = 1').fetchone()[0]
+shelf_serial = [0]
 trees = []
 
 
@@ -42,9 +44,22 @@ def page(parent, host, title, queued=False, step=40_000):
 
 def tree(root, last, name=None, settled=False, pin=None):
     place = 'tab' if not settled else ('shelf' if pin else 'history')
-    position = None if place == 'history' else db.execute('SELECT COALESCE(MAX(position),-1)+1 FROM tree_state WHERE place=?', (place,)).fetchone()[0]
-    db.execute('INSERT INTO tree_state(root_id,last_visit_id,name,place,position,pinned,placed_at) VALUES(?,?,?,?,?,?,?)',
-               (root, last, name, place, position, int(place == 'tab' and pin is not None), clock[0]))
+    holder = device_id if place == 'tab' else None
+    library = {'tab': 'ordinary', 'shelf': 'saved', 'history': 'settled'}[place]
+    shelf_key = None
+    if place == 'shelf':
+        shelf_serial[0] += 1
+        shelf_key = f'V{shelf_serial[0]:07d}1'
+    if place == 'history':
+        position = None
+    elif place == 'shelf':
+        position = 0
+    else:
+        position = db.execute('SELECT COALESCE(MAX(position),-1)+1 FROM tree_state WHERE place=?', (place,)).fetchone()[0]
+    db.execute(
+        'INSERT INTO tree_state(root_id,last_visit_id,name,holder,library,library_at,shelf_key,place,position,pinned) VALUES(?,?,?,?,?,?,?,?,?,?)',
+        (root, last, name, holder, library, clock[0], shelf_key, place, position, int(place == 'tab' and pin is not None)),
+    )
     trees.append((root, last))
 
 

@@ -355,7 +355,7 @@ impl Phone {
         let mut statement = connection
             .prepare(
                 "SELECT v.url, f.url, e.kind FROM visit_events e JOIN visits v ON v.id=e.visit_id
-                 LEFT JOIN visits f ON f.id=e.from_visit_id ORDER BY e.id",
+                 LEFT JOIN visits f ON f.id=e.from_visit_id WHERE e.device IS NULL ORDER BY e.id",
             )
             .unwrap();
         let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
@@ -365,7 +365,7 @@ impl Phone {
     fn event_pages(&self) -> Vec<VisitId> {
         let connection = self.connection();
         let mut statement = connection
-            .prepare("SELECT visit_id FROM visit_events ORDER BY id")
+            .prepare("SELECT visit_id FROM visit_events WHERE device IS NULL ORDER BY id")
             .unwrap();
         let rows = statement.query_map([], |row| row.get::<_, String>(0));
         rows.unwrap()

@@ -68,6 +68,7 @@ pub(super) fn acts(place: Place) -> &'static [Act] {
         Place::Tab { pinned: true } => {
             &[Act::Unpin, Act::Save, Act::Rename, Act::Settle, Act::Delete]
         }
+        Place::Elsewhere { .. } => &[Act::Open, Act::Save, Act::Rename, Act::Settle, Act::Delete],
         Place::Shelf { .. } => &[Act::Open, Act::Rename, Act::Settle, Act::Delete],
         Place::History { .. } => &[Act::Open, Act::Save, Act::Rename, Act::Delete],
     }
@@ -198,7 +199,10 @@ mod tests {
                 ],
             ),
             (
-                Place::Shelf { saved_at: 1 },
+                Place::Shelf {
+                    saved_at: 1,
+                    open_on: None,
+                },
                 vec!["Open", "Rename", "Settle tree", "Delete tree"],
             ),
             (

@@ -73,6 +73,7 @@ pub struct ForestProjection {
     by_id: HashMap<TreeId, usize>,
     open: usize,
     shelf: usize,
+    elsewhere: usize,
     current: Option<VisitId>,
 }
 
@@ -199,13 +200,17 @@ impl ForestProjection {
             }
         }
         trees.sort_by_key(|tree| tree_order[&tree.id]);
-        let open = trees.partition_point(|tree| tree.place.is_tab());
-        let shelf = trees.partition_point(|tree| !matches!(tree.place, Place::History { .. }));
+        let open = trees.partition_point(|tree| matches!(tree.place, Place::Tab { .. }));
+        let shelf =
+            open + trees[open..].partition_point(|tree| matches!(tree.place, Place::Shelf { .. }));
+        let elsewhere = shelf
+            + trees[shelf..].partition_point(|tree| matches!(tree.place, Place::Elsewhere { .. }));
         let by_id = trees.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
         Ok(Self {
             by_id,
             open,
             shelf,
+            elsewhere,
             nodes,
             trees,
             current: snapshot.current,
@@ -258,7 +263,7 @@ impl ForestProjection {
         &self.trees[..self.open]
     }
     pub fn history(&self) -> &[TreeSummary] {
-        &self.trees[self.shelf..]
+        &self.trees[self.elsewhere..]
     }
     pub fn tree(&self, id: TreeId) -> Option<&TreeSummary> {
         self.by_id.get(&id).map(|&i| &self.trees[i])

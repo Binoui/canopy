@@ -2,11 +2,136 @@ use super::{now_ms, Browser, Landing, TreeId, VisitId};
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct DeviceId(pub ulid::Ulid);
+
+impl std::fmt::Display for DeviceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::str::FromStr for DeviceId {
+    type Err = ulid::DecodeError;
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        s.parse().map(Self)
+    }
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct ShelfKey(pub String);
+
+const DIGITS: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+fn digit_index(byte: u8) -> usize {
+    match byte {
+        b'0'..=b'9' => (byte - b'0') as usize,
+        b'A'..=b'Z' => 10 + (byte - b'A') as usize,
+        b'a'..=b'z' => 36 + (byte - b'a') as usize,
+        _ => 0,
+    }
+}
+
+/// A base-62 key strictly between `a` and `b` (`a < b`, `None` = no upper bound), never ending
+/// in `'0'` and never a prefix of `b`, so appending a tag keeps it between `a` and `b`.
+pub(crate) fn midpoint(a: &str, b: Option<&str>) -> String {
+    let ab = a.as_bytes();
+    if let Some(bs) = b {
+        let bb = bs.as_bytes();
+        let mut n = 0;
+        while n < bb.len() && ab.get(n).copied().unwrap_or(b'0') == bb[n] {
+            n += 1;
+        }
+        if n > 0 {
+            let rest_a = a.get(n..).unwrap_or("");
+            let rest_b = bs.get(n..).filter(|s| !s.is_empty());
+            let mut out = String::from(&bs[..n]);
+            out.push_str(&midpoint(rest_a, rest_b));
+            return out;
+        }
+    }
+    let da = ab.first().copied().map_or(0, digit_index);
+    let db = b
+        .and_then(|s| s.as_bytes().first().copied())
+        .map_or(DIGITS.len(), digit_index);
+    if db > da + 1 {
+        return String::from(DIGITS[(da + db).div_ceil(2)] as char);
+    }
+    let mut out = String::from(DIGITS[da] as char);
+    out.push_str(&midpoint(a.get(1..).unwrap_or(""), None));
+    out
+}
+
+fn tag_from_bits(mut bits: u128) -> String {
+    let mut out = String::with_capacity(8);
+    for _ in 0..7 {
+        out.push(DIGITS[(bits % 62) as usize] as char);
+        bits /= 62;
+    }
+    out.push(DIGITS[1 + (bits % 61) as usize] as char);
+    out
+}
+
+pub(crate) fn shelf_key(left: Option<&str>, right: Option<&str>) -> ShelfKey {
+    let mut key = midpoint(left.unwrap_or(""), right);
+    key.push_str(&tag_from_bits(ulid::Ulid::new().random()));
+    ShelfKey(key)
+}
+
+fn legacy_tag(root_id: &str) -> String {
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
+    for &byte in root_id.as_bytes() {
+        h1 ^= u64::from(byte);
+        h1 = h1.wrapping_mul(0x0100_0000_01b3);
+        h2 = h2.wrapping_mul(0x0100_0000_01b3);
+        h2 ^= u64::from(byte);
+    }
+    tag_from_bits((u128::from(h1) << 64) | u128::from(h2))
+}
+
+pub(crate) fn legacy_shelf_key(left: Option<&str>, root_id: &str) -> ShelfKey {
+    let mut key = midpoint(left.unwrap_or(""), None);
+    key.push_str(&legacy_tag(root_id));
+    ShelfKey(key)
+}
+
+pub(crate) fn local_place(holder: Option<DeviceId>, library: &str, me: DeviceId) -> &'static str {
+    if holder == Some(me) {
+        "tab"
+    } else if library == "saved" {
+        "shelf"
+    } else if holder.is_some() {
+        "elsewhere"
+    } else {
+        "history"
+    }
+}
+
+pub(super) fn device_id_on(conn: &rusqlite::Connection) -> Result<DeviceId> {
+    let id: String = conn.query_row(
+        "SELECT device_id FROM sync_state WHERE singleton = 1",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(id.parse()?)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Place {
-    Tab { pinned: bool },
-    Shelf { saved_at: i64 },
-    History { settled_at: i64 },
+    Tab {
+        pinned: bool,
+    },
+    Elsewhere {
+        device: DeviceId,
+    },
+    Shelf {
+        saved_at: i64,
+        open_on: Option<DeviceId>,
+    },
+    History {
+        settled_at: i64,
+    },
 }
 impl Place {
     pub fn is_tab(self) -> bool {
@@ -16,17 +141,33 @@ impl Place {
         matches!(self, Self::Tab { pinned: true })
     }
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Spot {
-    Tab { pinned: bool, position: u32 },
-    Shelf { position: u32, saved_at: i64 },
-    History { settled_at: i64 },
+    Tab {
+        pinned: bool,
+        position: u32,
+    },
+    Elsewhere {
+        device: DeviceId,
+    },
+    Shelf {
+        position: u32,
+        key: ShelfKey,
+        saved_at: i64,
+        open_on: Option<DeviceId>,
+    },
+    History {
+        settled_at: i64,
+    },
 }
 impl Spot {
-    pub fn place(self) -> Place {
-        match self {
+    pub fn place(&self) -> Place {
+        match *self {
             Self::Tab { pinned, .. } => Place::Tab { pinned },
-            Self::Shelf { saved_at, .. } => Place::Shelf { saved_at },
+            Self::Elsewhere { device } => Place::Elsewhere { device },
+            Self::Shelf {
+                saved_at, open_on, ..
+            } => Place::Shelf { saved_at, open_on },
             Self::History { settled_at } => Place::History { settled_at },
         }
     }
@@ -34,27 +175,38 @@ impl Spot {
         place: &str,
         position: Option<i64>,
         pinned: bool,
-        at: i64,
+        holder: Option<&str>,
+        shelf_key: Option<String>,
+        library_at: i64,
+        shelf_rank: u32,
     ) -> Result<Self> {
-        Ok(match (place, position, pinned) {
-            ("tab", Some(p), pinned) => Self::Tab {
+        Ok(match (place, position, pinned, holder, shelf_key) {
+            ("tab", Some(p), pinned, _, _) => Self::Tab {
                 pinned,
                 position: p.try_into()?,
             },
-            ("shelf", Some(p), false) => Self::Shelf {
-                position: p.try_into()?,
-                saved_at: at,
+            ("elsewhere", None, false, Some(dev), _) => Self::Elsewhere {
+                device: dev.parse()?,
             },
-            ("history", None, false) => Self::History { settled_at: at },
+            ("shelf", Some(_), false, open_on, Some(key)) => Self::Shelf {
+                position: shelf_rank,
+                key: ShelfKey(key),
+                saved_at: library_at,
+                open_on: open_on.map(str::parse).transpose()?,
+            },
+            ("history", None, false, _, _) => Self::History {
+                settled_at: library_at,
+            },
             _ => bail!("Invalid tree place."),
         })
     }
     #[cfg(test)]
-    pub(crate) fn order(self) -> (u8, bool, u32, std::cmp::Reverse<i64>) {
+    pub(crate) fn order(&self) -> (u8, bool, u32, Option<DeviceId>, std::cmp::Reverse<i64>) {
         match self {
-            Self::Tab { pinned, position } => (0, !pinned, position, std::cmp::Reverse(0)),
-            Self::Shelf { position, .. } => (1, false, position, std::cmp::Reverse(0)),
-            Self::History { settled_at } => (2, false, 0, std::cmp::Reverse(settled_at)),
+            Self::Tab { pinned, position } => (0, !pinned, *position, None, std::cmp::Reverse(0)),
+            Self::Shelf { position, .. } => (1, false, *position, None, std::cmp::Reverse(0)),
+            Self::Elsewhere { device } => (2, false, 0, Some(*device), std::cmp::Reverse(0)),
+            Self::History { settled_at } => (3, false, 0, None, std::cmp::Reverse(*settled_at)),
         }
     }
 }
@@ -66,8 +218,10 @@ pub enum Slot {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Move {
-    /// Opening an existing tab preserves its position. Reopening appends an unpinned tab.
+    /// Implicit, from an arrival. Claims only a tree nobody holds; a tree held elsewhere stays.
     Open,
+    /// Explicit Continue here: claims the tree whoever holds it and rests at its newest arrival.
+    Continue,
     Tabs(Slot),
     Pin(bool),
     Shelf(Slot),
@@ -80,7 +234,8 @@ pub(crate) fn pin_after_drop(left: Option<bool>, right: Option<bool>, was: bool)
         _ => was,
     }
 }
-pub(super) const ORDER: &str = "CASE place WHEN 'tab' THEN 0 WHEN 'shelf' THEN 1 ELSE 2 END, pinned DESC, position, placed_at DESC, root_id";
+pub(super) const ORDER: &str = "CASE place WHEN 'tab' THEN 0 WHEN 'shelf' THEN 1 WHEN 'elsewhere' THEN 2 ELSE 3 END, \
+     pinned DESC, CASE WHEN place = 'tab' THEN position END, shelf_key, holder, library_at DESC, root_id";
 impl Browser {
     pub fn tree_step(&self, tree: TreeId, next: bool) -> Result<Option<Move>> {
         let states = self.tree_states()?;
@@ -151,7 +306,12 @@ impl Browser {
     }
 }
 pub(super) fn append_tab(tx: &Transaction, root: VisitId, last: VisitId, at: i64) -> Result<()> {
-    tx.execute("INSERT OR IGNORE INTO tree_state(root_id,last_visit_id,place,position,pinned,placed_at) VALUES(?1,?2,'tab',(SELECT COALESCE(MAX(position),-1)+1 FROM tree_state WHERE place='tab'),0,?3)", params![root.to_string(),last.to_string(),at])?;
+    tx.execute(
+        "INSERT OR IGNORE INTO tree_state(root_id,last_visit_id,holder,library,library_at,place,position,pinned)
+         VALUES(?1,?2,(SELECT device_id FROM sync_state WHERE singleton=1),'ordinary',?3,'tab',
+                (SELECT COALESCE(MAX(position),-1)+1 FROM tree_state WHERE place='tab'),0)",
+        params![root.to_string(), last.to_string(), at],
+    )?;
     Ok(())
 }
 pub(super) fn compact_tabs(tx: &Transaction) -> Result<()> {
@@ -169,78 +329,210 @@ pub(super) fn compact_tabs(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn newest_arrival_in(
+    tx: &Transaction,
+    tree: TreeId,
+    device: Option<DeviceId>,
+) -> Result<Option<VisitId>> {
+    let device = device.map(|d| d.to_string());
+    let id: Option<String> = tx
+        .query_row(
+            "WITH RECURSIVE branch(id) AS (
+                 SELECT ?1
+                 UNION ALL
+                 SELECT v.id FROM visits v JOIN branch b ON v.parent_id=b.id
+             )
+             SELECT e.visit_id
+             FROM branch b
+             JOIN visits v ON v.id=b.id
+             JOIN visit_events e ON e.visit_id=b.id
+             WHERE v.opened_at IS NOT NULL
+               AND (?2 IS NULL OR e.device=?2)
+             ORDER BY e.at DESC, e.uid DESC
+             LIMIT 1",
+            params![tree.root().to_string(), device],
+            |r| r.get(0),
+        )
+        .optional()?;
+    id.map(|s| Ok(s.parse()?)).transpose()
+}
+
 pub(super) fn place_in(tx: &Transaction, tree: TreeId, to: Move, now: i64) -> Result<()> {
     if matches!(to, Move::Tabs(Slot::Before(t)) | Move::Shelf(Slot::Before(t)) if t == tree) {
         return Ok(());
     }
-    let (from, pin, at): (String, bool, i64) = tx
+    let me = device_id_on(tx)?;
+    let (from, pin, holder_raw, library, library_at, cur_key): (
+        String,
+        bool,
+        Option<String>,
+        String,
+        i64,
+        Option<String>,
+    ) = tx
         .query_row(
-            "SELECT place,pinned,placed_at FROM tree_state WHERE root_id=?1",
+            "SELECT place,pinned,holder,library,library_at,shelf_key FROM tree_state WHERE root_id=?1",
             [tree.root().to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .optional()?
         .context("This tree no longer exists.")?;
-    let target = match to {
-        Move::Open if from == "tab" => return Ok(()),
-        Move::Pin(p) if from != "tab" || pin == p => return Ok(()),
-        Move::History if from == "history" => return Ok(()),
-        Move::History => {
-            tx.execute("UPDATE tree_state SET place='history',position=NULL,pinned=0,placed_at=?2 WHERE root_id=?1",params![tree.root().to_string(),now])?;
-            return Ok(());
+    let holder: Option<DeviceId> = holder_raw.as_deref().map(str::parse).transpose()?;
+    match to {
+        Move::Open => {
+            if holder.is_some() {
+                return Ok(());
+            }
+            tx.execute(
+                "UPDATE tree_state
+                 SET holder=?2, place='tab',
+                     position=(SELECT COALESCE(MAX(position),-1)+1 FROM tree_state WHERE place='tab'),
+                     pinned=0
+                 WHERE root_id=?1",
+                params![tree.root().to_string(), me.to_string()],
+            )?;
+            compact_tabs(tx)?;
+            Ok(())
         }
-        Move::Shelf(_) => "shelf",
-        _ => "tab",
-    };
-    let mut stmt = tx.prepare(&format!(
-        "SELECT root_id,pinned FROM tree_state WHERE place=?1 AND root_id<>?2 ORDER BY {ORDER}"
-    ))?;
-    let mut lane = stmt
-        .query_map(params![target, tree.root().to_string()], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let slot = match to {
-        Move::Tabs(s) | Move::Shelf(s) => s,
-        _ => Slot::End,
-    };
-    let i = match to {
-        Move::Pin(_) => lane.partition_point(|(_, p)| *p),
-        _ => match slot {
-            Slot::First => 0,
-            Slot::End => lane.len(),
-            Slot::Before(t) => lane
-                .iter()
-                .position(|(id, _)| *id == t.root().to_string())
-                .unwrap_or(lane.len()),
-        },
-    };
-    let pinned = match to {
-        Move::Pin(p) => p,
-        Move::Tabs(_) => pin_after_drop(
-            i.checked_sub(1).map(|j| lane[j].1),
-            lane.get(i).map(|x| x.1),
-            pin,
-        ),
-        _ => false,
-    };
-    lane.insert(i, (tree.root().to_string(), pinned));
-    tx.execute(
-        "UPDATE tree_state SET place=?2,position=0,pinned=?3,placed_at=?4 WHERE root_id=?1",
-        params![
-            tree.root().to_string(),
-            target,
-            pinned,
-            if from == target { at } else { now }
-        ],
-    )?;
-    for (i, (id, pin)) in lane.iter().enumerate() {
-        tx.execute(
-            "UPDATE tree_state SET position=?2,pinned=?3 WHERE root_id=?1",
-            params![id, i as i64, pin],
-        )?;
+        Move::Continue => {
+            if holder != Some(me) {
+                tx.execute(
+                    "UPDATE tree_state
+                     SET holder=?2, place='tab',
+                         position=(SELECT COALESCE(MAX(position),-1)+1 FROM tree_state WHERE place='tab'),
+                         pinned=0
+                     WHERE root_id=?1",
+                    params![tree.root().to_string(), me.to_string()],
+                )?;
+                compact_tabs(tx)?;
+            }
+            if let Some(rest) = newest_arrival_in(tx, tree, None)? {
+                tx.execute(
+                    "UPDATE tree_state SET last_visit_id=?2 WHERE root_id=?1",
+                    params![tree.root().to_string(), rest.to_string()],
+                )?;
+            }
+            Ok(())
+        }
+        Move::History => {
+            if library == "settled" && holder != Some(me) {
+                return Ok(());
+            }
+            let new_holder = if holder == Some(me) { None } else { holder };
+            let new_place = local_place(new_holder, "settled", me);
+            tx.execute(
+                "UPDATE tree_state
+                 SET holder=?2, library='settled', library_at=?3, shelf_key=NULL,
+                     place=?4, position=NULL, pinned=0
+                 WHERE root_id=?1",
+                params![
+                    tree.root().to_string(),
+                    new_holder.map(|d| d.to_string()),
+                    now,
+                    new_place,
+                ],
+            )?;
+            Ok(())
+        }
+        Move::Shelf(slot) => {
+            let new_holder = if holder == Some(me) { None } else { holder };
+            let mut stmt = tx.prepare(
+                "SELECT root_id, shelf_key FROM tree_state
+                 WHERE library='saved' AND root_id<>?1
+                 ORDER BY shelf_key, root_id",
+            )?;
+            let saved = stmt
+                .query_map([tree.root().to_string()], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let i = match slot {
+                Slot::First => 0,
+                Slot::End => saved.len(),
+                Slot::Before(t) => saved
+                    .iter()
+                    .position(|(id, _)| *id == t.root().to_string())
+                    .unwrap_or(saved.len()),
+            };
+            let left = i.checked_sub(1).map(|j| saved[j].1.as_str());
+            let right = saved.get(i).map(|(_, k)| k.as_str());
+            if library == "saved" && new_holder == holder {
+                if let Some(cur) = cur_key.as_deref() {
+                    if left.is_none_or(|l| l < cur) && right.is_none_or(|r| cur < r) {
+                        return Ok(());
+                    }
+                }
+            }
+            let key = shelf_key(left, right);
+            let new_at = if from == "shelf" { library_at } else { now };
+            let new_place = local_place(new_holder, "saved", me);
+            tx.execute(
+                "UPDATE tree_state
+                 SET holder=?2, library='saved', library_at=?3, shelf_key=?4,
+                     place=?5, position=0, pinned=0
+                 WHERE root_id=?1",
+                params![
+                    tree.root().to_string(),
+                    new_holder.map(|d| d.to_string()),
+                    new_at,
+                    key.0,
+                    new_place,
+                ],
+            )?;
+            Ok(())
+        }
+        Move::Pin(p) if holder != Some(me) || pin == p => Ok(()),
+        Move::Pin(_) | Move::Tabs(_) => {
+            let mut stmt = tx.prepare(&format!(
+                "SELECT root_id,pinned FROM tree_state WHERE place='tab' AND root_id<>?1 ORDER BY {ORDER}"
+            ))?;
+            let mut lane = stmt
+                .query_map([tree.root().to_string()], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let i = match to {
+                Move::Pin(_) => lane.partition_point(|(_, p)| *p),
+                Move::Tabs(Slot::First) => 0,
+                Move::Tabs(Slot::End) => lane.len(),
+                Move::Tabs(Slot::Before(t)) => lane
+                    .iter()
+                    .position(|(id, _)| *id == t.root().to_string())
+                    .unwrap_or(lane.len()),
+                _ => unreachable!(),
+            };
+            let pinned = match to {
+                Move::Pin(p) => p,
+                Move::Tabs(_) => pin_after_drop(
+                    i.checked_sub(1).map(|j| lane[j].1),
+                    lane.get(i).map(|x| x.1),
+                    if from == "tab" { pin } else { false },
+                ),
+                _ => unreachable!(),
+            };
+            lane.insert(i, (tree.root().to_string(), pinned));
+            tx.execute(
+                "UPDATE tree_state SET holder=?2, place='tab', position=0, pinned=?3 WHERE root_id=?1",
+                params![tree.root().to_string(), me.to_string(), pinned],
+            )?;
+            for (pos, (id, pin)) in lane.iter().enumerate() {
+                tx.execute(
+                    "UPDATE tree_state SET position=?2, pinned=?3 WHERE root_id=?1",
+                    params![id, pos as i64, pin],
+                )?;
+            }
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 fn land(tx: &Transaction) -> Result<Landing> {
@@ -261,8 +553,8 @@ fn land(tx: &Transaction) -> Result<Landing> {
     let next: Option<String> = tx.query_row(
             "SELECT t.last_visit_id FROM tree_state t JOIN visits r ON r.id=t.root_id
              WHERE t.place = 'tab'
-             ORDER BY (SELECT MAX(e.id) FROM visit_events e WHERE e.visit_id=t.last_visit_id) IS NULL,
-                      (SELECT MAX(e.id) FROM visit_events e WHERE e.visit_id=t.last_visit_id) DESC,
+             ORDER BY (SELECT MAX(e.id) FROM visit_events e WHERE e.visit_id=t.last_visit_id AND e.device IS NULL) IS NULL,
+                      (SELECT MAX(e.id) FROM visit_events e WHERE e.visit_id=t.last_visit_id AND e.device IS NULL) DESC,
                       r.created_at DESC, r.rowid DESC LIMIT 1",
             [], |row| row.get(0),
         ).optional()?;
@@ -341,7 +633,136 @@ pub(super) fn migrate_16(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) fn migrate_19(tx: &Transaction) -> Result<()> {
+    let provisional = DeviceId(ulid::Ulid::new()).to_string();
+    tx.execute_batch(
+        "CREATE TABLE sync_state (
+             singleton    INTEGER PRIMARY KEY CHECK (singleton = 1),
+             device_id    TEXT NOT NULL,
+             enrolled     INTEGER NOT NULL DEFAULT 0 CHECK (enrolled IN (0, 1)),
+             applying     INTEGER NOT NULL DEFAULT 0 CHECK (applying IN (0, 1)),
+             hlc_ms       INTEGER NOT NULL DEFAULT 0,
+             hlc_n        INTEGER NOT NULL DEFAULT 0,
+             bound_to     TEXT,
+             next_seq     INTEGER NOT NULL DEFAULT 1,
+             acked_seq    INTEGER NOT NULL DEFAULT 0,
+             CHECK (enrolled = 0 OR bound_to IS NOT NULL)
+         );
+         CREATE TABLE tree_state_next (
+             root_id       TEXT PRIMARY KEY NOT NULL REFERENCES visits(id),
+             life          TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
+             last_visit_id TEXT NOT NULL REFERENCES visits(id),
+             name          TEXT,
+             holder        TEXT,
+             library       TEXT NOT NULL CHECK (library IN ('ordinary', 'saved', 'settled')),
+             library_at    INTEGER NOT NULL,
+             shelf_key     TEXT,
+             place         TEXT NOT NULL CHECK (place IN ('tab', 'elsewhere', 'shelf', 'history')),
+             position      INTEGER CHECK (position >= 0),
+             pinned        INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+             CHECK ((library = 'saved') = (shelf_key IS NOT NULL)),
+             CHECK ((place IN ('tab', 'shelf')) = (position IS NOT NULL)),
+             CHECK (pinned = 0 OR place = 'tab')
+         );",
+    )?;
+    tx.execute(
+        "INSERT INTO sync_state(singleton, device_id) VALUES (1, ?1)",
+        [&provisional],
+    )?;
+    let rows = {
+        let mut stmt = tx.prepare(
+            "SELECT root_id, last_visit_id, name, place, position, pinned, placed_at
+             FROM tree_state
+             ORDER BY CASE place WHEN 'tab' THEN 0 WHEN 'shelf' THEN 1 ELSE 2 END,
+                      pinned DESC, position, placed_at DESC, root_id",
+        )?;
+        let out = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, bool>(5)?,
+                    r.get::<_, i64>(6)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        out
+    };
+    let mut prev_shelf_key: Option<String> = None;
+    let mut shelf_rank: i64 = 0;
+    for (root_id, last_visit_id, name, place, position, pinned, placed_at) in rows {
+        let (holder, library, key, pos, pin) = match place.as_str() {
+            "tab" => (
+                Some(provisional.as_str()),
+                "ordinary",
+                None,
+                position,
+                pinned,
+            ),
+            "shelf" => {
+                let k = legacy_shelf_key(prev_shelf_key.as_deref(), &root_id);
+                prev_shelf_key = Some(k.0.clone());
+                let rank = shelf_rank;
+                shelf_rank += 1;
+                (None, "saved", Some(k.0), Some(rank), false)
+            }
+            "history" => (None, "settled", None, None, false),
+            _ => bail!("Invalid legacy tree place during schema 19 migration."),
+        };
+        tx.execute(
+            "INSERT INTO tree_state_next(root_id, life, last_visit_id, name, holder, library, library_at, shelf_key, place, position, pinned)
+             VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                root_id,
+                last_visit_id,
+                name,
+                holder,
+                library,
+                placed_at,
+                key,
+                place,
+                pos,
+                pin,
+            ],
+        )?;
+    }
+    tx.execute_batch(
+        "DROP TABLE tree_state;
+         ALTER TABLE tree_state_next RENAME TO tree_state;",
+    )?;
+    create_tree_state_triggers(tx)?;
+    tx.execute_batch(
+        "CREATE TABLE visit_events_next (
+             id            INTEGER PRIMARY KEY,
+             uid           TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
+             device        TEXT,
+             visit_id      TEXT NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+             from_visit_id TEXT REFERENCES visits(id) ON DELETE SET NULL,
+             kind          TEXT NOT NULL CHECK (kind IN ('new', 'return', 'reload')),
+             at            INTEGER NOT NULL
+         );
+         INSERT INTO visit_events_next(id, uid, visit_id, from_visit_id, kind, at)
+             SELECT id, 'legacy:' || id || ':' || visit_id || ':' || kind || ':' || at,
+                    visit_id, from_visit_id, kind, at
+             FROM visit_events;
+         DROP TABLE visit_events;
+         ALTER TABLE visit_events_next RENAME TO visit_events;
+         CREATE INDEX visit_events_visit ON visit_events(visit_id, at);
+         CREATE INDEX visit_events_at    ON visit_events(at, uid);
+         CREATE INDEX visit_events_mine  ON visit_events(id) WHERE device IS NULL;",
+    )?;
+    anyhow::ensure!(
+        !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
+        "Foreign key violation during forest upgrade."
+    );
+    tx.execute_batch("PRAGMA user_version = 19;")?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct DeleteId(ulid::Ulid);
 impl std::fmt::Display for DeleteId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -409,20 +830,129 @@ impl Rows {
             values,
         })
     }
-    fn restore(&self, tx: &Transaction) -> Result<()> {
+    fn restore_fresh(
+        &self,
+        tx: &Transaction,
+        id_map: &std::collections::HashMap<String, String>,
+        me: DeviceId,
+    ) -> Result<()> {
         use rusqlite::types::Value;
-        // No foreign key refers to these integer keys. The schema coverage test checks that.
-        let reuse = self
-            .values
-            .iter()
-            .try_fold(false, |taken, row| -> Result<bool> {
-                Ok(taken
-                    || tx.query_row(
-                        &format!("SELECT EXISTS(SELECT 1 FROM {} WHERE rowid=?1)", self.table),
-                        [&row[0]],
-                        |r| r.get::<_, bool>(0),
-                    )?)
-            })?;
+        let remap = |val: &Value| -> Value {
+            match val {
+                Value::Text(s) => Value::Text(id_map.get(s).cloned().unwrap_or_else(|| s.clone())),
+                other => other.clone(),
+            }
+        };
+        if self.table == "tree_state" {
+            let col = |name: &str| {
+                self.columns
+                    .iter()
+                    .position(|c| c == name)
+                    .unwrap_or_else(|| panic!("missing tree_state column {name}"))
+            };
+            let existing_keys = {
+                let mut stmt = tx.prepare(
+                    "SELECT shelf_key FROM tree_state WHERE library='saved' ORDER BY shelf_key",
+                )?;
+                let out = stmt
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                out
+            };
+            let mut order: Vec<usize> = (0..self.values.len()).collect();
+            let key_col = col("shelf_key");
+            order.sort_by(|&a, &b| {
+                let ka = match &self.values[a][key_col] {
+                    Value::Text(s) => Some(s.as_str()),
+                    _ => None,
+                };
+                let kb = match &self.values[b][key_col] {
+                    Value::Text(s) => Some(s.as_str()),
+                    _ => None,
+                };
+                ka.cmp(&kb)
+            });
+            let mut prev_new_key: Option<String> = None;
+            for idx in order {
+                let row = &self.values[idx];
+                let root_id = remap(&row[col("root_id")]);
+                let last_visit_id = remap(&row[col("last_visit_id")]);
+                let name = row[col("name")].clone();
+                let library = match &row[col("library")] {
+                    Value::Text(s) => s.as_str(),
+                    _ => bail!("Invalid library in deleted tree_state."),
+                };
+                let library_at = row[col("library_at")].clone();
+                let old_place = match &row[col("place")] {
+                    Value::Text(s) => s.as_str(),
+                    _ => bail!("Invalid place in deleted tree_state."),
+                };
+                let new_holder = (old_place == "tab").then_some(me);
+                let new_place = local_place(new_holder, library, me);
+                let new_key = if library == "saved" {
+                    let old_key = match &row[key_col] {
+                        Value::Text(s) => s.as_str(),
+                        _ => "",
+                    };
+                    let left_existing = existing_keys
+                        .iter()
+                        .rev()
+                        .find(|k| k.as_str() < old_key)
+                        .map(String::as_str);
+                    let right = existing_keys
+                        .iter()
+                        .find(|k| k.as_str() > old_key)
+                        .map(String::as_str);
+                    let left = match (left_existing, prev_new_key.as_deref()) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (Some(a), None) => Some(a),
+                        (None, Some(b)) => Some(b),
+                        (None, None) => None,
+                    };
+                    let minted = shelf_key(left, right).0;
+                    prev_new_key = Some(minted.clone());
+                    Value::Text(minted)
+                } else {
+                    Value::Null
+                };
+                let (position, pinned) = match new_place {
+                    "tab" => (row[col("position")].clone(), row[col("pinned")].clone()),
+                    "shelf" => (Value::Integer(0), Value::Integer(0)),
+                    _ => (Value::Null, Value::Integer(0)),
+                };
+                tx.execute(
+                    "INSERT INTO tree_state(root_id,last_visit_id,name,holder,library,library_at,shelf_key,place,position,pinned)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                    params![
+                        root_id,
+                        last_visit_id,
+                        name,
+                        new_holder.map(|d| d.to_string()),
+                        library,
+                        library_at,
+                        new_key,
+                        new_place,
+                        position,
+                        pinned,
+                    ],
+                )?;
+            }
+            return Ok(());
+        }
+        // Keep local visit_events.id order when those slots are still unused; captures and
+        // downloads always take fresh integer ids on the restored copy.
+        let keep_event_id = self.table == "visit_events"
+            && !self
+                .values
+                .iter()
+                .try_fold(false, |taken, row| -> Result<bool> {
+                    Ok(taken
+                        || tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM visit_events WHERE rowid=?1)",
+                            [&row[0]],
+                            |r| r.get::<_, bool>(0),
+                        )?)
+                })?;
         let integer_id = matches!(
             self.table.as_str(),
             "captures" | "downloads" | "visit_events"
@@ -431,7 +961,18 @@ impl Rows {
             .columns
             .iter()
             .enumerate()
-            .filter(|(i, c)| !reuse || (*i != 0 && !(integer_id && c.as_str() == "id")))
+            .filter(|(i, c)| {
+                if *i == 0 {
+                    return false;
+                }
+                if integer_id && c.as_str() == "id" && !keep_event_id {
+                    return false;
+                }
+                if self.table == "visit_events" && c.as_str() == "uid" {
+                    return false;
+                }
+                true
+            })
             .collect::<Vec<_>>();
         let sql = format!(
             "INSERT INTO {} ({}) VALUES ({})",
@@ -444,11 +985,34 @@ impl Rows {
             vec!["?"; columns.len()].join(",")
         );
         for row in &self.values {
-            let values = columns
-                .iter()
-                .map(|(i, _)| &row[*i])
-                .collect::<Vec<&Value>>();
-            tx.execute(&sql, rusqlite::params_from_iter(values))?;
+            let mut owned = Vec::with_capacity(columns.len());
+            for &(i, col) in &columns {
+                let value = match (self.table.as_str(), col.as_str()) {
+                    ("visits", "id" | "parent_id")
+                    | ("origins" | "captures" | "downloads" | "visit_events", "visit_id") => {
+                        remap(&row[i])
+                    }
+                    ("visit_events", "from_visit_id") => match &row[i] {
+                        Value::Text(s) => {
+                            if let Some(mapped) = id_map.get(s) {
+                                Value::Text(mapped.clone())
+                            } else if tx.query_row(
+                                "SELECT EXISTS(SELECT 1 FROM visits WHERE id=?1)",
+                                [s],
+                                |r| r.get::<_, bool>(0),
+                            )? {
+                                Value::Text(s.clone())
+                            } else {
+                                Value::Null
+                            }
+                        }
+                        other => other.clone(),
+                    },
+                    _ => row[i].clone(),
+                };
+                owned.push(value);
+            }
+            tx.execute(&sql, rusqlite::params_from_iter(owned.iter()))?;
         }
         Ok(())
     }
@@ -635,9 +1199,16 @@ impl Browser {
             landing,
         )))
     }
-    pub fn undo_delete(&mut self, id: DeleteId, deleted: &Deleted) -> Result<()> {
-        if id != deleted.id {
-            return Ok(());
+    /// Restores a fresh copy of the deleted rows and returns the copy's ids by old id,
+    /// so callers holding an old id (a pending put-away undo) can follow it. Empty when
+    /// nothing was restored.
+    pub fn undo_delete(
+        &mut self,
+        id: DeleteId,
+        deleted: &Deleted,
+    ) -> Result<std::collections::HashMap<VisitId, VisitId>> {
+        if id != deleted.id || self.undone_deletes.contains(&id) {
+            return Ok(Default::default());
         }
         let tx = self
             .connection
@@ -651,47 +1222,117 @@ impl Browser {
             )
             .unwrap_or(true)
         };
-        if deleted.trees.iter().any(|t| {
-            tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM tree_state WHERE root_id=?1)",
-                [t.root().to_string()],
-                |r| r.get::<_, bool>(0),
-            )
-            .unwrap_or(false)
-        }) || deleted
+        if deleted
             .heads
             .iter()
-            .any(|(head, parent)| exists(*head) || parent.is_some_and(|p| !exists(p)))
+            .any(|(_, parent)| parent.is_some_and(|p| !exists(p)))
         {
-            return Ok(());
+            return Ok(Default::default());
         }
+        let mut old_ids: Vec<VisitId> = deleted.visits.iter().copied().collect();
+        old_ids.sort_by_key(|v| v.0);
+        let mut fresh = std::collections::BTreeSet::new();
+        while fresh.len() < old_ids.len() {
+            let candidate = ulid::Ulid::new();
+            if !deleted.visits.contains(&VisitId(candidate)) {
+                fresh.insert(candidate);
+            }
+        }
+        let copies: std::collections::HashMap<VisitId, VisitId> = old_ids
+            .into_iter()
+            .zip(fresh)
+            .map(|(old, new)| (old, VisitId(new)))
+            .collect();
+        let id_map: std::collections::HashMap<String, String> = copies
+            .iter()
+            .map(|(old, new)| (old.to_string(), new.to_string()))
+            .collect();
+        let me = device_id_on(&tx)?;
         for table in &deleted.tables {
-            table.restore(&tx)?;
+            table.restore_fresh(&tx, &id_map, me)?;
         }
         for (row, from) in &deleted.nulled {
+            let mapped = id_map.get(from).unwrap_or(from);
             tx.execute(
                 "UPDATE visit_events SET from_visit_id=?2 WHERE id=?1 AND from_visit_id IS NULL",
-                params![row, from],
+                params![row, mapped],
             )?;
         }
         for key in &deleted.declined {
+            let remapped = key
+                .strip_prefix("tree ")
+                .and_then(|old| id_map.get(old))
+                .map(|new| format!("tree {new}"))
+                .unwrap_or_else(|| key.clone());
             tx.execute(
                 "INSERT OR IGNORE INTO declined_suggestions(key) VALUES(?1)",
-                [key],
+                [remapped],
             )?;
         }
         for (last, keep) in &deleted.retargeted {
+            let old = last.to_string();
+            let mapped = id_map.get(&old).unwrap_or(&old);
             tx.execute(
                 "UPDATE tree_state SET last_visit_id=?1 WHERE last_visit_id=?2 AND root_id=(WITH RECURSIVE up(id,parent_id) AS (SELECT id,parent_id FROM visits WHERE id=?1 UNION ALL SELECT v.id,v.parent_id FROM visits v JOIN up u ON v.id=u.parent_id) SELECT id FROM up WHERE parent_id IS NULL)",
-                params![last.to_string(), keep.to_string()],
+                params![mapped, keep.to_string()],
             )?;
         }
+        compact_tabs(&tx)?;
         tx.commit()?;
-        Ok(())
+        self.undone_deletes.insert(id);
+        Ok(copies)
     }
 }
 #[cfg(test)]
+pub(super) fn legacy_18(c: &rusqlite::Connection) {
+    c.execute_batch(
+        "DROP TRIGGER tree_state_validate_INSERT; DROP TRIGGER tree_state_validate_UPDATE;
+         ALTER TABLE tree_state RENAME TO places_19;
+         CREATE TABLE tree_state (
+             root_id TEXT PRIMARY KEY NOT NULL REFERENCES visits(id),
+             last_visit_id TEXT NOT NULL REFERENCES visits(id),
+             name TEXT,
+             place TEXT NOT NULL CHECK(place IN ('tab', 'shelf', 'history')),
+             position INTEGER CHECK(position >= 0),
+             pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1)),
+             placed_at INTEGER NOT NULL,
+             CHECK((place = 'history') = (position IS NULL)),
+             CHECK(pinned = 0 OR place = 'tab')
+         );
+         INSERT INTO tree_state(root_id, last_visit_id, name, place, position, pinned, placed_at)
+         SELECT root_id, last_visit_id, name,
+                CASE WHEN place = 'elsewhere' THEN 'history' ELSE place END,
+                CASE place
+                    WHEN 'tab' THEN position
+                    WHEN 'shelf' THEN row_number() OVER (PARTITION BY place ORDER BY shelf_key, root_id) - 1
+                END,
+                pinned, library_at
+         FROM places_19;
+         DROP TABLE places_19;
+         ALTER TABLE visit_events RENAME TO events_19;
+         CREATE TABLE visit_events (
+             id INTEGER PRIMARY KEY,
+             visit_id TEXT NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+             from_visit_id TEXT REFERENCES visits(id) ON DELETE SET NULL,
+             kind TEXT NOT NULL CHECK(kind IN ('new', 'return', 'reload')),
+             at INTEGER NOT NULL
+         );
+         INSERT INTO visit_events(id, visit_id, from_visit_id, kind, at)
+         SELECT id, visit_id, from_visit_id, kind, at FROM events_19 WHERE device IS NULL;
+         DROP TABLE events_19;
+         CREATE INDEX visit_events_visit ON visit_events(visit_id, at);
+         CREATE INDEX visit_events_at ON visit_events(at);
+         DROP TABLE sync_state;
+         PRAGMA user_version = 18;",
+    )
+    .unwrap();
+    let tx = c.unchecked_transaction().unwrap();
+    create_tree_state_triggers(&tx).unwrap();
+    tx.commit().unwrap();
+}
+#[cfg(test)]
 pub(super) fn legacy_14(c: &rusqlite::Connection) {
+    legacy_18(c);
     c.execute_batch("DROP TRIGGER tree_state_validate_INSERT; DROP TRIGGER tree_state_validate_UPDATE;
         ALTER TABLE tree_state RENAME TO places_15;
         CREATE TABLE tree_state(root_id TEXT PRIMARY KEY NOT NULL REFERENCES visits(id),last_visit_id TEXT NOT NULL REFERENCES visits(id),name TEXT,settled_at INTEGER CHECK(settled_at>0),pin_order INTEGER CHECK(pin_order>0));
@@ -720,6 +1361,25 @@ mod tests {
         .collect()
     }
     #[test]
+    fn put_away_undo_follows_the_copy_after_delete_and_undo() {
+        let mut b = browser();
+        let t = roots(&mut b, 2)[0];
+        let c = VisitId(ulid::Ulid::new());
+        b.connection
+            .execute(
+                "INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,'https://example.org/c','T',10,10)",
+                params![c.to_string(), t.root().to_string()],
+            )
+            .unwrap();
+        let mut put = b.put_away_branches(&[c]).unwrap().unwrap();
+        let (id, deleted, _) = b.delete_branch(t.root()).unwrap().unwrap();
+        let copies = b.undo_delete(id, &deleted).unwrap();
+        put.batch.remap(&copies);
+        assert_eq!(put.batch.heads(), [copies[&c]]);
+        assert!(!b.undo_put_away(&put.batch).unwrap().is_empty());
+        assert!(b.visit(copies[&c]).unwrap().branch_settled_at.is_none());
+    }
+    #[test]
     fn migration_14_maps_each_combination_once() {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(include_str!("../../tests/fixtures/schema-v14.sql"))
@@ -745,8 +1405,14 @@ mod tests {
             vec![
                 Place::Tab { pinned: true },
                 Place::Tab { pinned: false },
-                Place::Shelf { saved_at: 2 },
-                Place::Shelf { saved_at: 2 },
+                Place::Shelf {
+                    saved_at: 2,
+                    open_on: None,
+                },
+                Place::Shelf {
+                    saved_at: 2,
+                    open_on: None,
+                },
                 Place::History { settled_at: 2 }
             ]
         );
@@ -756,7 +1422,7 @@ mod tests {
             b.connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            18
+            19
         );
         assert_eq!(
             b.connection
@@ -802,7 +1468,7 @@ mod tests {
             b.connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            18
+            19
         );
         assert!(!b
             .connection
@@ -1002,14 +1668,92 @@ mod tests {
         b.bookmark(&url::Url::parse("https://example.org").unwrap(), "Kept")
             .unwrap();
     }
+    #[derive(Debug, Eq, PartialEq)]
+    struct NodeSig {
+        url: String,
+        title: String,
+        created_at: i64,
+        opened_at: Option<i64>,
+        later_at: Option<i64>,
+        dismissed_at: Option<i64>,
+        branch_settled_at: Option<i64>,
+        children: Vec<NodeSig>,
+    }
+
+    #[derive(Debug, Eq, PartialEq)]
+    struct TreeSig {
+        root: NodeSig,
+        title: String,
+        place: Place,
+        rest_url: String,
+    }
+
+    fn node_sig(forest: &crate::forest::ForestProjection, id: VisitId) -> NodeSig {
+        let v = forest.visit(id).unwrap();
+        let mut kids = forest.children(id).to_vec();
+        kids.sort_by_key(|c| (forest.visit(*c).unwrap().created_at, c.to_string()));
+        NodeSig {
+            url: v.url.to_string(),
+            title: v.title.clone(),
+            created_at: v.created_at,
+            opened_at: v.opened_at,
+            later_at: v.later_at,
+            dismissed_at: v.dismissed_at,
+            branch_settled_at: v.branch_settled_at,
+            children: kids.into_iter().map(|c| node_sig(forest, c)).collect(),
+        }
+    }
+
+    fn forest_signature(b: &Browser) -> Vec<TreeSig> {
+        let forest = crate::forest::ForestProjection::from_snapshot(
+            b.snapshot().unwrap(),
+            b.tree_states().unwrap(),
+        )
+        .unwrap();
+        forest
+            .trees()
+            .iter()
+            .map(|t| TreeSig {
+                root: node_sig(&forest, t.id.root()),
+                title: t.title.clone(),
+                place: t.place,
+                rest_url: forest.visit(t.last_visit).unwrap().url.to_string(),
+            })
+            .collect()
+    }
+
+    fn event_uids(b: &Browser) -> std::collections::HashSet<String> {
+        b.connection
+            .prepare("SELECT uid FROM visit_events")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn tree_lives(b: &Browser) -> std::collections::HashMap<TreeId, String> {
+        b.connection
+            .prepare("SELECT root_id, life FROM tree_state")
+            .unwrap()
+            .query_map([], |r| {
+                Ok((TreeId(r.get::<_, String>(0)?.parse().unwrap()), r.get(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
     #[test]
-    fn undo_restores_whole_database_and_reused_integer_keys() {
+    fn undo_restores_fresh_copy_and_reused_integer_keys() {
         for reuse in [false, true] {
             let mut b = browser();
             let t = roots(&mut b, 2);
             enrich(&mut b, t[1], t[0]);
             b.place_tree(t[1], Move::History).unwrap();
-            let before = all_rows(&mut b, reuse);
+            let before_sig = forest_signature(&b);
+            let old_life = tree_lives(&b)[&t[1]].clone();
+            let old_uids = event_uids(&b);
             let (id, deleted, _) = b.delete_trees(&[t[0], t[1]]).unwrap().unwrap();
             b.undo_delete(DeleteId(ulid::Ulid::new()), &deleted)
                 .unwrap();
@@ -1020,43 +1764,57 @@ mod tests {
             if reuse {
                 let fresh = roots(&mut b, 1)[0];
                 enrich(&mut b, fresh, t[0]);
-                let with_new = all_rows(&mut b, true);
-                b.undo_delete(id, &deleted).unwrap();
-                let restored = all_rows(&mut b, true);
-                let mut expected = with_new.clone();
-                for (table, rows) in &mut expected {
-                    let original = &before.iter().find(|(n, _)| n == table).unwrap().1;
-                    if table == "sqlite_sequence" {
-                        continue;
-                    }
-                    if table == "visit_events" {
-                        for row in rows.iter_mut() {
-                            if row[1] == rusqlite::types::Value::Null {
-                                if let Some(old) = original
-                                    .iter()
-                                    .find(|old| old[0] == row[0] && old[2..] == row[2..])
-                                {
-                                    row[1] = old[1].clone();
-                                }
-                            }
-                        }
-                    }
-                    for row in original {
-                        if table == "captures_fts" || !rows.contains(row) {
-                            rows.push(row.clone());
-                        }
-                    }
-                    rows.sort_by_key(|r| format!("{r:?}"));
-                }
-                assert_eq!(expected, restored);
-            } else {
-                b.undo_delete(id, &deleted).unwrap();
-                assert_eq!(before, all_rows(&mut b, false));
             }
-            let restored = all_rows(&mut b, reuse);
             b.undo_delete(id, &deleted).unwrap();
-            assert_eq!(restored, all_rows(&mut b, reuse));
+            assert!(b.visit(t[1].root()).is_err());
+            if !reuse {
+                assert_eq!(forest_signature(&b), before_sig);
+            }
+            let restored_tree = b
+                .tree_states()
+                .unwrap()
+                .into_iter()
+                .find(|s| matches!(s.place(), Place::History { .. }))
+                .unwrap();
+            assert_ne!(restored_tree.root, t[1]);
+            assert_ne!(tree_lives(&b)[&restored_tree.root], old_life);
+            let new_event_uids: Vec<String> = b
+                .connection
+                .prepare("SELECT uid FROM visit_events WHERE visit_id=?1")
+                .unwrap()
+                .query_map([restored_tree.root.root().to_string()], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert!(!new_event_uids.is_empty());
+            assert!(new_event_uids.iter().all(|u| !old_uids.contains(u)));
             assert!(!b.search("distinctiveword").unwrap().is_empty());
+            assert!(b
+                .downloads()
+                .unwrap()
+                .iter()
+                .any(|d| d.visit == restored_tree.root.root()));
+            assert!(b.visit(restored_tree.root.root()).unwrap().source.is_some());
+            assert!(b.declined().unwrap().contains(
+                &format!("tree {}", restored_tree.root.root())
+                    .parse()
+                    .unwrap()
+            ));
+            let nulled_restored: i64 = b
+                .connection
+                .query_row(
+                    "SELECT COUNT(*) FROM visit_events WHERE visit_id=?1 AND from_visit_id=?2",
+                    params![
+                        t[0].root().to_string(),
+                        restored_tree.root.root().to_string()
+                    ],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(nulled_restored, 1);
+            let after_once = all_rows(&mut b, reuse);
+            b.undo_delete(id, &deleted).unwrap();
+            assert_eq!(after_once, all_rows(&mut b, reuse));
             assert!(!b
                 .connection
                 .prepare("PRAGMA foreign_key_check")
@@ -1067,13 +1825,16 @@ mod tests {
     }
     fn page(b: &mut Browser, parent: VisitId) -> VisitId {
         let id: VisitId = ulid::Ulid::new().to_string().parse().unwrap();
-        b.connection.execute("INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,'https://page.test','Page',2,2)",params![id.to_string(),parent.to_string()]).unwrap();
+        let at: i64 = b
+            .connection
+            .query_row(
+                "SELECT COALESCE(MAX(created_at),0)+1 FROM visits",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        b.connection.execute("INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,'https://page.test','Page',?3,?3)",params![id.to_string(),parent.to_string(),at]).unwrap();
         id
-    }
-    fn without_session(
-        rows: Vec<(String, Vec<Vec<rusqlite::types::Value>>)>,
-    ) -> Vec<(String, Vec<Vec<rusqlite::types::Value>>)> {
-        rows.into_iter().filter(|(t, _)| t != "session").collect()
     }
     #[test]
     fn deleting_a_branch_keeps_the_tree_and_undo_restores_it() {
@@ -1099,7 +1860,7 @@ mod tests {
         b.connection
             .execute("UPDATE session SET current_id=?1", [leaf.to_string()])
             .unwrap();
-        let before = all_rows(&mut b, false);
+        let before_sig = forest_signature(&b);
         let (id, deleted, landing) = b.delete_branch(child).unwrap().unwrap();
         assert_eq!(landing, Landing::Restore(root));
         assert!(deleted.trees().is_empty());
@@ -1118,10 +1879,26 @@ mod tests {
         assert!(state.place().is_tab());
         assert_eq!(b.snapshot().unwrap().current, None);
         b.undo_delete(id, &deleted).unwrap();
-        assert_eq!(
-            without_session(before),
-            without_session(all_rows(&mut b, false))
-        );
+        assert!(b.visit(child).is_err() && b.visit(leaf).is_err());
+        assert_eq!(forest_signature(&b), before_sig);
+        let state = b
+            .tree_states()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.root.root() == root)
+            .unwrap();
+        assert_ne!(state.last_visit, root);
+        assert_ne!(state.last_visit, leaf);
+        assert!(!b.search("branchword").unwrap().is_empty());
+        let from_restored: i64 = b
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM visit_events WHERE visit_id=?1 AND from_visit_id=?2",
+                params![sibling.to_string(), state.last_visit.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(from_restored, 1);
         assert!(!b
             .connection
             .prepare("PRAGMA foreign_key_check")
@@ -1154,39 +1931,36 @@ mod tests {
                 [t[1].root().to_string()],
             )
             .unwrap();
-        let before = all_rows(&mut b, false);
+        let before_sig = forest_signature(&b);
+        let old_life = tree_lives(&b)[&t[1]].clone();
         let (id, deleted, landing) = b.delete_branch(t[1].root()).unwrap().unwrap();
         assert!(matches!(landing, Landing::Restore(v) if v != t[1].root()));
         assert_eq!(deleted.trees(), &[t[1]]);
         assert_eq!(deleted.pages(), 2);
         assert!(!b.tree_states().unwrap().iter().any(|s| s.root == t[1]));
         b.undo_delete(id, &deleted).unwrap();
-        assert_eq!(
-            without_session(before),
-            without_session(all_rows(&mut b, false))
-        );
+        assert_eq!(forest_signature(&b), before_sig);
         let state = b
             .tree_states()
             .unwrap()
             .into_iter()
-            .find(|s| s.root == t[1])
+            .find(|s| s.place().pinned())
             .unwrap();
-        assert!(state.place().pinned());
+        assert_ne!(state.root, t[1]);
+        assert_ne!(tree_lives(&b)[&state.root], old_life);
     }
     #[test]
-    fn undo_of_a_branch_waits_for_its_parent() {
+    fn undo_of_a_branch_refuses_when_its_parent_is_gone() {
         let mut b = browser();
         let tree = roots(&mut b, 1)[0];
         let child = page(&mut b, tree.root());
         let (id, branch, _) = b.delete_branch(child).unwrap().unwrap();
         let (tree_id, whole, _) = b.delete_branch(tree.root()).unwrap().unwrap();
         b.undo_delete(id, &branch).unwrap();
-        assert!(b.visit(child).is_err());
+        assert_eq!(b.snapshot().unwrap().visits.len(), 0);
         b.undo_delete(tree_id, &whole).unwrap();
         b.undo_delete(id, &branch).unwrap();
-        assert!(b.visit(child).is_ok());
-        assert!(b.delete_branch(child).unwrap().is_some());
-        assert!(b.delete_branch(child).unwrap().is_none());
+        assert_eq!(b.snapshot().unwrap().visits.len(), 1);
     }
     #[test]
     fn failed_undo_keeps_the_record_and_delete_is_durable() {
@@ -1203,9 +1977,163 @@ mod tests {
             .execute_batch("DROP TRIGGER reject_restore")
             .unwrap();
         b.undo_delete(record.id(), &record).unwrap();
-        b.delete_trees(&[tree]).unwrap();
+        let restored = b.tree_states().unwrap()[0].root;
+        assert_ne!(restored, tree);
+        b.delete_trees(&[restored]).unwrap();
         drop(b);
-        assert!(Browser::open(&path).unwrap().visit(tree.root()).is_err());
+        assert!(Browser::open(&path)
+            .unwrap()
+            .tree_states()
+            .unwrap()
+            .is_empty());
+    }
+    #[test]
+    fn sync_off_identity() {
+        let mut b = browser();
+        let mut add = |parent: Option<VisitId>, url: &str, title: &str, at: i64, opened: bool| {
+            let id = VisitId(ulid::Ulid::new());
+            b.connection
+                .execute(
+                    "INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,?3,?4,?5,?6)",
+                    params![
+                        id.to_string(),
+                        parent.map(|p| p.to_string()),
+                        url,
+                        title,
+                        at,
+                        opened.then_some(at)
+                    ],
+                )
+                .unwrap();
+            if parent.is_none() {
+                let tx = b.connection.transaction().unwrap();
+                append_tab(&tx, id, id, at).unwrap();
+                tx.commit().unwrap();
+            }
+            if opened {
+                b.connection
+                    .execute(
+                        "INSERT INTO visit_events(visit_id,from_visit_id,kind,at) VALUES(?1,?2,'new',?3)",
+                        params![id.to_string(), parent.map(|p| p.to_string()), at],
+                    )
+                    .unwrap();
+            }
+            id
+        };
+        let t0 = add(None, "https://t0.test/", "T0", 10, true);
+        let t1 = add(None, "https://t1.test/", "T1", 11, true);
+        let t2 = add(None, "https://t2.test/", "T2", 12, true);
+        let t3 = add(None, "https://t3.test/", "T3", 13, true);
+        let _c0 = add(Some(t0), "https://c0.test/", "C0", 14, true);
+        let c1 = add(Some(t0), "https://c1.test/", "C1", 15, true);
+        let c2 = add(Some(t0), "https://c2.test/", "C2", 16, true);
+        let _deep = add(Some(c1), "https://deep.test/", "D", 17, true);
+        let _waiting = add(Some(c1), "https://waiting.test/", "W", 18, false);
+        b.set_later(c2, true).unwrap();
+        b.place_tree(TreeId(t1), Move::Shelf(Slot::End)).unwrap();
+        b.place_tree(TreeId(t2), Move::Shelf(Slot::First)).unwrap();
+        b.place_tree(TreeId(t3), Move::History).unwrap();
+        b.rename_tree(TreeId(t1), "named").unwrap();
+
+        for target_url in [
+            "https://c1.test/",
+            "https://deep.test/",
+            "https://t0.test/",
+            "https://t1.test/",
+            "https://t2.test/",
+            "https://t3.test/",
+        ] {
+            let before = forest_signature(&b);
+            let old_lives = tree_lives(&b);
+            let old_uids = event_uids(&b);
+            let target = b
+                .snapshot()
+                .unwrap()
+                .visits
+                .into_iter()
+                .find(|v| v.url.as_str() == target_url)
+                .unwrap()
+                .id;
+            let (id, deleted, _) = b.delete_branch(target).unwrap().unwrap();
+            b.undo_delete(id, &deleted).unwrap();
+            assert!(b.visit(target).is_err());
+            assert_eq!(forest_signature(&b), before, "undo of {target_url}");
+            let restored = b
+                .snapshot()
+                .unwrap()
+                .visits
+                .into_iter()
+                .find(|v| v.url.as_str() == target_url)
+                .unwrap()
+                .id;
+            assert_ne!(restored, target);
+            if !deleted.trees().is_empty() {
+                let new_life = &tree_lives(&b)[&TreeId(restored)];
+                assert_ne!(new_life, &old_lives[&TreeId(target)]);
+            }
+            let restored_uids: Vec<String> = b
+                .connection
+                .prepare("SELECT uid FROM visit_events WHERE visit_id=?1")
+                .unwrap()
+                .query_map([restored.to_string()], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert!(restored_uids.iter().all(|u| !old_uids.contains(u)));
+            assert!(!b
+                .connection
+                .prepare("PRAGMA foreign_key_check")
+                .unwrap()
+                .exists([])
+                .unwrap());
+        }
+    }
+    #[test]
+    fn gpt_delete_open_and_gemini_5a_delete_any_place() {
+        let other = DeviceId(ulid::Ulid::new());
+        for (place, holder, library, key, pos) in [
+            ("tab", None, "ordinary", None, Some(0i64)),
+            ("shelf", None, "saved", Some("V12345671"), Some(0i64)),
+            ("elsewhere", Some(other.to_string()), "ordinary", None, None),
+        ] {
+            let mut b = browser();
+            let me = b.device_id().unwrap().to_string();
+            let root = VisitId(ulid::Ulid::new());
+            b.connection
+                .execute(
+                    "INSERT INTO visits(id,url,title,created_at,opened_at) VALUES(?1,'https://p.test/','P',1,1)",
+                    [root.to_string()],
+                )
+                .unwrap();
+            let holder_val = if place == "tab" { Some(me) } else { holder };
+            b.connection
+                .execute(
+                    "INSERT INTO tree_state(root_id,last_visit_id,holder,library,library_at,shelf_key,place,position)
+                     VALUES(?1,?1,?2,?3,1,?4,?5,?6)",
+                    params![root.to_string(), holder_val, library, key, place, pos],
+                )
+                .unwrap();
+            let (id, deleted, _) = b.delete_branch(root).unwrap().unwrap();
+            assert_eq!(b.snapshot().unwrap().visits.len(), 0);
+            b.undo_delete(id, &deleted).unwrap();
+            assert_eq!(b.snapshot().unwrap().visits.len(), 1);
+        }
+    }
+    #[test]
+    fn attach_then_detach_gives_a_new_life() {
+        let mut b = browser();
+        let t = roots(&mut b, 2);
+        let original_life = tree_lives(&b)[&t[1]].clone();
+        b.move_branch(t[1].root(), super::super::MoveTo::Page(t[0].root()))
+            .unwrap();
+        assert!(!tree_lives(&b).contains_key(&t[1]));
+        b.move_branch(
+            t[1].root(),
+            super::super::MoveTo::OwnTree(super::super::TabPlacement::End),
+        )
+        .unwrap();
+        let new_life = tree_lives(&b)[&t[1]].clone();
+        assert_ne!(new_life, original_life);
     }
     #[test]
     fn a_deleted_tree_feeds_no_suggestion() {
@@ -1255,5 +2183,322 @@ mod tests {
             .any(|s| matches!(s,Suggestion::Tree {tree:t,..} if *t==tree)));
         b.delete_trees(&[tree]).unwrap();
         assert!(rank(&b).is_empty());
+    }
+    #[test]
+    fn migration_19_preserves_rows_order_places_and_deterministic_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("v18.sqlite3");
+        let copy_a = dir.path().join("copy-a.sqlite3");
+        let copy_b = dir.path().join("copy-b.sqlite3");
+        let (expected_sig, expected_order) = {
+            let mut b = Browser::open(&src).unwrap();
+            let t = roots(&mut b, 6);
+            page(&mut b, t[0].root());
+            b.place_tree(t[1], Move::Pin(true)).unwrap();
+            b.place_tree(t[2], Move::Tabs(Slot::First)).unwrap();
+            b.place_tree(t[3], Move::Shelf(Slot::End)).unwrap();
+            b.place_tree(t[4], Move::Shelf(Slot::First)).unwrap();
+            b.place_tree(t[5], Move::History).unwrap();
+            b.rename_tree(t[3], "Saved named").unwrap();
+            for (idx, root) in t.iter().enumerate() {
+                b.connection
+                    .execute(
+                        "INSERT INTO visit_events(visit_id,kind,at) VALUES(?1,'new',?2)",
+                        params![root.root().to_string(), 100 + idx as i64],
+                    )
+                    .unwrap();
+            }
+            let sig = forest_signature(&b);
+            let order: Vec<TreeId> = b
+                .tree_states()
+                .unwrap()
+                .into_iter()
+                .map(|s| s.root)
+                .collect();
+            legacy_18(&b.connection);
+            assert_eq!(
+                b.connection
+                    .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                18
+            );
+            (sig, order)
+        };
+        std::fs::copy(&src, &copy_a).unwrap();
+        std::fs::copy(&src, &copy_b).unwrap();
+        let a = Browser::open(&copy_a).unwrap();
+        let b = Browser::open(&copy_b).unwrap();
+        for inst in [&a, &b] {
+            assert_eq!(
+                inst.connection
+                    .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                19
+            );
+            assert_eq!(
+                inst.connection
+                    .query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+                    .unwrap(),
+                "ok"
+            );
+            assert!(!inst
+                .connection
+                .prepare("PRAGMA foreign_key_check")
+                .unwrap()
+                .exists([])
+                .unwrap());
+            assert_eq!(forest_signature(inst), expected_sig);
+            let order: Vec<TreeId> = inst
+                .tree_states()
+                .unwrap()
+                .into_iter()
+                .map(|s| s.root)
+                .collect();
+            assert_eq!(order, expected_order);
+            for (root, life) in tree_lives(inst) {
+                assert_eq!(life, root.root().to_string());
+            }
+            let me = inst.device_id().unwrap().to_string();
+            let bad_holders: i64 = inst
+                .connection
+                .query_row(
+                    "SELECT COUNT(*) FROM tree_state
+                     WHERE (place='tab' AND (holder IS NOT ?1 OR library<>'ordinary'))
+                        OR (place='shelf' AND (holder IS NOT NULL OR library<>'saved' OR shelf_key IS NULL))
+                        OR (place='history' AND (holder IS NOT NULL OR library<>'settled' OR shelf_key IS NOT NULL))",
+                    [&me],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(bad_holders, 0);
+        }
+        assert_ne!(a.device_id().unwrap(), b.device_id().unwrap());
+        let shelf_keys = |inst: &Browser| -> Vec<(String, String)> {
+            inst.connection
+                .prepare("SELECT root_id, shelf_key FROM tree_state WHERE library='saved' ORDER BY shelf_key")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(shelf_keys(&a), shelf_keys(&b));
+        assert_eq!(event_uids(&a), event_uids(&b));
+        assert!(event_uids(&a).iter().all(|u| u.starts_with("legacy:")));
+    }
+    #[test]
+    fn single_device_saved_open_close_save_and_continue_rules() {
+        let mut b = browser();
+        let t = roots(&mut b, 2);
+        let me = b.device_id().unwrap();
+        b.place_tree(t[0], Move::Shelf(Slot::First)).unwrap();
+        let forest = crate::forest::ForestProjection::from_snapshot(
+            b.snapshot().unwrap(),
+            b.tree_states().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(forest.shelf().len(), 1);
+        assert_eq!(forest.shelf()[0].id, t[0]);
+        assert!(!forest.tabs().iter().any(|x| x.id == t[0]));
+
+        b.place_tree(t[0], Move::Open).unwrap();
+        let forest = crate::forest::ForestProjection::from_snapshot(
+            b.snapshot().unwrap(),
+            b.tree_states().unwrap(),
+        )
+        .unwrap();
+        assert!(forest.shelf().is_empty());
+        assert!(forest.tabs().iter().any(|x| x.id == t[0]));
+        let (holder, library, key): (Option<String>, String, Option<String>) = b
+            .connection
+            .query_row(
+                "SELECT holder, library, shelf_key FROM tree_state WHERE root_id=?1",
+                [t[0].root().to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(holder, Some(me.to_string()));
+        assert_eq!(library, "saved");
+        assert!(key.is_some());
+
+        b.place_tree(t[0], Move::History).unwrap();
+        let forest = crate::forest::ForestProjection::from_snapshot(
+            b.snapshot().unwrap(),
+            b.tree_states().unwrap(),
+        )
+        .unwrap();
+        assert!(forest.shelf().is_empty());
+        assert!(!forest.tabs().iter().any(|x| x.id == t[0]));
+        assert_eq!(forest.history().len(), 1);
+        assert_eq!(forest.history()[0].id, t[0]);
+
+        let other = DeviceId(ulid::Ulid::new());
+        let child = page(&mut b, t[1].root());
+        b.connection
+            .execute(
+                "INSERT INTO visit_events(visit_id,device,kind,at) VALUES(?1,?2,'new',999999)",
+                params![child.to_string(), other.to_string()],
+            )
+            .unwrap();
+        b.connection
+            .execute(
+                "UPDATE tree_state SET holder=?2, place='elsewhere', position=NULL, pinned=0 WHERE root_id=?1",
+                params![t[1].root().to_string(), other.to_string()],
+            )
+            .unwrap();
+        b.place_tree(t[1], Move::Open).unwrap();
+        assert_eq!(
+            b.tree_states()
+                .unwrap()
+                .into_iter()
+                .find(|s| s.root == t[1])
+                .unwrap()
+                .place(),
+            Place::Elsewhere { device: other }
+        );
+        b.place_tree(t[1], Move::Shelf(Slot::First)).unwrap();
+        assert!(matches!(
+            b.tree_states()
+                .unwrap()
+                .into_iter()
+                .find(|s| s.root == t[1])
+                .unwrap()
+                .place(),
+            Place::Shelf {
+                open_on: Some(d),
+                ..
+            } if d == other
+        ));
+        b.place_tree(t[1], Move::Continue).unwrap();
+        let continued = b
+            .tree_states()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.root == t[1])
+            .unwrap();
+        assert_eq!(continued.place(), Place::Tab { pinned: false });
+        assert_eq!(continued.last_visit, child);
+    }
+    #[test]
+    fn shelf_reorder_writes_one_row() {
+        let mut b = browser();
+        let t = roots(&mut b, 5);
+        for tree in &t {
+            b.place_tree(*tree, Move::Shelf(Slot::End)).unwrap();
+        }
+        let shelf_order = |b: &Browser| -> Vec<TreeId> {
+            b.tree_states()
+                .unwrap()
+                .into_iter()
+                .filter(|s| matches!(s.place(), Place::Shelf { .. }))
+                .map(|s| s.root)
+                .collect()
+        };
+        assert_eq!(shelf_order(&b), t);
+
+        let before = b.connection.total_changes();
+        b.place_tree(t[3], Move::Shelf(Slot::First)).unwrap();
+        assert_eq!(b.connection.total_changes() - before, 1);
+        assert_eq!(shelf_order(&b), vec![t[3], t[0], t[1], t[2], t[4]]);
+
+        let before = b.connection.total_changes();
+        b.place_tree(t[4], Move::Shelf(Slot::Before(t[1]))).unwrap();
+        assert_eq!(b.connection.total_changes() - before, 1);
+        assert_eq!(shelf_order(&b), vec![t[3], t[0], t[4], t[1], t[2]]);
+
+        let before = b.connection.total_changes();
+        b.place_tree(t[3], Move::Shelf(Slot::End)).unwrap();
+        assert_eq!(b.connection.total_changes() - before, 1);
+        assert_eq!(shelf_order(&b), vec![t[0], t[4], t[1], t[2], t[3]]);
+    }
+    #[test]
+    fn midpoint_and_shelf_key_never_tie_or_prefix() {
+        let mut state: u64 = 0x5eed_cafe_1234_5678;
+        let mut next = || -> usize {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (state >> 33) as usize
+        };
+        for _round in 0..30 {
+            let mut keys: Vec<String> = Vec::new();
+            for _ in 0..200 {
+                let slot = next() % (keys.len() + 1);
+                let left = slot.checked_sub(1).map(|i| keys[i].as_str());
+                let right = keys.get(slot).map(String::as_str);
+                let m = midpoint(left.unwrap_or(""), right);
+                if let Some(r) = right {
+                    assert!(!r.starts_with(&m), "midpoint {m} is a prefix of {r}");
+                }
+                assert!(!m.ends_with('0'));
+                let k = shelf_key(left, right).0;
+                assert!(left.is_none_or(|l| l < k.as_str()));
+                assert!(right.is_none_or(|r| k.as_str() < r));
+                assert!(!k.ends_with('0'));
+                keys.insert(slot, k);
+            }
+        }
+    }
+    #[test]
+    fn local_event_readers_ignore_remote_arrivals() {
+        let mut b = browser();
+        let t = roots(&mut b, 3);
+        let child_a = page(&mut b, t[0].root());
+        let child_b = page(&mut b, t[0].root());
+        let remote = DeviceId(ulid::Ulid::new()).to_string();
+        b.connection
+            .execute(
+                "INSERT INTO visit_events(visit_id,kind,at) VALUES(?1,'new',10)",
+                [t[1].root().to_string()],
+            )
+            .unwrap();
+        b.connection
+            .execute(
+                "INSERT INTO visit_events(visit_id,from_visit_id,kind,at) VALUES(?1,?2,'new',20)",
+                params![child_a.to_string(), t[0].root().to_string()],
+            )
+            .unwrap();
+        b.connection
+            .execute(
+                "INSERT INTO visit_events(visit_id,from_visit_id,kind,at) VALUES(?1,?2,'return',30)",
+                params![t[0].root().to_string(), child_a.to_string()],
+            )
+            .unwrap();
+        b.connection
+            .execute(
+                "INSERT INTO visit_events(visit_id,device,kind,at) VALUES(?1,?2,'new',5)",
+                params![t[2].root().to_string(), &remote],
+            )
+            .unwrap();
+        b.connection
+            .execute(
+                "INSERT INTO visit_events(visit_id,device,kind,at) VALUES(?1,?2,'new',40)",
+                params![child_b.to_string(), &remote],
+            )
+            .unwrap();
+        b.connection
+            .execute(
+                "UPDATE session SET current_id=?1",
+                [t[0].root().to_string()],
+            )
+            .unwrap();
+
+        let forest = crate::forest::ForestProjection::from_snapshot(
+            b.snapshot().unwrap(),
+            b.tree_states().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(b.last_event_tree(&forest).unwrap(), Some(t[0]));
+        assert_eq!(b.previous_tree().unwrap(), Some(t[1]));
+        assert_eq!(b.forward(&forest, t[0].root()).unwrap(), Some(child_a));
+        assert_eq!(b.recent_pages(&forest, 5).unwrap(), vec![child_a]);
+        let showings = b.showings().unwrap();
+        assert_eq!(showings.times(child_a), 1);
+        assert_eq!(showings.times(child_b), 0);
+        assert_eq!(
+            b.place_tree(t[0], Move::History).unwrap(),
+            Landing::Restore(t[1].root())
+        );
+        let arrivals = b.arrivals(&forest, 0).unwrap();
+        assert_eq!(arrivals[0].visit, t[2].root());
+        assert_eq!(arrivals.last().unwrap().visit, child_b);
     }
 }

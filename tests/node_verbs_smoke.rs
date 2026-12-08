@@ -818,10 +818,10 @@ fn drag_store(f: &Fixture) -> Result<serde_json::Value> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let trees = db
         .prepare(
-            "SELECT root_id, last_visit_id, name, place, position, pinned, placed_at
+            "SELECT root_id, last_visit_id, name, place, position, pinned, library_at
              FROM tree_state
-             ORDER BY CASE place WHEN 'tab' THEN 0 WHEN 'shelf' THEN 1 ELSE 2 END,
-                 pinned DESC, position, placed_at DESC, root_id",
+             ORDER BY CASE place WHEN 'tab' THEN 0 WHEN 'shelf' THEN 1 WHEN 'elsewhere' THEN 2 ELSE 3 END,
+                 pinned DESC, CASE WHEN place='tab' THEN position END, shelf_key, holder, library_at DESC, root_id",
         )?
         .query_map([], |row| {
             Ok((

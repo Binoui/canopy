@@ -261,7 +261,9 @@ mod tests {
                     ids[4],
                     Spot::Shelf {
                         position: 0,
+                        key: crate::browser::ShelfKey(String::from("V")),
                         saved_at: 4,
+                        open_on: None,
                     },
                 ),
             ],

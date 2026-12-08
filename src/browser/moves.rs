@@ -276,6 +276,7 @@ impl ForestProjection {
             let place = match tree.place {
                 Place::Tab { pinned: true } => "pinned tab",
                 Place::Tab { pinned: false } => "tab",
+                Place::Elsewhere { .. } => "open tab on another device",
                 Place::Shelf { .. } => "place on the shelf",
                 Place::History { .. } => "History entry",
             };
@@ -360,7 +361,7 @@ impl Browser {
 fn newest_opened(tx: &Transaction<'_>, head: VisitId) -> Result<VisitId> {
     let id: String = tx.query_row("WITH RECURSIVE branch(id) AS (SELECT ?1 UNION SELECT v.id FROM visits v JOIN branch b ON v.parent_id=b.id)
         SELECT v.id FROM visits v JOIN branch b ON v.id=b.id WHERE v.opened_at IS NOT NULL
-        ORDER BY (SELECT MAX(e.id) FROM visit_events e WHERE e.visit_id=v.id) DESC, v.opened_at DESC, v.rowid DESC LIMIT 1", [head.to_string()], |r| r.get(0))?;
+        ORDER BY (SELECT MAX(e.id) FROM visit_events e WHERE e.visit_id=v.id AND e.device IS NULL) DESC, v.opened_at DESC, v.rowid DESC LIMIT 1", [head.to_string()], |r| r.get(0))?;
     Ok(id.parse()?)
 }
 

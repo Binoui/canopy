@@ -25,7 +25,7 @@ pub struct Arrival {
 
 impl Browser {
     pub fn arrivals(&self, forest: &ForestProjection, since: i64) -> Result<Vec<Arrival>> {
-        let mut stmt = self.connection.prepare("SELECT e.visit_id,e.from_visit_id,e.kind,e.at FROM visit_events e WHERE e.kind != 'reload' AND e.at >= ?1 ORDER BY e.at,e.id")?;
+        let mut stmt = self.connection.prepare("SELECT e.visit_id,e.from_visit_id,e.kind,e.at FROM visit_events e WHERE e.kind != 'reload' AND e.at >= ?1 ORDER BY e.at,e.uid")?;
         let rows = stmt.query_map([since], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -64,7 +64,7 @@ impl Browser {
         let id: Option<String> = self
             .connection
             .query_row(
-                "SELECT visit_id FROM visit_events ORDER BY id DESC LIMIT 1",
+                "SELECT visit_id FROM visit_events WHERE device IS NULL ORDER BY id DESC LIMIT 1",
                 [],
                 |r| r.get(0),
             )
@@ -80,7 +80,7 @@ impl Browser {
         let current = forest.current().and_then(|id| forest.tree_of(id));
         let mut stmt = self
             .connection
-            .prepare("SELECT visit_id, from_visit_id FROM visit_events ORDER BY id DESC")?;
+            .prepare("SELECT visit_id, from_visit_id FROM visit_events WHERE device IS NULL ORDER BY id DESC")?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
         })?;
@@ -119,7 +119,7 @@ impl Browser {
         let mut out = Vec::new();
         let mut stmt = self
             .connection
-            .prepare("SELECT visit_id FROM visit_events ORDER BY id DESC")?;
+            .prepare("SELECT visit_id FROM visit_events WHERE device IS NULL ORDER BY id DESC")?;
         let mut rows = stmt.query([])?;
         while out.len() < limit && seen.len() < total {
             let Some(row) = rows.next()? else { break };
@@ -212,7 +212,8 @@ impl Browser {
             SELECT root_id FROM tree_state WHERE place='tab'
             UNION ALL SELECT v.id FROM visits v JOIN open o ON v.parent_id=o.id)
             SELECT e.visit_id, SUM(e.kind<>'reload'), MAX(e.id)
-            FROM open o JOIN visit_events e ON e.visit_id=o.id GROUP BY e.visit_id",
+            FROM open o JOIN visit_events e ON e.visit_id=o.id
+            WHERE e.device IS NULL GROUP BY e.visit_id",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((

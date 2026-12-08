@@ -189,7 +189,20 @@ fn main() -> Result<()> {
     assert!(file.exists());
     assert_eq!(ui.pages.read(|b| b.bookmarks())?.len(), 1);
     click_chrome(&ui, "[data-delete-id]")?;
-    wait("Undo restores row", || visible(&ui, &row))?;
+    let restored_id = |name: &str| -> Result<Option<canopy::browser::VisitId>> {
+        ui.pages.read(|b| {
+            Ok(b.tree_states()?
+                .into_iter()
+                .find(|s| s.name.as_deref() == Some(name))
+                .map(|s| s.root.root()))
+        })
+    };
+    wait("Undo restores row", || {
+        restored_id("Place 4")
+            .ok()
+            .flatten()
+            .is_some_and(|id| id != ids[4] && visible(&ui, &format!(".forest-row[data-id='{id}']")))
+    })?;
     assert!(!ui.pages.read(|b| b.search("erasedcontent"))?.is_empty());
     assert_eq!(ui.pages.read(|b| b.downloads())?.len(), 1);
     for theme in [ThemeMode::Dark, ThemeMode::Light] {
@@ -244,15 +257,26 @@ fn main() -> Result<()> {
         !visible(&ui, &row) && visible(&ui, "[data-delete-id]")
     })?;
     click_chrome(&ui, "[data-delete-id]")?;
-    wait("checkpoint tree restored", || visible(&ui, &row))?;
-    hover_chrome(&ui, &row)?;
+    wait("checkpoint tree restored", || {
+        restored_id("Place 3")
+            .ok()
+            .flatten()
+            .is_some_and(|id| id != ids[3] && visible(&ui, &format!(".forest-row[data-id='{id}']")))
+    })?;
+    let restored_3 = restored_id("Place 3")?.unwrap();
+    let restored_row = format!(".forest-row[data-id='{restored_3}']");
+    hover_chrome(&ui, &restored_row)?;
     xdo(&["click", "3"])?;
     click_chrome(&ui, "[data-tab-action=open]")?;
     wait("restored tree opens cold at its last page", || {
-        ui.snapshot().is_ok_and(|s| s.current == Some(child))
-            && !ui.pages.selected_page().native.is_loading()
+        ui.snapshot().is_ok_and(|s| {
+            s.current != Some(child)
+                && s.current_visit()
+                    .is_some_and(|v| v.url.path() == "/checkpoint-child")
+        }) && !ui.pages.selected_page().native.is_loading()
     })?;
-    assert_eq!(ui.pages.selected_history_visits(), vec![child]);
+    let restored_child = ui.snapshot()?.current.unwrap();
+    assert_eq!(ui.pages.selected_history_visits(), vec![restored_child]);
     println!(
         "PASS Delete drops the settled tree’s native checkpoint; Undo reopens its last page cold."
     );

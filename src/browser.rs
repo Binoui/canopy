@@ -1,7 +1,9 @@
 mod places;
 use crate::forest::ForestProjection;
+#[cfg(test)]
+pub(crate) use places::ShelfKey;
 pub(crate) use places::Spot;
-pub use places::{DeleteId, Deleted, Move, Place, Slot};
+pub use places::{DeleteId, Deleted, DeviceId, Move, Place, Slot};
 mod bookmarks;
 mod history;
 mod moves;
@@ -273,6 +275,7 @@ const MAX_TREE_NAME: usize = 80;
 pub struct Browser {
     connection: Connection,
     last_branch_mark: i64,
+    undone_deletes: HashSet<DeleteId>,
 }
 
 fn migrate_pins(connection: &Connection) -> Result<()> {
@@ -324,7 +327,7 @@ impl Browser {
              INSERT OR IGNORE INTO session(singleton, current_id) VALUES(1, NULL);",
         )?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 18 {
+        if version > 19 {
             bail!("This database comes from a newer version of Canopy.");
         }
         if version == 0 {
@@ -554,10 +557,21 @@ impl Browser {
             )?;
             tx.commit()?;
         }
+        if version < 19 {
+            let tx = connection.transaction()?;
+            places::migrate_19(&tx)?;
+            tx.commit()?;
+        }
         Ok(Self {
             connection,
             last_branch_mark: 0,
+            undone_deletes: HashSet::new(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn device_id(&self) -> Result<DeviceId> {
+        places::device_id_on(&self.connection)
     }
 
     pub fn replace_imported(&mut self, source: &str, pages: &[ImportedPage]) -> Result<usize> {
@@ -712,7 +726,7 @@ impl Browser {
             .query_row(
                 "SELECT v.id FROM visits v JOIN visit_events e ON e.visit_id=v.id
                  WHERE v.parent_id=?1 AND v.opened_at IS NOT NULL AND v.dismissed_at IS NULL
-                 AND v.branch_settled_at IS NULL ORDER BY e.id DESC LIMIT 1",
+                 AND v.branch_settled_at IS NULL AND e.device IS NULL ORDER BY e.id DESC LIMIT 1",
                 [current.to_string()],
                 |r| r.get(0),
             )
@@ -1770,23 +1784,36 @@ fn tree_states_on(connection: &Connection, scope: ForestScope) -> Result<Vec<Tre
              GROUP BY m.root_id
          )
          SELECT t.root_id, t.last_visit_id, t.name, t.place, t.position,
-                a.latest_event_at, t.pinned, t.placed_at
+                a.latest_event_at, t.pinned, t.holder, t.shelf_key, t.library_at
          FROM {trees}
          ORDER BY {order}",
     ))?;
     let mut rows = statement.query([])?;
     let mut states = Vec::new();
+    let mut shelf_rank: u32 = 0;
     while let Some(row) = rows.next()? {
+        let place: String = row.get(3)?;
+        let rank = if place == "shelf" {
+            let r = shelf_rank;
+            shelf_rank += 1;
+            r
+        } else {
+            0
+        };
+        let holder: Option<String> = row.get(7)?;
         states.push(TreeState {
             last_event_at: row.get(5)?,
             root: TreeId(row.get::<_, String>(0)?.parse()?),
             last_visit: row.get::<_, String>(1)?.parse()?,
             name: row.get(2)?,
             spot: Spot::from_row(
-                &row.get::<_, String>(3)?,
+                &place,
                 row.get(4)?,
                 row.get(6)?,
-                row.get(7)?,
+                holder.as_deref(),
+                row.get(8)?,
+                row.get(9)?,
+                rank,
             )?,
         });
     }
@@ -2139,7 +2166,7 @@ mod tests {
                 .unwrap();
             b.connection
                 .execute(
-                    "INSERT INTO tree_state(root_id,last_visit_id,place,placed_at) VALUES(?1,?1,'history',?2)",
+                    "INSERT INTO tree_state(root_id,last_visit_id,library,library_at,place) VALUES(?1,?1,'settled',?2,'history')",
                     params![id, now],
                 )
                 .unwrap();
@@ -2537,7 +2564,7 @@ mod tests {
             b.connection
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            18
+            19
         );
     }
 
@@ -3855,6 +3882,7 @@ mod tests {
         browser.queue_link(root, url("queued"), source("queued"))?;
         let before = browser.snapshot()?;
         let db = browser.browser.connection;
+        places::legacy_18(&db);
         db.execute_batch("ALTER TABLE visits DROP COLUMN later_at; PRAGMA user_version=17;")?;
 
         let mut browser = Browser::with_connection(db)?;
@@ -3863,7 +3891,7 @@ mod tests {
             browser
                 .connection
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-            18
+            19
         );
         browser.set_later(root, true)?;
         assert!(browser.visit(root)?.later_at.is_some());
@@ -3935,6 +3963,7 @@ mod tests {
                 params![id, visits[visit], url(path).as_str(), title, kind],
             )?;
         }
+        places::legacy_18(&db);
         db.execute_batch("ALTER TABLE visits DROP COLUMN later_at; PRAGMA user_version=16;")?;
         let fts_ids = |db: &Connection| -> Result<Vec<i64>> {
             Ok(db
@@ -3954,7 +3983,7 @@ mod tests {
         assert_eq!(fts_ids(&db)?, stored);
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-            18
+            19
         );
         Ok(())
     }

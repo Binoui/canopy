@@ -609,7 +609,9 @@ mod tests {
         change(&mut f, |states| {
             states.iter_mut().find(|s| s.root == a).unwrap().spot = crate::browser::Spot::Shelf {
                 position: 0,
+                key: crate::browser::ShelfKey(String::from("V")),
                 saved_at: 1,
+                open_on: None,
             }
         });
         let v = value(p.present(&f));

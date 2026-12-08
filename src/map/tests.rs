@@ -303,7 +303,9 @@ fn islands_use_the_open_trees_resting_pages_icons_and_visible_counts() {
     let mut shelved = tab(8, 8);
     shelved.spot = Spot::Shelf {
         position: 0,
+        key: crate::browser::ShelfKey(String::from("V")),
         saved_at: 20,
+        open_on: None,
     };
     let mut closed = tab(9, 9);
     closed.spot = Spot::History { settled_at: 22 };
