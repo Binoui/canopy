@@ -1,4 +1,5 @@
-use super::{now_ms, Browser, Landing, TreeId, VisitId};
+use super::{forest_on, now_ms, Browser, Landing, TreeId, VisitId};
+use crate::forest::ForestProjection;
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 
@@ -234,6 +235,25 @@ pub enum Move {
     Shelf(Slot),
     History,
 }
+/// Where a command puts a tree away.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Stow {
+    History,
+    /// First in saved for later, where the tree card's own "save for later" puts it.
+    Saved,
+}
+
+/// Why the window's foreground holds a page. A command leaves that page's tree where it is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Held {
+    /// It is the page on screen.
+    Shown,
+    /// A load that has not committed is heading to it, or opening a page under it.
+    Loading,
+    /// A switch between pages still shows it, or is bringing it to the screen.
+    Switching,
+}
+
 pub(crate) fn pin_after_drop(left: Option<bool>, right: Option<bool>, was: bool) -> bool {
     match (left, right) {
         (_, Some(true)) => true,
@@ -304,6 +324,65 @@ impl Browser {
         };
         tx.commit()?;
         Ok(landing)
+    }
+    /// Puts `tree` away for a command, in one transaction, and never lands, so the window
+    /// stays on the page it shows. That is why it refuses the tree of the page on screen and
+    /// of every page in `held`, and a tree open on another device.
+    ///
+    /// Gives the forest as it was before the move, for the caller to release that tree's
+    /// pages. `None` when the tree was already there: nothing is reordered and no time is
+    /// written.
+    pub fn stow_tree(
+        &mut self,
+        tree: TreeId,
+        to: Stow,
+        held: &[(Held, VisitId)],
+    ) -> Result<Option<ForestProjection>> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let forest = forest_on(&tx)?;
+        let id = tree.root();
+        let place = forest
+            .tree(tree)
+            .with_context(|| format!("Canopy has no tree {id}."))?
+            .place;
+        if matches!(
+            (place, to),
+            (Place::History { .. }, Stow::History) | (Place::Shelf { .. }, Stow::Saved)
+        ) {
+            return Ok(None);
+        }
+        if place.open_elsewhere().is_some() {
+            bail!("The tree {id} is open on another device, so it cannot be put away from here.");
+        }
+        let shown = forest.current().map(|page| (Held::Shown, page));
+        let holds = shown
+            .iter()
+            .chain(held)
+            .find(|(_, page)| forest.tree_of(*page) == Some(tree));
+        match holds {
+            Some((Held::Shown, _)) => bail!(
+                "Canopy shows a page of the tree {id} now, and a command never changes the \
+                 page on screen."
+            ),
+            Some((Held::Loading, _)) => bail!(
+                "Canopy is opening a page of the tree {id} now, and a command never changes \
+                 where the screen is heading."
+            ),
+            Some((Held::Switching, _)) => bail!(
+                "Canopy is switching to or from a page of the tree {id}, so try again in a \
+                 moment."
+            ),
+            None => {}
+        }
+        let to = match to {
+            Stow::History => Move::History,
+            Stow::Saved => Move::Shelf(Slot::First),
+        };
+        place_in(&tx, tree, to, now_ms()?)?;
+        tx.commit()?;
+        Ok(Some(forest))
     }
     pub fn resume_landing(&mut self) -> Result<Landing> {
         let tx = self.connection.transaction()?;
@@ -2480,6 +2559,164 @@ mod tests {
             .unwrap();
         assert_eq!(continued.place(), Place::Tab { pinned: false });
         assert_eq!(continued.last_visit, child);
+    }
+    fn show(b: &Browser, page: VisitId) {
+        b.connection
+            .execute("UPDATE session SET current_id=?1", [page.to_string()])
+            .unwrap();
+    }
+    fn place_of(b: &Browser, tree: TreeId) -> Place {
+        let states = b.tree_states().unwrap();
+        states.iter().find(|s| s.root == tree).unwrap().place()
+    }
+    fn shelf(b: &Browser) -> Vec<TreeId> {
+        let states = b.tree_states().unwrap();
+        let saved = states
+            .iter()
+            .filter(|s| matches!(s.place(), Place::Shelf { .. }));
+        saved.map(|s| s.root).collect()
+    }
+    #[test]
+    fn stow_puts_a_tree_in_history_or_first_on_the_shelf_and_leaves_the_shown_page() {
+        let mut b = browser();
+        let t = roots(&mut b, 4);
+        show(&b, t[0].root());
+        b.place_tree(t[1], Move::Shelf(Slot::End)).unwrap();
+        let before = b.stow_tree(t[2], Stow::History, &[]).unwrap().unwrap();
+        assert!(before.tree(t[2]).unwrap().place.is_tab());
+        assert!(matches!(place_of(&b, t[2]), Place::History { .. }));
+        assert!(b.stow_tree(t[3], Stow::Saved, &[]).unwrap().is_some());
+        assert_eq!(shelf(&b), [t[3], t[1]]);
+        assert_eq!(b.current_id().unwrap(), Some(t[0].root()));
+        assert!(b.stow_tree(t[2], Stow::Saved, &[]).unwrap().is_some());
+        assert_eq!(shelf(&b), [t[2], t[3], t[1]]);
+        assert!(b.stow_tree(t[1], Stow::History, &[]).unwrap().is_some());
+        assert_eq!(shelf(&b), [t[2], t[3]]);
+        let tabs: Vec<TreeId> = b
+            .tree_states()
+            .unwrap()
+            .iter()
+            .filter(|s| s.place().is_tab())
+            .map(|s| s.root)
+            .collect();
+        assert_eq!(tabs, [t[0]]);
+    }
+    #[test]
+    fn stow_never_lands_where_the_owners_own_move_would() {
+        // The window rests in a tree that is already in History, and the last tab goes.
+        let stranded = || {
+            let mut b = browser();
+            let t = roots(&mut b, 2);
+            b.place_tree(t[0], Move::History).unwrap();
+            show(&b, t[0].root());
+            (b, t)
+        };
+        let (mut b, t) = stranded();
+        assert_eq!(b.place_tree(t[1], Move::History).unwrap(), Landing::Start);
+        assert_eq!(b.current_id().unwrap(), None);
+        let (mut b, t) = stranded();
+        b.stow_tree(t[1], Stow::History, &[]).unwrap().unwrap();
+        assert_eq!(b.current_id().unwrap(), Some(t[0].root()));
+    }
+    #[test]
+    fn stowing_a_tree_that_is_already_there_moves_nothing() {
+        let mut b = browser();
+        let t = roots(&mut b, 4);
+        b.place_tree(t[1], Move::Shelf(Slot::End)).unwrap();
+        b.place_tree(t[2], Move::Shelf(Slot::End)).unwrap();
+        b.stow_tree(t[3], Stow::History, &[]).unwrap().unwrap();
+        let before = b.tree_states().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        assert!(b.stow_tree(t[3], Stow::History, &[]).unwrap().is_none());
+        assert!(
+            b.stow_tree(t[2], Stow::Saved, &[]).unwrap().is_none(),
+            "a saved tree keeps its place on the shelf"
+        );
+        assert_eq!(b.tree_states().unwrap(), before);
+        assert_eq!(shelf(&b), [t[1], t[2]]);
+    }
+    #[test]
+    fn stow_refuses_a_tree_the_foreground_holds_or_another_device_has_open() {
+        let mut b = browser();
+        let t = roots(&mut b, 5);
+        let id = |i: usize| t[i].root();
+        let shown = page(&mut b, id(0));
+        show(&b, shown);
+        let loading = page(&mut b, id(1));
+        let switching = page(&mut b, id(2));
+        let other = DeviceId(ulid::Ulid::new());
+        b.connection
+            .execute(
+                "UPDATE tree_state SET holder=?2, place='elsewhere', position=NULL, pinned=0 WHERE root_id=?1",
+                params![id(3).to_string(), other.to_string()],
+            )
+            .unwrap();
+        let held = [(Held::Loading, loading), (Held::Switching, switching)];
+        let unknown = TreeId(shown);
+        let before = (b.tree_states().unwrap(), b.current_id().unwrap());
+        for to in [Stow::History, Stow::Saved] {
+            let refusal =
+                |b: &mut Browser, tree| b.stow_tree(tree, to, &held).unwrap_err().to_string();
+            assert_eq!(
+                refusal(&mut b, t[0]),
+                format!(
+                    "Canopy shows a page of the tree {} now, and a command never changes the \
+                     page on screen.",
+                    id(0)
+                )
+            );
+            assert_eq!(
+                refusal(&mut b, t[1]),
+                format!(
+                    "Canopy is opening a page of the tree {} now, and a command never changes \
+                     where the screen is heading.",
+                    id(1)
+                )
+            );
+            assert_eq!(
+                refusal(&mut b, t[2]),
+                format!(
+                    "Canopy is switching to or from a page of the tree {}, so try again in a \
+                     moment.",
+                    id(2)
+                )
+            );
+            assert_eq!(
+                refusal(&mut b, t[3]),
+                format!(
+                    "The tree {} is open on another device, so it cannot be put away from here.",
+                    id(3)
+                )
+            );
+            assert_eq!(
+                refusal(&mut b, unknown),
+                format!("Canopy has no tree {shown}.")
+            );
+            assert_eq!((b.tree_states().unwrap(), b.current_id().unwrap()), before);
+        }
+        assert!(b.stow_tree(t[4], Stow::History, &held).unwrap().is_some());
+    }
+    #[test]
+    fn a_saved_tree_open_on_another_device_stays_saved_and_is_not_closed_from_here() {
+        let mut b = browser();
+        let t = roots(&mut b, 1);
+        let other = DeviceId(ulid::Ulid::new());
+        b.connection
+            .execute(
+                "UPDATE tree_state SET holder=?2, place='elsewhere', position=NULL, pinned=0 WHERE root_id=?1",
+                params![t[0].root().to_string(), other.to_string()],
+            )
+            .unwrap();
+        b.place_tree(t[0], Move::Shelf(Slot::First)).unwrap();
+        let before = b.tree_states().unwrap();
+        assert_eq!(place_of(&b, t[0]).open_elsewhere(), Some(other));
+        assert!(b.stow_tree(t[0], Stow::Saved, &[]).unwrap().is_none());
+        assert!(b
+            .stow_tree(t[0], Stow::History, &[])
+            .unwrap_err()
+            .to_string()
+            .contains("is open on another device"));
+        assert_eq!(b.tree_states().unwrap(), before);
     }
     #[test]
     fn shelf_reorder_writes_one_row() {
