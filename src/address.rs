@@ -49,6 +49,15 @@ pub fn destination(input: &str) -> Result<Destination> {
     Ok(Destination::Search(web_search(input)))
 }
 
+/// The address a word of a command line names. Words that would be a search are refused.
+pub fn from_command_line(word: &str) -> Result<Url> {
+    match destination(word) {
+        Ok(Destination::Address(url)) => Ok(url),
+        Ok(Destination::Search(_)) => bail!("Cannot open {word}. It is not a web address."),
+        Err(error) => bail!("Cannot open {word}. {error}"),
+    }
+}
+
 pub fn web_search(query: &str) -> Url {
     let mut url = Url::parse("https://duckduckgo.com/").expect("a valid search URL");
     url.query_pairs_mut().append_pair("q", query.trim());

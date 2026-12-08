@@ -2,7 +2,6 @@ use std::{ffi::OsString, os::fd::AsRawFd, path::PathBuf};
 
 use anyhow::{bail, Context, Result};
 use canopy::{
-    address::Destination,
     agent::{self, Call},
     instance::{self, Launch, Request},
     shortcuts::default_help_shortcuts,
@@ -174,13 +173,7 @@ fn launch_command(args: Vec<OsString>) -> Result<Command> {
             Some(option) if option.starts_with('-') => {
                 bail!("Unknown option: {option}. Use --help.")
             }
-            Some(address) => match canopy::address::destination(address) {
-                Ok(Destination::Address(url)) => urls.push(url),
-                Ok(Destination::Search(_)) => {
-                    bail!("Cannot open {address}. It is not a web address.")
-                }
-                Err(error) => bail!("Cannot open {address}. {error}"),
-            },
+            Some(address) => urls.push(canopy::address::from_command_line(address)?),
             None => bail!(
                 "Cannot open {}. It is not a web address.",
                 arg.to_string_lossy()
@@ -443,6 +436,39 @@ mod tests {
                 ask: agent::Ask::Look(agent::Look::Read {
                     page: page.parse().unwrap(),
                     capture: Some(3),
+                }),
+                json: false,
+            })
+        );
+        let named = parse(&["session", "name", page, "Tokio", "--data-dir", "/d", "docs"]).unwrap();
+        assert_eq!(named.data_dir, Some(PathBuf::from("/d")));
+        assert_eq!(
+            named.command,
+            Command::Ask(Call {
+                ask: agent::Ask::Change(agent::Change::Name {
+                    tree: page.parse().unwrap(),
+                    name: "Tokio docs".into(),
+                }),
+                json: false,
+            })
+        );
+        let opened = parse(&[
+            "session",
+            "open",
+            "example.org",
+            "--under",
+            page,
+            "--data-dir",
+            "/d",
+        ])
+        .unwrap();
+        assert_eq!(opened.data_dir, Some(PathBuf::from("/d")));
+        assert_eq!(
+            opened.command,
+            Command::Ask(Call {
+                ask: agent::Ask::Change(agent::Change::Open {
+                    urls: vec![Url::parse("https://example.org/").unwrap()],
+                    under: Some(page.parse().unwrap()),
                 }),
                 json: false,
             })

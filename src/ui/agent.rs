@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::Ui;
 use crate::{
     agent::{self, Ask, Host, TEXT_LIMIT},
-    browser::{Browser, TreeId, VisitId},
+    browser::{Browser, Planted, TreeId, VisitId},
     forest::ForestProjection,
     session::Seen,
 };
@@ -85,6 +85,10 @@ impl Host for Ui {
 
     fn writes_on(&self) -> bool {
         self.agent_writes.on()
+    }
+
+    fn plant(&self, under: Option<VisitId>, urls: &[url::Url]) -> Result<Vec<Planted>> {
+        self.pages.plant(under, urls)
     }
 
     fn rename(&self, tree: TreeId, name: &str) -> Result<()> {
