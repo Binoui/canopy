@@ -2529,3 +2529,128 @@ fn recovery_wrapping_consume_and_replace_invalidates_all_grants() {
         .as_u16();
     assert_eq!(sibling_status, 401);
 }
+
+#[test]
+fn stale_credential_version_rejected_after_concurrent_rotation() {
+    let server = TestServer::start_open();
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "race@example.com", "pw1", None);
+    let email = canopy_sync_server::domain::Email::parse("race@example.com").unwrap();
+    let auth = canopy_sync_server::domain::AuthContext {
+        account_id: alice.account_id.clone(),
+        device_id: alice.device_id.clone(),
+        token_hash: canopy_sync_server::crypto::sha256(alice.token.as_bytes()),
+    };
+
+    let rec_secret = rand_bytes::<20>();
+    let (rec_auth, rec_wrap) = split_recovery(&rec_secret);
+    let rec_wrapped = aead_seal(
+        &rec_wrap,
+        &key_wrap_aad(b"canopy-sync/v1/recovery-key", &alice.account_id_bytes, 1),
+        &alice.account_key,
+    );
+    let rec_set_status = agent
+        .put(&server.url("/v1/recovery"))
+        .header("authorization", &format!("Bearer {}", alice.token))
+        .send_json(&RecoverySet {
+            auth_key: alice.auth_key_b64.clone(),
+            recovery_auth: BASE64URL_NOPAD.encode(&rec_auth),
+            recovery_wrapped_key: BASE64URL_NOPAD.encode(&rec_wrapped),
+        })
+        .unwrap()
+        .status()
+        .as_u16();
+    assert_eq!(rec_set_status, 204);
+
+    let signin_lookup = server.store.lookup_signin(&email).unwrap().unwrap();
+    let auth_lookup = server
+        .store
+        .lookup_account_auth_hash(&alice.account_id)
+        .unwrap();
+    let rec_lookup = server.store.lookup_recovery(&email).unwrap().unwrap();
+    assert_eq!(signin_lookup.cred_version, auth_lookup.cred_version);
+    assert_eq!(rec_lookup.cred_version, auth_lookup.cred_version);
+
+    let new_kdf = fast_kdf();
+    let (new_auth, new_wrap) = split_stretched(&stretch("pw2", &new_kdf));
+    let new_wrapped = aead_seal(
+        &new_wrap,
+        &key_wrap_aad(b"canopy-sync/v1/key", &alice.account_id_bytes, 1),
+        &alice.account_key,
+    );
+    let pw_change_status = agent
+        .post(&server.url("/v1/password"))
+        .header("authorization", &format!("Bearer {}", alice.token))
+        .send_json(&PasswordChange {
+            auth_key: alice.auth_key_b64.clone(),
+            new: Credentials {
+                kdf: new_kdf.clone(),
+                auth_key: BASE64URL_NOPAD.encode(&new_auth),
+                wrapped_key: BASE64URL_NOPAD.encode(&new_wrapped),
+            },
+        })
+        .unwrap()
+        .status()
+        .as_u16();
+    assert_eq!(pw_change_status, 204);
+
+    let stale_dev = canopy_sync_server::domain::DeviceId::parse(&new_ulid()).unwrap();
+    let signin_err = server
+        .store
+        .finish_signin(&signin_lookup.account_id, &stale_dev, signin_lookup.cred_version)
+        .unwrap_err();
+    assert_eq!(signin_err.status.as_u16(), 401);
+
+    let rec_begin_err = server
+        .store
+        .begin_recovery(&rec_lookup.account_id, rec_lookup.cred_version)
+        .unwrap_err();
+    assert_eq!(rec_begin_err.status.as_u16(), 401);
+
+    let validated_kdf = canopy_sync_server::domain::ValidatedKdf::parse(new_kdf).unwrap();
+    let wrapped_bytes = canopy_sync_server::domain::WrappedKeyBytes::parse(
+        &BASE64URL_NOPAD.encode(&new_wrapped),
+        "wrapped_key",
+    )
+    .unwrap();
+    let pw_err = server
+        .store
+        .change_password(
+            &auth,
+            auth_lookup.cred_version,
+            &validated_kdf,
+            "stale-hash",
+            &wrapped_bytes,
+        )
+        .unwrap_err();
+    assert_eq!(pw_err.status.as_u16(), 401);
+
+    let rec_set_err = server
+        .store
+        .set_recovery(
+            &auth,
+            auth_lookup.cred_version,
+            "stale-rec-hash",
+            &wrapped_bytes,
+        )
+        .unwrap_err();
+    assert_eq!(rec_set_err.status.as_u16(), 401);
+
+    let conn = Connection::open(server.db_path()).unwrap();
+    let stale_device_exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM devices WHERE account_id = ?1 AND id = ?2",
+            rusqlite::params![alice.account_id, stale_dev.as_str()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stale_device_exists, 0);
+    let token_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM reset_tokens WHERE account_id = ?1",
+            [&alice.account_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(token_count, 0);
+}

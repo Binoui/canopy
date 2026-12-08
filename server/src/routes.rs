@@ -297,10 +297,10 @@ async fn sign_in(
     let lookup = run_blocking(move || store.lookup_signin(&email)).await?;
     let dummy_hash = state.dummy_hash.clone();
 
-    let account_id = run_blocking(move || match lookup {
+    let (account_id, cred_version) = run_blocking(move || match lookup {
         Some(found) => {
             if verify_auth_secret(auth_secret.as_bytes(), &found.auth_hash) {
-                Ok(found.account_id)
+                Ok((found.account_id, found.cred_version))
             } else {
                 Err(ApiError::unauthorized("invalid credentials"))
             }
@@ -314,7 +314,8 @@ async fn sign_in(
 
     let store = state.store.clone();
     let account_for_notify = account_id.clone();
-    let session = run_blocking(move || store.finish_signin(&account_id, &device_id)).await?;
+    let session =
+        run_blocking(move || store.finish_signin(&account_id, &device_id, cred_version)).await?;
     state.watchers.notify(&account_for_notify);
     Ok(Json(session))
 }
@@ -398,11 +399,12 @@ async fn change_password(
 
     let store = state.store.clone();
     let account_id = auth.account_id.clone();
-    let stored_hash = run_blocking(move || store.lookup_account_auth_hash(&account_id)).await?;
+    let stored = run_blocking(move || store.lookup_account_auth_hash(&account_id)).await?;
+    let expected_cred_version = stored.cred_version;
 
     let hash_params = state.config.server_hash;
     let new_auth_hash = run_blocking(move || {
-        if !verify_auth_secret(current_secret.as_bytes(), &stored_hash) {
+        if !verify_auth_secret(current_secret.as_bytes(), &stored.auth_hash) {
             return Err(ApiError::unauthorized("invalid current credentials"));
         }
         hash_auth_secret(new_secret.as_bytes(), hash_params).map_err(ApiError::from)
@@ -410,8 +412,16 @@ async fn change_password(
     .await?;
 
     let store = state.store.clone();
-    run_blocking(move || store.change_password(&auth, &new_kdf, &new_auth_hash, &new_wrapped))
-        .await?;
+    run_blocking(move || {
+        store.change_password(
+            &auth,
+            expected_cred_version,
+            &new_kdf,
+            &new_auth_hash,
+            &new_wrapped,
+        )
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -427,11 +437,12 @@ async fn set_recovery(
 
     let store = state.store.clone();
     let account_id = auth.account_id.clone();
-    let stored_hash = run_blocking(move || store.lookup_account_auth_hash(&account_id)).await?;
+    let stored = run_blocking(move || store.lookup_account_auth_hash(&account_id)).await?;
+    let expected_cred_version = stored.cred_version;
 
     let hash_params = state.config.server_hash;
     let recovery_auth_hash = run_blocking(move || {
-        if !verify_auth_secret(current_secret.as_bytes(), &stored_hash) {
+        if !verify_auth_secret(current_secret.as_bytes(), &stored.auth_hash) {
             return Err(ApiError::unauthorized("invalid current credentials"));
         }
         hash_auth_secret(recovery_secret.as_bytes(), hash_params).map_err(ApiError::from)
@@ -439,7 +450,15 @@ async fn set_recovery(
     .await?;
 
     let store = state.store.clone();
-    run_blocking(move || store.set_recovery(&auth, &recovery_auth_hash, &recovery_wrapped)).await?;
+    run_blocking(move || {
+        store.set_recovery(
+            &auth,
+            expected_cred_version,
+            &recovery_auth_hash,
+            &recovery_wrapped,
+        )
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -458,10 +477,10 @@ async fn recovery_begin(
     let lookup = run_blocking(move || store.lookup_recovery(&email)).await?;
     let dummy_hash = state.dummy_hash.clone();
 
-    let account_id = run_blocking(move || match lookup {
+    let (account_id, cred_version) = run_blocking(move || match lookup {
         Some(found) => {
             if verify_auth_secret(recovery_secret.as_bytes(), &found.recovery_auth_hash) {
-                Ok(found.account_id)
+                Ok((found.account_id, found.cred_version))
             } else {
                 Err(ApiError::unauthorized("invalid recovery credentials"))
             }
@@ -474,7 +493,7 @@ async fn recovery_begin(
     .await?;
 
     let store = state.store.clone();
-    let begun = run_blocking(move || store.begin_recovery(&account_id)).await?;
+    let begun = run_blocking(move || store.begin_recovery(&account_id, cred_version)).await?;
     Ok(Json(begun))
 }
 

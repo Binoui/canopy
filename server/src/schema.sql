@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     auth_hash TEXT NOT NULL,
     wrapped_key BLOB NOT NULL,
     key_epoch INTEGER NOT NULL DEFAULT 1,
+    cred_version INTEGER NOT NULL DEFAULT 1,
     recovery_auth_hash TEXT,
     recovery_wrapped_key BLOB,
     quota_bytes INTEGER NOT NULL,

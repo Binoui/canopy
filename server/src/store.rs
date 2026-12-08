@@ -44,11 +44,18 @@ pub struct CreateAccountInput {
 pub struct SignInLookup {
     pub account_id: String,
     pub auth_hash: String,
+    pub cred_version: i64,
+}
+
+pub struct AccountAuthLookup {
+    pub auth_hash: String,
+    pub cred_version: i64,
 }
 
 pub struct RecoveryLookup {
     pub account_id: String,
     pub recovery_auth_hash: String,
+    pub cred_version: i64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -277,12 +284,13 @@ impl Store {
     pub fn lookup_signin(&self, email: &Email) -> Result<Option<SignInLookup>, ApiError> {
         let conn = self.lock();
         conn.query_row(
-            "SELECT id, auth_hash FROM accounts WHERE email = ?1",
+            "SELECT id, auth_hash, cred_version FROM accounts WHERE email = ?1",
             params![email.as_str()],
             |row| {
                 Ok(SignInLookup {
                     account_id: row.get(0)?,
                     auth_hash: row.get(1)?,
+                    cred_version: row.get(2)?,
                 })
             },
         )
@@ -294,21 +302,25 @@ impl Store {
         &self,
         account_id: &str,
         device_id: &DeviceId,
+        expected_cred_version: i64,
     ) -> Result<Session, ApiError> {
         let now = now_unix_secs();
         let (token, token_hash) = generate_token()?;
 
         self.write_tx(|tx| {
-            let (key_epoch, wrapped_key, has_recovery): (u32, Vec<u8>, bool) = tx
-                .query_row(
-                    "SELECT key_epoch, wrapped_key, recovery_auth_hash IS NOT NULL
+            let (key_epoch, wrapped_key, has_recovery, cred_version): (u32, Vec<u8>, bool, i64) =
+                tx.query_row(
+                    "SELECT key_epoch, wrapped_key, recovery_auth_hash IS NOT NULL, cred_version
                      FROM accounts WHERE id = ?1",
                     params![account_id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
                 .optional()
                 .map_err(db_err)?
                 .ok_or_else(|| ApiError::unauthorized("invalid credentials"))?;
+            if cred_version != expected_cred_version {
+                return Err(ApiError::unauthorized("credentials changed"));
+            }
 
             ensure_device_id_unused(tx, account_id, device_id)?;
 
@@ -545,12 +557,17 @@ impl Store {
         })
     }
 
-    pub fn lookup_account_auth_hash(&self, account_id: &str) -> Result<String, ApiError> {
+    pub fn lookup_account_auth_hash(&self, account_id: &str) -> Result<AccountAuthLookup, ApiError> {
         let conn = self.lock();
         conn.query_row(
-            "SELECT auth_hash FROM accounts WHERE id = ?1",
+            "SELECT auth_hash, cred_version FROM accounts WHERE id = ?1",
             params![account_id],
-            |row| row.get(0),
+            |row| {
+                Ok(AccountAuthLookup {
+                    auth_hash: row.get(0)?,
+                    cred_version: row.get(1)?,
+                })
+            },
         )
         .optional()
         .map_err(db_err)?
@@ -560,24 +577,30 @@ impl Store {
     pub fn change_password(
         &self,
         auth: &AuthContext,
+        expected_cred_version: i64,
         new_kdf: &ValidatedKdf,
         new_auth_hash: &str,
         new_wrapped_key: &WrappedKeyBytes,
     ) -> Result<(), ApiError> {
         self.write_tx(|tx| {
             ensure_session_active_tx(tx, auth)?;
-            tx.execute(
-                "UPDATE accounts
-                 SET kdf = ?1, auth_hash = ?2, wrapped_key = ?3
-                 WHERE id = ?4",
-                params![
-                    new_kdf.to_json(),
-                    new_auth_hash,
-                    new_wrapped_key.as_bytes(),
-                    auth.account_id,
-                ],
-            )
-            .map_err(db_err)?;
+            let updated = tx
+                .execute(
+                    "UPDATE accounts
+                     SET kdf = ?1, auth_hash = ?2, wrapped_key = ?3, cred_version = cred_version + 1
+                     WHERE id = ?4 AND cred_version = ?5",
+                    params![
+                        new_kdf.to_json(),
+                        new_auth_hash,
+                        new_wrapped_key.as_bytes(),
+                        auth.account_id,
+                        expected_cred_version,
+                    ],
+                )
+                .map_err(db_err)?;
+            if updated != 1 {
+                return Err(ApiError::unauthorized("credentials changed"));
+            }
             Ok(())
         })
     }
@@ -585,22 +608,28 @@ impl Store {
     pub fn set_recovery(
         &self,
         auth: &AuthContext,
+        expected_cred_version: i64,
         recovery_auth_hash: &str,
         recovery_wrapped_key: &WrappedKeyBytes,
     ) -> Result<(), ApiError> {
         self.write_tx(|tx| {
             ensure_session_active_tx(tx, auth)?;
-            tx.execute(
-                "UPDATE accounts
-                 SET recovery_auth_hash = ?1, recovery_wrapped_key = ?2
-                 WHERE id = ?3",
-                params![
-                    recovery_auth_hash,
-                    recovery_wrapped_key.as_bytes(),
-                    auth.account_id,
-                ],
-            )
-            .map_err(db_err)?;
+            let updated = tx
+                .execute(
+                    "UPDATE accounts
+                     SET recovery_auth_hash = ?1, recovery_wrapped_key = ?2, cred_version = cred_version + 1
+                     WHERE id = ?3 AND cred_version = ?4",
+                    params![
+                        recovery_auth_hash,
+                        recovery_wrapped_key.as_bytes(),
+                        auth.account_id,
+                        expected_cred_version,
+                    ],
+                )
+                .map_err(db_err)?;
+            if updated != 1 {
+                return Err(ApiError::unauthorized("credentials changed"));
+            }
             tx.execute(
                 "DELETE FROM reset_tokens WHERE account_id = ?1 AND purpose = ?2",
                 params![auth.account_id, ResetTokenPurpose::Recovery.as_str()],
@@ -613,7 +642,7 @@ impl Store {
     pub fn lookup_recovery(&self, email: &Email) -> Result<Option<RecoveryLookup>, ApiError> {
         let conn = self.lock();
         conn.query_row(
-            "SELECT id, recovery_auth_hash
+            "SELECT id, recovery_auth_hash, cred_version
              FROM accounts
              WHERE email = ?1 AND recovery_auth_hash IS NOT NULL",
             params![email.as_str()],
@@ -621,6 +650,7 @@ impl Store {
                 Ok(RecoveryLookup {
                     account_id: row.get(0)?,
                     recovery_auth_hash: row.get(1)?,
+                    cred_version: row.get(2)?,
                 })
             },
         )
@@ -628,7 +658,11 @@ impl Store {
         .map_err(db_err)
     }
 
-    pub fn begin_recovery(&self, account_id: &str) -> Result<RecoveryBegun, ApiError> {
+    pub fn begin_recovery(
+        &self,
+        account_id: &str,
+        expected_cred_version: i64,
+    ) -> Result<RecoveryBegun, ApiError> {
         let now = now_unix_secs();
         let (reset_token, reset_token_hash) = generate_token()?;
 
@@ -639,17 +673,20 @@ impl Store {
             )
             .map_err(db_err)?;
 
-            let row: Option<(u32, Option<Vec<u8>>)> = tx
+            let row: Option<(u32, Option<Vec<u8>>, i64)> = tx
                 .query_row(
-                    "SELECT key_epoch, recovery_wrapped_key FROM accounts WHERE id = ?1",
+                    "SELECT key_epoch, recovery_wrapped_key, cred_version FROM accounts WHERE id = ?1",
                     params![account_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()
                 .map_err(db_err)?;
-            let Some((key_epoch, Some(recovery_wrapped_key))) = row else {
+            let Some((key_epoch, Some(recovery_wrapped_key), cred_version)) = row else {
                 return Err(ApiError::unauthorized("recovery not configured"));
             };
+            if cred_version != expected_cred_version {
+                return Err(ApiError::unauthorized("credentials changed"));
+            }
 
             tx.execute(
                 "INSERT INTO reset_tokens (token_hash, account_id, purpose, target_epoch, expires_at)
@@ -727,6 +764,7 @@ impl Store {
             tx.execute(
                 "UPDATE accounts
                  SET kdf = ?1, auth_hash = ?2, wrapped_key = ?3,
+                     cred_version = cred_version + 1,
                      recovery_auth_hash = NULL, recovery_wrapped_key = NULL
                  WHERE id = ?4",
                 params![
@@ -911,6 +949,7 @@ impl Store {
                 "UPDATE accounts
                  SET key_epoch = ?1, used_bytes = 0,
                      kdf = ?2, auth_hash = ?3, wrapped_key = ?4,
+                     cred_version = cred_version + 1,
                      recovery_auth_hash = NULL, recovery_wrapped_key = NULL
                  WHERE id = ?5",
                 params![
