@@ -28,6 +28,7 @@ fn fast_timings() -> Timings {
         poll_wait_secs: 2,
         initial_backoff: Duration::from_millis(100),
         max_backoff: Duration::from_secs(2),
+        sign_out_flush: Duration::from_secs(1),
     }
 }
 
@@ -41,7 +42,41 @@ struct TestServer {
 
 impl TestServer {
     fn start(signup: SignupMode) -> Self {
-        let dir = tempfile::tempdir().expect("server tempdir");
+        Self::start_in(tempfile::tempdir().expect("server tempdir"), signup, None)
+    }
+
+    /// Stops the server and starts it again on the same address with the same data.
+    fn restart(mut self, signup: SignupMode) -> Self {
+        let addr = self.addr();
+        self.stop();
+        let dir = std::mem::replace(&mut self._dir, tempfile::tempdir().unwrap());
+        Self::start_in(dir, signup, Some(addr))
+    }
+
+    fn addr(&self) -> std::net::SocketAddr {
+        format!(
+            "{}:{}",
+            self.url.host_str().unwrap(),
+            self.url.port().unwrap()
+        )
+        .parse()
+        .unwrap()
+    }
+
+    fn stop(&mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+
+    fn start_in(
+        dir: tempfile::TempDir,
+        signup: SignupMode,
+        addr: Option<std::net::SocketAddr>,
+    ) -> Self {
         let file = ConfigFile {
             signup,
             ..Default::default()
@@ -69,9 +104,11 @@ impl TestServer {
                 .build()
                 .expect("tokio runtime");
             rt.block_on(async move {
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-                    .await
-                    .expect("bind");
+                let listener = tokio::net::TcpListener::bind(
+                    addr.unwrap_or_else(|| "127.0.0.1:0".parse().unwrap()),
+                )
+                .await
+                .expect("bind");
                 let addr = listener.local_addr().expect("local addr");
                 let _ = addr_tx.send(addr);
                 let _ = canopy_sync_server::serve(listener, state, async {
@@ -118,12 +155,7 @@ impl TestServer {
 
 impl Drop for TestServer {
     fn drop(&mut self) {
-        if let Some(tx) = self.shutdown.take() {
-            let _ = tx.send(());
-        }
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
+        self.stop();
     }
 }
 
@@ -696,4 +728,77 @@ fn review_removed_stays_removed() {
     let last = b.sync.status().state;
     eprintln!("REVIEW removed: seen_removed={seen_removed} final={last:?}");
     assert_eq!(last, State::Removed);
+}
+
+/// Sign-out flushes the pending batch first (accounts.md, "Sign out"): a page opened just before
+/// signing out reaches the other devices.
+#[test]
+fn review_sign_out_flushes_pending() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Profile::open(root.path().join("fl"), "Flush A");
+    let mut b = Profile::open(root.path().join("fl-b"), "Flush B");
+    review_sign_up(&mut a, &server, "flush@example.com");
+    let last = a.commit_root("https://flush.example/last", "Last page");
+    a.sync.request(Request::SignOut);
+    wait_until(&mut [&mut a], Duration::from_secs(10), |ps| {
+        ps[0].sync.status().state == State::Off
+    });
+    b.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "flush@example.com".to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    pump_for(&mut b, Duration::from_secs(3));
+    let seen = b.forest().tree(TreeId(last)).is_some();
+    eprintln!("REVIEW flush: page opened before sign-out reached B = {seen}");
+    assert!(seen);
+}
+
+/// A revoke that cannot reach the server is reported, keeps the account, and is retried.
+#[test]
+fn sign_out_retries_a_failed_revoke() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("rv");
+    let mut a = Profile::open(dir.clone(), "Revoke A");
+    review_sign_up(&mut a, &server, "revoke@example.com");
+    let dev = a.browser.ledger_device_id().unwrap();
+    let mut server = server;
+    server.stop();
+    a.sync.request(Request::SignOut);
+    wait_until(
+        &mut [&mut a],
+        Duration::from_secs(10),
+        |ps| matches!(&ps[0].sync.status().state, State::Failed { message } if message.contains("Could not sign out")),
+    );
+    let status = a.sync.status();
+    assert!(
+        status.account.is_some(),
+        "the account stays shown until the server confirms"
+    );
+    assert!(
+        a.browser
+            .ledger_binding_state(&super::Pass::for_test())
+            .unwrap()
+            .enrolled,
+        "the database stays bound until the server confirms"
+    );
+    let server = server.restart(SignupMode::Open);
+    wait_until(&mut [&mut a], Duration::from_secs(10), |ps| {
+        ps[0].sync.status().state == State::Off
+    });
+    assert!(a.notices.contains(&Notice::SignedOut));
+    let retired: bool = rusqlite::Connection::open(server._dir.path().join("sync.sqlite3"))
+        .unwrap()
+        .query_row(
+            "SELECT retired_at IS NOT NULL FROM devices WHERE id = ?1",
+            [dev.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        retired,
+        "the retried revoke retired the device on the server"
+    );
 }

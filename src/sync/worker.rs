@@ -30,6 +30,8 @@ pub(crate) struct Timings {
     pub poll_wait_secs: u64,
     pub initial_backoff: Duration,
     pub max_backoff: Duration,
+    /// How long Sign out waits for pending rows to upload before it revokes anyway.
+    pub sign_out_flush: Duration,
 }
 
 impl Default for Timings {
@@ -40,6 +42,7 @@ impl Default for Timings {
             poll_wait_secs: 25,
             initial_backoff: Duration::from_secs(2),
             max_backoff: Duration::from_secs(300),
+            sign_out_flush: Duration::from_secs(10),
         }
     }
 }
@@ -58,6 +61,8 @@ pub(super) enum Command {
     },
     KeyringUnavailableEnrolled,
     PendingCount(usize),
+    /// The owner sent every pending row and has nothing in flight, answering `Event::Flush`.
+    Flushed,
     PullerDevices(Vec<Device>),
     PullerHealthy,
     PullerOffline(String),
@@ -87,6 +92,8 @@ pub(super) enum Event {
     },
     Devices(Vec<Device>),
     DebounceReady,
+    /// Sign out started: build and send every pending row now, then answer `Command::Flushed`.
+    Flush,
     Status(Status),
 }
 
@@ -192,6 +199,15 @@ impl ActiveSession {
     }
 }
 
+/// Sign out in progress: uploads drain, then the token is revoked. The session and the vault stay
+/// until the server confirms, so a failed revoke can be retried and nothing pretends to be
+/// signed out while the server still lists this device.
+#[derive(Clone, Copy)]
+enum SigningOut {
+    Flushing { until: Instant },
+    RevokeAt(Instant),
+}
+
 struct UnlockTarget {
     server: url::Url,
     email: String,
@@ -212,6 +228,7 @@ struct Pusher {
     /// item is parked until something changes: Sync now, a quota change, a restart.
     retry_upload: Option<Outgoing>,
     retry_at: Option<Instant>,
+    signing_out: Option<SigningOut>,
     backoff: Duration,
     offline_since: Option<i64>,
     pending_count: usize,
@@ -280,6 +297,7 @@ pub(super) fn spawn(
                 unlock_target: None,
                 retry_upload: None,
                 retry_at: None,
+                signing_out: None,
                 backoff: timings.initial_backoff,
                 offline_since: None,
                 pending_count: 0,
@@ -420,6 +438,10 @@ impl Pusher {
         if self.session.is_some() {
             soonest = soonest.min(self.next_periodic.saturating_duration_since(now));
         }
+        if let Some(SigningOut::Flushing { until } | SigningOut::RevokeAt(until)) = self.signing_out
+        {
+            soonest = soonest.min(until.saturating_duration_since(now));
+        }
         soonest.max(Duration::from_millis(10))
     }
 
@@ -444,6 +466,12 @@ impl Pusher {
         if self.session.is_some() && now >= self.next_periodic {
             self.next_periodic = now + self.timings.periodic_wake;
             self.emit(Event::DebounceReady);
+        }
+        if let Some(SigningOut::Flushing { until } | SigningOut::RevokeAt(until)) = self.signing_out
+        {
+            if now >= until {
+                self.revoke();
+            }
         }
     }
 
@@ -481,6 +509,11 @@ impl Pusher {
                     },
                     None,
                 );
+            }
+            Command::Flushed => {
+                if matches!(self.signing_out, Some(SigningOut::Flushing { .. })) {
+                    self.revoke();
+                }
             }
             Command::PendingCount(count) => {
                 self.pending_count = count;
@@ -582,7 +615,9 @@ impl Pusher {
                 }
             }
             Request::SyncNow => {
-                if self.session.is_some() {
+                if matches!(self.signing_out, Some(SigningOut::RevokeAt(_))) {
+                    self.revoke();
+                } else if self.session.is_some() {
                     self.debounce_until = None;
                     self.retry_at = None;
                     self.backoff = self.timings.initial_backoff;
@@ -985,6 +1020,7 @@ impl Pusher {
         let bound_to = active.bound_to();
         let devices = active.devices.clone();
         self.session = Some(active);
+        self.signing_out = None;
         self.retry_upload = None;
         self.retry_at = None;
         self.offline_since = None;
@@ -1001,10 +1037,51 @@ impl Pusher {
     }
 
     fn handle_sign_out(&mut self) {
-        self.clear_puller_session();
-        if let Some(session) = self.session.take() {
-            let _ = session.client.sign_out(session.blob.session_token.expose());
+        if self.session.is_none() {
+            self.finish_sign_out();
+            return;
         }
+        self.signing_out = Some(SigningOut::Flushing {
+            until: Instant::now() + self.timings.sign_out_flush,
+        });
+        self.debounce_until = None;
+        self.emit(Event::Flush);
+        self.emit_status(State::Working, None);
+    }
+
+    /// Revokes the token once the flush ended or timed out. The server answering 401 or 410
+    /// means the token is already dead, which is what signing out wants.
+    fn revoke(&mut self) {
+        let Some(session) = self.session.as_ref() else {
+            self.finish_sign_out();
+            return;
+        };
+        match session.client.sign_out(session.blob.session_token.expose()) {
+            Ok(()) | Err(ClientError::Unauthorized(_) | ClientError::StaleEpoch(_)) => {
+                self.finish_sign_out();
+            }
+            Err(err) => {
+                self.clear_puller_session();
+                let delay = jittered(self.backoff);
+                self.backoff = (self.backoff * 2).min(self.timings.max_backoff);
+                self.signing_out = Some(SigningOut::RevokeAt(Instant::now() + delay));
+                self.emit_status(
+                    State::Failed {
+                        message: format!(
+                            "Could not sign out: {err}. Canopy keeps trying; this device stays on the account until then."
+                        ),
+                    },
+                    None,
+                );
+            }
+        }
+    }
+
+    fn finish_sign_out(&mut self) {
+        self.clear_puller_session();
+        self.session = None;
+        self.signing_out = None;
+        self.backoff = self.timings.initial_backoff;
         let _ = self.secrets.clear();
         self.retry_upload = None;
         self.retry_at = None;
@@ -1267,10 +1344,14 @@ impl Pusher {
     }
 
     fn handle_upload(&mut self, item: Outgoing) {
-        // Without a session the item waits in the ledger; the next session restarts uploads.
+        // Without a session, or once Sign out is revoking, the item waits in the ledger; the
+        // next session restarts uploads.
         let Some(session) = self.session.as_ref() else {
             return;
         };
+        if matches!(self.signing_out, Some(SigningOut::RevokeAt(_))) {
+            return;
+        }
         let item_kind = match item.kind {
             OutKind::Batch => ItemKind::Batch,
             OutKind::Snapshot => ItemKind::Snapshot,
@@ -1389,6 +1470,7 @@ impl Pusher {
     fn handle_removed(&mut self) {
         self.clear_puller_session();
         self.session = None;
+        self.signing_out = None;
         self.retry_upload = None;
         self.retry_at = None;
         self.offline_since = None;
@@ -1399,6 +1481,7 @@ impl Pusher {
 
     fn handle_stale_epoch(&mut self) {
         self.clear_puller_session();
+        self.signing_out = None;
         if let Some(session) = self.session.take() {
             self.unlock_target = Some(UnlockTarget {
                 server: session.blob.server,

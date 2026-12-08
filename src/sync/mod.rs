@@ -218,6 +218,7 @@ struct PumpState {
     needs_initial_snapshot: bool,
     snapshot_all_rows: bool,
     batch_ready: bool,
+    flushing: bool,
     sent_initial_cursors: bool,
     cursors_dirty: bool,
     batches_since_snapshot: usize,
@@ -244,6 +245,7 @@ impl Default for PumpState {
             needs_initial_snapshot: false,
             snapshot_all_rows: false,
             batch_ready: false,
+            flushing: false,
             sent_initial_cursors: false,
             cursors_dirty: false,
             batches_since_snapshot: 0,
@@ -361,6 +363,7 @@ impl Sync {
                     st.needs_initial_snapshot = false;
                     st.snapshot_all_rows = false;
                     st.batch_ready = false;
+                    st.flushing = false;
                     st.sent_initial_cursors = false;
                     st.cursors_dirty = false;
                     st.held.clear();
@@ -404,6 +407,9 @@ impl Sync {
                 }
                 worker::Event::DebounceReady => {
                     st.batch_ready = true;
+                }
+                worker::Event::Flush => {
+                    st.flushing = true;
                 }
                 worker::Event::Status(status) => {
                     st.last_worker_status = status;
@@ -464,6 +470,9 @@ impl Sync {
             st.cursors_dirty = true;
         }
 
+        if st.flushing {
+            st.batch_ready = true;
+        }
         if st.vault_loaded {
             match browser.ledger_check_binding(&pass, st.vault, st.own.as_ref(), st.digest_mismatch)
             {
@@ -552,6 +561,10 @@ impl Sync {
         }
 
         let pending = browser.ledger_pending_count(&pass).unwrap_or(0);
+        if st.flushing && pending == 0 && st.in_flight.is_none() {
+            st.flushing = false;
+            let _ = self.to_worker.send(worker::Command::Flushed);
+        }
         if st.last_pending_sent != Some(pending) {
             st.last_pending_sent = Some(pending);
             let _ = self.to_worker.send(worker::Command::PendingCount(pending));
