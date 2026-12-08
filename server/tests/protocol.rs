@@ -11,9 +11,7 @@ use canopy_sync_server::config::{
 use canopy_sync_server::crypto::ServerSecret;
 use canopy_sync_server::rate_limit::{LimitBucket, RateLimiter};
 use canopy_sync_server::routes::AppState;
-use canopy_sync_server::store::{
-    Store, DEVICE_ROW_OVERHEAD_BYTES, ITEM_ROW_OVERHEAD_BYTES,
-};
+use canopy_sync_server::store::{Store, DEVICE_ROW_OVERHEAD_BYTES, ITEM_ROW_OVERHEAD_BYTES};
 use canopy_sync_wire::{
     AccountView, BatchPlain, Credentials, DeviceHello, DeviceMetaPut, HealthView, KdfInfo,
     PasswordChange, Prelogin, Rebind, Rebound, RecoveryBegin, RecoveryBegun, RecoveryReset,
@@ -3763,7 +3761,10 @@ fn recovery_and_signin_succeed_at_active_device_cap_with_retained_stream() {
     assert_eq!(
         agent
             .delete(&server.url("/v1/sessions/current"))
-            .header("authorization", &format!("Bearer {}", recovered_session.token))
+            .header(
+                "authorization",
+                &format!("Bearer {}", recovered_session.token)
+            )
             .call()
             .unwrap()
             .status()
@@ -4259,9 +4260,7 @@ fn config_rejects_limits_above_semaphore_max_and_unknown_peer_is_untrusted() {
 #[test]
 fn reset_commit_rechecks_token_and_epoch_after_prevalidation() {
     use canopy_sync_server::crypto::{hash_auth_secret, sha256};
-    use canopy_sync_server::domain::{
-        DeviceId, ResetTokenPurpose, ValidatedKdf, WrappedKeyBytes,
-    };
+    use canopy_sync_server::domain::{DeviceId, ResetTokenPurpose, ValidatedKdf, WrappedKeyBytes};
 
     let server = TestServer::start_open();
     let agent = http_agent();
@@ -4332,8 +4331,7 @@ fn reset_commit_rechecks_token_and_epoch_after_prevalidation() {
             &DeviceId::parse(&new_ulid()).unwrap(),
             64,
         )
-        .err()
-        .expect("commit must reject recovery token invalidated after prevalidation");
+        .expect_err("commit must reject recovery token invalidated after prevalidation");
     assert_eq!(err.status.as_u16(), 401);
 
     let rec_grant_2 = server.store.begin_recovery(&alice.account_id, 2).unwrap();
@@ -4357,8 +4355,7 @@ fn reset_commit_rechecks_token_and_epoch_after_prevalidation() {
             &DeviceId::parse(&new_ulid()).unwrap(),
             64,
         )
-        .err()
-        .expect("commit must reject recovery when epoch changed after prevalidation");
+        .expect_err("commit must reject recovery when epoch changed after prevalidation");
     assert_eq!(err.status.as_u16(), 409);
 
     let code_1 = server
@@ -4392,8 +4389,7 @@ fn reset_commit_rechecks_token_and_epoch_after_prevalidation() {
             &DeviceId::parse(&new_ulid()).unwrap(),
             64,
         )
-        .err()
-        .expect("commit must reject wipe token invalidated after prevalidation");
+        .expect_err("commit must reject wipe token invalidated after prevalidation");
     assert_eq!(err.status.as_u16(), 401);
 
     let code_2 = server
@@ -4427,8 +4423,7 @@ fn reset_commit_rechecks_token_and_epoch_after_prevalidation() {
             &DeviceId::parse(&new_ulid()).unwrap(),
             64,
         )
-        .err()
-        .expect("commit must reject wipe when epoch changed after prevalidation");
+        .expect_err("commit must reject wipe when epoch changed after prevalidation");
     assert_eq!(err.status.as_u16(), 409);
 }
 
@@ -4820,7 +4815,9 @@ fn recovery_preserves_retired_device_metadata_and_stream() {
     let streams = get_streams(&server, &agent, &recovered.token, "?wait=0");
     assert_eq!(streams.items.len(), 1);
     assert_eq!(
-        BASE64URL_NOPAD.decode(streams.items[0].body.as_bytes()).unwrap(),
+        BASE64URL_NOPAD
+            .decode(streams.items[0].body.as_bytes())
+            .unwrap(),
         b"retained body"
     );
 }

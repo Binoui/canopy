@@ -1166,10 +1166,9 @@ impl Store {
                 )
                 .map_err(db_err)?;
             let remaining_devices = u64::try_from(remaining_devices_i64.max(0)).unwrap_or(0);
-            let retired_overhead_i64 = i64::try_from(
-                remaining_devices.saturating_mul(DEVICE_ROW_OVERHEAD_BYTES),
-            )
-            .map_err(|_| ApiError::internal("used_bytes exceeds SQLite range"))?;
+            let retired_overhead_i64 =
+                i64::try_from(remaining_devices.saturating_mul(DEVICE_ROW_OVERHEAD_BYTES))
+                    .map_err(|_| ApiError::internal("used_bytes exceeds SQLite range"))?;
 
             tx.execute(
                 "UPDATE accounts
@@ -1847,8 +1846,8 @@ fn prune_retired_device_tx(
         params![account_id, prune_id],
     )
     .map_err(db_err)?;
-    let reclaimed = DEVICE_ROW_OVERHEAD_BYTES
-        .saturating_add(u64::try_from(meta_len_i64.max(0)).unwrap_or(0));
+    let reclaimed =
+        DEVICE_ROW_OVERHEAD_BYTES.saturating_add(u64::try_from(meta_len_i64.max(0)).unwrap_or(0));
     let reclaimed_i64 = i64::try_from(reclaimed).unwrap_or(i64::MAX);
     tx.execute(
         "UPDATE accounts SET used_bytes = MAX(0, used_bytes - ?1) WHERE id = ?2",
