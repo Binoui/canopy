@@ -59,6 +59,14 @@ impl ApiError {
         }
     }
 
+    pub fn service_unavailable(retry_after: u64) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            message: "server busy, try again later".to_owned(),
+            retry_after: Some(retry_after.max(1)),
+        }
+    }
+
     pub fn insufficient_storage(message: impl Into<String>) -> Self {
         Self::new(StatusCode::INSUFFICIENT_STORAGE, message)
     }

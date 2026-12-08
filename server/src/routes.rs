@@ -15,7 +15,7 @@ use canopy_sync_wire::{
     ResetRequest, Session, SignIn, SignUp, SignedUp, StreamsPage, HEADER_DIGEST, HEADER_EPOCH,
 };
 use serde::Deserialize;
-use tokio::sync::watch;
+use tokio::sync::{watch, Semaphore};
 use tokio::time::Instant;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
@@ -24,7 +24,7 @@ use crate::config::Config;
 use crate::crypto::{hash_auth_secret, make_dummy_hash, sha256, verify_auth_secret, ServerSecret};
 use crate::domain::{
     parse_since, AccountId, AuthContext, AuthSecret, DeviceId, DeviceMetaBytes, DigestBytes, Email,
-    ItemKind, ValidatedKdf, WrappedKeyBytes,
+    ItemKind, ResetTokenPurpose, ValidatedKdf, WrappedKeyBytes,
 };
 use crate::error::ApiError;
 use crate::rate_limit::{LimitBucket, RateLimiter};
@@ -37,6 +37,29 @@ pub struct WatchHub {
     channels: Mutex<HashMap<String, watch::Sender<u64>>>,
 }
 
+pub struct WatchGuard {
+    hub: Arc<WatchHub>,
+    account_id: String,
+    rx: Option<watch::Receiver<u64>>,
+}
+
+impl WatchGuard {
+    pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+        self.rx
+            .as_mut()
+            .expect("watch receiver lives until drop")
+            .changed()
+            .await
+    }
+}
+
+impl Drop for WatchGuard {
+    fn drop(&mut self) {
+        drop(self.rx.take());
+        self.hub.prune_if_unused(&self.account_id);
+    }
+}
+
 impl WatchHub {
     pub fn new() -> Self {
         Self {
@@ -44,15 +67,22 @@ impl WatchHub {
         }
     }
 
-    pub fn subscribe(&self, account_id: &str) -> watch::Receiver<u64> {
-        let mut map = self
-            .channels
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let tx = map
-            .entry(account_id.to_owned())
-            .or_insert_with(|| watch::channel(0).0);
-        tx.subscribe()
+    pub fn subscribe(self: &Arc<Self>, account_id: &str) -> WatchGuard {
+        let rx = {
+            let mut map = self
+                .channels
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let tx = map
+                .entry(account_id.to_owned())
+                .or_insert_with(|| watch::channel(0).0);
+            tx.subscribe()
+        };
+        WatchGuard {
+            hub: Arc::clone(self),
+            account_id: account_id.to_owned(),
+            rx: Some(rx),
+        }
     }
 
     pub fn notify(&self, account_id: &str) {
@@ -67,11 +97,96 @@ impl WatchHub {
             }
         }
     }
+
+    fn prune_if_unused(&self, account_id: &str) {
+        let mut map = self
+            .channels
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(tx) = map.get(account_id) {
+            if tx.receiver_count() == 0 {
+                map.remove(account_id);
+            }
+        }
+    }
+
+    pub fn active_accounts(&self) -> usize {
+        self.channels
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
 }
 
 impl Default for WatchHub {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+struct PollLimiterInner {
+    global: usize,
+    per_account: HashMap<String, usize>,
+}
+
+pub struct PollLimiter {
+    max_global: usize,
+    max_per_account: usize,
+    inner: Mutex<PollLimiterInner>,
+}
+
+pub struct PollGuard {
+    limiter: Arc<PollLimiter>,
+    account_id: String,
+}
+
+impl Drop for PollGuard {
+    fn drop(&mut self) {
+        let mut inner = self
+            .limiter
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.global = inner.global.saturating_sub(1);
+        if let Some(count) = inner.per_account.get_mut(&self.account_id) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                inner.per_account.remove(&self.account_id);
+            }
+        }
+    }
+}
+
+impl PollLimiter {
+    pub fn new(max_global: usize, max_per_account: usize) -> Self {
+        Self {
+            max_global,
+            max_per_account,
+            inner: Mutex::new(PollLimiterInner {
+                global: 0,
+                per_account: HashMap::new(),
+            }),
+        }
+    }
+
+    pub fn try_acquire(self: &Arc<Self>, account_id: &str) -> Result<PollGuard, ApiError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let acct_count = inner.per_account.get(account_id).copied().unwrap_or(0);
+        if acct_count >= self.max_per_account {
+            return Err(ApiError::too_many_requests(1));
+        }
+        if inner.global >= self.max_global {
+            return Err(ApiError::service_unavailable(1));
+        }
+        inner.global += 1;
+        *inner.per_account.entry(account_id.to_owned()).or_insert(0) += 1;
+        Ok(PollGuard {
+            limiter: Arc::clone(self),
+            account_id: account_id.to_owned(),
+        })
     }
 }
 
@@ -83,6 +198,8 @@ pub struct AppState {
     pub dummy_hash: Arc<String>,
     pub rate_limiter: Arc<RateLimiter>,
     pub watchers: Arc<WatchHub>,
+    pub hash_semaphore: Arc<Semaphore>,
+    pub poll_limiter: Arc<PollLimiter>,
     pub streams_page_budget_bytes: usize,
 }
 
@@ -90,6 +207,11 @@ impl AppState {
     pub fn new(config: Config, store: Store, secret: ServerSecret) -> anyhow::Result<Self> {
         let dummy_hash = make_dummy_hash(config.server_hash)?;
         let rate_limiter = Arc::new(RateLimiter::new(config.rate_limit.clone()));
+        let hash_semaphore = Arc::new(Semaphore::new(config.limits.max_concurrent_hashes));
+        let poll_limiter = Arc::new(PollLimiter::new(
+            config.limits.max_waiting_polls,
+            config.limits.max_waiting_polls_per_account,
+        ));
         Ok(Self {
             store,
             secret,
@@ -97,6 +219,8 @@ impl AppState {
             dummy_hash: Arc::new(dummy_hash),
             rate_limiter,
             watchers: Arc::new(WatchHub::new()),
+            hash_semaphore,
+            poll_limiter,
             streams_page_budget_bytes: STREAMS_PAGE_BUDGET_BYTES,
         })
     }
@@ -110,8 +234,14 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         let ip = parts
             .extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|ConnectInfo(addr)| addr.ip())
+            .get::<ConnectInfo<crate::PeerAddr>>()
+            .map(|ConnectInfo(crate::PeerAddr(addr))| addr.ip())
+            .or_else(|| {
+                parts
+                    .extensions
+                    .get::<ConnectInfo<SocketAddr>>()
+                    .map(|ConnectInfo(addr)| addr.ip())
+            })
             .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
         Ok(Self(ip))
     }
@@ -188,6 +318,23 @@ where
         .map_err(|err| ApiError::from(anyhow::Error::from(err)))?
 }
 
+async fn run_hash_job<T, F>(state: &AppState, f: F) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, ApiError> + Send + 'static,
+{
+    let permit = state
+        .hash_semaphore
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiError::service_unavailable(1))?;
+    run_blocking(move || {
+        let _permit = permit;
+        f()
+    })
+    .await
+}
+
 async fn health(State(state): State<AppState>) -> Result<Json<HealthView>, ApiError> {
     let store = state.store.clone();
     run_blocking(move || store.health_check()).await?;
@@ -255,7 +402,7 @@ async fn sign_up(
     }
 
     let hash_params = state.config.server_hash;
-    let auth_hash = run_blocking(move || {
+    let auth_hash = run_hash_job(&state, move || {
         hash_auth_secret(auth_secret.as_bytes(), hash_params).map_err(ApiError::from)
     })
     .await?;
@@ -297,7 +444,7 @@ async fn sign_in(
     let lookup = run_blocking(move || store.lookup_signin(&email)).await?;
     let dummy_hash = state.dummy_hash.clone();
 
-    let (account_id, cred_version) = run_blocking(move || match lookup {
+    let (account_id, cred_version) = run_hash_job(&state, move || match lookup {
         Some(found) => {
             if verify_auth_secret(auth_secret.as_bytes(), &found.auth_hash) {
                 Ok((found.account_id, found.cred_version))
@@ -403,7 +550,7 @@ async fn change_password(
     let expected_cred_version = stored.cred_version;
 
     let hash_params = state.config.server_hash;
-    let new_auth_hash = run_blocking(move || {
+    let new_auth_hash = run_hash_job(&state, move || {
         if !verify_auth_secret(current_secret.as_bytes(), &stored.auth_hash) {
             return Err(ApiError::unauthorized("invalid current credentials"));
         }
@@ -441,7 +588,7 @@ async fn set_recovery(
     let expected_cred_version = stored.cred_version;
 
     let hash_params = state.config.server_hash;
-    let recovery_auth_hash = run_blocking(move || {
+    let recovery_auth_hash = run_hash_job(&state, move || {
         if !verify_auth_secret(current_secret.as_bytes(), &stored.auth_hash) {
             return Err(ApiError::unauthorized("invalid current credentials"));
         }
@@ -477,7 +624,7 @@ async fn recovery_begin(
     let lookup = run_blocking(move || store.lookup_recovery(&email)).await?;
     let dummy_hash = state.dummy_hash.clone();
 
-    let (account_id, cred_version) = run_blocking(move || match lookup {
+    let (account_id, cred_version) = run_hash_job(&state, move || match lookup {
         Some(found) => {
             if verify_auth_secret(recovery_secret.as_bytes(), &found.recovery_auth_hash) {
                 Ok((found.account_id, found.cred_version))
@@ -513,8 +660,12 @@ async fn recovery_reset(
     let new_wrapped = WrappedKeyBytes::parse(&req.new.wrapped_key, "new.wrapped_key")?;
     let device_id = DeviceId::parse(&req.device_id)?;
 
+    let store = state.store.clone();
+    run_blocking(move || store.validate_reset_token(&reset_token_hash, ResetTokenPurpose::Recovery))
+        .await?;
+
     let hash_params = state.config.server_hash;
-    let new_auth_hash = run_blocking(move || {
+    let new_auth_hash = run_hash_job(&state, move || {
         hash_auth_secret(new_secret.as_bytes(), hash_params).map_err(ApiError::from)
     })
     .await?;
@@ -582,8 +733,14 @@ async fn wipe_reset(
     let new_wrapped = WrappedKeyBytes::parse(&req.new.wrapped_key, "new.wrapped_key")?;
     let device_id = DeviceId::parse(&req.device_id)?;
 
+    let store = state.store.clone();
+    run_blocking(move || {
+        store.validate_reset_token(&reset_token_hash, ResetTokenPurpose::WipeReset)
+    })
+    .await?;
+
     let hash_params = state.config.server_hash;
-    let new_auth_hash = run_blocking(move || {
+    let new_auth_hash = run_hash_job(&state, move || {
         hash_auth_secret(new_secret.as_bytes(), hash_params).map_err(ApiError::from)
     })
     .await?;
@@ -630,6 +787,8 @@ async fn get_streams(
     if !initial.items.is_empty() || wait_secs == 0 {
         return Ok(Json(initial));
     }
+
+    let _poll_guard = state.poll_limiter.try_acquire(&auth.account_id)?;
 
     let deadline = Instant::now() + Duration::from_secs(wait_secs);
     loop {

@@ -11,6 +11,11 @@ pub const DEFAULT_MAX_BODY_BYTES: u64 = 4 * 1024 * 1024;
 pub const DEFAULT_SERVER_HASH_M_KIB: u32 = 19_456;
 pub const DEFAULT_SERVER_HASH_T: u32 = 2;
 pub const DEFAULT_SERVER_HASH_P: u32 = 1;
+pub const DEFAULT_MAX_CONCURRENT_HASHES: usize = 4;
+pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
+pub const DEFAULT_MAX_WAITING_POLLS: usize = 512;
+pub const DEFAULT_MAX_WAITING_POLLS_PER_ACCOUNT: usize = 8;
+pub const DEFAULT_MAX_DEVICES_PER_ACCOUNT: usize = 64;
 
 pub const CONFIG_FILE_NAME: &str = "config.toml";
 pub const SECRET_FILE_NAME: &str = "server.secret";
@@ -99,6 +104,32 @@ impl Default for ServerHashParams {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LimitsConfig {
+    #[serde(default = "default_max_concurrent_hashes")]
+    pub max_concurrent_hashes: usize,
+    #[serde(default = "default_max_connections")]
+    pub max_connections: usize,
+    #[serde(default = "default_max_waiting_polls")]
+    pub max_waiting_polls: usize,
+    #[serde(default = "default_max_waiting_polls_per_account")]
+    pub max_waiting_polls_per_account: usize,
+    #[serde(default = "default_max_devices_per_account")]
+    pub max_devices_per_account: usize,
+}
+
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        Self {
+            max_concurrent_hashes: DEFAULT_MAX_CONCURRENT_HASHES,
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            max_waiting_polls: DEFAULT_MAX_WAITING_POLLS,
+            max_waiting_polls_per_account: DEFAULT_MAX_WAITING_POLLS_PER_ACCOUNT,
+            max_devices_per_account: DEFAULT_MAX_DEVICES_PER_ACCOUNT,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ConfigFile {
     #[serde(default = "default_listen")]
@@ -113,6 +144,8 @@ pub struct ConfigFile {
     pub max_body_bytes: u64,
     #[serde(default)]
     pub rate_limit: RateLimitConfig,
+    #[serde(default)]
+    pub limits: LimitsConfig,
 }
 
 impl Default for ConfigFile {
@@ -124,6 +157,7 @@ impl Default for ConfigFile {
             quota_bytes: DEFAULT_QUOTA_BYTES,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             rate_limit: RateLimitConfig::default(),
+            limits: LimitsConfig::default(),
         }
     }
 }
@@ -152,6 +186,14 @@ impl ConfigFile {
             if rule.capacity == 0 || rule.window_secs == 0 {
                 bail!("rate_limit.{name} must have positive capacity and window_secs");
             }
+        }
+        if self.limits.max_concurrent_hashes == 0
+            || self.limits.max_connections == 0
+            || self.limits.max_waiting_polls == 0
+            || self.limits.max_waiting_polls_per_account == 0
+            || self.limits.max_devices_per_account == 0
+        {
+            bail!("all server limits must be greater than zero");
         }
         Ok(())
     }
@@ -182,6 +224,7 @@ pub struct Config {
     pub quota_bytes: u64,
     pub max_body_bytes: u64,
     pub rate_limit: RateLimitConfig,
+    pub limits: LimitsConfig,
     pub server_hash: ServerHashParams,
 }
 
@@ -200,6 +243,7 @@ impl Config {
             quota_bytes: file.quota_bytes,
             max_body_bytes: file.max_body_bytes,
             rate_limit: file.rate_limit,
+            limits: file.limits,
             server_hash: ServerHashParams::default(),
         }
     }
@@ -231,4 +275,24 @@ fn default_quota_bytes() -> u64 {
 
 fn default_max_body_bytes() -> u64 {
     DEFAULT_MAX_BODY_BYTES
+}
+
+fn default_max_concurrent_hashes() -> usize {
+    DEFAULT_MAX_CONCURRENT_HASHES
+}
+
+fn default_max_connections() -> usize {
+    DEFAULT_MAX_CONNECTIONS
+}
+
+fn default_max_waiting_polls() -> usize {
+    DEFAULT_MAX_WAITING_POLLS
+}
+
+fn default_max_waiting_polls_per_account() -> usize {
+    DEFAULT_MAX_WAITING_POLLS_PER_ACCOUNT
+}
+
+fn default_max_devices_per_account() -> usize {
+    DEFAULT_MAX_DEVICES_PER_ACCOUNT
 }

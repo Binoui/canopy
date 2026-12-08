@@ -90,6 +90,7 @@ impl TestServer {
                         window_secs: 60,
                     },
                 },
+                limits: Default::default(),
             },
         );
         config.server_hash = ServerHashParams {
@@ -2653,4 +2654,239 @@ fn stale_credential_version_rejected_after_concurrent_rotation() {
         )
         .unwrap();
     assert_eq!(token_count, 0);
+}
+
+#[test]
+fn admission_controls_hash_semaphore_prehash_validation_polls_and_connections() {
+    let dir = TempDir::new().unwrap();
+    let mut cfg = Config::from_parts(dir.path().to_path_buf(), ConfigFile::default());
+    cfg.signup = SignupMode::Open;
+    cfg.server_hash = ServerHashParams {
+        m_kib: 256,
+        t: 1,
+        p: 1,
+    };
+    cfg.limits.max_concurrent_hashes = 1;
+    cfg.limits.max_waiting_polls = 2;
+    cfg.limits.max_waiting_polls_per_account = 1;
+    cfg.limits.max_connections = 8;
+
+    let store = Store::open(&cfg.db_path()).unwrap();
+    let secret = ServerSecret::load_or_create(&cfg.secret_path()).unwrap();
+    let state = AppState::new(cfg, store, secret).unwrap();
+    let hash_sem = state.hash_semaphore.clone();
+    let watchers = state.watchers.clone();
+
+    let (addr_tx, addr_rx) = oneshot::channel::<SocketAddr>();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let handle = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let _ = addr_tx.send(listener.local_addr().unwrap());
+            canopy_sync_server::serve(listener, state, async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .unwrap();
+        });
+    });
+    let bound = addr_rx.blocking_recv().unwrap();
+    let base_url = format!("http://{bound}");
+    let agent = http_agent();
+
+    let kdf = fast_kdf();
+    let (auth_key, wrap_key) = split_stretched(&stretch("pw", &kdf));
+    let acct1_bytes = rand_bytes::<16>();
+    let wrapped1 = aead_seal(
+        &wrap_key,
+        &key_wrap_aad(b"canopy-sync/v1/key", &acct1_bytes, 1),
+        &rand_bytes::<32>(),
+    );
+    let mut s1 = agent
+        .post(&format!("{base_url}/v1/accounts"))
+        .send_json(&SignUp {
+            email: "a1@example.com".to_owned(),
+            kdf: kdf.clone(),
+            auth_key: BASE64URL_NOPAD.encode(&auth_key),
+            wrapped_key: BASE64URL_NOPAD.encode(&wrapped1),
+            account_id: BASE64URL_NOPAD.encode(&acct1_bytes),
+            device_id: new_ulid(),
+            invite: None,
+        })
+        .unwrap();
+    assert_eq!(s1.status().as_u16(), 201);
+    let tok1: SignedUp = s1.body_mut().read_json().unwrap();
+
+    let acct2_bytes = rand_bytes::<16>();
+    let wrapped2 = aead_seal(
+        &wrap_key,
+        &key_wrap_aad(b"canopy-sync/v1/key", &acct2_bytes, 1),
+        &rand_bytes::<32>(),
+    );
+    let mut s2 = agent
+        .post(&format!("{base_url}/v1/accounts"))
+        .send_json(&SignUp {
+            email: "a2@example.com".to_owned(),
+            kdf: kdf.clone(),
+            auth_key: BASE64URL_NOPAD.encode(&auth_key),
+            wrapped_key: BASE64URL_NOPAD.encode(&wrapped2),
+            account_id: BASE64URL_NOPAD.encode(&acct2_bytes),
+            device_id: new_ulid(),
+            invite: None,
+        })
+        .unwrap();
+    assert_eq!(s2.status().as_u16(), 201);
+    let tok2: SignedUp = s2.body_mut().read_json().unwrap();
+
+    let acct3_bytes = rand_bytes::<16>();
+    let wrapped3 = aead_seal(
+        &wrap_key,
+        &key_wrap_aad(b"canopy-sync/v1/key", &acct3_bytes, 1),
+        &rand_bytes::<32>(),
+    );
+    let mut s3 = agent
+        .post(&format!("{base_url}/v1/accounts"))
+        .send_json(&SignUp {
+            email: "a3@example.com".to_owned(),
+            kdf: kdf.clone(),
+            auth_key: BASE64URL_NOPAD.encode(&auth_key),
+            wrapped_key: BASE64URL_NOPAD.encode(&wrapped3),
+            account_id: BASE64URL_NOPAD.encode(&acct3_bytes),
+            device_id: new_ulid(),
+            invite: None,
+        })
+        .unwrap();
+    assert_eq!(s3.status().as_u16(), 201);
+    let tok3: SignedUp = s3.body_mut().read_json().unwrap();
+
+    let _held_permit = hash_sem.try_acquire().unwrap();
+    let busy_resp = agent
+        .post(&format!("{base_url}/v1/sessions"))
+        .send_json(&SignIn {
+            email: "a1@example.com".to_owned(),
+            auth_key: BASE64URL_NOPAD.encode(&auth_key),
+            device_id: new_ulid(),
+        })
+        .unwrap();
+    assert_eq!(busy_resp.status().as_u16(), 503);
+    assert!(busy_resp.headers().get("retry-after").is_some());
+
+    let bad_recovery_reset = agent
+        .post(&format!("{base_url}/v1/recovery/reset"))
+        .send_json(&RecoveryReset {
+            reset_token: "bogus-token".to_owned(),
+            new: Credentials {
+                kdf: kdf.clone(),
+                auth_key: BASE64URL_NOPAD.encode(&auth_key),
+                wrapped_key: BASE64URL_NOPAD.encode(&wrapped1),
+            },
+            device_id: new_ulid(),
+        })
+        .unwrap();
+    assert_eq!(
+        bad_recovery_reset.status().as_u16(),
+        401,
+        "invalid recovery reset token must be rejected before acquiring hash semaphore"
+    );
+
+    let bad_wipe_reset = agent
+        .post(&format!("{base_url}/v1/reset"))
+        .send_json(&Reset {
+            reset_token: "bogus-token".to_owned(),
+            new: Credentials {
+                kdf,
+                auth_key: BASE64URL_NOPAD.encode(&auth_key),
+                wrapped_key: BASE64URL_NOPAD.encode(&wrapped1),
+            },
+            device_id: new_ulid(),
+        })
+        .unwrap();
+    assert_eq!(
+        bad_wipe_reset.status().as_u16(),
+        401,
+        "invalid wipe reset token must be rejected before acquiring hash semaphore"
+    );
+    drop(_held_permit);
+
+    let url_poll = format!("{base_url}/v1/streams?wait=2");
+    let t1_tok = tok1.token.clone();
+    let url1 = url_poll.clone();
+    let poll1 = std::thread::spawn(move || {
+        http_agent()
+            .get(&url1)
+            .header("authorization", &format!("Bearer {t1_tok}"))
+            .call()
+            .unwrap()
+            .status()
+            .as_u16()
+    });
+    let t2_tok = tok2.token.clone();
+    let url2 = url_poll.clone();
+    let poll2 = std::thread::spawn(move || {
+        http_agent()
+            .get(&url2)
+            .header("authorization", &format!("Bearer {t2_tok}"))
+            .call()
+            .unwrap()
+            .status()
+            .as_u16()
+    });
+
+    std::thread::sleep(Duration::from_millis(150));
+
+    let acct_cap_resp = agent
+        .get(&url_poll)
+        .header("authorization", &format!("Bearer {}", tok1.token))
+        .call()
+        .unwrap();
+    assert!(
+        matches!(acct_cap_resp.status().as_u16(), 429 | 503),
+        "per-account waiting poll cap must reject excess poll, got {}",
+        acct_cap_resp.status().as_u16()
+    );
+
+    let global_cap_resp = agent
+        .get(&url_poll)
+        .header("authorization", &format!("Bearer {}", tok3.token))
+        .call()
+        .unwrap();
+    assert_eq!(
+        global_cap_resp.status().as_u16(),
+        503,
+        "global waiting poll cap must reject excess poll"
+    );
+    assert!(global_cap_resp.headers().get("retry-after").is_some());
+
+    assert_eq!(poll1.join().unwrap(), 200);
+    assert_eq!(poll2.join().unwrap(), 200);
+    assert_eq!(
+        watchers.active_accounts(),
+        0,
+        "watch entries must be removed when the last subscriber leaves"
+    );
+
+    let _ = shutdown_tx.send(());
+    handle.join().unwrap();
+
+    let conn_server = TestServer::start(|cfg, _| {
+        cfg.limits.max_connections = 1;
+    });
+    let addr = conn_server.base_url.strip_prefix("http://").unwrap();
+    let held_stream = std::net::TcpStream::connect(addr).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let mut excess_stream = std::net::TcpStream::connect(addr).unwrap();
+    excess_stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    use std::io::{Read, Write};
+    let _ = excess_stream.write_all(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let mut buf = [0u8; 64];
+    let n = excess_stream.read(&mut buf).unwrap_or(0);
+    assert_eq!(n, 0, "excess connection beyond max_connections must be closed");
+    drop(held_stream);
 }

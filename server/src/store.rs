@@ -710,6 +710,45 @@ impl Store {
         })
     }
 
+    pub fn validate_reset_token(
+        &self,
+        reset_token_hash: &[u8; 32],
+        purpose: ResetTokenPurpose,
+    ) -> Result<(), ApiError> {
+        let now = now_unix_secs();
+        let conn = self.lock();
+        let token_row: Option<(String, u32)> = conn
+            .query_row(
+                "SELECT account_id, target_epoch
+                 FROM reset_tokens
+                 WHERE token_hash = ?1 AND purpose = ?2 AND expires_at >= ?3",
+                params![reset_token_hash.as_slice(), purpose.as_str(), now],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let Some((account_id, target_epoch)) = token_row else {
+            return Err(ApiError::unauthorized("invalid or expired reset token"));
+        };
+        let current_epoch: u32 = conn
+            .query_row(
+                "SELECT key_epoch FROM accounts WHERE id = ?1",
+                params![account_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| ApiError::unauthorized("account not found"))?;
+        let epoch_ok = match purpose {
+            ResetTokenPurpose::Recovery => current_epoch == target_epoch,
+            ResetTokenPurpose::WipeReset => current_epoch.checked_add(1) == Some(target_epoch),
+        };
+        if !epoch_ok {
+            return Err(ApiError::conflict("account key epoch changed"));
+        }
+        Ok(())
+    }
+
     pub fn finish_recovery_reset(
         &self,
         reset_token_hash: &[u8; 32],
