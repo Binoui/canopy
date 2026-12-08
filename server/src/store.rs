@@ -601,6 +601,11 @@ impl Store {
                 ],
             )
             .map_err(db_err)?;
+            tx.execute(
+                "DELETE FROM reset_tokens WHERE account_id = ?1 AND purpose = ?2",
+                params![auth.account_id, ResetTokenPurpose::Recovery.as_str()],
+            )
+            .map_err(db_err)?;
             Ok(())
         })
     }
@@ -714,8 +719,8 @@ impl Store {
             ensure_device_id_unused(tx, &account_id, device_id)?;
 
             tx.execute(
-                "DELETE FROM reset_tokens WHERE token_hash = ?1",
-                params![reset_token_hash.as_slice()],
+                "DELETE FROM reset_tokens WHERE account_id = ?1 AND purpose = ?2",
+                params![account_id, ResetTokenPurpose::Recovery.as_str()],
             )
             .map_err(db_err)?;
 

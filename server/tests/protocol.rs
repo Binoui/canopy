@@ -2397,3 +2397,135 @@ fn admin_cli_commands_work_end_to_end() {
     let after_out = String::from_utf8(list_after.stdout).unwrap();
     assert!(after_out.contains("No accounts."));
 }
+
+#[test]
+fn recovery_wrapping_consume_and_replace_invalidates_all_grants() {
+    let server = TestServer::start_open();
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "recover-grants@example.com", "pw1", None);
+
+    let set_rec = |token: &str, auth_key_b64: &str, secret: &[u8; 20]| -> String {
+        let (rec_auth, rec_wrap) = split_recovery(secret);
+        let rec_wrapped = aead_seal(
+            &rec_wrap,
+            &key_wrap_aad(b"canopy-sync/v1/recovery-key", &alice.account_id_bytes, 1),
+            &alice.account_key,
+        );
+        let rec_auth_b64 = BASE64URL_NOPAD.encode(&rec_auth);
+        let status = agent
+            .put(&server.url("/v1/recovery"))
+            .header("authorization", &format!("Bearer {token}"))
+            .send_json(&RecoverySet {
+                auth_key: auth_key_b64.to_owned(),
+                recovery_auth: rec_auth_b64.clone(),
+                recovery_wrapped_key: BASE64URL_NOPAD.encode(&rec_wrapped),
+            })
+            .unwrap()
+            .status()
+            .as_u16();
+        assert_eq!(status, 204);
+        rec_auth_b64
+    };
+
+    let begin_rec = |rec_auth_b64: &str| -> RecoveryBegun {
+        let mut resp = agent
+            .post(&server.url("/v1/recovery/begin"))
+            .send_json(&RecoveryBegin {
+                email: "recover-grants@example.com".to_owned(),
+                recovery_auth: rec_auth_b64.to_owned(),
+            })
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        resp.body_mut().read_json().unwrap()
+    };
+
+    let rec_secret_1 = rand_bytes::<20>();
+    let rec_auth_1 = set_rec(&alice.token, &alice.auth_key_b64, &rec_secret_1);
+    let grant_before_replace = begin_rec(&rec_auth_1);
+
+    let rec_secret_2 = rand_bytes::<20>();
+    let rec_auth_2 = set_rec(&alice.token, &alice.auth_key_b64, &rec_secret_2);
+
+    let conn = Connection::open(server.db_path()).unwrap();
+    let pending_after_replace: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM reset_tokens WHERE account_id = ?1 AND purpose = 'recovery'",
+            [&alice.account_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        pending_after_replace, 0,
+        "replacing recovery wrapping must delete prior recovery grants"
+    );
+
+    let new_kdf = fast_kdf();
+    let (new_auth, new_wrap) = split_stretched(&stretch("pw2", &new_kdf));
+    let new_wrapped = aead_seal(
+        &new_wrap,
+        &key_wrap_aad(b"canopy-sync/v1/key", &alice.account_id_bytes, 1),
+        &alice.account_key,
+    );
+    let stale_replace_status = agent
+        .post(&server.url("/v1/recovery/reset"))
+        .send_json(&RecoveryReset {
+            reset_token: grant_before_replace.reset_token,
+            new: Credentials {
+                kdf: new_kdf.clone(),
+                auth_key: BASE64URL_NOPAD.encode(&new_auth),
+                wrapped_key: BASE64URL_NOPAD.encode(&new_wrapped),
+            },
+            device_id: new_ulid(),
+        })
+        .unwrap()
+        .status()
+        .as_u16();
+    assert_eq!(stale_replace_status, 401);
+
+    let grant_a = begin_rec(&rec_auth_2);
+    let grant_b = begin_rec(&rec_auth_2);
+
+    let consume_status = agent
+        .post(&server.url("/v1/recovery/reset"))
+        .send_json(&RecoveryReset {
+            reset_token: grant_a.reset_token,
+            new: Credentials {
+                kdf: new_kdf.clone(),
+                auth_key: BASE64URL_NOPAD.encode(&new_auth),
+                wrapped_key: BASE64URL_NOPAD.encode(&new_wrapped),
+            },
+            device_id: new_ulid(),
+        })
+        .unwrap()
+        .status()
+        .as_u16();
+    assert_eq!(consume_status, 200);
+
+    let pending_after_consume: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM reset_tokens WHERE account_id = ?1 AND purpose = 'recovery'",
+            [&alice.account_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        pending_after_consume, 0,
+        "consuming recovery wrapping must delete all sibling recovery grants"
+    );
+
+    let sibling_status = agent
+        .post(&server.url("/v1/recovery/reset"))
+        .send_json(&RecoveryReset {
+            reset_token: grant_b.reset_token,
+            new: Credentials {
+                kdf: new_kdf,
+                auth_key: BASE64URL_NOPAD.encode(&new_auth),
+                wrapped_key: BASE64URL_NOPAD.encode(&new_wrapped),
+            },
+            device_id: new_ulid(),
+        })
+        .unwrap()
+        .status()
+        .as_u16();
+    assert_eq!(sibling_status, 401);
+}
