@@ -20,7 +20,7 @@ anyhow = "1"
 argon2 = { version = "0.5", features = ["std"] }
 axum = "0.8"
 canopy-sync-wire = { path = "../crates/sync-wire" }
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 data-encoding = "2"
 getrandom = "0.3"
 hmac = "0.12"
