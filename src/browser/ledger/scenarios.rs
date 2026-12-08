@@ -1652,5 +1652,56 @@ fn offline_copy_gets_no_notice_for_the_originals_drag() {
 /// A follows P to Q, moves Q to a tree of its own and deletes P, so Q's arrival loses its
 /// `from`. Q waits on A meanwhile, before or after the delete. Undoing the delete re-points the
 /// arrival at P's restored copy whether Q is back, still waiting, or started waiting after the
+/// delete.
+#[test]
+fn undo_repoints_a_waiting_arrival() {
+    for order in [
+        "undo after return",
+        "undo while waiting",
+        "delete while waiting",
+    ] {
+        let (sim, mut a, mut b) = pair((0, 0));
+        let mut c = sim.device("C", 0);
+        let p = a.commit_root("https://source.example/", "Source");
+        let q = a.commit_child(p, "https://q.example/", "Follower").unwrap();
+        assert!(a.detach(q));
+        full_exchange(&mut [&mut a, &mut b, &mut c]);
+        let uid: String =
+            a.b.connection
+                .query_row(
+                    "SELECT uid FROM visit_events WHERE visit_id = ?1 AND from_visit_id = ?2",
+                    [q.to_string(), p.to_string()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+        if order == "delete while waiting" {
+            hold_on_a(&mut a, &mut b, &mut c, q);
+            assert!(a.delete(p));
+        } else {
+            assert!(a.delete(p));
+            hold_on_a(&mut a, &mut b, &mut c, q);
+        }
+        if order == "undo after return" {
+            a.pull_only(&[c.id()]);
+        }
+        assert!(a.undo(), "{order}");
+        a.pull_only(&[c.id()]);
+        full_exchange(&mut [&mut a, &mut b, &mut c]);
+        assert_converged(&[&a, &b, &c]);
+        let fresh = only(&a, "https://source.example/");
+        assert_ne!(p, fresh);
+        let from: Option<String> =
+            a.b.connection
+                .query_row(
+                    "SELECT from_visit_id FROM visit_events WHERE uid = ?1",
+                    [uid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+        assert_eq!(from, Some(fresh.to_string()), "{order}");
+        a.check();
+    }
+}
+
 /// `sync_held` keeps rows of waiting pages only. A held row of a page in the forest, of a gone
 /// page, or of a page the ledger never had fails the next apply, which keeps the cursor, and

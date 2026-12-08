@@ -1176,7 +1176,23 @@ impl Browser {
             }
         }
         tables.push(Rows::read(&tx, "tree_state", "root_id IN deleting")?);
-        let nulled=tx.prepare("SELECT uid,from_visit_id FROM visit_events WHERE from_visit_id IN deleting AND visit_id NOT IN deleting")?.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        // A waiting page's arrivals wait in sync_held; theirs lose `from` as the table's do.
+        let nulled = tx
+            .prepare(
+                "SELECT uid, from_visit_id FROM visit_events
+                 WHERE from_visit_id IN deleting AND visit_id NOT IN deleting
+                 UNION ALL
+                 SELECT json_extract(row, '$.uid'), json_extract(row, '$.from_visit_id')
+                 FROM sync_held
+                 WHERE tbl = 'visit_events' AND json_extract(row, '$.from_visit_id') IN deleting",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        tx.execute(
+            "UPDATE sync_held SET row = json_set(row, '$.from_visit_id', NULL)
+             WHERE tbl = 'visit_events' AND json_extract(row, '$.from_visit_id') IN deleting",
+            [],
+        )?;
         let roots: Vec<TreeId> = heads
             .iter()
             .filter(|(_, parent)| parent.is_none())
@@ -1299,6 +1315,12 @@ impl Browser {
             let mapped = id_map.get(from).unwrap_or(from);
             tx.execute(
                 "UPDATE visit_events SET from_visit_id=?2 WHERE uid=?1 AND from_visit_id IS NULL",
+                params![uid, mapped],
+            )?;
+            tx.execute(
+                "UPDATE sync_held SET row = json_set(row, '$.from_visit_id', ?2)
+                 WHERE tbl = 'visit_events' AND json_extract(row, '$.uid') = ?1
+                   AND json_extract(row, '$.from_visit_id') IS NULL",
                 params![uid, mapped],
             )?;
         }
