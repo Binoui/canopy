@@ -1,7 +1,7 @@
 //! One Canopy per data directory. The process holding `instance.lock` owns the profile and
 //! listens on `instance.sock`; any later launch on that directory hands its request over
 //! and exits. The kernel drops the lock when its holder dies, so a crash never blocks a start.
-//! The same socket answers questions about the running window, such as `canopy session`.
+//! The same socket answers the commands of `canopy session`.
 
 use std::{
     fs::{File, OpenOptions, TryLockError},
@@ -22,7 +22,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use url::Url;
 
-use crate::address::web_url;
+use crate::{address::web_url, agent::Ask};
 
 const ACCEPTED: &[u8] = b"ok\n";
 const MAX_REQUEST: u64 = 1 << 20;
@@ -35,34 +35,7 @@ pub struct Request {
     pub activation: Option<String>,
 }
 
-/// A question for the running Canopy, answered later through a [`Reply`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Question {
-    /// The trees and pages on screen, and with `text` the shown page's visible text.
-    Session { text: bool },
-}
-
-impl Question {
-    fn encode(self) -> Vec<u8> {
-        match self {
-            Self::Session { text } => json!({ "query": "session", "text": text }),
-        }
-        .to_string()
-        .into_bytes()
-    }
-
-    fn decode(value: &Value) -> Option<Result<Self>> {
-        let query = value.get("query")?;
-        Some(match query.as_str() {
-            Some("session") => Ok(Self::Session {
-                text: value["text"].as_bool().unwrap_or(false),
-            }),
-            _ => Err(anyhow!("Unknown question: {query}.")),
-        })
-    }
-}
-
-/// The way back to the process that asked a [`Question`]. Dropping it unsent closes the
+/// The way back to the process that sent an [`Ask`]. Dropping it unsent closes the
 /// connection, which the asker reports as no answer.
 pub struct Reply(UnixStream);
 
@@ -200,7 +173,7 @@ fn forward(mut stream: UnixStream, request: &Request) -> Result<()> {
 }
 
 /// Asks the Canopy running on `data_dir`. Never starts one.
-pub fn ask(data_dir: &Path, question: Question) -> Result<Value> {
+pub fn ask(data_dir: &Path, ask: &Ask) -> Result<Value> {
     let Ok(directory) = File::open(data_dir) else {
         bail!("Canopy is not running on {}.", data_dir.display())
     };
@@ -221,7 +194,7 @@ pub fn ask(data_dir: &Path, question: Question) -> Result<Value> {
         Err(error) => return Err(error).context("Could not reach Canopy."),
     };
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    stream.write_all(&question.encode())?;
+    stream.write_all(&serde_json::to_vec(ask)?)?;
     stream.shutdown(std::net::Shutdown::Write)?;
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     let mut reply = Vec::new();
@@ -234,6 +207,10 @@ pub fn ask(data_dir: &Path, question: Question) -> Result<Value> {
     let mut reply: Value =
         serde_json::from_slice(&reply).context("Canopy answered something unreadable.")?;
     if let Some(error) = reply["error"].as_str() {
+        // What a Canopy started before `canopy session` grew commands says to one of them.
+        if error.starts_with("Unknown question:") {
+            bail!("The running Canopy is older than the canopy command. Restart it.");
+        }
         bail!("{error}");
     }
     Ok(reply["answer"].take())
@@ -241,11 +218,11 @@ pub fn ask(data_dir: &Path, question: Question) -> Result<Value> {
 
 impl Primary {
     /// Hands every waiting launch's request to `open`, then tells that launch how it went,
-    /// and every waiting question to `ask` with the way to answer it.
+    /// and every waiting command to `ask` with the way to answer it.
     pub fn answer(
         &self,
         mut open: impl FnMut(Request) -> Result<()>,
-        mut ask: impl FnMut(Question, Reply),
+        mut ask: impl FnMut(Ask, Reply),
     ) -> Result<()> {
         loop {
             let mut stream = match self.listener.accept() {
@@ -258,12 +235,12 @@ impl Primary {
             stream.set_write_timeout(Some(Duration::from_secs(2)))?;
             let mut bytes = Vec::new();
             (&mut stream).take(MAX_REQUEST).read_to_end(&mut bytes)?;
-            let question = serde_json::from_slice::<Value>(&bytes)
+            let command = serde_json::from_slice::<Value>(&bytes)
                 .ok()
-                .and_then(|value| Question::decode(&value));
-            match question {
-                Some(Ok(question)) => {
-                    ask(question, Reply(stream));
+                .and_then(crate::agent::decode);
+            match command {
+                Some(Ok(command)) => {
+                    ask(command, Reply(stream));
                     continue;
                 }
                 Some(Err(error)) => {
@@ -291,6 +268,7 @@ impl AsRawFd for Primary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::Look;
 
     fn request(paths: &[&str]) -> Request {
         Request {
@@ -397,15 +375,17 @@ mod tests {
         .unwrap();
     }
 
-    /// Asks `question` on `path` from another thread while `first` answers with `respond`.
+    const SESSION: Ask = Ask::Look(Look::Session { text: false });
+
+    /// Sends `sent` on `path` from another thread while `first` answers with `respond`.
     fn ask_from_another_process(
         first: &Primary,
         path: &Path,
-        question: Question,
-        mut respond: impl FnMut(Question, Reply),
+        sent: Ask,
+        mut respond: impl FnMut(Ask, Reply),
     ) -> Result<Value> {
         let path = path.to_owned();
-        let asker = thread::spawn(move || ask(&path, question));
+        let asker = thread::spawn(move || ask(&path, &sent));
         while !asker.is_finished() {
             first
                 .answer(|_| panic!("nothing was opened"), &mut respond)
@@ -416,51 +396,98 @@ mod tests {
     }
 
     #[test]
-    fn a_question_reaches_the_running_canopy_and_its_answer_comes_back() {
+    fn a_command_reaches_the_running_canopy_and_its_answer_comes_back() {
         let dir = tempfile::tempdir().unwrap();
         let first = primary(launch(dir.path(), &Request::default()).unwrap());
         let mut asked = Vec::new();
-        let answer = ask_from_another_process(
-            &first,
-            dir.path(),
-            Question::Session { text: true },
-            |question, reply| {
-                asked.push(question);
+        let with_text = Ask::Look(Look::Session { text: true });
+        let answer =
+            ask_from_another_process(&first, dir.path(), with_text.clone(), |command, reply| {
+                asked.push(command);
                 reply.send(Ok(json!({ "tabs": [] })));
-            },
-        )
-        .unwrap();
-        assert_eq!(asked, [Question::Session { text: true }]);
+            })
+            .unwrap();
+        assert_eq!(asked, [with_text]);
         assert_eq!(answer, json!({ "tabs": [] }));
-        let error = ask_from_another_process(
-            &first,
-            dir.path(),
-            Question::Session { text: false },
-            |_, reply| reply.send(Err(anyhow!("no page is shown"))),
-        )
+        let error = ask_from_another_process(&first, dir.path(), SESSION, |_, reply| {
+            reply.send(Err(anyhow!("no page is shown")))
+        })
         .unwrap_err();
         assert!(error.to_string().contains("no page is shown"), "{error}");
-        let error = ask_from_another_process(
-            &first,
-            dir.path(),
-            Question::Session { text: false },
-            |_, reply| drop(reply),
-        )
-        .unwrap_err();
+        let error = ask_from_another_process(&first, dir.path(), SESSION, |_, reply| drop(reply))
+            .unwrap_err();
         assert!(error.to_string().contains("did not answer"), "{error}");
+    }
+
+    /// Writes `bytes` to the socket as any program running as the user can.
+    fn send_raw(first: &Primary, path: &Path, bytes: &'static [u8]) -> String {
+        let socket = path.join("instance.sock");
+        let sender = thread::spawn(move || {
+            let mut stream = UnixStream::connect(socket).unwrap();
+            stream.write_all(bytes).unwrap();
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).unwrap();
+            reply
+        });
+        while !sender.is_finished() {
+            first
+                .answer(
+                    |_| panic!("a command is never opened as a launch"),
+                    |_, reply| reply.send(Ok(json!("answered"))),
+                )
+                .unwrap();
+            thread::sleep(Duration::from_millis(5));
+        }
+        sender.join().unwrap()
+    }
+
+    #[test]
+    fn a_command_the_window_cannot_read_is_refused_and_never_opened_as_a_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = primary(launch(dir.path(), &Request::default()).unwrap());
+        assert_eq!(
+            send_raw(&first, dir.path(), br#"{"query":"session","text":true}"#),
+            r#"{"answer":"answered"}"#
+        );
+        for bytes in [
+            &br#"{"query":"cookies"}"#[..],
+            br#"{"query":"session","urls":["https://example.org/"]}"#,
+            br#"{"query":"session","text":"yes"}"#,
+        ] {
+            let reply = send_raw(&first, dir.path(), bytes);
+            assert!(
+                reply.starts_with(r#"{"error":"This Canopy does not understand"#),
+                "{reply}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_canopy_older_than_the_command_is_named_as_the_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = primary(launch(dir.path(), &Request::default()).unwrap());
+        let error = ask_from_another_process(&first, dir.path(), SESSION, |_, reply| {
+            reply.send(Err(anyhow!("Unknown question: \"search\".")))
+        })
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("older than the canopy command"),
+            "{error}"
+        );
     }
 
     #[test]
     fn asking_never_starts_a_canopy() {
         let dir = tempfile::tempdir().unwrap();
-        let error = ask(dir.path(), Question::Session { text: false }).unwrap_err();
+        let error = ask(dir.path(), &SESSION).unwrap_err();
         assert!(error.to_string().contains("not running"), "{error}");
         assert!(!dir.path().join("instance.lock").exists());
         drop(primary(launch(dir.path(), &Request::default()).unwrap()));
-        let error = ask(dir.path(), Question::Session { text: false }).unwrap_err();
+        let error = ask(dir.path(), &SESSION).unwrap_err();
         assert!(error.to_string().contains("not running"), "{error}");
         let missing = dir.path().join("missing");
-        assert!(ask(&missing, Question::Session { text: false }).is_err());
+        assert!(ask(&missing, &SESSION).is_err());
         assert!(!missing.exists());
     }
 
@@ -475,12 +502,5 @@ mod tests {
         ] {
             assert!(Request::decode(bytes).is_err());
         }
-        let question = Question::Session { text: true };
-        let value: Value = serde_json::from_slice(&question.encode()).unwrap();
-        assert_eq!(Question::decode(&value).unwrap().unwrap(), question);
-        assert!(Question::decode(&json!({ "query": "cookies" }))
-            .unwrap()
-            .is_err());
-        assert!(Question::decode(&json!({ "urls": [] })).is_none());
     }
 }

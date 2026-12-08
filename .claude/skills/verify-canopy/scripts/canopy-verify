@@ -225,10 +225,13 @@ cmd_open() {
   sleep 1.5
 }
 
-cmd_session() {
+cmd_cli() {
   load
-  app_env "$BIN" session "$@" --data-dir "$RUN/data"
+  [ $# -gt 0 ] || die "cli WORD ARGS..."
+  app_env "$BIN" "$@" --data-dir "$RUN/data"
 }
+
+cmd_session() { cmd_cli session "$@"; }
 
 cmd_quit() { load; quit_app; echo "Canopy exited"; }
 
@@ -656,7 +659,7 @@ PY
 cmd=${1:-help}
 shift || true
 case $cmd in
-  launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|session|quit|start|log|env|cleanup) "cmd_$cmd" "$@" ;;
+  launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|cli|session|quit|start|log|env|cleanup) "cmd_$cmd" "$@" ;;
   sync-pair) cmd_sync_pair "$@" ;;
-  *) echo "usage: canopy-verify launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|session|quit|start|log|env|cleanup|sync-pair. See $SKILL/SKILL.md" >&2; exit 2 ;;
+  *) echo "usage: canopy-verify launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|cli|session|quit|start|log|env|cleanup|sync-pair. See $SKILL/SKILL.md" >&2; exit 2 ;;
 esac
