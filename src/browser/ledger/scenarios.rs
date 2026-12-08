@@ -1623,16 +1623,51 @@ fn offline_copy_undo_leaves_the_originals_put_away() {
 }
 
 /// A and B make opposite moves and C cuts B's drag. An offline copy of B's file from before
-/// the drag only edits a title, then re-enrolls. The repair it receives undoes B's drag, not
-/// anything the copy wrote, so the notice goes to B alone.
+/// the drag only edits a title, then re-enrolls. Whatever order the copy hears C's repair,
+/// B's drag and A's move in (A's move then B's drag makes the copy find the cycle itself), the
+/// cut undoes B's drag, not anything the copy wrote, so the notice goes to B alone.
 #[test]
 fn offline_copy_gets_no_notice_for_the_originals_drag() {
+    for order in ["CAB", "BCA", "BAC"] {
+        let (sim, mut a, mut b) = pair((0, 0));
+        let mut c = sim.device("C", 0);
+        let x = b.commit_root("https://x.example/", "X");
+        let y = a.commit_root("https://y.example/", "Y");
+        full_exchange(&mut [&mut a, &mut b, &mut c]);
+        let mut offline = sim.open_file("offline copy", b.backup().path);
+        assert!(a.attach(x, y));
+        sim.advance(5);
+        assert!(b.attach(y, x));
+        a.push();
+        b.push();
+        c.pull();
+        c.take_snapshot();
+        sim.advance(5000);
+        assert!(offline.set_title(x, "Only edit on the copy"));
+        let mut copy = offline.clone_as("copy");
+        drop(offline);
+        for name in order.chars() {
+            let stream = match name {
+                'A' => a.id(),
+                'B' => b.id(),
+                _ => c.id(),
+            };
+            let got = copy.pull_only(&[stream]);
+            assert!(got.cut.is_empty(), "{order}: the copy dragged nothing");
+        }
+        assert_eq!(b.pull().cut, vec![TreeId(y)], "B's drag was undone");
+    }
+}
+
+/// C cuts B's drag of Y, then A, having heard the repair, moves Y under Z. B hears the repair
+/// and A's move in one delivery: Y ends under Z, no tree was made of B's drag, so no notice.
+#[test]
+fn a_later_move_in_the_same_delivery_leaves_no_notice() {
     let (sim, mut a, mut b) = pair((0, 0));
     let mut c = sim.device("C", 0);
     let x = b.commit_root("https://x.example/", "X");
     let y = a.commit_root("https://y.example/", "Y");
     full_exchange(&mut [&mut a, &mut b, &mut c]);
-    let mut offline = sim.open_file("offline copy", b.backup().path);
     assert!(a.attach(x, y));
     sim.advance(5);
     assert!(b.attach(y, x));
@@ -1640,13 +1675,16 @@ fn offline_copy_gets_no_notice_for_the_originals_drag() {
     b.push();
     c.pull();
     c.take_snapshot();
-    sim.advance(5000);
-    assert!(offline.set_title(x, "Only edit on the copy"));
-    let mut copy = offline.clone_as("copy");
-    drop(offline);
-    let got = copy.pull_only(&[c.id(), a.id(), b.id()]);
-    assert!(got.cut.is_empty(), "the copy dragged nothing");
-    assert_eq!(b.pull().cut, vec![TreeId(y)], "B's drag was undone");
+    a.pull();
+    assert_eq!(a.parent(y), None, "A heard the repair");
+    let z = a.commit_root("https://z.example/", "Z");
+    assert!(a.attach(y, z));
+    a.push();
+    let got = b.pull();
+    assert_eq!(b.parent(y), Some(z));
+    assert!(got.cut.is_empty(), "Y is not a tree made of B's drag");
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    assert_converged(&[&a, &b, &c]);
 }
 
 /// A follows P to Q, moves Q to a tree of its own and deletes P, so Q's arrival loses its

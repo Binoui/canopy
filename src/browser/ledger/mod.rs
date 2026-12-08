@@ -1140,13 +1140,13 @@ fn write_local(
 
 /// Merges one remote assertion into its register and raises the clock to its stamp. A remote
 /// winner is not this device's to send, so it leaves the pending set, and not this database's
-/// own. Returns whether the assertion won. `repaired` holds the pages whose winning parent is a
-/// repair of the very edge this database wrote.
+/// own. Returns whether the assertion won. A parent this database wrote and the winner replaced
+/// goes to `own_parents`, page to stamp.
 fn merge_assertion(
     tx: &Transaction<'_>,
     clock: &mut Hlc,
     a: &Assertion,
-    repaired: &mut HashSet<VisitId>,
+    own_parents: &mut HashMap<VisitId, Stamp>,
 ) -> Result<bool> {
     clock.observe(a.stamp);
     let entity = a.entity.encode();
@@ -1206,15 +1206,10 @@ fn merge_assertion(
                 [page.to_string()],
             )?;
         }
-        if let (Entity::Page(page), Some(Field::Parent)) = (&a.entity, a.field) {
-            let undid_mine = current
-                .as_ref()
-                .is_some_and(|(row, mine)| *mine && row.stamp.repair() == winner.stamp);
-            if undid_mine {
-                repaired.insert(*page);
-            } else {
-                repaired.remove(page);
-            }
+        if let (Entity::Page(page), Some(Field::Parent), Some((row, true))) =
+            (&a.entity, a.field, &current)
+        {
+            own_parents.insert(*page, row.stamp);
         }
     }
     Ok(won.is_some())
@@ -1486,7 +1481,7 @@ impl Browser {
         let mut clock = read_clock(&tx)?;
         let read = clock.state();
         let mut held = HashMap::new();
-        let mut repaired = HashSet::new();
+        let mut own_parents = HashMap::new();
         let mut won = false;
         for item in incoming {
             if item.device == me || held.contains_key(&item.device) {
@@ -1521,7 +1516,7 @@ impl Browser {
                 continue;
             }
             for assertion in &item.assertions {
-                won |= merge_assertion(&tx, &mut clock, assertion, &mut repaired)?;
+                won |= merge_assertion(&tx, &mut clock, assertion, &mut own_parents)?;
             }
             cursors.insert(item.device, item.seq);
             tx.execute(
@@ -1534,7 +1529,7 @@ impl Browser {
             write_clock(&tx, &clock)?;
         }
         let projected = if won {
-            project::project(&tx, &repaired)?
+            project::project(&tx, &own_parents)?
         } else {
             project::ProjectOutcome::default()
         };
@@ -1551,12 +1546,13 @@ impl Browser {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut clock = read_clock(&tx)?;
-        let mut repaired = HashSet::new();
+        let mut own_parents = HashMap::new();
         for row in rows {
-            merge_assertion(&tx, &mut clock, row, &mut repaired)?;
+            merge_assertion(&tx, &mut clock, row, &mut own_parents)?;
         }
         write_clock(&tx, &clock)?;
-        let applied = Applied::from_projection(project::project(&tx, &repaired)?, HashMap::new());
+        let applied =
+            Applied::from_projection(project::project(&tx, &own_parents)?, HashMap::new());
         tx.commit()?;
         Ok(applied)
     }
@@ -1601,7 +1597,7 @@ impl Browser {
         if added {
             write_clock(&tx, &clock)?;
             applied =
-                Applied::from_projection(project::project(&tx, &HashSet::new())?, HashMap::new());
+                Applied::from_projection(project::project(&tx, &HashMap::new())?, HashMap::new());
         }
         tx.commit()?;
         Ok(applied)
@@ -1739,7 +1735,7 @@ impl Browser {
             }
             write_clock(&tx, &clock)?;
         }
-        project::project(&tx, &HashSet::new())?;
+        project::project(&tx, &HashMap::new())?;
         tx.commit()?;
         Ok(())
     }

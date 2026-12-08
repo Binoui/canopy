@@ -166,13 +166,25 @@ thread_local! {
 
 /// Projects the ledger into the tables and validates them. Writes each cycle repair the
 /// structure finds back to the ledger (`out_seq = 0`), so this device publishes it.
-/// `repaired` names the pages whose parent this database wrote and a repair made elsewhere,
-/// merged by the caller, replaced.
-pub(crate) fn project(tx: &Transaction<'_>, repaired: &HashSet<VisitId>) -> Result<ProjectOutcome> {
+/// `own_parents` holds the parents this database wrote that the caller's merge replaced; the
+/// pages where the winner is now that very edge's repair, made elsewhere, were cut here.
+pub(crate) fn project(
+    tx: &Transaction<'_>,
+    own_parents: &HashMap<VisitId, Stamp>,
+) -> Result<ProjectOutcome> {
     let me = places::device_id_on(tx)?;
     let mut snap = load_snapshot(tx)?;
     let mut st = merge::structure(&snap.graph);
-    let mut cut: Vec<TreeId> = repaired.iter().map(|&p| TreeId(p)).collect();
+    let mut cut: Vec<TreeId> = own_parents
+        .iter()
+        .filter(|&(p, edge)| {
+            snap.graph
+                .parent
+                .get(p)
+                .is_some_and(|&(_, winner)| winner == edge.repair())
+        })
+        .map(|(&p, _)| TreeId(p))
+        .collect();
     if !st.cuts.is_empty() {
         for c in &st.cuts {
             let mine: bool = tx.query_row(
