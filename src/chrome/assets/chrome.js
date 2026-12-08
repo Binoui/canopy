@@ -1242,8 +1242,8 @@ function renderPopover() {
         html += '<div class="menu-hint" id="sync-working">Connecting…</div>';
       }
       html += '<div class="segmented" id="sync-mode">'
-        + `<button data-sync-mode="signin" aria-pressed="${mode === 'signin'}">Sign in</button>`
-        + `<button data-sync-mode="signup" aria-pressed="${mode === 'signup'}">Sign up</button>`
+        + `<button id="sync-mode-signin" data-sync-mode="signin" aria-pressed="${mode === 'signin'}">Sign in</button>`
+        + `<button id="sync-mode-signup" data-sync-mode="signup" aria-pressed="${mode === 'signup'}">Sign up</button>`
         + '</div>'
         + `<input class="menu-input" id="sync-server" type="url" placeholder="Server URL (https://…)" value="${esc(S.syncForm.server)}" spellcheck="false" autocomplete="off">`
         + `<input class="menu-input" id="sync-email" type="email" placeholder="Email" value="${esc(S.syncForm.email)}" spellcheck="false" autocomplete="off">`
