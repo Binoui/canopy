@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{params, Connection};
 use url::Url;
@@ -65,6 +65,77 @@ fn hlc_issue_and_observe_are_monotonic() {
     assert_eq!((s4.ms, s4.n, s4.device, s4.cut), (5000, 8, me, false));
     assert_eq!(s4.repair(), Stamp { cut: true, ..s4 });
     assert!(s4 < s4.repair());
+}
+
+#[test]
+fn pages_planted_by_a_command_are_recorded_as_the_owners_own_actions_are() {
+    let mut b = browser();
+    let pass = Pass::for_test();
+    let recorded = |b: &mut Browser| {
+        let batch = b.ledger_take_batch(&pass).unwrap().unwrap();
+        b.ledger_acked(&pass, batch.seq).unwrap();
+        let (.., rows) = decode_outgoing(&batch).unwrap();
+        let address: HashMap<VisitId, String> = rows
+            .iter()
+            .filter_map(|row| match (&row.entity, row.field, &row.value) {
+                (Entity::Page(id), Some(Field::Url), Value::Text(url)) => Some((*id, url.clone())),
+                _ => None,
+            })
+            .collect();
+        let mut rows: Vec<String> = rows
+            .into_iter()
+            .map(|row| {
+                // Ids, times and stamps differ from one action to the next.
+                let entity = match row.entity {
+                    Entity::Page(id) => address[&id].clone(),
+                    Entity::Tree(_) => "tree".into(),
+                    other => panic!("{other:?}"),
+                };
+                let value = match row.value {
+                    Value::Born(_) => "born".into(),
+                    Value::Parent(ParentValue::Root(_)) => "a first page".into(),
+                    Value::Parent(ParentValue::Child(parent)) => address[&parent].clone(),
+                    Value::Time(at) => at.map_or("no time", |_| "a time").into(),
+                    other => format!("{other:?}"),
+                };
+                format!("{entity} {} = {value}", row.raw_field)
+            })
+            .collect();
+        rows.sort();
+        rows
+    };
+    let link = |b: &mut Browser, parent: VisitId, address: &str| {
+        let source = SourceContext {
+            page_url: url("https://a.test/"),
+            citation_url: None,
+            link_text: String::new(),
+            excerpt: String::new(),
+        };
+        b.queue_link(parent, url(address), source).unwrap()
+    };
+    b.add_roots(&[url("https://first.test/")]).unwrap();
+    recorded(&mut b);
+
+    let root = b.add_roots(&[url("https://a.test/")]).unwrap()[0];
+    b.set_later(root, true).unwrap();
+    link(&mut b, root, "https://a.test/1");
+    link(&mut b, root, "https://a.test/2");
+    let by_hand = recorded(&mut b);
+    assert!(by_hand.contains(&"https://a.test/ later = a time".to_owned()));
+    assert!(by_hand.contains(&"https://a.test/1 opened = no time".to_owned()));
+
+    let root = b.plant(None, &[url("https://a.test/")]).unwrap()[0].id;
+    let waiting = [url("https://a.test/1"), url("https://a.test/2")];
+    assert!(b.plant(Some(root), &waiting).unwrap().iter().all(|p| p.new));
+    assert_eq!(recorded(&mut b), by_hand);
+
+    assert!(b
+        .plant(Some(root), &waiting)
+        .unwrap()
+        .iter()
+        .all(|p| !p.new));
+    assert!(b.ledger_take_batch(&pass).unwrap().is_none());
+    b.ledger_check().unwrap();
 }
 
 #[test]
