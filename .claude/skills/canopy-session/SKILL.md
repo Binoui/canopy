@@ -87,6 +87,7 @@ So far, when we wanted to add concurrency to the system, we spawned a new task�
 `read` never loads a page to answer. When it has no text it fails with one sentence that says why:
 
 - `This page is waiting and has not loaded yet.` Canopy loads waiting pages in the background as memory allows. Check `tree` for `loaded` and read again.
+- `This page is kept for later and is not loaded now.` `tree` marks it `waiting` too, but Canopy loads it only when the user opens it. The first page of a tree `open` just made is one.
 - `Canopy kept no text for this page, and the page is not loaded now.` Text is saved only for pages read while Settings → Remember pages is on. The address is still in `tree` and `search`, so fetch it yourself if the task needs it.
 - `Canopy has no page ID.` The id is wrong, or the user deleted the page.
 
@@ -133,7 +134,7 @@ $ canopy session name "$ROOT" Tokio cancellation sources
 01M9BJ4F6CCFTXK0HH2Z7Z942V  Tokio cancellation sources (3 pages, 3 waiting) — open
 ```
 
-- **`open` without `--under`** makes each address a new tree at the end of the tabs. Canopy keeps the tree's first page for later and does not load it until the user selects the tab, so `read` has no text for that page before then. Every call makes new trees, so do not repeat it.
+- **`open` without `--under`** makes each address a new tree at the end of the tabs. Canopy keeps the tree's first page for later and does not load it until the user selects the tab, so `read` has no text for that page before then and says it is kept for later. Every call makes new trees, so do not repeat it.
 - **`open --under PAGE`** adds each address as a waiting page under PAGE, as a middle-clicked link does. When PAGE is in an open tree, Canopy loads the new pages in the background as memory allows. `tree` marks them `loaded`, and `read` then gives their live text. An address that already waits or was read directly under PAGE gives that page back, with `"new": false` in JSON, so repeating the call adds nothing.
 - **`open` prints** one page id per line, in the order of the addresses. A new tree's id is the id of its first page.
 - **`name`** takes a tree id, then the name as every word that follows. A name cannot hold the words `--json`, `-h`, `--help`, `--data-dir`, `--secret-store` or `--device-name`, because Canopy reads those as options wherever they stand. `""` goes back to the name Canopy picks. It prints the tree as the first line of `tree` does.
