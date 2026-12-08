@@ -826,6 +826,39 @@ pub(crate) struct Incoming {
     pub assertions: Vec<Assertion>,
 }
 
+#[allow(dead_code)]
+impl Incoming {
+    pub(crate) fn decode_plain(
+        expected_device: DeviceId,
+        expected_seq: u64,
+        expected_snapshot: bool,
+        body: &[u8],
+    ) -> Result<Self> {
+        let (device, seq, kind, min_reader, assertions) = decode_plain_body(body)?;
+        ensure!(
+            device == expected_device,
+            "Batch plaintext device {device} does not match stream {expected_device}"
+        );
+        ensure!(
+            seq == expected_seq,
+            "Batch plaintext seq {seq} does not match stream seq {expected_seq}"
+        );
+        let snapshot = kind == OutKind::Snapshot;
+        ensure!(
+            snapshot == expected_snapshot,
+            "Batch plaintext kind {:?} does not match envelope kind",
+            kind
+        );
+        Ok(Self {
+            device,
+            seq,
+            snapshot,
+            min_reader,
+            assertions,
+        })
+    }
+}
+
 #[cfg(test)]
 impl Incoming {
     pub(crate) fn from_outgoing(outgoing: &Outgoing) -> Result<Self> {
@@ -1064,11 +1097,11 @@ fn encode_batch_plain(
     Ok(serde_json::to_vec(&plain)?)
 }
 
-#[cfg(test)]
-pub(crate) fn decode_outgoing(
-    outgoing: &Outgoing,
+#[allow(dead_code)]
+pub(crate) fn decode_plain_body(
+    body: &[u8],
 ) -> Result<(DeviceId, u64, OutKind, u32, Vec<Assertion>)> {
-    let v: serde_json::Value = serde_json::from_slice(&outgoing.body)?;
+    let v: serde_json::Value = serde_json::from_slice(body)?;
     let obj = v
         .as_object()
         .context("Expected JSON object in batch plaintext")?;
@@ -1076,7 +1109,6 @@ pub(crate) fn decode_outgoing(
         .get("format")
         .and_then(serde_json::Value::as_u64)
         .context("Missing format")?;
-    ensure!(format == 1, "Unsupported batch format {format}");
     let min_reader = u32::try_from(
         obj.get("min_reader")
             .and_then(serde_json::Value::as_u64)
@@ -1096,6 +1128,10 @@ pub(crate) fn decode_outgoing(
             .and_then(serde_json::Value::as_str)
             .context("Missing kind")?,
     )?;
+    if min_reader > OUR_READER_VERSION {
+        return Ok((device, seq, kind, min_reader, Vec::new()));
+    }
+    ensure!(format == 1, "Unsupported batch format {format}");
     let rows_arr = obj
         .get("rows")
         .and_then(serde_json::Value::as_array)
@@ -1141,6 +1177,13 @@ pub(crate) fn decode_outgoing(
         });
     }
     Ok((device, seq, kind, min_reader, assertions))
+}
+
+#[cfg(test)]
+pub(crate) fn decode_outgoing(
+    outgoing: &Outgoing,
+) -> Result<(DeviceId, u64, OutKind, u32, Vec<Assertion>)> {
+    decode_plain_body(&outgoing.body)
 }
 
 fn read_cursors(conn: &rusqlite::Connection) -> Result<Vec<(DeviceId, u64)>> {
@@ -1271,6 +1314,134 @@ fn merge_assertion(
 impl Browser {
     pub(crate) fn ledger_device_id(&self) -> Result<DeviceId> {
         places::device_id_on(&self.connection)
+    }
+
+    pub(crate) fn ledger_binding_state(&self, _: &Pass) -> Result<BindingState> {
+        let (dev_raw, enrolled, bound_to, next_seq, acked_seq): (
+            String,
+            bool,
+            Option<String>,
+            i64,
+            i64,
+        ) = self.connection.query_row(
+            "SELECT device_id, enrolled, bound_to, next_seq, acked_seq
+             FROM sync_state WHERE singleton = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )?;
+        Ok(BindingState {
+            device_id: dev_raw.parse()?,
+            enrolled,
+            bound_to,
+            next_seq: u64::try_from(next_seq).context("Negative next_seq in sync_state")?,
+            acked_seq: u64::try_from(acked_seq).context("Negative acked_seq in sync_state")?,
+        })
+    }
+
+    pub(crate) fn ledger_check_binding(
+        &self,
+        pass: &Pass,
+        vault: VaultBinding,
+        own: Option<&OwnStream>,
+        digest_mismatch: bool,
+    ) -> Result<Binding> {
+        let state = self.ledger_binding_state(pass)?;
+        if !state.enrolled {
+            return Ok(Binding::Unbound);
+        }
+        match vault {
+            VaultBinding::Present(device) if device != state.device_id => {
+                return Ok(Binding::Reenroll {
+                    rebind: false,
+                    old: state.device_id,
+                });
+            }
+            VaultBinding::Empty => {
+                return Ok(Binding::Reenroll {
+                    rebind: false,
+                    old: state.device_id,
+                });
+            }
+            VaultBinding::Present(_) | VaultBinding::Unavailable => {}
+        }
+        if digest_mismatch || own.is_some_and(|o| o.head >= state.next_seq) {
+            return Ok(Binding::Reenroll {
+                rebind: true,
+                old: state.device_id,
+            });
+        }
+        Ok(Binding::Ok)
+    }
+
+    pub(crate) fn ledger_pending_count(&self, _: &Pass) -> Result<usize> {
+        let rows: i64 = self.connection.query_row(
+            "SELECT (SELECT COUNT(*) FROM sync_ledger WHERE out_seq = 0)
+                  + (SELECT COUNT(*) FROM sync_outbox)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(usize::try_from(rows.max(0)).unwrap_or(0))
+    }
+
+    pub(crate) fn ledger_sync_devices(
+        &mut self,
+        _: &Pass,
+        devices: &[SyncDeviceInfo],
+    ) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut stmt = tx.prepare(
+            "INSERT INTO sync_devices(device_id, name, kind, last_seen, retired)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(device_id) DO UPDATE SET
+               name = excluded.name,
+               kind = excluded.kind,
+               last_seen = excluded.last_seen,
+               retired = excluded.retired",
+        )?;
+        for device in devices {
+            stmt.execute(params![
+                device.id.to_string(),
+                device.name,
+                device.kind.as_str(),
+                device.last_seen_ms,
+                i64::from(device.retired),
+            ])?;
+        }
+        drop(stmt);
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn sync_devices(&self) -> Result<Vec<SyncDeviceInfo>> {
+        let mut stmt = self.connection.prepare(
+            "SELECT device_id, name, kind, last_seen, retired
+             FROM sync_devices
+             ORDER BY COALESCE(last_seen, 0) DESC, name ASC, device_id ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, i64>(4)? != 0,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|(id, name, kind, last_seen_ms, retired)| {
+                Ok(SyncDeviceInfo {
+                    id: id.parse()?,
+                    name,
+                    kind: DeviceKind::parse(&kind)?,
+                    last_seen_ms,
+                    retired,
+                })
+            })
+            .collect()
     }
 
     /// Builds the next batch from pending rows (`out_seq = 0`, at most `BATCH_CAP`), stores it
@@ -1732,12 +1903,33 @@ impl Browser {
         new: DeviceId,
         old_retired: bool,
     ) -> Result<()> {
-        self.ledger_reenroll_at(pass, new, old_retired, super::now_ms()?)
+        self.ledger_reenroll_bound(pass, None, new, old_retired)
+    }
+
+    pub(crate) fn ledger_reenroll_bound(
+        &mut self,
+        pass: &Pass,
+        bound_to: Option<&str>,
+        new: DeviceId,
+        old_retired: bool,
+    ) -> Result<()> {
+        self.ledger_reenroll_at_bound(pass, bound_to, new, old_retired, super::now_ms()?)
     }
 
     pub(crate) fn ledger_reenroll_at(
         &mut self,
+        pass: &Pass,
+        new: DeviceId,
+        old_retired: bool,
+        wall_ms: i64,
+    ) -> Result<()> {
+        self.ledger_reenroll_at_bound(pass, None, new, old_retired, wall_ms)
+    }
+
+    fn ledger_reenroll_at_bound(
+        &mut self,
         _: &Pass,
+        bound_to: Option<&str>,
         new: DeviceId,
         old_retired: bool,
         wall_ms: i64,
@@ -1760,8 +1952,13 @@ impl Browser {
             [&old_raw],
         )?;
         tx.execute(
-            "UPDATE sync_state SET device_id = ?1, next_seq = 1, acked_seq = 0 WHERE singleton = 1",
-            [new.to_string()],
+            "UPDATE sync_state
+             SET device_id = ?1,
+                 bound_to = COALESCE(?2, bound_to),
+                 next_seq = 1,
+                 acked_seq = 0
+             WHERE singleton = 1",
+            params![new.to_string(), bound_to],
         )?;
         tx.execute("UPDATE sync_ledger SET out_seq = 0 WHERE out_seq > 0", [])?;
         tx.execute("DELETE FROM sync_outbox", [])?;

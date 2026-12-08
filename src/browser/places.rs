@@ -140,6 +140,13 @@ impl Place {
     pub fn pinned(self) -> bool {
         matches!(self, Self::Tab { pinned: true })
     }
+    pub fn open_elsewhere(self) -> Option<DeviceId> {
+        match self {
+            Self::Elsewhere { device } => Some(device),
+            Self::Shelf { open_on, .. } => open_on,
+            _ => None,
+        }
+    }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Spot {

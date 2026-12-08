@@ -262,6 +262,9 @@ impl ForestProjection {
     pub fn tabs(&self) -> &[TreeSummary] {
         &self.trees[..self.open]
     }
+    pub fn elsewhere(&self) -> &[TreeSummary] {
+        &self.trees[self.shelf..self.elsewhere]
+    }
     pub fn history(&self) -> &[TreeSummary] {
         &self.trees[self.elsewhere..]
     }
