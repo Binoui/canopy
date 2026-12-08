@@ -91,6 +91,7 @@ impl TestServer {
                     },
                 },
                 limits: Default::default(),
+                trusted_proxies: Vec::new(),
             },
         );
         config.server_hash = ServerHashParams {
@@ -3307,4 +3308,75 @@ fn streams_poll_pages_devices_digests_and_items_and_returns_immediately_on_own_d
 
     let _ = shutdown_tx.send(());
     handle.join().unwrap();
+}
+
+#[test]
+fn trusted_proxy_xff_handling_and_spoof_rejection() {
+    let untrusted = TestServer::start(|cfg, _| {
+        cfg.rate_limit.prelogin_per_ip = RateLimitRule {
+            capacity: 1,
+            window_secs: 60,
+        };
+    });
+    let agent = http_agent();
+    let r1 = agent
+        .post(&untrusted.url("/v1/prelogin"))
+        .header("x-forwarded-for", "203.0.113.1")
+        .send_json(&Prelogin {
+            email: "u1@example.com".to_owned(),
+        })
+        .unwrap();
+    assert_eq!(r1.status().as_u16(), 200);
+    let r2 = agent
+        .post(&untrusted.url("/v1/prelogin"))
+        .header("x-forwarded-for", "203.0.113.2")
+        .send_json(&Prelogin {
+            email: "u2@example.com".to_owned(),
+        })
+        .unwrap();
+    assert_eq!(
+        r2.status().as_u16(),
+        429,
+        "untrusted peer must ignore X-Forwarded-For"
+    );
+
+    let trusted = TestServer::start(|cfg, _| {
+        cfg.trusted_proxies = vec![IpAddr::V4(Ipv4Addr::LOCALHOST)];
+        cfg.rate_limit.prelogin_per_ip = RateLimitRule {
+            capacity: 1,
+            window_secs: 60,
+        };
+    });
+    let t1 = agent
+        .post(&trusted.url("/v1/prelogin"))
+        .header("x-forwarded-for", "198.51.100.1, 203.0.113.10")
+        .send_json(&Prelogin {
+            email: "t1@example.com".to_owned(),
+        })
+        .unwrap();
+    assert_eq!(t1.status().as_u16(), 200);
+    let t2 = agent
+        .post(&trusted.url("/v1/prelogin"))
+        .header("x-forwarded-for", "198.51.100.2, 203.0.113.10")
+        .send_json(&Prelogin {
+            email: "t2@example.com".to_owned(),
+        })
+        .unwrap();
+    assert_eq!(
+        t2.status().as_u16(),
+        429,
+        "rightmost non-trusted XFF IP must be used so client cannot spoof left entries"
+    );
+    let t3 = agent
+        .post(&trusted.url("/v1/prelogin"))
+        .header("x-forwarded-for", "203.0.113.11")
+        .send_json(&Prelogin {
+            email: "t3@example.com".to_owned(),
+        })
+        .unwrap();
+    assert_eq!(
+        t3.status().as_u16(),
+        200,
+        "distinct client IP behind trusted proxy gets its own bucket"
+    );
 }

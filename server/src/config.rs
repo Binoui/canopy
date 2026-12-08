@@ -146,6 +146,8 @@ pub struct ConfigFile {
     pub rate_limit: RateLimitConfig,
     #[serde(default)]
     pub limits: LimitsConfig,
+    #[serde(default)]
+    pub trusted_proxies: Vec<IpAddr>,
 }
 
 impl Default for ConfigFile {
@@ -158,6 +160,7 @@ impl Default for ConfigFile {
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             rate_limit: RateLimitConfig::default(),
             limits: LimitsConfig::default(),
+            trusted_proxies: Vec::new(),
         }
     }
 }
@@ -225,6 +228,7 @@ pub struct Config {
     pub max_body_bytes: u64,
     pub rate_limit: RateLimitConfig,
     pub limits: LimitsConfig,
+    pub trusted_proxies: Vec<IpAddr>,
     pub server_hash: ServerHashParams,
 }
 
@@ -244,6 +248,7 @@ impl Config {
             max_body_bytes: file.max_body_bytes,
             rate_limit: file.rate_limit,
             limits: file.limits,
+            trusted_proxies: file.trusted_proxies,
             server_hash: ServerHashParams::default(),
         }
     }

@@ -37,9 +37,9 @@ $BIN init --data-dir "$DATA_DIR" --listen 127.0.0.1:8787 --public-url http://127
 $BIN serve --data-dir "$DATA_DIR"
 ```
 
-The default registration mode is `invite`. Pass `--signup open` to `init` or set `signup = "open"` in `config.toml` for open registration, or `signup = "closed"` to block new accounts.
+The default registration mode is `invite`. Pass `--signup open` to `init` or set `signup = "open"` in `config.toml` for open registration, or `signup = "closed"` to block new accounts. In `open` mode, `POST /v1/accounts` returns `409 Conflict` when an email is already registered (matching Firefox Accounts and most services); both `prelogin` and sign-up are rate-limited per IP and per email, and email-confirmed enrollment is deferred to a later PR.
 
-Place a reverse proxy such as `tailscale serve` or Caddy in front of `127.0.0.1:8787` to terminate TLS in production.
+Place a reverse proxy such as `tailscale serve` or Caddy in front of `127.0.0.1:8787` to terminate TLS in production. When running behind a reverse proxy, list the proxy's peer address in `trusted_proxies` in `config.toml` (for example `trusted_proxies = ["127.0.0.1", "::1"]`) so per-IP rate limits use the client address from `X-Forwarded-For` instead of grouping every user under the proxy's address. Requests from peers not in `trusted_proxies` ignore `X-Forwarded-For`.
 
 ## Admin commands
 

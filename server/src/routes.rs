@@ -246,11 +246,32 @@ impl AppState {
 
 pub struct ClientIp(pub IpAddr);
 
-impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
+fn extract_forwarded_ip(headers: &HeaderMap, trusted: &[IpAddr]) -> Option<IpAddr> {
+    let mut candidates = Vec::new();
+    for value in headers.get_all("x-forwarded-for") {
+        let Ok(raw) = value.to_str() else {
+            continue;
+        };
+        for part in raw.split(',') {
+            if let Ok(ip) = part.trim().parse::<IpAddr>() {
+                candidates.push(ip);
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .rev()
+        .find(|ip| !trusted.contains(ip))
+}
+
+impl FromRequestParts<AppState> for ClientIp {
     type Rejection = ApiError;
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        let ip = parts
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let peer_ip = parts
             .extensions
             .get::<ConnectInfo<crate::PeerAddr>>()
             .map(|ConnectInfo(crate::PeerAddr(addr))| addr.ip())
@@ -261,6 +282,12 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
                     .map(|ConnectInfo(addr)| addr.ip())
             })
             .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+
+        let ip = if state.config.trusted_proxies.contains(&peer_ip) {
+            extract_forwarded_ip(&parts.headers, &state.config.trusted_proxies).unwrap_or(peer_ip)
+        } else {
+            peer_ip
+        };
         Ok(Self(ip))
     }
 }
