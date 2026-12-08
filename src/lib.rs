@@ -1,6 +1,7 @@
 pub mod address;
 pub mod browser;
 pub mod budget;
+pub mod days;
 pub mod download;
 pub mod forest;
 pub mod instance;

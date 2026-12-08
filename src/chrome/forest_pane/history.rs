@@ -201,7 +201,7 @@ impl State {
                     let trees: Vec<_> = index
                         .history
                         .iter()
-                        .filter(|e| e.at.date == day)
+                        .filter(|e| e.at.date() == day)
                         .map(|e| e.tree)
                         .collect();
                     if !trees.is_empty() {
@@ -256,18 +256,19 @@ impl State {
             self.unfolded = None;
         }
         let today = calendar.now();
-        let mut days = BTreeMap::<&str, usize>::new();
+        let mut days = BTreeMap::<String, usize>::new();
         for e in &rows {
-            *days.entry(&e.at.date).or_default() += 1;
+            *days.entry(e.at.date()).or_default() += 1;
         }
         let key = self.query.trim().to_lowercase();
         let mut items = Vec::new();
-        for run in shown.chunk_by(|a, b| a.at.date == b.at.date) {
+        for run in shown.chunk_by(|a, b| a.at.date() == b.at.date()) {
             let e = run[0];
+            let date = e.at.date();
             let label = e.at.label(&today);
-            let count = days[e.at.date.as_str()];
-            items.push(json!({"kind":"day", "key":format!("day-{}",e.at.date), "label":label, "count":plural(count,"tree"),
-                "delete":(key.is_empty() && self.site.is_none()).then(||json!({"day":e.at.date,"label":"Delete day","name":format!("Delete {} of {label}",plural(count,"tree"))}))}));
+            let count = days[date.as_str()];
+            items.push(json!({"kind":"day", "key":format!("day-{date}"), "label":label, "count":plural(count,"tree"),
+                "delete":(key.is_empty() && self.site.is_none()).then(||json!({"day":date,"label":"Delete day","name":format!("Delete {} of {label}",plural(count,"tree"))}))}));
             for e in run {
                 let tree = forest.tree(e.tree).unwrap();
                 let facts = &index.facts[&e.tree];
@@ -278,7 +279,7 @@ impl State {
                     index.page_hit(e.tree, &key, forest),
                     &key,
                 );
-                items.push(json!({"kind":"row","key":format!("row-{}",e.tree.root()),"id":e.tree.root().to_string(),"time":e.at.clock,
+                items.push(json!({"kind":"row","key":format!("row-{}",e.tree.root()),"id":e.tree.root().to_string(),"time":e.at.clock(),
                     "title":tree.title,"titleRuns":segments(&tree.title,&key),"trail":trail,"more":more,
                     "mini":tree_card::mini_value(forest,&miniature::miniature(forest,tree,Fit::ROW)),
                     "meta":format!("{} · {}",tree_card::sites_line(&facts.sites,3),plural(tree.page_count,"page")),

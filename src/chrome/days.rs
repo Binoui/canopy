@@ -1,133 +1,45 @@
 use glib::DateTime;
 
+pub(super) use crate::days::Civil;
+
 pub(super) trait Calendar {
     fn now(&self) -> Civil;
     fn civil(&self, ms: i64) -> Civil;
 }
+
+struct GlibZone;
+
+impl crate::days::Zone for GlibZone {
+    fn offset_seconds(&self, utc_ms: i64) -> i32 {
+        DateTime::from_unix_local(utc_ms.div_euclid(1000))
+            .map(|t| t.utc_offset().as_seconds() as i32)
+            .unwrap_or(0)
+    }
+}
+
 pub(super) struct LocalCalendar;
+
 impl Calendar for LocalCalendar {
     fn now(&self) -> Civil {
-        civil(DateTime::now_local().unwrap())
+        Civil::at(crate::days::now_ms(), &GlibZone)
     }
     fn civil(&self, ms: i64) -> Civil {
-        civil(
-            DateTime::from_unix_local(ms.div_euclid(1000))
-                .unwrap_or_else(|_| DateTime::from_unix_utc(0).unwrap()),
-        )
+        Civil::at(ms, &GlibZone)
     }
 }
-// The chrome is in English. GLib's own names follow LC_TIME once GTK has set the locale.
-const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
+
+#[cfg(test)]
 fn civil(t: DateTime) -> Civil {
-    Civil {
-        date: format!("{:04}-{:02}-{:02}", t.year(), t.month(), t.day_of_month()),
-        ordinal: DateTime::from_utc(t.year(), t.month(), t.day_of_month(), 12, 0, 0.)
-            .unwrap()
-            .to_unix()
-            .div_euclid(86400),
-        weekday: t.day_of_week(),
-        month: t.month(),
-        year: t.year(),
-        day: t.day_of_month(),
-        clock: format!("{:02}:{:02}", t.hour(), t.minute()),
-    }
+    Civil::from_parts(
+        t.year(),
+        t.month() as u8,
+        t.day_of_month() as u8,
+        t.hour() as u8,
+        t.minute() as u8,
+    )
+    .unwrap()
 }
-#[derive(Clone, Debug)]
-pub(super) struct Civil {
-    pub date: String,
-    ordinal: i64,
-    weekday: i32,
-    month: i32,
-    year: i32,
-    day: i32,
-    pub clock: String,
-}
-impl Civil {
-    pub fn label(&self, today: &Self) -> String {
-        if self.date >= today.date {
-            return "Today".into();
-        }
-        if self.ordinal == today.ordinal - 1 {
-            return "Yesterday".into();
-        }
-        format!(
-            "{} {}",
-            WEEKDAYS[(self.weekday - 1) as usize],
-            self.short_date(today)
-        )
-    }
-    fn short_date(&self, today: &Self) -> String {
-        let month = MONTHS[(self.month - 1) as usize];
-        if self.year == today.year {
-            format!("{} {month}", self.day)
-        } else {
-            format!("{} {month} {}", self.day, self.year)
-        }
-    }
-    pub fn timeline(&self, today: &Self) -> (String, String) {
-        let (bucket, heading) = self.bucket(today);
-        let when = match bucket.as_str() {
-            "today" | "yesterday" => self.clock.clone(),
-            _ => self.short_date(today),
-        };
-        (heading, when)
-    }
-    pub fn bucket(&self, today: &Self) -> (String, String) {
-        let monday = today.ordinal - i64::from(today.weekday - 1);
-        let (key, label) = if self.ordinal >= today.ordinal {
-            ("today", "Today")
-        } else if self.ordinal == today.ordinal - 1 {
-            ("yesterday", "Yesterday")
-        } else if self.ordinal >= monday {
-            ("week", "Earlier this week")
-        } else if self.ordinal >= monday - 7 {
-            ("last-week", "Last week")
-        } else {
-            const MONTHS: [&str; 12] = [
-                "January",
-                "February",
-                "March",
-                "April",
-                "May",
-                "June",
-                "July",
-                "August",
-                "September",
-                "October",
-                "November",
-                "December",
-            ];
-            return (
-                format!("month-{:04}-{:02}", self.year, self.month),
-                format!(
-                    "{}{}",
-                    MONTHS[(self.month - 1) as usize],
-                    if self.year == today.year {
-                        String::new()
-                    } else {
-                        format!(" {}", self.year)
-                    }
-                ),
-            );
-        };
-        (key.into(), label.into())
-    }
-    pub fn when(&self, today: &Self) -> String {
-        let label = self.label(today);
-        format!(
-            "{} at {}",
-            if ["Today", "Yesterday"].contains(&label.as_str()) {
-                label.to_lowercase()
-            } else {
-                label
-            },
-            self.clock
-        )
-    }
-}
+
 #[cfg(test)]
 mod tests {
     use super::*;
