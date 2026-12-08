@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# Builds, installs and inspects Canopy for Android on one emulator or phone. See ../SKILL.md.
+set -euo pipefail
+
+SKILL=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+REPO=$(git -C "$SKILL" rev-parse --show-toplevel)
+STATE="$REPO/.cache/verify-android"
+POINTER="$STATE/current"
+PKG=dev.canopy.debug
+DEFAULT_AVD=Pixel_8_API_36
+MAX_MINUTES=25
+
+[ -x "$HOME/.local/share/android-build/jdk-21/bin/java" ] && export JAVA_HOME="$HOME/.local/share/android-build/jdk-21"
+export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
+export ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/29.0.14206865}
+ADB="$ANDROID_HOME/platform-tools/adb"
+
+die() { echo "canopy-android-verify: $*" >&2; exit 1; }
+
+load() {
+  [ -f "$POINTER" ] || die "no target. Pick one with: canopy-android-verify target [AVD|SERIAL]"
+  # shellcheck disable=SC1090
+  . "$POINTER"
+}
+
+dev() { "$ADB" -s "$SERIAL" "$@"; }
+
+apk() {
+  case ${1:-debug} in
+    debug) echo "$REPO/android/app/build/outputs/apk/debug/app-debug.apk" ;;
+    release) echo "$REPO/android/app/build/outputs/apk/release/app-release.apk" ;;
+  esac
+}
+
+avd_name() { "$ADB" -s "$1" emu avd name 2>/dev/null | head -n 1 | tr -d '\r'; }
+
+emulator_minutes() {
+  local pid
+  pid=$(pgrep -f -- "^[^ ]*qemu-system[^ ]* .*-port ${SERIAL#emulator-}( |$)" | head -n 1 || true)
+  [ -n "$pid" ] && echo $(($(ps -o etimes= -p "$pid") / 60))
+}
+
+cmd_target() {
+  local want=${1:-$DEFAULT_AVD} serial="" s
+  for s in $("$ADB" devices | awk 'NR > 1 && $2 == "device" { print $1 }'); do
+    if [ "$s" = "$want" ]; then serial=$s; break; fi
+    case $s in emulator-*) [ "$(avd_name "$s")" = "$want" ] && { serial=$s; break; } ;; esac
+  done
+  [ -n "$serial" ] || die "no online device or running emulator named $want. Boot it with device_open (SKILL.md, Boot), then rerun"
+  local id physical=1
+  id=$(date +%Y%m%d-%H%M%S)
+  case $serial in emulator-*) physical=0 ;; esac
+  mkdir -p "$STATE/$id"
+  printf 'SERIAL=%q\nNAME=%q\nPHYSICAL=%s\nEVIDENCE=%q\n' "$serial" "$want" "$physical" "$STATE/$id" >"$POINTER"
+  echo "target $want on $serial, evidence in $STATE/$id"
+}
+
+cmd_wait() {
+  load
+  local deadline=$((SECONDS + 240))
+  until [ "$(dev shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do
+    [ $SECONDS -lt $deadline ] || die "$SERIAL did not finish booting in 240 s"
+    sleep 2
+  done
+  echo "$SERIAL booted"
+}
+
+cmd_build() {
+  local variant=debug task=assembleDebug
+  [ "${1:-}" = --release ] && { variant=release; task=assembleRelease; }
+  CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$HOME/.cache/canopy-android/$(basename "$REPO")} \
+    "$REPO/android/gradlew" -q -p "$REPO/android" ":app:$task"
+  apk "$variant"
+}
+
+cmd_install() {
+  load
+  local fresh=0 variant=debug pkg=$PKG out
+  for a in "$@"; do
+    case $a in
+      --fresh) fresh=1 ;;
+      --release) variant=release; pkg=dev.canopy ;;
+      *) die "install: unknown option $a" ;;
+    esac
+  done
+  [ "$variant" = release ] && [ "$PHYSICAL" = 1 ] && die "dev.canopy on $NAME holds the owner's own trees. Install the debug build there"
+  [ -f "$(apk "$variant")" ] || die "no $variant APK. Run: canopy-android-verify build$([ "$variant" = release ] && echo " --release")"
+  [ "$fresh" = 1 ] && dev uninstall "$pkg" >/dev/null 2>&1 || true
+  out=$(dev install -r "$(apk "$variant")" 2>&1) || {
+    echo "$out" >&2
+    case $out in *UPDATE_INCOMPATIBLE*) die "the installed $pkg has another signing key. Rerun with --fresh (wipes its test data)" ;; esac
+    die "install failed"
+  }
+  echo "installed $pkg on $NAME"
+}
+
+cmd_db() {
+  load
+  local sql=${1:?usage: canopy-android-verify db SQL [NAME]} name=${2:-} tmp f
+  tmp=$(mktemp -d "$STATE/db.XXXXXX")
+  for f in $(dev shell run-as "$PKG" ls files 2>/dev/null | tr -d '\r' | grep -E '^forest\.sqlite3(-wal|-shm)?$'); do
+    dev exec-out run-as "$PKG" cat "files/$f" >"$tmp/$f"
+  done
+  [ -f "$tmp/forest.sqlite3" ] || { rm -rf "$tmp"; die "$PKG on $NAME has no forest.sqlite3 yet. Open the app once"; }
+  if [ -n "$name" ]; then
+    sqlite3 -header -column "$tmp/forest.sqlite3" "$sql" | tee "$EVIDENCE/$name.txt"
+  else
+    sqlite3 -header -column "$tmp/forest.sqlite3" "$sql"
+  fi
+  rm -rf "$tmp"
+}
+
+cmd_log() {
+  load
+  [ "${1:-}" = --clear ] && { dev logcat -c; echo "logcat cleared"; return; }
+  local lines=${1:-40} name=${2:-}
+  dev logcat -d -v time -s CanopyDriver:D CanopyPictures:W AndroidRuntime:E | tail -n "$lines" |
+    if [ -n "$name" ]; then tee "$EVIDENCE/$name.log"; else cat; fi
+}
+
+cmd_fixture() {
+  load
+  [ -n "${FIXTURE_PORT:-}" ] && kill -0 "${FIXTURE_PID:-0}" 2>/dev/null && { echo "fixture already on port $FIXTURE_PORT"; return; }
+  python3 -I "$REPO/.claude/skills/verify-canopy/fixtures/server.py" 0 >"$EVIDENCE/fixture.out" 2>"$EVIDENCE/fixture.log" &
+  local pid=$! deadline=$((SECONDS + 10)) port
+  until [ -s "$EVIDENCE/fixture.out" ]; do
+    [ $SECONDS -lt $deadline ] || die "the fixture server did not start"
+    sleep 0.2
+  done
+  port=$(head -n 1 "$EVIDENCE/fixture.out")
+  dev reverse "tcp:$port" "tcp:$port" >/dev/null
+  printf 'FIXTURE_PID=%s\nFIXTURE_PORT=%s\n' "$pid" "$port" >>"$POINTER"
+  echo "fixture on port $port, reversed to $NAME. First page: $(FIXTURE_PORT=$port cmd_url Home)"
+}
+
+cmd_url() {
+  [ -n "${FIXTURE_PORT:-}" ] || load
+  [ -n "${FIXTURE_PORT:-}" ] || die "no fixture. Start it with: canopy-android-verify fixture"
+  local title=${*:-Home}
+  echo "http://${CANOPY_HOST:-wiki}.localhost:$FIXTURE_PORT/p/${title// /_}"
+}
+
+check() {
+  if eval "$2" >/dev/null 2>&1; then echo "ok    $1"; else echo "FAIL  $1"; fi
+}
+
+cmd_doctor() {
+  load
+  local minutes local_sum device_sum path
+  check "$SERIAL is online" '[ "$(dev get-state 2>/dev/null)" = device ]'
+  if [ "$PHYSICAL" = 0 ]; then
+    check "$SERIAL runs AVD $NAME" '[ "$(avd_name "$SERIAL")" = "$NAME" ]'
+    minutes=$(emulator_minutes)
+    check "emulator up ${minutes:-?} min, limit $MAX_MINUTES" '[ -n "$minutes" ] && [ "$minutes" -lt $MAX_MINUTES ]'
+  fi
+  check "boot completed" '[ "$(dev shell getprop sys.boot_completed | tr -d "\r")" = 1 ]'
+  path=$(dev shell pm path "$PKG" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -n 1)
+  check "$PKG is installed" '[ -n "$path" ]'
+  if [ -n "$path" ] && [ -f "$(apk debug)" ]; then
+    local_sum=$(sha256sum "$(apk debug)" | cut -c1-64)
+    device_sum=$(dev shell sha256sum "$path" | cut -c1-64)
+    check "installed $PKG is the checkout's debug APK" '[ "$local_sum" = "$device_sum" ]'
+    check "debug APK is newer than the last commit" \
+      '[ "$(stat -c %Y "$(apk debug)")" -ge "$(git -C "$REPO" log -1 --format=%ct)" ]'
+  fi
+  [ -n "${FIXTURE_PORT:-}" ] && check "fixture answers on port $FIXTURE_PORT" \
+    'kill -0 "$FIXTURE_PID" && curl -sf -o /dev/null "http://127.0.0.1:$FIXTURE_PORT/p/doctor"'
+  echo "info  WebView $(dev shell dumpsys package com.google.android.webview | sed -n 's/^ *versionName=//p' | head -n 1 | tr -d '\r'), Android $(dev shell getprop ro.build.version.release | tr -d '\r')"
+}
+
+cmd_cleanup() {
+  load
+  if [ -n "${FIXTURE_PID:-}" ]; then
+    kill "$FIXTURE_PID" 2>/dev/null || true
+    dev reverse --remove "tcp:$FIXTURE_PORT" >/dev/null 2>&1 || true
+  fi
+  dev logcat -d -v time -s CanopyDriver:D CanopyPictures:W AndroidRuntime:E >"$EVIDENCE/logcat.txt" 2>/dev/null || true
+  "$REPO/android/gradlew" -q -p "$REPO/android" --stop >/dev/null 2>&1 || true
+  rm -f "$POINTER"
+  echo "cleaned up. Evidence stays in $EVIDENCE"
+  [ "$PHYSICAL" = 0 ] && echo "now shut the emulator down: device_close with deviceId $SERIAL and shutdown true"
+  return 0
+}
+
+cmd=${1:-}
+shift || true
+case $cmd in
+  target | wait | build | install | db | log | fixture | url | doctor | cleanup) "cmd_$cmd" "$@" ;;
+  *) die "usage: canopy-android-verify target|wait|build|install|db|log|fixture|url|doctor|cleanup" ;;
+esac
