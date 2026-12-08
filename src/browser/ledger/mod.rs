@@ -1573,7 +1573,8 @@ impl Browser {
 
     /// The server's device listing says these devices left the account: writes `retired =
     /// true` for each one not marked yet and reprojects, so their trees lose their holder.
-    pub(crate) fn ledger_retired(&mut self, pass: &Pass, devices: &[DeviceId]) -> Result<()> {
+    /// Returns what that changed, for the store owner, as an apply does.
+    pub(crate) fn ledger_retired(&mut self, pass: &Pass, devices: &[DeviceId]) -> Result<Applied> {
         self.ledger_retired_at(pass, devices, super::now_ms()?)
     }
 
@@ -1582,7 +1583,7 @@ impl Browser {
         _: &Pass,
         devices: &[DeviceId],
         wall_ms: i64,
-    ) -> Result<()> {
+    ) -> Result<Applied> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1601,12 +1602,14 @@ impl Browser {
                 added = true;
             }
         }
+        let mut applied = Applied::default();
         if added {
             write_clock(&tx, &clock)?;
-            project::project(&tx, &HashSet::new())?;
+            applied =
+                Applied::from_projection(project::project(&tx, &HashSet::new())?, HashMap::new());
         }
         tx.commit()?;
-        Ok(())
+        Ok(applied)
     }
 
     /// First enrollment. The provisional id never left this database, so it becomes the

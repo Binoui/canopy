@@ -1268,3 +1268,19 @@ fn received_repair_of_own_move_notifies() {
     full_exchange(&mut [&mut a, &mut b, &mut c]);
     assert_converged(&[&a, &b, &c]);
 }
+
+/// The server retires A with no new stream items. B's copy of A's tree goes from A's group to
+/// History, and the poll says the forest changed.
+#[test]
+fn retirement_only_poll_changes_the_forest() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let root = a.commit_root("https://root.example/", "Root");
+    a.push();
+    b.pull();
+    assert_eq!(b.tree(root).unwrap().place, "elsewhere");
+    sim.retire(a.id());
+    let received = b.pull();
+    assert_eq!(b.tree(root).unwrap().place, "history");
+    assert!(received.forest_changed);
+    assert!(!b.pull().forest_changed, "once");
+}

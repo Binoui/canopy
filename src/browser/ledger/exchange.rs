@@ -867,7 +867,8 @@ impl Device {
         self.enroll();
         let wall = self.tick();
         let retired: Vec<DeviceId> = self.sim.server(|s| s.retired.iter().copied().collect());
-        self.b
+        let retirement = self
+            .b
             .ledger_retired_at(&Pass::for_test(), &retired, wall)
             .unwrap();
         let me = self.id();
@@ -903,7 +904,12 @@ impl Device {
                 queues.remove(&d);
             }
         }
-        self.apply(delivery)
+        let mut applied = self.apply(delivery);
+        applied.removed.extend(retirement.removed);
+        applied.left_here.extend(retirement.left_here);
+        applied.cut.extend(retirement.cut);
+        applied.forest_changed |= retirement.forest_changed;
+        applied
     }
 
     pub(crate) fn apply(&mut self, items: Vec<Outgoing>) -> Applied {
