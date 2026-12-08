@@ -6,6 +6,7 @@ pub(crate) use places::Spot;
 pub use places::{DeleteId, Deleted, DeviceId, Move, Place, Slot};
 mod bookmarks;
 mod history;
+pub(crate) mod ledger;
 mod moves;
 mod page_scale;
 pub mod policy;

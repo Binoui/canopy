@@ -647,8 +647,11 @@ pub(super) fn migrate_19(tx: &Transaction) -> Result<()> {
              next_seq     INTEGER NOT NULL DEFAULT 1,
              acked_seq    INTEGER NOT NULL DEFAULT 0,
              CHECK (enrolled = 0 OR bound_to IS NOT NULL)
-         );
-         CREATE TABLE tree_state_next (
+         );",
+    )?;
+    tx.execute_batch(super::ledger::SCHEMA_19_TABLES)?;
+    tx.execute_batch(
+        "CREATE TABLE tree_state_next (
              root_id       TEXT PRIMARY KEY NOT NULL REFERENCES visits(id),
              life          TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
              last_visit_id TEXT NOT NULL REFERENCES visits(id),
@@ -754,6 +757,8 @@ pub(super) fn migrate_19(tx: &Transaction) -> Result<()> {
          CREATE INDEX visit_events_at    ON visit_events(at, uid);
          CREATE INDEX visit_events_mine  ON visit_events(id) WHERE device IS NULL;",
     )?;
+    super::ledger::seed(tx)?;
+    super::ledger::install_triggers(tx)?;
     anyhow::ensure!(
         !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
         "Foreign key violation during forest upgrade."
@@ -1285,6 +1290,7 @@ impl Browser {
 }
 #[cfg(test)]
 pub(super) fn legacy_18(c: &rusqlite::Connection) {
+    super::ledger::drop_for_legacy_18(c).unwrap();
     c.execute_batch(
         "DROP TRIGGER tree_state_validate_INSERT; DROP TRIGGER tree_state_validate_UPDATE;
          ALTER TABLE tree_state RENAME TO places_19;
@@ -1605,6 +1611,18 @@ mod tests {
         names
             .into_iter()
             .map(|name| {
+                if name == "sync_ledger" {
+                    let mut stmt = tx
+                        .prepare("SELECT * FROM sync_ledger ORDER BY entity, field")
+                        .unwrap();
+                    let cols = stmt.column_count();
+                    let values = stmt
+                        .query_map([], |r| (0..cols).map(|i| r.get(i)).collect())
+                        .unwrap()
+                        .collect::<rusqlite::Result<Vec<Vec<rusqlite::types::Value>>>>()
+                        .unwrap();
+                    return (name, values);
+                }
                 let mut rows = Rows::read(&tx, &name, "1").unwrap();
                 if normalize {
                     let integer =
@@ -2396,19 +2414,58 @@ mod tests {
         };
         assert_eq!(shelf_order(&b), t);
 
+        let shelf_keys = |b: &Browser| -> Vec<(String, Option<String>)> {
+            let mut stmt = b
+                .connection
+                .prepare("SELECT root_id, shelf_key FROM tree_state ORDER BY root_id")
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+
+        let keys_before = shelf_keys(&b);
         let before = b.connection.total_changes();
         b.place_tree(t[3], Move::Shelf(Slot::First)).unwrap();
-        assert_eq!(b.connection.total_changes() - before, 1);
+        // One tree_state row updated plus one sync_state clock step and one sync_ledger upsert.
+        assert_eq!(b.connection.total_changes() - before, 3);
+        assert_eq!(
+            keys_before
+                .iter()
+                .zip(shelf_keys(&b).iter())
+                .filter(|(a, b)| a != b)
+                .count(),
+            1
+        );
         assert_eq!(shelf_order(&b), vec![t[3], t[0], t[1], t[2], t[4]]);
 
+        let keys_before = shelf_keys(&b);
         let before = b.connection.total_changes();
         b.place_tree(t[4], Move::Shelf(Slot::Before(t[1]))).unwrap();
-        assert_eq!(b.connection.total_changes() - before, 1);
+        assert_eq!(b.connection.total_changes() - before, 3);
+        assert_eq!(
+            keys_before
+                .iter()
+                .zip(shelf_keys(&b).iter())
+                .filter(|(a, b)| a != b)
+                .count(),
+            1
+        );
         assert_eq!(shelf_order(&b), vec![t[3], t[0], t[4], t[1], t[2]]);
 
+        let keys_before = shelf_keys(&b);
         let before = b.connection.total_changes();
         b.place_tree(t[3], Move::Shelf(Slot::End)).unwrap();
-        assert_eq!(b.connection.total_changes() - before, 1);
+        assert_eq!(b.connection.total_changes() - before, 3);
+        assert_eq!(
+            keys_before
+                .iter()
+                .zip(shelf_keys(&b).iter())
+                .filter(|(a, b)| a != b)
+                .count(),
+            1
+        );
         assert_eq!(shelf_order(&b), vec![t[0], t[4], t[1], t[2], t[3]]);
     }
     #[test]
