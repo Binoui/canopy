@@ -6,7 +6,7 @@
 //! app action that cannot be parsed is an input error. No tree rule lives here.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -268,9 +268,17 @@ pub enum BrowserInput {
         url: String,
         text: String,
     },
+    OfferImage {
+        from: DocumentKey,
+        src: String,
+    },
     ChooseLink {
         offer: u64,
         choice: LinkChoice,
+    },
+    Saved {
+        page: PageId,
+        file: SavedFile,
     },
     Observe {
         view: ViewKey,
@@ -415,6 +423,7 @@ pub enum Operation {
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
 pub enum ChromeEffect {
     LinkSheet { offer: LinkOffer },
+    ImageSheet { offer: ImageOffer },
     Undoable { undo: Undo },
     Actions { sheet: ActionSheet },
     Reading { page: PageId },
@@ -428,6 +437,20 @@ pub struct LinkOffer {
     pub id: u64,
     pub url: String,
     pub text: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct ImageOffer {
+    pub id: u64,
+    pub page: PageId,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct SavedFile {
+    pub path: String,
+    pub size: u64,
+    pub source: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
@@ -628,10 +651,32 @@ impl BrowserInput {
                 };
                 views::Input::OfferLink { from, url, text }
             }
+            Self::OfferImage { from, src } => {
+                let from = from.parse()?;
+                let Some(src) = web(&src) else {
+                    return Ok(None);
+                };
+                views::Input::OfferImage { from, src }
+            }
             Self::ChooseLink { offer, choice } => views::Input::ChooseLink {
                 offer,
                 choice: choice.into(),
             },
+            Self::Saved { page, file } => {
+                let page = page.parse()?;
+                let path = file.path.trim();
+                if path.is_empty() || path.contains('\0') {
+                    return Err(input_error("saved file path", &file.path));
+                }
+                views::Input::Saved {
+                    page,
+                    file: views::SavedFile {
+                        path: PathBuf::from(path),
+                        size: file.size,
+                        source: file.source.and_then(|s| Url::parse(&s).ok()),
+                    },
+                }
+            }
             Self::Observe {
                 view,
                 at_ms,
@@ -1026,6 +1071,15 @@ impl From<views::ChromeEffect> for ChromeEffect {
                     text,
                 },
             },
+            views::ChromeEffect::ImageSheet(views::ImageOffer { id, page, url }) => {
+                Self::ImageSheet {
+                    offer: ImageOffer {
+                        id,
+                        page: page.into(),
+                        url: url.into(),
+                    },
+                }
+            }
             views::ChromeEffect::Undoable(undo) => Self::Undoable { undo: undo.into() },
             views::ChromeEffect::Actions(sheet) => Self::Actions {
                 sheet: sheet.into(),
@@ -2011,6 +2065,204 @@ mod tests {
             ),
             PopupPlan::Refuse
         );
+    }
+
+    #[test]
+    fn saved_download_crosses_the_door_idempotently_and_rejects_bad_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let browser = MobileBrowser::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        browser.send(BrowserInput::Resume).unwrap();
+
+        let opened = browser
+            .send(BrowserInput::Address {
+                text: "example.org".into(),
+                scope: AddressScope::NewTree,
+            })
+            .unwrap();
+        let [EngineEffect::Mount { view }, EngineEffect::Issue { id, .. }, EngineEffect::Show { .. }] =
+            &opened.engine[..]
+        else {
+            panic!("mount, issue, show: {:?}", opened.engine);
+        };
+        let (view, issue) = (*view, *id);
+        let example = "https://example.org/".to_owned();
+        let mut frame = None;
+        for input in [
+            BrowserInput::Issued {
+                view,
+                issue,
+                accepted: true,
+            },
+            observe(
+                view,
+                Observation::Started {
+                    url: example.clone(),
+                },
+            ),
+            observe(
+                view,
+                Observation::HistoryChanged {
+                    url: example.clone(),
+                    history: EngineHistory {
+                        entries: vec![example.clone()],
+                        index: 0,
+                    },
+                },
+            ),
+        ] {
+            frame = browser.send(input).unwrap().frame.or(frame);
+        }
+        let page = frame.unwrap().showing.unwrap().page.unwrap().id;
+
+        for bad_path in ["", "   ", "/tmp/bad\0file.pdf"] {
+            let err = browser.send(BrowserInput::Saved {
+                page: page.clone(),
+                file: SavedFile {
+                    path: bad_path.into(),
+                    size: 12,
+                    source: None,
+                },
+            });
+            assert!(
+                matches!(err, Err(BrowserError::Input(_))),
+                "saved must reject path {bad_path:?}: {err:?}"
+            );
+        }
+
+        let saved_file = SavedFile {
+            path: "/storage/emulated/0/Download/report.pdf".into(),
+            size: 4096,
+            source: Some("https://example.org/report.pdf".into()),
+        };
+        browser
+            .send(BrowserInput::Saved {
+                page: page.clone(),
+                file: saved_file.clone(),
+            })
+            .unwrap();
+        browser
+            .send(BrowserInput::Saved {
+                page: page.clone(),
+                file: saved_file,
+            })
+            .unwrap();
+
+        let store = Browser::open(&dir.path().join("forest.sqlite3")).unwrap();
+        let downloads = store.downloads().unwrap();
+        assert_eq!(downloads.len(), 1, "duplicate Saved is idempotent");
+        assert_eq!(downloads[0].visit.to_string(), page.ulid);
+        assert_eq!(
+            downloads[0].path,
+            PathBuf::from("/storage/emulated/0/Download/report.pdf")
+        );
+        assert_eq!(downloads[0].size, 4096);
+        assert_eq!(
+            downloads[0].source.as_ref().map(Url::as_str),
+            Some("https://example.org/report.pdf")
+        );
+    }
+
+    #[test]
+    fn offer_image_emits_sheet_opens_child_and_ignores_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let browser = MobileBrowser::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        browser.send(BrowserInput::Resume).unwrap();
+
+        let opened = browser
+            .send(BrowserInput::Address {
+                text: "example.org".into(),
+                scope: AddressScope::NewTree,
+            })
+            .unwrap();
+        let [EngineEffect::Mount { view }, EngineEffect::Issue { id, .. }, EngineEffect::Show { .. }] =
+            &opened.engine[..]
+        else {
+            panic!("mount, issue, show: {:?}", opened.engine);
+        };
+        let (view, issue) = (*view, *id);
+        let example = "https://example.org/".to_owned();
+        let mut frame = None;
+        for input in [
+            BrowserInput::Issued {
+                view,
+                issue,
+                accepted: true,
+            },
+            observe(
+                view,
+                Observation::Started {
+                    url: example.clone(),
+                },
+            ),
+            observe(
+                view,
+                Observation::HistoryChanged {
+                    url: example.clone(),
+                    history: EngineHistory {
+                        entries: vec![example.clone()],
+                        index: 0,
+                    },
+                },
+            ),
+        ] {
+            frame = browser.send(input).unwrap().frame.or(frame);
+        }
+        let showing = frame.unwrap().showing.unwrap();
+        let doc = showing.document.unwrap();
+        let page = showing.page.unwrap().id;
+        let image_url = "https://example.org/photo.jpg".to_owned();
+
+        let invalid = browser
+            .send(BrowserInput::OfferImage {
+                from: doc.clone(),
+                src: "not a url".into(),
+            })
+            .unwrap();
+        assert_eq!(invalid, Update::default());
+
+        let offered = browser
+            .send(BrowserInput::OfferImage {
+                from: doc.clone(),
+                src: image_url.clone(),
+            })
+            .unwrap();
+        let [ChromeEffect::ImageSheet { offer }] = &offered.chrome[..] else {
+            panic!("expected ImageSheet: {:?}", offered.chrome);
+        };
+        assert_eq!(offer.page, page);
+        assert_eq!(offer.url, image_url);
+
+        let later = browser
+            .send(BrowserInput::ChooseLink {
+                offer: offer.id,
+                choice: LinkChoice::Later,
+            })
+            .unwrap();
+        assert_eq!(later, Update::default(), "Later on image offer is a no-op");
+
+        let offered_again = browser
+            .send(BrowserInput::OfferImage {
+                from: doc,
+                src: image_url.clone(),
+            })
+            .unwrap();
+        let [ChromeEffect::ImageSheet { offer }] = &offered_again.chrome[..] else {
+            panic!("expected ImageSheet: {:?}", offered_again.chrome);
+        };
+        let open = browser
+            .send(BrowserInput::ChooseLink {
+                offer: offer.id,
+                choice: LinkChoice::Open,
+            })
+            .unwrap();
+        assert!(matches!(
+            open.engine.as_slice(),
+            [EngineEffect::Issue {
+                view: issued_view,
+                operation: Operation::LoadUrl { url },
+                ..
+            }] if *issued_view == view && url == &image_url
+        ));
     }
 }
 
