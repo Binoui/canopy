@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
-use canopy_sync_wire::{KdfInfo, KDF_ALG_ARGON2ID, KIND_BATCH, KIND_SNAPSHOT};
+use canopy_sync_wire::{
+    KdfInfo, KDF_ALG_ARGON2ID, KIND_BATCH, KIND_SNAPSHOT, MAX_KDF_M_KIB, MAX_KDF_P, MAX_KDF_T,
+    MIN_KDF_M_KIB, MIN_KDF_P, MIN_KDF_T,
+};
 use data_encoding::BASE64URL_NOPAD;
 use ulid::Ulid;
 use zeroize::Zeroizing;
@@ -13,10 +16,6 @@ const MAX_EMAIL_LEN: usize = 254;
 const MAX_WRAPPED_KEY_BYTES: usize = 1024;
 const MIN_WRAPPED_KEY_BYTES: usize = 41;
 const MAX_DEVICE_META_BYTES: usize = 4096;
-const MAX_KDF_M_KIB: u32 = 512 * 1024;
-const MIN_KDF_M_KIB: u32 = 8;
-const MAX_KDF_T: u32 = 32;
-const MAX_KDF_P: u32 = 16;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Email {
@@ -191,10 +190,10 @@ impl ValidatedKdf {
         if kdf.m_kib < MIN_KDF_M_KIB || kdf.m_kib > MAX_KDF_M_KIB {
             return Err(ApiError::bad_request("kdf.m_kib out of range"));
         }
-        if kdf.t == 0 || kdf.t > MAX_KDF_T {
+        if kdf.t < MIN_KDF_T || kdf.t > MAX_KDF_T {
             return Err(ApiError::bad_request("kdf.t out of range"));
         }
-        if kdf.p == 0 || kdf.p > MAX_KDF_P {
+        if kdf.p < MIN_KDF_P || kdf.p > MAX_KDF_P {
             return Err(ApiError::bad_request("kdf.p out of range"));
         }
         let salt = BASE64URL_NOPAD

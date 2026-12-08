@@ -9,6 +9,12 @@ pub const KDF_ALG_ARGON2ID: &str = "argon2id";
 pub const DEFAULT_KDF_M_KIB: u32 = 65_536;
 pub const DEFAULT_KDF_T: u32 = 3;
 pub const DEFAULT_KDF_P: u32 = 1;
+pub const MIN_KDF_M_KIB: u32 = DEFAULT_KDF_M_KIB;
+pub const MIN_KDF_T: u32 = DEFAULT_KDF_T;
+pub const MIN_KDF_P: u32 = DEFAULT_KDF_P;
+pub const MAX_KDF_M_KIB: u32 = 256 * 1024;
+pub const MAX_KDF_T: u32 = 10;
+pub const MAX_KDF_P: u32 = 4;
 
 pub const KIND_BATCH: &str = "batch";
 pub const KIND_SNAPSHOT: &str = "snapshot";

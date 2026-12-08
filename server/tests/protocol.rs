@@ -193,7 +193,7 @@ fn hkdf_32(ikm: &[u8], info: &[u8]) -> [u8; 32] {
 
 fn stretch(password: &str, kdf: &KdfInfo) -> [u8; 32] {
     let salt = BASE64URL_NOPAD.decode(kdf.salt.as_bytes()).unwrap();
-    let params = Params::new(kdf.m_kib, kdf.t, kdf.p, Some(32)).unwrap();
+    let params = Params::new(256, 1, 1, Some(32)).unwrap();
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut out = [0u8; 32];
     argon
@@ -328,9 +328,9 @@ fn open_batch(
 fn fast_kdf() -> KdfInfo {
     KdfInfo {
         alg: KDF_ALG_ARGON2ID.to_owned(),
-        m_kib: 256,
-        t: 1,
-        p: 1,
+        m_kib: canopy_sync_wire::DEFAULT_KDF_M_KIB,
+        t: canopy_sync_wire::DEFAULT_KDF_T,
+        p: canopy_sync_wire::DEFAULT_KDF_P,
         salt: BASE64URL_NOPAD.encode(&rand_bytes::<16>()),
     }
 }
@@ -3378,5 +3378,85 @@ fn trusted_proxy_xff_handling_and_spoof_rejection() {
         t3.status().as_u16(),
         200,
         "distinct client IP behind trusted proxy gets its own bucket"
+    );
+}
+
+#[test]
+fn kdf_validation_matches_client_range() {
+    use canopy_sync_server::domain::ValidatedKdf;
+
+    let mut accepted = Vec::new();
+    for (m_kib, t, p) in [
+        (256, 1, 1),
+        (524_288, 32, 16),
+        (8, 1, 16),
+        (65_536, 2, 1),
+        (65_536, 11, 1),
+        (65_536, 3, 5),
+        (65_535, 3, 1),
+    ] {
+        let kdf = KdfInfo {
+            m_kib,
+            t,
+            p,
+            ..fast_kdf()
+        };
+        if ValidatedKdf::parse(kdf).is_ok() {
+            accepted.push((m_kib, t, p));
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "server accepted unsupported client KDFs: {accepted:?}"
+    );
+
+    for (m_kib, t, p) in [
+        (
+            canopy_sync_wire::MIN_KDF_M_KIB,
+            canopy_sync_wire::MIN_KDF_T,
+            canopy_sync_wire::MIN_KDF_P,
+        ),
+        (
+            canopy_sync_wire::MAX_KDF_M_KIB,
+            canopy_sync_wire::MAX_KDF_T,
+            canopy_sync_wire::MAX_KDF_P,
+        ),
+    ] {
+        let kdf = KdfInfo {
+            m_kib,
+            t,
+            p,
+            ..fast_kdf()
+        };
+        assert!(
+            ValidatedKdf::parse(kdf).is_ok(),
+            "server must accept valid client KDF ({m_kib}, {t}, {p})"
+        );
+    }
+
+    let server = TestServer::start_open();
+    let agent = http_agent();
+    let cheap_kdf = KdfInfo {
+        m_kib: 256,
+        t: 1,
+        p: 1,
+        ..fast_kdf()
+    };
+    let resp = agent
+        .post(&server.url("/v1/accounts"))
+        .send_json(&SignUp {
+            email: "cheap-kdf@example.com".to_owned(),
+            kdf: cheap_kdf,
+            auth_key: BASE64URL_NOPAD.encode(&rand_bytes::<32>()),
+            wrapped_key: BASE64URL_NOPAD.encode(&rand_bytes::<73>()),
+            account_id: BASE64URL_NOPAD.encode(&rand_bytes::<16>()),
+            device_id: new_ulid(),
+            invite: None,
+        })
+        .unwrap();
+    assert_eq!(
+        resp.status().as_u16(),
+        400,
+        "wire signup with cheap KDF must be rejected with 400"
     );
 }
