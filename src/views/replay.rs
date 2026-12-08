@@ -1600,7 +1600,7 @@ fn a_popup_from_a_tap_opens_in_place_as_a_child() {
     phone.load(view, FIXTURE);
     // s3e-popup.log: the scratch view learned the target of `window.open('/popup')`.
     let from = phone.here(FIXTURE);
-    let (opened_in, operation) = issue_of(&phone.send(Input::PopupTarget {
+    let (opened_in, operation) = issue_of(&phone.send(Input::PageAsked {
         from,
         url: url(popup),
     }));
@@ -1610,7 +1610,7 @@ fn a_popup_from_a_tap_opens_in_place_as_a_child() {
     );
     phone.ack();
     phone.load(view, popup);
-    let stale = phone.send(Input::PopupTarget {
+    let stale = phone.send(Input::PageAsked {
         from,
         url: url("https://canopy-spike.invalid/blank"),
     });

@@ -180,6 +180,8 @@ pub enum Input {
         text: String,
         scope: AddressScope,
     },
+    /// An external http(s) link opened from another app.
+    Incoming(Url),
     Retry {
         view: ViewKey,
         url: Url,
@@ -235,8 +237,8 @@ pub enum Input {
         issue: u64,
         accepted: bool,
     },
-    /// A popup opened by a tap in `from` asked for `url`.
-    PopupTarget {
+    /// The active page asked to open `url` in a new child visit.
+    PageAsked {
         from: DocumentKey,
         url: Url,
     },
@@ -378,6 +380,8 @@ pub enum ChromeEffect {
     Actions(ActionSheet),
     /// Enter the page view after an explicit open, reopen or undo restore.
     Reading(VisitId),
+    /// Enter the page view after a valid address bar navigation or incoming external link.
+    EnterPage,
     /// Later was refused: the page that offered the link changed or is loading another.
     LaterRefused,
     /// Back has nothing left in this tree: zoom out to all trees.
@@ -517,6 +521,53 @@ pub fn decide(url: &str, main_frame: bool) -> Decision {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PopupOpener {
+    Script,
+    Link { href: Option<String> },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PopupFirst {
+    NotYet,
+    TimedOut,
+    Address(String),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PopupPlan {
+    Child,
+    Overlay,
+    Outside,
+    Wait,
+    Refuse,
+}
+
+/// Decides from memory alone whether a popup window becomes an in-place child, stays in a
+/// transient overlay, hands off to another app, waits for its first address, or is refused.
+pub fn plan_popup(opener: PopupOpener, first: PopupFirst) -> PopupPlan {
+    let PopupOpener::Link { href } = opener else {
+        return PopupPlan::Overlay;
+    };
+    let address = match first {
+        PopupFirst::NotYet => return PopupPlan::Wait,
+        PopupFirst::TimedOut => return PopupPlan::Overlay,
+        PopupFirst::Address(url) if url == "about:blank" => return PopupPlan::Wait,
+        PopupFirst::Address(url) => url,
+    };
+    match decide(&address, true) {
+        Decision::Outside => PopupPlan::Outside,
+        Decision::Refuse => PopupPlan::Refuse,
+        Decision::Proceed => match href {
+            Some(href) => match (Url::parse(&address), Url::parse(&href)) {
+                (Ok(first), Ok(link)) if address::same_resource(&first, &link) => PopupPlan::Child,
+                _ => PopupPlan::Overlay,
+            },
+            None => PopupPlan::Child,
+        },
+    }
+}
+
 struct Offer {
     id: u64,
     from: DocumentKey,
@@ -624,6 +675,7 @@ impl Views {
                 self.retire_beyond_limit(&mut update);
             }
             Input::Address { text, scope } => self.address(&text, scope, &mut update)?,
+            Input::Incoming(url) => self.incoming(url, &mut update)?,
             Input::Retry { view, url } => self.retry(view, url, &mut update)?,
             Input::Next { expected } => self.next(expected, &mut update)?,
             Input::OpenPage(page) => {
@@ -655,7 +707,7 @@ impl Views {
                 issue,
                 accepted,
             } => self.issued(view, issue, accepted),
-            Input::PopupTarget { from, url } => self.popup(from, url, &mut update)?,
+            Input::PageAsked { from, url } => self.page_asked(from, url, &mut update)?,
             Input::ViewLost(view) => self.view_lost(view, &mut update)?,
             Input::ViewAct { view, act } => self.view_act(view, act, &mut update)?,
             Input::Theme(mode) => {
@@ -709,10 +761,18 @@ impl Views {
                 self.load(Some(view), update, |browser, navigation| {
                     browser.navigate(navigation, url, NavigationTarget::ChildOf(page))
                 })?;
-                Ok(())
             }
-            _ => self.new_tree(url, update),
+            _ => self.new_tree(url, update)?,
         }
+        update.chrome.push(ChromeEffect::EnterPage);
+        Ok(())
+    }
+
+    fn incoming(&mut self, url: Url, update: &mut Update) -> Result<(), Error> {
+        let url = web_url(url.as_str()).map_err(|error| Error::Input(error.to_string()))?;
+        self.new_tree(url, update)?;
+        update.chrome.push(ChromeEffect::EnterPage);
+        Ok(())
     }
 
     fn new_tree(&mut self, url: Url, update: &mut Update) -> Result<(), Error> {
@@ -991,8 +1051,8 @@ impl Views {
         Ok(())
     }
 
-    fn popup(&mut self, from: DocumentKey, url: Url, update: &mut Update) -> Result<(), Error> {
-        if !self.shows(from) || web_url(url.as_str()).is_err() {
+    fn page_asked(&mut self, from: DocumentKey, url: Url, update: &mut Update) -> Result<(), Error> {
+        if !self.active_document(from) || web_url(url.as_str()).is_err() {
             return Ok(());
         }
         self.load(Some(from.view), update, |_, navigation| {
@@ -1636,6 +1696,10 @@ impl Views {
         Some((view, self.views.get(&view)?.page()?))
     }
 
+    fn active_document(&self, document: DocumentKey) -> bool {
+        self.shown == Some(document.view) && self.shows(document)
+    }
+
     fn shows(&self, document: DocumentKey) -> bool {
         self.views
             .get(&document.view)
@@ -1809,5 +1873,98 @@ mod tests {
         assert!(EngineHistory::new(vec![url.clone()], 0).is_some());
         assert!(EngineHistory::new(vec![url], 1).is_none());
         assert!(EngineHistory::new(Vec::new(), 0).is_none());
+    }
+
+    #[test]
+    fn plan_popup_covers_script_link_wait_outside_refuse_and_divergence() {
+        let cases = [
+            (
+                PopupOpener::Script,
+                PopupFirst::NotYet,
+                PopupPlan::Overlay,
+                "script opener always uses overlay before first address",
+            ),
+            (
+                PopupOpener::Script,
+                PopupFirst::Address("https://example.org/auth".into()),
+                PopupPlan::Overlay,
+                "script opener uses overlay even for web address",
+            ),
+            (
+                PopupOpener::Script,
+                PopupFirst::TimedOut,
+                PopupPlan::Overlay,
+                "script opener uses overlay on timeout",
+            ),
+            (
+                PopupOpener::Link {
+                    href: Some("https://example.org/article".into()),
+                },
+                PopupFirst::NotYet,
+                PopupPlan::Wait,
+                "link opener waits before first address",
+            ),
+            (
+                PopupOpener::Link { href: None },
+                PopupFirst::Address("about:blank".into()),
+                PopupPlan::Wait,
+                "link opener waits on initial about:blank",
+            ),
+            (
+                PopupOpener::Link {
+                    href: Some("https://example.org/article".into()),
+                },
+                PopupFirst::TimedOut,
+                PopupPlan::Overlay,
+                "link opener falls back to overlay on timeout",
+            ),
+            (
+                PopupOpener::Link {
+                    href: Some("https://example.org/share".into()),
+                },
+                PopupFirst::Address("mailto:hello@example.org".into()),
+                PopupPlan::Outside,
+                "link opener hands app schemes outside",
+            ),
+            (
+                PopupOpener::Link { href: None },
+                PopupFirst::Address("javascript:alert(1)".into()),
+                PopupPlan::Refuse,
+                "link opener refuses unsafe schemes",
+            ),
+            (
+                PopupOpener::Link {
+                    href: Some("https://example.org/article#top".into()),
+                },
+                PopupFirst::Address("https://example.org/article#section".into()),
+                PopupPlan::Child,
+                "link opener matching href resource becomes in-place child",
+            ),
+            (
+                PopupOpener::Link {
+                    href: Some("https://example.org/login".into()),
+                },
+                PopupFirst::Address("https://accounts.example.net/oauth".into()),
+                PopupPlan::Overlay,
+                "anchor opening a different URL stays in overlay",
+            ),
+            (
+                PopupOpener::Link {
+                    href: Some("not a valid url".into()),
+                },
+                PopupFirst::Address("https://example.org/article".into()),
+                PopupPlan::Overlay,
+                "unparseable href falls back to overlay",
+            ),
+            (
+                PopupOpener::Link { href: None },
+                PopupFirst::Address("https://example.org/article".into()),
+                PopupPlan::Child,
+                "link opener with no href promotes web URL to child",
+            ),
+        ];
+        for (opener, first, expected, why) in cases {
+            assert_eq!(plan_popup(opener, first), expected, "{why}");
+        }
     }
 }
