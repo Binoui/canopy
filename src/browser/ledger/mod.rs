@@ -1,5 +1,13 @@
 pub(crate) mod columns;
 #[cfg(test)]
+mod convergence;
+#[cfg(test)]
+mod exchange;
+pub(crate) mod merge;
+pub(crate) mod project;
+#[cfg(test)]
+mod scenarios;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{HashMap, HashSet};
@@ -7,11 +15,11 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{bail, ensure, Context, Result};
 #[cfg(test)]
 use rusqlite::Connection;
-use rusqlite::{params, Transaction, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::json;
 use url::Url;
 
-use super::{places, Browser, DeviceId, VisitId};
+use super::{places, Browser, DeviceId, TreeId, VisitId};
 
 /// Proof that the caller is the sync engine. A private field keeps `Pages` and `Views` from
 /// touching the ledger directly.
@@ -94,6 +102,9 @@ pub(crate) const MAX_AHEAD_MS: i64 = 24 * 60 * 60 * 1000;
 
 #[allow(dead_code)]
 pub(crate) const BATCH_CAP: usize = 2000;
+
+#[allow(dead_code)]
+pub(crate) const OUR_READER_VERSION: u32 = 1;
 
 /// Tree lifetime identifier, minted at birth, detach, and undo, and retired by attach.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -753,6 +764,67 @@ impl OutKind {
     }
 }
 
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Incoming {
+    pub device: DeviceId,
+    pub seq: u64,
+    pub snapshot: bool,
+    pub min_reader: u32,
+    pub assertions: Vec<Assertion>,
+}
+
+#[cfg(test)]
+impl Incoming {
+    pub(crate) fn from_outgoing(outgoing: &Outgoing) -> Result<Self> {
+        let (device, seq, kind, min_reader, assertions) = decode_outgoing(outgoing)?;
+        Ok(Self {
+            device,
+            seq,
+            snapshot: kind == OutKind::Snapshot,
+            min_reader,
+            assertions,
+        })
+    }
+}
+
+/// Why a device's stream stopped at an item. Its later items wait for the next apply.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StreamHold {
+    /// A stamp more than `MAX_AHEAD_MS` past this device's clock: "Clock ahead on <device>".
+    ClockAhead { ahead_ms: i64 },
+    /// A newer client wrote it: "Update Canopy".
+    NeedsUpdate { min_reader: u32 },
+    /// An item is missing before it; the puller fetches again from the cursor.
+    Gap { expected: u64, got: u64 },
+}
+
+/// What an apply changed, for the store owner (Pages on desktop, Views on Android).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Applied {
+    /// Pages no longer in the local forest. Their live views close as after a local delete.
+    pub removed: HashSet<VisitId>,
+    /// Trees that were tabs here and are not any more. The foreground page never moves.
+    pub left_here: Vec<TreeId>,
+    /// Trees the cycle rule made out of this device's own drags, for the notice: cut here, or
+    /// cut elsewhere and received in this apply.
+    pub cut: Vec<TreeId>,
+    pub forest_changed: bool,
+    pub held: HashMap<DeviceId, StreamHold>,
+}
+
+impl Applied {
+    fn from_projection(p: project::ProjectOutcome, held: HashMap<DeviceId, StreamHold>) -> Self {
+        Self {
+            removed: p.removed,
+            left_here: p.left_here,
+            cut: p.cut,
+            forest_changed: p.forest_changed,
+            held,
+        }
+    }
+}
+
 pub(super) const SCHEMA_19_TABLES: &str = "
 CREATE TABLE sync_former (device_id TEXT PRIMARY KEY);
 CREATE TABLE sync_ledger (
@@ -764,8 +836,10 @@ CREATE TABLE sync_ledger (
     stamp_dev TEXT NOT NULL,
     stamp_cut INTEGER NOT NULL DEFAULT 0 CHECK (stamp_cut IN (0, 1)),
     out_seq   INTEGER,
+    mine      INTEGER NOT NULL CHECK (mine IN (0, 1)),
     PRIMARY KEY (entity, field),
-    CHECK (stamp_cut = 0 OR field = 'parent')
+    CHECK (stamp_cut = 0 OR field = 'parent'),
+    CHECK (stamp_cut = 0 OR mine = 0)
 ) WITHOUT ROWID;
 CREATE INDEX sync_ledger_out    ON sync_ledger(out_seq) WHERE out_seq IS NOT NULL;
 CREATE INDEX sync_ledger_parent ON sync_ledger(value)   WHERE field = 'parent';
@@ -783,6 +857,12 @@ CREATE TABLE sync_devices (
     last_seen INTEGER,
     retired   INTEGER NOT NULL DEFAULT 0 CHECK (retired IN (0, 1))
 );
+CREATE TABLE sync_held (
+    visit_id TEXT NOT NULL,
+    tbl      TEXT NOT NULL,
+    row      TEXT NOT NULL
+);
+CREATE INDEX sync_held_visit ON sync_held(visit_id);
 ";
 
 pub(super) fn seed(tx: &Transaction<'_>) -> Result<()> {
@@ -798,22 +878,22 @@ pub(super) fn seed(tx: &Transaction<'_>) -> Result<()> {
         let expr = columns::codec_expr_for(field, "v", "");
         let name = field.name();
         tx.execute_batch(&format!(
-            "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-             SELECT 'p:' || v.id, '{name}', {expr}, v.created_at, 0, s.device_id, 0, 0
+            "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+             SELECT 'p:' || v.id, '{name}', {expr}, v.created_at, 0, s.device_id, 0, 0, 1
              FROM visits v, sync_state s WHERE s.singleton = 1;"
         ))?;
     }
     let child_parent = columns::codec_expr_for(Field::Parent, "v", "");
     tx.execute_batch(&format!(
-        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         SELECT 'p:' || v.id, 'parent', {child_parent}, v.created_at, 0, s.device_id, 0, 0
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         SELECT 'p:' || v.id, 'parent', {child_parent}, v.created_at, 0, s.device_id, 0, 0, 1
          FROM visits v, sync_state s
          WHERE v.parent_id IS NOT NULL AND s.singleton = 1;"
     ))?;
     let origin_expr = columns::codec_expr_for(Field::Origin, "o", "");
     tx.execute_batch(&format!(
-        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         SELECT 'p:' || o.visit_id, 'origin', {origin_expr}, v.created_at, 0, s.device_id, 0, 0
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         SELECT 'p:' || o.visit_id, 'origin', {origin_expr}, v.created_at, 0, s.device_id, 0, 0, 1
          FROM origins o
          JOIN visits v ON v.id = o.visit_id
          JOIN sync_state s ON s.singleton = 1;"
@@ -821,35 +901,35 @@ pub(super) fn seed(tx: &Transaction<'_>) -> Result<()> {
     let name_expr = columns::codec_expr_for(Field::Name, "t", "");
     let lib_expr = columns::codec_expr_for(Field::Library, "t", "");
     tx.execute_batch(&format!(
-        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         SELECT 'p:' || t.root_id, 'parent', json_array('root', t.life), v.created_at, 0, s.device_id, 0, 0
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         SELECT 'p:' || t.root_id, 'parent', json_array('root', t.life), v.created_at, 0, s.device_id, 0, 0, 1
          FROM tree_state t
          JOIN visits v ON v.id = t.root_id
          JOIN sync_state s ON s.singleton = 1;
-         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         SELECT 't:' || t.life, 'name', {name_expr}, t.library_at, 0, s.device_id, 0, 0
+         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         SELECT 't:' || t.life, 'name', {name_expr}, t.library_at, 0, s.device_id, 0, 0, 1
          FROM tree_state t, sync_state s WHERE s.singleton = 1;
-         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         SELECT 't:' || t.life, 'library', {lib_expr}, t.library_at, 0, s.device_id, 0, 0
+         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         SELECT 't:' || t.life, 'library', {lib_expr}, t.library_at, 0, s.device_id, 0, 0, 1
          FROM tree_state t, sync_state s WHERE s.singleton = 1;
-         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         SELECT 't:' || t.life, 'holder', json_quote(s.device_id), t.library_at, 0, s.device_id, 0, 0
+         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         SELECT 't:' || t.life, 'holder', json_quote(s.device_id), t.library_at, 0, s.device_id, 0, 0, 1
          FROM tree_state t, sync_state s
          WHERE s.singleton = 1 AND t.holder = s.device_id;"
     ))?;
     let legacy_arrival = columns::codec_expr_for(Field::Arrival, "e", "NULL");
     tx.execute_batch(&format!(
-        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         SELECT 'e:' || e.uid, 'arrival', {legacy_arrival}, e.at, 0, s.device_id, 0, 0
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         SELECT 'e:' || e.uid, 'arrival', {legacy_arrival}, e.at, 0, s.device_id, 0, 0, 1
          FROM visit_events e, sync_state s WHERE s.singleton = 1;"
     ))?;
     let bookmark_expr = columns::codec_expr_for(Field::Bookmark, "b", "");
     tx.execute_batch(&format!(
-        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         SELECT 'b:' || b.url, 'bookmark', {bookmark_expr}, b.added_at, 0, s.device_id, 0, 0
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         SELECT 'b:' || b.url, 'bookmark', {bookmark_expr}, b.added_at, 0, s.device_id, 0, 0, 1
          FROM bookmarks b, sync_state s WHERE s.singleton = 1;
-         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq)
-         SELECT 'd:' || d.key, 'declined', 'true', 0, 0, s.device_id, 0, 0
+         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         SELECT 'd:' || d.key, 'declined', 'true', 0, 0, s.device_id, 0, 0, 1
          FROM declined_suggestions d, sync_state s WHERE s.singleton = 1;
          UPDATE sync_state
          SET hlc_ms = MAX(0, COALESCE((SELECT MAX(stamp_ms) FROM sync_ledger), 0)),
@@ -885,7 +965,8 @@ pub(super) fn drop_for_legacy_18(c: &Connection) -> Result<()> {
          DROP TABLE IF EXISTS sync_ledger;
          DROP TABLE IF EXISTS sync_outbox;
          DROP TABLE IF EXISTS sync_cursors;
-         DROP TABLE IF EXISTS sync_devices;",
+         DROP TABLE IF EXISTS sync_devices;
+         DROP TABLE IF EXISTS sync_held;",
     )?;
     Ok(())
 }
@@ -1010,6 +1091,130 @@ pub(crate) fn decode_outgoing(
     Ok((device, seq, kind, min_reader, assertions))
 }
 
+fn read_cursors(conn: &rusqlite::Connection) -> Result<Vec<(DeviceId, u64)>> {
+    let mut stmt = conn.prepare("SELECT device_id, seq FROM sync_cursors ORDER BY device_id")?;
+    let raw: Vec<(String, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    raw.into_iter()
+        .map(|(d, s)| Ok((d.parse()?, u64::try_from(s)?)))
+        .collect()
+}
+
+fn read_clock(tx: &Transaction<'_>) -> Result<Hlc> {
+    let (device, ms, n): (String, i64, u32) = tx.query_row(
+        "SELECT device_id, hlc_ms, hlc_n FROM sync_state WHERE singleton = 1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    Ok(Hlc::new(ms, n, device.parse()?))
+}
+
+fn write_clock(tx: &Transaction<'_>, clock: &Hlc) -> Result<()> {
+    let (ms, n) = clock.state();
+    tx.execute(
+        "UPDATE sync_state SET hlc_ms = ?1, hlc_n = ?2 WHERE singleton = 1",
+        params![ms, n],
+    )?;
+    Ok(())
+}
+
+/// A row this device asserts from Rust rather than through a capture trigger, pending.
+fn write_local(
+    tx: &Transaction<'_>,
+    entity: &str,
+    field: Field,
+    value: &str,
+    stamp: Stamp,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0, 1)
+         ON CONFLICT(entity, field) DO UPDATE SET
+           value = excluded.value, stamp_ms = excluded.stamp_ms, stamp_n = excluded.stamp_n,
+           stamp_dev = excluded.stamp_dev, stamp_cut = 0, out_seq = 0, mine = 1",
+        params![entity, field.name(), value, stamp.ms, stamp.n, stamp.device.to_string()],
+    )?;
+    Ok(())
+}
+
+/// Merges one remote assertion into its register and raises the clock to its stamp. A remote
+/// winner is not this device's to send, so it leaves the pending set, and not this database's
+/// own. Returns whether the assertion won. A parent this database wrote and the winner replaced
+/// goes to `own_parents`, page to stamp.
+fn merge_assertion(
+    tx: &Transaction<'_>,
+    clock: &mut Hlc,
+    a: &Assertion,
+    own_parents: &mut HashMap<VisitId, Stamp>,
+) -> Result<bool> {
+    clock.observe(a.stamp);
+    let entity = a.entity.encode();
+    let current = tx
+        .prepare_cached(
+            "SELECT value, stamp_ms, stamp_n, stamp_dev, stamp_cut, mine FROM sync_ledger
+             WHERE entity = ?1 AND field = ?2",
+        )?
+        .query_row(params![entity, a.raw_field], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, u32>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)? != 0,
+                r.get::<_, bool>(5)?,
+            ))
+        })
+        .optional()?
+        .map(
+            |(value, ms, n, device, cut, mine)| -> Result<(merge::Row, bool)> {
+                let stamp = Stamp {
+                    ms,
+                    n,
+                    device: device.parse()?,
+                    cut,
+                };
+                let value = Value::decode(&a.raw_field, &value)?.1;
+                Ok((merge::Row { value, stamp }, mine))
+            },
+        )
+        .transpose()?;
+    let won = merge::merge_row(current.as_ref().map(|(row, _)| row), a);
+    if let Some(winner) = &won {
+        tx.prepare_cached(
+            "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 0)
+             ON CONFLICT(entity, field) DO UPDATE SET
+               value = excluded.value, stamp_ms = excluded.stamp_ms, stamp_n = excluded.stamp_n,
+               stamp_dev = excluded.stamp_dev, stamp_cut = excluded.stamp_cut, out_seq = NULL,
+               mine = 0",
+        )?
+        .execute(params![
+            entity,
+            a.raw_field,
+            winner.value.encode(),
+            winner.stamp.ms,
+            winner.stamp.n,
+            winner.stamp.device.to_string(),
+            winner.stamp.cut,
+        ])?;
+        if let (Entity::Page(page), Value::Flag(true), Some(Field::Gone)) =
+            (&a.entity, &winner.value, a.field)
+        {
+            tx.execute(
+                "DELETE FROM sync_held WHERE visit_id = ?1",
+                [page.to_string()],
+            )?;
+        }
+        if let (Entity::Page(page), Some(Field::Parent), Some((row, true))) =
+            (&a.entity, a.field, &current)
+        {
+            own_parents.insert(*page, row.stamp);
+        }
+    }
+    Ok(won.is_some())
+}
+
 #[allow(dead_code)]
 impl Browser {
     pub(crate) fn ledger_device_id(&self) -> Result<DeviceId> {
@@ -1018,7 +1223,15 @@ impl Browser {
 
     /// Builds the next batch from pending rows (`out_seq = 0`, at most `BATCH_CAP`), stores it
     /// in `sync_outbox`, and marks those rows `out_seq = seq` in one transaction.
-    pub(crate) fn ledger_take_batch(&mut self, _: &Pass) -> Result<Option<Outgoing>> {
+    pub(crate) fn ledger_take_batch(&mut self, pass: &Pass) -> Result<Option<Outgoing>> {
+        self.ledger_take_batch_capped(pass, BATCH_CAP)
+    }
+
+    pub(crate) fn ledger_take_batch_capped(
+        &mut self,
+        _: &Pass,
+        cap: usize,
+    ) -> Result<Option<Outgoing>> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1031,7 +1244,7 @@ impl Browser {
                  LIMIT ?1",
             )?;
             let out = stmt
-                .query_map([BATCH_CAP as i64], |r| {
+                .query_map([cap as i64], |r| {
                     Ok(RawRow {
                         entity: r.get(0)?,
                         field: r.get(1)?,
@@ -1241,6 +1454,292 @@ impl Browser {
         })
     }
 
+    /// Merges other devices' items and projects the result, in one transaction.
+    pub(crate) fn ledger_apply(&mut self, pass: &Pass, incoming: Vec<Incoming>) -> Result<Applied> {
+        self.ledger_apply_at(pass, incoming, super::now_ms()?)
+    }
+
+    /// `ledger_apply` against this device's wall clock `now_ms`.
+    ///
+    /// Each item continues its stream from `sync_cursors`. A gap, a newer reader, or a stamp
+    /// more than `MAX_AHEAD_MS` past `now_ms` stops that stream at the item: its later items
+    /// wait for the next apply and the other streams go on. Every merged stamp raises the
+    /// clock. When a merged row won, the projection then writes the tables and `forest_on`
+    /// validates them, and any broken invariant rolls the whole apply back, cursors included.
+    /// Re-applying an item writes nothing.
+    pub(crate) fn ledger_apply_at(
+        &mut self,
+        _: &Pass,
+        incoming: Vec<Incoming>,
+        now_ms: i64,
+    ) -> Result<Applied> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let me = places::device_id_on(&tx)?;
+        let mut cursors: HashMap<DeviceId, u64> = read_cursors(&tx)?.into_iter().collect();
+        let mut clock = read_clock(&tx)?;
+        let read = clock.state();
+        let mut held = HashMap::new();
+        let mut own_parents = HashMap::new();
+        let mut won = false;
+        for item in incoming {
+            if item.device == me || held.contains_key(&item.device) {
+                continue;
+            }
+            let cursor = cursors.get(&item.device).copied().unwrap_or(0);
+            if item.seq <= cursor {
+                continue;
+            }
+            let ahead_ms = item
+                .assertions
+                .iter()
+                .map(|a| a.stamp.ms)
+                .max()
+                .map_or(0, |ms| ms - now_ms);
+            let hold = if !item.snapshot && item.seq != cursor + 1 {
+                Some(StreamHold::Gap {
+                    expected: cursor + 1,
+                    got: item.seq,
+                })
+            } else if item.min_reader > OUR_READER_VERSION {
+                Some(StreamHold::NeedsUpdate {
+                    min_reader: item.min_reader,
+                })
+            } else if ahead_ms > MAX_AHEAD_MS {
+                Some(StreamHold::ClockAhead { ahead_ms })
+            } else {
+                None
+            };
+            if let Some(hold) = hold {
+                held.insert(item.device, hold);
+                continue;
+            }
+            for assertion in &item.assertions {
+                won |= merge_assertion(&tx, &mut clock, assertion, &mut own_parents)?;
+            }
+            cursors.insert(item.device, item.seq);
+            tx.execute(
+                "INSERT INTO sync_cursors(device_id, seq) VALUES (?1, ?2)
+                 ON CONFLICT(device_id) DO UPDATE SET seq = excluded.seq",
+                params![item.device.to_string(), i64::try_from(item.seq)?],
+            )?;
+        }
+        if clock.state() != read {
+            write_clock(&tx, &clock)?;
+        }
+        let projected = if won {
+            project::project(&tx, &own_parents)?
+        } else {
+            project::ProjectOutcome::default()
+        };
+        let applied = Applied::from_projection(projected, held);
+        tx.commit()?;
+        Ok(applied)
+    }
+
+    /// Merges raw rows past every cursor and projects them: the model's replay of every item
+    /// ever uploaded.
+    #[cfg(test)]
+    pub(crate) fn ledger_remerge(&mut self, rows: &[Assertion]) -> Result<Applied> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut clock = read_clock(&tx)?;
+        let mut own_parents = HashMap::new();
+        for row in rows {
+            merge_assertion(&tx, &mut clock, row, &mut own_parents)?;
+        }
+        write_clock(&tx, &clock)?;
+        let applied =
+            Applied::from_projection(project::project(&tx, &own_parents)?, HashMap::new());
+        tx.commit()?;
+        Ok(applied)
+    }
+
+    /// Cursors for the puller: each device stream's last applied seq.
+    pub(crate) fn ledger_cursors(&self, _: &Pass) -> Result<Vec<(DeviceId, u64)>> {
+        read_cursors(&self.connection)
+    }
+
+    /// The server's device listing says these devices left the account: writes `retired =
+    /// true` for each one not marked yet and reprojects, so their trees lose their holder.
+    /// Returns what that changed, for the store owner, as an apply does.
+    pub(crate) fn ledger_retired(&mut self, pass: &Pass, devices: &[DeviceId]) -> Result<Applied> {
+        self.ledger_retired_at(pass, devices, super::now_ms()?)
+    }
+
+    pub(crate) fn ledger_retired_at(
+        &mut self,
+        _: &Pass,
+        devices: &[DeviceId],
+        wall_ms: i64,
+    ) -> Result<Applied> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut clock = read_clock(&tx)?;
+        let mut added = false;
+        for &device in devices {
+            let entity = Entity::Device(device).encode();
+            let marked: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_ledger
+                               WHERE entity = ?1 AND field = 'retired' AND value = 'true')",
+                [&entity],
+                |r| r.get(0),
+            )?;
+            if !marked {
+                write_local(&tx, &entity, Field::Retired, "true", clock.issue(wall_ms))?;
+                added = true;
+            }
+        }
+        let mut applied = Applied::default();
+        if added {
+            write_clock(&tx, &clock)?;
+            applied =
+                Applied::from_projection(project::project(&tx, &HashMap::new())?, HashMap::new());
+        }
+        tx.commit()?;
+        Ok(applied)
+    }
+
+    /// First enrollment. The provisional id never left this database, so it becomes the
+    /// enrolled id in every stamp and in every holder, release and arrival that names it,
+    /// keeping (ms, n). Anything built under it is built again, from seq 1.
+    pub(crate) fn ledger_bind(&mut self, _: &Pass, bound_to: &str, device: DeviceId) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (old_raw, enrolled): (String, bool) = tx.query_row(
+            "SELECT device_id, enrolled FROM sync_state WHERE singleton = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        ensure!(!enrolled, "This database is already enrolled.");
+        let old: DeviceId = old_raw.parse()?;
+        let new = device.to_string();
+        tx.execute("UPDATE sync_state SET applying = 1 WHERE singleton = 1", [])?;
+        tx.execute(
+            "UPDATE sync_state SET device_id = ?1, enrolled = 1, bound_to = ?2, next_seq = 1,
+                                   acked_seq = 0
+             WHERE singleton = 1",
+            params![new, bound_to],
+        )?;
+        tx.execute(
+            "UPDATE tree_state SET holder = ?2 WHERE holder = ?1",
+            params![old_raw, new],
+        )?;
+        tx.execute(
+            "UPDATE sync_ledger SET stamp_dev = ?2 WHERE stamp_dev = ?1",
+            params![old_raw, new],
+        )?;
+        tx.execute(
+            "UPDATE sync_ledger SET value = ?2 WHERE field = 'holder' AND value = ?1",
+            params![Value::Device(old).encode(), Value::Device(device).encode()],
+        )?;
+        let named: Vec<(String, String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT entity, field, value FROM sync_ledger
+                 WHERE field IN ('released', 'arrival') AND instr(value, ?1) > 0",
+            )?;
+            let out = stmt
+                .query_map([&old_raw], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            out
+        };
+        for (entity, field, raw) in named {
+            let value = match Value::decode(&field, &raw)?.1 {
+                Value::Stamp(s) if s.device == old => Value::Stamp(Stamp { device, ..s }),
+                Value::Arrival(a) if a.device == Some(old) => Value::Arrival(Arrival {
+                    device: Some(device),
+                    ..a
+                }),
+                _ => continue,
+            };
+            tx.execute(
+                "UPDATE sync_ledger SET value = ?3 WHERE entity = ?1 AND field = ?2",
+                params![entity, field, value.encode()],
+            )?;
+        }
+        tx.execute("DELETE FROM sync_outbox", [])?;
+        tx.execute("UPDATE sync_ledger SET out_seq = 0 WHERE out_seq > 0", [])?;
+        tx.execute("UPDATE sync_state SET applying = 0 WHERE singleton = 1", [])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// This database no longer owns its stream: a restored backup, a copied folder, or a
+    /// sign-out then sign-in. It switches to `new` and changes no stamp, because other rows
+    /// point at stamps. Rows in unacknowledged items go back to pending, and the old id's
+    /// stream is read from its acknowledged seq like any other device's, which brings back
+    /// what a restore lost. With `old_retired`, every tree the old id held is claimed again
+    /// so this database's tabs stay its tabs; otherwise those trees belong to the other copy.
+    pub(crate) fn ledger_reenroll(
+        &mut self,
+        pass: &Pass,
+        new: DeviceId,
+        old_retired: bool,
+    ) -> Result<()> {
+        self.ledger_reenroll_at(pass, new, old_retired, super::now_ms()?)
+    }
+
+    pub(crate) fn ledger_reenroll_at(
+        &mut self,
+        _: &Pass,
+        new: DeviceId,
+        old_retired: bool,
+        wall_ms: i64,
+    ) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (old_raw, enrolled, acked_seq): (String, bool, i64) = tx.query_row(
+            "SELECT device_id, enrolled, acked_seq FROM sync_state WHERE singleton = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        ensure!(enrolled, "Only an enrolled database re-enrolls.");
+        ensure!(
+            new.to_string() != old_raw,
+            "Re-enrolling needs a fresh device id."
+        );
+        tx.execute(
+            "INSERT OR IGNORE INTO sync_former(device_id) VALUES (?1)",
+            [&old_raw],
+        )?;
+        tx.execute(
+            "UPDATE sync_state SET device_id = ?1, next_seq = 1, acked_seq = 0 WHERE singleton = 1",
+            [new.to_string()],
+        )?;
+        tx.execute("UPDATE sync_ledger SET out_seq = 0 WHERE out_seq > 0", [])?;
+        tx.execute("DELETE FROM sync_outbox", [])?;
+        tx.execute(
+            "INSERT INTO sync_cursors(device_id, seq) VALUES (?1, ?2)
+             ON CONFLICT(device_id) DO UPDATE SET seq = MAX(seq, excluded.seq)",
+            params![old_raw, acked_seq],
+        )?;
+        if old_retired {
+            let lives: Vec<String> = {
+                let mut stmt =
+                    tx.prepare("SELECT life FROM tree_state WHERE holder = ?1 ORDER BY root_id")?;
+                let out = stmt
+                    .query_map([&old_raw], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                out
+            };
+            let mut clock = read_clock(&tx)?;
+            let claim = Value::Device(new).encode();
+            for life in lives {
+                let entity = Entity::Tree(TreeLife(life)).encode();
+                write_local(&tx, &entity, Field::Holder, &claim, clock.issue(wall_ms))?;
+            }
+            write_clock(&tx, &clock)?;
+        }
+        project::project(&tx, &HashMap::new())?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Debug builds and tests: verifies that the pure projection of `sync_ledger` equals the
     /// domain tables on every synced column and that `forest_on` passes.
     #[cfg(any(test, debug_assertions))]
@@ -1251,238 +1750,29 @@ impl Browser {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         let me: DeviceId = dev_raw.parse()?;
-        let former: HashSet<DeviceId> = {
-            let mut stmt = self
-                .connection
-                .prepare("SELECT device_id FROM sync_former")?;
-            let raw: Vec<String> = stmt
+        let mine: HashSet<String> = {
+            let mut stmt = self.connection.prepare(
+                "SELECT substr(entity, 3) FROM sync_ledger WHERE field = 'arrival' AND mine = 1",
+            )?;
+            let out = stmt
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
-            raw.into_iter()
-                .map(|s| s.parse().map_err(anyhow::Error::from))
-                .collect::<Result<_>>()?
+            out
         };
-
-        let mut born: HashMap<VisitId, i64> = HashMap::new();
-        let mut parent: HashMap<VisitId, (ParentValue, Stamp)> = HashMap::new();
-        let mut url: HashMap<VisitId, String> = HashMap::new();
-        let mut title: HashMap<VisitId, String> = HashMap::new();
-        let mut opened: HashMap<VisitId, Option<i64>> = HashMap::new();
-        let mut later: HashMap<VisitId, Option<i64>> = HashMap::new();
-        let mut dismissed: HashMap<VisitId, Option<i64>> = HashMap::new();
-        let mut settled: HashMap<VisitId, Option<i64>> = HashMap::new();
-        let mut origins: HashMap<VisitId, Origin> = HashMap::new();
-        let mut gone: HashSet<VisitId> = HashSet::new();
-
-        let mut tree_name: HashMap<TreeLife, Option<String>> = HashMap::new();
-        let mut tree_holder: HashMap<TreeLife, (DeviceId, Stamp)> = HashMap::new();
-        let mut tree_released: HashMap<TreeLife, Stamp> = HashMap::new();
-        let mut tree_library: HashMap<TreeLife, LibraryValue> = HashMap::new();
-
-        let mut arrivals: HashMap<EventUid, Arrival> = HashMap::new();
-        let mut bookmarks: HashMap<Url, BookmarkValue> = HashMap::new();
-        let mut declined: HashSet<String> = HashSet::new();
-        let mut retired: HashSet<DeviceId> = HashSet::new();
-
-        {
-            let mut stmt = self.connection.prepare(
-                "SELECT entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut
-                 FROM sync_ledger",
-            )?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let entity_raw: String = row.get(0)?;
-                let field_raw: String = row.get(1)?;
-                let value_raw: String = row.get(2)?;
-                let stamp = Stamp {
-                    ms: row.get(3)?,
-                    n: row.get(4)?,
-                    device: row.get::<_, String>(5)?.parse()?,
-                    cut: row.get::<_, i64>(6)? != 0,
-                };
-                ensure!(
-                    (stamp.ms, stamp.n) <= (hlc_ms, hlc_n),
-                    "ledger stamp ({}, {}) exceeds sync_state HLC ({hlc_ms}, {hlc_n}) on {entity_raw}.{field_raw}",
-                    stamp.ms,
-                    stamp.n
-                );
-                let entity = Entity::decode(&entity_raw)?;
-                let (field, val) = Value::decode(&field_raw, &value_raw)?;
-                let Some(field) = field else {
-                    continue;
-                };
-                match (entity, field, val) {
-                    (Entity::Page(id), Field::Born, Value::Born(b)) => {
-                        born.insert(id, b.created_at);
-                    }
-                    (Entity::Page(id), Field::Gone, Value::Flag(true)) => {
-                        gone.insert(id);
-                    }
-                    (Entity::Page(_), Field::Gone, Value::Flag(false)) => {}
-                    (Entity::Page(id), Field::Parent, Value::Parent(p)) => {
-                        parent.insert(id, (p, stamp));
-                    }
-                    (Entity::Page(id), Field::Url, Value::Text(u)) => {
-                        url.insert(id, u);
-                    }
-                    (Entity::Page(id), Field::Title, Value::Text(t)) => {
-                        title.insert(id, t);
-                    }
-                    (Entity::Page(id), Field::Opened, Value::Time(t)) => {
-                        opened.insert(id, t);
-                    }
-                    (Entity::Page(id), Field::Later, Value::Time(t)) => {
-                        later.insert(id, t);
-                    }
-                    (Entity::Page(id), Field::Dismissed, Value::Time(t)) => {
-                        dismissed.insert(id, t);
-                    }
-                    (Entity::Page(id), Field::Settled, Value::Time(t)) => {
-                        settled.insert(id, t);
-                    }
-                    (Entity::Page(id), Field::Origin, Value::Origin(Some(o))) => {
-                        origins.insert(id, o);
-                    }
-                    (Entity::Page(id), Field::Origin, Value::Origin(None)) => {
-                        origins.remove(&id);
-                    }
-                    (Entity::Tree(life), Field::Name, Value::Name(n)) => {
-                        tree_name.insert(life, n);
-                    }
-                    (Entity::Tree(life), Field::Holder, Value::Device(dev)) => {
-                        tree_holder.insert(life, (dev, stamp));
-                    }
-                    (Entity::Tree(life), Field::Released, Value::Stamp(s)) => {
-                        tree_released.insert(life, s);
-                    }
-                    (Entity::Tree(life), Field::Library, Value::Library(lib)) => {
-                        tree_library.insert(life, lib);
-                    }
-                    (Entity::Event(uid), Field::Arrival, Value::Arrival(arr)) => {
-                        arrivals.insert(uid, arr);
-                    }
-                    (Entity::Bookmark(u), Field::Bookmark, Value::Bookmark(Some(b))) => {
-                        bookmarks.insert(u, b);
-                    }
-                    (Entity::Bookmark(u), Field::Bookmark, Value::Bookmark(None)) => {
-                        bookmarks.remove(&u);
-                    }
-                    (Entity::Declined(k), Field::Declined, Value::Flag(true)) => {
-                        declined.insert(k);
-                    }
-                    (Entity::Declined(k), Field::Declined, Value::Flag(false)) => {
-                        declined.remove(&k);
-                    }
-                    (Entity::Device(d), Field::Retired, Value::Flag(true)) => {
-                        retired.insert(d);
-                    }
-                    (Entity::Device(_), Field::Retired | Field::Device, _) => {}
-                    (e, f, v) => {
-                        bail!("Mismatched entity/field/value in ledger: {e:?} {f:?} {v:?}")
-                    }
-                }
-            }
+        let snap = project::load_snapshot(&self.connection)?;
+        if let Some((max_ms, max_n)) = snap.max_stamp {
+            ensure!(
+                (max_ms, max_n) <= (hlc_ms, hlc_n),
+                "ledger stamp ({max_ms}, {max_n}) exceeds sync_state HLC ({hlc_ms}, {hlc_n})"
+            );
         }
 
-        // Pure structural pass matching design/model/sync_model.py:structure.
-        let alive: HashSet<VisitId> = born
-            .keys()
-            .copied()
-            .filter(|p| parent.contains_key(p) && url.contains_key(p) && !gone.contains(p))
-            .collect();
-
-        // Check for unrepaired parent cycles among alive pages.
-        let mut visit_state: HashMap<VisitId, u8> = HashMap::new();
-        for &start in &alive {
-            let mut path = Vec::new();
-            let mut cur = Some(start);
-            while let Some(node) = cur {
-                if let Some(&st) = visit_state.get(&node) {
-                    if st == 1 {
-                        bail!("Unrepaired cycle in sync_ledger involving {node}");
-                    }
-                    break;
-                }
-                visit_state.insert(node, 1);
-                path.push(node);
-                cur = match &parent[&node].0 {
-                    ParentValue::Child(q) if alive.contains(q) => Some(*q),
-                    _ => None,
-                };
-            }
-            for p in path {
-                visit_state.insert(p, 2);
-            }
-        }
-
-        let mut eff_roots: HashMap<VisitId, TreeLife> = HashMap::new();
-        let mut eff_children: HashMap<VisitId, Vec<VisitId>> = HashMap::new();
-        let mut eff_parent: HashMap<VisitId, Option<VisitId>> = HashMap::new();
-        for &p in &alive {
-            let (pval, stamp) = &parent[&p];
-            match pval {
-                ParentValue::Root(life) => {
-                    eff_roots.insert(p, life.clone());
-                    eff_parent.insert(p, None);
-                }
-                ParentValue::Child(q) if gone.contains(q) => {
-                    eff_roots.insert(p, TreeLife::derived(p, *stamp));
-                    eff_parent.insert(p, None);
-                }
-                ParentValue::Child(q) if alive.contains(q) => {
-                    eff_children.entry(*q).or_default().push(p);
-                    eff_parent.insert(p, Some(*q));
-                }
-                ParentValue::Child(_) => {}
-            }
-        }
-
-        let mut expected_pages: HashMap<VisitId, Option<VisitId>> = HashMap::new();
-        let mut expected_trees: HashMap<
-            VisitId,
-            (TreeLife, Option<String>, Option<DeviceId>, LibraryValue),
-        > = HashMap::new();
-        for (r, life) in eff_roots {
-            let mut members = vec![r];
-            let mut stack = vec![r];
-            while let Some(node) = stack.pop() {
-                if let Some(kids) = eff_children.get(&node) {
-                    for &k in kids {
-                        members.push(k);
-                        stack.push(k);
-                    }
-                }
-            }
-            if members
-                .iter()
-                .all(|m| opened.get(m).copied().flatten().is_none())
-            {
-                continue;
-            }
-            for m in members {
-                expected_pages.insert(m, if m == r { None } else { eff_parent[&m] });
-            }
-            let lib = tree_library
-                .get(&life)
-                .cloned()
-                .unwrap_or(LibraryValue::Settled {
-                    at: parent[&r].1.ms,
-                });
-            let nm = tree_name.get(&life).cloned().flatten();
-            let eff_holder = tree_holder.get(&life).and_then(|(dev, claim_stamp)| {
-                if tree_released
-                    .get(&life)
-                    .is_some_and(|rel| rel >= claim_stamp)
-                {
-                    return None;
-                }
-                if retired.contains(dev) {
-                    return None;
-                }
-                Some(*dev)
-            });
-            expected_trees.insert(r, (life, nm, eff_holder, lib));
-        }
+        let st = merge::structure(&snap.graph);
+        ensure!(
+            st.cuts.is_empty(),
+            "Unrepaired cycle in sync_ledger: {:?}",
+            st.cuts
+        );
 
         let mut actual_visits: HashSet<VisitId> = HashSet::new();
         {
@@ -1494,8 +1784,12 @@ impl Browser {
             while let Some(row) = rows.next()? {
                 let id: VisitId = row.get::<_, String>(0)?.parse()?;
                 actual_visits.insert(id);
-                let Some(&exp_parent) = expected_pages.get(&id) else {
+                let Some(exp_parent_val) = st.parent.get(&id) else {
                     bail!("visits contains page {id} not projected from sync_ledger");
+                };
+                let exp_parent = match exp_parent_val {
+                    ParentValue::Root(_) => None,
+                    ParentValue::Child(p) => Some(*p),
                 };
                 let act_parent: Option<VisitId> = row
                     .get::<_, Option<String>>(1)?
@@ -1513,24 +1807,27 @@ impl Browser {
                     act_parent == exp_parent,
                     "parent mismatch on {id}: {act_parent:?} vs {exp_parent:?}"
                 );
-                ensure!(act_url == url[&id], "url mismatch on {id}");
-                let exp_title = title.get(&id).map(String::as_str).unwrap_or("");
+                ensure!(act_url == snap.url[&id], "url mismatch on {id}");
+                let exp_title = snap.title.get(&id).map(String::as_str).unwrap_or("");
                 ensure!(act_title == exp_title, "title mismatch on {id}");
-                ensure!(act_created == born[&id], "created_at mismatch on {id}");
-                let exp_opened = opened.get(&id).copied().flatten();
+                ensure!(
+                    act_created == snap.graph.born[&id].created_at,
+                    "created_at mismatch on {id}"
+                );
+                let exp_opened = snap.opened.get(&id).copied().flatten();
                 ensure!(act_opened == exp_opened, "opened_at mismatch on {id}");
-                let exp_later = later.get(&id).copied().flatten();
+                let exp_later = snap.later.get(&id).copied().flatten();
                 ensure!(act_later == exp_later, "later_at mismatch on {id}");
                 let exp_dismissed = if exp_opened.is_some() {
                     None
                 } else {
-                    dismissed.get(&id).copied().flatten()
+                    snap.dismissed.get(&id).copied().flatten()
                 };
                 ensure!(
                     act_dismissed == exp_dismissed,
                     "dismissed_at mismatch on {id}"
                 );
-                let exp_settled = settled.get(&id).copied().flatten();
+                let exp_settled = snap.settled.get(&id).copied().flatten();
                 ensure!(
                     act_settled == exp_settled,
                     "branch_settled_at mismatch on {id}"
@@ -1538,11 +1835,12 @@ impl Browser {
             }
         }
         ensure!(
-            actual_visits.len() == expected_pages.len(),
+            actual_visits.len() == st.materialized.len(),
             "visits count {} differs from ledger projection {}",
             actual_visits.len(),
-            expected_pages.len()
+            st.materialized.len()
         );
+        project::check_held(&self.connection, &st, &snap.graph)?;
 
         let mut actual_origins: HashMap<VisitId, Origin> = HashMap::new();
         {
@@ -1564,9 +1862,10 @@ impl Browser {
                 );
             }
         }
-        let expected_origins: HashMap<VisitId, Origin> = origins
+        let expected_origins: HashMap<VisitId, Origin> = snap
+            .origins
             .into_iter()
-            .filter(|(id, _)| expected_pages.contains_key(id))
+            .filter(|(id, _)| st.materialized.contains(id))
             .collect();
         ensure!(
             actual_origins == expected_origins,
@@ -1583,8 +1882,7 @@ impl Browser {
             while let Some(row) = rows.next()? {
                 let root: VisitId = row.get::<_, String>(0)?.parse()?;
                 actual_trees.insert(root);
-                let Some((exp_life, exp_name, exp_holder, exp_lib)) = expected_trees.get(&root)
-                else {
+                let Some(exp) = st.roots.get(&root) else {
                     bail!("tree_state contains root {root} not projected from sync_ledger");
                 };
                 let act_life: String = row.get(1)?;
@@ -1598,10 +1896,10 @@ impl Browser {
                 let act_key: Option<String> = row.get(6)?;
                 let act_place: String = row.get(7)?;
 
-                ensure!(act_life == exp_life.0, "life mismatch on tree {root}");
-                ensure!(act_name == *exp_name, "name mismatch on tree {root}");
-                ensure!(act_holder == *exp_holder, "holder mismatch on tree {root}");
-                let exp_lib_name = match exp_lib {
+                ensure!(act_life == exp.life.0, "life mismatch on tree {root}");
+                ensure!(act_name == exp.name, "name mismatch on tree {root}");
+                ensure!(act_holder == exp.holder, "holder mismatch on tree {root}");
+                let exp_lib_name = match &exp.library {
                     LibraryValue::Ordinary => {
                         ensure!(
                             act_lib == "ordinary" && act_key.is_none(),
@@ -1626,7 +1924,7 @@ impl Browser {
                         "settled"
                     }
                 };
-                let exp_place = places::local_place(*exp_holder, exp_lib_name, me);
+                let exp_place = places::local_place(exp.holder, exp_lib_name, me);
                 ensure!(
                     act_place == exp_place,
                     "place mismatch on tree {root}: {act_place} vs {exp_place}"
@@ -1634,15 +1932,16 @@ impl Browser {
             }
         }
         ensure!(
-            actual_trees.len() == expected_trees.len(),
+            actual_trees.len() == st.roots.len(),
             "tree_state count {} differs from ledger projection {}",
             actual_trees.len(),
-            expected_trees.len()
+            st.roots.len()
         );
 
-        let expected_events: HashMap<EventUid, Arrival> = arrivals
+        let expected_events: HashMap<EventUid, (Arrival, Stamp)> = snap
+            .arrivals
             .into_iter()
-            .filter(|(_, arr)| expected_pages.contains_key(&arr.page))
+            .filter(|(_, (arr, _))| st.materialized.contains(&arr.page))
             .collect();
         let mut actual_event_uids: HashSet<EventUid> = HashSet::new();
         {
@@ -1652,7 +1951,7 @@ impl Browser {
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
                 let uid = EventUid(row.get(0)?);
-                let Some(exp) = expected_events.get(&uid) else {
+                let Some((exp, stamp)) = expected_events.get(&uid) else {
                     bail!(
                         "visit_events contains uid {} not projected from sync_ledger",
                         uid.0
@@ -1671,18 +1970,25 @@ impl Browser {
                 let act_kind = ArrivalKind::parse(&row.get::<_, String>(4)?)?;
                 let act_at: i64 = row.get(5)?;
 
-                let exp_dev = match exp.device {
-                    None => None,
-                    Some(d) if d == me || former.contains(&d) => None,
-                    Some(d) => Some(d),
-                };
-                ensure!(act_dev == exp_dev, "arrival device mismatch on {}", uid.0);
+                // A received row names its device; a local one is history this database
+                // wrote itself, under an id it held then. The table, not the ledger, says which.
+                // A legacy arrival names no device and has a uid made from its legacy row, so
+                // every database migrated from that file holds it under the one winning stamp.
+                let named = project::named_device(exp, *stamp);
+                match act_dev {
+                    Some(d) => ensure!(d == named, "arrival device mismatch on {}", uid.0),
+                    None => ensure!(
+                        exp.device.is_none() || (mine.contains(&uid.0) && named == stamp.device),
+                        "arrival device mismatch on {}: received, yet counted as local",
+                        uid.0
+                    ),
+                }
                 ensure!(act_page == exp.page, "arrival page mismatch on {}", uid.0);
                 ensure!(act_kind == exp.kind, "arrival kind mismatch on {}", uid.0);
                 ensure!(act_at == exp.at, "arrival at mismatch on {}", uid.0);
                 match exp.from {
                     None => ensure!(act_from.is_none(), "arrival from mismatch on {}", uid.0),
-                    Some(f) if expected_pages.contains_key(&f) => {
+                    Some(f) if st.materialized.contains(&f) => {
                         ensure!(act_from == Some(f), "arrival from mismatch on {}", uid.0);
                     }
                     // The ledger's `from` is a page no longer projected. The table may hold
@@ -1691,7 +1997,7 @@ impl Browser {
                     Some(_) => {
                         if let Some(af) = act_from {
                             ensure!(
-                                expected_pages.contains_key(&af),
+                                st.materialized.contains(&af),
                                 "arrival from points to missing page on {}",
                                 uid.0
                             );
@@ -1718,7 +2024,8 @@ impl Browser {
                 actual_bookmarks.insert(u, (row.get(1)?, row.get(2)?, row.get(3)?));
             }
         }
-        let expected_bookmarks: HashMap<Url, (String, Option<String>, i64)> = bookmarks
+        let expected_bookmarks: HashMap<Url, (String, Option<String>, i64)> = snap
+            .bookmarks
             .into_iter()
             .map(|(u, b)| (u, (b.title, b.folder, b.added_at)))
             .collect();
@@ -1737,7 +2044,7 @@ impl Browser {
             out
         };
         ensure!(
-            actual_declined == declined,
+            actual_declined == snap.declined,
             "declined_suggestions table disagrees with sync_ledger"
         );
 

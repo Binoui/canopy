@@ -739,7 +739,7 @@ pub(super) fn migrate_19(tx: &Transaction) -> Result<()> {
     create_tree_state_triggers(tx)?;
     tx.execute_batch(
         "CREATE TABLE visit_events_next (
-             id            INTEGER PRIMARY KEY,
+             id            INTEGER PRIMARY KEY AUTOINCREMENT,
              uid           TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
              device        TEXT,
              visit_id      TEXT NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
@@ -757,6 +757,32 @@ pub(super) fn migrate_19(tx: &Transaction) -> Result<()> {
          CREATE INDEX visit_events_at    ON visit_events(at, uid);
          CREATE INDEX visit_events_mine  ON visit_events(id) WHERE device IS NULL;",
     )?;
+    never_reuse_ids(
+        tx,
+        "captures",
+        "id INTEGER PRIMARY KEY AUTOINCREMENT,
+         visit_id TEXT NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+         document_url TEXT NOT NULL,
+         citation_url TEXT,
+         title TEXT NOT NULL,
+         body TEXT NOT NULL,
+         captured_at INTEGER NOT NULL,
+         kind TEXT NOT NULL CHECK(kind IN ('page', 'selection')),
+         source_page_url TEXT,
+         source_citation_url TEXT,
+         source_link_text TEXT,
+         source_excerpt TEXT",
+    )?;
+    never_reuse_ids(
+        tx,
+        "downloads",
+        "id INTEGER PRIMARY KEY AUTOINCREMENT,
+         visit_id TEXT NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+         path TEXT NOT NULL,
+         size INTEGER NOT NULL,
+         source_url TEXT,
+         saved_at INTEGER NOT NULL",
+    )?;
     super::ledger::seed(tx)?;
     super::ledger::install_triggers(tx)?;
     anyhow::ensure!(
@@ -764,6 +790,34 @@ pub(super) fn migrate_19(tx: &Transaction) -> Result<()> {
         "Foreign key violation during forest upgrade."
     );
     tx.execute_batch("PRAGMA user_version = 19;")?;
+    Ok(())
+}
+
+/// Rebuilds `table` with `columns`, an `AUTOINCREMENT` key among them, keeping its rows, ids,
+/// indexes and triggers. An id handed out once is then never handed out again, so a row that
+/// waits outside the table with its page comes back under its own id.
+fn never_reuse_ids(tx: &Transaction, table: &str, columns: &str) -> Result<()> {
+    let dependents: Vec<String> = tx
+        .prepare(
+            "SELECT sql FROM sqlite_schema
+             WHERE tbl_name = ?1 AND type IN ('index', 'trigger') AND sql IS NOT NULL",
+        )?
+        .query_map([table], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let names: String = tx.query_row(
+        "SELECT group_concat('\"' || name || '\"', ', ') FROM pragma_table_info(?1)",
+        [table],
+        |r| r.get(0),
+    )?;
+    tx.execute_batch(&format!(
+        "CREATE TABLE {table}_next ({columns});
+         INSERT INTO {table}_next({names}) SELECT {names} FROM {table};
+         DROP TABLE {table};
+         ALTER TABLE {table}_next RENAME TO {table};"
+    ))?;
+    for sql in dependents {
+        tx.execute_batch(&sql)?;
+    }
     Ok(())
 }
 
@@ -789,7 +843,8 @@ pub struct Deleted {
     heads: Vec<(VisitId, Option<VisitId>)>,
     visits: std::collections::HashSet<VisitId>,
     tables: Vec<Rows>,
-    nulled: Vec<(i64, String)>,
+    /// Surviving arrivals whose `from` the delete nulled, by uid, with the page they came from.
+    nulled: Vec<(String, String)>,
     declined: Vec<String>,
     /// Trees whose last page was deleted: (that page, the page they resume at now).
     retargeted: Vec<(VisitId, VisitId)>,
@@ -944,24 +999,8 @@ impl Rows {
             }
             return Ok(());
         }
-        // Keep local visit_events.id order when those slots are still unused; captures and
-        // downloads always take fresh integer ids on the restored copy.
-        let keep_event_id = self.table == "visit_events"
-            && !self
-                .values
-                .iter()
-                .try_fold(false, |taken, row| -> Result<bool> {
-                    Ok(taken
-                        || tx.query_row(
-                            "SELECT EXISTS(SELECT 1 FROM visit_events WHERE rowid=?1)",
-                            [&row[0]],
-                            |r| r.get::<_, bool>(0),
-                        )?)
-                })?;
-        let integer_id = matches!(
-            self.table.as_str(),
-            "captures" | "downloads" | "visit_events"
-        );
+        // visit_events keep their ids, which no other row can hold, so local history keeps
+        // its order; captures and downloads take fresh ids on the restored copy.
         let columns = self
             .columns
             .iter()
@@ -970,7 +1009,7 @@ impl Rows {
                 if *i == 0 {
                     return false;
                 }
-                if integer_id && c.as_str() == "id" && !keep_event_id {
+                if matches!(self.table.as_str(), "captures" | "downloads") && c.as_str() == "id" {
                     return false;
                 }
                 if self.table == "visit_events" && c.as_str() == "uid" {
@@ -1022,7 +1061,7 @@ impl Rows {
         Ok(())
     }
 }
-fn visit_references(tx: &Transaction) -> Result<Vec<(String, String, String)>> {
+pub(crate) fn visit_references(tx: &Transaction) -> Result<Vec<(String, String, String)>> {
     let mut stmt=tx.prepare("SELECT m.name,f.\"from\",f.on_delete FROM sqlite_master m,pragma_foreign_key_list(m.name) f WHERE m.type='table' AND f.\"table\"='visits' ORDER BY m.name,f.\"from\"")?;
     let rows = stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -1137,7 +1176,23 @@ impl Browser {
             }
         }
         tables.push(Rows::read(&tx, "tree_state", "root_id IN deleting")?);
-        let nulled=tx.prepare("SELECT id,from_visit_id FROM visit_events WHERE from_visit_id IN deleting AND visit_id NOT IN deleting")?.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        // A waiting page's arrivals wait in sync_held; theirs lose `from` as the table's do.
+        let nulled = tx
+            .prepare(
+                "SELECT uid, from_visit_id FROM visit_events
+                 WHERE from_visit_id IN deleting AND visit_id NOT IN deleting
+                 UNION ALL
+                 SELECT json_extract(row, '$.uid'), json_extract(row, '$.from_visit_id')
+                 FROM sync_held
+                 WHERE tbl = 'visit_events' AND json_extract(row, '$.from_visit_id') IN deleting",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        tx.execute(
+            "UPDATE sync_held SET row = json_set(row, '$.from_visit_id', NULL)
+             WHERE tbl = 'visit_events' AND json_extract(row, '$.from_visit_id') IN deleting",
+            [],
+        )?;
         let roots: Vec<TreeId> = heads
             .iter()
             .filter(|(_, parent)| parent.is_none())
@@ -1256,11 +1311,17 @@ impl Browser {
         for table in &deleted.tables {
             table.restore_fresh(&tx, &id_map, me)?;
         }
-        for (row, from) in &deleted.nulled {
+        for (uid, from) in &deleted.nulled {
             let mapped = id_map.get(from).unwrap_or(from);
             tx.execute(
-                "UPDATE visit_events SET from_visit_id=?2 WHERE id=?1 AND from_visit_id IS NULL",
-                params![row, mapped],
+                "UPDATE visit_events SET from_visit_id=?2 WHERE uid=?1 AND from_visit_id IS NULL",
+                params![uid, mapped],
+            )?;
+            tx.execute(
+                "UPDATE sync_held SET row = json_set(row, '$.from_visit_id', ?2)
+                 WHERE tbl = 'visit_events' AND json_extract(row, '$.uid') = ?1
+                   AND json_extract(row, '$.from_visit_id') IS NULL",
+                params![uid, mapped],
             )?;
         }
         for key in &deleted.declined {
@@ -1601,6 +1662,20 @@ mod tests {
             .collect::<Vec<_>>()
         );
         assert!(!tx.prepare("SELECT 1 FROM sqlite_master m,pragma_foreign_key_list(m.name) f WHERE m.type='table' AND (f.\"table\" IN ('captures','downloads','visit_events') OR (f.\"table\"='visits' AND f.\"to\"<>'id'))").unwrap().exists([]).unwrap());
+        for (table, _, action) in visit_references(&tx).unwrap() {
+            let integer_key: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE pk>0 AND type='INTEGER')", [&table], |r| r.get(0)).unwrap();
+            let sql: String = tx
+                .query_row(
+                    "SELECT sql FROM sqlite_schema WHERE name=?1",
+                    [&table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(
+                action != "CASCADE" || !integer_key || sql.contains("AUTOINCREMENT"),
+                "{table} would hand a waiting row's id to another row"
+            );
+        }
     }
     fn all_rows(
         b: &mut Browser,

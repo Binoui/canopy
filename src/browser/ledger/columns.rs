@@ -139,6 +139,11 @@ pub(crate) const COLUMNS: &[Column] = &[
         "*",
         Local("projection of device rows and the server's listing"),
     ),
+    c(
+        "sync_held",
+        "*",
+        Local("this device's rows of pages waiting in the ledger"),
+    ),
 ];
 
 /// Writes that do not come from one column changing.
@@ -245,12 +250,12 @@ fn hlc_step_sql(steps: usize) -> String {
 
 fn upsert_one_sql(entity: &str, field: Field, value_expr: &str) -> String {
     format!(
-        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq) \
-         SELECT {entity}, '{name}', {value_expr}, hlc_ms, hlc_n, device_id, 0, 0 \
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine) \
+         SELECT {entity}, '{name}', {value_expr}, hlc_ms, hlc_n, device_id, 0, 0, 1 \
          FROM sync_state WHERE singleton = 1 \
          ON CONFLICT(entity, field) DO UPDATE SET \
            value = excluded.value, stamp_ms = excluded.stamp_ms, stamp_n = excluded.stamp_n, \
-           stamp_dev = excluded.stamp_dev, stamp_cut = 0, out_seq = 0;",
+           stamp_dev = excluded.stamp_dev, stamp_cut = 0, out_seq = 0, mine = 1;",
         name = field.name(),
     )
 }
@@ -274,13 +279,13 @@ fn upsert_many_sql(rows: &[(String, Field, String)]) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     format!(
-        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq) \
-         SELECT f.entity, f.field, f.val, s.hlc_ms, s.hlc_n - f.off, s.device_id, 0, 0 \
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine) \
+         SELECT f.entity, f.field, f.val, s.hlc_ms, s.hlc_n - f.off, s.device_id, 0, 0, 1 \
          FROM sync_state s, ({selects}) f \
          WHERE s.singleton = 1 \
          ON CONFLICT(entity, field) DO UPDATE SET \
            value = excluded.value, stamp_ms = excluded.stamp_ms, stamp_n = excluded.stamp_n, \
-           stamp_dev = excluded.stamp_dev, stamp_cut = 0, out_seq = 0;"
+           stamp_dev = excluded.stamp_dev, stamp_cut = 0, out_seq = 0, mine = 1;"
     )
 }
 
@@ -717,8 +722,8 @@ mod tests {
             .unwrap();
         b.connection
             .execute(
-                "INSERT OR REPLACE INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq) \
-                 VALUES (?1, 'holder', ?2, 7777, 3, ?3, 0, 0)",
+                "INSERT OR REPLACE INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine) \
+                 VALUES (?1, 'holder', ?2, 7777, 3, ?3, 0, 0, 1)",
                 params![
                     format!("t:{}", life.0),
                     Value::Device(me).encode(),
@@ -1692,7 +1697,7 @@ mod tests {
     }
 
     #[test]
-    fn undo_put_away_leaves_remote_stamped_head_alone_and_allows_former_device() {
+    fn undo_put_away_leaves_a_received_put_away_alone_and_allows_a_former_id() {
         let mut b = Browser::with_connection(Connection::open_in_memory().unwrap()).unwrap();
         let root = b
             .add_roots(&[url::Url::parse("https://root.test/").unwrap()])
@@ -1718,13 +1723,8 @@ mod tests {
         let former = DeviceId(ulid::Ulid::new());
         b.connection
             .execute(
-                "INSERT INTO sync_former(device_id) VALUES (?1)",
-                [former.to_string()],
-            )
-            .unwrap();
-        b.connection
-            .execute(
-                "UPDATE sync_ledger SET stamp_dev = ?1 WHERE entity = ?2 AND field = 'settled'",
+                "UPDATE sync_ledger SET stamp_dev = ?1, mine = 0
+                 WHERE entity = ?2 AND field = 'settled'",
                 params![remote.to_string(), format!("p:{h1}")],
             )
             .unwrap();

@@ -44,6 +44,10 @@ soup3 = { version = "0.5", optional = true }
 tempfile = "3"
 roxmltree = "0.21.2"
 
+# Tests replace julianday() per connection to give each simulated device its own clock.
+[dev-dependencies]
+rusqlite = { version = "0.37", features = ["functions"] }
+
 # Android ships no SQLite that apps may link against.
 [target.'cfg(target_os = "android")'.dependencies]
 rusqlite = { version = "0.37", features = ["bundled"] }

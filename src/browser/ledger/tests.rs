@@ -169,13 +169,13 @@ fn snapshot_filters_gone_pages_and_respects_authors_and_repairs() {
         .unwrap();
     b.connection
         .execute(
-            "UPDATE sync_ledger SET stamp_dev = ?1 WHERE entity = ?2 AND field = 'url'",
+            "UPDATE sync_ledger SET stamp_dev = ?1, mine = 0 WHERE entity = ?2 AND field = 'url'",
             params![remote.to_string(), format!("p:{keep}")],
         )
         .unwrap();
     b.connection
         .execute(
-            "UPDATE sync_ledger SET stamp_dev = ?1, stamp_cut = 1 WHERE entity = ?2 AND field = 'parent'",
+            "UPDATE sync_ledger SET stamp_dev = ?1, stamp_cut = 1, mine = 0 WHERE entity = ?2 AND field = 'parent'",
             params![remote.to_string(), format!("p:{keep}")],
         )
         .unwrap();
@@ -562,6 +562,11 @@ fn ledger_check_passes_after_schema_18_migration_and_catches_drift() {
 fn commit_load_trigger_overhead() {
     use std::time::Instant;
 
+    // Alone: the simulated exchanges' SQLite work beside it would be measured too.
+    let _alone = super::exchange::HEAVY
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
     fn run_commits(b: &mut Browser, n: usize, prefix: &str) -> f64 {
         let mut nav = Navigation::default();
         let root = b
@@ -749,4 +754,159 @@ fn snapshot_marks_a_gone_pages_rows_sent() {
     b.ledger_acked(&pass, snap.seq).unwrap();
     let next = b.ledger_take_batch(&pass).unwrap();
     assert!(next.map(|o| rows_of_q(&o)).unwrap_or_default().is_empty());
+}
+
+/// A test that shadows its world holds two at once. With a timing test queued for the lock
+/// alone, the second world must not wait behind it, or neither ever runs.
+#[test]
+fn a_second_world_on_one_thread_does_not_wait_behind_a_timing_test() {
+    use super::exchange::{Sim, HEAVY};
+    let first = Sim::new();
+    let timing = std::thread::spawn(|| drop(HEAVY.write()));
+    // Give the writer time to queue behind the first world's hold.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let second = Sim::new();
+    drop((first, second));
+    timing.join().unwrap();
+}
+
+/// A rule that orphans a page breaks `forest_on` inside the apply: everything rolls back,
+/// cursors included, and the file is byte-identical.
+#[test]
+fn a_rule_that_orphans_a_page_rolls_the_apply_back_byte_for_byte() {
+    use super::exchange::Sim;
+    use super::merge::Structure;
+    use super::project::FAULT;
+
+    fn orphan_one(st: &mut Structure) {
+        let child = st
+            .parent
+            .iter()
+            .find_map(|(p, v)| matches!(v, ParentValue::Child(_)).then_some(*p))
+            .expect("a child page");
+        st.parent
+            .insert(child, ParentValue::Child(VisitId(ulid::Ulid::new())));
+    }
+
+    let sim = Sim::new();
+    let mut a = sim.device("A", 0);
+    let mut b = sim.device("B", 0);
+    let r = a.commit_root("https://root.test/", "Root");
+    a.commit_child(r, "https://child.test/", "Child").unwrap();
+    a.push();
+    b.enroll();
+    let items = sim.server(|s| s.fetch(a.id(), 0));
+    let incoming = || {
+        items
+            .iter()
+            .map(|o| Incoming::from_outgoing(o).unwrap())
+            .collect::<Vec<_>>()
+    };
+
+    let before = b.file_bytes();
+    FAULT.set(Some(orphan_one));
+    let result = b.b.ledger_apply_at(&Pass::for_test(), incoming(), b.wall());
+    FAULT.set(None);
+    let err = result.expect_err("the broken projection must not commit");
+    assert_eq!(b.file_bytes(), before, "rolled back byte for byte: {err:#}");
+    assert!(b.b.ledger_cursors(&Pass::for_test()).unwrap().is_empty());
+
+    b.apply(items.clone());
+    assert!(b.has(r));
+    b.check();
+}
+
+/// Two copies of a real forest as two devices with distinct ids: a few edits on each, an
+/// initial snapshot each way, then a full exchange. Set `CANOPY_REAL_FOREST_A` and
+/// `CANOPY_REAL_FOREST_B` to two copies of forest.sqlite3, never the original.
+#[test]
+#[ignore]
+fn real_forest_two_devices_exchange() {
+    use super::exchange::{assert_converged, full_exchange, synced_view, Sim};
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    let copy = |var: &str| {
+        std::path::PathBuf::from(std::env::var(var).unwrap_or_else(|_| panic!("set {var}")))
+    };
+    let sim = Sim::new();
+    let real_now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    sim.advance(real_now - sim.now());
+    let started = Instant::now();
+    let mut a = sim.open_file("A", copy("CANOPY_REAL_FOREST_A"));
+    let open_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let mut b = sim.open_file("B", copy("CANOPY_REAL_FOREST_B"));
+    a.check();
+    b.check();
+
+    // A few edits on each, on pages both copies share.
+    let opened = a.opened_pages();
+    let child = *opened
+        .iter()
+        .find(|&&p| a.page(p).unwrap().parent.is_some())
+        .expect("a child page");
+    let roots = a.roots();
+    assert!(a.set_title(child, "Retitled on A"));
+    assert!(a.rename(roots[0], Some("Renamed on A")));
+    a.commit_root("https://sync-test.example/a", "New on A");
+    let leaf = *opened
+        .iter()
+        .rev()
+        .find(|&&p| a.subtree(p).len() == 1 && a.page(p).unwrap().parent.is_some())
+        .expect("a leaf");
+    assert!(a.delete(leaf));
+    let parent = *b.opened_pages().last().unwrap();
+    b.commit_child(parent, "https://sync-test.example/b", "New on B")
+        .unwrap();
+    assert!(b.save(roots[roots.len() - 1], None));
+    assert!(b.set_later(child, true) || b.set_later(parent, true));
+
+    a.take_snapshot();
+    b.take_snapshot();
+    assert_ne!(a.id(), b.id(), "distinct device ids");
+    let rows = |d: &super::exchange::Device| {
+        sim.server(|s| {
+            s.streams[&d.id()]
+                .iter()
+                .map(|i| (super::exchange::rows_of(i).len(), i.body.len()))
+                .collect::<Vec<_>>()
+        })
+    };
+    let (a_items, b_items) = (rows(&a), rows(&b));
+    let started = Instant::now();
+    a.pull();
+    let a_apply = started.elapsed().as_secs_f64() * 1000.0;
+    let started = Instant::now();
+    b.pull();
+    let b_apply = started.elapsed().as_secs_f64() * 1000.0;
+    let started = Instant::now();
+    full_exchange(&mut [&mut a, &mut b]);
+    let exchange_ms = started.elapsed().as_secs_f64() * 1000.0;
+    assert_converged(&[&a, &b]);
+
+    let count = |d: &super::exchange::Device, table: &str| -> i64 {
+        d.b.connection
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(a.title(child).unwrap(), "Retitled on A");
+    assert!(!b.has(leaf));
+    assert_eq!(b.find("https://sync-test.example/a").len(), 1);
+    assert_eq!(a.find("https://sync-test.example/b").len(), 1);
+    eprintln!(
+        "real_forest_exchange: visits={} trees={} arrivals={} ledger_rows={} synced_lines={}",
+        count(&a, "visits"),
+        count(&a, "tree_state"),
+        count(&a, "visit_events"),
+        count(&a, "sync_ledger"),
+        synced_view(&a).len(),
+    );
+    eprintln!(
+        "real_forest_exchange: migrate_ms={open_ms:.0} A_stream(rows,bytes)={a_items:?} B_stream={b_items:?}"
+    );
+    eprintln!(
+        "real_forest_exchange: A applies B's snapshot in {a_apply:.0} ms, B applies A's in {b_apply:.0} ms, full exchange {exchange_ms:.0} ms; synced columns equal, forest_on ok on both"
+    );
 }

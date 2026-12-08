@@ -156,6 +156,10 @@ impl Browser {
         Ok(result)
     }
 
+    /// Clears each head's mark while the winning `settled` row is still this put-away: the
+    /// batch's mark, in a row this database wrote (`mine`). Marks only grow here, so no other
+    /// put-away of this database carries it; another device's, even a copy's under this
+    /// database's former id in the same millisecond, stays.
     pub fn undo_put_away(&mut self, batch: &BranchBatch) -> Result<Vec<VisitId>> {
         let tx = self.connection.transaction()?;
         let mut restored = Vec::new();
@@ -163,10 +167,7 @@ impl Browser {
             if tx.execute(
                 "UPDATE visits SET branch_settled_at=NULL
                  WHERE id=?1 AND branch_settled_at=?2
-                   AND EXISTS (SELECT 1 FROM sync_ledger
-                               WHERE entity='p:'||?1 AND field='settled'
-                                 AND (stamp_dev=(SELECT device_id FROM sync_state)
-                                      OR stamp_dev IN (SELECT device_id FROM sync_former)))",
+                   AND (SELECT mine FROM sync_ledger WHERE entity='p:'||?1 AND field='settled')",
                 params![head.to_string(), batch.mark],
             )? != 0
             {
