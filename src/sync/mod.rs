@@ -12,7 +12,7 @@ pub(crate) mod vault;
 pub(crate) mod worker;
 
 pub use crate::browser::ledger::{Applied, DeviceKind, StreamHold, SyncDeviceInfo};
-use crate::browser::ledger::{Binding, OwnStream, VaultBinding};
+use crate::browser::ledger::{Binding, Disconnect, OwnStream, VaultBinding};
 pub use crate::browser::DeviceId;
 use crate::browser::{Browser, TreeId};
 use crate::secret::Secret;
@@ -221,9 +221,16 @@ pub enum Notice {
     RecoveryKey(Secret),
     PasswordChanged,
     SignedOut,
-    ClockSkew { device: DeviceId },
-    MoveUndone { other: DeviceId, trees: Vec<TreeId> },
-    NewDevice { previous: DeviceId },
+    ClockSkew {
+        device: DeviceId,
+    },
+    MoveUndone {
+        other: DeviceId,
+        trees: Vec<TreeId>,
+    },
+    NewDevice {
+        previous: DeviceId,
+    },
 }
 
 /// Key to the ledger exchange methods in `browser::ledger`. Only `canopy::sync` constructs it.
@@ -250,6 +257,10 @@ pub struct Sync {
 
 struct PumpState {
     installation: Option<Installation>,
+    /// `sync_state.disconnect` as last read or written.
+    disconnect: Option<Disconnect>,
+    /// The person asked to sign in or up: the next pump forgets why sync stopped.
+    acted: bool,
     in_flight: Option<u64>,
     last_worker_status: Status,
     last_status: Option<Status>,
@@ -283,6 +294,8 @@ impl Default for PumpState {
     fn default() -> Self {
         Self {
             installation: None,
+            disconnect: None,
+            acted: false,
             in_flight: None,
             last_worker_status: Status::default(),
             last_status: None,
@@ -332,6 +345,15 @@ impl Sync {
     }
 
     pub fn request(&self, request: Request) {
+        if matches!(
+            request,
+            Request::SignIn { .. }
+                | Request::SignUp { .. }
+                | Request::Recover { .. }
+                | Request::ResetAccount { .. }
+        ) {
+            self.state.borrow_mut().acted = true;
+        }
         let _ = self.to_worker.send(worker::Command::Account(request));
     }
 
@@ -358,6 +380,10 @@ impl Sync {
         while let Ok(event) = self.from_worker.try_recv() {
             match event {
                 worker::Event::VaultLoaded { vault, bound_to } => {
+                    match browser.ledger_binding_state(&pass) {
+                        Ok(binding) => st.disconnect = binding.disconnect,
+                        Err(err) => st.apply_error = Some(err.to_string()),
+                    }
                     st.vault = vault;
                     st.vault_bound_to = bound_to;
                     st.vault_loaded = true;
@@ -429,7 +455,7 @@ impl Sync {
                     }
                     Err(err) => st.apply_error = Some(err.to_string()),
                 },
-                worker::Event::SignedOut => {
+                worker::Event::Disconnected(why) => {
                     st.vault = VaultBinding::Empty;
                     st.own = None;
                     st.digest_mismatch = false;
@@ -444,7 +470,12 @@ impl Sync {
                     st.cursors_dirty = false;
                     st.held.clear();
                     st.paused.clear();
-                    st.apply_error = browser.ledger_unbind(&pass).err().map(|e| e.to_string());
+                    st.apply_error = browser
+                        .ledger_unbind(&pass, why)
+                        .err()
+                        .map(|e| e.to_string());
+                    st.disconnect = Some(why);
+                    st.acted = false;
                 }
                 worker::Event::Acked {
                     seq,
@@ -494,6 +525,14 @@ impl Sync {
                 worker::Event::Status(status) => {
                     st.last_worker_status = status;
                 }
+            }
+        }
+
+        if st.acted {
+            st.acted = false;
+            match browser.ledger_clear_disconnect(&pass) {
+                Ok(()) => st.disconnect = None,
+                Err(err) => st.apply_error = Some(err.to_string()),
             }
         }
 
@@ -721,6 +760,9 @@ impl Sync {
         }
 
         let mut status = st.last_worker_status.clone();
+        if status.state == State::Off && st.disconnect == Some(Disconnect::Removed) {
+            status.state = State::Removed;
+        }
         if let State::Offline { since_ms, .. } = status.state {
             status.state = State::Offline { since_ms, pending };
         }

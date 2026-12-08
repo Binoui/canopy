@@ -1187,7 +1187,9 @@ fn history_stays_closed_on_unbind() {
     let tree = TreeId(p.commit_root("https://history.example/", "Closed tree"));
     p.browser.place_tree(tree, Move::History).unwrap();
     let before = p.forest().tree(tree).unwrap().place;
-    p.browser.ledger_unbind(&pass).unwrap();
+    p.browser
+        .ledger_unbind(&pass, crate::browser::ledger::Disconnect::SignedOut)
+        .unwrap();
     let after = p.forest().tree(tree).unwrap().place;
     eprintln!("Closed tree before unbind {before:?}, after {after:?}");
     assert_eq!(before, after);
@@ -1248,5 +1250,50 @@ fn restore_keeps_a_tree_closed_after_the_backup() {
     assert!(
         a.forest().tree(kept).unwrap().place.is_tab(),
         "tabs stay tabs"
+    );
+}
+
+/// A device removed elsewhere still says Removed after a restart, until the person signs in.
+#[test]
+fn removed_survives_restart() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Profile::open(root.path().join("ra"), "Remover");
+    let mut b = Profile::open(root.path().join("rb"), "Removed");
+    review_sign_up(&mut a, &server, "rm-restart@example.com");
+    b.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "rm-restart@example.com".to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    wait_until(&mut [&mut b], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    let dev_b = b.browser.ledger_device_id().unwrap();
+    a.sync.request(Request::RemoveDevice(dev_b));
+    wait_until(&mut [&mut a, &mut b], Duration::from_secs(10), |ps| {
+        ps[1].sync.status().state == State::Removed
+    });
+    drop(b);
+    let mut b = Profile::open(root.path().join("rb"), "Removed");
+    pump_for(&mut b, Duration::from_secs(2));
+    let restarted = b.sync.status().state;
+    eprintln!("Removed device after restart: {restarted:?}");
+    assert_eq!(restarted, State::Removed);
+    b.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "rm-restart@example.com".to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    wait_until(&mut [&mut b], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    drop(b);
+    let mut b = Profile::open(root.path().join("rb"), "Removed");
+    pump_for(&mut b, Duration::from_secs(1));
+    assert_ne!(
+        b.sync.status().state,
+        State::Removed,
+        "signing in again ends Removed"
     );
 }

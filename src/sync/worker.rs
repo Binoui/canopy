@@ -9,7 +9,7 @@ use canopy_sync_wire::{
 use data_encoding::BASE64URL_NOPAD;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::browser::ledger::{Incoming, OutKind, Outgoing, OwnStream, VaultBinding};
+use crate::browser::ledger::{Disconnect, Incoming, OutKind, Outgoing, OwnStream, VaultBinding};
 use crate::browser::DeviceId;
 
 use super::client::{Client, ClientError, PutStatus};
@@ -96,7 +96,8 @@ pub(super) enum Event {
         retired_devices: Vec<DeviceId>,
         all_rows: bool,
     },
-    SignedOut,
+    /// Signed out or removed: the database unbinds and remembers why.
+    Disconnected(Disconnect),
     OwnStream {
         own: OwnStream,
         digest_mismatch: bool,
@@ -1181,7 +1182,7 @@ impl Pusher {
         self.offline_since = None;
         self.debounce_until = None;
         self.unlock_target = None;
-        self.emit(Event::SignedOut);
+        self.emit(Event::Disconnected(Disconnect::SignedOut));
         self.emit_status(State::Off, Some(Notice::SignedOut));
     }
 
@@ -1585,7 +1586,7 @@ impl Pusher {
         self.retry_at = None;
         self.offline_since = None;
         let _ = self.secrets.clear();
-        self.emit(Event::SignedOut);
+        self.emit(Event::Disconnected(Disconnect::Removed));
         self.emit_status(State::Removed, None);
     }
 

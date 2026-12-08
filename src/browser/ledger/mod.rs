@@ -47,6 +47,31 @@ pub(crate) enum VaultBinding {
     Unavailable,
 }
 
+/// Why this database was signed out, kept until the person signs in again.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Disconnect {
+    SignedOut,
+    Removed,
+}
+
+impl Disconnect {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::SignedOut => "signed_out",
+            Self::Removed => "removed",
+        }
+    }
+
+    fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "signed_out" => Ok(Self::SignedOut),
+            "removed" => Ok(Self::Removed),
+            other => anyhow::bail!("Unknown sync_state.disconnect: {other}"),
+        }
+    }
+}
+
 /// Server's report of this device's own stream head and recent digests.
 #[allow(dead_code)]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -73,6 +98,7 @@ pub(crate) struct BindingState {
     pub bound_to: Option<String>,
     /// The installation (machine and data folder) that enrolled this database, hashed.
     pub installation: Option<String>,
+    pub disconnect: Option<Disconnect>,
     pub next_seq: u64,
     pub acked_seq: u64,
 }
@@ -1389,15 +1415,16 @@ impl Browser {
     }
 
     pub(crate) fn ledger_binding_state(&self, _: &Pass) -> Result<BindingState> {
-        let (dev_raw, enrolled, bound_to, installation, next_seq, acked_seq): (
+        let (dev_raw, enrolled, bound_to, installation, disconnect, next_seq, acked_seq): (
             String,
             bool,
+            Option<String>,
             Option<String>,
             Option<String>,
             i64,
             i64,
         ) = self.connection.query_row(
-            "SELECT device_id, enrolled, bound_to, installation, next_seq, acked_seq
+            "SELECT device_id, enrolled, bound_to, installation, disconnect, next_seq, acked_seq
              FROM sync_state WHERE singleton = 1",
             [],
             |r| {
@@ -1408,6 +1435,7 @@ impl Browser {
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
                 ))
             },
         )?;
@@ -1416,6 +1444,7 @@ impl Browser {
             enrolled,
             bound_to,
             installation,
+            disconnect: disconnect.as_deref().map(Disconnect::parse).transpose()?,
             next_seq: u64::try_from(next_seq).context("Negative next_seq in sync_state")?,
             acked_seq: u64::try_from(acked_seq).context("Negative acked_seq in sync_state")?,
         })
@@ -2117,11 +2146,17 @@ impl Browser {
     /// empty vault now reads as signed out rather than as a copy, and the next sign-in enrolls
     /// like a first one. The trees the old id held are claimed by the provisional id, so tabs
     /// stay tabs, and that first enrollment rewrites those claims to the enrolled id.
-    pub(crate) fn ledger_unbind(&mut self, pass: &Pass) -> Result<()> {
-        self.ledger_unbind_at(pass, super::now_ms()?)
+    /// `why` is kept in `sync_state.disconnect` until `ledger_clear_disconnect`.
+    pub(crate) fn ledger_unbind(&mut self, pass: &Pass, why: Disconnect) -> Result<()> {
+        self.ledger_unbind_at(pass, why, super::now_ms()?)
     }
 
-    pub(crate) fn ledger_unbind_at(&mut self, _: &Pass, wall_ms: i64) -> Result<()> {
+    pub(crate) fn ledger_unbind_at(
+        &mut self,
+        _: &Pass,
+        why: Disconnect,
+        wall_ms: i64,
+    ) -> Result<()> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -2130,7 +2165,12 @@ impl Browser {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
+        tx.execute(
+            "UPDATE sync_state SET disconnect = ?1 WHERE singleton = 1",
+            [why.as_str()],
+        )?;
         if !enrolled {
+            tx.commit()?;
             return Ok(());
         }
         tx.execute(
@@ -2150,6 +2190,15 @@ impl Browser {
         succeed(&tx, &old_raw, u64::try_from(acked_seq)?, wall_ms)?;
         project::project(&tx, &HashMap::new())?;
         tx.commit()?;
+        Ok(())
+    }
+
+    /// The person signed in or up again: the reason sync stopped is no longer news.
+    pub(crate) fn ledger_clear_disconnect(&mut self, _: &Pass) -> Result<()> {
+        self.connection.execute(
+            "UPDATE sync_state SET disconnect = NULL WHERE singleton = 1",
+            [],
+        )?;
         Ok(())
     }
 
