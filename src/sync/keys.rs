@@ -376,9 +376,7 @@ fn stretch_normalized(password: &str, params: &KdfParams) -> Result<Stretched> {
 #[allow(dead_code)]
 pub(crate) fn stretch(password: &str, params: &KdfParams) -> Result<Stretched> {
     ensure!(
-        params.m_kib >= DEFAULT_KDF_M_KIB
-            && params.t >= DEFAULT_KDF_T
-            && params.p >= DEFAULT_KDF_P,
+        params.m_kib >= DEFAULT_KDF_M_KIB && params.t >= DEFAULT_KDF_T && params.p >= DEFAULT_KDF_P,
         "Server asked for weaker protection than Canopy allows"
     );
     stretch_normalized(password, params)
@@ -440,14 +438,28 @@ impl AccountKey {
         &self.0
     }
 
+    fn wrap_inner(
+        &self,
+        with: &WrapKey,
+        account: AccountId,
+        epoch: u32,
+        nonce: Option<&[u8; NONCE_LEN]>,
+    ) -> Result<WrappedKey> {
+        let aad = key_wrap_aad(AAD_ACCOUNT_KEY, ENVELOPE_VERSION, account, epoch);
+        match nonce {
+            Some(n) => seal_aead_with_nonce(&with.0, n, &aad, &*self.0),
+            None => seal_aead(&with.0, &aad, &*self.0),
+        }
+        .map(WrappedKey)
+    }
+
     pub(crate) fn wrap(
         &self,
         with: &WrapKey,
         account: AccountId,
         epoch: u32,
     ) -> Result<WrappedKey> {
-        let aad = key_wrap_aad(AAD_ACCOUNT_KEY, ENVELOPE_VERSION, account, epoch);
-        seal_aead(&with.0, &aad, &*self.0).map(WrappedKey)
+        self.wrap_inner(with, account, epoch, None)
     }
 
     pub(crate) fn unwrap(
@@ -522,14 +534,27 @@ pub(crate) fn verify_digest(key: &DigestKey, plaintext: &[u8], expected: &Digest
     mac.verify_slice(&expected.0).is_ok()
 }
 
-#[allow(dead_code)]
-pub(crate) fn seal(key: &StreamKey, at: &Position, plaintext: &[u8]) -> Result<Envelope> {
+fn seal_inner(
+    key: &StreamKey,
+    at: &Position,
+    plaintext: &[u8],
+    nonce: Option<&[u8; NONCE_LEN]>,
+) -> Result<Envelope> {
     let compressed = Zeroizing::new(miniz_oxide::deflate::compress_to_vec(
         plaintext,
         DEFLATE_LEVEL,
     ));
     let aad = stream_aad(ENVELOPE_VERSION, at);
-    seal_aead(&key.0, &aad, &compressed).map(Envelope)
+    match nonce {
+        Some(n) => seal_aead_with_nonce(&key.0, n, &aad, &compressed),
+        None => seal_aead(&key.0, &aad, &compressed),
+    }
+    .map(Envelope)
+}
+
+#[allow(dead_code)]
+pub(crate) fn seal(key: &StreamKey, at: &Position, plaintext: &[u8]) -> Result<Envelope> {
+    seal_inner(key, at, plaintext, None)
 }
 
 #[allow(dead_code)]
@@ -866,6 +891,113 @@ mod tests {
     }
 
     #[test]
+    fn end_to_end_golden_vector() {
+        use super::super::vault::{SessionToken, VaultBlob, VAULT_VERSION};
+        use url::Url;
+
+        let salt: [u8; 16] = std::array::from_fn(|i| (i + 1) as u8);
+        let params = KdfParams::default_with_salt(salt);
+        let stretched = stretch("caf\u{00e9}-correct-horse-battery-staple", &params).unwrap();
+        let (auth_key, wrap_key) = stretched.split();
+
+        let account_id = AccountId(std::array::from_fn(|i| 0x10 + i as u8));
+        let device_id = DeviceId(Ulid::from_bytes(std::array::from_fn(|i| 0x20 + i as u8)));
+        let account_key_bytes: [u8; 32] = std::array::from_fn(|i| 0x30 + i as u8);
+        let account_key = AccountKey::from_bytes(&account_key_bytes);
+
+        let wrap_nonce: [u8; NONCE_LEN] = std::array::from_fn(|i| 0x40 + i as u8);
+        let wrapped = account_key
+            .wrap_inner(&wrap_key, account_id, 1, Some(&wrap_nonce))
+            .unwrap();
+        let unwrapped = AccountKey::unwrap(&wrapped, &wrap_key, account_id, 1).unwrap();
+        assert_eq!(unwrapped.as_bytes(), account_key.as_bytes());
+
+        let stream_key = account_key.stream_key();
+        let digest_key = account_key.digest_key();
+        let device_key = account_key.device_key();
+
+        let pos = Position {
+            account: account_id,
+            epoch: 1,
+            device: device_id,
+            kind: ItemKind::Batch,
+            seq: 42,
+        };
+        let plaintext =
+            br#"{"format":1,"min_reader":1,"rows":[["p:1","url",[1,0],"https://example.com/a"]]}"#;
+        let stream_nonce: [u8; NONCE_LEN] = std::array::from_fn(|i| 0x60 + i as u8);
+        let sealed = seal_inner(&stream_key, &pos, plaintext, Some(&stream_nonce)).unwrap();
+        assert_eq!(
+            open(&stream_key, &pos, &sealed).unwrap().as_slice(),
+            plaintext
+        );
+
+        let batch_digest = digest(&digest_key, plaintext);
+        assert!(verify_digest(&digest_key, plaintext, &batch_digest));
+
+        let vault = VaultBlob {
+            version: VAULT_VERSION,
+            server: Url::parse("https://sync.example.com").unwrap(),
+            account_id,
+            email: "alice@example.com".to_owned(),
+            key_epoch: 1,
+            device_id,
+            session_token: SessionToken::new("tok_fixed_vector_0123456789abcdef".to_owned())
+                .unwrap(),
+            account_key: AccountKey::from_bytes(&account_key_bytes),
+        };
+        let vault_bytes = vault.encode().unwrap();
+
+        assert_eq!(
+            auth_key.as_bytes().as_slice(),
+            hex("50989c63078f720c463127c3ec42a19f07bd3e2e0bb7da15a2ac4858d69c9763").as_slice()
+        );
+        assert_eq!(
+            wrap_key.0.as_slice(),
+            hex("b10c12b58353114b0b2b2fe387057357bc440135e0a430696e6c7c5d84272fec").as_slice()
+        );
+        assert_eq!(
+            wrapped.0.as_slice(),
+            hex("01404142434445464748494a4b4c4d4e4f5051525354555657\
+                 7001ff9259d7438098a3cf7691cf8e219b142393f5577cec43a95942801ff9e8\
+                 5f1550e8fb359b5d49377c5598d87b83")
+            .as_slice()
+        );
+        assert_eq!(
+            stream_key.0.as_slice(),
+            hex("8f909a9500365e7907e6c917ca8eb309df2a13bb3ba44b87189abfa98ef86ab8").as_slice()
+        );
+        assert_eq!(
+            digest_key.0.as_slice(),
+            hex("a6fc443e82f86e0aa6b7f3992829675787513ef70e1db54d1210422b53ece9fc").as_slice()
+        );
+        assert_eq!(
+            device_key.0.as_slice(),
+            hex("e69d2f8be15cf231742635489f38bc9f73954cb7b1ae741c107534e185762a63").as_slice()
+        );
+        assert_eq!(
+            sealed.0.as_slice(),
+            hex("01606162636465666768696a6b6c6d6e6f7071727374757677\
+                 0b5409495391d659af19378080889deba93e87ca351f5fda34af31033daaae76\
+                 14b80cf5edc478c975a15540419f6702063b298dc34f2f0e47201300859c83ce\
+                 954bbd0eaf18045429b2f0282cdc0266206fe0f25239cb8cd92251")
+            .as_slice()
+        );
+        assert_eq!(
+            batch_digest.as_bytes().as_slice(),
+            hex("03260e40bcec0016e425f1c70f4e9ef544c96ac6d5d46767b98f8a5ab559d614").as_slice()
+        );
+        assert_eq!(
+            vault_bytes.as_slice(),
+            br#"{"version":1,"server":"https://sync.example.com/","account_id":"EBESExQVFhcYGRobHB0eHw","email":"alice@example.com","key_epoch":1,"device_id":"1044H269154RKJGA9A5CP2TBHF","session_token":"tok_fixed_vector_0123456789abcdef","account_key":"MDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8"}"#
+        );
+        let decoded_vault = VaultBlob::decode(&vault_bytes).unwrap();
+        assert_eq!(decoded_vault.account_id, account_id);
+        assert_eq!(decoded_vault.device_id, device_id);
+        assert_eq!(decoded_vault.account_key.as_bytes(), &account_key_bytes);
+    }
+
+    #[test]
     fn kdf_bounds_rejected() {
         let salt = [0x11; 16];
         for over in [
@@ -1176,16 +1308,13 @@ mod tests {
         assert_eq!(parsed_no_sep.0.as_slice(), secret.0.as_slice());
 
         // Look-alike confusion: 0/O and 1/I/L map to 0 and 1 on input.
-        let zero_one_secret = RecoverySecret(Zeroizing::new([0x00, 0x08, 0x42, 0x10, 0x84, 0x21, 0x08, 0x42, 0x10, 0x84, 0x21, 0x08, 0x42, 0x10, 0x84, 0x21, 0x08, 0x42, 0x10, 0x84]));
+        let zero_one_secret = RecoverySecret(Zeroizing::new([
+            0x00, 0x08, 0x42, 0x10, 0x84, 0x21, 0x08, 0x42, 0x10, 0x84, 0x21, 0x08, 0x42, 0x10,
+            0x84, 0x21, 0x08, 0x42, 0x10, 0x84,
+        ]));
         let canonical = zero_one_secret.display();
-        let confused = canonical
-            .expose()
-            .replace('0', "o")
-            .replace('1', "l");
-        let confused_i = canonical
-            .expose()
-            .replace('0', "O")
-            .replace('1', "i");
+        let confused = canonical.expose().replace('0', "o").replace('1', "l");
+        let confused_i = canonical.expose().replace('0', "O").replace('1', "i");
         assert_eq!(
             RecoverySecret::parse(&confused).unwrap().0.as_slice(),
             zero_one_secret.0.as_slice()
