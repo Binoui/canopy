@@ -317,17 +317,21 @@ All of them go through `instance.sock`, so they answer only for a running Canopy
 
 ### Let agents open pages and name trees
 
-Two commands change trees, so an agent can leave its sources in your browser as a named tree. They are off until you turn on **Settings → Let agents change trees**.
+Four commands change trees, so an agent can leave its sources in your browser as a named tree and put that tree away when it is done. They are off until you turn on **Settings → Let agents change trees**.
 
 ```sh
 canopy session open ADDRESS...                # each address becomes a new tree
 canopy session open ADDRESS... --under PAGE   # each address waits under PAGE
 canopy session name TREE NAME...              # "" goes back to the automatic name
+canopy session close TREE                     # to History
+canopy session save TREE                      # to saved for later
 ```
 
-Neither command changes the page on screen, raises the window or takes the keyboard focus. A new tree is added at the end of the tabs with a dot, and its first page loads when you select the tab. With `--under`, each address becomes a waiting page under `PAGE`, as a middle-clicked link does, and Canopy loads it in the background as memory allows. `open` prints the id of each page. Opening an address that is already directly under `PAGE` gives that page back and adds nothing. `TREE` is the id of a tree's first page.
+None of them changes the page on screen, raises the window or takes the keyboard focus. A new tree is added at the end of the tabs with a dot, and its first page loads when you select the tab. With `--under`, each address becomes a waiting page under `PAGE`, as a middle-clicked link does, and Canopy loads it in the background as memory allows. `open` prints the id of each page. Opening an address that is already directly under `PAGE` gives that page back and adds nothing. `TREE` is the id of a tree's first page.
 
-While the switch is off, both commands fail with one sentence that says where to turn it on, and nothing is stored. Canopy keeps the switch in the file `agent-writes` in its data folder and reads that file only when it starts. No command and no message on the socket changes it. A program running as you can still edit your files, so the switch guards against an agent that follows the rules, not against a hostile program.
+`close` moves a tree to History and `save` puts it first in saved for later, as the tree card's own actions do, and both sync to your other devices the same way. Its tab leaves the strip and Canopy lets go of the tree's loaded pages. No Undo is offered. To bring the tree back, open it from History or from saved for later. The tree you are in is refused, and so is a tree you are on your way into or a tree open on another device. A form question that is open stays open. While you are moving between pages, the command fails with a sentence that says to try again.
+
+While the switch is off, these commands fail with one sentence that says where to turn it on, and nothing is stored. Canopy keeps the switch in the file `agent-writes` in its data folder and reads that file only when it starts. No command and no message on the socket changes it. A program running as you can still edit your files, so the switch guards against an agent that follows the rules, not against a hostile program.
 
 ## Sandbox and video
 
