@@ -159,7 +159,7 @@ pub(crate) fn frame(
         "captureEnabled": frame.capture_enabled,
         "agentWrites": {
             "label": "Let agents change trees",
-            "title": "Programs on this computer can open pages in the background and name trees with the canopy command.",
+            "title": "Programs on this computer can open pages in the background, name trees and put trees away with the canopy command.",
             "on": frame.agent_writes,
         },
         "blocking": {

@@ -11,7 +11,7 @@ use url::Url;
 
 use crate::{
     address,
-    browser::{Browser, Capture, CaptureKind, Place, Planted, TreeId, VisitId},
+    browser::{Browser, Capture, CaptureKind, Place, Planted, Stow, TreeId, VisitId},
     forest::{ForestProjection, TreeSummary},
     session::{self, Closed, Seen},
 };
@@ -81,12 +81,16 @@ pub enum Change {
     /// `canopy session name TREE NAME...`: names a tree. An empty name goes back to naming
     /// it after its pages.
     Name { tree: TreeId, name: String },
+    /// `canopy session close TREE`: moves a tree to History.
+    Close { tree: TreeId },
+    /// `canopy session save TREE`: saves a tree for later.
+    Save { tree: TreeId },
 }
 
 impl Change {
     /// The `query` of each variant above. `decode` reads a message that carries one of them
     /// as a change, so a mistake in it is named in that command's terms.
-    const QUERIES: &'static [&'static str] = &["open", "name"];
+    const QUERIES: &'static [&'static str] = &["open", "name", "close", "save"];
 }
 
 /// A parsed command line.
@@ -163,6 +167,8 @@ impl<'a> Args<'a> {
                 tree: self.tree()?,
                 name: self.name()?,
             }),
+            Some("close") => Ask::Change(Change::Close { tree: self.tree()? }),
+            Some("save") => Ask::Change(Change::Save { tree: self.tree()? }),
             Some(other) => bail!("canopy session has no command {other}. Use --help."),
         };
         if let Some(extra) = self.rest.first() {
@@ -237,7 +243,7 @@ impl<'a> Args<'a> {
         })
     }
 
-    /// The next word, which must be a tree's id. It comes first because a name follows it.
+    /// The next word, which must be a tree's id. It comes first because a name may follow it.
     fn tree(&mut self) -> Result<TreeId> {
         if self.rest.is_empty() {
             bail!("{} expects a tree id.", self.line);
@@ -282,6 +288,9 @@ pub(crate) trait Host {
     fn plant(&self, under: Option<VisitId>, urls: &[Url]) -> Result<Vec<Planted>>;
     /// Names `tree`. An empty name goes back to naming it after its pages.
     fn rename(&self, tree: TreeId, name: &str) -> Result<()>;
+    /// Puts `tree` away as `Browser::stow_tree` does, and lets the window release the pages
+    /// it held for that tree. Nothing lands, and a tree the screen touches is refused.
+    fn stow(&self, tree: TreeId, to: Stow) -> Result<()>;
 }
 
 /// Answers `ask`, now or once a page has given its text. `done` runs exactly once.
@@ -340,7 +349,15 @@ fn answer_change(change: Change, host: &impl Host) -> Result<Value> {
             host.rename(tree, &name)?;
             host.look(|_, seen| a_tree(seen.forest, tree).map(summary))
         }
+        Change::Close { tree } => put_away(host, tree, Stow::History),
+        Change::Save { tree } => put_away(host, tree, Stow::Saved),
     }
+}
+
+fn put_away(host: &impl Host, tree: TreeId, to: Stow) -> Result<Value> {
+    host.look(|_, seen| a_tree(seen.forest, tree).map(drop))?;
+    host.stow(tree, to)?;
+    host.look(|_, seen| a_tree(seen.forest, tree).map(summary))
 }
 
 /// What the store knows of a page before the page itself is asked for its text.
@@ -533,7 +550,7 @@ pub fn render(ask: &Ask, answer: &Value) -> String {
             .iter()
             .map(|page| format!("{}\n", page["id"].as_str().unwrap_or("")))
             .collect(),
-        Ask::Change(Change::Name { .. }) => {
+        Ask::Change(Change::Name { .. } | Change::Close { .. } | Change::Save { .. }) => {
             tree_line(answer, answer["page_count"].as_u64().unwrap_or(0))
         }
     }
@@ -660,7 +677,7 @@ mod tests {
 
     use super::*;
     use crate::browser::{
-        CaptureKind, CapturePayload, Move, Navigation, NavigationTarget, Slot, SourceContext,
+        CaptureKind, CapturePayload, Held, Move, Navigation, NavigationTarget, Slot, SourceContext,
         Visibility,
     };
 
@@ -916,6 +933,45 @@ mod tests {
     }
 
     #[test]
+    fn close_and_save_take_one_tree_id_and_nothing_else() {
+        let put_away = |word: &str| match word {
+            "close" => Change::Close { tree: tree() },
+            _ => Change::Save { tree: tree() },
+        };
+        for word in ["close", "save"] {
+            assert_eq!(
+                call(&["session", word, PAGE]).unwrap(),
+                change(put_away(word), false)
+            );
+            for line in [
+                &["session", word, PAGE, "--json"][..],
+                &["session", word, "--json", PAGE],
+                &["session", "--json", word, PAGE],
+            ] {
+                assert_eq!(
+                    call(line).unwrap(),
+                    change(put_away(word), true),
+                    "{line:?}"
+                );
+            }
+            assert_eq!(
+                refusal(&["session", word]),
+                format!("canopy session {word} expects a tree id.")
+            );
+            assert!(refusal(&["session", word, "example.org"])
+                .starts_with("example.org is not a tree id."));
+            assert_eq!(
+                refusal(&["session", word, PAGE, PAGE]),
+                format!("canopy session {word} does not take {PAGE}. Use --help.")
+            );
+            assert_eq!(
+                refusal(&["session", word, PAGE, "--text"]),
+                format!("canopy session {word} does not take --text. Use --help.")
+            );
+        }
+    }
+
+    #[test]
     fn a_line_that_does_not_start_with_session_is_a_launch() {
         for line in [
             &[][..],
@@ -1023,9 +1079,19 @@ mod tests {
                 None,
             )),
             Ask::Change(opened(&["https://example.org/a"], Some(page()))),
+            Ask::Change(Change::Close { tree: tree() }),
+            Ask::Change(Change::Save { tree: tree() }),
         ] {
             assert_eq!(decode(encode(&ask)).unwrap().unwrap(), ask);
         }
+        assert_eq!(
+            encode(&Ask::Change(Change::Close { tree: tree() })),
+            json!({ "query": "close", "tree": PAGE })
+        );
+        assert_eq!(
+            encode(&Ask::Change(Change::Save { tree: tree() })),
+            json!({ "query": "save", "tree": PAGE })
+        );
         assert_eq!(
             decode(json!({ "query": "open", "urls": ["https://example.org/a"] }))
                 .unwrap()
@@ -1102,6 +1168,19 @@ mod tests {
                 json!({ "query": "open", "urls": [], "activation": "token" }),
                 "activation",
             ),
+            (json!({ "query": "close" }), "tree"),
+            (
+                json!({ "query": "save", "tree": "example.org" }),
+                "a tree id",
+            ),
+            (
+                json!({ "query": "close", "tree": PAGE, "force": true }),
+                "force",
+            ),
+            (
+                json!({ "query": "save", "tree": PAGE, "name": "Docs" }),
+                "name",
+            ),
             (
                 json!({ "query": "agent-writes", "on": true }),
                 "agent-writes",
@@ -1138,6 +1217,8 @@ mod tests {
         live: HashMap<VisitId, std::result::Result<String, String>>,
         /// Settings → Let agents change trees.
         writes: Cell<bool>,
+        /// The pages a pending load or a switch between pages holds.
+        held: RefCell<Vec<(Held, VisitId)>>,
         _folder: tempfile::TempDir,
     }
 
@@ -1151,6 +1232,7 @@ mod tests {
                 navigation: Navigation::default(),
                 live: HashMap::new(),
                 writes: Cell::new(false),
+                held: RefCell::new(Vec::new()),
                 _folder: folder,
             }
         }
@@ -1268,6 +1350,12 @@ mod tests {
 
         fn rename(&self, tree: TreeId, name: &str) -> Result<()> {
             self.browser.borrow_mut().rename_tree(tree, name)
+        }
+
+        fn stow(&self, tree: TreeId, to: Stow) -> Result<()> {
+            let held = self.held.borrow();
+            self.browser.borrow_mut().stow_tree(tree, to, &held)?;
+            Ok(())
         }
     }
 
@@ -1742,6 +1830,18 @@ mod tests {
             opened(&["https://example.org/source"], Some(window.child)),
             opened(&["https://example.org/source"], Some(window.waiting)),
             opened(&[], None),
+            Change::Close {
+                tree: TreeId(window.kept),
+            },
+            Change::Save {
+                tree: TreeId(window.old),
+            },
+            Change::Close {
+                tree: TreeId(window.root),
+            },
+            Change::Save {
+                tree: TreeId(window.child),
+            },
         ] {
             let error = window.host.change(change).unwrap_err().to_string();
             assert_eq!(
@@ -1960,5 +2060,170 @@ mod tests {
             .change(opened(&["https://example.org/source"], Some(window.kept)))
             .unwrap();
         assert_eq!(saved["pages"][0]["tree"], window.kept.to_string());
+    }
+
+    fn close(tree: VisitId) -> Change {
+        Change::Close { tree: TreeId(tree) }
+    }
+
+    fn save(tree: VisitId) -> Change {
+        Change::Save { tree: TreeId(tree) }
+    }
+
+    /// A window with four open trees. The last one, with its child, is on screen.
+    struct Tabs {
+        host: FakeHost,
+        first: VisitId,
+        second: VisitId,
+        third: VisitId,
+        shown: VisitId,
+        child: VisitId,
+    }
+
+    fn tabs() -> Tabs {
+        let mut host = FakeHost::new();
+        let first = host.show("first", NavigationTarget::Root);
+        host.wait(first, "first-source");
+        let second = host.show("second", NavigationTarget::Root);
+        let third = host.show("third", NavigationTarget::Root);
+        let shown = host.show("shown", NavigationTarget::Root);
+        let child = host.show("child", NavigationTarget::ChildOf(shown));
+        host.writes.set(true);
+        Tabs {
+            host,
+            first,
+            second,
+            third,
+            shown,
+            child,
+        }
+    }
+
+    #[test]
+    fn close_moves_a_background_tree_to_history_and_a_second_close_moves_nothing() {
+        let tabs = tabs();
+        let answer = tabs.host.change(close(tabs.first)).unwrap();
+        assert_eq!(
+            answer,
+            json!({
+                "id": tabs.first.to_string(),
+                "name": "example.org",
+                "place": "history",
+                "page_count": 2,
+                "waiting": 1,
+            })
+        );
+        assert_eq!(
+            render(&Ask::Change(close(tabs.first)), &answer),
+            format!(
+                "{}  example.org (2 pages, 1 waiting) — history\n",
+                tabs.first
+            )
+        );
+        let session = tabs.host.ask(Look::Session { text: false }).unwrap();
+        assert_eq!(
+            ids(&session["tabs"]),
+            [tabs.second, tabs.third, tabs.shown].map(|id| id.to_string())
+        );
+        assert_eq!(session["shown"]["id"], tabs.child.to_string());
+        let stored = tabs.host.stored();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        assert_eq!(tabs.host.change(close(tabs.first)).unwrap(), answer);
+        assert!(stored == tabs.host.stored());
+        let listed = tabs.host.ask(Look::Tree { page: tabs.first }).unwrap();
+        assert_eq!(listed["place"], "history");
+    }
+
+    #[test]
+    fn save_puts_a_tree_first_in_saved_for_later_and_a_second_save_moves_nothing() {
+        let tabs = tabs();
+        let saved = |host: &FakeHost| {
+            let session = host.ask(Look::Session { text: false }).unwrap();
+            ids(&session["saved"])
+        };
+        let answer = tabs.host.change(save(tabs.second)).unwrap();
+        assert_eq!(
+            (&answer["id"], &answer["place"], &answer["page_count"]),
+            (&json!(tabs.second.to_string()), &json!("saved"), &json!(1))
+        );
+        assert_eq!(
+            render(&Ask::Change(save(tabs.second)), &answer),
+            format!("{}  example.org (1 page) — saved\n", tabs.second)
+        );
+        tabs.host.change(save(tabs.first)).unwrap();
+        assert_eq!(
+            saved(&tabs.host),
+            [tabs.first, tabs.second].map(|id| id.to_string()),
+            "the newest save comes first, as the tree card's does"
+        );
+        let stored = tabs.host.stored();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        assert_eq!(tabs.host.change(save(tabs.second)).unwrap(), answer);
+        assert!(stored == tabs.host.stored());
+        assert_eq!(tabs.host.stored().0.current, Some(tabs.child));
+    }
+
+    #[test]
+    fn close_and_save_move_a_tree_between_history_and_saved_for_later() {
+        let tabs = tabs();
+        tabs.host.change(close(tabs.first)).unwrap();
+        assert_eq!(
+            tabs.host.change(save(tabs.first)).unwrap()["place"],
+            "saved"
+        );
+        assert_eq!(
+            tabs.host.change(close(tabs.first)).unwrap()["place"],
+            "history"
+        );
+        assert_eq!(tabs.host.stored().0.current, Some(tabs.child));
+    }
+
+    #[test]
+    fn close_and_save_refuse_a_tree_the_screen_touches_and_change_nothing() {
+        let tabs = tabs();
+        *tabs.host.held.borrow_mut() =
+            vec![(Held::Loading, tabs.second), (Held::Switching, tabs.third)];
+        let before = tabs.host.stored();
+        for put_away in [close, save] {
+            let refusal = |tree| tabs.host.change(put_away(tree)).unwrap_err().to_string();
+            assert_eq!(
+                refusal(tabs.shown),
+                format!(
+                    "Canopy shows a page of the tree {} now, and a command never changes the \
+                     page on screen.",
+                    tabs.shown
+                )
+            );
+            assert_eq!(
+                refusal(tabs.second),
+                format!(
+                    "Canopy is opening a page of the tree {} now, and a command never changes \
+                     where the screen is heading.",
+                    tabs.second
+                )
+            );
+            assert_eq!(
+                refusal(tabs.third),
+                format!(
+                    "Canopy is switching to or from a page of the tree {}, so try again in a \
+                     moment.",
+                    tabs.third
+                )
+            );
+            assert_eq!(
+                refusal(tabs.child),
+                format!(
+                    "{} is a page of the tree {}, so pass that tree id.",
+                    tabs.child, tabs.shown
+                )
+            );
+            assert_eq!(refusal(page()), format!("Canopy has no tree {PAGE}."));
+        }
+        assert!(before == tabs.host.stored());
+        tabs.host.held.borrow_mut().clear();
+        assert_eq!(
+            tabs.host.change(close(tabs.second)).unwrap()["place"],
+            "history"
+        );
     }
 }
