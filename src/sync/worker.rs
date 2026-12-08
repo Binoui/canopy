@@ -77,7 +77,11 @@ pub(super) enum Command {
 }
 
 pub(super) enum Event {
-    VaultLoaded(VaultBinding),
+    /// What the vault holds at start, with the account it is bound to when it holds a device.
+    VaultLoaded {
+        vault: VaultBinding,
+        bound_to: Option<String>,
+    },
     Received(Vec<Incoming>),
     Acked {
         seq: u64,
@@ -388,8 +392,13 @@ impl Pusher {
                 Ok(blob) => match Client::new(blob.server.clone()) {
                     Ok(client) => {
                         let device_id = blob.device_id;
-                        self.session = Some(ActiveSession::new(client, blob));
-                        self.emit(Event::VaultLoaded(VaultBinding::Present(device_id)));
+                        let session = ActiveSession::new(client, blob);
+                        let bound_to = session.bound_to();
+                        self.session = Some(session);
+                        self.emit(Event::VaultLoaded {
+                            vault: VaultBinding::Present(device_id),
+                            bound_to: Some(bound_to),
+                        });
                         self.emit_status(State::Working, None);
                         self.refresh_account_info();
                         if self.session.is_some() {
@@ -397,7 +406,10 @@ impl Pusher {
                         }
                     }
                     Err(err) => {
-                        self.emit(Event::VaultLoaded(VaultBinding::Empty));
+                        self.emit(Event::VaultLoaded {
+                            vault: VaultBinding::Empty,
+                            bound_to: None,
+                        });
                         self.emit_status(
                             State::Failed {
                                 message: err.to_string(),
@@ -407,7 +419,10 @@ impl Pusher {
                     }
                 },
                 Err(err) => {
-                    self.emit(Event::VaultLoaded(VaultBinding::Empty));
+                    self.emit(Event::VaultLoaded {
+                        vault: VaultBinding::Empty,
+                        bound_to: None,
+                    });
                     self.emit_status(
                         State::Failed {
                             message: format!("Could not read saved sync credentials: {err}"),
@@ -417,15 +432,24 @@ impl Pusher {
                 }
             },
             Ok(None) => {
-                self.emit(Event::VaultLoaded(VaultBinding::Empty));
+                self.emit(Event::VaultLoaded {
+                    vault: VaultBinding::Empty,
+                    bound_to: None,
+                });
                 self.emit_status(State::Off, None);
             }
             Err(SecretError::Unavailable(_)) => {
-                self.emit(Event::VaultLoaded(VaultBinding::Unavailable));
+                self.emit(Event::VaultLoaded {
+                    vault: VaultBinding::Unavailable,
+                    bound_to: None,
+                });
                 self.emit_status(State::Off, None);
             }
             Err(SecretError::Failed(msg)) => {
-                self.emit(Event::VaultLoaded(VaultBinding::Empty));
+                self.emit(Event::VaultLoaded {
+                    vault: VaultBinding::Empty,
+                    bound_to: None,
+                });
                 self.emit_status(State::Failed { message: msg }, None);
             }
         }

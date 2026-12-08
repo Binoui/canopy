@@ -209,6 +209,7 @@ struct PumpState {
     last_worker_status: Status,
     last_status: Option<Status>,
     vault: VaultBinding,
+    vault_bound_to: Option<String>,
     vault_loaded: bool,
     own: Option<OwnStream>,
     digest_mismatch: bool,
@@ -236,6 +237,7 @@ impl Default for PumpState {
             last_worker_status: Status::default(),
             last_status: None,
             vault: VaultBinding::Empty,
+            vault_bound_to: None,
             vault_loaded: false,
             own: None,
             digest_mismatch: false,
@@ -298,8 +300,9 @@ impl Sync {
 
         while let Ok(event) = self.from_worker.try_recv() {
             match event {
-                worker::Event::VaultLoaded(vault) => {
+                worker::Event::VaultLoaded { vault, bound_to } => {
                     st.vault = vault;
+                    st.vault_bound_to = bound_to;
                     st.vault_loaded = true;
                     st.awaiting_own_check = matches!(vault, VaultBinding::Present(_));
                     st.sent_initial_cursors = false;
@@ -477,7 +480,43 @@ impl Sync {
         if st.vault_loaded {
             match browser.ledger_check_binding(&pass, st.vault, st.own.as_ref(), st.digest_mismatch)
             {
-                Ok(Binding::Unbound) => {}
+                Ok(Binding::Unbound) => {
+                    // A vault but no enrollment here: a backup from before the first sign-in,
+                    // or a crash between saving the vault and binding. The vault's stream on the
+                    // server decides: empty, this database takes that id; otherwise it
+                    // re-enrolls as a new device.
+                    if let (VaultBinding::Present(device), Some(bound_to)) =
+                        (st.vault, st.vault_bound_to.clone())
+                    {
+                        if st.reenrolling {
+                        } else if let Some(own) = &st.own {
+                            if own.head == 0 && !st.digest_mismatch {
+                                match browser.ledger_bind(&pass, &bound_to, device) {
+                                    Ok(()) => {
+                                        st.needs_initial_snapshot = true;
+                                        st.cursors_dirty = true;
+                                    }
+                                    Err(err) => st.apply_error = Some(err.to_string()),
+                                }
+                            } else {
+                                st.reenrolling = true;
+                                let _ = self.to_worker.send(worker::Command::Reenroll {
+                                    rebind: true,
+                                    old: device,
+                                });
+                            }
+                        } else if st.cursors_dirty || !st.sent_initial_cursors {
+                            if let Ok(peers) = browser.ledger_cursors(&pass) {
+                                let _ = self.to_worker.send(worker::Command::Cursors {
+                                    own: Some((device, 0)),
+                                    peers,
+                                });
+                                st.cursors_dirty = false;
+                                st.sent_initial_cursors = true;
+                            }
+                        }
+                    }
+                }
                 Ok(Binding::Reenroll { rebind, old }) => {
                     if !st.reenrolling {
                         st.reenrolling = true;

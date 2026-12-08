@@ -886,3 +886,92 @@ fn review_keyring_unavailable_unlock() {
         .unwrap();
     assert_eq!(devices, 1, "no new device per launch");
 }
+
+/// Vault present but the database predates the first enrollment (a pre-sync backup restored,
+/// or a crash between the vault save and ledger_bind). Sync must not sit at Working forever.
+#[test]
+fn review_vault_present_database_unenrolled() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("pre");
+    let backup = root.path().join("pre-sync.sqlite3");
+    let mut a = Profile::open(dir.clone(), "Pre A");
+    a.commit_root("https://pre.example/before", "Before sync");
+    {
+        let conn = rusqlite::Connection::open(dir.join("forest.sqlite3")).unwrap();
+        conn.execute("VACUUM INTO ?1", [backup.to_str().unwrap()])
+            .unwrap();
+    }
+    review_sign_up(&mut a, &server, "pre@example.com");
+    drop(a);
+    let _ = std::fs::remove_file(dir.join("forest.sqlite3-wal"));
+    let _ = std::fs::remove_file(dir.join("forest.sqlite3-shm"));
+    std::fs::copy(&backup, dir.join("forest.sqlite3")).unwrap();
+    let mut a = Profile::open(dir, "Pre A");
+    a.commit_root("https://pre.example/after-restore", "After restore");
+    pump_for(&mut a, Duration::from_secs(6));
+    let pending = a
+        .browser
+        .ledger_pending_count(&super::Pass::for_test())
+        .unwrap();
+    let enrolled = a
+        .browser
+        .ledger_binding_state(&super::Pass::for_test())
+        .unwrap()
+        .enrolled;
+    let st = a.sync.status();
+    eprintln!(
+        "REVIEW unenrolled db + vault: state {:?}, account shown {}, enrolled {enrolled}, pending {pending}",
+        st.state,
+        st.account.is_some()
+    );
+    assert!(pending == 0 || matches!(st.state, State::NeedsPassword { .. }));
+}
+
+/// The crash window between saving the vault and binding: nothing was uploaded under the
+/// vault's id, so the database takes that id and no new device is enrolled.
+#[test]
+fn vault_with_empty_stream_binds_to_its_device() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("crash");
+    let backup = root.path().join("before-bind.sqlite3");
+    let mut a = Profile::open(dir.clone(), "Crash A");
+    let tab = a.commit_root("https://crash.example/", "Before bind");
+    rusqlite::Connection::open(dir.join("forest.sqlite3"))
+        .unwrap()
+        .execute("VACUUM INTO ?1", [backup.to_str().unwrap()])
+        .unwrap();
+    review_sign_up(&mut a, &server, "crash@example.com");
+    let device = a.browser.ledger_device_id().unwrap();
+    drop(a);
+    rusqlite::Connection::open(server._dir.path().join("sync.sqlite3"))
+        .unwrap()
+        .execute(
+            "DELETE FROM items WHERE device_id = ?1",
+            [device.to_string()],
+        )
+        .unwrap();
+    let _ = std::fs::remove_file(dir.join("forest.sqlite3-wal"));
+    let _ = std::fs::remove_file(dir.join("forest.sqlite3-shm"));
+    std::fs::copy(&backup, dir.join("forest.sqlite3")).unwrap();
+    let mut a = Profile::open(dir, "Crash A");
+    wait_until(&mut [&mut a], Duration::from_secs(10), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+            && ps[0]
+                .browser
+                .ledger_binding_state(&super::Pass::for_test())
+                .unwrap()
+                .enrolled
+    });
+    assert_eq!(a.browser.ledger_device_id().unwrap(), device);
+    assert!(a
+        .forest()
+        .tree(TreeId(tab))
+        .is_some_and(|t| t.place.is_tab()));
+    let devices: i64 = rusqlite::Connection::open(server._dir.path().join("sync.sqlite3"))
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM devices", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(devices, 1);
+}
