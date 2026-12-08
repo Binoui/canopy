@@ -1233,6 +1233,26 @@ fn write_local(
     Ok(())
 }
 
+/// Claims for this database's current id every tree whose holder is `old`, with fresh stamps.
+fn claim_trees_held_by(tx: &Transaction<'_>, old: &str, wall_ms: i64) -> Result<()> {
+    let lives: Vec<String> = {
+        let mut stmt =
+            tx.prepare("SELECT life FROM tree_state WHERE holder = ?1 ORDER BY root_id")?;
+        let out = stmt
+            .query_map([old], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        out
+    };
+    let mut clock = read_clock(tx)?;
+    let claim = Value::Device(places::device_id_on(tx)?).encode();
+    for life in lives {
+        let entity = Entity::Tree(TreeLife(life)).encode();
+        write_local(tx, &entity, Field::Holder, &claim, clock.issue(wall_ms))?;
+    }
+    write_clock(tx, &clock)?;
+    Ok(())
+}
+
 /// Merges one remote assertion into its register and raises the clock to its stamp. A remote
 /// winner is not this device's to send, so it leaves the pending set, and not this database's
 /// own. Returns whether the assertion won. A parent this database wrote and the winner replaced
@@ -1968,22 +1988,53 @@ impl Browser {
             params![old_raw, acked_seq],
         )?;
         if old_retired {
-            let lives: Vec<String> = {
-                let mut stmt =
-                    tx.prepare("SELECT life FROM tree_state WHERE holder = ?1 ORDER BY root_id")?;
-                let out = stmt
-                    .query_map([&old_raw], |r| r.get(0))?
-                    .collect::<rusqlite::Result<_>>()?;
-                out
-            };
-            let mut clock = read_clock(&tx)?;
-            let claim = Value::Device(new).encode();
-            for life in lives {
-                let entity = Entity::Tree(TreeLife(life)).encode();
-                write_local(&tx, &entity, Field::Holder, &claim, clock.issue(wall_ms))?;
-            }
-            write_clock(&tx, &clock)?;
+            claim_trees_held_by(&tx, &old_raw, wall_ms)?;
         }
+        project::project(&tx, &HashMap::new())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Signed out, or removed from the account elsewhere: the enrolled id is retired for good.
+    /// It joins `sync_former` with its cursor at its last acknowledged seq, as in a re-enroll,
+    /// and a fresh provisional id takes its place, so this database is unenrolled again: an
+    /// empty vault now reads as signed out rather than as a copy, and the next sign-in enrolls
+    /// like a first one. The trees the old id held are claimed by the provisional id, so tabs
+    /// stay tabs, and that first enrollment rewrites those claims to the enrolled id.
+    pub(crate) fn ledger_unbind(&mut self, pass: &Pass) -> Result<()> {
+        self.ledger_unbind_at(pass, super::now_ms()?)
+    }
+
+    pub(crate) fn ledger_unbind_at(&mut self, _: &Pass, wall_ms: i64) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (old_raw, enrolled, acked_seq): (String, bool, i64) = tx.query_row(
+            "SELECT device_id, enrolled, acked_seq FROM sync_state WHERE singleton = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        if !enrolled {
+            return Ok(());
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO sync_former(device_id) VALUES (?1)",
+            [&old_raw],
+        )?;
+        tx.execute(
+            "INSERT INTO sync_cursors(device_id, seq) VALUES (?1, ?2)
+             ON CONFLICT(device_id) DO UPDATE SET seq = MAX(seq, excluded.seq)",
+            params![old_raw, acked_seq],
+        )?;
+        tx.execute(
+            "UPDATE sync_state
+             SET device_id = ?1, enrolled = 0, bound_to = NULL, next_seq = 1, acked_seq = 0
+             WHERE singleton = 1",
+            [DeviceId(ulid::Ulid::new()).to_string()],
+        )?;
+        tx.execute("UPDATE sync_ledger SET out_seq = 0 WHERE out_seq > 0", [])?;
+        tx.execute("DELETE FROM sync_outbox", [])?;
+        claim_trees_held_by(&tx, &old_raw, wall_ms)?;
         project::project(&tx, &HashMap::new())?;
         tx.commit()?;
         Ok(())

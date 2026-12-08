@@ -640,3 +640,60 @@ fn upload_412_retries_with_backoff() {
     assert!(wakes < 40, "{wakes} wakes in 3 s after a 412");
     assert!(matches!(&state, State::Failed { message } if message.contains("behind")));
 }
+/// Sign-out must leave the device in State::Off, now and after a restart.
+#[test]
+fn review_sign_out_stays_off() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("so");
+    let mut a = Profile::open(dir.clone(), "Sign out A");
+    review_sign_up(&mut a, &server, "so@example.com");
+    let tab = a.commit_root("https://signed-out.example/", "Kept tab");
+    a.sync.request(Request::SignOut);
+    pump_for(&mut a, Duration::from_secs(3));
+    let live = a.sync.status().state;
+    drop(a);
+    let mut again = Profile::open(dir, "Sign out A");
+    pump_for(&mut again, Duration::from_secs(2));
+    let restarted = again.sync.status().state;
+    eprintln!("REVIEW sign-out: live={live:?} restarted={restarted:?}");
+    assert_eq!((live, restarted), (State::Off, State::Off));
+    assert!(
+        again
+            .forest()
+            .tree(TreeId(tab))
+            .is_some_and(|t| t.place.is_tab()),
+        "a signed-out device keeps its tabs"
+    );
+}
+
+/// A device removed elsewhere must keep showing State::Removed.
+#[test]
+fn review_removed_stays_removed() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Profile::open(root.path().join("ra"), "Remover");
+    let mut b = Profile::open(root.path().join("rb"), "Removed");
+    review_sign_up(&mut a, &server, "rm@example.com");
+    b.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: "rm@example.com".to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    wait_until(&mut [&mut b], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    let dev_b = b.browser.ledger_device_id().unwrap();
+    a.sync.request(Request::RemoveDevice(dev_b));
+    let mut seen_removed = false;
+    let end = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < end {
+        a.pump_once();
+        b.pump_once();
+        seen_removed |= b.sync.status().state == State::Removed;
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let last = b.sync.status().state;
+    eprintln!("REVIEW removed: seen_removed={seen_removed} final={last:?}");
+    assert_eq!(last, State::Removed);
+}

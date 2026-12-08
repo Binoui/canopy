@@ -364,7 +364,7 @@ impl Sync {
                     st.sent_initial_cursors = false;
                     st.cursors_dirty = false;
                     st.held.clear();
-                    st.apply_error = None;
+                    st.apply_error = browser.ledger_unbind(&pass).err().map(|e| e.to_string());
                 }
                 worker::Event::Acked {
                     seq,
