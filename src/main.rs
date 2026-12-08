@@ -22,6 +22,9 @@ Usage: canopy [--data-dir PATH] [ADDRESS...]
        canopy [--data-dir PATH] --import-chrome [PROFILE]
        canopy [--data-dir PATH] --login-helper NAME
        canopy [--data-dir PATH] session [--json] [--text]
+       canopy [--data-dir PATH] session search WORDS... [--json]
+       canopy [--data-dir PATH] session read PAGE [--capture ID] [--json]
+       canopy [--data-dir PATH] session tree PAGE [--json]
 
 Each ADDRESS opens as a new tree, and the last one is shown. When Canopy is already
 open on the same data directory, the addresses open in that window instead.
@@ -34,6 +37,13 @@ The system keyring protects the password vault.
 session prints what the running Canopy shows: the shown page, each open tree with its
 pages, and the trees saved for later. --json prints it as JSON. --text adds the shown
 page's visible text. It never starts Canopy.
+
+session search lists past pages whose saved text, title, address or link text holds
+WORDS. session read prints a page's text: live when Canopy holds the page, else the
+text saved when it was read. --capture picks one saved text by the id search prints.
+session tree lists every page of the tree PAGE is in, whether that tree is open, saved
+for later or in History. PAGE is a page id, as session --json prints them. None of
+them loads, opens or changes anything.
 
 --login-helper chooses where saved logins are kept, from the next start of Canopy.
 NAME is a password manager's helper, a program called canopy-login-NAME next to
