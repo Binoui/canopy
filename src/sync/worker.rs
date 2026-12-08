@@ -74,7 +74,6 @@ pub(super) enum Event {
         bytes: usize,
         is_snapshot: bool,
     },
-    UploadFailed,
     SessionEstablished {
         bound_to: String,
         device: DeviceId,
@@ -208,6 +207,9 @@ struct Pusher {
     puller: Arc<(Mutex<PullerShared>, Condvar)>,
     session: Option<ActiveSession>,
     unlock_target: Option<UnlockTarget>,
+    /// The item the owner handed over and the server has not acked. The owner sends nothing
+    /// else until it is acked, so a failure never makes it resend. With `retry_at` unset the
+    /// item is parked until something changes: Sync now, a quota change, a restart.
     retry_upload: Option<Outgoing>,
     retry_at: Option<Instant>,
     backoff: Duration,
@@ -1226,12 +1228,17 @@ impl Pusher {
                     self.handle_stale_epoch();
                     return;
                 }
+                let room_changed = (session.used_bytes, session.quota_bytes)
+                    != (view.used_bytes, view.quota_bytes);
                 session.has_recovery = view.has_recovery;
                 session.used_bytes = view.used_bytes;
                 session.quota_bytes = view.quota_bytes;
                 session.devices =
                     decode_devices(&session.device_key, session.blob.account_id, &view.devices);
                 let devices = session.devices.clone();
+                if room_changed && self.retry_upload.is_some() && self.retry_at.is_none() {
+                    self.retry_at = Some(Instant::now());
+                }
                 self.emit(Event::Devices(devices));
                 let state = self.last_state.clone();
                 self.emit_status(state, None);
@@ -1260,8 +1267,8 @@ impl Pusher {
     }
 
     fn handle_upload(&mut self, item: Outgoing) {
+        // Without a session the item waits in the ledger; the next session restarts uploads.
         let Some(session) = self.session.as_ref() else {
-            self.emit(Event::UploadFailed);
             return;
         };
         let item_kind = match item.kind {
@@ -1282,7 +1289,7 @@ impl Pusher {
         let envelope = match keys::seal(&session.stream_key, &pos, &item.body) {
             Ok(e) => e,
             Err(err) => {
-                self.emit(Event::UploadFailed);
+                self.retry_later(item);
                 self.emit_status(
                     State::Failed {
                         message: err.to_string(),
@@ -1315,29 +1322,33 @@ impl Pusher {
                 let old = session.blob.device_id;
                 self.handle_reenroll(true, old);
             }
-            Err(ClientError::Unauthorized(_)) => {
-                self.emit(Event::UploadFailed);
-                self.handle_removed();
-            }
-            Err(ClientError::StaleEpoch(_)) => {
-                self.emit(Event::UploadFailed);
-                self.handle_stale_epoch();
-            }
+            Err(ClientError::Unauthorized(_)) => self.handle_removed(),
+            Err(ClientError::StaleEpoch(_)) => self.handle_stale_epoch(),
             Err(ClientError::PreconditionFailed(msg)) => {
-                self.emit(Event::UploadFailed);
-                let (lock, cvar) = &*self.puller;
-                if let Ok(mut guard) = lock.lock() {
-                    guard.immediate_pull = true;
-                }
-                cvar.notify_all();
-                self.emit_status(State::Failed { message: msg }, None);
+                self.request_pull();
+                self.retry_later(item);
+                self.emit_status(
+                    State::Failed {
+                        message: format!("The server is behind this device ({msg}). Retrying."),
+                    },
+                    None,
+                );
+            }
+            Err(err @ (ClientError::PayloadTooLarge(_) | ClientError::InsufficientStorage(_))) => {
+                self.retry_upload = Some(item);
+                self.retry_at = None;
+                self.emit_status(
+                    State::Failed {
+                        message: format!(
+                            "Sync paused: {err}. Canopy tries again on Sync now or at the next start."
+                        ),
+                    },
+                    None,
+                );
             }
             Err(err) if err.is_transient() => {
                 let since_ms = *self.offline_since.get_or_insert_with(now_ms);
-                let delay = self.backoff;
-                self.backoff = (self.backoff * 2).min(self.timings.max_backoff);
-                self.retry_upload = Some(item);
-                self.retry_at = Some(Instant::now() + delay);
+                self.retry_later(item);
                 self.emit_status(
                     State::Offline {
                         since_ms,
@@ -1347,7 +1358,7 @@ impl Pusher {
                 );
             }
             Err(err) => {
-                self.emit(Event::UploadFailed);
+                self.retry_later(item);
                 self.emit_status(
                     State::Failed {
                         message: err.to_string(),
@@ -1356,6 +1367,23 @@ impl Pusher {
                 );
             }
         }
+    }
+
+    /// Keeps `item` and sends it again after the current backoff, jittered, which then doubles
+    /// up to `max_backoff`.
+    fn retry_later(&mut self, item: Outgoing) {
+        let delay = jittered(self.backoff);
+        self.backoff = (self.backoff * 2).min(self.timings.max_backoff);
+        self.retry_upload = Some(item);
+        self.retry_at = Some(Instant::now() + delay);
+    }
+
+    fn request_pull(&self) {
+        let (lock, cvar) = &*self.puller;
+        if let Ok(mut guard) = lock.lock() {
+            guard.immediate_pull = true;
+        }
+        cvar.notify_all();
     }
 
     fn handle_removed(&mut self) {
@@ -1744,6 +1772,14 @@ fn decode_single_meta(
         .and_then(|s| DeviceKind::parse(s).ok())
         .unwrap_or(DeviceKind::Desktop);
     Some((name, kind))
+}
+
+/// `delay` scaled by a random factor in [0.75, 1.25), so devices that failed together do not
+/// retry together.
+fn jittered(delay: Duration) -> Duration {
+    let mut byte = [0u8; 1];
+    let _ = getrandom::fill(&mut byte);
+    delay.mul_f64(0.75 + f64::from(byte[0]) / 512.0)
 }
 
 fn now_ms() -> i64 {

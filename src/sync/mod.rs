@@ -388,9 +388,6 @@ impl Sync {
                         st.cursors_dirty = true;
                     }
                 }
-                worker::Event::UploadFailed => {
-                    st.in_flight = None;
-                }
                 worker::Event::Received(items) => {
                     received_items.extend(items);
                 }

@@ -543,3 +543,100 @@ fn unreachable_server_reports_offline_and_keeps_pending_rows() {
     );
     assert!(a.forest().tree(TreeId(tab)).is_some());
 }
+
+fn review_sign_up(p: &mut Profile, server: &TestServer, email: &str) {
+    p.sync.request(Request::SignUp {
+        server: server.url.clone(),
+        email: email.to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+        invite: None,
+    });
+    wait_until(&mut [p], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+}
+
+fn pump_for(p: &mut Profile, d: Duration) {
+    let end = Instant::now() + d;
+    while Instant::now() < end {
+        p.pump_once();
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// A 507 on upload must not turn into an immediate resend loop.
+#[test]
+fn review_upload_507_is_not_a_busy_loop() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Profile::open(root.path().join("q"), "Quota A");
+    review_sign_up(&mut a, &server, "quota@example.com");
+    server.store.set_quota("quota@example.com", 1).unwrap();
+    a.commit_root("https://quota.example/a", "Quota page");
+    // Let the debounce fire and the first 507 come back.
+    pump_for(&mut a, Duration::from_millis(500));
+    eprintln!("REVIEW 507 state: {:?}", a.sync.status().state);
+    let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let start = Instant::now();
+    let mut pumps = 0usize;
+    while start.elapsed() < Duration::from_secs(3) {
+        if a.woken.swap(false, Ordering::SeqCst) {
+            wakes.fetch_add(1, Ordering::SeqCst);
+            a.sync.pump(&mut a.browser);
+            pumps += 1;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let n = wakes.load(Ordering::SeqCst);
+    eprintln!(
+        "REVIEW 507 wakes in 3 s: {n} (pumps {pumps}) state {:?}",
+        a.sync.status().state
+    );
+    assert!(n < 20, "{n} wakes in 3 s after a 507");
+    assert!(
+        matches!(&a.sync.status().state, State::Failed { message } if message.contains("quota")),
+        "the status says why sync stopped"
+    );
+    server
+        .store
+        .set_quota("quota@example.com", 1 << 30)
+        .unwrap();
+    a.sync.request(Request::SyncNow);
+    wait_until(&mut [&mut a], Duration::from_secs(10), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+            && ps[0]
+                .browser
+                .ledger_pending_count(&super::Pass::for_test())
+                .unwrap()
+                == 0
+    });
+}
+
+/// A 412 (the server's head is behind what this device acked) pulls, then retries with backoff.
+#[test]
+fn upload_412_retries_with_backoff() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Profile::open(root.path().join("gap"), "Gap A");
+    review_sign_up(&mut a, &server, "gap@example.com");
+    let dev = a.browser.ledger_device_id().unwrap();
+    rusqlite::Connection::open(server._dir.path().join("sync.sqlite3"))
+        .unwrap()
+        .execute("DELETE FROM items WHERE device_id = ?1", [dev.to_string()])
+        .unwrap();
+    a.commit_root("https://gap.example/a", "Gap page");
+    pump_for(&mut a, Duration::from_millis(500));
+    let mut wakes = 0usize;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        if a.woken.swap(false, Ordering::SeqCst) {
+            wakes += 1;
+            a.sync.pump(&mut a.browser);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let state = a.sync.status().state;
+    eprintln!("412 wakes in 3 s: {wakes}, state {state:?}");
+    assert!(wakes < 40, "{wakes} wakes in 3 s after a 412");
+    assert!(matches!(&state, State::Failed { message } if message.contains("behind")));
+}
