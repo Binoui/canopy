@@ -23,6 +23,28 @@ use crate::SCHEMA;
 pub const RESET_TOKEN_TTL_SECS: i64 = 600;
 pub const RESET_CODE_TTL_SECS: i64 = 3600;
 pub const STREAMS_PAGE_BUDGET_BYTES: usize = 4 * 1024 * 1024;
+pub const STREAMS_PAGE_ITEM_LIMIT: usize = 256;
+pub const STREAMS_PAGE_DIGEST_LIMIT: usize = 256;
+pub const STREAMS_PAGE_DEVICE_LIMIT: usize = 64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StreamsPageLimits {
+    pub budget_bytes: usize,
+    pub max_items: usize,
+    pub max_digests: usize,
+    pub max_devices: usize,
+}
+
+impl Default for StreamsPageLimits {
+    fn default() -> Self {
+        Self {
+            budget_bytes: STREAMS_PAGE_BUDGET_BYTES,
+            max_items: STREAMS_PAGE_ITEM_LIMIT,
+            max_digests: STREAMS_PAGE_DIGEST_LIMIT,
+            max_devices: STREAMS_PAGE_DEVICE_LIMIT,
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Store {
@@ -303,6 +325,7 @@ impl Store {
         account_id: &str,
         device_id: &DeviceId,
         expected_cred_version: i64,
+        max_devices: usize,
     ) -> Result<Session, ApiError> {
         let now = now_unix_secs();
         let (token, token_hash) = generate_token()?;
@@ -323,6 +346,7 @@ impl Store {
             }
 
             ensure_device_id_unused(tx, account_id, device_id)?;
+            ensure_device_slot_tx(tx, account_id, max_devices)?;
 
             tx.execute(
                 "INSERT INTO devices (account_id, id, meta, created_at, last_seen_at, retired_at)
@@ -390,6 +414,7 @@ impl Store {
         new_device: &DeviceId,
         meta: &DeviceMetaBytes,
         retire_old: bool,
+        max_devices: usize,
     ) -> Result<Rebound, ApiError> {
         let now = now_unix_secs();
         let (new_token, new_token_hash) = generate_token()?;
@@ -397,13 +422,6 @@ impl Store {
         self.write_tx(|tx| {
             ensure_session_active_tx(tx, auth)?;
             ensure_device_id_unused(tx, &auth.account_id, new_device)?;
-
-            tx.execute(
-                "INSERT INTO devices (account_id, id, meta, created_at, last_seen_at, retired_at)
-                 VALUES (?1, ?2, ?3, ?4, ?4, NULL)",
-                params![auth.account_id, new_device.as_str(), meta.as_bytes(), now],
-            )
-            .map_err(db_err)?;
 
             if retire_old {
                 tx.execute(
@@ -425,6 +443,16 @@ impl Store {
                 )
                 .map_err(db_err)?;
             }
+
+            ensure_device_slot_tx(tx, &auth.account_id, max_devices)?;
+            charge_account_quota_tx(tx, &auth.account_id, 0, meta.as_bytes().len() as u64, false)?;
+
+            tx.execute(
+                "INSERT INTO devices (account_id, id, meta, created_at, last_seen_at, retired_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4, NULL)",
+                params![auth.account_id, new_device.as_str(), meta.as_bytes(), now],
+            )
+            .map_err(db_err)?;
 
             tx.execute(
                 "INSERT INTO sessions (token_hash, account_id, device_id, created_at, last_used_at)
@@ -510,17 +538,34 @@ impl Store {
         let now = now_unix_secs();
         self.write_tx(|tx| {
             ensure_session_active_tx(tx, auth)?;
-            let updated = tx
-                .execute(
-                    "UPDATE devices
-                     SET meta = ?1, last_seen_at = ?2
-                     WHERE account_id = ?3 AND id = ?4 AND retired_at IS NULL",
-                    params![meta.as_bytes(), now, auth.account_id, auth.device_id],
+            let old_len_i64: Option<i64> = tx
+                .query_row(
+                    "SELECT LENGTH(meta) FROM devices
+                     WHERE account_id = ?1 AND id = ?2 AND retired_at IS NULL",
+                    params![auth.account_id, auth.device_id],
+                    |r| r.get(0),
                 )
+                .optional()
                 .map_err(db_err)?;
-            if updated != 1 {
+            let Some(old_len_i64) = old_len_i64 else {
                 return Err(ApiError::unauthorized("device retired or missing"));
-            }
+            };
+            let old_len = u64::try_from(old_len_i64.max(0)).unwrap_or(0);
+            charge_account_quota_tx(
+                tx,
+                &auth.account_id,
+                old_len,
+                meta.as_bytes().len() as u64,
+                true,
+            )?;
+
+            tx.execute(
+                "UPDATE devices
+                 SET meta = ?1, last_seen_at = ?2
+                 WHERE account_id = ?3 AND id = ?4 AND retired_at IS NULL",
+                params![meta.as_bytes(), now, auth.account_id, auth.device_id],
+            )
+            .map_err(db_err)?;
             Ok(())
         })
     }
@@ -756,6 +801,7 @@ impl Store {
         new_auth_hash: &str,
         new_wrapped_key: &WrappedKeyBytes,
         device_id: &DeviceId,
+        max_devices: usize,
     ) -> Result<(String, Session), ApiError> {
         let now = now_unix_secs();
         let (session_token, session_token_hash) = generate_token()?;
@@ -793,6 +839,7 @@ impl Store {
             }
 
             ensure_device_id_unused(tx, &account_id, device_id)?;
+            ensure_device_slot_tx(tx, &account_id, max_devices)?;
 
             tx.execute(
                 "DELETE FROM reset_tokens WHERE account_id = ?1 AND purpose = ?2",
@@ -925,6 +972,7 @@ impl Store {
         new_auth_hash: &str,
         new_wrapped_key: &WrappedKeyBytes,
         device_id: &DeviceId,
+        max_devices: usize,
     ) -> Result<(String, Session), ApiError> {
         let now = now_unix_secs();
         let (session_token, session_token_hash) = generate_token()?;
@@ -1000,6 +1048,8 @@ impl Store {
                 ],
             )
             .map_err(db_err)?;
+
+            ensure_device_slot_tx(tx, &account_id, max_devices)?;
 
             tx.execute(
                 "INSERT INTO devices (account_id, id, meta, created_at, last_seen_at, retired_at)
@@ -1178,7 +1228,8 @@ impl Store {
         &self,
         auth: &AuthContext,
         since: &BTreeMap<String, u64>,
-        page_budget_bytes: usize,
+        devices_after: Option<&DeviceId>,
+        limits: StreamsPageLimits,
     ) -> Result<StreamsPage, ApiError> {
         let conn = self.lock();
         let active: bool = conn
@@ -1208,7 +1259,45 @@ impl Store {
             .map_err(db_err)?
             .ok_or_else(|| ApiError::unauthorized("account not found"))?;
 
-        let devices = list_devices_conn(&conn, &auth.account_id)?;
+        let max_devices = limits.max_devices.max(1);
+        let max_devices_i64 = i64::try_from(max_devices.saturating_add(1)).unwrap_or(i64::MAX);
+        let devices_after_str = devices_after.map(DeviceId::as_str);
+        let mut dev_stmt = conn
+            .prepare(
+                "SELECT id, meta, created_at, last_seen_at, retired_at
+                 FROM devices
+                 WHERE account_id = ?1 AND (?2 IS NULL OR id > ?2)
+                 ORDER BY id ASC
+                 LIMIT ?3",
+            )
+            .map_err(db_err)?;
+        let mut devices = dev_stmt
+            .query_map(
+                params![auth.account_id, devices_after_str, max_devices_i64],
+                |r| {
+                    let meta: Vec<u8> = r.get(1)?;
+                    let retired_at: Option<i64> = r.get(4)?;
+                    Ok(DeviceView {
+                        id: r.get(0)?,
+                        meta: BASE64URL_NOPAD.encode(&meta),
+                        created_at: r.get(2)?,
+                        last_seen_at: r.get(3)?,
+                        retired: retired_at.is_some(),
+                    })
+                },
+            )
+            .map_err(db_err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+        let devices_more = devices.len() > max_devices;
+        if devices_more {
+            devices.truncate(max_devices);
+        }
+        let devices_cursor = if devices_more {
+            devices.last().map(|d| d.id.clone())
+        } else {
+            None
+        };
 
         let own_head_i64: i64 = conn
             .query_row(
@@ -1222,17 +1311,20 @@ impl Store {
         let own_head = u64::try_from(own_head_i64.max(0)).unwrap_or(0);
         let own_since = since.get(&auth.device_id).copied().unwrap_or(0);
         let own_since_i64 = i64::try_from(own_since).unwrap_or(i64::MAX);
+        let max_digests = limits.max_digests.max(1);
+        let max_digests_i64 = i64::try_from(max_digests.saturating_add(1)).unwrap_or(i64::MAX);
 
         let mut own_stmt = conn
             .prepare(
                 "SELECT seq, digest FROM items
                  WHERE account_id = ?1 AND device_id = ?2 AND seq > ?3
-                 ORDER BY seq ASC",
+                 ORDER BY seq ASC
+                 LIMIT ?4",
             )
             .map_err(db_err)?;
-        let own_digests = own_stmt
+        let mut own_digests = own_stmt
             .query_map(
-                params![auth.account_id, auth.device_id, own_since_i64],
+                params![auth.account_id, auth.device_id, own_since_i64, max_digests_i64],
                 |r| {
                     let seq_i64: i64 = r.get(0)?;
                     let digest: Vec<u8> = r.get(1)?;
@@ -1245,57 +1337,79 @@ impl Store {
             .map_err(db_err)?
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(db_err)?;
+        let own_more = own_digests.len() > max_digests;
+        if own_more {
+            own_digests.truncate(max_digests);
+        }
 
-        let mut items_stmt = conn
+        let mut peer_ids_stmt = conn
             .prepare(
-                "SELECT device_id, seq, kind, body, digest, stored_at
-                 FROM items
-                 WHERE account_id = ?1 AND device_id != ?2
-                 ORDER BY device_id ASC, seq ASC",
+                "SELECT id FROM devices
+                 WHERE account_id = ?1 AND id != ?2
+                 ORDER BY id ASC",
             )
             .map_err(db_err)?;
-        let rows = items_stmt
+        let peer_ids = peer_ids_stmt
             .query_map(params![auth.account_id, auth.device_id], |r| {
-                let device: String = r.get(0)?;
-                let seq_i64: i64 = r.get(1)?;
-                let kind: String = r.get(2)?;
-                let body: Vec<u8> = r.get(3)?;
-                let digest: Vec<u8> = r.get(4)?;
-                let stored_at: i64 = r.get(5)?;
-                Ok((
-                    device,
-                    u64::try_from(seq_i64.max(0)).unwrap_or(0),
-                    kind,
-                    body,
-                    digest,
-                    stored_at,
-                ))
+                r.get::<_, String>(0)
             })
+            .map_err(db_err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(db_err)?;
 
+        let mut peer_items_stmt = conn
+            .prepare(
+                "SELECT seq, kind, body, digest, stored_at
+                 FROM items
+                 WHERE account_id = ?1 AND device_id = ?2 AND seq > ?3
+                 ORDER BY seq ASC",
+            )
+            .map_err(db_err)?;
+
+        let max_items = limits.max_items.max(1);
         let mut items = Vec::new();
         let mut acc_bytes = 0usize;
-        let mut more = false;
+        let mut items_more = false;
 
-        for row in rows {
-            let (device, seq, kind, body, digest, stored_at) = row.map_err(db_err)?;
-            let cursor = since.get(&device).copied().unwrap_or(0);
-            if seq <= cursor {
-                continue;
+        'peers: for peer_id in peer_ids {
+            let cursor = since.get(&peer_id).copied().unwrap_or(0);
+            let cursor_i64 = i64::try_from(cursor).unwrap_or(i64::MAX);
+            let rows = peer_items_stmt
+                .query_map(params![auth.account_id, &peer_id, cursor_i64], |r| {
+                    let seq_i64: i64 = r.get(0)?;
+                    let kind: String = r.get(1)?;
+                    let body: Vec<u8> = r.get(2)?;
+                    let digest: Vec<u8> = r.get(3)?;
+                    let stored_at: i64 = r.get(4)?;
+                    Ok((
+                        u64::try_from(seq_i64.max(0)).unwrap_or(0),
+                        kind,
+                        body,
+                        digest,
+                        stored_at,
+                    ))
+                })
+                .map_err(db_err)?;
+
+            for row in rows {
+                let (seq, kind, body, digest, stored_at) = row.map_err(db_err)?;
+                if items.len() >= max_items
+                    || (!items.is_empty()
+                        && acc_bytes.saturating_add(body.len()) > limits.budget_bytes)
+                {
+                    items_more = true;
+                    break 'peers;
+                }
+                acc_bytes = acc_bytes.saturating_add(body.len());
+                items.push(StreamItem {
+                    device: peer_id.clone(),
+                    seq,
+                    kind,
+                    body: BASE64URL_NOPAD.encode(&body),
+                    digest: BASE64URL_NOPAD.encode(&digest),
+                    stored_at,
+                });
             }
-            if !items.is_empty() && acc_bytes.saturating_add(body.len()) > page_budget_bytes {
-                more = true;
-                break;
-            }
-            acc_bytes = acc_bytes.saturating_add(body.len());
-            items.push(StreamItem {
-                device,
-                seq,
-                kind,
-                body: BASE64URL_NOPAD.encode(&body),
-                digest: BASE64URL_NOPAD.encode(&digest),
-                stored_at,
-            });
         }
 
         Ok(StreamsPage {
@@ -1306,7 +1420,8 @@ impl Store {
                 head: own_head,
                 digests: own_digests,
             },
-            more,
+            more: items_more || own_more || devices_more,
+            devices_cursor,
         })
     }
 
@@ -1465,6 +1580,95 @@ fn ensure_device_id_unused(
     if exists {
         return Err(ApiError::conflict("device_id already registered"));
     }
+    Ok(())
+}
+
+fn ensure_device_slot_tx(
+    tx: &Transaction<'_>,
+    account_id: &str,
+    max_devices: usize,
+) -> Result<(), ApiError> {
+    let cap = max_devices.max(1);
+    let count_i64: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM devices WHERE account_id = ?1",
+            params![account_id],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    let mut count = usize::try_from(count_i64.max(0)).unwrap_or(usize::MAX);
+    while count >= cap {
+        let prunable: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT d.id, LENGTH(d.meta)
+                 FROM devices d
+                 WHERE d.account_id = ?1
+                   AND d.retired_at IS NOT NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM items i
+                       WHERE i.account_id = d.account_id AND i.device_id = d.id
+                   )
+                 ORDER BY d.retired_at ASC, d.created_at ASC, d.id ASC
+                 LIMIT 1",
+                params![account_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let Some((prune_id, meta_len_i64)) = prunable else {
+            return Err(ApiError::insufficient_storage("account device limit reached"));
+        };
+        tx.execute(
+            "DELETE FROM devices WHERE account_id = ?1 AND id = ?2",
+            params![account_id, prune_id],
+        )
+        .map_err(db_err)?;
+        let meta_len = meta_len_i64.max(0);
+        if meta_len > 0 {
+            tx.execute(
+                "UPDATE accounts SET used_bytes = MAX(0, used_bytes - ?1) WHERE id = ?2",
+                params![meta_len, account_id],
+            )
+            .map_err(db_err)?;
+        }
+        count -= 1;
+    }
+    Ok(())
+}
+
+fn charge_account_quota_tx(
+    tx: &Transaction<'_>,
+    account_id: &str,
+    reclaimed: u64,
+    added: u64,
+    allow_shrink: bool,
+) -> Result<(), ApiError> {
+    let (used_bytes_i64, quota_bytes_i64): (i64, i64) = tx
+        .query_row(
+            "SELECT used_bytes, quota_bytes FROM accounts WHERE id = ?1",
+            params![account_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(db_err)?
+        .ok_or_else(|| ApiError::unauthorized("account not found"))?;
+    let used_bytes = u64::try_from(used_bytes_i64.max(0)).unwrap_or(0);
+    let quota_bytes = u64::try_from(quota_bytes_i64.max(0)).unwrap_or(0);
+    let new_used = used_bytes
+        .saturating_sub(reclaimed)
+        .checked_add(added)
+        .ok_or_else(|| ApiError::insufficient_storage("account quota exceeded"))?;
+    let within_quota = new_used <= quota_bytes || (allow_shrink && new_used < used_bytes);
+    if !within_quota {
+        return Err(ApiError::insufficient_storage("account quota exceeded"));
+    }
+    let new_used_i64 = i64::try_from(new_used)
+        .map_err(|_| ApiError::internal("used_bytes exceeds SQLite range"))?;
+    tx.execute(
+        "UPDATE accounts SET used_bytes = ?1 WHERE id = ?2",
+        params![new_used_i64, account_id],
+    )
+    .map_err(db_err)?;
     Ok(())
 }
 

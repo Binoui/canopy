@@ -318,6 +318,8 @@ pub struct StreamsPage {
     pub devices: Vec<DeviceView>,
     pub own: OwnHead,
     pub more: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devices_cursor: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -409,10 +411,21 @@ mod tests {
                 digests: vec![(2, "d2".to_owned()), (3, "d3".to_owned())],
             },
             more: false,
+            devices_cursor: None,
         };
         let encoded = serde_json::to_string(&page).unwrap();
+        assert!(!encoded.contains("devices_cursor"));
         let decoded: StreamsPage = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, page);
+
+        let paged = StreamsPage {
+            more: true,
+            devices_cursor: Some("01J00000000000000000000000".to_owned()),
+            ..page
+        };
+        let paged_json = serde_json::to_string(&paged).unwrap();
+        let paged_decoded: StreamsPage = serde_json::from_str(&paged_json).unwrap();
+        assert_eq!(paged_decoded, paged);
 
         let plain = BatchPlain {
             format: 1,

@@ -28,7 +28,10 @@ use crate::domain::{
 };
 use crate::error::ApiError;
 use crate::rate_limit::{LimitBucket, RateLimiter};
-use crate::store::{CreateAccountInput, PutOutcome, Store, STREAMS_PAGE_BUDGET_BYTES};
+use crate::store::{
+    CreateAccountInput, PutOutcome, Store, StreamsPageLimits, STREAMS_PAGE_BUDGET_BYTES,
+    STREAMS_PAGE_DEVICE_LIMIT, STREAMS_PAGE_DIGEST_LIMIT, STREAMS_PAGE_ITEM_LIMIT,
+};
 
 const JSON_BODY_LIMIT_BYTES: usize = 64 * 1024;
 const MAX_WAIT_SECS: u64 = 30;
@@ -201,6 +204,9 @@ pub struct AppState {
     pub hash_semaphore: Arc<Semaphore>,
     pub poll_limiter: Arc<PollLimiter>,
     pub streams_page_budget_bytes: usize,
+    pub streams_page_item_limit: usize,
+    pub streams_page_digest_limit: usize,
+    pub streams_page_device_limit: usize,
 }
 
 impl AppState {
@@ -222,7 +228,19 @@ impl AppState {
             hash_semaphore,
             poll_limiter,
             streams_page_budget_bytes: STREAMS_PAGE_BUDGET_BYTES,
+            streams_page_item_limit: STREAMS_PAGE_ITEM_LIMIT,
+            streams_page_digest_limit: STREAMS_PAGE_DIGEST_LIMIT,
+            streams_page_device_limit: STREAMS_PAGE_DEVICE_LIMIT,
         })
+    }
+
+    fn page_limits(&self) -> StreamsPageLimits {
+        StreamsPageLimits {
+            budget_bytes: self.streams_page_budget_bytes,
+            max_items: self.streams_page_item_limit,
+            max_digests: self.streams_page_digest_limit,
+            max_devices: self.streams_page_device_limit,
+        }
     }
 }
 
@@ -461,8 +479,11 @@ async fn sign_in(
 
     let store = state.store.clone();
     let account_for_notify = account_id.clone();
-    let session =
-        run_blocking(move || store.finish_signin(&account_id, &device_id, cred_version)).await?;
+    let max_devices = state.config.limits.max_devices_per_account;
+    let session = run_blocking(move || {
+        store.finish_signin(&account_id, &device_id, cred_version, max_devices)
+    })
+    .await?;
     state.watchers.notify(&account_for_notify);
     Ok(Json(session))
 }
@@ -476,9 +497,11 @@ async fn rebind(
     let meta = DeviceMetaBytes::parse(&req.device.meta)?;
     let store = state.store.clone();
     let account_id = auth.account_id.clone();
-    let rebound =
-        run_blocking(move || store.rebind_session(&auth, &new_device, &meta, req.retire_old))
-            .await?;
+    let max_devices = state.config.limits.max_devices_per_account;
+    let rebound = run_blocking(move || {
+        store.rebind_session(&auth, &new_device, &meta, req.retire_old, max_devices)
+    })
+    .await?;
     state.watchers.notify(&account_id);
     Ok(Json(rebound))
 }
@@ -671,6 +694,7 @@ async fn recovery_reset(
     .await?;
 
     let store = state.store.clone();
+    let max_devices = state.config.limits.max_devices_per_account;
     let (account_id, session) = run_blocking(move || {
         store.finish_recovery_reset(
             &reset_token_hash,
@@ -678,6 +702,7 @@ async fn recovery_reset(
             &new_auth_hash,
             &new_wrapped,
             &device_id,
+            max_devices,
         )
     })
     .await?;
@@ -746,6 +771,7 @@ async fn wipe_reset(
     .await?;
 
     let store = state.store.clone();
+    let max_devices = state.config.limits.max_devices_per_account;
     let (account_id, session) = run_blocking(move || {
         store.finish_wipe_reset(
             &reset_token_hash,
@@ -753,6 +779,7 @@ async fn wipe_reset(
             &new_auth_hash,
             &new_wrapped,
             &device_id,
+            max_devices,
         )
     })
     .await?;
@@ -763,6 +790,7 @@ async fn wipe_reset(
 #[derive(Deserialize)]
 struct StreamsQuery {
     since: Option<String>,
+    devices_after: Option<String>,
     wait: Option<u64>,
 }
 
@@ -772,8 +800,15 @@ async fn get_streams(
     Query(query): Query<StreamsQuery>,
 ) -> Result<Json<StreamsPage>, ApiError> {
     let since = Arc::new(parse_since(query.since.as_deref())?);
+    let devices_after = query
+        .devices_after
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(DeviceId::parse)
+        .transpose()?;
     let wait_secs = query.wait.unwrap_or(0).min(MAX_WAIT_SECS);
-    let budget = state.streams_page_budget_bytes;
+    let limits = state.page_limits();
 
     let mut rx = state.watchers.subscribe(&auth.account_id);
 
@@ -781,10 +816,16 @@ async fn get_streams(
         let store = state.store.clone();
         let auth_c = auth.clone();
         let since_c = since.clone();
-        run_blocking(move || store.get_streams(&auth_c, &since_c, budget)).await?
+        let devices_after_c = devices_after.clone();
+        run_blocking(move || store.get_streams(&auth_c, &since_c, devices_after_c.as_ref(), limits))
+            .await?
     };
 
-    if !initial.items.is_empty() || wait_secs == 0 {
+    if !initial.items.is_empty()
+        || !initial.own.digests.is_empty()
+        || initial.more
+        || wait_secs == 0
+    {
         return Ok(Json(initial));
     }
 
@@ -800,9 +841,15 @@ async fn get_streams(
             let store = state.store.clone();
             let auth_c = auth.clone();
             let since_c = since.clone();
-            run_blocking(move || store.get_streams(&auth_c, &since_c, budget)).await?
+            let devices_after_c = devices_after.clone();
+            run_blocking(move || {
+                store.get_streams(&auth_c, &since_c, devices_after_c.as_ref(), limits)
+            })
+            .await?
         };
         let changed = !page.items.is_empty()
+            || !page.own.digests.is_empty()
+            || page.more
             || page.key_epoch != initial.key_epoch
             || page.own.head != initial.own.head
             || page.devices != initial.devices;

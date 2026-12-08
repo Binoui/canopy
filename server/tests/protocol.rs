@@ -2598,7 +2598,12 @@ fn stale_credential_version_rejected_after_concurrent_rotation() {
     let stale_dev = canopy_sync_server::domain::DeviceId::parse(&new_ulid()).unwrap();
     let signin_err = server
         .store
-        .finish_signin(&signin_lookup.account_id, &stale_dev, signin_lookup.cred_version)
+        .finish_signin(
+            &signin_lookup.account_id,
+            &stale_dev,
+            signin_lookup.cred_version,
+            64,
+        )
         .unwrap_err();
     assert_eq!(signin_err.status.as_u16(), 401);
 
@@ -2889,4 +2894,360 @@ fn admission_controls_hash_semaphore_prehash_validation_polls_and_connections() 
     let n = excess_stream.read(&mut buf).unwrap_or(0);
     assert_eq!(n, 0, "excess connection beyond max_connections must be closed");
     drop(held_stream);
+}
+
+#[test]
+fn device_cap_prunes_empty_retired_and_counts_metadata_in_quota() {
+    let server = TestServer::start(|cfg, _| {
+        cfg.limits.max_devices_per_account = 3;
+        cfg.quota_bytes = 250;
+    });
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "bounded@example.com", "pw", None);
+
+    let meta_100 = BASE64URL_NOPAD.encode(&vec![0x11u8; 100]);
+    assert_eq!(
+        agent
+            .put(&server.url(&format!("/v1/devices/{}/meta", alice.device_id)))
+            .header("authorization", &format!("Bearer {}", alice.token))
+            .send_json(&DeviceMetaPut {
+                meta: meta_100.clone(),
+            })
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+
+    let acct: AccountView = agent
+        .get(&server.url("/v1/account"))
+        .header("authorization", &format!("Bearer {}", alice.token))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    assert_eq!(acct.used_bytes, 100, "device metadata must count toward quota");
+
+    let meta_300 = BASE64URL_NOPAD.encode(&vec![0x22u8; 300]);
+    assert_eq!(
+        agent
+            .put(&server.url(&format!("/v1/devices/{}/meta", alice.device_id)))
+            .header("authorization", &format!("Bearer {}", alice.token))
+            .send_json(&DeviceMetaPut {
+                meta: meta_300.clone(),
+            })
+            .unwrap()
+            .status()
+            .as_u16(),
+        507,
+        "oversized device metadata must be rejected with 507"
+    );
+
+    let rebind_over = agent
+        .post(&server.url("/v1/sessions/rebind"))
+        .header("authorization", &format!("Bearer {}", alice.token))
+        .send_json(&Rebind {
+            device: DeviceHello {
+                id: new_ulid(),
+                meta: meta_300,
+            },
+            retire_old: false,
+        })
+        .unwrap();
+    assert_eq!(
+        rebind_over.status().as_u16(),
+        507,
+        "rebind metadata exceeding quota must be rejected with 507"
+    );
+
+    let meta_20 = BASE64URL_NOPAD.encode(&vec![0x33u8; 20]);
+    assert_eq!(
+        agent
+            .put(&server.url(&format!("/v1/devices/{}/meta", alice.device_id)))
+            .header("authorization", &format!("Bearer {}", alice.token))
+            .send_json(&DeviceMetaPut { meta: meta_20 })
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+
+    let dev2 = new_ulid();
+    let sess2 = sign_in_device(
+        &server,
+        &agent,
+        "bounded@example.com",
+        &alice.auth_key_b64,
+        &dev2,
+    );
+    let digest = BASE64URL_NOPAD.encode(&[7u8; 32]);
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&sess2.token, &dev2),
+            (KIND_BATCH, 1, 1),
+            &digest,
+            b"keep-me"
+        ),
+        201
+    );
+    assert_eq!(
+        agent
+            .delete(&server.url("/v1/sessions/current"))
+            .header("authorization", &format!("Bearer {}", sess2.token))
+            .call()
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+
+    let dev3 = new_ulid();
+    let sess3 = sign_in_device(
+        &server,
+        &agent,
+        "bounded@example.com",
+        &alice.auth_key_b64,
+        &dev3,
+    );
+    assert_eq!(
+        agent
+            .delete(&server.url("/v1/sessions/current"))
+            .header("authorization", &format!("Bearer {}", sess3.token))
+            .call()
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+
+    let dev4 = new_ulid();
+    let _sess4 = sign_in_device(
+        &server,
+        &agent,
+        "bounded@example.com",
+        &alice.auth_key_b64,
+        &dev4,
+    );
+
+    let acct_after: AccountView = agent
+        .get(&server.url("/v1/account"))
+        .header("authorization", &format!("Bearer {}", alice.token))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    let ids: Vec<&str> = acct_after.devices.iter().map(|d| d.id.as_str()).collect();
+    assert_eq!(ids.len(), 3);
+    assert!(!ids.contains(&dev3.as_str()), "empty retired device must be pruned");
+    assert!(ids.contains(&dev2.as_str()), "retired device with stream must be kept");
+
+    let dev5_resp = agent
+        .post(&server.url("/v1/sessions"))
+        .send_json(&SignIn {
+            email: "bounded@example.com".to_owned(),
+            auth_key: alice.auth_key_b64.clone(),
+            device_id: new_ulid(),
+        })
+        .unwrap();
+    assert_eq!(
+        dev5_resp.status().as_u16(),
+        507,
+        "device enrollment must fail with 507 when no empty retired device can be pruned"
+    );
+}
+
+#[test]
+fn streams_poll_pages_devices_digests_and_items_and_returns_immediately_on_own_digests() {
+    let dir = TempDir::new().unwrap();
+    let mut cfg = Config::from_parts(dir.path().to_path_buf(), ConfigFile::default());
+    cfg.signup = SignupMode::Open;
+    cfg.server_hash = ServerHashParams {
+        m_kib: 256,
+        t: 1,
+        p: 1,
+    };
+    let store = Store::open(&cfg.db_path()).unwrap();
+    let secret = ServerSecret::load_or_create(&cfg.secret_path()).unwrap();
+    let mut state = AppState::new(cfg, store, secret).unwrap();
+    state.streams_page_item_limit = 2;
+    state.streams_page_digest_limit = 2;
+    state.streams_page_device_limit = 2;
+
+    let (addr_tx, addr_rx) = oneshot::channel::<SocketAddr>();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let handle = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let _ = addr_tx.send(listener.local_addr().unwrap());
+            canopy_sync_server::serve(listener, state, async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .unwrap();
+        });
+    });
+    let bound = addr_rx.blocking_recv().unwrap();
+    let base_url = format!("http://{bound}");
+    let agent = http_agent();
+
+    let kdf = fast_kdf();
+    let (auth_key, wrap_key) = split_stretched(&stretch("pw", &kdf));
+    let acct_bytes = rand_bytes::<16>();
+    let wrapped = aead_seal(
+        &wrap_key,
+        &key_wrap_aad(b"canopy-sync/v1/key", &acct_bytes, 1),
+        &rand_bytes::<32>(),
+    );
+    let dev_a = new_ulid();
+    let auth_b64 = BASE64URL_NOPAD.encode(&auth_key);
+    let mut s = agent
+        .post(&format!("{base_url}/v1/accounts"))
+        .send_json(&SignUp {
+            email: "paged@example.com".to_owned(),
+            kdf,
+            auth_key: auth_b64.clone(),
+            wrapped_key: BASE64URL_NOPAD.encode(&wrapped),
+            account_id: BASE64URL_NOPAD.encode(&acct_bytes),
+            device_id: dev_a.clone(),
+            invite: None,
+        })
+        .unwrap();
+    assert_eq!(s.status().as_u16(), 201);
+    let tok_a: SignedUp = s.body_mut().read_json().unwrap();
+
+    let mut peer_devices = Vec::new();
+    for _ in 0..3 {
+        let dev = new_ulid();
+        let mut r = agent
+            .post(&format!("{base_url}/v1/sessions"))
+            .send_json(&SignIn {
+                email: "paged@example.com".to_owned(),
+                auth_key: auth_b64.clone(),
+                device_id: dev.clone(),
+            })
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 200);
+        let sess: Session = r.body_mut().read_json().unwrap();
+        peer_devices.push((dev, sess.token));
+    }
+
+    for seq in 1..=5u64 {
+        let d = BASE64URL_NOPAD.encode(&[seq as u8; 32]);
+        assert_eq!(
+            agent
+                .put(&format!("{base_url}/v1/streams/{dev_a}/batches/{seq}"))
+                .header("authorization", &format!("Bearer {}", tok_a.token))
+                .header(HEADER_EPOCH, "1")
+                .header(HEADER_DIGEST, &d)
+                .send(b"own-body")
+                .unwrap()
+                .status()
+                .as_u16(),
+            201
+        );
+        let (peer_dev, peer_tok) = &peer_devices[0];
+        assert_eq!(
+            agent
+                .put(&format!("{base_url}/v1/streams/{peer_dev}/batches/{seq}"))
+                .header("authorization", &format!("Bearer {peer_tok}"))
+                .header(HEADER_EPOCH, "1")
+                .header(HEADER_DIGEST, &d)
+                .send(b"peer-body")
+                .unwrap()
+                .status()
+                .as_u16(),
+            201
+        );
+    }
+
+    let mut all_items = Vec::new();
+    let mut all_digests = Vec::new();
+    let mut all_devices = Vec::new();
+    let mut own_cursor = 0u64;
+    let mut peer_cursor = 0u64;
+    let mut devices_after: Option<String> = None;
+    let mut devices_done = false;
+    let mut pages = 0usize;
+
+    loop {
+        pages += 1;
+        let mut q = format!(
+            "?wait=0&since={dev_a}:{own_cursor},{}:{peer_cursor}",
+            peer_devices[0].0
+        );
+        if let Some(ref cur) = devices_after {
+            q.push_str(&format!("&devices_after={cur}"));
+        }
+        let mut resp = agent
+            .get(&format!("{base_url}/v1/streams{q}"))
+            .header("authorization", &format!("Bearer {}", tok_a.token))
+            .call()
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let page: StreamsPage = resp.body_mut().read_json().unwrap();
+        assert_eq!(
+            page.own.head, 5,
+            "own.head must always be reported for installation check"
+        );
+        assert!(page.items.len() <= 2);
+        assert!(page.own.digests.len() <= 2);
+        assert!(page.devices.len() <= 2);
+
+        for item in &page.items {
+            peer_cursor = peer_cursor.max(item.seq);
+            all_items.push(item.seq);
+        }
+        for (seq, _) in &page.own.digests {
+            own_cursor = own_cursor.max(*seq);
+            all_digests.push(*seq);
+        }
+        if !devices_done {
+            for dev in &page.devices {
+                all_devices.push(dev.id.clone());
+            }
+            if let Some(cur) = page.devices_cursor {
+                devices_after = Some(cur);
+            } else {
+                devices_done = true;
+            }
+        }
+        if !page.more {
+            break;
+        }
+        assert!(pages < 10, "pagination must terminate");
+    }
+
+    assert_eq!(all_items, vec![1, 2, 3, 4, 5]);
+    assert_eq!(all_digests, vec![1, 2, 3, 4, 5]);
+    assert_eq!(all_devices.len(), 4);
+
+    let start = Instant::now();
+    let mut fast_resp = agent
+        .get(&format!(
+            "{base_url}/v1/streams?wait=2&since={dev_a}:3,{}:5",
+            peer_devices[0].0
+        ))
+        .header("authorization", &format!("Bearer {}", tok_a.token))
+        .call()
+        .unwrap();
+    let elapsed = start.elapsed();
+    assert_eq!(fast_resp.status().as_u16(), 200);
+    let fast_page: StreamsPage = fast_resp.body_mut().read_json().unwrap();
+    assert_eq!(fast_page.own.digests.len(), 2);
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "poll with available own digests must return immediately, took {elapsed:?}"
+    );
+
+    let _ = shutdown_tx.send(());
+    handle.join().unwrap();
 }
