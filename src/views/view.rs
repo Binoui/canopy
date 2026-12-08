@@ -9,7 +9,7 @@ use crate::{
     forest::ForestProjection,
 };
 
-use super::{listener::Listener, DocumentKey, EngineHistory, ViewKey};
+use super::{listener::Listener, DocumentKey, EngineHistory, Failure, FailureReason, ViewKey};
 
 #[derive(Default)]
 pub(super) struct View {
@@ -25,7 +25,14 @@ pub(super) struct View {
     pub added_in_page_at_ms: Option<u64>,
     pub form_post: bool,
     pub scroll_after_load: Option<(VisitId, i64)>,
+    pub failure: Option<FailureNote>,
+    pub desktop: bool,
     pub shown_at: u64,
+}
+
+pub(super) struct FailureNote {
+    pub url: Url,
+    pub reason: FailureReason,
 }
 
 /// How the engine reports this view's navigations.
@@ -147,6 +154,22 @@ impl View {
         {
             return;
         }
+        if matches!(&self.screen, Screen::Unreached { url: unreached, .. } if *unreached == url) {
+            let Screen::Unreached { retry, .. } = std::mem::take(&mut self.screen) else {
+                unreachable!("matched above");
+            };
+            self.press_at_ms = None;
+            self.added_in_page_at_ms = None;
+            self.generation += 1;
+            self.screen = Screen::Committing(Committing {
+                url,
+                owner: retry.map_or(Owner::Nobody, Owner::Attempt),
+                failed: true,
+                finished: false,
+                title: None,
+            });
+            return;
+        }
         let owner = classic.owner_of_start(&url, form_post, &mut self.screen);
         classic.answered();
         self.press_at_ms = None;
@@ -161,9 +184,33 @@ impl View {
         });
     }
 
+    pub fn note_failure(&mut self, url: Url, reason: FailureReason) {
+        let keep_certificate = self.failure.as_ref().is_some_and(|existing| {
+            existing.url == url
+                && matches!(existing.reason, FailureReason::Certificate(_))
+                && !matches!(reason, FailureReason::Certificate(_))
+        });
+        if !keep_certificate {
+            self.failure = Some(FailureNote { url, reason });
+        }
+    }
+
+    pub fn failure_for(&self, url: &Url) -> Failure {
+        let reason = self
+            .failure
+            .as_ref()
+            .filter(|note| note.url == *url)
+            .map_or(FailureReason::Unknown, |note| note.reason.clone());
+        Failure {
+            url: url.clone(),
+            reason,
+        }
+    }
+
     /// `onReceivedError` for the main frame, or a certificate the host refused. The error
     /// page belongs to the attempt that failed, and its store request stays for a retry.
-    pub fn failed(&mut self, url: Url) {
+    pub fn failed(&mut self, url: Url, reason: FailureReason) {
+        self.note_failure(url.clone(), reason.clone());
         let Path::Classic(classic) = &mut self.path else {
             return;
         };
@@ -174,14 +221,54 @@ impl View {
                     return;
                 };
                 classic.answered();
-                // It failed before it started, so the error page commits next.
-                self.screen = Screen::Committing(Committing {
-                    url,
-                    owner,
-                    failed: true,
-                    finished: false,
-                    title: None,
-                });
+                if reason.leaves_page() {
+                    let retry = match owner {
+                        Owner::Attempt(attempt) => Some(attempt),
+                        Owner::Unannounced { .. } | Owner::Nobody | Owner::Contested(_) => None,
+                    };
+                    self.screen = Screen::Unreached { url, retry };
+                } else {
+                    self.screen = Screen::Committing(Committing {
+                        url,
+                        owner,
+                        failed: true,
+                        finished: false,
+                        title: None,
+                    });
+                }
+            }
+        }
+        self.scroll_after_load = None;
+    }
+
+    pub fn stop(&mut self) {
+        match &mut self.path {
+            Path::Classic(classic) => {
+                let mut abandoned = Vec::new();
+                if let Some(attempt) = classic.attempt.take() {
+                    abandoned.push(attempt);
+                }
+                if let Some(rival) = classic.rival.take() {
+                    abandoned.push(rival);
+                }
+                abandoned.append(&mut classic.superseded);
+                for attempt in abandoned {
+                    if let Some(ticket) = attempt.ticket() {
+                        self.navigation.failed(ticket);
+                    }
+                    if self
+                        .failure
+                        .as_ref()
+                        .is_some_and(|note| attempt.hop(&note.url).is_some())
+                        && !matches!(self.screen, Screen::Error { .. } | Screen::Unreached { .. })
+                    {
+                        self.failure = None;
+                    }
+                    classic.late.push(attempt);
+                }
+            }
+            Path::Listener(listener) => {
+                listener.stop(&mut self.navigation, &mut self.failure, &self.screen);
             }
         }
         self.scroll_after_load = None;
@@ -456,18 +543,21 @@ pub(super) enum Screen {
     Committing(Committing),
     /// The engine's error page for `url`, committed. `retry` is the attempt that failed.
     Error { url: Url, retry: Option<Attempt> },
+    /// A refused navigation that never left the page underneath.
+    Unreached { url: Url, retry: Option<Attempt> },
     /// A committed document no attempt owns. Nothing is recorded for it.
     Foreign,
 }
 
 impl Screen {
-    /// The address whose error page the engine shows or is about to show.
+    /// The address whose error page the engine shows or is about to show, or refused.
     pub fn failed(&self) -> Option<&Url> {
         match self {
             Self::Committing(Committing {
                 url, failed: true, ..
             })
-            | Self::Error { url, .. } => Some(url),
+            | Self::Error { url, .. }
+            | Self::Unreached { url, .. } => Some(url),
             _ => None,
         }
     }
@@ -653,6 +743,22 @@ impl Slots {
 
     pub fn index(&self) -> Option<usize> {
         self.index
+    }
+
+    pub fn later_entry_of(&self, visit: VisitId) -> Option<usize> {
+        let index = self.index?;
+        let offset = self.entries[index + 1..]
+            .iter()
+            .position(|slot| slot.visit == Some(visit))?;
+        Some(index + 1 + offset)
+    }
+
+    pub fn history(&self) -> Option<EngineHistory> {
+        let index = self.index?;
+        EngineHistory::new(
+            self.entries.iter().map(|slot| slot.url.clone()).collect(),
+            index,
+        )
     }
 }
 

@@ -498,6 +498,7 @@ fn surviving_view_unbinds_put_away_and_deleted_slots_so_back_skips_them() {
             assert_eq!(expected.entries()[index], url(A));
         }
         Operation::LoadUrl(target) => assert_eq!(target, url(A)),
+        Operation::Reload { .. } => panic!("unexpected reload on back"),
     }
 }
 

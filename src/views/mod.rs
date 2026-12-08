@@ -33,7 +33,11 @@ mod listener;
 mod maps;
 mod view;
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use url::Url;
 
@@ -49,6 +53,7 @@ use crate::{
 };
 use view::{Attempt, Committing, Kind, Owner, Path, Screen, Step, View};
 
+pub use crate::browser::ThemeMode;
 pub use crate::days::Transitions;
 pub use library::{
     Library, LibraryPlace, LibraryQuery, LibraryRow, LibrarySection, Queue, QueueRow,
@@ -116,6 +121,49 @@ pub enum LinkChoice {
     /// Follow the link as a child of the page that offered it.
     Open,
     NewTree,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ViewAct {
+    Reload,
+    Stop,
+    Forward { to: VisitId },
+    SetBookmark { on: bool },
+    DesktopSite { on: bool },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CertificateProblem {
+    Untrusted,
+    Expired,
+    NotYetValid,
+    WrongHost,
+    Invalid,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FailureReason {
+    Offline,
+    HostNotFound,
+    CannotConnect,
+    TimedOut,
+    TooManyRedirects,
+    Unsafe,
+    Certificate(CertificateProblem),
+    Other(String),
+    Unknown,
+}
+
+impl FailureReason {
+    pub(super) fn leaves_page(&self) -> bool {
+        matches!(self, Self::Certificate(_))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Failure {
+    pub url: Url,
+    pub reason: FailureReason,
 }
 
 /// One thing that happened: an action of the person, or a callback of one web view.
@@ -194,6 +242,11 @@ pub enum Input {
     },
     /// The engine lost this view's renderer.
     ViewLost(ViewKey),
+    ViewAct {
+        view: ViewKey,
+        act: ViewAct,
+    },
+    Theme(ThemeMode),
 }
 
 /// One main-frame callback, with the values the driver reads.
@@ -214,7 +267,7 @@ pub enum Observation {
     /// `onPageFinished`.
     Finished { url: Url },
     /// `onReceivedError` for the main frame, or a certificate the host refused.
-    Failed { url: Url },
+    Failed { url: Url, reason: FailureReason },
     /// Where the page is scrolled, in CSS pixels, reported when the view is hidden.
     Scrolled { url: Url, y: i64 },
     /// The host registered AndroidX's navigation listener on this view, before it ran the
@@ -254,7 +307,7 @@ pub struct NavigationFlags {
 
 /// How a navigation ended. `page` names the listener's `Page` object for the document it
 /// committed into, the same for every navigation inside that document.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NavigationEnd {
     Committed {
         page: Option<u64>,
@@ -262,6 +315,7 @@ pub enum NavigationEnd {
     /// The engine committed its error page.
     ErrorPage {
         page: Option<u64>,
+        reason: Option<FailureReason>,
     },
     /// It ended with no commit: another navigation replaced it, or it was a download.
     NotCommitted,
@@ -294,6 +348,10 @@ pub enum EngineEffect {
     ScrollTo { view: ViewKey, y: i64 },
     /// Drop cached thumbnails for deleted pages.
     ForgetPages(Vec<VisitId>),
+    /// Stop the active load in this view.
+    Stop(ViewKey),
+    /// Apply view-level page settings before the next load or reload.
+    Configure { view: ViewKey, desktop: bool },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -303,6 +361,10 @@ pub enum Operation {
     Traverse {
         expected: EngineHistory,
         index: usize,
+    },
+    /// Refuse unless the engine's current address still equals `expected`, then reload.
+    Reload {
+        expected: Url,
     },
 }
 
@@ -334,6 +396,7 @@ pub struct LinkOffer {
 pub struct Frame {
     /// Moves whenever the forest changed. The host re-reads its maps when it moves.
     pub revision: u64,
+    pub theme: ThemeMode,
     /// `None` on the start screen.
     pub showing: Option<Showing>,
 }
@@ -346,18 +409,23 @@ pub struct Showing {
     pub document: Option<DocumentKey>,
     /// The page the view committed. `None` while a new view loads its first page.
     pub page: Option<PageBadge>,
+    /// The engine's current address inside the committed document, including same-document changes.
+    pub address: Option<Url>,
     pub tree: Option<TreeBadge>,
     pub status: Status,
     /// The first waiting page of this tree, in the shared order.
     pub next: Option<NextUp>,
+    pub bookmarked: bool,
+    pub forward: Option<PageBadge>,
+    pub desktop: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Status {
     Ready,
     Loading(Url),
-    /// The engine shows its error page for this address over the page.
-    Failed(Url),
+    /// The engine shows its error page for this address, or refused to leave the page.
+    Failed(Failure),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -456,6 +524,12 @@ struct Offer {
     text: String,
 }
 
+struct PageFacts {
+    at: (u64, VisitId),
+    bookmarked: bool,
+    forward: Option<VisitId>,
+}
+
 /// The one owner of the forest and of every web view's navigation state.
 pub struct Views {
     browser: Browser,
@@ -466,8 +540,11 @@ pub struct Views {
     serial: u64,
     revision: u64,
     placed: u64,
+    theme: ThemeMode,
+    desktop_trees: HashSet<TreeId>,
     forest: Option<(u64, Arc<ForestProjection>)>,
     library: Option<(u64, Arc<library::LibraryIndex>)>,
+    page_facts: Option<PageFacts>,
     zone: Transitions,
     undoable: Option<(UndoToken, lifecycle::Pending)>,
     frame: Option<Frame>,
@@ -478,6 +555,7 @@ pub struct Views {
 impl Views {
     /// Nothing is shown until [`Input::Resume`].
     pub fn new(browser: Browser) -> Self {
+        let theme = browser.theme_mode().unwrap_or(ThemeMode::System);
         Self {
             browser,
             views: BTreeMap::new(),
@@ -487,8 +565,11 @@ impl Views {
             serial: 0,
             revision: 0,
             placed: 0,
+            theme,
+            desktop_trees: HashSet::new(),
             forest: None,
             library: None,
+            page_facts: None,
             zone: Transitions::UTC,
             undoable: None,
             frame: None,
@@ -534,6 +615,7 @@ impl Views {
                 self.offer = None;
                 self.undoable = None;
                 self.library = None;
+                self.page_facts = None;
                 self.frame = None;
                 return Ok(update);
             }
@@ -575,6 +657,11 @@ impl Views {
             } => self.issued(view, issue, accepted),
             Input::PopupTarget { from, url } => self.popup(from, url, &mut update)?,
             Input::ViewLost(view) => self.view_lost(view, &mut update)?,
+            Input::ViewAct { view, act } => self.view_act(view, act, &mut update)?,
+            Input::Theme(mode) => {
+                self.browser.set_theme_mode(mode)?;
+                self.theme = mode;
+            }
         }
         let frame = self.frame_now()?;
         if self.frame.as_ref() != Some(&frame) {
@@ -586,6 +673,7 @@ impl Views {
 
     fn resume(&mut self, update: &mut Update) -> Result<(), Error> {
         let choice = policy::startup_choice(&mut self.browser)?;
+        self.theme = self.browser.theme_mode()?;
         self.moved_places();
         let page = match choice.page {
             StartupPage::Reload => self.forest()?.current(),
@@ -598,6 +686,7 @@ impl Views {
             .extend(views.into_keys().map(EngineEffect::Retire));
         self.shown = None;
         self.offer = None;
+        self.page_facts = None;
         self.frame = None;
         if let Some(page) = page {
             self.open(page, update)?;
@@ -643,7 +732,7 @@ impl Views {
             return Ok(());
         }
         let attempt = match &view.screen {
-            Screen::Error { retry, .. } => retry.as_ref(),
+            Screen::Error { retry, .. } | Screen::Unreached { retry, .. } => retry.as_ref(),
             Screen::Committing(Committing {
                 owner: Owner::Attempt(attempt),
                 ..
@@ -755,6 +844,21 @@ impl Views {
                 view.slots.follow(history);
             }
             None => view.slots.clear(),
+        }
+        if matches!(view.screen, Screen::Unreached { .. }) {
+            let Screen::Unreached { url, retry } = std::mem::take(&mut view.screen) else {
+                unreachable!("matched above");
+            };
+            if let Some(ticket) = retry.and_then(|attempt| attempt.ticket()) {
+                view.navigation.failed(ticket);
+            }
+            if view.failure.as_ref().is_some_and(|note| note.url == url) {
+                view.failure = None;
+            }
+            if view.page().is_none() {
+                update.chrome.push(ChromeEffect::ShowIslands);
+            }
+            return Ok(());
         }
         let Some(page) = view.page() else {
             update.chrome.push(ChromeEffect::ShowIslands);
@@ -918,6 +1022,158 @@ impl Views {
         }
     }
 
+    fn view_act(&mut self, key: ViewKey, act: ViewAct, update: &mut Update) -> Result<(), Error> {
+        if self.shown != Some(key) {
+            return Ok(());
+        }
+        match act {
+            ViewAct::Reload => self.reload(key, update),
+            ViewAct::Stop => self.stop(key, update),
+            ViewAct::Forward { to } => self.forward(key, to, update),
+            ViewAct::SetBookmark { on } => self.set_bookmark(key, on),
+            ViewAct::DesktopSite { on } => self.desktop_site(key, on, update),
+        }
+    }
+
+    fn reload(&mut self, key: ViewKey, update: &mut Update) -> Result<(), Error> {
+        let Some(view) = self.views.get_mut(&key) else {
+            return Ok(());
+        };
+        if let Some(url) = view.screen.failed().cloned() {
+            return self.retry(key, url, update);
+        }
+        if !matches!(view.screen, Screen::Page) || view.loading().is_some() {
+            return Ok(());
+        }
+        let Some(expected) = view
+            .navigation
+            .current
+            .as_ref()
+            .map(|document| document.page_url.clone())
+        else {
+            return Ok(());
+        };
+        if self.browser.reload(&mut view.navigation)?.is_none() {
+            return Ok(());
+        }
+        let ticket = view
+            .navigation
+            .pending_ticket()
+            .expect("reload requested a load");
+        self.issue(
+            key,
+            Kind::Load(ticket),
+            Operation::Reload { expected },
+            update,
+        );
+        Ok(())
+    }
+
+    fn stop(&mut self, key: ViewKey, update: &mut Update) -> Result<(), Error> {
+        let Some(view) = self.views.get_mut(&key) else {
+            return Ok(());
+        };
+        view.stop();
+        if !view.holds_a_page() {
+            self.views.remove(&key);
+            self.shown = None;
+            update.engine.push(EngineEffect::Retire(key));
+            if let Some(page) = self.forest()?.current() {
+                match self.open(page, update) {
+                    Ok(()) | Err(Error::Gone(_)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            return Ok(());
+        }
+        update.engine.push(EngineEffect::Stop(key));
+        Ok(())
+    }
+
+    fn forward(&mut self, key: ViewKey, to: VisitId, update: &mut Update) -> Result<(), Error> {
+        let forest = self.forest()?;
+        let Some(view) = self.views.get_mut(&key) else {
+            return Ok(());
+        };
+        if !matches!(view.screen, Screen::Page) || view.issued_pending() {
+            return Ok(());
+        }
+        let Some(page) = view.page() else {
+            return Ok(());
+        };
+        if self.browser.forward(&forest, page)? != Some(to) {
+            return Ok(());
+        }
+        if let (Some(target_index), Some(expected)) =
+            (view.slots.later_entry_of(to), view.slots.history())
+        {
+            self.browser.restore(&mut view.navigation, to)?;
+            let ticket = view.navigation.pending_ticket();
+            self.issue(
+                key,
+                Kind::Traverse {
+                    index: target_index,
+                    ticket,
+                },
+                Operation::Traverse {
+                    expected,
+                    index: target_index,
+                },
+                update,
+            );
+        } else {
+            self.open(to, update)?;
+        }
+        Ok(())
+    }
+
+    fn set_bookmark(&mut self, key: ViewKey, on: bool) -> Result<(), Error> {
+        let Some(view) = self.views.get(&key) else {
+            return Ok(());
+        };
+        if !matches!(view.screen, Screen::Page) {
+            return Ok(());
+        }
+        let Some(document) = view.navigation.current.clone() else {
+            return Ok(());
+        };
+        if self.browser.is_bookmarked(document.visit)? == on {
+            return Ok(());
+        }
+        self.browser.select_document(&view.navigation, &document)?;
+        self.browser.toggle_current_bookmark()?;
+        self.touch();
+        Ok(())
+    }
+
+    fn desktop_site(
+        &mut self,
+        key: ViewKey,
+        on: bool,
+        update: &mut Update,
+    ) -> Result<(), Error> {
+        let forest = self.forest()?;
+        let Some(view) = self.views.get_mut(&key) else {
+            return Ok(());
+        };
+        if let Some(tree) = view_tree(view, &forest) {
+            if on {
+                self.desktop_trees.insert(tree);
+            } else {
+                self.desktop_trees.remove(&tree);
+            }
+        }
+        if view.desktop != on {
+            view.desktop = on;
+            update.engine.push(EngineEffect::Configure {
+                view: key,
+                desktop: on,
+            });
+            self.reload(key, update)?;
+        }
+        Ok(())
+    }
+
     fn issued(&mut self, key: ViewKey, issue: u64, accepted: bool) {
         if let Some(view) = self.views.get_mut(&key) {
             view.acknowledged(issue, accepted);
@@ -991,7 +1247,7 @@ impl Views {
                 }
                 _ => {}
             },
-            Observation::Failed { url } => view.failed(url),
+            Observation::Failed { url, reason } => view.failed(url, reason),
             Observation::Scrolled { url, y } => {
                 if let Some(document) = view.navigation.current.as_ref().filter(|document| {
                     matches!(view.screen, Screen::Page) && document.page_url == url
@@ -1265,6 +1521,7 @@ impl Views {
         {
             return Ok(false);
         }
+        view.failure = None;
         let page = view.page().expect("a commit publishes its page");
         view.slots.bind(page);
         if forget_earlier {
@@ -1300,7 +1557,18 @@ impl Views {
                 (key, url)
             }
         };
-        let ticket = self.views[&key]
+        let forest = self.forest()?;
+        let wish = view_tree(&self.views[&key], &forest)
+            .is_some_and(|tree| self.desktop_trees.contains(&tree));
+        let view = self.views.get_mut(&key).expect("a live view");
+        if view.desktop != wish {
+            view.desktop = wish;
+            update.engine.push(EngineEffect::Configure {
+                view: key,
+                desktop: wish,
+            });
+        }
+        let ticket = view
             .navigation
             .pending_ticket()
             .expect("a load was requested");
@@ -1313,6 +1581,7 @@ impl Views {
         let url = match &operation {
             Operation::LoadUrl(url) => url.clone(),
             Operation::Traverse { expected, index } => expected.entries()[*index].clone(),
+            Operation::Reload { expected } => expected.clone(),
         };
         let view = self.views.get_mut(&key).expect("a live view");
         view.begin(Attempt::issued(id, kind, url));
@@ -1404,6 +1673,7 @@ impl Views {
         let Some(key) = self.shown else {
             return Ok(Frame {
                 revision: self.revision,
+                theme: self.theme,
                 showing: None,
             });
         };
@@ -1411,10 +1681,20 @@ impl Views {
         let view = &self.views[&key];
         let status = match (view.loading(), view.screen.failed(), &view.screen) {
             (Some(url), _, _) => Status::Loading(url.clone()),
-            (_, Some(url), _) => Status::Failed(url.clone()),
+            (_, Some(url), _) => Status::Failed(view.failure_for(url)),
             (_, None, Screen::Committing(committing)) => Status::Loading(committing.url.clone()),
             _ => Status::Ready,
         };
+        let document = view.document(key);
+        let address = match view.screen {
+            Screen::Page => view
+                .navigation
+                .current
+                .as_ref()
+                .map(|doc| doc.page_url.clone()),
+            _ => None,
+        };
+        let desktop = view.desktop;
         let page = view.page().and_then(|page| forest.visit(page));
         let tree = page
             .and_then(|page| forest.tree_of(page.id))
@@ -1426,15 +1706,37 @@ impl Views {
                 waiting: waiting.pages().len(),
             })
         });
+        let (bookmarked, forward_id) = if let Some(page_id) = page.map(|visit| visit.id) {
+            let at = (self.revision, page_id);
+            if self.page_facts.as_ref().is_none_or(|facts| facts.at != at) {
+                let bookmarked = self.browser.is_bookmarked(page_id)?;
+                let forward = self.browser.forward(&forest, page_id)?;
+                self.page_facts = Some(PageFacts {
+                    at,
+                    bookmarked,
+                    forward,
+                });
+            }
+            let facts = self.page_facts.as_ref().expect("just populated");
+            (facts.bookmarked, facts.forward)
+        } else {
+            (false, None)
+        };
+        let forward = forward_id.and_then(|id| forest.visit(id)).map(badge);
         Ok(Frame {
             revision: self.revision,
+            theme: self.theme,
             showing: Some(Showing {
                 view: key,
-                document: view.document(key),
+                document,
                 page: page.map(badge),
+                address,
                 tree: tree.map(|tree| tree_badge(&forest, tree, page.map(|page| page.id))),
                 status,
                 next,
+                bookmarked,
+                forward,
+                desktop,
             }),
         })
     }

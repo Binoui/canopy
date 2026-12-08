@@ -137,6 +137,8 @@ impl Phone {
                 } => self.pending.push((*view, *id, operation.clone())),
                 EngineEffect::ScrollTo { .. } => {}
                 EngineEffect::ForgetPages(_) => {}
+                EngineEffect::Stop(_) => {}
+                EngineEffect::Configure { .. } => {}
             }
         }
         if let Some(frame) = &update.frame {
@@ -153,6 +155,9 @@ impl Phone {
                 Operation::Traverse { expected, .. } => {
                     self.history(view).as_ref() == Some(expected)
                 }
+                Operation::Reload { expected } => self
+                    .history(view)
+                    .is_some_and(|history| history.current() == expected),
             };
             self.send(Input::Issued {
                 view,
@@ -250,7 +255,17 @@ impl Phone {
     }
 
     fn fail(&mut self, view: ViewKey, at: &str) -> Update {
-        self.observe(view, Observation::Failed { url: url(at) })
+        self.fail_with(view, at, FailureReason::Unknown)
+    }
+
+    fn fail_with(&mut self, view: ViewKey, at: &str, reason: FailureReason) -> Update {
+        self.observe(
+            view,
+            Observation::Failed {
+                url: url(at),
+                reason,
+            },
+        )
     }
 
     /// A new document commits: every successful load in the logs reports `onPageStarted`
@@ -819,7 +834,7 @@ fn a_dns_failure_makes_no_node_and_keeps_the_page() {
             Some(EXAMPLE),
         )
     );
-    assert_eq!(phone.showing().status, Status::Failed(url(NO_HOST)));
+    assert_eq!(phone.showing().status, failed(NO_HOST));
 
     // Back leaves the error page for the page under it, through its own entry.
     let (_, operation) = issue_of(&phone.back());
@@ -870,7 +885,7 @@ fn a_failed_tap_on_a_link_of_the_same_site_makes_no_node() {
             Some(EXAMPLE),
         )
     );
-    assert_eq!(phone.showing().status, Status::Failed(url(broken)));
+    assert_eq!(phone.showing().status, failed(broken));
 }
 
 #[test]
@@ -1905,7 +1920,7 @@ fn review_failed_reload_cannot_overwrite_the_good_title() {
     phone.title(view, EXAMPLE, "Webpage not available");
 
     assert_eq!(phone.rows(), committed);
-    assert_eq!(phone.showing().status, Status::Failed(url(EXAMPLE)));
+    assert_eq!(phone.showing().status, failed(EXAMPLE));
 }
 
 #[test]
@@ -1924,7 +1939,7 @@ fn review_traversal_error_keeps_the_selection_and_can_be_retried() {
     phone.history_go_to(view, 0);
     phone.title(view, FIXTURE, "Webpage not available");
     assert_eq!(phone.rows(), expected);
-    assert_eq!(phone.showing().status, Status::Failed(url(FIXTURE)));
+    assert_eq!(phone.showing().status, failed(FIXTURE));
 
     phone.start(view, FIXTURE);
     phone.history_changed(view);
@@ -2056,7 +2071,10 @@ fn review_detach_resume_keeps_rows_and_ignores_every_old_callback() {
             title: "Obsolete title".into(),
         },
         Observation::Finished { url: url(SCRIPT) },
-        Observation::Failed { url: url(SCRIPT) },
+        Observation::Failed {
+            url: url(SCRIPT),
+            reason: FailureReason::Unknown,
+        },
         Observation::HistoryChanged {
             url: url(SCRIPT),
             history: EngineHistory::new(vec![url(FIXTURE), url(SCRIPT)], 1).unwrap(),
@@ -2210,7 +2228,7 @@ fn a_failed_new_tree_plants_its_root_when_the_page_retries() {
     phone.history_push(view, NO_HOST);
     phone.title(view, NO_HOST, "Webpage not available");
     assert_eq!(phone.rows(), rows(&[], &[], &[], None));
-    assert_eq!(phone.showing().status, Status::Failed(url(NO_HOST)));
+    assert_eq!(phone.showing().status, failed(NO_HOST));
 
     // The error page's reload button, once the host answers.
     phone.start(view, NO_HOST);
@@ -2527,13 +2545,13 @@ fn a_load_refused_before_it_starts_leaves_an_error_page() {
 
     // Not in a log: the host refused a certificate, then the engine shows its error page.
     phone.fail(view, NO_HOST);
-    assert_eq!(phone.showing().status, Status::Failed(url(NO_HOST)));
+    assert_eq!(phone.showing().status, failed(NO_HOST));
     phone.start(view, NO_HOST);
     phone.history_push(view, NO_HOST);
     phone.title(view, NO_HOST, "Webpage not available");
 
     assert_eq!(phone.rows(), committed);
-    assert_eq!(phone.showing().status, Status::Failed(url(NO_HOST)));
+    assert_eq!(phone.showing().status, failed(NO_HOST));
 }
 
 #[test]
@@ -2630,6 +2648,14 @@ fn the_tree_list_follows_tab_order_and_marks_the_tree_on_screen() {
     assert_eq!(trees[1].tree.id.root(), phone.id(EXAMPLE));
 }
 
+fn failed(at: &str) -> Status {
+    Status::Failed(Failure {
+        url: url(at),
+        reason: FailureReason::Unknown,
+    })
+}
+
 mod lifecycle;
 mod listener;
+mod phase2;
 mod round2;

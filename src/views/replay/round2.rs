@@ -60,11 +60,11 @@ fn an_unattributed_failure_shows_the_error_and_the_next_address_still_loads() {
     phone.type_address(B, AddressScope::ThisTree);
     // Not in a log: the host refused a certificate before either load started.
     phone.fail(view, B);
-    assert_eq!(phone.showing().status, Status::Failed(url(B)));
+    assert_eq!(phone.showing().status, failed(B));
     phone.start(view, B);
     phone.history_push(view, B);
     assert_eq!(phone.rows(), committed);
-    assert_eq!(phone.showing().status, Status::Failed(url(B)));
+    assert_eq!(phone.showing().status, failed(B));
 
     phone.type_address(B, AddressScope::ThisTree);
     phone.load(view, B);
@@ -289,7 +289,7 @@ fn error_title_and_scroll_remain_inert_during_retry() {
     phone.start(view, A);
     phone.fail(view, A);
     phone.history_changed(view);
-    assert_eq!(phone.showing().status, Status::Failed(url(A)));
+    assert_eq!(phone.showing().status, failed(A));
     phone.send(Input::OpenPage(phone.id(A)));
     phone.ack();
     phone.title(view, A, "Error page");

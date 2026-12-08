@@ -20,7 +20,7 @@ use url::Url;
 use crate::{address::web_url, browser::Navigation};
 
 use super::{
-    view::{Attempt, Kind, Path, Screen, Step, View},
+    view::{Attempt, FailureNote, Kind, Path, Screen, Step, View},
     EngineHistory, Error, NavigationEnd, NavigationFlags, Update, ViewKey, Views,
 };
 
@@ -43,6 +43,8 @@ enum Initiator {
     Page,
     /// The app, with no issue that explains it.
     Unknown,
+    /// Abandoned by `ViewAct::Stop`; drop its completion cleanly.
+    Stopped,
 }
 
 impl Listener {
@@ -55,7 +57,11 @@ impl Listener {
     }
 
     pub fn holds_a_navigation(&self) -> bool {
-        !self.issued.is_empty() || !self.flights.is_empty()
+        !self.issued.is_empty()
+            || self
+                .flights
+                .values()
+                .any(|initiator| !matches!(initiator, Initiator::Stopped))
     }
 
     fn issued_attempts(&self) -> impl Iterator<Item = &Attempt> {
@@ -64,7 +70,7 @@ impl Listener {
                 .values()
                 .filter_map(|initiator| match initiator {
                     Initiator::Driver(attempt) => Some(attempt),
-                    Initiator::Page | Initiator::Unknown => None,
+                    Initiator::Page | Initiator::Unknown | Initiator::Stopped => None,
                 }),
         )
     }
@@ -134,6 +140,42 @@ impl Listener {
     fn redirected(&mut self, navigation: u64, url: Url) {
         if let Some(Initiator::Driver(attempt)) = self.flights.get_mut(&navigation) {
             attempt.redirected(url);
+        }
+    }
+
+    pub fn stop(
+        &mut self,
+        navigation: &mut Navigation,
+        failure: &mut Option<FailureNote>,
+        screen: &Screen,
+    ) {
+        let keep_failure = matches!(screen, Screen::Error { .. } | Screen::Unreached { .. });
+        for attempt in self.issued.drain(..) {
+            if let Some(ticket) = attempt.ticket() {
+                navigation.failed(ticket);
+            }
+            if !keep_failure
+                && failure
+                    .as_ref()
+                    .is_some_and(|note| attempt.hop(&note.url).is_some())
+            {
+                *failure = None;
+            }
+        }
+        for initiator in self.flights.values_mut() {
+            let previous = std::mem::replace(initiator, Initiator::Stopped);
+            if let Initiator::Driver(attempt) = previous {
+                if let Some(ticket) = attempt.ticket() {
+                    navigation.failed(ticket);
+                }
+                if !keep_failure
+                    && failure
+                        .as_ref()
+                        .is_some_and(|note| attempt.hop(&note.url).is_some())
+                {
+                    *failure = None;
+                }
+            }
         }
     }
 }
@@ -221,17 +263,40 @@ impl Views {
         let Some(view) = self.views.get_mut(&key) else {
             return Ok(());
         };
-        let Path::Listener(listener) = &mut view.path else {
-            return Ok(());
+        let initiator = {
+            let Path::Listener(listener) = &mut view.path else {
+                return Ok(());
+            };
+            let Some(initiator) = listener.flights.remove(&navigation) else {
+                return Ok(());
+            };
+            initiator
         };
-        let Some(initiator) = listener.flights.remove(&navigation) else {
+        if matches!(initiator, Initiator::Stopped) {
             return Ok(());
-        };
+        }
         let (page, error_page) = match end {
             NavigationEnd::Committed { page } => (page, false),
-            NavigationEnd::ErrorPage { page } => (page, true),
+            NavigationEnd::ErrorPage { page, reason } => {
+                if let Some(reason) = reason {
+                    view.note_failure(url.clone(), reason);
+                }
+                (page, true)
+            }
             NavigationEnd::NotCommitted => {
-                if let Initiator::Driver(attempt) = initiator {
+                let leaves_page = !flags.same_document
+                    && view
+                        .failure
+                        .as_ref()
+                        .is_some_and(|note| note.url == url && note.reason.leaves_page());
+                if leaves_page {
+                    view.scroll_after_load = None;
+                    let retry = match initiator {
+                        Initiator::Driver(attempt) => Some(attempt),
+                        Initiator::Page | Initiator::Unknown | Initiator::Stopped => None,
+                    };
+                    view.screen = Screen::Unreached { url, retry };
+                } else if let Initiator::Driver(attempt) = initiator {
                     if let Some(ticket) = attempt.ticket() {
                         view.navigation.failed(ticket);
                     }
@@ -241,7 +306,11 @@ impl Views {
         };
 
         if flags.same_document {
-            let in_document = page.is_none_or(|page| listener.page == Some(page));
+            let listener_page = match &view.path {
+                Path::Listener(listener) => listener.page,
+                Path::Classic(_) => return Ok(()),
+            };
+            let in_document = page.is_none_or(|page| listener_page == Some(page));
             let Some((step, index)) = view.follow(&url, flags, history.as_ref()) else {
                 return Ok(());
             };
@@ -260,7 +329,9 @@ impl Views {
             return self.in_page(key, at_ms, url, step, ended, &forest, update);
         }
 
-        listener.page = page;
+        if let Path::Listener(listener) = &mut view.path {
+            listener.page = page;
+        }
         view.generation += 1;
         view.press_at_ms = None;
         view.added_in_page_at_ms = None;
@@ -276,7 +347,7 @@ impl Views {
             view.scroll_after_load = None;
             let retry = match initiator {
                 Initiator::Driver(attempt) => Some(attempt),
-                Initiator::Page | Initiator::Unknown => None,
+                Initiator::Page | Initiator::Unknown | Initiator::Stopped => None,
             };
             view.screen = Screen::Error { url, retry };
             return Ok(());
@@ -319,7 +390,7 @@ impl Views {
                 }
                 Some((ticket, false))
             }
-            Initiator::Driver(_) | Initiator::Unknown => None,
+            Initiator::Driver(_) | Initiator::Unknown | Initiator::Stopped => None,
         };
         let committed = match request {
             Some((ticket, forget_earlier)) => {

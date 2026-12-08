@@ -1,4 +1,4 @@
-use super::{now_ms, Browser, ImportedPage};
+use super::{now_ms, Browser, ImportedPage, VisitId};
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension, Transaction};
 use url::Url;
@@ -88,6 +88,14 @@ impl Browser {
         };
         tx.commit()?;
         Ok(change)
+    }
+
+    pub fn is_bookmarked(&self, visit: VisitId) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bookmarks b JOIN visits v ON v.url = b.url WHERE v.id = ?1)",
+            [visit.to_string()],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn remove_bookmark(&mut self, id: BookmarkId) -> Result<()> {
@@ -200,4 +208,39 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
     }
     tx.execute_batch("ALTER TABLE imported_pages DROP COLUMN folder; PRAGMA user_version=10;")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::browser::{Navigation, NavigationTarget, Visibility};
+
+    #[test]
+    fn is_bookmarked_tracks_toggle_current_bookmark() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut browser = Browser::open(&dir.path().join("forest.sqlite3")).unwrap();
+        let mut navigation = Navigation::default();
+        let url = Url::parse("https://example.org/article").unwrap();
+        browser
+            .navigate(&mut navigation, url.clone(), NavigationTarget::Root)
+            .unwrap();
+        let ticket = navigation.pending_ticket().unwrap();
+        navigation.started(ticket);
+        assert!(browser
+            .commit_load(&mut navigation, ticket, url, Visibility::Selected)
+            .unwrap());
+        let visit = navigation.current.as_ref().unwrap().visit;
+
+        assert!(!browser.is_bookmarked(visit).unwrap());
+        assert_eq!(
+            browser.toggle_current_bookmark().unwrap(),
+            BookmarkToggle::Added
+        );
+        assert!(browser.is_bookmarked(visit).unwrap());
+        assert_eq!(
+            browser.toggle_current_bookmark().unwrap(),
+            BookmarkToggle::Removed
+        );
+        assert!(!browser.is_bookmarked(visit).unwrap());
+    }
 }
