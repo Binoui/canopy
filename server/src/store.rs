@@ -1,0 +1,1427 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{bail, Context, Result};
+use canopy_sync_wire::{
+    AccountView, DeviceView, KdfInfo, OwnHead, Rebound, RecoveryBegun, ResetBegun, Session,
+    SignedUp, StreamItem, StreamsPage,
+};
+use data_encoding::BASE64URL_NOPAD;
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+
+use crate::config::SignupMode;
+use crate::crypto::{ct_eq_32, generate_code, generate_token, sha256};
+use crate::domain::{
+    AccountId, AuthContext, DeviceId, DeviceMetaBytes, DigestBytes, Email, ItemKind,
+    ResetTokenPurpose, ValidatedKdf, WrappedKeyBytes,
+};
+use crate::error::ApiError;
+use crate::SCHEMA;
+
+pub const RESET_TOKEN_TTL_SECS: i64 = 600;
+pub const RESET_CODE_TTL_SECS: i64 = 3600;
+pub const STREAMS_PAGE_BUDGET_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone)]
+pub struct Store {
+    conn: Arc<Mutex<Connection>>,
+}
+
+pub struct CreateAccountInput {
+    pub account_id: AccountId,
+    pub email: Email,
+    pub kdf: ValidatedKdf,
+    pub auth_hash: String,
+    pub wrapped_key: WrappedKeyBytes,
+    pub device_id: DeviceId,
+    pub invite_hash: Option<[u8; 32]>,
+    pub signup_mode: SignupMode,
+    pub quota_bytes: u64,
+}
+
+pub struct SignInLookup {
+    pub account_id: String,
+    pub auth_hash: String,
+}
+
+pub struct RecoveryLookup {
+    pub account_id: String,
+    pub recovery_auth_hash: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PutOutcome {
+    Created,
+    Duplicate,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AccountSummary {
+    pub email: String,
+    pub key_epoch: u32,
+    pub used_bytes: u64,
+    pub quota_bytes: u64,
+    pub active_devices: u64,
+    pub retired_devices: u64,
+    pub created_at: i64,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("Failed to create directory {}", parent.display()))?;
+        }
+        let conn = Connection::open(path)
+            .with_context(|| format!("Failed to open SQLite database at {}", path.display()))?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;",
+        )
+        .context("Failed to configure SQLite pragmas")?;
+        conn.execute_batch(SCHEMA)
+            .context("Failed to initialize sync server schema")?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn write_tx<T, F>(&self, f: F) -> Result<T, ApiError>
+    where
+        F: FnOnce(&Transaction<'_>) -> Result<T, ApiError>,
+    {
+        let mut conn = self.lock();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|err| ApiError::from(anyhow::Error::from(err)))?;
+        let res = f(&tx)?;
+        tx.commit()
+            .map_err(|err| ApiError::from(anyhow::Error::from(err)))?;
+        Ok(res)
+    }
+
+    pub fn health_check(&self) -> Result<(), ApiError> {
+        let conn = self.lock();
+        let one: i64 = conn
+            .query_row("SELECT 1", [], |row| row.get(0))
+            .map_err(|err| ApiError::from(anyhow::Error::from(err)))?;
+        if one != 1 {
+            return Err(ApiError::internal("database health check failed"));
+        }
+        Ok(())
+    }
+
+    pub fn prelogin(&self, email: &Email) -> Result<Option<KdfInfo>, ApiError> {
+        let conn = self.lock();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT kdf FROM accounts WHERE email = ?1",
+                params![email.as_str()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| ApiError::from(anyhow::Error::from(err)))?;
+        match raw {
+            Some(json) => {
+                let info: KdfInfo = serde_json::from_str(&json)
+                    .map_err(|err| ApiError::from(anyhow::Error::from(err)))?;
+                Ok(Some(info))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn is_invite_available(&self, invite_hash: &[u8; 32]) -> Result<bool, ApiError> {
+        let conn = self.lock();
+        let row: Option<Option<String>> = conn
+            .query_row(
+                "SELECT used_by FROM invites WHERE code_hash = ?1",
+                params![invite_hash.as_slice()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        Ok(matches!(row, Some(None)))
+    }
+
+    pub fn create_account(&self, input: CreateAccountInput) -> Result<SignedUp, ApiError> {
+        let now = now_unix_secs();
+        let (token, token_hash) = generate_token()?;
+        let quota_i64 = i64::try_from(input.quota_bytes)
+            .map_err(|_| ApiError::internal("quota exceeds SQLite integer range"))?;
+
+        self.write_tx(|tx| {
+            match input.signup_mode {
+                SignupMode::Closed => {
+                    return Err(ApiError::forbidden("sign-ups are closed"));
+                }
+                SignupMode::Invite => {
+                    let Some(invite_hash) = input.invite_hash else {
+                        return Err(ApiError::forbidden("an invite code is required"));
+                    };
+                    let invite_row: Option<Option<String>> = tx
+                        .query_row(
+                            "SELECT used_by FROM invites WHERE code_hash = ?1",
+                            params![invite_hash.as_slice()],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(db_err)?;
+                    match invite_row {
+                        Some(None) => {}
+                        _ => return Err(ApiError::forbidden("invalid or used invite code")),
+                    }
+                }
+                SignupMode::Open => {}
+            }
+
+            let id_exists: bool = tx
+                .query_row(
+                    "SELECT 1 FROM accounts WHERE id = ?1",
+                    params![input.account_id.as_str()],
+                    |_| Ok(true),
+                )
+                .optional()
+                .map_err(db_err)?
+                .unwrap_or(false);
+            if id_exists {
+                return Err(ApiError::conflict("account_id already exists"));
+            }
+
+            let email_exists: bool = tx
+                .query_row(
+                    "SELECT 1 FROM accounts WHERE email = ?1",
+                    params![input.email.as_str()],
+                    |_| Ok(true),
+                )
+                .optional()
+                .map_err(db_err)?
+                .unwrap_or(false);
+            if email_exists {
+                return Err(ApiError::conflict("email already registered"));
+            }
+
+            tx.execute(
+                "INSERT INTO accounts (
+                    id, email, kdf, auth_hash, wrapped_key, key_epoch,
+                    quota_bytes, used_bytes, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, 0, ?7)",
+                params![
+                    input.account_id.as_str(),
+                    input.email.as_str(),
+                    input.kdf.to_json(),
+                    input.auth_hash,
+                    input.wrapped_key.as_bytes(),
+                    quota_i64,
+                    now,
+                ],
+            )
+            .map_err(db_err)?;
+
+            tx.execute(
+                "INSERT INTO devices (account_id, id, meta, created_at, last_seen_at, retired_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4, NULL)",
+                params![
+                    input.account_id.as_str(),
+                    input.device_id.as_str(),
+                    &[][..],
+                    now,
+                ],
+            )
+            .map_err(db_err)?;
+
+            tx.execute(
+                "INSERT INTO sessions (token_hash, account_id, device_id, created_at, last_used_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4)",
+                params![
+                    token_hash.as_slice(),
+                    input.account_id.as_str(),
+                    input.device_id.as_str(),
+                    now,
+                ],
+            )
+            .map_err(db_err)?;
+
+            if input.signup_mode == SignupMode::Invite {
+                let invite_hash = input
+                    .invite_hash
+                    .expect("invite_hash checked above for SignupMode::Invite");
+                let updated = tx
+                    .execute(
+                        "UPDATE invites SET used_by = ?1 WHERE code_hash = ?2 AND used_by IS NULL",
+                        params![input.account_id.as_str(), invite_hash.as_slice()],
+                    )
+                    .map_err(db_err)?;
+                if updated != 1 {
+                    return Err(ApiError::forbidden("invalid or used invite code"));
+                }
+            }
+
+            Ok(SignedUp {
+                token,
+                key_epoch: 1,
+            })
+        })
+    }
+
+    pub fn lookup_signin(&self, email: &Email) -> Result<Option<SignInLookup>, ApiError> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT id, auth_hash FROM accounts WHERE email = ?1",
+            params![email.as_str()],
+            |row| {
+                Ok(SignInLookup {
+                    account_id: row.get(0)?,
+                    auth_hash: row.get(1)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(db_err)
+    }
+
+    pub fn finish_signin(&self, account_id: &str, device_id: &DeviceId) -> Result<Session, ApiError> {
+        let now = now_unix_secs();
+        let (token, token_hash) = generate_token()?;
+
+        self.write_tx(|tx| {
+            let (key_epoch, wrapped_key, has_recovery): (u32, Vec<u8>, bool) = tx
+                .query_row(
+                    "SELECT key_epoch, wrapped_key, recovery_auth_hash IS NOT NULL
+                     FROM accounts WHERE id = ?1",
+                    params![account_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(db_err)?
+                .ok_or_else(|| ApiError::unauthorized("invalid credentials"))?;
+
+            ensure_device_id_unused(tx, account_id, device_id)?;
+
+            tx.execute(
+                "INSERT INTO devices (account_id, id, meta, created_at, last_seen_at, retired_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4, NULL)",
+                params![account_id, device_id.as_str(), &[][..], now],
+            )
+            .map_err(db_err)?;
+
+            tx.execute(
+                "INSERT INTO sessions (token_hash, account_id, device_id, created_at, last_used_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4)",
+                params![token_hash.as_slice(), account_id, device_id.as_str(), now],
+            )
+            .map_err(db_err)?;
+
+            Ok(Session {
+                account_id: account_id.to_owned(),
+                token,
+                key_epoch,
+                wrapped_key: BASE64URL_NOPAD.encode(&wrapped_key),
+                has_recovery,
+            })
+        })
+    }
+
+    pub fn authenticate(&self, token_hash: &[u8; 32]) -> Result<AuthContext, ApiError> {
+        let now = now_unix_secs();
+        self.write_tx(|tx| {
+            let row: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT s.account_id, s.device_id
+                     FROM sessions s
+                     JOIN devices d
+                       ON d.account_id = s.account_id AND d.id = s.device_id
+                     WHERE s.token_hash = ?1 AND d.retired_at IS NULL",
+                    params![token_hash.as_slice()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(db_err)?;
+            let Some((account_id, device_id)) = row else {
+                return Err(ApiError::unauthorized("invalid or revoked token"));
+            };
+            tx.execute(
+                "UPDATE sessions SET last_used_at = ?1 WHERE token_hash = ?2",
+                params![now, token_hash.as_slice()],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "UPDATE devices SET last_seen_at = ?1 WHERE account_id = ?2 AND id = ?3",
+                params![now, account_id, device_id],
+            )
+            .map_err(db_err)?;
+            Ok(AuthContext {
+                account_id,
+                device_id,
+                token_hash: *token_hash,
+            })
+        })
+    }
+
+    pub fn is_session_active(&self, token_hash: &[u8; 32]) -> Result<bool, ApiError> {
+        let conn = self.lock();
+        let active: bool = conn
+            .query_row(
+                "SELECT 1
+                 FROM sessions s
+                 JOIN devices d
+                   ON d.account_id = s.account_id AND d.id = s.device_id
+                 WHERE s.token_hash = ?1 AND d.retired_at IS NULL",
+                params![token_hash.as_slice()],
+                |_| Ok(true),
+            )
+            .optional()
+            .map_err(db_err)?
+            .unwrap_or(false);
+        Ok(active)
+    }
+
+    pub fn rebind_session(
+        &self,
+        auth: &AuthContext,
+        new_device: &DeviceId,
+        meta: &DeviceMetaBytes,
+        retire_old: bool,
+    ) -> Result<Rebound, ApiError> {
+        let now = now_unix_secs();
+        let (new_token, new_token_hash) = generate_token()?;
+
+        self.write_tx(|tx| {
+            ensure_session_active_tx(tx, auth)?;
+            ensure_device_id_unused(tx, &auth.account_id, new_device)?;
+
+            tx.execute(
+                "INSERT INTO devices (account_id, id, meta, created_at, last_seen_at, retired_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4, NULL)",
+                params![auth.account_id, new_device.as_str(), meta.as_bytes(), now],
+            )
+            .map_err(db_err)?;
+
+            if retire_old {
+                tx.execute(
+                    "UPDATE devices
+                     SET retired_at = COALESCE(retired_at, ?1)
+                     WHERE account_id = ?2 AND id = ?3",
+                    params![now, auth.account_id, auth.device_id],
+                )
+                .map_err(db_err)?;
+                tx.execute(
+                    "DELETE FROM sessions WHERE account_id = ?1 AND device_id = ?2",
+                    params![auth.account_id, auth.device_id],
+                )
+                .map_err(db_err)?;
+            } else {
+                tx.execute(
+                    "DELETE FROM sessions WHERE token_hash = ?1",
+                    params![auth.token_hash.as_slice()],
+                )
+                .map_err(db_err)?;
+            }
+
+            tx.execute(
+                "INSERT INTO sessions (token_hash, account_id, device_id, created_at, last_used_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4)",
+                params![
+                    new_token_hash.as_slice(),
+                    auth.account_id,
+                    new_device.as_str(),
+                    now,
+                ],
+            )
+            .map_err(db_err)?;
+
+            Ok(Rebound {
+                token: new_token,
+                old_retired: retire_old,
+            })
+        })
+    }
+
+    pub fn sign_out(&self, auth: &AuthContext) -> Result<(), ApiError> {
+        let now = now_unix_secs();
+        self.write_tx(|tx| {
+            ensure_session_active_tx(tx, auth)?;
+            tx.execute(
+                "DELETE FROM sessions WHERE account_id = ?1 AND device_id = ?2",
+                params![auth.account_id, auth.device_id],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "UPDATE devices
+                 SET retired_at = COALESCE(retired_at, ?1)
+                 WHERE account_id = ?2 AND id = ?3",
+                params![now, auth.account_id, auth.device_id],
+            )
+            .map_err(db_err)?;
+            Ok(())
+        })
+    }
+
+    pub fn get_account(&self, auth: &AuthContext) -> Result<AccountView, ApiError> {
+        let conn = self.lock();
+        let (email, key_epoch, used_bytes, quota_bytes, has_recovery): (
+            String,
+            u32,
+            i64,
+            i64,
+            bool,
+        ) = conn
+            .query_row(
+                "SELECT email, key_epoch, used_bytes, quota_bytes, recovery_auth_hash IS NOT NULL
+                 FROM accounts WHERE id = ?1",
+                params![auth.account_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| ApiError::unauthorized("account not found"))?;
+        let devices = list_devices_conn(&conn, &auth.account_id)?;
+        Ok(AccountView {
+            email,
+            key_epoch,
+            used_bytes: u64::try_from(used_bytes.max(0)).unwrap_or(0),
+            quota_bytes: u64::try_from(quota_bytes.max(0)).unwrap_or(0),
+            has_recovery,
+            devices,
+        })
+    }
+
+    pub fn put_device_meta(
+        &self,
+        auth: &AuthContext,
+        meta: &DeviceMetaBytes,
+    ) -> Result<(), ApiError> {
+        let now = now_unix_secs();
+        self.write_tx(|tx| {
+            ensure_session_active_tx(tx, auth)?;
+            let updated = tx
+                .execute(
+                    "UPDATE devices
+                     SET meta = ?1, last_seen_at = ?2
+                     WHERE account_id = ?3 AND id = ?4 AND retired_at IS NULL",
+                    params![meta.as_bytes(), now, auth.account_id, auth.device_id],
+                )
+                .map_err(db_err)?;
+            if updated != 1 {
+                return Err(ApiError::unauthorized("device retired or missing"));
+            }
+            Ok(())
+        })
+    }
+
+    pub fn delete_device(&self, auth: &AuthContext, target: &DeviceId) -> Result<(), ApiError> {
+        let now = now_unix_secs();
+        self.write_tx(|tx| {
+            ensure_session_active_tx(tx, auth)?;
+            let exists: bool = tx
+                .query_row(
+                    "SELECT 1 FROM devices WHERE account_id = ?1 AND id = ?2",
+                    params![auth.account_id, target.as_str()],
+                    |_| Ok(true),
+                )
+                .optional()
+                .map_err(db_err)?
+                .unwrap_or(false);
+            if !exists {
+                return Err(ApiError::not_found("device not found"));
+            }
+            tx.execute(
+                "DELETE FROM sessions WHERE account_id = ?1 AND device_id = ?2",
+                params![auth.account_id, target.as_str()],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "UPDATE devices
+                 SET retired_at = COALESCE(retired_at, ?1)
+                 WHERE account_id = ?2 AND id = ?3",
+                params![now, auth.account_id, target.as_str()],
+            )
+            .map_err(db_err)?;
+            Ok(())
+        })
+    }
+
+    pub fn lookup_account_auth_hash(&self, account_id: &str) -> Result<String, ApiError> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT auth_hash FROM accounts WHERE id = ?1",
+            params![account_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_err)?
+        .ok_or_else(|| ApiError::unauthorized("account not found"))
+    }
+
+    pub fn change_password(
+        &self,
+        auth: &AuthContext,
+        new_kdf: &ValidatedKdf,
+        new_auth_hash: &str,
+        new_wrapped_key: &WrappedKeyBytes,
+    ) -> Result<(), ApiError> {
+        self.write_tx(|tx| {
+            ensure_session_active_tx(tx, auth)?;
+            tx.execute(
+                "UPDATE accounts
+                 SET kdf = ?1, auth_hash = ?2, wrapped_key = ?3
+                 WHERE id = ?4",
+                params![
+                    new_kdf.to_json(),
+                    new_auth_hash,
+                    new_wrapped_key.as_bytes(),
+                    auth.account_id,
+                ],
+            )
+            .map_err(db_err)?;
+            Ok(())
+        })
+    }
+
+    pub fn set_recovery(
+        &self,
+        auth: &AuthContext,
+        recovery_auth_hash: &str,
+        recovery_wrapped_key: &WrappedKeyBytes,
+    ) -> Result<(), ApiError> {
+        self.write_tx(|tx| {
+            ensure_session_active_tx(tx, auth)?;
+            tx.execute(
+                "UPDATE accounts
+                 SET recovery_auth_hash = ?1, recovery_wrapped_key = ?2
+                 WHERE id = ?3",
+                params![
+                    recovery_auth_hash,
+                    recovery_wrapped_key.as_bytes(),
+                    auth.account_id,
+                ],
+            )
+            .map_err(db_err)?;
+            Ok(())
+        })
+    }
+
+    pub fn lookup_recovery(&self, email: &Email) -> Result<Option<RecoveryLookup>, ApiError> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT id, recovery_auth_hash
+             FROM accounts
+             WHERE email = ?1 AND recovery_auth_hash IS NOT NULL",
+            params![email.as_str()],
+            |row| {
+                Ok(RecoveryLookup {
+                    account_id: row.get(0)?,
+                    recovery_auth_hash: row.get(1)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(db_err)
+    }
+
+    pub fn begin_recovery(&self, account_id: &str) -> Result<RecoveryBegun, ApiError> {
+        let now = now_unix_secs();
+        let (reset_token, reset_token_hash) = generate_token()?;
+
+        self.write_tx(|tx| {
+            tx.execute(
+                "DELETE FROM reset_tokens WHERE expires_at < ?1",
+                params![now],
+            )
+            .map_err(db_err)?;
+
+            let row: Option<(u32, Option<Vec<u8>>)> = tx
+                .query_row(
+                    "SELECT key_epoch, recovery_wrapped_key FROM accounts WHERE id = ?1",
+                    params![account_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(db_err)?;
+            let Some((key_epoch, Some(recovery_wrapped_key))) = row else {
+                return Err(ApiError::unauthorized("recovery not configured"));
+            };
+
+            tx.execute(
+                "INSERT INTO reset_tokens (token_hash, account_id, purpose, target_epoch, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    reset_token_hash.as_slice(),
+                    account_id,
+                    ResetTokenPurpose::Recovery.as_str(),
+                    key_epoch,
+                    now + RESET_TOKEN_TTL_SECS,
+                ],
+            )
+            .map_err(db_err)?;
+
+            Ok(RecoveryBegun {
+                account_id: account_id.to_owned(),
+                key_epoch,
+                recovery_wrapped_key: BASE64URL_NOPAD.encode(&recovery_wrapped_key),
+                reset_token,
+            })
+        })
+    }
+
+    pub fn finish_recovery_reset(
+        &self,
+        reset_token_hash: &[u8; 32],
+        new_kdf: &ValidatedKdf,
+        new_auth_hash: &str,
+        new_wrapped_key: &WrappedKeyBytes,
+        device_id: &DeviceId,
+    ) -> Result<(String, Session), ApiError> {
+        let now = now_unix_secs();
+        let (session_token, session_token_hash) = generate_token()?;
+
+        self.write_tx(|tx| {
+            let token_row: Option<(String, u32)> = tx
+                .query_row(
+                    "SELECT account_id, target_epoch
+                     FROM reset_tokens
+                     WHERE token_hash = ?1 AND purpose = ?2 AND expires_at >= ?3",
+                    params![
+                        reset_token_hash.as_slice(),
+                        ResetTokenPurpose::Recovery.as_str(),
+                        now,
+                    ],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(db_err)?;
+            let Some((account_id, target_epoch)) = token_row else {
+                return Err(ApiError::unauthorized("invalid or expired reset token"));
+            };
+
+            let current_epoch: u32 = tx
+                .query_row(
+                    "SELECT key_epoch FROM accounts WHERE id = ?1",
+                    params![account_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(db_err)?
+                .ok_or_else(|| ApiError::unauthorized("account not found"))?;
+            if current_epoch != target_epoch {
+                return Err(ApiError::conflict("account key epoch changed"));
+            }
+
+            ensure_device_id_unused(tx, &account_id, device_id)?;
+
+            tx.execute(
+                "DELETE FROM reset_tokens WHERE token_hash = ?1",
+                params![reset_token_hash.as_slice()],
+            )
+            .map_err(db_err)?;
+
+            tx.execute(
+                "UPDATE accounts
+                 SET kdf = ?1, auth_hash = ?2, wrapped_key = ?3,
+                     recovery_auth_hash = NULL, recovery_wrapped_key = NULL
+                 WHERE id = ?4",
+                params![
+                    new_kdf.to_json(),
+                    new_auth_hash,
+                    new_wrapped_key.as_bytes(),
+                    account_id,
+                ],
+            )
+            .map_err(db_err)?;
+
+            tx.execute(
+                "DELETE FROM sessions WHERE account_id = ?1",
+                params![account_id],
+            )
+            .map_err(db_err)?;
+
+            tx.execute(
+                "INSERT INTO devices (account_id, id, meta, created_at, last_seen_at, retired_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4, NULL)",
+                params![account_id, device_id.as_str(), &[][..], now],
+            )
+            .map_err(db_err)?;
+
+            tx.execute(
+                "INSERT INTO sessions (token_hash, account_id, device_id, created_at, last_used_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4)",
+                params![
+                    session_token_hash.as_slice(),
+                    account_id,
+                    device_id.as_str(),
+                    now,
+                ],
+            )
+            .map_err(db_err)?;
+
+            let session = Session {
+                account_id: account_id.clone(),
+                token: session_token,
+                key_epoch: current_epoch,
+                wrapped_key: BASE64URL_NOPAD.encode(new_wrapped_key.as_bytes()),
+                has_recovery: false,
+            };
+            Ok((account_id, session))
+        })
+    }
+
+    pub fn begin_wipe_reset(
+        &self,
+        email: &Email,
+        code_hash: &[u8; 32],
+    ) -> Result<ResetBegun, ApiError> {
+        let now = now_unix_secs();
+        let (reset_token, reset_token_hash) = generate_token()?;
+
+        self.write_tx(|tx| {
+            tx.execute(
+                "DELETE FROM reset_tokens WHERE expires_at < ?1",
+                params![now],
+            )
+            .map_err(db_err)?;
+
+            let row: Option<(String, u32, Vec<u8>)> = tx
+                .query_row(
+                    "SELECT a.id, a.key_epoch, r.code_hash
+                     FROM accounts a
+                     JOIN reset_codes r ON r.account_id = a.id
+                     WHERE a.email = ?1 AND r.expires_at >= ?2",
+                    params![email.as_str(), now],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(db_err)?;
+            let Some((account_id, key_epoch, stored_hash)) = row else {
+                return Err(ApiError::unauthorized("invalid or expired reset code"));
+            };
+            let stored_arr: [u8; 32] = stored_hash
+                .try_into()
+                .map_err(|_| ApiError::internal("corrupt reset code hash"))?;
+            if !ct_eq_32(&stored_arr, code_hash) {
+                return Err(ApiError::unauthorized("invalid or expired reset code"));
+            }
+
+            tx.execute(
+                "DELETE FROM reset_codes WHERE account_id = ?1",
+                params![account_id],
+            )
+            .map_err(db_err)?;
+
+            let new_epoch = key_epoch
+                .checked_add(1)
+                .ok_or_else(|| ApiError::internal("key_epoch overflow"))?;
+
+            tx.execute(
+                "INSERT INTO reset_tokens (token_hash, account_id, purpose, target_epoch, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    reset_token_hash.as_slice(),
+                    account_id,
+                    ResetTokenPurpose::WipeReset.as_str(),
+                    new_epoch,
+                    now + RESET_TOKEN_TTL_SECS,
+                ],
+            )
+            .map_err(db_err)?;
+
+            Ok(ResetBegun {
+                account_id,
+                key_epoch: new_epoch,
+                reset_token,
+            })
+        })
+    }
+
+    pub fn finish_wipe_reset(
+        &self,
+        reset_token_hash: &[u8; 32],
+        new_kdf: &ValidatedKdf,
+        new_auth_hash: &str,
+        new_wrapped_key: &WrappedKeyBytes,
+        device_id: &DeviceId,
+    ) -> Result<(String, Session), ApiError> {
+        let now = now_unix_secs();
+        let (session_token, session_token_hash) = generate_token()?;
+
+        self.write_tx(|tx| {
+            let token_row: Option<(String, u32)> = tx
+                .query_row(
+                    "SELECT account_id, target_epoch
+                     FROM reset_tokens
+                     WHERE token_hash = ?1 AND purpose = ?2 AND expires_at >= ?3",
+                    params![
+                        reset_token_hash.as_slice(),
+                        ResetTokenPurpose::WipeReset.as_str(),
+                        now,
+                    ],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(db_err)?;
+            let Some((account_id, target_epoch)) = token_row else {
+                return Err(ApiError::unauthorized("invalid or expired reset token"));
+            };
+
+            let current_epoch: u32 = tx
+                .query_row(
+                    "SELECT key_epoch FROM accounts WHERE id = ?1",
+                    params![account_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(db_err)?
+                .ok_or_else(|| ApiError::unauthorized("account not found"))?;
+            if current_epoch.checked_add(1) != Some(target_epoch) {
+                return Err(ApiError::conflict("account key epoch changed"));
+            }
+
+            ensure_device_id_unused(tx, &account_id, device_id)?;
+
+            tx.execute(
+                "DELETE FROM reset_tokens WHERE account_id = ?1",
+                params![account_id],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "DELETE FROM reset_codes WHERE account_id = ?1",
+                params![account_id],
+            )
+            .map_err(db_err)?;
+            tx.execute("DELETE FROM items WHERE account_id = ?1", params![account_id])
+                .map_err(db_err)?;
+            tx.execute(
+                "DELETE FROM sessions WHERE account_id = ?1",
+                params![account_id],
+            )
+            .map_err(db_err)?;
+
+            tx.execute(
+                "UPDATE accounts
+                 SET key_epoch = ?1, used_bytes = 0,
+                     kdf = ?2, auth_hash = ?3, wrapped_key = ?4,
+                     recovery_auth_hash = NULL, recovery_wrapped_key = NULL
+                 WHERE id = ?5",
+                params![
+                    target_epoch,
+                    new_kdf.to_json(),
+                    new_auth_hash,
+                    new_wrapped_key.as_bytes(),
+                    account_id,
+                ],
+            )
+            .map_err(db_err)?;
+
+            tx.execute(
+                "INSERT INTO devices (account_id, id, meta, created_at, last_seen_at, retired_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4, NULL)",
+                params![account_id, device_id.as_str(), &[][..], now],
+            )
+            .map_err(db_err)?;
+
+            tx.execute(
+                "INSERT INTO sessions (token_hash, account_id, device_id, created_at, last_used_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4)",
+                params![
+                    session_token_hash.as_slice(),
+                    account_id,
+                    device_id.as_str(),
+                    now,
+                ],
+            )
+            .map_err(db_err)?;
+
+            let session = Session {
+                account_id: account_id.clone(),
+                token: session_token,
+                key_epoch: target_epoch,
+                wrapped_key: BASE64URL_NOPAD.encode(new_wrapped_key.as_bytes()),
+                has_recovery: false,
+            };
+            Ok((account_id, session))
+        })
+    }
+
+    pub fn put_stream_item(
+        &self,
+        auth: &AuthContext,
+        kind: ItemKind,
+        seq: u64,
+        epoch: u32,
+        digest: DigestBytes,
+        body: &[u8],
+    ) -> Result<PutOutcome, ApiError> {
+        if seq == 0 {
+            return Err(ApiError::bad_request("seq must be at least 1"));
+        }
+        let seq_i64 =
+            i64::try_from(seq).map_err(|_| ApiError::bad_request("seq exceeds supported range"))?;
+        let now = now_unix_secs();
+
+        self.write_tx(|tx| {
+            ensure_session_active_tx(tx, auth)?;
+
+            let (account_epoch, used_bytes_i64, quota_bytes_i64): (u32, i64, i64) = tx
+                .query_row(
+                    "SELECT key_epoch, used_bytes, quota_bytes FROM accounts WHERE id = ?1",
+                    params![auth.account_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(db_err)?
+                .ok_or_else(|| ApiError::unauthorized("account not found"))?;
+
+            if epoch != account_epoch {
+                return Err(ApiError::gone("stale key epoch"));
+            }
+
+            let head_i64: i64 = tx
+                .query_row(
+                    "SELECT COALESCE(MAX(seq), 0) FROM items WHERE account_id = ?1 AND device_id = ?2",
+                    params![auth.account_id, auth.device_id],
+                    |r| r.get(0),
+                )
+                .map_err(db_err)?;
+            let head = u64::try_from(head_i64.max(0)).unwrap_or(0);
+
+            if seq <= head {
+                let existing: Option<(String, Vec<u8>)> = tx
+                    .query_row(
+                        "SELECT kind, digest FROM items
+                         WHERE account_id = ?1 AND device_id = ?2 AND seq = ?3",
+                        params![auth.account_id, auth.device_id, seq_i64],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(db_err)?;
+                if let Some((existing_kind, existing_digest)) = existing {
+                    let stored_arr: [u8; 32] = existing_digest
+                        .try_into()
+                        .map_err(|_| ApiError::internal("corrupt digest length"))?;
+                    if ItemKind::from_db(&existing_kind) == kind
+                        && ct_eq_32(&stored_arr, digest.as_bytes())
+                    {
+                        return Ok(PutOutcome::Duplicate);
+                    }
+                }
+                return Err(ApiError::conflict("different item already stored at seq"));
+            }
+
+            if seq != head + 1 {
+                return Err(ApiError::precondition_failed("sequence gap"));
+            }
+
+            let used_bytes = u64::try_from(used_bytes_i64.max(0)).unwrap_or(0);
+            let quota_bytes = u64::try_from(quota_bytes_i64.max(0)).unwrap_or(0);
+            let body_len = body.len() as u64;
+
+            let reclaimed: u64 = if kind == ItemKind::Snapshot {
+                let sum: i64 = tx
+                    .query_row(
+                        "SELECT COALESCE(SUM(LENGTH(body)), 0)
+                         FROM items
+                         WHERE account_id = ?1 AND device_id = ?2 AND seq < ?3",
+                        params![auth.account_id, auth.device_id, seq_i64],
+                        |r| r.get(0),
+                    )
+                    .map_err(db_err)?;
+                u64::try_from(sum.max(0)).unwrap_or(0)
+            } else {
+                0
+            };
+
+            let new_used = used_bytes
+                .saturating_sub(reclaimed)
+                .checked_add(body_len)
+                .ok_or_else(|| ApiError::insufficient_storage("quota exceeded"))?;
+
+            let within_quota = match kind {
+                ItemKind::Batch => new_used <= quota_bytes,
+                ItemKind::Snapshot => new_used <= quota_bytes || new_used < used_bytes,
+            };
+            if !within_quota {
+                return Err(ApiError::insufficient_storage("account quota exceeded"));
+            }
+
+            if kind == ItemKind::Snapshot {
+                tx.execute(
+                    "DELETE FROM items
+                     WHERE account_id = ?1 AND device_id = ?2 AND seq < ?3",
+                    params![auth.account_id, auth.device_id, seq_i64],
+                )
+                .map_err(db_err)?;
+            }
+
+            tx.execute(
+                "INSERT INTO items (account_id, device_id, seq, kind, epoch, body, digest, stored_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    auth.account_id,
+                    auth.device_id,
+                    seq_i64,
+                    kind.as_str(),
+                    epoch,
+                    body,
+                    digest.as_bytes().as_slice(),
+                    now,
+                ],
+            )
+            .map_err(db_err)?;
+
+            let new_used_i64 = i64::try_from(new_used)
+                .map_err(|_| ApiError::internal("used_bytes exceeds SQLite range"))?;
+            tx.execute(
+                "UPDATE accounts SET used_bytes = ?1 WHERE id = ?2",
+                params![new_used_i64, auth.account_id],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "UPDATE devices SET last_seen_at = ?1 WHERE account_id = ?2 AND id = ?3",
+                params![now, auth.account_id, auth.device_id],
+            )
+            .map_err(db_err)?;
+
+            Ok(PutOutcome::Created)
+        })
+    }
+
+    pub fn get_streams(
+        &self,
+        auth: &AuthContext,
+        since: &BTreeMap<String, u64>,
+        page_budget_bytes: usize,
+    ) -> Result<StreamsPage, ApiError> {
+        let conn = self.lock();
+        let active: bool = conn
+            .query_row(
+                "SELECT 1
+                 FROM sessions s
+                 JOIN devices d
+                   ON d.account_id = s.account_id AND d.id = s.device_id
+                 WHERE s.token_hash = ?1 AND d.retired_at IS NULL",
+                params![auth.token_hash.as_slice()],
+                |_| Ok(true),
+            )
+            .optional()
+            .map_err(db_err)?
+            .unwrap_or(false);
+        if !active {
+            return Err(ApiError::unauthorized("invalid or revoked token"));
+        }
+
+        let key_epoch: u32 = conn
+            .query_row(
+                "SELECT key_epoch FROM accounts WHERE id = ?1",
+                params![auth.account_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| ApiError::unauthorized("account not found"))?;
+
+        let devices = list_devices_conn(&conn, &auth.account_id)?;
+
+        let own_head_i64: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(seq), 0)
+                 FROM items
+                 WHERE account_id = ?1 AND device_id = ?2",
+                params![auth.account_id, auth.device_id],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        let own_head = u64::try_from(own_head_i64.max(0)).unwrap_or(0);
+        let own_since = since.get(&auth.device_id).copied().unwrap_or(0);
+        let own_since_i64 = i64::try_from(own_since).unwrap_or(i64::MAX);
+
+        let mut own_stmt = conn
+            .prepare(
+                "SELECT seq, digest FROM items
+                 WHERE account_id = ?1 AND device_id = ?2 AND seq > ?3
+                 ORDER BY seq ASC",
+            )
+            .map_err(db_err)?;
+        let own_digests = own_stmt
+            .query_map(
+                params![auth.account_id, auth.device_id, own_since_i64],
+                |r| {
+                    let seq_i64: i64 = r.get(0)?;
+                    let digest: Vec<u8> = r.get(1)?;
+                    Ok((
+                        u64::try_from(seq_i64.max(0)).unwrap_or(0),
+                        BASE64URL_NOPAD.encode(&digest),
+                    ))
+                },
+            )
+            .map_err(db_err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(db_err)?;
+
+        let mut items_stmt = conn
+            .prepare(
+                "SELECT device_id, seq, kind, body, digest, stored_at
+                 FROM items
+                 WHERE account_id = ?1 AND device_id != ?2
+                 ORDER BY device_id ASC, seq ASC",
+            )
+            .map_err(db_err)?;
+        let rows = items_stmt
+            .query_map(params![auth.account_id, auth.device_id], |r| {
+                let device: String = r.get(0)?;
+                let seq_i64: i64 = r.get(1)?;
+                let kind: String = r.get(2)?;
+                let body: Vec<u8> = r.get(3)?;
+                let digest: Vec<u8> = r.get(4)?;
+                let stored_at: i64 = r.get(5)?;
+                Ok((
+                    device,
+                    u64::try_from(seq_i64.max(0)).unwrap_or(0),
+                    kind,
+                    body,
+                    digest,
+                    stored_at,
+                ))
+            })
+            .map_err(db_err)?;
+
+        let mut items = Vec::new();
+        let mut acc_bytes = 0usize;
+        let mut more = false;
+
+        for row in rows {
+            let (device, seq, kind, body, digest, stored_at) = row.map_err(db_err)?;
+            let cursor = since.get(&device).copied().unwrap_or(0);
+            if seq <= cursor {
+                continue;
+            }
+            if !items.is_empty() && acc_bytes.saturating_add(body.len()) > page_budget_bytes {
+                more = true;
+                break;
+            }
+            acc_bytes = acc_bytes.saturating_add(body.len());
+            items.push(StreamItem {
+                device,
+                seq,
+                kind,
+                body: BASE64URL_NOPAD.encode(&body),
+                digest: BASE64URL_NOPAD.encode(&digest),
+                stored_at,
+            });
+        }
+
+        Ok(StreamsPage {
+            key_epoch,
+            items,
+            devices,
+            own: OwnHead {
+                head: own_head,
+                digests: own_digests,
+            },
+            more,
+        })
+    }
+
+    pub fn create_invites(&self, count: u32) -> Result<Vec<String>> {
+        if count == 0 {
+            bail!("count must be at least 1");
+        }
+        let now = now_unix_secs();
+        let mut codes = Vec::with_capacity(count as usize);
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for _ in 0..count {
+            let (code, hash) = generate_code()?;
+            tx.execute(
+                "INSERT INTO invites (code_hash, created_at, used_by) VALUES (?1, ?2, NULL)",
+                params![hash.as_slice(), now],
+            )?;
+            codes.push(code);
+        }
+        tx.commit()?;
+        Ok(codes)
+    }
+
+    pub fn list_accounts(&self) -> Result<Vec<AccountSummary>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT a.email, a.key_epoch, a.used_bytes, a.quota_bytes, a.created_at,
+                    COALESCE(SUM(CASE WHEN d.id IS NOT NULL AND d.retired_at IS NULL THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN d.retired_at IS NOT NULL THEN 1 ELSE 0 END), 0)
+             FROM accounts a
+             LEFT JOIN devices d ON d.account_id = a.id
+             GROUP BY a.id
+             ORDER BY a.created_at ASC, a.email ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let used: i64 = r.get(2)?;
+                let quota: i64 = r.get(3)?;
+                let active: i64 = r.get(5)?;
+                let retired: i64 = r.get(6)?;
+                Ok(AccountSummary {
+                    email: r.get(0)?,
+                    key_epoch: r.get(1)?,
+                    used_bytes: u64::try_from(used.max(0)).unwrap_or(0),
+                    quota_bytes: u64::try_from(quota.max(0)).unwrap_or(0),
+                    created_at: r.get(4)?,
+                    active_devices: u64::try_from(active.max(0)).unwrap_or(0),
+                    retired_devices: u64::try_from(retired.max(0)).unwrap_or(0),
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn create_reset_code(&self, email: &str) -> Result<String> {
+        let now = now_unix_secs();
+        let (code, _) = generate_code()?;
+        let hash = sha256(code.as_bytes());
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let account_id: Option<String> = tx
+            .query_row(
+                "SELECT id FROM accounts WHERE email = ?1",
+                params![email.trim()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(account_id) = account_id else {
+            bail!("No account found for {email}");
+        };
+        tx.execute(
+            "INSERT INTO reset_codes (account_id, code_hash, expires_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(account_id) DO UPDATE
+               SET code_hash = excluded.code_hash,
+                   expires_at = excluded.expires_at",
+            params![account_id, hash.as_slice(), now + RESET_CODE_TTL_SECS],
+        )?;
+        tx.commit()?;
+        Ok(code)
+    }
+
+    pub fn delete_account(&self, email: &str) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let deleted = tx.execute(
+            "DELETE FROM accounts WHERE email = ?1",
+            params![email.trim()],
+        )?;
+        if deleted == 0 {
+            bail!("No account found for {email}");
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_quota(&self, email: &str, quota_bytes: u64) -> Result<()> {
+        if quota_bytes == 0 {
+            bail!("quota must be greater than zero");
+        }
+        let quota_i64 = i64::try_from(quota_bytes).context("quota exceeds SQLite integer range")?;
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let updated = tx.execute(
+            "UPDATE accounts SET quota_bytes = ?1 WHERE email = ?2",
+            params![quota_i64, email.trim()],
+        )?;
+        if updated == 0 {
+            bail!("No account found for {email}");
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn checkpoint_wal(&self) -> Result<()> {
+        let conn = self.lock();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
+}
+
+fn ensure_session_active_tx(tx: &Transaction<'_>, auth: &AuthContext) -> Result<(), ApiError> {
+    let active: bool = tx
+        .query_row(
+            "SELECT 1
+             FROM sessions s
+             JOIN devices d
+               ON d.account_id = s.account_id AND d.id = s.device_id
+             WHERE s.token_hash = ?1 AND d.retired_at IS NULL",
+            params![auth.token_hash.as_slice()],
+            |_| Ok(true),
+        )
+        .optional()
+        .map_err(db_err)?
+        .unwrap_or(false);
+    if !active {
+        return Err(ApiError::unauthorized("invalid or revoked token"));
+    }
+    Ok(())
+}
+
+fn ensure_device_id_unused(
+    tx: &Transaction<'_>,
+    account_id: &str,
+    device_id: &DeviceId,
+) -> Result<(), ApiError> {
+    let exists: bool = tx
+        .query_row(
+            "SELECT 1 FROM devices WHERE account_id = ?1 AND id = ?2",
+            params![account_id, device_id.as_str()],
+            |_| Ok(true),
+        )
+        .optional()
+        .map_err(db_err)?
+        .unwrap_or(false);
+    if exists {
+        return Err(ApiError::conflict("device_id already registered"));
+    }
+    Ok(())
+}
+
+fn list_devices_conn(conn: &Connection, account_id: &str) -> Result<Vec<DeviceView>, ApiError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, meta, created_at, last_seen_at, retired_at
+             FROM devices
+             WHERE account_id = ?1
+             ORDER BY created_at ASC, id ASC",
+        )
+        .map_err(db_err)?;
+    let devices = stmt
+        .query_map(params![account_id], |r| {
+            let meta: Vec<u8> = r.get(1)?;
+            let retired_at: Option<i64> = r.get(4)?;
+            Ok(DeviceView {
+                id: r.get(0)?,
+                meta: BASE64URL_NOPAD.encode(&meta),
+                created_at: r.get(2)?,
+                last_seen_at: r.get(3)?,
+                retired: retired_at.is_some(),
+            })
+        })
+        .map_err(db_err)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(db_err)?;
+    Ok(devices)
+}
+
+fn db_err(err: rusqlite::Error) -> ApiError {
+    ApiError::from(anyhow::Error::from(err))
+}
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
