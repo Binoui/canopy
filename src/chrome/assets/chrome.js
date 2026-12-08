@@ -1322,11 +1322,11 @@ function renderPopover() {
       + item('menu-forest', 'Forest', 'forest')
       + item('show-trees-help', 'How trees work', 'trees-help')
       + '<div class="menu-separator" data-key="settings-separator"></div><div class="menu-heading" data-key="title">Settings</div>'
-      + '<div class="menu-heading" data-key="theme-title">Theme</div><div class="segmented" id="theme-mode" data-key="theme">'
+      + '<div class="menu-row menu-choice" data-key="theme"><span class="grow">Theme</span><div class="segmented" id="theme-mode">'
       + ['dark', 'light', 'system'].map((mode) => `<button data-mode="${mode}" aria-pressed="${mode === theme}">${mode[0].toUpperCase()}${mode.slice(1)}</button>`).join('')
-      + '</div><div class="menu-heading" data-key="column-title">Column</div><div class="segmented" id="column-mode" data-key="column">'
+      + '</div></div><div class="menu-row menu-choice" data-key="column"><span class="grow">Column</span><div class="segmented" id="column-mode">'
       + ['Hidden', 'Rail', 'Open'].map((name) => `<button data-column-rest="${name.toLowerCase()}" aria-pressed="${name.toLowerCase() === rest}">${name}</button>`).join('')
-      + '</div><div class="menu-separator" data-key="capture-separator"></div>'
+      + '</div></div><div class="menu-separator" data-key="capture-separator"></div>'
       + '<button class="menu-row" role="menuitem" id="menu-shortcuts" data-key="shortcuts" aria-haspopup="dialog"><span class="grow">Keyboard shortcuts</span></button>'
       + `<button class="menu-row" role="menuitem" id="menu-passwords" data-key="passwords" aria-haspopup="dialog"${S.passwordSettings ? '' : ' disabled'}><span class="grow">Passwords</span><span class="menu-detail">${esc(S.passwordSettings?.active ?? 'Unavailable')}</span></button>`
       + (S.sync ? `<button class="menu-row" role="menuitem" id="menu-sync" data-key="sync" aria-haspopup="dialog"><span class="grow">Sync</span><span class="menu-detail">${esc(syncSummary(S.sync))}</span></button>` : '')
