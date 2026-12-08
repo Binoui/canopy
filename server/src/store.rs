@@ -22,6 +22,7 @@ use crate::SCHEMA;
 
 pub const RESET_TOKEN_TTL_SECS: i64 = 600;
 pub const RESET_CODE_TTL_SECS: i64 = 3600;
+pub const WIPED_SESSION_TTL_SECS: i64 = 90 * 24 * 3600;
 pub const STREAMS_PAGE_BUDGET_BYTES: usize = 4 * 1024 * 1024;
 pub const STREAMS_PAGE_ITEM_LIMIT: usize = 256;
 pub const STREAMS_PAGE_DIGEST_LIMIT: usize = 256;
@@ -388,7 +389,7 @@ impl Store {
                 .optional()
                 .map_err(db_err)?;
             let Some((account_id, device_id)) = row else {
-                return Err(ApiError::unauthorized("invalid or revoked token"));
+                return Err(session_revoked_error(tx, token_hash, now)?);
             };
             tx.execute(
                 "UPDATE sessions SET last_used_at = ?1 WHERE token_hash = ?2",
@@ -839,7 +840,6 @@ impl Store {
             }
 
             ensure_device_id_unused(tx, &account_id, device_id)?;
-            ensure_device_slot_tx(tx, &account_id, max_devices)?;
 
             tx.execute(
                 "DELETE FROM reset_tokens WHERE account_id = ?1 AND purpose = ?2",
@@ -867,6 +867,16 @@ impl Store {
                 params![account_id],
             )
             .map_err(db_err)?;
+
+            tx.execute(
+                "UPDATE devices
+                 SET retired_at = COALESCE(retired_at, ?1)
+                 WHERE account_id = ?2",
+                params![now, account_id],
+            )
+            .map_err(db_err)?;
+
+            ensure_device_slot_tx(tx, &account_id, max_devices)?;
 
             tx.execute(
                 "INSERT INTO devices (account_id, id, meta, created_at, last_seen_at, retired_at)
@@ -1027,8 +1037,26 @@ impl Store {
             )
             .map_err(db_err)?;
             tx.execute(
+                "DELETE FROM wiped_sessions WHERE expires_at < ?1",
+                params![now],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO wiped_sessions (token_hash, account_id, expires_at)
+                 SELECT token_hash, account_id, ?2 FROM sessions WHERE account_id = ?1",
+                params![account_id, now + WIPED_SESSION_TTL_SECS],
+            )
+            .map_err(db_err)?;
+            tx.execute(
                 "DELETE FROM sessions WHERE account_id = ?1",
                 params![account_id],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "UPDATE devices
+                 SET retired_at = COALESCE(retired_at, ?1), meta = X''
+                 WHERE account_id = ?2",
+                params![now, account_id],
             )
             .map_err(db_err)?;
 
@@ -1246,7 +1274,7 @@ impl Store {
             .map_err(db_err)?
             .unwrap_or(false);
         if !active {
-            return Err(ApiError::unauthorized("invalid or revoked token"));
+            return Err(session_revoked_error(&conn, &auth.token_hash, now_unix_secs())?);
         }
 
         let key_epoch: u32 = conn
@@ -1558,9 +1586,30 @@ fn ensure_session_active_tx(tx: &Transaction<'_>, auth: &AuthContext) -> Result<
         .map_err(db_err)?
         .unwrap_or(false);
     if !active {
-        return Err(ApiError::unauthorized("invalid or revoked token"));
+        return Err(session_revoked_error(tx, &auth.token_hash, now_unix_secs())?);
     }
     Ok(())
+}
+
+fn session_revoked_error(
+    conn: &Connection,
+    token_hash: &[u8; 32],
+    now: i64,
+) -> Result<ApiError, ApiError> {
+    let wiped: bool = conn
+        .query_row(
+            "SELECT 1 FROM wiped_sessions WHERE token_hash = ?1 AND expires_at >= ?2",
+            params![token_hash.as_slice(), now],
+            |_| Ok(true),
+        )
+        .optional()
+        .map_err(db_err)?
+        .unwrap_or(false);
+    if wiped {
+        Ok(ApiError::gone("account was reset"))
+    } else {
+        Ok(ApiError::unauthorized("invalid or revoked token"))
+    }
 }
 
 fn ensure_device_id_unused(

@@ -25,6 +25,15 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS idx_sessions_account_device
     ON sessions(account_id, device_id);
 
+CREATE TABLE IF NOT EXISTS wiped_sessions (
+    token_hash BLOB PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_wiped_sessions_expires
+    ON wiped_sessions(expires_at);
+
 CREATE TABLE IF NOT EXISTS devices (
     account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     id TEXT NOT NULL,

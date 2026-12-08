@@ -1236,12 +1236,22 @@ fn reset_wipes_items_and_bumps_epoch() {
         .unwrap();
     assert_eq!(reuse_token.status().as_u16(), 401);
 
-    let old_token_check = agent
+    let old_token_account = agent
         .get(&server.url("/v1/account"))
         .header("authorization", &format!("Bearer {}", alice.token))
         .call()
         .unwrap();
-    assert_eq!(old_token_check.status().as_u16(), 401);
+    assert_eq!(
+        old_token_account.status().as_u16(),
+        410,
+        "old installation bearer after wipe must receive 410"
+    );
+    let old_token_streams = agent
+        .get(&server.url("/v1/streams?wait=0"))
+        .header("authorization", &format!("Bearer {}", alice.token))
+        .call()
+        .unwrap();
+    assert_eq!(old_token_streams.status().as_u16(), 410);
 
     let acct: AccountView = agent
         .get(&server.url("/v1/account"))
@@ -1253,6 +1263,53 @@ fn reset_wipes_items_and_bumps_epoch() {
         .unwrap();
     assert_eq!(acct.key_epoch, 2);
     assert_eq!(acct.used_bytes, 0);
+    let active_devices: Vec<&str> = acct
+        .devices
+        .iter()
+        .filter(|d| !d.retired)
+        .map(|d| d.id.as_str())
+        .collect();
+    assert_eq!(
+        active_devices,
+        vec![dev_b.as_str()],
+        "pre-wipe devices must be retired after wipe"
+    );
+    for dev in acct.devices.iter().filter(|d| d.id != dev_b) {
+        assert!(dev.retired);
+        assert!(
+            dev.meta.is_empty(),
+            "metadata sealed under discarded key must be cleared on wipe"
+        );
+    }
+
+    let dev_c = new_ulid();
+    let sess_c = sign_in_device(
+        &server,
+        &agent,
+        "alice@example.com",
+        &BASE64URL_NOPAD.encode(&new_auth),
+        &dev_c,
+    );
+    assert_eq!(
+        agent
+            .delete(&server.url(&format!("/v1/devices/{dev_c}")))
+            .header("authorization", &format!("Bearer {}", sess_b.token))
+            .call()
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+    let removed_token_check = agent
+        .get(&server.url("/v1/account"))
+        .header("authorization", &format!("Bearer {}", sess_c.token))
+        .call()
+        .unwrap();
+    assert_eq!(
+        removed_token_check.status().as_u16(),
+        401,
+        "removed device bearer must still receive 401"
+    );
 
     let streams = get_streams(&server, &agent, &sess_b.token, "?wait=0");
     assert_eq!(streams.key_epoch, 2);
