@@ -233,8 +233,10 @@ pub enum Notice {
     ClockSkew {
         device: DeviceId,
     },
+    /// `other`: the device whose move conflicted, when one device sent everything in the apply
+    /// that made the cut; `None` when that is uncertain.
     MoveUndone {
-        other: DeviceId,
+        other: Option<DeviceId>,
         trees: Vec<TreeId>,
     },
     NewDevice {
@@ -557,7 +559,7 @@ impl Sync {
                     st.paused = paused;
                 }
                 worker::Event::Status(status) => {
-                    st.last_worker_status = status;
+                    st.last_worker_status = *status;
                 }
             }
         }
@@ -600,18 +602,20 @@ impl Sync {
         }
 
         if !received_items.is_empty() {
-            let sender = received_items.last().map(|item| item.device);
+            let senders: std::collections::HashSet<DeviceId> =
+                received_items.iter().map(|item| item.device).collect();
+            let sender = (senders.len() == 1)
+                .then(|| senders.into_iter().next())
+                .flatten();
             match browser.ledger_apply(&pass, received_items) {
                 Ok(applied) => {
                     st.apply_error = None;
                     st.held = applied.held.clone();
-                    // The cut comes from rows merged in this apply; it names their sender (the
-                    // last one when several devices arrived together).
-                    if let (false, None, Some(other)) =
-                        (applied.cut.is_empty(), &notice_override, sender)
-                    {
+                    // The cut comes from rows merged in this apply: their sender is certain only
+                    // when one device sent them all.
+                    if !applied.cut.is_empty() && notice_override.is_none() {
                         notice_override = Some(Notice::MoveUndone {
-                            other,
+                            other: sender,
                             trees: applied.cut.clone(),
                         });
                     }
@@ -847,6 +851,26 @@ impl Sync {
             applied: any_applied.then_some(total_applied),
             status: status_out,
         }
+    }
+}
+
+#[cfg(test)]
+impl Sync {
+    /// A pump with no worker, fed `incoming` as if the puller had received it.
+    pub(crate) fn pump_received(
+        browser: &mut Browser,
+        incoming: Vec<crate::browser::ledger::Incoming>,
+    ) -> Pump {
+        let (to_worker, _) = mpsc::channel();
+        let (feed, from_worker) = mpsc::channel();
+        feed.send(worker::Event::Received(incoming)).unwrap();
+        let sync = Sync {
+            to_worker,
+            from_worker,
+            state: RefCell::new(PumpState::default()),
+            handles: RefCell::new(None),
+        };
+        sync.pump(browser)
     }
 }
 

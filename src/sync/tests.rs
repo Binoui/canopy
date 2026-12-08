@@ -670,13 +670,101 @@ fn review_upload_507_is_not_a_busy_loop() {
     });
 }
 
-/// A 412 (the server's head is behind what this device acked) pulls, then retries with backoff.
+/// Forwards connections to a server and counts the responses whose status line starts with
+/// `status_line`, as the client receives them.
+struct CountingProxy {
+    url: Url,
+    seen: Arc<std::sync::atomic::AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    accept: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CountingProxy {
+    fn start(target: std::net::SocketAddr, status_line: &'static [u8]) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (seen_bg, stop_bg) = (Arc::clone(&seen), Arc::clone(&stop));
+        let accept = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::SeqCst) {
+                let Ok((client, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                client.set_nonblocking(false).unwrap();
+                let Ok(upstream) = std::net::TcpStream::connect(target) else {
+                    continue;
+                };
+                let (mut c_in, mut u_out) =
+                    (client.try_clone().unwrap(), upstream.try_clone().unwrap());
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut c_in, &mut u_out);
+                    let _ = u_out.shutdown(std::net::Shutdown::Write);
+                });
+                let (mut u_in, mut c_out) = (upstream, client);
+                let seen = Arc::clone(&seen_bg);
+                std::thread::spawn(move || {
+                    use std::io::{Read, Write};
+                    let mut tail: Vec<u8> = Vec::new();
+                    let mut buf = [0u8; 8192];
+                    while let Ok(n @ 1..) = u_in.read(&mut buf) {
+                        tail.extend_from_slice(&buf[..n]);
+                        let hits = tail
+                            .windows(status_line.len())
+                            .filter(|w| *w == status_line)
+                            .count();
+                        seen.fetch_add(hits, Ordering::SeqCst);
+                        let keep = tail.len().min(status_line.len() - 1);
+                        tail.drain(..tail.len() - keep);
+                        if c_out.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                    let _ = c_out.shutdown(std::net::Shutdown::Write);
+                });
+            }
+        });
+        Self {
+            url,
+            seen,
+            stop,
+            accept: Some(accept),
+        }
+    }
+
+    fn seen(&self) -> usize {
+        self.seen.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for CountingProxy {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(accept) = self.accept.take() {
+            let _ = accept.join();
+        }
+    }
+}
+
+/// A 412 (the server's head is behind what this device acked) pulls, then retries with backoff:
+/// more than once, and not in a loop.
 #[test]
 fn upload_412_retries_with_backoff() {
     let server = TestServer::start(SignupMode::Open);
+    let proxy = CountingProxy::start(server.addr(), b"HTTP/1.1 412");
     let root = tempfile::tempdir().unwrap();
     let mut a = Profile::open(root.path().join("gap"), "Gap A");
-    review_sign_up(&mut a, &server, "gap@example.com");
+    a.sync.request(Request::SignUp {
+        server: proxy.url.clone(),
+        email: "gap@example.com".to_owned(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+        invite: None,
+    });
+    wait_until(&mut [&mut a], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
     let dev = a.browser.ledger_device_id().unwrap();
     rusqlite::Connection::open(server._dir.path().join("sync.sqlite3"))
         .unwrap()
@@ -694,10 +782,38 @@ fn upload_412_retries_with_backoff() {
         std::thread::sleep(Duration::from_millis(1));
     }
     let state = a.sync.status().state;
-    eprintln!("412 wakes in 3 s: {wakes}, state {state:?}");
+    let attempts = proxy.seen();
+    eprintln!("412 responses in 3.5 s: {attempts}, wakes in 3 s: {wakes}, state {state:?}");
     assert!(wakes < 40, "{wakes} wakes in 3 s after a 412");
+    assert!(
+        (3..=12).contains(&attempts),
+        "{attempts} attempts answered 412: retried with backoff"
+    );
     assert!(matches!(&state, State::Failed { message } if message.contains("behind")));
 }
+
+/// An upload parked for quota keeps saying why while the connection drops: being offline does
+/// not change what the person has to do.
+#[test]
+fn parked_upload_keeps_its_reason_offline() {
+    let mut server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let mut a = Profile::open(root.path().join("parked"), "Parked");
+    review_sign_up(&mut a, &server, "parked@example.com");
+    server.store.set_quota("parked@example.com", 1).unwrap();
+    a.commit_root("https://parked.example/", "Parked page");
+    let quota =
+        |state: &State| matches!(state, State::Failed { message } if message.contains("quota"));
+    wait_until(&mut [&mut a], Duration::from_secs(8), |ps| {
+        quota(&ps[0].sync.status().state)
+    });
+    server.stop();
+    pump_for(&mut a, Duration::from_secs(4));
+    let state = a.sync.status().state;
+    eprintln!("Parked upload, server gone: {state:?}");
+    assert!(quota(&state), "{state:?}");
+}
+
 /// Sign-out must leave the device in State::Off, now and after a restart.
 #[test]
 fn review_sign_out_stays_off() {

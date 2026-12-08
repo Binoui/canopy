@@ -462,7 +462,8 @@ impl HtmlChrome {
             })
             .with_ipc_handler(move |request: Request<String>| {
                 let weak = messages.borrow().clone();
-                let body = request.into_body();
+                // It can hold a sync password; wiped once handled.
+                let body = zeroize::Zeroizing::new(request.into_body());
                 // Out of WebKit's callback, so handling may call back into the view.
                 glib::idle_add_local_once(move || {
                     if let Some(inner) = weak.upgrade() {

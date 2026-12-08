@@ -1866,3 +1866,53 @@ fn checker_rejects_a_received_arrival_counted_as_local() {
     let error = a.b.ledger_check().unwrap_err();
     assert!(error.to_string().contains("arrival device mismatch"));
 }
+
+/// B's move is undone by A's earlier conflicting one, received alone or beside an unrelated
+/// device's items. Returns the notice's sender and A's id.
+#[cfg(feature = "sync")]
+fn move_undone_sender(with_unrelated: bool) -> (Option<super::DeviceId>, super::DeviceId) {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let mut c = sim.device("C", 0);
+    let x = b.commit_root("https://x.example/", "X");
+    let y = a.commit_root("https://y.example/", "Y");
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    assert!(a.attach(x, y));
+    sim.advance(5);
+    assert!(b.attach(y, x));
+    a.push();
+    b.push();
+    c.commit_root("https://unrelated.example/", "Unrelated");
+    c.push();
+    let mut outgoing = sim.server(|s| s.fetch(a.id(), 0));
+    if with_unrelated {
+        outgoing.extend(sim.server(|s| s.fetch(c.id(), 0)));
+    }
+    let incoming = outgoing
+        .iter()
+        .map(|o| Incoming::from_outgoing(o).unwrap())
+        .collect();
+    let notice = crate::sync::Sync::pump_received(&mut b.b, incoming)
+        .status
+        .and_then(|s| s.notice);
+    match notice {
+        Some(crate::sync::Notice::MoveUndone { other, trees }) => {
+            assert_eq!(trees, vec![TreeId(y)]);
+            (other, a.id())
+        }
+        other => panic!("expected a move-undone notice, got {other:?}"),
+    }
+}
+
+#[cfg(feature = "sync")]
+#[test]
+fn move_undone_names_a_single_sender() {
+    let (sender, a) = move_undone_sender(false);
+    assert_eq!(sender, Some(a));
+}
+
+#[cfg(feature = "sync")]
+#[test]
+fn move_undone_names_nobody_when_senders_mix() {
+    let (sender, _) = move_undone_sender(true);
+    assert_eq!(sender, None);
+}

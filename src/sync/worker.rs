@@ -119,7 +119,7 @@ pub(super) enum Event {
     Paused(Vec<(DeviceId, String)>),
     /// Sign out started: build and send every pending row now, then answer `Command::Flushed`.
     Flush,
-    Status(Status),
+    Status(Box<Status>),
 }
 
 struct PullerSession {
@@ -401,11 +401,11 @@ impl Pusher {
                     quota_bytes: 0,
                 })
             });
-        self.emit(Event::Status(Status {
+        self.emit(Event::Status(Box::new(Status {
             state,
             account,
             notice,
-        }));
+        })));
     }
 
     fn publish_puller_session(&self, immediate: bool) {
@@ -659,14 +659,8 @@ impl Pusher {
             }
             Command::PendingCount(count) => {
                 self.pending_count = count;
-                if let Some(since_ms) = self.offline_since {
-                    self.emit_status(
-                        State::Offline {
-                            since_ms,
-                            pending: count,
-                        },
-                        None,
-                    );
+                if self.offline_since.is_some() {
+                    self.report_offline();
                 }
             }
             Command::PullerDevices(devices) => {
@@ -689,14 +683,7 @@ impl Pusher {
             }
             Command::PullerOffline(_msg) => {
                 if self.session.is_some() {
-                    let since_ms = *self.offline_since.get_or_insert_with(now_ms);
-                    self.emit_status(
-                        State::Offline {
-                            since_ms,
-                            pending: self.pending_count,
-                        },
-                        None,
-                    );
+                    self.report_offline();
                 }
             }
             Command::PullerUnauthorized => self.handle_removed(),
@@ -746,6 +733,28 @@ impl Pusher {
             }
         }
         self.forget = kept;
+    }
+
+    /// Something waits for the person (Sync now, a quota change) and its status says why.
+    fn parked(&self) -> bool {
+        (self.retry_upload.is_some() && self.retry_at.is_none())
+            || self.rebind.is_some_and(|r| r.at.is_none())
+    }
+
+    /// Shows Offline, unless a parked item's explanation is showing: being offline does not
+    /// change what the person has to do.
+    fn report_offline(&mut self) {
+        let since_ms = *self.offline_since.get_or_insert_with(now_ms);
+        if self.parked() {
+            return;
+        }
+        self.emit_status(
+            State::Offline {
+                since_ms,
+                pending: self.pending_count,
+            },
+            None,
+        );
     }
 
     fn handle_request(&mut self, req: Request) {
@@ -1404,14 +1413,7 @@ impl Pusher {
                     retire_old,
                     at: Some(Instant::now() + delay),
                 });
-                let since_ms = *self.offline_since.get_or_insert_with(now_ms);
-                self.emit_status(
-                    State::Offline {
-                        since_ms,
-                        pending: self.pending_count,
-                    },
-                    None,
-                );
+                self.report_offline();
                 return;
             }
             Err(err) => {
@@ -1576,16 +1578,7 @@ impl Pusher {
             }
             Err(ClientError::Unauthorized(_)) => self.handle_removed(),
             Err(ClientError::StaleEpoch(_)) => self.handle_stale_epoch(),
-            Err(err) if err.is_transient() => {
-                let since_ms = *self.offline_since.get_or_insert_with(now_ms);
-                self.emit_status(
-                    State::Offline {
-                        since_ms,
-                        pending: self.pending_count,
-                    },
-                    None,
-                );
-            }
+            Err(err) if err.is_transient() => self.report_offline(),
             Err(err) => {
                 self.emit_status(
                     State::Failed {
