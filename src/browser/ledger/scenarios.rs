@@ -1705,3 +1705,68 @@ fn undo_repoints_a_waiting_arrival() {
 
 /// `sync_held` keeps rows of waiting pages only. A held row of a page in the forest, of a gone
 /// page, or of a page the ledger never had fails the next apply, which keeps the cursor, and
+/// the debug checker. The test-only teardown drops the table.
+#[test]
+fn held_rows_belong_to_waiting_pages() {
+    let (sim, mut a, mut b) = pair((0, 0));
+    let mut c = sim.device("C", 0);
+    let x = a.commit_root("https://x.example/", "X");
+    let z = a.commit_root("https://z.example/", "Z");
+    let g = a.commit_root("https://g.example/", "G");
+    a.b.record_download(x, Path::new("private.pdf"), 1, None)
+        .unwrap();
+    full_exchange(&mut [&mut a, &mut b, &mut c]);
+    hold_on_a(&mut a, &mut b, &mut c, x);
+    assert!(a.delete(g));
+    a.check();
+    let pass = Pass::for_test();
+    let unknown = VisitId(ulid::Ulid::new());
+    for (i, (name, page)) in [("in the forest", z), ("gone", g), ("unknown", unknown)]
+        .into_iter()
+        .enumerate()
+    {
+        a.b.connection
+            .execute(
+                "INSERT INTO sync_held(visit_id, tbl, row) VALUES (?1, 'visits', '{}')",
+                [page.to_string()],
+            )
+            .unwrap();
+        assert!(
+            a.b.ledger_check().is_err(),
+            "checker: held row of a page {name}"
+        );
+        assert!(b.set_title(z, &format!("Z {i}")));
+        b.push();
+        let cursors = a.b.ledger_cursors(&pass).unwrap();
+        let from = cursors.iter().find(|e| e.0 == b.id()).map_or(0, |e| e.1);
+        let items = sim
+            .server(|s| s.fetch(b.id(), from))
+            .iter()
+            .map(|o| Incoming::from_outgoing(o).unwrap())
+            .collect::<Vec<_>>();
+        let wall = a.wall();
+        assert!(
+            a.b.ledger_apply_at(&pass, items, wall).is_err(),
+            "apply: held row of a page {name}"
+        );
+        assert_eq!(a.b.ledger_cursors(&pass).unwrap(), cursors);
+        a.b.connection
+            .execute(
+                "DELETE FROM sync_held WHERE visit_id = ?1",
+                [page.to_string()],
+            )
+            .unwrap();
+    }
+    a.pull_only(&[b.id()]);
+    a.check();
+    super::drop_for_legacy_18(&a.b.connection).unwrap();
+    let kept: bool =
+        a.b.connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'sync_held')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert!(!kept);
+}

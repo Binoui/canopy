@@ -1198,6 +1198,14 @@ fn merge_assertion(
             winner.stamp.device.to_string(),
             winner.stamp.cut,
         ])?;
+        if let (Entity::Page(page), Value::Flag(true), Some(Field::Gone)) =
+            (&a.entity, &winner.value, a.field)
+        {
+            tx.execute(
+                "DELETE FROM sync_held WHERE visit_id = ?1",
+                [page.to_string()],
+            )?;
+        }
         if let (Entity::Page(page), Some(Field::Parent)) = (&a.entity, a.field) {
             let undid_mine = current
                 .as_ref()
@@ -1836,17 +1844,7 @@ impl Browser {
             actual_visits.len(),
             st.materialized.len()
         );
-        let mut stmt = self
-            .connection
-            .prepare("SELECT DISTINCT visit_id FROM sync_held")?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let id: VisitId = row.get::<_, String>(0)?.parse()?;
-            ensure!(
-                !st.materialized.contains(&id) && !snap.graph.gone.contains(&id),
-                "sync_held keeps rows of page {id}, which is no longer waiting"
-            );
-        }
+        project::check_held(&self.connection, &st, &snap.graph)?;
 
         let mut actual_origins: HashMap<VisitId, Origin> = HashMap::new();
         {

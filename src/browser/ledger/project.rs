@@ -212,8 +212,9 @@ pub(crate) fn project(tx: &Transaction<'_>, repaired: &HashSet<VisitId>) -> Resu
     let mut changed = clear_current(tx, &before, &st, &snap)?;
     changed |= drop_trees(tx, &before, &st)?;
     changed |= write_visits(tx, &before, &st, &snap)?;
-    held.put_back(tx, |id| st.materialized.contains(id))?;
-    held.drop_pages(tx, |id| snap.graph.gone.contains(id))?;
+    held.put_back(tx, |id| {
+        st.materialized.contains(id) && !before.visits.contains_key(id)
+    })?;
     changed |= write_arrivals(tx, &st, &snap)?;
     changed |= write_trees(tx, &before, &st, &snap, me)?;
     places::compact_tabs(tx)?;
@@ -225,6 +226,7 @@ pub(crate) fn project(tx: &Transaction<'_>, repaired: &HashSet<VisitId>) -> Resu
     write_devices(tx, &snap)?;
     tx.execute("UPDATE sync_state SET applying = 0 WHERE singleton = 1", [])?;
 
+    check_held(tx, &st, &snap.graph)?;
     super::super::forest_on(tx)?;
     ensure!(
         !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
@@ -753,7 +755,7 @@ fn write_trees(
 /// parent, its url, or an opened page in its tree. A merge cannot rebuild them (captures,
 /// downloads, the arrival log's local order, scroll position), so they wait in `sync_held`,
 /// one JSON object per row, and come back with the page, under their own ids: those tables
-/// never hand an id out twice. Only a winning `gone` drops them.
+/// never hand an id out twice. Only a winning `gone` drops them, in `merge_assertion`.
 struct Held {
     /// Each table whose rows leave with their page (`ON DELETE CASCADE` on `visits`): its
     /// page column and its columns.
@@ -876,18 +878,23 @@ impl Held {
         )?;
         Ok(())
     }
+}
 
-    /// Drops the held rows of pages a winning `gone` deleted for good.
-    fn drop_pages(&self, tx: &Transaction<'_>, gone: impl Fn(&VisitId) -> bool) -> Result<()> {
-        let pages: Vec<VisitId> = self.pages.iter().copied().filter(gone).collect();
-        if !pages.is_empty() {
-            tx.execute(
-                "DELETE FROM sync_held WHERE visit_id IN (SELECT value FROM json_each(?1))",
-                [id_list(pages)],
-            )?;
-        }
-        Ok(())
+/// `sync_held` keeps rows of waiting pages only: pages the ledger has, neither projected nor
+/// gone.
+pub(crate) fn check_held(conn: &Connection, st: &Structure, graph: &PageGraph) -> Result<()> {
+    let mut stmt = conn.prepare("SELECT DISTINCT visit_id FROM sync_held")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let page: VisitId = row.get::<_, String>(0)?.parse()?;
+        ensure!(
+            graph.born.contains_key(&page)
+                && !st.materialized.contains(&page)
+                && !graph.gone.contains(&page),
+            "sync_held keeps rows of page {page}, which is not waiting"
+        );
     }
+    Ok(())
 }
 
 /// Deletes pages no longer materialized (gone, waiting, or in a hidden tree). Their origins,
