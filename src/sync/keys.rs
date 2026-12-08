@@ -1,7 +1,6 @@
-#![allow(dead_code)]
-
 use std::fmt;
 use std::str::FromStr;
+use std::sync::OnceLock;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -9,7 +8,7 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
     XChaCha20Poly1305, XNonce,
 };
-use data_encoding::{BASE32_NOPAD, BASE64URL_NOPAD};
+use data_encoding::{Encoding, Specification, BASE64URL_NOPAD};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -21,10 +20,15 @@ use crate::secret::Secret;
 
 type HmacSha256 = Hmac<Sha256>;
 
+#[allow(dead_code)]
 pub(crate) const ENVELOPE_VERSION: u8 = 1;
+#[allow(dead_code)]
 pub(crate) const DEFAULT_KDF_M_KIB: u32 = 65_536;
+#[allow(dead_code)]
 pub(crate) const DEFAULT_KDF_T: u32 = 3;
+#[allow(dead_code)]
 pub(crate) const DEFAULT_KDF_P: u32 = 1;
+#[allow(dead_code)]
 pub(crate) const MAX_INFLATED_BYTES: usize = 64 * 1024 * 1024;
 
 // Upper bounds against an untrusted server advertising excessive KDF cost on desktop or phone.
@@ -49,6 +53,15 @@ const AAD_ACCOUNT_KEY: &[u8] = b"canopy-sync/v1/key";
 const AAD_RECOVERY_KEY: &[u8] = b"canopy-sync/v1/recovery-key";
 const AAD_STREAM: &[u8] = b"canopy-sync/v1/stream";
 const AAD_DEVICE_META: &[u8] = b"canopy-sync/v1/device-meta";
+
+fn crockford_base32() -> &'static Encoding {
+    static ENC: OnceLock<Encoding> = OnceLock::new();
+    ENC.get_or_init(|| {
+        let mut spec = Specification::new();
+        spec.symbols.push_str("0123456789ABCDEFGHJKMNPQRSTVWXYZ");
+        spec.encoding().expect("valid Crockford Base32 alphabet")
+    })
+}
 
 fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     let mut buf = [0u8; N];
@@ -166,9 +179,11 @@ fn open_aead(
     Ok(Zeroizing::new(plaintext))
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(crate) struct AccountId([u8; 16]);
 
+#[allow(dead_code)]
 impl AccountId {
     pub(crate) fn generate() -> Result<Self> {
         random_bytes::<16>().map(Self)
@@ -205,6 +220,7 @@ impl FromStr for AccountId {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct KdfParams {
     pub m_kib: u32,
@@ -213,6 +229,7 @@ pub(crate) struct KdfParams {
     pub salt: [u8; 16],
 }
 
+#[allow(dead_code)]
 impl KdfParams {
     pub(crate) fn default_with_salt(salt: [u8; 16]) -> Self {
         Self {
@@ -235,6 +252,7 @@ impl KdfParams {
 
 macro_rules! secret_bytes {
     ($name:ident, $len:literal) => {
+        #[allow(dead_code)]
         pub(crate) struct $name(Zeroizing<[u8; $len]>);
 
         impl fmt::Debug for $name {
@@ -256,18 +274,22 @@ secret_bytes!(RecoverySecret, 20);
 secret_bytes!(RecoveryAuthKey, 32);
 secret_bytes!(RecoveryWrapKey, 32);
 
+#[allow(dead_code)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct WrappedKey(pub Vec<u8>);
 
+#[allow(dead_code)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct RecoveryWrappedKey(pub Vec<u8>);
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ItemKind {
     Batch,
     Snapshot,
 }
 
+#[allow(dead_code)]
 impl ItemKind {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
@@ -277,6 +299,7 @@ impl ItemKind {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Position {
     pub account: AccountId,
@@ -286,15 +309,19 @@ pub(crate) struct Position {
     pub seq: u64,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Envelope(pub Vec<u8>);
 
+#[allow(dead_code)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SealedDeviceMeta(pub Vec<u8>);
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Digest(pub [u8; 32]);
 
+#[allow(dead_code)]
 impl Digest {
     pub(crate) fn as_bytes(&self) -> &[u8; 32] {
         &self.0
@@ -346,6 +373,7 @@ fn stretch_normalized(password: &str, params: &KdfParams) -> Result<Stretched> {
     )
 }
 
+#[allow(dead_code)]
 pub(crate) fn stretch(password: &str, params: &KdfParams) -> Result<Stretched> {
     ensure!(
         params.m_kib >= DEFAULT_KDF_M_KIB
@@ -361,6 +389,7 @@ fn stretch_for_test(password: &str, params: &KdfParams) -> Result<Stretched> {
     stretch_normalized(password, params)
 }
 
+#[allow(dead_code)]
 impl Stretched {
     pub(crate) fn split(&self) -> (AuthKey, WrapKey) {
         let auth = AuthKey(hkdf_expand_32(&*self.0, INFO_AUTH));
@@ -369,6 +398,7 @@ impl Stretched {
     }
 }
 
+#[allow(dead_code)]
 impl AuthKey {
     pub(crate) fn as_bytes(&self) -> &[u8; 32] {
         &self.0
@@ -379,6 +409,7 @@ impl AuthKey {
     }
 }
 
+#[allow(dead_code)]
 impl RecoveryAuthKey {
     pub(crate) fn as_bytes(&self) -> &[u8; 32] {
         &self.0
@@ -389,13 +420,16 @@ impl RecoveryAuthKey {
     }
 }
 
+#[allow(dead_code)]
 impl AccountKey {
     pub(crate) fn generate() -> Result<Self> {
         random_secret::<32>().map(Self)
     }
 
-    pub(crate) fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(Zeroizing::new(bytes))
+    pub(crate) fn from_bytes(bytes: &[u8; 32]) -> Self {
+        let mut key = Zeroizing::new([0u8; 32]);
+        key.copy_from_slice(bytes);
+        Self(key)
     }
 
     pub(crate) fn from_zeroizing(bytes: Zeroizing<[u8; 32]>) -> Self {
@@ -475,10 +509,12 @@ fn digest_bytes(key: &[u8], plaintext: &[u8]) -> [u8; 32] {
     mac.finalize().into_bytes().into()
 }
 
+#[allow(dead_code)]
 pub(crate) fn digest(key: &DigestKey, plaintext: &[u8]) -> Digest {
     Digest(digest_bytes(&*key.0, plaintext))
 }
 
+#[allow(dead_code)]
 pub(crate) fn verify_digest(key: &DigestKey, plaintext: &[u8], expected: &Digest) -> bool {
     let mut mac =
         <HmacSha256 as Mac>::new_from_slice(&*key.0).expect("HMAC-SHA256 accepts any key size");
@@ -486,6 +522,7 @@ pub(crate) fn verify_digest(key: &DigestKey, plaintext: &[u8], expected: &Digest
     mac.verify_slice(&expected.0).is_ok()
 }
 
+#[allow(dead_code)]
 pub(crate) fn seal(key: &StreamKey, at: &Position, plaintext: &[u8]) -> Result<Envelope> {
     let compressed = Zeroizing::new(miniz_oxide::deflate::compress_to_vec(
         plaintext,
@@ -495,14 +532,22 @@ pub(crate) fn seal(key: &StreamKey, at: &Position, plaintext: &[u8]) -> Result<E
     seal_aead(&key.0, &aad, &compressed).map(Envelope)
 }
 
-pub(crate) fn open(key: &StreamKey, at: &Position, envelope: &Envelope) -> Result<Vec<u8>> {
+#[allow(dead_code)]
+pub(crate) fn open(
+    key: &StreamKey,
+    at: &Position,
+    envelope: &Envelope,
+) -> Result<Zeroizing<Vec<u8>>> {
     let aad = stream_aad(ENVELOPE_VERSION, at);
     // Verify the AEAD tag before inflating so untrusted bytes never reach the decompressor.
     let compressed = open_aead(&key.0, &aad, &envelope.0, "Invalid stream envelope")?;
-    miniz_oxide::inflate::decompress_to_vec_with_limit(&compressed, MAX_INFLATED_BYTES)
-        .map_err(|err| anyhow!("Failed to inflate stream payload: {err:?}"))
+    let inflated =
+        miniz_oxide::inflate::decompress_to_vec_with_limit(&compressed, MAX_INFLATED_BYTES)
+            .map_err(|err| anyhow!("Failed to inflate stream payload: {err:?}"))?;
+    Ok(Zeroizing::new(inflated))
 }
 
+#[allow(dead_code)]
 pub(crate) fn seal_device_meta(
     key: &DeviceKey,
     account: AccountId,
@@ -513,24 +558,25 @@ pub(crate) fn seal_device_meta(
     seal_aead(&key.0, &aad, plaintext).map(SealedDeviceMeta)
 }
 
+#[allow(dead_code)]
 pub(crate) fn open_device_meta(
     key: &DeviceKey,
     account: AccountId,
     device: DeviceId,
     sealed: &SealedDeviceMeta,
-) -> Result<Vec<u8>> {
+) -> Result<Zeroizing<Vec<u8>>> {
     let aad = device_meta_aad(ENVELOPE_VERSION, account, device);
-    let plain = open_aead(&key.0, &aad, &sealed.0, "Invalid device metadata")?;
-    Ok(plain.to_vec())
+    open_aead(&key.0, &aad, &sealed.0, "Invalid device metadata")
 }
 
+#[allow(dead_code)]
 impl RecoverySecret {
     pub(crate) fn generate() -> Result<Self> {
         random_secret::<20>().map(Self)
     }
 
     pub(crate) fn display(&self) -> Secret {
-        let raw = Zeroizing::new(BASE32_NOPAD.encode(&*self.0));
+        let raw = Zeroizing::new(crockford_base32().encode(&*self.0));
         let mut grouped = String::with_capacity(39);
         for (i, chunk) in raw.as_bytes().chunks(4).enumerate() {
             if i > 0 {
@@ -550,14 +596,22 @@ impl RecoverySecret {
             if !ch.is_ascii() {
                 bail!("Invalid character in recovery key");
             }
-            cleaned.push(ch.to_ascii_uppercase());
+            if cleaned.len() == 32 {
+                bail!("Recovery key must be 32 base32 characters");
+            }
+            let mapped = match ch.to_ascii_uppercase() {
+                'O' => '0',
+                'I' | 'L' => '1',
+                other => other,
+            };
+            cleaned.push(mapped);
         }
         ensure!(
             cleaned.len() == 32,
             "Recovery key must be 32 base32 characters"
         );
         let decoded = Zeroizing::new(
-            BASE32_NOPAD
+            crockford_base32()
                 .decode(cleaned.as_bytes())
                 .map_err(|_| anyhow!("Invalid recovery key"))?,
         );
@@ -971,10 +1025,10 @@ mod tests {
 
         let envelope = seal(&stream_key, &pos, plaintext).unwrap();
         let opened = open(&stream_key, &pos, &envelope).unwrap();
-        assert_eq!(opened, plaintext);
+        assert_eq!(opened.as_slice(), plaintext);
 
         let empty_env = seal(&stream_key, &pos, b"").unwrap();
-        assert_eq!(open(&stream_key, &pos, &empty_env).unwrap(), b"");
+        assert_eq!(open(&stream_key, &pos, &empty_env).unwrap().as_slice(), b"");
 
         assert!(open(&other_stream_key, &pos, &envelope).is_err());
 
@@ -1047,7 +1101,9 @@ mod tests {
 
         let sealed = seal_device_meta(&device_key, account, device, payload).unwrap();
         assert_eq!(
-            open_device_meta(&device_key, account, device, &sealed).unwrap(),
+            open_device_meta(&device_key, account, device, &sealed)
+                .unwrap()
+                .as_slice(),
             payload
         );
 
@@ -1105,6 +1161,10 @@ mod tests {
         assert_eq!(text.len(), 39);
         assert_eq!(text.split('-').count(), 8);
         assert!(text.split('-').all(|g| g.len() == 4));
+        assert!(
+            !text.chars().any(|c| matches!(c, 'I' | 'L' | 'O' | 'U')),
+            "Crockford Base32 output must not contain I, L, O, or U: {text}"
+        );
 
         let parsed_exact = RecoverySecret::parse(text).unwrap();
         let mangled = format!("  {} \n ", text.to_lowercase().replace('-', " "));
@@ -1115,10 +1175,30 @@ mod tests {
         assert_eq!(parsed_mangled.0.as_slice(), secret.0.as_slice());
         assert_eq!(parsed_no_sep.0.as_slice(), secret.0.as_slice());
 
+        // Look-alike confusion: 0/O and 1/I/L map to 0 and 1 on input.
+        let zero_one_secret = RecoverySecret(Zeroizing::new([0x00, 0x08, 0x42, 0x10, 0x84, 0x21, 0x08, 0x42, 0x10, 0x84, 0x21, 0x08, 0x42, 0x10, 0x84, 0x21, 0x08, 0x42, 0x10, 0x84]));
+        let canonical = zero_one_secret.display();
+        let confused = canonical
+            .expose()
+            .replace('0', "o")
+            .replace('1', "l");
+        let confused_i = canonical
+            .expose()
+            .replace('0', "O")
+            .replace('1', "i");
+        assert_eq!(
+            RecoverySecret::parse(&confused).unwrap().0.as_slice(),
+            zero_one_secret.0.as_slice()
+        );
+        assert_eq!(
+            RecoverySecret::parse(&confused_i).unwrap().0.as_slice(),
+            zero_one_secret.0.as_slice()
+        );
+
         assert!(RecoverySecret::parse("").is_err());
         assert!(RecoverySecret::parse(&no_sep[..31]).is_err());
         assert!(RecoverySecret::parse(&format!("{no_sep}A")).is_err());
-        assert!(RecoverySecret::parse(&format!("0{}", &no_sep[1..])).is_err());
+        assert!(RecoverySecret::parse(&format!("U{}", &no_sep[1..])).is_err());
         assert!(RecoverySecret::parse(&format!("é{}", &no_sep[1..])).is_err());
 
         let account = AccountId::generate().unwrap();
@@ -1247,7 +1327,7 @@ mod tests {
     }
 
     #[test]
-    fn protocol_model_account_flows_order() {
+    fn account_flow_crypto_roundtrips() {
         let dev1 = DeviceId(Ulid::new());
         let dev2 = DeviceId(Ulid::new());
         let dev3 = DeviceId(Ulid::new());
@@ -1262,7 +1342,9 @@ mod tests {
         let sealed_meta1 =
             seal_device_meta(&account_key.device_key(), account_id, dev1, meta).unwrap();
         assert_eq!(
-            open_device_meta(&account_key.device_key(), account_id, dev1, &sealed_meta1).unwrap(),
+            open_device_meta(&account_key.device_key(), account_id, dev1, &sealed_meta1)
+                .unwrap()
+                .as_slice(),
             meta,
             "sign up seals device meta after minting account_id and account_key"
         );
@@ -1278,7 +1360,9 @@ mod tests {
         let sealed_meta2 =
             seal_device_meta(&unwrapped_dev2.device_key(), account_id, dev2, meta).unwrap();
         assert_eq!(
-            open_device_meta(&account_key.device_key(), account_id, dev2, &sealed_meta2).unwrap(),
+            open_device_meta(&account_key.device_key(), account_id, dev2, &sealed_meta2)
+                .unwrap()
+                .as_slice(),
             meta,
             "sign in unwraps account_key before sealing device meta"
         );
@@ -1314,7 +1398,9 @@ mod tests {
         let sealed_meta3 =
             seal_device_meta(&recovered_key.device_key(), account_id, dev3, meta).unwrap();
         assert_eq!(
-            open_device_meta(&account_key.device_key(), account_id, dev3, &sealed_meta3).unwrap(),
+            open_device_meta(&account_key.device_key(), account_id, dev3, &sealed_meta3)
+                .unwrap()
+                .as_slice(),
             meta
         );
 
@@ -1342,7 +1428,8 @@ mod tests {
                 dev4,
                 &sealed_meta4
             )
-            .unwrap(),
+            .unwrap()
+            .as_slice(),
             meta
         );
         assert!(

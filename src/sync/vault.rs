@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::fmt;
 use std::io::Write;
 
@@ -13,10 +11,13 @@ use crate::browser::DeviceId;
 
 use super::keys::{AccountId, AccountKey};
 
+#[allow(dead_code)]
 pub(crate) const VAULT_VERSION: u32 = 1;
 
+#[allow(dead_code)]
 pub(crate) struct SessionToken(Zeroizing<String>);
 
+#[allow(dead_code)]
 impl SessionToken {
     pub(crate) fn new(value: String) -> Result<Self> {
         Self::from_zeroizing(Zeroizing::new(value))
@@ -38,6 +39,7 @@ impl fmt::Debug for SessionToken {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) struct VaultBlob {
     pub version: u32,
     pub server: Url,
@@ -108,6 +110,7 @@ impl Write for CountingWriter {
     }
 }
 
+#[allow(dead_code)]
 impl VaultBlob {
     pub(crate) fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
         ensure!(
