@@ -6,6 +6,7 @@ use crate::window_layout::Rect;
 pub(super) enum EscapeSurface {
     FormReturn,
     Shortcuts,
+    Passwords,
     Reader,
     Palette,
     Popover,
@@ -19,6 +20,7 @@ impl EscapeSurface {
         match self {
             Self::FormReturn => "formReturn",
             Self::Shortcuts => "shortcuts",
+            Self::Passwords => "passwords",
             Self::Reader => "reader",
             Self::Palette => "palette",
             Self::Popover => "popover",
@@ -32,6 +34,7 @@ impl EscapeSurface {
         [
             Self::FormReturn,
             Self::Shortcuts,
+            Self::Passwords,
             Self::Reader,
             Self::Palette,
             Self::Popover,

@@ -1590,6 +1590,103 @@ fn autofill_concurrent_offer_and_save_lookups_and_answers() {
     assert!(no_steps.is_empty());
 }
 
+#[test]
+fn autofill_refresh_requeries_current_page_without_clearing_save_offer() {
+    let start = Instant::now();
+    let page = Url::parse("https://app.test/login").unwrap();
+    let origin = WebOrigin::of(&page).unwrap();
+    let first = SavedLogin {
+        id: LoginId::new(1),
+        origin: origin.clone(),
+        username: "alice".into(),
+    };
+    let synced = SavedLogin {
+        id: LoginId::new(2),
+        origin,
+        username: "bob".into(),
+    };
+    let provider = StubProvider {
+        entries: vec![
+            (first.clone(), "pw-1".into()),
+            (synced.clone(), "pw-2".into()),
+        ],
+    };
+
+    let mut af = Autofill::new(VAULT_NAME.into());
+    assert!(af.refresh().is_empty());
+
+    let steps = af.seen(
+        Seen::Fields {
+            page: page.clone(),
+            username: true,
+            password: true,
+            asks: true,
+        },
+        start,
+    );
+    let [Step::LookUp { ticket, .. }] = steps.as_slice() else {
+        panic!("expected initial lookup: {steps:?}");
+    };
+    let _ = af.looked(
+        *ticket,
+        Looked {
+            accounts: Ok(Reply::Ready(vec![first.clone()])),
+            saves_allowed: true,
+        },
+        &provider,
+        start,
+    );
+
+    let save_steps = af.consider_save(login("https://other.test", "carol", "pw-3"));
+    let [Step::LookUp {
+        ticket: save_ticket,
+        ..
+    }] = save_steps.as_slice()
+    else {
+        panic!("expected save lookup: {save_steps:?}");
+    };
+    let ask_steps = af.looked(
+        *save_ticket,
+        Looked {
+            accounts: Ok(Reply::Ready(Vec::new())),
+            saves_allowed: true,
+        },
+        &provider,
+        start,
+    );
+    let [Step::AskSave(Some(save_offer))] = ask_steps.as_slice() else {
+        panic!("expected active save offer: {ask_steps:?}");
+    };
+
+    let refresh_steps = af.refresh();
+    let [Step::LookUp {
+        ticket: refresh_ticket,
+        page: refresh_page,
+    }] = refresh_steps.as_slice()
+    else {
+        panic!("expected refresh lookup: {refresh_steps:?}");
+    };
+    assert_eq!(refresh_page, &page);
+
+    let offer_steps = af.looked(
+        *refresh_ticket,
+        Looked {
+            accounts: Ok(Reply::Ready(vec![first, synced])),
+            saves_allowed: true,
+        },
+        &provider,
+        start,
+    );
+    assert!(matches!(
+        offer_steps.as_slice(),
+        [Step::Offer { usernames, .. }]
+            if usernames == &vec!["alice".to_owned(), "bob".to_owned()]
+    ));
+
+    let (settled, _) = af.answer(save_offer.id, Answer::Save);
+    assert!(matches!(settled, Settled::Save(login) if login.username == "carol"));
+}
+
 #[cfg(feature = "sync")]
 mod sync_exchange_tests {
     use std::sync::{

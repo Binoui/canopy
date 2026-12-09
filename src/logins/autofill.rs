@@ -220,6 +220,10 @@ impl Autofill {
         steps
     }
 
+    pub fn is_offer_lookup(&self, ticket: Ticket) -> bool {
+        self.offer_lookup == Some(ticket)
+    }
+
     /// Processes a provider lookup result for `ticket`. Stale tickets are ignored.
     pub fn looked(
         &mut self,
@@ -318,6 +322,16 @@ impl Autofill {
             steps.push(Step::LookUp { ticket, page });
         }
         steps
+    }
+
+    /// Re-queries accounts for the current sign-in page without changing provider or pending saves.
+    pub fn refresh(&mut self) -> Vec<Step> {
+        let Some(page) = self.page.clone() else {
+            return Vec::new();
+        };
+        let ticket = self.next_ticket();
+        self.offer_lookup = Some(ticket);
+        vec![Step::LookUp { ticket, page }]
     }
 
     fn next_ticket(&mut self) -> Ticket {

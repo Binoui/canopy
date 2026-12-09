@@ -241,11 +241,12 @@ pub enum ChromeIntent {
     /// Unlock the password manager that holds the logins.
     UnlockLogins,
     SetPasswordProvider(PasswordChoice),
-    /// Answer save offer number `offer`: keep the login, or not now.
+    /// Answer save offer number `offer`: keep the login, not now, or never for this site.
     AnswerSave {
         offer: u64,
-        save: bool,
+        answer: SaveAnswer,
     },
+    Passwords(PasswordsIntent),
     Find {
         session: crate::pages::FindId,
         action: crate::pages::FindAction,
@@ -313,22 +314,37 @@ impl SyncIntent {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum PasswordsIntent {
+    Open,
+    Close,
+    Search(String),
+    Reveal(crate::logins::LoginId),
+    CopyPassword(crate::logins::LoginId),
+    CopyUsername(crate::logins::LoginId),
+    Add {
+        origin: String,
+        username: String,
+        password: crate::secret::Secret,
+    },
+    Update {
+        id: crate::logins::LoginId,
+        origin: String,
+        username: String,
+        password: Option<crate::secret::Secret>,
+    },
+    Delete(crate::logins::LoginId),
+    UndoDelete(u64),
+    AllowSave(String),
+    ExportCsv,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum PasswordChoice {
     Vault,
     Bitwarden,
 }
 
-/// A login waiting for the user to say whether to keep it.
-pub struct SaveOffer {
-    pub id: u64,
-    /// The site's host, as shown to the user.
-    pub site: String,
-    pub username: String,
-    /// The account is already saved with another password.
-    pub update: bool,
-    /// Where the login would be kept, as in "Kept in …".
-    pub keeper: String,
-}
+pub use crate::logins::autofill::{Answer as SaveAnswer, SaveOffer};
 
 pub enum Toast {
     Info(String),
@@ -851,6 +867,44 @@ impl HtmlChrome {
         self.inner.call(
             "passwordSettings",
             &[json!({ "active": active, "next": next, "bitwarden": bitwarden })],
+        );
+    }
+
+    pub(crate) fn passwords_state(&self, value: Value) {
+        self.inner.call("passwords", &[value]);
+    }
+
+    pub(crate) fn passwords_revealed(
+        &self,
+        id: crate::logins::LoginId,
+        secret: &crate::secret::Secret,
+    ) {
+        if !self.inner.ready.get() {
+            return;
+        }
+        let Ok(encoded) = serde_json::to_string(secret.expose()) else {
+            return;
+        };
+        let encoded = zeroize::Zeroizing::new(encoded);
+        let script = zeroize::Zeroizing::new(format!(
+            "canopy.passwordsRevealed({}, {})",
+            id.value(),
+            &*encoded
+        ));
+        let _ = self.inner.view.evaluate_script(&script);
+    }
+
+    pub(crate) fn passwords_form_reply(&self, ok: bool, field: Option<&str>, error: Option<&str>) {
+        self.inner.call(
+            "passwordsFormReply",
+            &[json!({ "ok": ok, "field": field, "error": error })],
+        );
+    }
+
+    pub(crate) fn login_removed(&self, token: u64, text: String) {
+        self.inner.call(
+            "toast",
+            &[json!("login-removed"), json!(text), json!(token)],
         );
     }
 
@@ -1510,6 +1564,12 @@ impl Inner {
                     host.dispatch(intent);
                 }
             }
+            "passwords" => {
+                let action = parse_passwords_intent(&mut message)?;
+                if let Some(host) = self.host() {
+                    host.dispatch(ChromeIntent::Passwords(action));
+                }
+            }
             #[cfg(feature = "sync")]
             "sync" => {
                 let action = parse_sync_intent(&mut message)?;
@@ -1869,7 +1929,19 @@ impl Inner {
             "password-bitwarden" => ChromeIntent::SetPasswordProvider(PasswordChoice::Bitwarden),
             "save-login" => ChromeIntent::AnswerSave {
                 offer: message["offer"].as_u64()?,
-                save: message["save"].as_bool()?,
+                answer: match message["answer"].as_str() {
+                    Some("save") => SaveAnswer::Save,
+                    Some("not-now") => SaveAnswer::NotNow,
+                    Some("never") => SaveAnswer::Never,
+                    None => {
+                        if message["save"].as_bool()? {
+                            SaveAnswer::Save
+                        } else {
+                            SaveAnswer::NotNow
+                        }
+                    }
+                    _ => return None,
+                },
             },
             "fill-login" => ChromeIntent::FillLogin {
                 offer: message["offer"].as_u64()?,
@@ -2070,6 +2142,51 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
     Rect {
         position: LogicalPosition::new(x, y).into(),
         size: LogicalSize::new(width.max(1.), height.max(1.)).into(),
+    }
+}
+
+fn parse_passwords_intent(message: &mut Value) -> Result<PasswordsIntent> {
+    use crate::{logins::LoginId, secret::Secret};
+    let password = match message.get_mut("password").map(Value::take) {
+        Some(Value::String(s)) => Some(Secret::new(s)),
+        _ => None,
+    };
+    let message = &*message;
+    let id = || -> Result<LoginId> {
+        message["id"]
+            .as_i64()
+            .map(LoginId::new)
+            .context("Missing login id")
+    };
+    let origin = || -> String { message["origin"].as_str().unwrap_or_default().to_owned() };
+    let username = || -> String { message["username"].as_str().unwrap_or_default().to_owned() };
+    match message["action"].as_str().unwrap_or_default() {
+        "open" => Ok(PasswordsIntent::Open),
+        "close" => Ok(PasswordsIntent::Close),
+        "search" => Ok(PasswordsIntent::Search(
+            message["query"].as_str().unwrap_or_default().to_owned(),
+        )),
+        "reveal" => Ok(PasswordsIntent::Reveal(id()?)),
+        "copy-password" => Ok(PasswordsIntent::CopyPassword(id()?)),
+        "copy-username" => Ok(PasswordsIntent::CopyUsername(id()?)),
+        "add" => Ok(PasswordsIntent::Add {
+            origin: origin(),
+            username: username(),
+            password: password.unwrap_or_else(|| Secret::new(String::new())),
+        }),
+        "update" => Ok(PasswordsIntent::Update {
+            id: id()?,
+            origin: origin(),
+            username: username(),
+            password: password.filter(|s| !s.expose().is_empty()),
+        }),
+        "delete" => Ok(PasswordsIntent::Delete(id()?)),
+        "undo-delete" => Ok(PasswordsIntent::UndoDelete(
+            message["token"].as_u64().context("Missing undo token")?,
+        )),
+        "allow-save" => Ok(PasswordsIntent::AllowSave(origin())),
+        "export-csv" => Ok(PasswordsIntent::ExportCsv),
+        other => anyhow::bail!("Unknown passwords action: {other}"),
     }
 }
 

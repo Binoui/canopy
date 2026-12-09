@@ -43,6 +43,19 @@ const S = {
   loading: null,
   logins: null,
   passwordSettings: null,
+  passwords: {
+    open: false,
+    query: '',
+    entries: [],
+    neverSave: [],
+    provider: '',
+    providerIsVault: true,
+    held: 0,
+    available: true,
+    revealed: null,
+    form: null,
+    exportConfirm: false,
+  },
   save: null,
   locked: null,
   strip: null,
@@ -158,11 +171,12 @@ function syncLayer() {
   if (!S.layout) return;
   const preview = tabPreview.reconcile();
   const escape = S.formReturn ? 'formReturn' : S.keyboard?.editor ? 'shortcuts'
+    : S.passwords.open ? 'passwords'
     : S.reader ? 'reader' : S.palette ? 'palette' : S.popover ? 'popover'
     : S.overlay ? 'overlay' : preview ? 'tabPreview' : S.surface !== 'reading' && current() ? 'start' : null;
   const toast = $('toast');
   if (!toast.hidden && toast.dataset.waiting && laterVisible(toast.dataset.waiting)) toast.hidden = true;
-  const pageInteractive = !S.keyboard?.editor && !S.formReturn && !S.palette && !S.reader && !S.overlay && !S.switcher && S.surface === 'reading';
+  const pageInteractive = !S.keyboard?.editor && !S.passwords.open && !S.formReturn && !S.palette && !S.reader && !S.overlay && !S.switcher && S.surface === 'reading';
   column.setInteractive(pageInteractive, !!S.popover?.anchor.closest('#tree-column'));
   let input = { kind: 'window' };
   if (pageInteractive) {
@@ -749,10 +763,10 @@ function renderLoginChip() {
 
 const saveAction = (offer) => `${offer.update ? 'Update in' : 'Save to'} ${offer.keeper}`;
 
-function answerSave(save) {
+function answerSave(answer) {
   const offer = S.save?.offer;
   closePopover(false);
-  if (offer != null) intent('save-login', { offer, save });
+  if (offer != null) intent('save-login', { offer, answer });
 }
 
 /// One saved login is filled at once; several open the list under the chip.
@@ -1228,8 +1242,11 @@ function renderPopover() {
     if (!save) { closePopover(false); return; }
     popover.innerHTML = `<div class="menu-heading">${save.update ? 'Update the saved password?' : 'Save this login?'}</div>`
       + `<div class="menu-row" id="save-login-account">${icon('key')}<span class="grow">${esc(loginLabel(save.username))}</span><span class="menu-detail">${esc(save.site)}</span></div>`
-      + `<div class="card-actions save-actions"><button class="action" data-save="1">${esc(saveAction(save))}</button><button class="action" data-save="0">Not now</button></div>`;
-    popover.querySelectorAll('[data-save]').forEach((button) => button.addEventListener('click', () => answerSave(button.dataset.save === '1')));
+      + `<div class="card-actions save-actions"><button class="action" data-save="1">${esc(saveAction(save))}</button><button class="action" data-save="0">Not now</button><button class="action" data-save="never">Never for this site</button></div>`;
+    popover.querySelectorAll('[data-save]').forEach((button) => button.addEventListener('click', () => {
+      const value = button.dataset.save;
+      answerSave(value === '1' ? 'save' : value === 'never' ? 'never' : 'not-now');
+    }));
   } else if (kind === 'logins') {
     popover.innerHTML = '<div class="menu-heading">Saved logins for this site</div>'
       + loginNames().map((name, index) => `<button class="menu-row" data-login="${index}">${icon('key')}<span class="grow">${esc(loginLabel(name))}</span></button>`).join('');
@@ -1328,12 +1345,14 @@ function renderPopover() {
       `<button class="menu-row" id="password-${key}" aria-pressed="${next === name}"${enabled ? '' : ' disabled'}><span class="grow">${name}</span><span class="menu-detail">${detail}</span>${next === name ? '<span aria-hidden="true">✓</span>' : ''}</button>`;
     popover.innerHTML = '<div class="menu-heading">Passwords</div>'
       + `<div class="menu-hint" id="password-active">${active ? `Saving logins to ${esc(active)}` : 'Saving logins is unavailable'}</div>`
+      + '<button class="menu-row" id="password-manage"><span class="grow">Manage passwords…</span></button>'
       + '<div class="menu-heading">Use after restart</div>'
       + choice('vault', 'Canopy vault', 'This computer', true)
       + choice('bitwarden', 'Bitwarden', '', bitwarden)
       + (next && !['Canopy vault', 'Bitwarden'].includes(next) ? `<div class="menu-hint">Configured helper: ${esc(next)}</div>` : '')
       + (!bitwarden ? '<div class="menu-hint">Install the Canopy Bitwarden helper to use Bitwarden.</div>' : '')
       + '<div class="menu-hint">Existing logins stay in their current vault.</div>';
+    $('password-manage').onclick = () => openPasswordsModal();
     $('password-vault').onclick = () => intent('password-vault');
     $('password-bitwarden').onclick = () => intent('password-bitwarden');
   } else if (kind === 'sync') {
@@ -1757,6 +1776,7 @@ function closeOverlay() {
 
 function uncover() {
   tabPreview.close();
+  closePasswords(false);
   closeReader(false);
   closePalette(false);
   closePopover(false);
@@ -1770,6 +1790,7 @@ function uncover() {
 function uncoverForPage() {
   if (S.surface !== 'start') { uncover(); return; }
   S.leaveStart = true;
+  closePasswords(false);
   closeReader(false);
   closePalette(false);
   closePopover(false);
@@ -2301,6 +2322,225 @@ shortcutEditor.addEventListener('keydown', event => {
 
 const when = (at) => new Date(at).toLocaleString(undefined, { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
+// ---------- passwords modal ----------
+
+const passwordsModal = $('passwords-modal');
+$('passwords-close').innerHTML = icon('close');
+
+function passwordsSourceLabel(source) {
+  if (!source || source === 'canopy') return '';
+  if (source.startsWith('chrome')) return 'Imported from Chrome';
+  return `Imported (${source})`;
+}
+
+function clearRevealedPassword(rerender = true) {
+  const revealed = S.passwords.revealed;
+  if (!revealed) return;
+  clearTimeout(revealed.timer);
+  S.passwords.revealed = null;
+  for (const el of passwordsModal.querySelectorAll('.passwords-revealed')) el.textContent = '';
+  if (rerender && S.passwords.open) renderPasswordsModal();
+}
+
+function openPasswordsModal() {
+  rememberFocus('passwords', $('settings-button'));
+  closePopover(false);
+  closePalette(false);
+  closeReader(false);
+  strip.dismissPreview();
+  S.passwords.open = true;
+  S.passwords.query = '';
+  S.passwords.form = null;
+  S.passwords.exportConfirm = false;
+  clearRevealedPassword(false);
+  $('passwords-search').value = '';
+  passwordsModal.hidden = false;
+  passwordsModal.querySelector('.passwords-scroll').scrollTop = 0;
+  renderPasswordsModal();
+  syncLayer();
+  post({ t: 'focus', target: 'chrome' });
+  post({ t: 'passwords', action: 'open' });
+  $('passwords-search').focus();
+}
+
+function closePasswords(restoreFocus = true) {
+  if (!S.passwords.open) return;
+  S.passwords.open = false;
+  S.passwords.form = null;
+  S.passwords.exportConfirm = false;
+  clearRevealedPassword(false);
+  $('passwords-form-password').value = '';
+  passwordsModal.hidden = true;
+  post({ t: 'passwords', action: 'close' });
+  if (restoreFocus) returnFocus('passwords');
+  else focusReturns.delete('passwords');
+  syncLayer();
+}
+
+function openPasswordsForm(mode, entry = null) {
+  S.passwords.exportConfirm = false;
+  S.passwords.form = mode === 'edit' && entry
+    ? { mode: 'edit', id: entry.id, origin: entry.origin, username: entry.username }
+    : { mode: 'add', id: null, origin: '', username: '' };
+  $('passwords-form-title').textContent = mode === 'edit' ? 'Edit login' : 'Add login';
+  $('passwords-form-origin').value = S.passwords.form.origin;
+  $('passwords-form-username').value = S.passwords.form.username;
+  const pw = $('passwords-form-password');
+  pw.value = '';
+  pw.type = 'password';
+  pw.placeholder = mode === 'edit' ? 'Leave empty to keep current password' : 'Password';
+  $('passwords-form-toggle').textContent = 'Show';
+  const err = $('passwords-form-error');
+  err.textContent = '';
+  err.hidden = true;
+  renderPasswordsModal();
+  $('passwords-form-origin').focus();
+}
+
+function closePasswordsForm() {
+  if (!S.passwords.form) return;
+  S.passwords.form = null;
+  $('passwords-form-password').value = '';
+  $('passwords-form-password').type = 'password';
+  $('passwords-form-toggle').textContent = 'Show';
+  $('passwords-form-error').hidden = true;
+  renderPasswordsModal();
+  $('passwords-search').focus();
+}
+
+function renderPasswordsModal() {
+  const st = S.passwords;
+  const notice = $('passwords-notice');
+  if (!st.available) {
+    notice.textContent = 'Canopy vault is unavailable on this computer.';
+    notice.hidden = false;
+  } else if (!st.providerIsVault && st.provider) {
+    notice.textContent = `This list manages Canopy vault. Autofill currently uses ${st.provider}.`;
+    notice.hidden = false;
+  } else if (st.held > 0) {
+    notice.textContent = `${st.held} synced ${st.held === 1 ? 'item is' : 'items are'} waiting for your vault key.`;
+    notice.hidden = false;
+  } else {
+    notice.hidden = true;
+  }
+
+  $('passwords-add-btn').disabled = !st.available;
+  $('passwords-export-btn').disabled = !st.available;
+  $('passwords-export-confirm').hidden = !st.exportConfirm;
+  $('passwords-form').hidden = !st.form;
+
+  const rowsHtml = st.entries.map((entry) => {
+    const badge = passwordsSourceLabel(entry.source);
+    const isRevealed = st.revealed && st.revealed.id === entry.id;
+    return `<div class="passwords-row" role="listitem" data-key="pw-${entry.id}" data-pw-id="${entry.id}">`
+      + '<div class="passwords-meta">'
+      + `<div class="passwords-site-line"><span class="passwords-site" title="${esc(entry.origin)}">${esc(entry.site)}</span>`
+      + (badge ? `<span class="passwords-badge">${esc(badge)}</span>` : '')
+      + '</div>'
+      + `<div class="passwords-user">${esc(loginLabel(entry.username))}</div>`
+      + (isRevealed ? `<code class="passwords-revealed" data-pw-secret="${entry.id}">${esc(st.revealed.password)}</code>` : '')
+      + '</div>'
+      + '<div class="passwords-actions">'
+      + `<button class="action" data-pw-action="copy-password" data-pw-id="${entry.id}">Copy password</button>`
+      + `<button class="action" data-pw-action="${isRevealed ? 'hide' : 'reveal'}" data-pw-id="${entry.id}">${isRevealed ? 'Hide' : 'Reveal'}</button>`
+      + `<button class="action" data-pw-action="edit" data-pw-id="${entry.id}">Edit</button>`
+      + `<button class="action" data-pw-action="delete" data-pw-id="${entry.id}">Delete</button>`
+      + '</div></div>';
+  }).join('');
+  patchChildren($('passwords-rows'), rowsHtml);
+  const empty = $('passwords-empty');
+  empty.hidden = st.entries.length > 0;
+  empty.textContent = st.query.trim() ? 'No matching logins' : 'No saved logins';
+
+  const neverSection = $('passwords-never');
+  neverSection.hidden = st.neverSave.length === 0;
+  const neverHtml = st.neverSave.map((item) => `<div class="passwords-never-row" data-key="never-${esc(item.origin)}">`
+    + `<span title="${esc(item.origin)}">${esc(item.site)}</span>`
+    + `<button class="action" data-pw-allow="${esc(item.origin)}">Remove</button>`
+    + '</div>').join('');
+  patchChildren($('passwords-never-rows'), neverHtml);
+}
+
+$('passwords-close').addEventListener('click', () => closePasswords(true));
+passwordsModal.querySelector('.scrim').addEventListener('mousedown', (event) => {
+  if (event.button === 0) closePasswords(true);
+});
+$('passwords-add-btn').addEventListener('click', () => openPasswordsForm('add'));
+$('passwords-export-btn').addEventListener('click', () => {
+  S.passwords.form = null;
+  S.passwords.exportConfirm = !S.passwords.exportConfirm;
+  renderPasswordsModal();
+  if (S.passwords.exportConfirm) $('passwords-export-cancel-btn').focus();
+});
+$('passwords-export-cancel-btn').addEventListener('click', () => {
+  S.passwords.exportConfirm = false;
+  renderPasswordsModal();
+  $('passwords-export-btn').focus();
+});
+$('passwords-export-confirm-btn').addEventListener('click', () => {
+  S.passwords.exportConfirm = false;
+  renderPasswordsModal();
+  post({ t: 'passwords', action: 'export-csv' });
+});
+$('passwords-form-toggle').addEventListener('click', () => {
+  const input = $('passwords-form-password');
+  const showing = input.type === 'text';
+  input.type = showing ? 'password' : 'text';
+  $('passwords-form-toggle').textContent = showing ? 'Show' : 'Hide';
+});
+$('passwords-form-cancel').addEventListener('click', () => closePasswordsForm());
+$('passwords-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const form = S.passwords.form;
+  if (!form) return;
+  const origin = $('passwords-form-origin').value;
+  const username = $('passwords-form-username').value;
+  const password = $('passwords-form-password').value;
+  if (form.mode === 'add') {
+    post({ t: 'passwords', action: 'add', origin, username, password });
+  } else {
+    post({ t: 'passwords', action: 'update', id: form.id, origin, username, password });
+  }
+});
+$('passwords-search').addEventListener('input', () => {
+  clearRevealedPassword(false);
+  S.passwords.query = $('passwords-search').value;
+  post({ t: 'passwords', action: 'search', query: S.passwords.query });
+});
+passwordsModal.addEventListener('click', (event) => {
+  const allow = event.target.closest('button[data-pw-allow]');
+  if (allow) {
+    post({ t: 'passwords', action: 'allow-save', origin: allow.dataset.pwAllow });
+    return;
+  }
+  const btn = event.target.closest('button[data-pw-action]');
+  if (!btn) return;
+  const id = Number(btn.dataset.pwId);
+  const action = btn.dataset.pwAction;
+  if (action === 'copy-password') post({ t: 'passwords', action: 'copy-password', id });
+  else if (action === 'reveal') post({ t: 'passwords', action: 'reveal', id });
+  else if (action === 'hide') clearRevealedPassword(true);
+  else if (action === 'edit') {
+    const entry = S.passwords.entries.find((e) => e.id === id);
+    if (entry) openPasswordsForm('edit', entry);
+  } else if (action === 'delete') {
+    if (S.passwords.revealed?.id === id) clearRevealedPassword(false);
+    post({ t: 'passwords', action: 'delete', id });
+  }
+});
+passwordsModal.addEventListener('keydown', (event) => {
+  if (tabKey(event)) {
+    const controls = controlsIn(passwordsModal);
+    const index = controls.indexOf(document.activeElement);
+    const next = index < 0 ? (event.shiftKey ? controls.length - 1 : 0)
+      : (index + (event.shiftKey ? controls.length - 1 : 1)) % controls.length;
+    controls[next]?.focus();
+    event.preventDefault();
+  }
+});
+window.addEventListener('blur', () => clearRevealedPassword(true));
+document.addEventListener('visibilitychange', () => { if (document.hidden) clearRevealedPassword(true); });
+
 // ---------- find bar ----------
 
 /// The count shows only for the query in the field; a newer edit dims the last one.
@@ -2509,6 +2749,41 @@ window.canopy = {
     S.passwordSettings = value;
     if (['passwords', 'settings'].includes(S.popover?.kind)) refreshPopover();
   },
+  passwords(value) {
+    S.passwords.query = value.query ?? '';
+    S.passwords.entries = value.entries ?? [];
+    S.passwords.neverSave = value.neverSave ?? [];
+    S.passwords.provider = value.provider ?? '';
+    S.passwords.providerIsVault = value.providerIsVault !== false;
+    S.passwords.held = value.held ?? 0;
+    S.passwords.available = value.available !== false;
+    if (S.passwords.revealed && !S.passwords.entries.some((e) => e.id === S.passwords.revealed.id)) {
+      clearRevealedPassword(false);
+    }
+    if (S.passwords.open) renderPasswordsModal();
+  },
+  passwordsRevealed(id, password) {
+    if (!S.passwords.open) return;
+    clearRevealedPassword(false);
+    const timer = setTimeout(() => clearRevealedPassword(true), 30000);
+    S.passwords.revealed = { id, password, timer };
+    renderPasswordsModal();
+  },
+  passwordsFormReply(reply) {
+    if (!S.passwords.open || !S.passwords.form) return;
+    if (reply.ok) {
+      closePasswordsForm();
+      return;
+    }
+    const err = $('passwords-form-error');
+    err.textContent = reply.error || 'Could not save login.';
+    err.hidden = false;
+    const focus = reply.field === 'origin' ? $('passwords-form-origin')
+      : reply.field === 'username' ? $('passwords-form-username')
+      : reply.field === 'password' ? $('passwords-form-password')
+      : $('passwords-form-save');
+    focus?.focus();
+  },
   syncStatus(value) {
     S.sync = value;
     if (['sync', 'settings'].includes(S.popover?.kind)) refreshPopover();
@@ -2656,7 +2931,7 @@ window.canopy = {
   toast(kind, text, undoId) {
     const toast = $('toast');
     delete toast.dataset.waiting;
-    const undoable = kind === 'settled' || kind === 'deleted' || kind === 'bookmark-removed';
+    const undoable = kind === 'settled' || kind === 'deleted' || kind === 'bookmark-removed' || kind === 'login-removed';
     $('toast-status').textContent = text + (kind === 'settled' ? ` · Undo${undoShortcut()}` : undoable ? ' · Undo' : '');
     toast.textContent = text;
     if (undoable) {
@@ -2666,6 +2941,7 @@ window.canopy = {
       button.onclick = () => {
         toast.hidden = true; syncLayer();
         if (kind === 'bookmark-removed') intent('bookmark', { action: 'undo-remove', id: undoId });
+        else if (kind === 'login-removed') post({ t: 'passwords', action: 'undo-delete', token: Number(undoId) });
         else intent(kind === 'settled' ? 'undo-settle' : 'undo-delete', { id: undoId });
       };
       toast.appendChild(button);
@@ -2678,7 +2954,7 @@ window.canopy = {
     timers.toast = setTimeout(() => {
       toast.classList.add('leaving');
       timers.toast = setTimeout(() => { toast.hidden = true; syncLayer(); }, 200);
-    }, undoable ? 6000 : 2600);
+    }, kind === 'login-removed' ? 10000 : undoable ? 6000 : 2600);
   },
   toggleFocus() {
     const active = document.activeElement;
@@ -2702,6 +2978,11 @@ window.canopy = {
   escape(surface) {
     switch (surface) {
       case 'formReturn': answerFormReturn(false); break;
+      case 'passwords':
+        if (S.passwords.form) closePasswordsForm();
+        else if (S.passwords.exportConfirm) { S.passwords.exportConfirm = false; renderPasswordsModal(); }
+        else closePasswords(true);
+        break;
       case 'reader': closeReader(); break;
       case 'palette': closePalette(); break;
       case 'popover': closePopover(); break;

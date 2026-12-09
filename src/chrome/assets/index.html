@@ -145,6 +145,63 @@
     <div id="shortcut-editor-footer" class="shortcut-editor-footer"></div>
   </div>
 </div>
+<div id="passwords-modal" role="dialog" aria-modal="true" aria-labelledby="passwords-title" hidden>
+  <div class="scrim"></div>
+  <div class="reader-box passwords-box">
+    <header class="passwords-head">
+      <h2 id="passwords-title">Passwords</h2>
+      <div class="passwords-head-actions">
+        <button id="passwords-add-btn" class="action primary">Add login</button>
+        <button id="passwords-export-btn" class="action">Export CSV…</button>
+        <button id="passwords-close" class="icon-button" aria-label="Close passwords"></button>
+      </div>
+    </header>
+    <div id="passwords-notice" class="passwords-notice" role="status" hidden></div>
+    <div id="passwords-export-confirm" class="passwords-banner" role="alertdialog" aria-label="Confirm CSV export" hidden>
+      <span>Export saves all Canopy vault passwords as an unencrypted plaintext CSV file.</span>
+      <div class="passwords-banner-actions">
+        <button id="passwords-export-confirm-btn" class="action">Export plaintext CSV</button>
+        <button id="passwords-export-cancel-btn" class="action">Cancel</button>
+      </div>
+    </div>
+    <form id="passwords-form" class="passwords-form" hidden>
+      <div class="passwords-form-head">
+        <strong id="passwords-form-title">Add login</strong>
+      </div>
+      <div class="passwords-form-grid">
+        <label class="passwords-field">
+          <span>Site</span>
+          <input id="passwords-form-origin" class="menu-input" type="text" placeholder="https://example.com" spellcheck="false" autocomplete="off">
+        </label>
+        <label class="passwords-field">
+          <span>Username</span>
+          <input id="passwords-form-username" class="menu-input" type="text" placeholder="name@example.com" spellcheck="false" autocomplete="off">
+        </label>
+        <label class="passwords-field">
+          <span>Password</span>
+          <div class="passwords-secret-input">
+            <input id="passwords-form-password" class="menu-input" type="password" placeholder="Password" spellcheck="false" autocomplete="off">
+            <button id="passwords-form-toggle" type="button" class="action">Show</button>
+          </div>
+        </label>
+      </div>
+      <div id="passwords-form-error" class="passwords-form-error" role="alert" hidden></div>
+      <div class="passwords-form-actions">
+        <button id="passwords-form-save" type="submit" class="action primary">Save</button>
+        <button id="passwords-form-cancel" type="button" class="action">Cancel</button>
+      </div>
+    </form>
+    <input id="passwords-search" class="menu-input" type="search" aria-label="Search saved passwords" placeholder="Search by site or username" spellcheck="false" autocomplete="off">
+    <div class="passwords-scroll">
+      <div id="passwords-rows" role="list" aria-label="Saved logins"></div>
+      <p id="passwords-empty" class="hint-line" role="status" hidden>No saved logins</p>
+      <section id="passwords-never" class="passwords-never" hidden>
+        <h3 class="menu-heading">Never saved</h3>
+        <div id="passwords-never-rows"></div>
+      </section>
+    </div>
+  </div>
+</div>
 
 <div id="toast" hidden></div>
 <div id="toast-status" class="live-region" role="status" aria-atomic="true"></div>
