@@ -16,7 +16,7 @@ default-members = ["."]
 default = ["desktop"]
 desktop = ["desktop-profile", "sync", "dep:adblock", "dep:async-channel", "dep:gtk", "dep:gdk", "dep:glib", "dep:gio", "dep:webkit2gtk", "dep:wry", "dep:javascriptcore", "dep:soup3"]
 desktop-profile = ["dep:aes", "dep:cbc", "dep:pbkdf2", "dep:sha1", "dep:sha2", "dep:aes-gcm", "dep:zeroize", "dep:secret-service"]
-sync = ["dep:argon2", "dep:canopy-sync-wire", "dep:chacha20poly1305", "dep:data-encoding", "dep:getrandom", "dep:hkdf", "dep:hmac", "dep:miniz_oxide", "dep:rustls", "dep:serde", "dep:sha2", "dep:unicode-normalization", "dep:ureq", "dep:zeroize"]
+sync = ["dep:argon2", "dep:canopy-sync-wire", "dep:chacha20poly1305", "dep:data-encoding", "dep:getrandom", "dep:hkdf", "dep:hmac", "dep:miniz_oxide", "dep:rustls", "dep:sha2", "dep:unicode-normalization", "dep:ureq", "dep:zeroize"]
 gui-smoke = ["desktop"]
 
 [dependencies]
@@ -32,7 +32,7 @@ glib = { version = "0.18", optional = true }
 gio = { version = "0.18", optional = true }
 webkit2gtk = { version = "2.0", features = ["v2_40"], optional = true }
 wry = { version = "=0.57.2", default-features = false, features = ["os-webview"], optional = true }
-serde = { version = "1", features = ["derive"], optional = true }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 javascriptcore = { package = "javascriptcore-rs", version = "1.1", optional = true }
 

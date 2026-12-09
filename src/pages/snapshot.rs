@@ -1,5 +1,6 @@
 use std::rc::{Rc, Weak};
 
+use anyhow::{anyhow, Result};
 use gtk::prelude::*;
 
 use crate::browser::VisitId;
@@ -45,6 +46,36 @@ impl Pages {
         self.snapshot_source_for(&self.snapshot_page(visit, None)?)
     }
 
+    /// The visible text of `visit`, cut at `limit` characters, when a page here holds it:
+    /// shown, hidden in memory, or loaded in the background. `None` when none does. Nothing
+    /// is loaded or shown to answer.
+    pub fn page_text(
+        &self,
+        visit: VisitId,
+        limit: usize,
+        done: impl FnOnce(Option<Result<String>>) + 'static,
+    ) {
+        let Some(page) = self.snapshot_page(visit, None) else {
+            return done(None);
+        };
+        let Some(source) = self.snapshot_source_for(&page) else {
+            return done(Some(Err(changing())));
+        };
+        let native = page.native.clone();
+        // The page may move to another document while it answers. Its text is then not
+        // this visit's.
+        let late = "The page did not give its text in time.";
+        super::visible_text(&*native, limit, late, move |text| {
+            done(Some(text.and_then(|text| {
+                if source.retained() {
+                    Ok(text)
+                } else {
+                    Err(changing())
+                }
+            })))
+        });
+    }
+
     pub(super) fn snapshot_source_for(&self, page: &Rc<LivePage>) -> Option<SnapshotSource> {
         let (document, sequence) = page.capture_document()?;
         Some(SnapshotSource {
@@ -58,6 +89,10 @@ impl Pages {
             },
         })
     }
+}
+
+fn changing() -> anyhow::Error {
+    anyhow!("The page is moving to another document. Read it again in a moment.")
 }
 
 impl SnapshotSource {

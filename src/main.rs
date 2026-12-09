@@ -3,7 +3,8 @@ use std::{ffi::OsString, os::fd::AsRawFd, path::PathBuf};
 use anyhow::{bail, Context, Result};
 use canopy::{
     address::Destination,
-    instance::{self, Launch, Question, Request},
+    agent::{self, Call},
+    instance::{self, Launch, Request},
     shortcuts::default_help_shortcuts,
 };
 use gtk::prelude::*;
@@ -21,6 +22,9 @@ Usage: canopy [--data-dir PATH] [ADDRESS...]
        canopy [--data-dir PATH] --import-chrome [PROFILE]
        canopy [--data-dir PATH] --login-helper NAME
        canopy [--data-dir PATH] session [--json] [--text]
+       canopy [--data-dir PATH] session search WORDS... [--json]
+       canopy [--data-dir PATH] session read PAGE [--capture ID] [--json]
+       canopy [--data-dir PATH] session tree PAGE [--json]
 
 Each ADDRESS opens as a new tree, and the last one is shown. When Canopy is already
 open on the same data directory, the addresses open in that window instead.
@@ -33,6 +37,13 @@ The system keyring protects the password vault.
 session prints what the running Canopy shows: the shown page, each open tree with its
 pages, and the trees saved for later. --json prints it as JSON. --text adds the shown
 page's visible text. It never starts Canopy.
+
+session search lists past pages whose saved text, title, address or link text holds
+WORDS. session read prints a page's text: live when Canopy holds the page, else the
+text saved when it was read. --capture picks one saved text by the id search prints.
+session tree lists every page of the tree PAGE is in, whether that tree is open, saved
+for later or in History. PAGE is a page id, as session --json prints them. None of
+them loads, opens or changes anything.
 
 --login-helper chooses where saved logins are kept, from the next start of Canopy.
 NAME is a password manager's helper, a program called canopy-login-NAME next to
@@ -70,13 +81,13 @@ enum Command {
     ImportChrome(Option<PathBuf>),
     /// `None` means the vault on this computer.
     LoginHelper(Option<String>),
-    Session {
-        json: bool,
-        text: bool,
-    },
+    /// A `session` line, answered by the running Canopy.
+    Ask(Call),
     Browse(Vec<Url>),
 }
 
+/// Takes the options every line accepts out wherever they stand, then reads what is left
+/// as a `session` command or as a launch.
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation> {
     let mut data_dir = None;
     #[cfg(feature = "sync")]
@@ -87,32 +98,11 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation> {
     let mut secret_store = None;
     #[cfg(feature = "sync")]
     let mut device_name = None;
-    let mut import = None;
-    let mut helper = None;
-    let mut urls = Vec::new();
-    let mut session: Option<(bool, bool)> = None;
-    let mut args = args.into_iter().peekable();
+    let mut help = false;
+    let mut rest = Vec::new();
+    let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
-            Some("session") if session.is_none() && urls.is_empty() => {
-                session = Some((false, false))
-            }
-            Some("--json") if session.is_some() => session.as_mut().unwrap().0 = true,
-            Some("--text") if session.is_some() => session.as_mut().unwrap().1 = true,
-            Some("--import-chrome") => {
-                import = Some(match args.peek().and_then(|next| next.to_str()) {
-                    Some(next) if !next.starts_with("--") => args.next().map(PathBuf::from),
-                    _ => None,
-                });
-            }
-            Some("--login-helper") => {
-                let name = args
-                    .next()
-                    .and_then(|name| name.into_string().ok())
-                    .filter(|name| !name.is_empty() && !name.starts_with("--"))
-                    .context("--login-helper expects a helper's name, or vault.")?;
-                helper = Some((name != "vault").then_some(name));
-            }
             Some("--data-dir") => {
                 data_dir = Some(PathBuf::from(
                     args.next().context("--data-dir expects a path.")?,
@@ -139,15 +129,47 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation> {
                     .context("--device-name expects a non-empty name.")?;
                 device_name = Some(name);
             }
-            Some("--help" | "-h") => {
-                return Ok(Invocation {
-                    data_dir,
-                    #[cfg(feature = "sync")]
-                    secret_store,
-                    #[cfg(feature = "sync")]
-                    device_name,
-                    command: Command::Help,
-                })
+            Some("--help" | "-h") => help = true,
+            _ => rest.push(arg),
+        }
+    }
+    let command = if help {
+        Command::Help
+    } else if let Some(call) = agent::parse(&rest) {
+        Command::Ask(call?)
+    } else {
+        launch_command(rest)?
+    };
+    Ok(Invocation {
+        data_dir,
+        #[cfg(feature = "sync")]
+        secret_store,
+        #[cfg(feature = "sync")]
+        device_name,
+        command,
+    })
+}
+
+fn launch_command(args: Vec<OsString>) -> Result<Command> {
+    let mut import = None;
+    let mut helper = None;
+    let mut urls = Vec::new();
+    let mut args = args.into_iter().peekable();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--import-chrome") => {
+                import = Some(match args.peek().and_then(|next| next.to_str()) {
+                    Some(next) if !next.starts_with("--") => args.next().map(PathBuf::from),
+                    _ => None,
+                });
+            }
+            Some("--login-helper") => {
+                let name = args
+                    .next()
+                    .and_then(|name| name.into_string().ok())
+                    .filter(|name| !name.is_empty() && !name.starts_with("--"))
+                    .context("--login-helper expects a helper's name, or vault.")?;
+                helper = Some((name != "vault").then_some(name));
             }
             Some(option) if option.starts_with('-') => {
                 bail!("Unknown option: {option}. Use --help.")
@@ -165,34 +187,13 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation> {
             ),
         }
     }
-    if let Some((json, text)) = session {
-        if import.is_some() || helper.is_some() || !urls.is_empty() {
-            bail!("session takes only --json, --text and --data-dir.");
-        }
-        return Ok(Invocation {
-            data_dir,
-            #[cfg(feature = "sync")]
-            secret_store,
-            #[cfg(feature = "sync")]
-            device_name,
-            command: Command::Session { json, text },
-        });
-    }
-    let command = match (import, helper) {
+    Ok(match (import, helper) {
         (Some(_), Some(_)) => bail!("Use --import-chrome and --login-helper one at a time."),
         (Some(_), _) if !urls.is_empty() => bail!("--import-chrome does not open addresses."),
         (_, Some(_)) if !urls.is_empty() => bail!("--login-helper does not open addresses."),
         (Some(profile), None) => Command::ImportChrome(profile),
         (None, Some(helper)) => Command::LoginHelper(helper),
         (None, None) => Command::Browse(urls),
-    };
-    Ok(Invocation {
-        data_dir,
-        #[cfg(feature = "sync")]
-        secret_store,
-        #[cfg(feature = "sync")]
-        device_name,
-        command,
     })
 }
 
@@ -223,12 +224,12 @@ fn run() -> Result<()> {
         Command::LoginHelper(name) => {
             return choose_login_helper(&prepare_data_dir(data_dir)?, name.as_deref())
         }
-        Command::Session { json, text } => {
-            let session = instance::ask(&data_dir_path(data_dir)?, Question::Session { text })?;
+        Command::Ask(Call { ask, json }) => {
+            let answer = instance::ask(&data_dir_path(data_dir)?, &ask)?;
             let out = if json {
-                format!("{session:#}\n")
+                format!("{answer:#}\n")
             } else {
-                canopy::session::render(&session)
+                agent::render(&ask, &answer)
             };
             // A reader that stops early, such as `head`, is not an error.
             use std::io::Write;
@@ -280,9 +281,7 @@ fn run() -> Result<()> {
                 ui.bring_forward(request.activation.as_deref());
                 opened
             },
-            |question, reply| match question {
-                Question::Session { text } => ui.answer_session(text, reply),
-            },
+            |ask, reply| ui.answer(ask, move |answer| reply.send(answer)),
         );
         if let Err(error) = answered {
             eprintln!("Canopy: {error:#}");
@@ -404,17 +403,50 @@ mod tests {
     }
 
     #[test]
-    fn session_takes_its_two_flags_and_a_data_dir() {
-        let session = |json, text| Command::Session { json, text };
+    fn a_session_line_takes_the_data_dir_before_or_after_the_command() {
+        let session = |json, text| {
+            Command::Ask(Call {
+                ask: agent::Ask::Look(agent::Look::Session { text }),
+                json,
+            })
+        };
         let command = |args: &[&str]| parse(args).map(|invocation| invocation.command);
         assert_eq!(command(&["session"]).unwrap(), session(false, false));
         assert_eq!(
             command(&["session", "--text", "--json"]).unwrap(),
             session(true, true)
         );
-        let invocation = parse(&["--data-dir", "/d", "session", "--json"]).unwrap();
-        assert_eq!(invocation.data_dir, Some(PathBuf::from("/d")));
-        assert_eq!(invocation.command, session(true, false));
+        for line in [
+            &["--data-dir", "/d", "session", "--json"][..],
+            &["session", "--json", "--data-dir", "/d"],
+            &["session", "--data-dir", "/d", "--json"],
+        ] {
+            let invocation = parse(line).unwrap();
+            assert_eq!(invocation.data_dir, Some(PathBuf::from("/d")), "{line:?}");
+            assert_eq!(invocation.command, session(true, false), "{line:?}");
+        }
+        let page = "01JEXK3V7Q8N4M2P6R9T0W1Y2Z";
+        let read = parse(&[
+            "session",
+            "read",
+            page,
+            "--data-dir",
+            "/d",
+            "--capture",
+            "3",
+        ])
+        .unwrap();
+        assert_eq!(read.data_dir, Some(PathBuf::from("/d")));
+        assert_eq!(
+            read.command,
+            Command::Ask(Call {
+                ask: agent::Ask::Look(agent::Look::Read {
+                    page: page.parse().unwrap(),
+                    capture: Some(3),
+                }),
+                json: false,
+            })
+        );
         assert!(command(&["--json"]).is_err(), "--json belongs to session");
         assert!(command(&["session", "example.org"]).is_err());
         assert!(command(&["example.org", "session"]).is_err());

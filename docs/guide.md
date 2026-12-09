@@ -303,7 +303,17 @@ canopy session --json          # the same as JSON
 canopy session --text          # adds the shown page's visible text
 ```
 
-It reads through `instance.sock`, so it answers only for a running Canopy on the same data folder and never starts one. A window started before this command existed does not answer, so restart it once. Only processes running as you can reach the socket. `--text` reads the page on screen, mail included, so give it only to tools you would show that page to. Coding agents learn the command from the `canopy-session` skill in `.claude/skills`.
+Three more commands read past what is on screen. Each takes `--json`, and none of them loads, opens or changes anything.
+
+```sh
+canopy session search WORDS...            # past pages: saved text, title, address, link text
+canopy session read PAGE [--capture ID]   # a page's text: live if loaded, else saved
+canopy session tree PAGE                  # every page of the tree PAGE is in
+```
+
+`PAGE` is a page id, as `canopy session --json` and `search` print them. `search` covers open trees, trees saved for later and History. `read` gives the page's text as it is now when Canopy still holds the page, shown or in the background. Otherwise it gives the text saved when you read the page, which exists only for pages read while Settings → Remember pages was on. `tree` also lists the pages of closed branches, marked `closed`.
+
+All of them go through `instance.sock`, so they answer only for a running Canopy on the same data folder and never start one. A window started before a command existed says so, and needs one restart. Only processes running as you can reach the socket. `--text` and `read` give page text, mail included, so give them only to tools you would show those pages to. Coding agents learn the commands from the `canopy-session` skill in `.claude/skills`.
 
 ## Sandbox and video
 

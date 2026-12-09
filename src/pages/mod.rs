@@ -488,6 +488,40 @@ pub struct Pages {
     pumping_sync: Cell<bool>,
 }
 
+/// The visible text of the document in `native`, cut at `limit` characters. A page that has
+/// not answered in 3 s gives the error `late`, so a stuck page cannot hold the asker.
+fn visible_text(
+    native: &dyn EngineView,
+    limit: usize,
+    late: &'static str,
+    done: impl FnOnce(Result<String>) + 'static,
+) {
+    let done = Rc::new(RefCell::new(Some(done)));
+    let cancel = gio::Cancellable::new();
+    let timeout = glib::timeout_add_local_once(std::time::Duration::from_secs(3), {
+        let (done, cancel) = (done.clone(), cancel.clone());
+        move || {
+            cancel.cancel();
+            if let Some(done) = done.borrow_mut().take() {
+                done(Err(anyhow::anyhow!(late)));
+            }
+        }
+    });
+    // An isolated world, so the page's own scripts cannot change what is read.
+    native.evaluate(
+        &format!("String(document.body ? document.body.innerText : '').slice(0, {limit})"),
+        World::Session,
+        Some(&cancel),
+        Some(Box::new(move |value| {
+            let Some(done) = done.borrow_mut().take() else {
+                return;
+            };
+            timeout.remove();
+            done(value.map_err(|error| anyhow::anyhow!("Could not read the page. {error}")));
+        })),
+    );
+}
+
 impl Pages {
     #[cfg(feature = "gui-smoke")]
     pub fn mount(container: &gtk::Fixed, browser: Browser, data_dir: &Path) -> Result<Rc<Self>> {
@@ -1413,8 +1447,7 @@ impl Pages {
             .is_some_and(|page| page.native.is_loading())
     }
 
-    /// The shown page's visible text, cut at `limit` characters. A page that has not
-    /// answered in 3 s gives an error, so a stuck page cannot hold the asker.
+    /// The shown page's visible text, cut at `limit` characters.
     pub fn selected_text(&self, limit: usize, done: impl FnOnce(Result<String>) + 'static) {
         let Some(native) = self
             .branches
@@ -1425,31 +1458,11 @@ impl Pages {
         else {
             return done(Err(anyhow::anyhow!("No page is shown.")));
         };
-        let done = Rc::new(RefCell::new(Some(done)));
-        let cancel = gio::Cancellable::new();
-        let timeout = glib::timeout_add_local_once(std::time::Duration::from_secs(3), {
-            let (done, cancel) = (done.clone(), cancel.clone());
-            move || {
-                cancel.cancel();
-                if let Some(done) = done.borrow_mut().take() {
-                    done(Err(anyhow::anyhow!(
-                        "The shown page did not give its text in time."
-                    )));
-                }
-            }
-        });
-        // An isolated world, so the page's own scripts cannot change what is read.
-        native.evaluate(
-            &format!("String(document.body ? document.body.innerText : '').slice(0, {limit})"),
-            World::Session,
-            Some(&cancel),
-            Some(Box::new(move |value| {
-                let Some(done) = done.borrow_mut().take() else {
-                    return;
-                };
-                timeout.remove();
-                done(value.map_err(|error| anyhow::anyhow!("Could not read the page. {error}")));
-            })),
+        visible_text(
+            &*native,
+            limit,
+            "The shown page did not give its text in time.",
+            done,
         );
     }
 

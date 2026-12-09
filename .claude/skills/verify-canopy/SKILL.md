@@ -73,11 +73,14 @@ $V resize 1920 1000                       # resize the private window
 $V shot 03-after-fork                       # PNG of the whole display
 $V db "SELECT title FROM visits ORDER BY created_at DESC LIMIT 3" 04-rows   # read-only query, saved as text
 $V session [--json] [--text]                # read the run's open and saved trees
+$V cli WORD ARGS...                         # any canopy command line, on the run's data folder
 ```
 
 `shot` and named `db` queries write into `.cache/verify/<run id>/`, which git ignores and cleanup keeps. A proof captures the user action and the state after it, and confirms the stored side effect with a `db` read, not only the screen. Number the files in the order you took them. Drive the real path (shortcut, click, `open`). Never write to the database to set up a journey beyond what `seed.py` does.
 
 `session` prints the shown page and trees to stdout. Use `--json` for JSON and `--text` to include the shown page's visible text.
+
+`cli` runs the run's binary with the words you give it, and always adds the run's `--data-dir` and runtime folder, so it can only reach the run's Canopy. `$V cli session --json` is the same as `$V session --json`. Use it for every command line you test, in place of the binary.
 
 The forest schema is version 18. Tables you will read most: `visits(id, parent_id, url, title, created_at, opened_at, later_at)`. Queued pages have a NULL `opened_at`. Opened pages kept for later have a `later_at` timestamp. Other tables include `tree_state(root_id, last_visit_id, name, place, position, pinned, placed_at)`, `session(current_id)`.
 
