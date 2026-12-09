@@ -7,9 +7,14 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.canopy_android.CertificateProblem
+import uniffi.canopy_android.DocumentKey
 import uniffi.canopy_android.Failure
 import uniffi.canopy_android.FailureReason
+import uniffi.canopy_android.PageId
+import uniffi.canopy_android.Showing
+import uniffi.canopy_android.Status
 import uniffi.canopy_android.ThemeMode
+import uniffi.canopy_android.ViewKey
 
 class PageControlsTest {
     @Test
@@ -106,5 +111,28 @@ class PageControlsTest {
         assertFalse(session.canStep())
         assertEquals(FindCommand.None, session.onResult(0, 5, isDoneCounting = true))
         assertNull(session.state())
+    }
+
+    @Test
+    fun siteBlockingControlRequiresBothCommittedDocumentAndGlobalBlocking() {
+        val view = ViewKey(1uL)
+        val doc = DocumentKey(view, PageId("01ARZ3NDEKTSV4RRFFQ69G5FAV"), 2uL)
+        val base = Showing(
+            view = view,
+            document = doc,
+            page = null,
+            address = "https://example.org/",
+            tree = null,
+            status = Status.Ready,
+            next = null,
+            bookmarked = false,
+            forward = null,
+            desktop = false,
+            siteBlocking = true,
+        )
+        assertEquals(doc to true, siteBlockingControl(base))
+        assertEquals(doc to false, siteBlockingControl(base.copy(siteBlocking = false)))
+        assertNull(siteBlockingControl(base.copy(siteBlocking = null)))
+        assertNull(siteBlockingControl(base.copy(document = null)))
     }
 }

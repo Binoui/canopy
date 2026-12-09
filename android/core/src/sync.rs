@@ -1,7 +1,4 @@
-use std::{
-    path::Path,
-    sync::{Arc, Mutex},
-};
+use std::{path::Path, sync::Arc};
 
 use canopy::{
     browser::Browser,
@@ -255,9 +252,10 @@ impl MobileBrowser {
             wake: Arc::new(move || waker.wake()),
             installation,
         };
-        Ok(Arc::new(Self {
-            views: Mutex::new(views::Views::with_sync(browser, start)),
-        }))
+        Ok(Self::from_views(
+            data_path,
+            views::Views::with_sync(browser, start),
+        ))
     }
 
     pub fn attach_vault(&self, vault: Arc<crate::MobileVault>) -> Result<(), BrowserError> {

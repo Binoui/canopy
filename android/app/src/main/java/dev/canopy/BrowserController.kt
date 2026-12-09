@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.canopy_android.BlocklistRefresh
 import uniffi.canopy_android.BookmarksList
 import uniffi.canopy_android.BrowserException
 import uniffi.canopy_android.BrowserInput
@@ -139,6 +141,9 @@ internal class BrowserController(application: Application) {
     private val currentEngine = MutableStateFlow(EngineChrome())
     private val currentSyncStatus = MutableStateFlow(SyncStatus(SyncState.Off, null, null))
     private val syncPumpScheduled = AtomicBoolean(false)
+    @Volatile
+    private var blockerStore: MobileBrowser? = null
+    private val blocklistRefreshRunning = AtomicBoolean(false)
     private val omniboxTracker = OmniboxTracker()
     private var attachment = 0L
     private var panelGeneration = 0L
@@ -186,8 +191,10 @@ internal class BrowserController(application: Application) {
                 currentError.value = error.message ?: "Could not open Canopy."
                 return@launch
             }
+            blockerStore = store
             currentSyncStatus.value = withContext(worker) { store.syncStatus() }
             scheduleSyncPump()
+            scheduleBlocklistRefresh()
             mailbox.receiveAll { message ->
                 try {
                     when (message) {
@@ -205,6 +212,11 @@ internal class BrowserController(application: Application) {
                                 }
                             }
                             if (owner == attachment) publish(update)
+                            if (message.input is BrowserInput.Resume ||
+                                (message.input is BrowserInput.SetBlocking && message.input.on)
+                            ) {
+                                scheduleBlocklistRefresh()
+                            }
                         }
                         is Message.SendGlobal -> {
                             val update = withContext(worker) {
@@ -320,6 +332,7 @@ internal class BrowserController(application: Application) {
             port = activityPort,
             downloads = downloads,
             logins = passwords,
+            blocksSubresource = ::blocksSubresource,
             onChrome = { chrome ->
                 if (owner == attachment) currentEngine.value = chrome
             },
@@ -376,6 +389,35 @@ internal class BrowserController(application: Application) {
 
     fun sync(request: SyncRequest) {
         mailbox.send(Message.Sync(request))
+    }
+
+    fun blocksSubresource(
+        topUrl: String,
+        url: String,
+        method: String,
+        secFetchDest: String?,
+        accept: String?,
+    ): Boolean = blockerStore?.blocksSubresource(topUrl, url, method, secFetchDest, accept) == true
+
+    private fun scheduleBlocklistRefresh() {
+        val store = blockerStore ?: return
+        if (!blocklistRefreshRunning.compareAndSet(false, true)) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                val statusProbe = launch {
+                    delay(50)
+                    sendGlobal(BrowserInput.BlockingUpdated)
+                }
+                val outcome = store.refreshBlocklists()
+                statusProbe.cancel()
+                sendGlobal(BrowserInput.BlockingUpdated)
+                if (outcome is BlocklistRefresh.Failed) {
+                    noticesChannel.trySend(outcome.message)
+                }
+            } finally {
+                blocklistRefreshRunning.set(false)
+            }
+        }
     }
 
     private fun scheduleSyncPump() {

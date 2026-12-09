@@ -16,12 +16,13 @@ path = "src/bin/uniffi-bindgen.rs"
 required-features = ["bindgen"]
 
 [features]
-default = ["sync"]
+default = ["sync", "blocking"]
 bindgen = ["uniffi/cli"]
 sync = ["canopy/sync"]
+blocking = ["canopy/content-blocking"]
 
 [dependencies]
-canopy = { path = "../..", default-features = false, features = ["sync", "vault"] }
+canopy = { path = "../..", default-features = false, features = ["sync", "vault", "content-blocking"] }
 uniffi = "=0.33.0"
 url = "2.5"
 zeroize = "1"

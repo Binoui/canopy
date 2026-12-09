@@ -13,12 +13,14 @@ use std::{
 use canopy::{browser::Browser, views};
 use url::Url;
 
+mod blocking;
 mod discovery;
 mod lifecycle;
 mod maps;
 mod sync;
 mod vault;
 
+pub use blocking::*;
 pub use discovery::*;
 pub use lifecycle::*;
 pub use sync::*;
@@ -64,6 +66,8 @@ impl From<views::Error> for BrowserError {
 #[derive(uniffi::Object)]
 pub struct MobileBrowser {
     views: Mutex<views::Views>,
+    blocker: canopy::blocking::RequestBlocker,
+    refresher: canopy::blocking::BlocklistRefresher,
 }
 
 #[uniffi::export]
@@ -71,11 +75,10 @@ impl MobileBrowser {
     /// Opens `forest.sqlite3` in `data_dir`. Call it off the main thread.
     #[uniffi::constructor]
     pub fn open(data_dir: String) -> Result<Arc<Self>, BrowserError> {
-        let browser = Browser::open(&Path::new(&data_dir).join("forest.sqlite3"))
+        let data_path = Path::new(&data_dir);
+        let browser = Browser::open(&data_path.join("forest.sqlite3"))
             .map_err(|error| BrowserError::Store(format!("{error:#}")))?;
-        Ok(Arc::new(Self {
-            views: Mutex::new(views::Views::new(browser)),
-        }))
+        Ok(Self::from_views(data_path, views::Views::new(browser)))
     }
 
     /// Applies one input, in the order the host's mailbox received them.
@@ -96,6 +99,17 @@ impl MobileBrowser {
 }
 
 impl MobileBrowser {
+    pub(crate) fn from_views(data_dir: &Path, views: views::Views) -> Arc<Self> {
+        let (prefs, blocker, refresher) =
+            canopy::blocking::MobileBlocking::open(data_dir).into_parts();
+        refresher.load_cached();
+        Arc::new(Self {
+            views: Mutex::new(views.with_blocking(prefs)),
+            blocker,
+            refresher,
+        })
+    }
+
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, views::Views>, BrowserError> {
         self.views.lock().map_err(|_| {
             BrowserError::Store(
@@ -325,6 +339,14 @@ pub enum BrowserInput {
     Theme {
         mode: ThemeMode,
     },
+    SetBlocking {
+        on: bool,
+    },
+    SetSiteBlocking {
+        document: DocumentKey,
+        on: bool,
+    },
+    BlockingUpdated,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
@@ -478,6 +500,7 @@ pub struct SavedFile {
 pub struct Frame {
     pub revision: u64,
     pub theme: ThemeMode,
+    pub blocking: BlockingState,
     pub showing: Option<Showing>,
 }
 
@@ -493,6 +516,7 @@ pub struct Showing {
     pub bookmarked: bool,
     pub forward: Option<PageBadge>,
     pub desktop: bool,
+    pub site_blocking: Option<bool>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
@@ -739,6 +763,12 @@ impl BrowserInput {
                 act: act.parse()?,
             },
             Self::Theme { mode } => views::Input::Theme(mode.into()),
+            Self::SetBlocking { on } => views::Input::SetBlocking(on),
+            Self::SetSiteBlocking { document, on } => views::Input::SetSiteBlocking {
+                document: document.parse()?,
+                on,
+            },
+            Self::BlockingUpdated => views::Input::BlockingUpdated,
         }))
     }
 }
@@ -1132,12 +1162,14 @@ impl From<views::Frame> for Frame {
         views::Frame {
             revision,
             theme,
+            blocking,
             showing,
         }: views::Frame,
     ) -> Self {
         Self {
             revision,
             theme: theme.into(),
+            blocking: blocking.into(),
             showing: showing.map(Into::into),
         }
     }
@@ -1156,6 +1188,7 @@ impl From<views::Showing> for Showing {
             bookmarked,
             forward,
             desktop,
+            site_blocking,
         }: views::Showing,
     ) -> Self {
         Self {
@@ -1169,6 +1202,7 @@ impl From<views::Showing> for Showing {
             bookmarked,
             forward: forward.map(Into::into),
             desktop,
+            site_blocking,
         }
     }
 }

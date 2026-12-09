@@ -46,6 +46,7 @@ import uniffi.canopy_android.EngineFailure
 import uniffi.canopy_android.EngineHistory
 import uniffi.canopy_android.NavigationEvent
 import uniffi.canopy_android.Observation
+import uniffi.canopy_android.Operation
 import uniffi.canopy_android.PopupOpener
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
@@ -69,6 +70,7 @@ internal class WebViewHost(
     private val port: ActivityPort,
     private val downloads: Downloads,
     private val logins: LoginSurfaceRegistry,
+    private val blocksSubresource: SubresourceBlocker = { _, _, _, _, _ -> false },
     private val onChrome: (EngineChrome) -> Unit = {},
     private val send: (BrowserInput) -> Unit,
 ) {
@@ -90,6 +92,7 @@ internal class WebViewHost(
         requests = requests,
         downloads = downloads,
         logins = logins,
+        blocksSubresource = blocksSubresource,
         asPage = { from, url ->
             views[from.view]?.slot?.emit(BrowserInput.PageAsked(from, url))
         },
@@ -114,6 +117,9 @@ internal class WebViewHost(
                 if (mounted == null) {
                     send(BrowserInput.Issued(effect.view, effect.id, false))
                 } else {
+                    if (effect.operation is Operation.LoadUrl) {
+                        mounted.blocking.seed(effect.operation.url)
+                    }
                     mounted.updateProgress(0)
                     val accepted = mounted.slot.issue(effect.id, effect.operation)
                     if (!accepted) mounted.updateProgress(mounted.webView.progress)
@@ -368,6 +374,7 @@ internal class WebViewHost(
         val webView = ObservingWebView()
         private val defaultUserAgent = webView.settings.userAgentString.orEmpty()
         val slot = WebViewSlot(key, webView, send)
+        val blocking = RequestBlocking(blocksSubresource)
         private val navigations = ObjectIds<Navigation>()
         private val pages = ObjectIds<Page>()
         private val listening: Boolean
@@ -478,20 +485,31 @@ internal class WebViewHost(
 
         private inner class NavigationEvents : NavigationListener {
             override fun onNavigationStarted(navigation: Navigation) {
-                observe(Observation.NavigationStarted(event(navigation)))
+                val ev = event(navigation)
+                blocking.navigationStarted(ev.navigation.toLong(), ev.url, ev.sameDocument)
+                observe(Observation.NavigationStarted(ev))
             }
 
             override fun onNavigationRedirected(navigation: Navigation) {
-                observe(Observation.NavigationRedirected(event(navigation)))
+                val ev = event(navigation)
+                blocking.navigationRedirected(ev.navigation.toLong(), ev.url)
+                observe(Observation.NavigationRedirected(ev))
             }
 
             override fun onNavigationCompleted(navigation: Navigation) {
-                val event = event(navigation)
-                if (event.committed && !event.errorPage) {
-                    committedUrl = event.url
+                val ev = event(navigation)
+                if (ev.committed && !ev.errorPage) {
+                    committedUrl = ev.url
                 }
+                blocking.navigationCompleted(
+                    ev.navigation.toLong(),
+                    ev.url,
+                    ev.committed,
+                    ev.errorPage,
+                    ev.sameDocument,
+                )
                 navigations.forget(navigation)
-                observe(Observation.NavigationCompleted(event, webView.history()))
+                observe(Observation.NavigationCompleted(ev, webView.history()))
             }
 
             override fun onPageDeleted(page: Page) {
@@ -583,13 +601,19 @@ internal class WebViewHost(
                     val at = uptimeMs()
                     main.post { slot.observe(at, Observation.FormPost) }
                 }
-                return null
+                return blocking.intercept(
+                    isForMainFrame = request.isForMainFrame,
+                    url = request.url?.toString(),
+                    method = request.method,
+                    headers = request.requestHeaders,
+                )
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 startedUrl = url
                 committedUrl = url
                 logins.onNewDocument(surfaceId)
+                blocking.pageStarted(url)
                 updateProgress(0)
                 if (!listening) observe(Observation.Started(url))
             }
@@ -600,17 +624,20 @@ internal class WebViewHost(
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
                 committedUrl = url
+                blocking.pageCommitted(url)
                 if (slot.alive && !listening) observe(Observation.HistoryChanged(url, webView.history()))
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 committedUrl = url
+                blocking.pageEnded()
                 updateProgress(100)
                 observe(Observation.Finished(url))
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) {
+                    blocking.pageEnded()
                     updateProgress(100)
                     observe(
                         Observation.Failed(
@@ -623,6 +650,7 @@ internal class WebViewHost(
 
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
                 handler.cancel()
+                blocking.pageEnded()
                 updateProgress(100)
                 observe(Observation.Failed(error.url, EngineFailure.Certificate(error.primaryError)))
             }

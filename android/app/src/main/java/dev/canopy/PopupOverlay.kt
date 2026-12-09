@@ -14,6 +14,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -84,6 +85,7 @@ internal class PopupOverlay(
     private val requests: PageRequests,
     private val downloads: Downloads,
     private val logins: LoginSurfaceRegistry,
+    private val blocksSubresource: SubresourceBlocker = { _, _, _, _, _ -> false },
     private val asPage: (DocumentKey, String) -> Unit,
     private val publish: (PopupChrome?) -> Unit,
 ) {
@@ -94,6 +96,7 @@ internal class PopupOverlay(
         val from: DocumentKey,
         val webView: WebView,
         val classifier: PopupClassifier,
+        val blocking: RequestBlocking,
         var shown: Boolean = false,
         var origin: String = NEW_WINDOW_LABEL,
         var committedUrl: String? = null,
@@ -135,6 +138,7 @@ internal class PopupOverlay(
             from = from,
             webView = child,
             classifier = PopupClassifier(kind),
+            blocking = RequestBlocking(blocksSubresource),
         )
         current = active
         logins.registerSurface(active.surfaceId, child) { active.committedUrl ?: child.url }
@@ -199,6 +203,7 @@ internal class PopupOverlay(
         if (active.webView.url == failed.url) {
             active.webView.reload()
         } else {
+            active.blocking.seed(failed.url)
             active.webView.loadUrl(failed.url)
         }
     }
@@ -315,8 +320,17 @@ internal class PopupOverlay(
             }
         }
 
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+            active.blocking.intercept(
+                isForMainFrame = request.isForMainFrame,
+                url = request.url?.toString(),
+                method = request.method,
+                headers = request.requestHeaders,
+            )
+
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
             if (current !== active) return
+            active.blocking.pageStarted(url)
             if (!active.shown) {
                 if (handleUnshownAddress(active, url)) return
                 if (!active.shown) return
@@ -339,6 +353,7 @@ internal class PopupOverlay(
         override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
             if (current !== active) return
             active.committedUrl = url
+            active.blocking.pageCommitted(url)
             active.origin = formatPopupOrigin(url)
             publishActive(active)
         }
@@ -346,6 +361,7 @@ internal class PopupOverlay(
         override fun onPageFinished(view: WebView, url: String) {
             if (current !== active) return
             active.committedUrl = url
+            active.blocking.pageEnded()
             active.origin = formatPopupOrigin(url)
             active.progress = 100
             publishActive(active)
@@ -353,6 +369,7 @@ internal class PopupOverlay(
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
             if (current !== active || !request.isForMainFrame) return
+            active.blocking.pageEnded()
             val url = request.url.toString()
             val existing = active.failure
             if (existing != null && existing.url == url && existing.reason is FailureReason.Certificate) {
@@ -366,6 +383,7 @@ internal class PopupOverlay(
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
             handler.cancel()
             if (current !== active) return
+            active.blocking.pageEnded()
             active.progress = 100
             active.failure = popupCertificateFailure(error.url.orEmpty(), error.primaryError)
             publishActive(active)

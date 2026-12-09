@@ -75,6 +75,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.launch
 import uniffi.canopy_android.ActionSheet
 import uniffi.canopy_android.AddressScope
+import uniffi.canopy_android.BlockingState
 import uniffi.canopy_android.BrowserInput
 import uniffi.canopy_android.ChromeEffect
 import uniffi.canopy_android.ImageOffer
@@ -957,6 +958,9 @@ internal fun CanopyScreen(
                             onViewAct = { act ->
                                 browser.send(BrowserInput.ViewAct(current.view, act))
                             },
+                            onSiteBlocking = { document, on ->
+                                browser.send(BrowserInput.SetSiteBlocking(document, on))
+                            },
                             onFind = { browser.openFind() },
                             onCopy = { url ->
                                 context.getSystemService(ClipboardManager::class.java)
@@ -979,9 +983,11 @@ internal fun CanopyScreen(
                     }
                     ChromeSheet.Settings -> SettingsSheet(
                         theme = themeMode,
+                        blocking = frame?.blocking ?: BlockingState(on = true, detail = null),
                         syncStatus = syncStatus,
                         dismiss = dismiss,
                         onTheme = { mode -> browser.send(BrowserInput.Theme(mode)) },
+                        onBlocking = { on -> browser.send(BrowserInput.SetBlocking(on)) },
                         onSync = { sheet = ChromeSheet.Sync },
                         onPasswords = { sheet = ChromeSheet.Passwords },
                     )

@@ -18,7 +18,7 @@ target_dir=${CARGO_TARGET_DIR:-$root/target}
 cd -- "$root"
 
 CARGO_PROFILE_RELEASE_STRIP=symbols cargo ndk -t arm64-v8a -t x86_64 --platform 26 \
-    -o "$out/jniLibs" build --locked --release -p canopy-android --features sync --lib
+    -o "$out/jniLibs" build --locked --release -p canopy-android --features sync,blocking --lib
 
 # Android 15 devices with 16 KB pages refuse libraries whose LOAD segments are not aligned.
 readelf=$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-readelf | head -n 1)
@@ -36,9 +36,9 @@ for abi in arm64-v8a x86_64; do
 done
 
 # The release libraries are stripped, so the bindings come from a host build's metadata.
-cargo build --locked -p canopy-android --features bindgen,sync --lib
+cargo build --locked -p canopy-android --features bindgen,sync,blocking --lib
 rm -rf -- "$out/kotlin"
-cargo run --locked -p canopy-android --features bindgen,sync --bin uniffi-bindgen -- \
+cargo run --locked -p canopy-android --features bindgen,sync,blocking --bin uniffi-bindgen -- \
     generate --language kotlin --no-format --out-dir "$out/kotlin" \
     "$target_dir/debug/libcanopy_android.so"
 find "$out/kotlin" -name '*.kt' -printf 'kotlin: %P, %s bytes\n'

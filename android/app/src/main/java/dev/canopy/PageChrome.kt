@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,6 +48,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import uniffi.canopy_android.BlockingState
+import uniffi.canopy_android.DocumentKey
 import uniffi.canopy_android.Failure
 import uniffi.canopy_android.ImageOffer
 import uniffi.canopy_android.Showing
@@ -66,6 +70,12 @@ internal fun activePageUrl(showing: Showing?): String {
     }
 }
 
+internal fun siteBlockingControl(showing: Showing): Pair<DocumentKey, Boolean>? {
+    val blocked = showing.siteBlocking ?: return null
+    val document = showing.document ?: return null
+    return document to blocked
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PageMenuSheet(
@@ -73,6 +83,7 @@ internal fun PageMenuSheet(
     loading: Boolean,
     dismiss: () -> Unit,
     onViewAct: (ViewAct) -> Unit,
+    onSiteBlocking: (DocumentKey, Boolean) -> Unit,
     onFind: () -> Unit,
     onCopy: (String) -> Unit,
     onShare: (String) -> Unit,
@@ -81,6 +92,7 @@ internal fun PageMenuSheet(
 ) {
     val activeUrl = activePageUrl(showing)
     val forward = showing.forward
+    val siteBlocking = siteBlockingControl(showing)
 
     ModalBottomSheet(onDismissRequest = dismiss) {
         Column(
@@ -165,13 +177,24 @@ internal fun PageMenuSheet(
                     onCopy(activeUrl)
                 },
             )
-            DesktopSiteRow(
-                desktop = showing.desktop,
+            PageMenuToggleRow(
+                title = "Desktop site",
+                checked = showing.desktop,
                 onToggle = {
                     dismiss()
                     onViewAct(ViewAct.DesktopSite(!showing.desktop))
                 },
             )
+            siteBlocking?.let { (document, blockedHere) ->
+                PageMenuToggleRow(
+                    title = "Block on this site",
+                    checked = blockedHere,
+                    onToggle = {
+                        dismiss()
+                        onSiteBlocking(document, !blockedHere)
+                    },
+                )
+            }
             PageMenuRow(
                 title = "Passwords",
                 enabled = true,
@@ -253,8 +276,10 @@ private fun PageMenuRow(
 }
 
 @Composable
-private fun DesktopSiteRow(
-    desktop: Boolean,
+private fun PageMenuToggleRow(
+    title: String,
+    checked: Boolean,
+    subtitle: String? = null,
     onToggle: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -267,11 +292,22 @@ private fun DesktopSiteRow(
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Desktop site", style = MaterialTheme.typography.titleSmall)
-            Switch(checked = desktop, onCheckedChange = null)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Switch(checked = checked, onCheckedChange = null)
         }
     }
 }
@@ -280,9 +316,11 @@ private fun DesktopSiteRow(
 @Composable
 internal fun SettingsSheet(
     theme: ThemeMode,
+    blocking: BlockingState,
     syncStatus: SyncStatus,
     dismiss: () -> Unit,
     onTheme: (ThemeMode) -> Unit,
+    onBlocking: (Boolean) -> Unit,
     onSync: () -> Unit,
     onPasswords: () -> Unit,
 ) {
@@ -294,7 +332,10 @@ internal fun SettingsSheet(
     )
     ModalBottomSheet(onDismissRequest = dismiss) {
         Column(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 20.dp),
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
@@ -319,6 +360,18 @@ internal fun SettingsSheet(
                     )
                 }
             }
+            Text(
+                "Privacy",
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp, start = 4.dp, end = 4.dp),
+            )
+            PageMenuToggleRow(
+                title = "Block ads and trackers",
+                checked = blocking.on,
+                subtitle = blocking.detail,
+                onToggle = { onBlocking(!blocking.on) },
+            )
             Text(
                 "Account",
                 style = MaterialTheme.typography.titleSmall,
