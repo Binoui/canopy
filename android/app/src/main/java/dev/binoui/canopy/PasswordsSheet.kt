@@ -620,8 +620,28 @@ private fun PasswordEditorDialog(
     )
 }
 
+internal interface FlagSecureTarget {
+    fun hasFlagSecure(): Boolean
+    fun addFlagSecure()
+    fun clearFlagSecure()
+}
+
+internal fun acquireFlagSecure(targets: List<FlagSecureTarget>): () -> Unit {
+    val addedTo = targets.filter { target ->
+        if (!target.hasFlagSecure()) {
+            target.addFlagSecure()
+            true
+        } else {
+            false
+        }
+    }
+    return {
+        addedTo.forEach(FlagSecureTarget::clearFlagSecure)
+    }
+}
+
 @Composable
-private fun ScopedFlagSecure(active: Boolean) {
+internal fun ScopedFlagSecure(active: Boolean) {
     val view = LocalView.current
     val context = LocalContext.current
     DisposableEffect(active, view, context) {
@@ -632,20 +652,23 @@ private fun ScopedFlagSecure(active: Boolean) {
                 if (none { it === activityWindow }) add(activityWindow)
             }
         }
-        val addedTo = windows.filter { window ->
-            val alreadySet = (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
-            if (!alreadySet) {
-                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                true
-            } else {
-                false
-            }
-        }
-        onDispose {
-            addedTo.forEach { window ->
-                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
-        }
+        val release = acquireFlagSecure(
+            windows.map { window ->
+                object : FlagSecureTarget {
+                    override fun hasFlagSecure(): Boolean =
+                        (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+
+                    override fun addFlagSecure() {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+
+                    override fun clearFlagSecure() {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                }
+            },
+        )
+        onDispose(release)
     }
 }
 

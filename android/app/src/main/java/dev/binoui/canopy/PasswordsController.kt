@@ -446,8 +446,12 @@ internal class PasswordsController internal constructor(
     suspend fun copyPassword(id: Long): Result<Unit> {
         val revealed = revealPassword(id)
         val secret = revealed.getOrElse { return Result.failure(it) }
-        secretClipboard.copy(secret)
+        copySecret(secret)
         return Result.success(Unit)
+    }
+
+    fun copySecret(secret: String) {
+        secretClipboard.copy(secret)
     }
 
     suspend fun addPassword(origin: String, username: String, password: String): Result<VaultLoginEntry> {
