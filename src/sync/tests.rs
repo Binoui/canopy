@@ -891,7 +891,9 @@ fn review_sign_out_flushes_pending() {
         email: "flush@example.com".to_owned(),
         password: Secret::new("review-passphrase-2026".to_owned()),
     });
-    pump_for(&mut b, Duration::from_secs(3));
+    wait_until(&mut [&mut b], Duration::from_secs(20), |ps| {
+        ps[0].forest().tree(TreeId(last)).is_some()
+    });
     let seen = b.forest().tree(TreeId(last)).is_some();
     eprintln!("REVIEW flush: page opened before sign-out reached B = {seen}");
     assert!(seen);
@@ -977,7 +979,9 @@ fn review_keyring_unavailable_unlock() {
     a.sync.request(Request::Unlock {
         password: Secret::new("review-passphrase-2026".to_owned()),
     });
-    pump_for(&mut a, Duration::from_secs(5));
+    wait_until(&mut [&mut a], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
     let after = a.sync.status().state;
     eprintln!(
         "REVIEW no keyring: at start {:?} (account shown: {}), after Unlock {after:?}",
@@ -3249,5 +3253,18 @@ mod login_sync_tests {
                     .any(|t| t.title == "Lost Reply Root")
         });
         assert_eq!(rec_proxy.dropped(), 1);
+        let active_devices: i64 =
+            rusqlite::Connection::open(server._dir.path().join("sync.sqlite3"))
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM devices WHERE retired_at IS NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+        assert_eq!(
+            active_devices, 1,
+            "lost-reply recovery must resume its reserved device"
+        );
     }
 }

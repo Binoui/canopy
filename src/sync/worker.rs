@@ -1430,6 +1430,9 @@ impl Pusher {
             Err(ClientError::Unauthorized(lost)) => self.lose_session(lost),
             Err(ClientError::StaleEpoch(_)) => self.handle_stale_epoch(),
             Err(ClientError::BadCredentials(_)) => self.emit_failed("Password is incorrect."),
+            Err(err) if err.reply_lost() => self.emit_failed(
+                "Could not confirm whether the recovery key was saved; generate a new recovery key to be sure.",
+            ),
             Err(err) => self.emit_failed(err.to_string()),
         }
     }
@@ -1659,7 +1662,7 @@ impl Pusher {
                     email,
                     new_password,
                     all_rows,
-                    None,
+                    Some(device_id),
                     true,
                 );
             }
@@ -2315,8 +2318,6 @@ impl Pusher {
                 resume: Some(session.blob.device_id),
             });
         }
-        // Keep the revoked token in secrets so a restart still hits the server's
-        // password_changed marker instead of looking like a copied profile.
         self.emit_status(
             State::NeedsPassword {
                 reason: PasswordReason::PasswordChanged,
