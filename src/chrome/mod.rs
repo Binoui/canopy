@@ -90,6 +90,8 @@ pub struct ChromeFrame {
     /// Pages the owner can hear now. The chrome keeps each one in reach and marks it.
     pub playing: std::collections::HashSet<VisitId>,
     pub capture_enabled: bool,
+    /// Settings → Let agents change trees.
+    pub agent_writes: bool,
     pub blocking: crate::pages::BlockingView,
     pub trees_help: bool,
     pub theme: ThemeMode,
@@ -219,6 +221,8 @@ pub enum ChromeIntent {
     /// Load the live page a saved text came from.
     OpenSaved(i64),
     SetCaptureEnabled(bool),
+    /// Allow or refuse the `canopy session` commands that change trees.
+    SetAgentWrites(bool),
     SetBlocking(bool),
     SetSiteBlocking {
         document: crate::browser::Document,
@@ -1856,6 +1860,7 @@ impl Inner {
                 }
             }
             "capture" => ChromeIntent::SetCaptureEnabled(message["on"].as_bool()?),
+            "agent-writes" => ChromeIntent::SetAgentWrites(message["on"].as_bool()?),
             "remember" => ChromeIntent::RememberSelection,
             "open-file" => ChromeIntent::OpenFile(message["file"].as_i64()?),
             "open-file-folder" => ChromeIntent::OpenFileFolder(message["file"].as_i64()?),

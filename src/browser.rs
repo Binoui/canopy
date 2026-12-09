@@ -89,6 +89,26 @@ impl std::str::FromStr for TreeId {
     }
 }
 
+impl serde::Serialize for TreeId {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for TreeId {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(|_| {
+            serde::de::Error::invalid_value(serde::de::Unexpected::Str(&text), &"a tree id")
+        })
+    }
+}
+
 /// Which trees a forest projection includes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ForestScope {
@@ -239,6 +259,14 @@ pub struct SearchHit {
     pub captured_at: Option<i64>,
     pub source: Option<SourceContext>,
     pub state: VisitState,
+}
+
+/// One page a command asked `Browser::plant` for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Planted {
+    pub id: VisitId,
+    /// False when the address was already under that page and was given back.
+    pub new: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -926,16 +954,66 @@ impl Browser {
         let transaction = self.connection.transaction()?;
         let mut roots = Vec::with_capacity(urls.len());
         for url in urls {
-            let id = VisitId(Ulid::new());
-            transaction.execute(
-                "INSERT INTO visits(id, parent_id, url, title, created_at, opened_at) VALUES (?1, NULL, ?2, '', ?3, ?3)",
-                params![id.to_string(), url.as_str(), now_ms()?],
-            )?;
-            places::append_tab(&transaction, id, id, now_ms()?)?;
-            roots.push(id);
+            roots.push(insert_root(&transaction, url, false)?);
         }
         transaction.commit()?;
         Ok(roots)
+    }
+
+    /// Puts each URL in the forest for a command, without loading it, all of them or none.
+    ///
+    /// Without `under`, each URL is a new tree at the end of the tabs. A tree must rest on an
+    /// opened page, so its first page is stored opened and kept for later. It carries a dot
+    /// until the owner arrives there, which is also when it loads.
+    ///
+    /// With `under`, each URL waits under that page, as a middle-clicked link with no link
+    /// text does. An address already drawn under that page, or repeated in `urls`, is given
+    /// back instead of planted twice, so a command sent again adds nothing.
+    pub fn plant(&mut self, under: Option<VisitId>, urls: &[Url]) -> Result<Vec<Planted>> {
+        for url in urls {
+            web_url(url.as_str())?;
+        }
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut planted = Vec::with_capacity(urls.len());
+        match under {
+            None => {
+                for url in urls {
+                    let id = insert_root(&transaction, url, true)?;
+                    planted.push(Planted { id, new: true });
+                }
+            }
+            Some(parent) => {
+                let forest = forest_on(&transaction)?;
+                let source = SourceContext {
+                    page_url: waiting_parent(&forest, parent)?.url.clone(),
+                    citation_url: None,
+                    link_text: String::new(),
+                    excerpt: String::new(),
+                };
+                let mut drawn: Vec<(&Url, VisitId)> = forest
+                    .children(parent)
+                    .iter()
+                    .filter(|&&child| forest.is_drawn(child))
+                    .filter_map(|&child| Some((&forest.visit(child)?.url, child)))
+                    .collect();
+                for url in urls {
+                    let known = drawn.iter().find(|(drawn, _)| *drawn == url);
+                    let page = match known {
+                        Some(&(_, id)) => Planted { id, new: false },
+                        None => {
+                            let id = insert_waiting(&transaction, parent, url, &source)?;
+                            drawn.push((url, id));
+                            Planted { id, new: true }
+                        }
+                    };
+                    planted.push(page);
+                }
+            }
+        }
+        transaction.commit()?;
+        Ok(planted)
     }
 
     pub fn restore(&mut self, navigation: &mut Navigation, id: VisitId) -> Result<Url> {
@@ -1221,14 +1299,8 @@ impl Browser {
     ) -> Result<VisitId> {
         web_url(url.as_str())?;
         let source = self.checked_source(parent, source)?;
-        let id = VisitId(Ulid::new());
-        let title = source.link_text.trim();
         let transaction = self.connection.transaction()?;
-        transaction.execute(
-            "INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,?3,?4,?5,NULL)",
-            params![id.to_string(), parent.to_string(), url.as_str(), title, now_ms()?],
-        )?;
-        write_source(&transaction, id, &source)?;
+        let id = insert_waiting(&transaction, parent, &url, &source)?;
         transaction.commit()?;
         Ok(id)
     }
@@ -1666,6 +1738,69 @@ fn write_source(connection: &Connection, visit: VisitId, source: &SourceContext)
         params![visit.to_string(), source.page_url.as_str(), source.citation_url.as_ref().map(Url::as_str), source.link_text, source.excerpt],
     )?;
     Ok(())
+}
+
+/// A new tree at the end of the tabs whose first page is stored opened, though it has not
+/// loaded. `later` keeps that page for later, which gives it a dot.
+fn insert_root(transaction: &rusqlite::Transaction<'_>, url: &Url, later: bool) -> Result<VisitId> {
+    let id = VisitId(Ulid::new());
+    let now = now_ms()?;
+    transaction.execute(
+        "INSERT INTO visits(id, parent_id, url, title, created_at, opened_at, later_at)
+         VALUES (?1, NULL, ?2, '', ?3, ?3, ?4)",
+        params![id.to_string(), url.as_str(), now, later.then_some(now)],
+    )?;
+    places::append_tab(transaction, id, id, now)?;
+    Ok(id)
+}
+
+/// A page that waits under `parent`, titled with the text of the link that led to it.
+fn insert_waiting(
+    transaction: &rusqlite::Transaction<'_>,
+    parent: VisitId,
+    url: &Url,
+    source: &SourceContext,
+) -> Result<VisitId> {
+    let id = VisitId(Ulid::new());
+    transaction.execute(
+        "INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,?3,?4,?5,NULL)",
+        params![id.to_string(), parent.to_string(), url.as_str(), source.link_text.trim(), now_ms()?],
+    )?;
+    write_source(transaction, id, source)?;
+    Ok(id)
+}
+
+/// The page a command may put waiting pages under, or the sentence that says why not.
+fn waiting_parent(forest: &ForestProjection, page: VisitId) -> Result<&Visit> {
+    let (Some(visit), Some(tree)) = (
+        forest.visit(page),
+        forest.tree_of(page).and_then(|tree| forest.tree(tree)),
+    ) else {
+        bail!("Canopy has no page {page}.");
+    };
+    if matches!(tree.place, Place::History { .. }) {
+        bail!("Page {page} is in a tree in History, so nothing can wait under it.");
+    }
+    if tree.place.open_elsewhere().is_some() {
+        bail!("Page {page} is in a tree open on another device, so nothing can wait under it.");
+    }
+    if forest.is_settled(page) {
+        bail!("Page {page} is in a closed branch, so nothing can wait under it.");
+    }
+    if visit.state == VisitState::Queued {
+        if visit.dismissed_at.is_some() {
+            bail!(
+                "Page {page} is a waiting page that was dismissed, so nothing can wait under it."
+            );
+        }
+        match visit.parent {
+            Some(parent) => bail!(
+                "Page {page} is still waiting to be read, so open pages under its parent {parent}."
+            ),
+            None => bail!("Page {page} is still waiting to be read."),
+        }
+    }
+    Ok(visit)
 }
 
 fn capture_from_row(row: &Row<'_>) -> Result<Capture> {
@@ -3485,6 +3620,233 @@ mod tests {
             3,
             "a refused batch plants nothing"
         );
+    }
+
+    fn rows(b: &Browser) -> (i64, i64, i64) {
+        b.connection
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM visits), (SELECT COUNT(*) FROM tree_state),
+                        (SELECT COUNT(*) FROM origins)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap()
+    }
+
+    fn projected(b: &Browser) -> ForestProjection {
+        ForestProjection::from_snapshot(b.snapshot().unwrap(), b.tree_states().unwrap()).unwrap()
+    }
+
+    fn ids(planted: &[Planted]) -> Vec<VisitId> {
+        planted.iter().map(|page| page.id).collect()
+    }
+
+    #[test]
+    fn planted_trees_are_tabs_at_the_end_kept_for_later_and_not_shown() {
+        let mut b = memory();
+        let earlier = follow(&mut b, "earlier", NavigationTarget::Root);
+        let planted = b
+            .plant(None, &[url("first"), url("last"), url("first")])
+            .unwrap();
+        assert!(planted.iter().all(|page| page.new));
+        let planted = ids(&planted);
+        assert_eq!(
+            tab_roots(&b),
+            [earlier, planted[0], planted[1], planted[2]].map(TreeId)
+        );
+        let forest = projected(&b);
+        assert_eq!(forest.current(), Some(earlier));
+        assert!(b.navigation.pending_ticket().is_none());
+        for &root in &planted {
+            let visit = forest.visit(root).unwrap();
+            assert_eq!(visit.state, VisitState::Opened);
+            assert_eq!(visit.opened_at, visit.later_at);
+            assert!(matches!(
+                forest.dot(root),
+                Some(crate::forest::Dot::Kept { .. })
+            ));
+            let tree = forest.tree(TreeId(root)).unwrap();
+            assert_eq!((tree.page_count, tree.dot_count), (1, 1));
+            assert_eq!(tree.last_visit, root);
+        }
+        let loading = b.restore(planted[1]).unwrap();
+        b.started(loading.clone()).unwrap();
+        assert!(b.committed(loading).unwrap());
+        let forest = projected(&b);
+        assert_eq!(forest.current(), Some(planted[1]));
+        assert_eq!(forest.dot(planted[1]), None, "arriving clears the dot");
+        assert!(forest.dot(planted[0]).is_some());
+    }
+
+    #[test]
+    fn a_page_planted_under_a_page_waits_as_a_middle_clicked_link_does() {
+        let mut b = memory();
+        let parent = follow(&mut b, "parent", NavigationTarget::Root);
+        let clicked = b
+            .queue_link(
+                parent,
+                url("clicked"),
+                SourceContext {
+                    page_url: url("parent"),
+                    citation_url: None,
+                    link_text: String::new(),
+                    excerpt: String::new(),
+                },
+            )
+            .unwrap();
+        let planted = b.plant(Some(parent), &[url("planted")]).unwrap();
+        assert_eq!(planted.len(), 1);
+        assert!(planted[0].new);
+        let (clicked, planted) = (b.visit(clicked).unwrap(), b.visit(planted[0].id).unwrap());
+        assert_eq!(planted.url, url("planted"));
+        assert_eq!(
+            Visit {
+                id: clicked.id,
+                url: clicked.url.clone(),
+                created_at: clicked.created_at,
+                ..planted.clone()
+            },
+            clicked
+        );
+        assert_eq!(planted.state, VisitState::Queued);
+        let forest = projected(&b);
+        assert!(forest.is_waiting(planted.id));
+        assert!(forest.source_parent_matches(planted.id));
+        assert_eq!(forest.current(), Some(parent));
+        assert!(b.navigation.pending_ticket().is_none());
+    }
+
+    #[test]
+    fn planting_an_address_again_under_a_page_gives_the_same_page_back() {
+        let mut b = memory();
+        let parent = follow(&mut b, "parent", NavigationTarget::Root);
+        let first = b
+            .plant(Some(parent), &[url("a"), url("b"), url("a")])
+            .unwrap();
+        assert_eq!(
+            first.iter().map(|page| page.new).collect::<Vec<_>>(),
+            [true, true, false]
+        );
+        assert_eq!(first[0].id, first[2].id);
+        let before = rows(&b);
+        let again = b.plant(Some(parent), &[url("b"), url("a")]).unwrap();
+        assert_eq!(
+            again,
+            [first[1], first[0]].map(|page| Planted {
+                id: page.id,
+                new: false
+            })
+        );
+        assert_eq!(rows(&b), before, "a command sent again adds nothing");
+
+        let read = follow_child(&mut b, "read");
+        assert_eq!(parent, b.visit(read).unwrap().parent.unwrap());
+        assert_eq!(
+            b.plant(Some(parent), &[url("read")]).unwrap(),
+            [Planted {
+                id: read,
+                new: false
+            }],
+            "a page already read under it is given back too"
+        );
+        let elsewhere = b.plant(Some(read), &[url("a")]).unwrap();
+        assert!(elsewhere[0].new, "the same address under another page");
+        b.dismiss(first[0].id).unwrap();
+        let replanted = b.plant(Some(parent), &[url("a")]).unwrap();
+        assert!(replanted[0].new, "a dismissed page is not drawn");
+        assert_ne!(replanted[0].id, first[0].id);
+    }
+
+    #[test]
+    fn plant_refuses_a_page_nothing_can_wait_under_and_stores_nothing() {
+        let mut b = memory();
+        let old = follow(&mut b, "old", NavigationTarget::Root);
+        let away = follow(&mut b, "away", NavigationTarget::Root);
+        let kept = follow(&mut b, "kept", NavigationTarget::Root);
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let closed = follow_child(&mut b, "closed");
+        let under = follow_child(&mut b, "under");
+        let shown = follow(&mut b, "shown", NavigationTarget::ChildOf(root));
+        let waiting = b.plant(Some(shown), &[url("waiting")]).unwrap()[0].id;
+        let dismissed = b.plant(Some(shown), &[url("dismissed")]).unwrap()[0].id;
+        b.dismiss(dismissed).unwrap();
+        b.put_away_branches(&[closed]).unwrap();
+        b.place_tree(TreeId(old), Move::History).unwrap();
+        b.place_tree(TreeId(kept), Move::Shelf(Slot::First))
+            .unwrap();
+        b.connection
+            .execute(
+                "UPDATE tree_state SET holder=?2, place='elsewhere', position=NULL, pinned=0 WHERE root_id=?1",
+                params![away.to_string(), DeviceId(Ulid::new()).to_string()],
+            )
+            .unwrap();
+        let unknown = VisitId(Ulid::new());
+        let before = rows(&b);
+        let state = (b.snapshot().unwrap(), b.tree_states().unwrap());
+        for (page, sentence) in [
+            (unknown, format!("Canopy has no page {unknown}.")),
+            (
+                old,
+                format!("Page {old} is in a tree in History, so nothing can wait under it."),
+            ),
+            (
+                away,
+                format!(
+                    "Page {away} is in a tree open on another device, so nothing can wait under it."
+                ),
+            ),
+            (
+                closed,
+                format!("Page {closed} is in a closed branch, so nothing can wait under it."),
+            ),
+            (
+                under,
+                format!("Page {under} is in a closed branch, so nothing can wait under it."),
+            ),
+            (
+                dismissed,
+                format!(
+                    "Page {dismissed} is a waiting page that was dismissed, so nothing can wait under it."
+                ),
+            ),
+            (
+                waiting,
+                format!(
+                    "Page {waiting} is still waiting to be read, so open pages under its parent {shown}."
+                ),
+            ),
+        ] {
+            let error = b.plant(Some(page), &[url("source")]).unwrap_err();
+            assert_eq!(error.to_string(), sentence);
+        }
+        assert_eq!(rows(&b), before);
+        assert!(state == (b.snapshot().unwrap(), b.tree_states().unwrap()));
+
+        let saved = b.plant(Some(kept), &[url("source")]).unwrap();
+        assert!(saved[0].new, "a tree saved for later takes waiting pages");
+        assert!(matches!(
+            projected(&b).tree(TreeId(kept)).unwrap().place,
+            Place::Shelf { .. }
+        ));
+    }
+
+    #[test]
+    fn plant_stores_every_address_or_none() {
+        let mut b = memory();
+        let parent = follow(&mut b, "parent", NavigationTarget::Root);
+        let before = rows(&b);
+        let local = Url::parse("file:///etc/passwd").unwrap();
+        for under in [None, Some(parent)] {
+            assert_eq!(
+                b.plant(under, &[url("valid"), local.clone()])
+                    .unwrap_err()
+                    .to_string(),
+                "Only HTTP and HTTPS addresses are supported."
+            );
+            assert_eq!(rows(&b), before);
+            assert_eq!(b.plant(under, &[]).unwrap(), []);
+        }
+        assert_eq!(rows(&b), before);
     }
 
     #[test]

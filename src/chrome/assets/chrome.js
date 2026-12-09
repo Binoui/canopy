@@ -1452,6 +1452,7 @@ function renderPopover() {
     const rest = S.layout?.column.rest ?? 'rail';
     const page = current();
     const blocking = S.frame?.blocking;
+    const agentWrites = S.frame?.agentWrites;
     const site = pageShows() ? blocking?.site : null;
     const onPage = !!(page && visit(page));
     const bookmarked = !!S.frame?.bookmark?.current;
@@ -1480,16 +1481,17 @@ function renderPopover() {
       + item('menu-forest', 'Forest', 'forest')
       + item('show-trees-help', 'How trees work', 'trees-help')
       + '<div class="menu-separator" data-key="settings-separator"></div><div class="menu-heading" data-key="title">Settings</div>'
-      + '<div class="menu-heading" data-key="theme-title">Theme</div><div class="segmented" id="theme-mode" data-key="theme">'
+      + '<div class="menu-row menu-choice" data-key="theme"><span class="grow">Theme</span><div class="segmented" id="theme-mode">'
       + ['dark', 'light', 'system'].map((mode) => `<button data-mode="${mode}" aria-pressed="${mode === theme}">${mode[0].toUpperCase()}${mode.slice(1)}</button>`).join('')
-      + '</div><div class="menu-heading" data-key="column-title">Column</div><div class="segmented" id="column-mode" data-key="column">'
+      + '</div></div><div class="menu-row menu-choice" data-key="column"><span class="grow">Column</span><div class="segmented" id="column-mode">'
       + ['Hidden', 'Rail', 'Open'].map((name) => `<button data-column-rest="${name.toLowerCase()}" aria-pressed="${name.toLowerCase() === rest}">${name}</button>`).join('')
-      + '</div><div class="menu-separator" data-key="capture-separator"></div>'
+      + '</div></div><div class="menu-separator" data-key="capture-separator"></div>'
       + '<button class="menu-row" role="menuitem" id="menu-shortcuts" data-key="shortcuts" aria-haspopup="dialog"><span class="grow">Keyboard shortcuts</span></button>'
       + `<button class="menu-row" role="menuitem" id="menu-passwords" data-key="passwords" aria-haspopup="dialog"${S.passwordSettings ? '' : ' disabled'}><span class="grow">Passwords</span><span class="menu-detail">${esc(S.passwordSettings?.active ?? 'Unavailable')}</span></button>`
       + (S.sync ? `<button class="menu-row" role="menuitem" id="menu-sync" data-key="sync" aria-haspopup="dialog"><span class="grow">Sync</span><span class="menu-detail">${esc(syncSummary(S.sync))}</span></button>` : '')
       + captureRow()
       + switchRow('blocking', blocking)
+      + switchRow('agent-writes', agentWrites)
       + `<button class="menu-row" role="menuitem" id="recent-errors" data-key="errors"><span class="grow">Recent errors</span>${S.errors.unread ? '<i class="error-dot"></i>' : ''}</button>`
       + '<div class="menu-separator" data-key="quit-separator"></div>'
       + item('menu-quit', 'Quit', 'quit'));
@@ -1513,6 +1515,7 @@ function renderPopover() {
     $('show-trees-help').onclick = () => { closePopover(false); intent('trees-help', { show: true }); };
     wireCaptureRow();
     if (blocking) act('blocking', () => intent('blocking', { on: !blocking.on }));
+    if (agentWrites) act('agent-writes', () => intent('agent-writes', { on: !agentWrites.on }));
     if (site) act('site-blocking', () => intent('block-site', {
       on: !site.on, origin: site.origin, document: site.document,
     }));
@@ -1551,7 +1554,7 @@ function syncSummary(sync) {
 
 function switchRow(id, row) {
   if (!row) return '';
-  return `<button class="menu-row" role="switch" aria-checked="${row.on}" id="${id}" data-key="${id}"><span class="grow">${esc(row.label)}</span>${row.detail ? `<span class="menu-detail">${esc(row.detail)}</span>` : ''}<span class="switch" aria-hidden="true"></span></button>`;
+  return `<button class="menu-row" role="switch" aria-checked="${row.on}" id="${id}" data-key="${id}"${row.title ? ` title="${esc(row.title)}"` : ''}><span class="grow">${esc(row.label)}</span>${row.detail ? `<span class="menu-detail">${esc(row.detail)}</span>` : ''}<span class="switch" aria-hidden="true"></span></button>`;
 }
 
 function captureRow() {

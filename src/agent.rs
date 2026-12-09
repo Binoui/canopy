@@ -7,24 +7,31 @@ use std::{collections::HashSet, ffi::OsString, fmt::Write};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use url::Url;
 
 use crate::{
-    browser::{Browser, Capture, CaptureKind, Place, VisitId},
-    forest::{ForestProjection, TreeSummary},
+    address,
+    browser::{Browser, Capture, CaptureKind, Place, Planted, TreeId, VisitId},
+    forest::{Dot, ForestProjection, TreeSummary},
     session::{self, Closed, Seen},
 };
 
 /// The longest page text an answer carries, in characters.
 pub(crate) const TEXT_LIMIT: usize = 200_000;
 
+/// What changes are refused with until the owner allows them.
+pub(crate) const WRITES_OFF: &str = "Changing trees from the command line is off. \
+     Turn it on in Canopy: Settings → Let agents change trees.";
+
 /// What one `canopy session …` line asks of the running Canopy.
 ///
-/// Reads are a type of their own, so a command that changes trees is a second type that
-/// cannot be answered through the path reads take.
+/// Reads and changes are separate types, so a change cannot be answered through the path
+/// reads take, and every change passes the switch `answer_change` checks.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum Ask {
     Look(Look),
+    Change(Change),
 }
 
 /// Reads. Open to any program running as the user.
@@ -53,6 +60,33 @@ pub enum Look {
     /// `canopy session tree PAGE`: every page of the tree `page` is in, wherever that tree
     /// is kept.
     Tree { page: VisitId },
+}
+
+/// Changes. Refused unless the owner turned on Settings → Let agents change trees. No
+/// variant sets that switch, so no command line and no socket message can turn it on.
+/// None of them raises the window, moves focus or changes the page on screen.
+///
+/// Wire: `{"query": <the command word>, …fields}`, as reads.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "query", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Change {
+    /// `canopy session open URL... [--under PAGE]`: puts pages in the forest without showing
+    /// them. Each address is a new tree at the end of the tabs, or with `under` a page that
+    /// waits under that page as a middle-clicked link does.
+    Open {
+        urls: Vec<Url>,
+        #[serde(default)]
+        under: Option<VisitId>,
+    },
+    /// `canopy session name TREE NAME...`: names a tree. An empty name goes back to naming
+    /// it after its pages.
+    Name { tree: TreeId, name: String },
+}
+
+impl Change {
+    /// The `query` of each variant above. `decode` reads a message that carries one of them
+    /// as a change, so a mistake in it is named in that command's terms.
+    const QUERIES: &'static [&'static str] = &["open", "name"];
 }
 
 /// A parsed command line.
@@ -97,30 +131,44 @@ impl<'a> Args<'a> {
     /// The match below is the only list of command words.
     fn call(mut self) -> Result<Call> {
         let json = self.flag("--json");
-        let look = match self.command() {
-            None => Look::Session {
+        let ask = match self.command() {
+            None => Ask::Look(Look::Session {
                 text: self.flag("--text"),
-            },
-            Some("search") => Look::Search {
+            }),
+            Some("search") => Ask::Look(Look::Search {
                 terms: self.words()?,
-            },
+            }),
             Some("read") => {
-                let capture = self.capture()?;
-                Look::Read {
+                let capture = self.option(
+                    "--capture",
+                    "a saved text's id, as canopy session search prints it.",
+                )?;
+                Ask::Look(Look::Read {
                     page: self.page()?,
                     capture,
-                }
+                })
             }
-            Some("tree") => Look::Tree { page: self.page()? },
+            Some("tree") => Ask::Look(Look::Tree { page: self.page()? }),
+            Some("open") => {
+                let under = self.option(
+                    "--under",
+                    "a page id, as canopy session --json prints them.",
+                )?;
+                Ask::Change(Change::Open {
+                    urls: self.addresses()?,
+                    under,
+                })
+            }
+            Some("name") => Ask::Change(Change::Name {
+                tree: self.tree()?,
+                name: self.name()?,
+            }),
             Some(other) => bail!("canopy session has no command {other}. Use --help."),
         };
         if let Some(extra) = self.rest.first() {
             bail!("{} does not take {extra}. Use --help.", self.line);
         }
-        Ok(Call {
-            ask: Ask::Look(look),
-            json,
-        })
+        Ok(Call { ask, json })
     }
 
     /// The command word, when the line has one: the first word, unless it is a flag.
@@ -154,16 +202,30 @@ impl<'a> Args<'a> {
         Ok(words.join(" "))
     }
 
-    /// `--capture ID`, wherever it stands.
-    fn capture(&mut self) -> Result<Option<i64>> {
-        let Some(at) = self.rest.iter().position(|word| *word == "--capture") else {
+    /// The value that follows the option `name`, wherever the option stands. `expects` ends
+    /// the sentence that refuses a missing or unreadable value.
+    fn option<T: std::str::FromStr>(&mut self, name: &str, expects: &str) -> Result<Option<T>> {
+        let Some(at) = self.rest.iter().position(|word| *word == name) else {
             return Ok(None);
         };
         self.rest.remove(at);
-        let id = (at < self.rest.len()).then(|| self.rest.remove(at));
-        id.and_then(|id| id.parse().ok())
+        let value = (at < self.rest.len()).then(|| self.rest.remove(at));
+        value
+            .and_then(|value| value.parse().ok())
             .map(Some)
-            .context("--capture expects a saved text's id, as canopy session search prints it.")
+            .with_context(|| format!("{name} expects {expects}"))
+    }
+
+    /// Every word left that is not a flag, read as a launch reads an address. At least one.
+    fn addresses(&mut self) -> Result<Vec<Url>> {
+        let mut urls = Vec::new();
+        while let Some(word) = self.word() {
+            urls.push(address::from_command_line(word)?);
+        }
+        if urls.is_empty() {
+            bail!("{} expects an address.", self.line);
+        }
+        Ok(urls)
     }
 
     fn page(&mut self) -> Result<VisitId> {
@@ -173,6 +235,33 @@ impl<'a> Args<'a> {
         word.parse().map_err(|_| {
             anyhow!("{word} is not a page id. Page ids are the ids canopy session --json prints.")
         })
+    }
+
+    /// The next word, which must be a tree's id. It comes first because a name follows it.
+    fn tree(&mut self) -> Result<TreeId> {
+        if self.rest.is_empty() {
+            bail!("{} expects a tree id.", self.line);
+        }
+        let word = self.rest.remove(0);
+        word.parse().map_err(|_| {
+            anyhow!(
+                "{word} is not a tree id. A tree's id is the id of its first page, as canopy \
+                 session --json prints it."
+            )
+        })
+    }
+
+    /// Every word left, joined with spaces. A word that starts with `--` is part of the name,
+    /// except `--json` and the options `main.rs` takes out of every line before this runs
+    /// (`-h`, `--help`, `--data-dir`, `--secret-store`, `--device-name`).
+    fn name(&mut self) -> Result<String> {
+        if self.rest.is_empty() {
+            bail!(
+                "{} expects a name. Pass \"\" to go back to the automatic name.",
+                self.line
+            );
+        }
+        Ok(std::mem::take(&mut self.rest).join(" "))
     }
 }
 
@@ -187,12 +276,20 @@ pub(crate) trait Host {
     /// shown, hidden in memory, or loaded in the background. `None` when it does not.
     /// Nothing is loaded or shown to answer.
     fn page_text(&self, page: VisitId, done: Box<dyn FnOnce(Option<Result<String>>)>);
+    /// Settings → Let agents change trees.
+    fn writes_on(&self) -> bool;
+    /// Puts `urls` in the forest as `Browser::plant` does, and lets the window load the new
+    /// waiting pages in the background. Nothing is shown, selected or focused.
+    fn plant(&self, under: Option<VisitId>, urls: &[Url]) -> Result<Vec<Planted>>;
+    /// Names `tree`. An empty name goes back to naming it after its pages.
+    fn rename(&self, tree: TreeId, name: &str) -> Result<()>;
 }
 
 /// Answers `ask`, now or once a page has given its text. `done` runs exactly once.
 pub(crate) fn answer(ask: Ask, host: &impl Host, done: impl FnOnce(Result<Value>) + 'static) {
     match ask {
         Ask::Look(look) => answer_look(look, host, done),
+        Ask::Change(change) => done(answer_change(change, host)),
     }
 }
 
@@ -229,11 +326,29 @@ fn answer_look(look: Look, host: &impl Host, done: impl FnOnce(Result<Value>) + 
     }
 }
 
+/// Every change passes here, and the switch is checked before anything else.
+fn answer_change(change: Change, host: &impl Host) -> Result<Value> {
+    if !host.writes_on() {
+        bail!(WRITES_OFF);
+    }
+    match change {
+        Change::Open { urls, under } => {
+            let planted = host.plant(under, &urls)?;
+            host.look(|_, seen| planted_answer(seen.forest, &planted))
+        }
+        Change::Name { tree, name } => {
+            host.look(|_, seen| a_tree(seen.forest, tree).map(drop))?;
+            host.rename(tree, &name)?;
+            host.look(|_, seen| a_tree(seen.forest, tree).map(summary))
+        }
+    }
+}
+
 /// What the store knows of a page before the page itself is asked for its text.
 struct Known {
     /// `{"id","title","url","tree"}`.
     page: Value,
-    waiting: bool,
+    dot: Option<Dot>,
     saved: Option<Capture>,
 }
 
@@ -270,7 +385,7 @@ impl Known {
                 "url": visit.url.as_str(),
                 "tree": tree_of(forest, page)?.id.root().to_string(),
             }),
-            waiting: forest.is_waiting(page),
+            dot: forest.dot(page),
             saved,
         })
     }
@@ -289,14 +404,20 @@ impl Known {
             }
             (Some(Err(error)), None) => return Err(error),
             (Some(Ok(_)), None) => bail!("This page is loaded and shows no text."),
-            (None, None) if self.waiting => bail!(
-                "This page is waiting and has not loaded yet. Read it again once canopy \
-                 session tree marks it loaded."
-            ),
-            (None, None) => bail!(
-                "Canopy kept no text for this page, and the page is not loaded now. It keeps \
-                 text only for pages read while Settings → Remember pages is on."
-            ),
+            (None, None) => match self.dot {
+                Some(Dot::Queued { .. }) => bail!(
+                    "This page is waiting and has not loaded yet. Read it again once canopy \
+                     session tree marks it loaded."
+                ),
+                Some(Dot::Kept { .. }) => bail!(
+                    "This page is kept for later and is not loaded now. It loads when the \
+                     user opens it."
+                ),
+                None => bail!(
+                    "Canopy kept no text for this page, and the page is not loaded now. It \
+                     keeps text only for pages read while Settings → Remember pages is on."
+                ),
+            },
         };
         let mut answer = self.page;
         answer["from"] = from.into();
@@ -354,18 +475,58 @@ fn search_answer(browser: &Browser, forest: &ForestProjection, terms: &str) -> R
     Ok(json!({ "terms": terms, "pages": pages }))
 }
 
-/// The tree `page` is in, with its pages as `session` lists them plus those of closed
-/// branches.
-fn tree_answer(seen: &Seen, page: VisitId) -> Result<Value> {
-    let tree = tree_of(seen.forest, page)?;
-    Ok(json!({
+/// The pages `open` asked for, in the order of its addresses. `new` is false for an address
+/// that was already under that page.
+fn planted_answer(forest: &ForestProjection, planted: &[Planted]) -> Result<Value> {
+    let pages = planted
+        .iter()
+        .map(|page| {
+            let visit = forest.visit(page.id).with_context(|| no_page(page.id))?;
+            Ok(json!({
+                "id": page.id.to_string(),
+                "tree": tree_of(forest, page.id)?.id.root().to_string(),
+                "url": visit.url.as_str(),
+                "new": page.new,
+            }))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(json!({ "pages": pages }))
+}
+
+/// The tree whose id is `tree`. The id of a page that is not a tree's first page is refused
+/// with the id to pass instead.
+fn a_tree(forest: &ForestProjection, tree: TreeId) -> Result<&TreeSummary> {
+    if let Some(summary) = forest.tree(tree) {
+        return Ok(summary);
+    }
+    match forest.tree_of(tree.root()) {
+        Some(owner) => bail!(
+            "{} is a page of the tree {}, so pass that tree id.",
+            tree.root(),
+            owner.root()
+        ),
+        None => bail!("Canopy has no tree {}.", tree.root()),
+    }
+}
+
+/// What a tree is: `{"id","name","place","page_count","waiting"}`.
+fn summary(tree: &TreeSummary) -> Value {
+    json!({
         "id": tree.id.root().to_string(),
         "name": tree.title,
         "place": place_name(tree.place),
         "page_count": tree.page_count,
         "waiting": tree.dot_count,
-        "pages": session::pages(seen, tree, Closed::Shown),
-    }))
+    })
+}
+
+/// The tree `page` is in, with its pages as `session` lists them plus those of closed
+/// branches.
+fn tree_answer(seen: &Seen, page: VisitId) -> Result<Value> {
+    let tree = tree_of(seen.forest, page)?;
+    let mut answer = summary(tree);
+    answer["pages"] = session::pages(seen, tree, Closed::Shown).into();
+    Ok(answer)
 }
 
 /// The text form of `answer`, printed by the command line.
@@ -375,6 +536,13 @@ pub fn render(ask: &Ask, answer: &Value) -> String {
         Ask::Look(Look::Search { .. }) => render_search(answer),
         Ask::Look(Look::Read { .. }) => render_read(answer),
         Ask::Look(Look::Tree { .. }) => render_tree(answer),
+        Ask::Change(Change::Open { .. }) => list(&answer["pages"])
+            .iter()
+            .map(|page| format!("{}\n", page["id"].as_str().unwrap_or("")))
+            .collect(),
+        Ask::Change(Change::Name { .. }) => {
+            tree_line(answer, answer["page_count"].as_u64().unwrap_or(0))
+        }
     }
 }
 
@@ -434,21 +602,26 @@ fn render_read(answer: &Value) -> String {
     )
 }
 
+/// A tree on one line that starts with its id: its name, its size and where it is kept.
+fn tree_line(tree: &Value, pages: u64) -> String {
+    let mut about = vec![format!("{pages} page{}", if pages == 1 { "" } else { "s" })];
+    if let Some(waiting) = tree["waiting"].as_u64().filter(|&n| n > 0) {
+        about.push(format!("{waiting} waiting"));
+    }
+    format!(
+        "{}  {} ({}) — {}\n",
+        tree["id"].as_str().unwrap_or(""),
+        tree["name"].as_str().unwrap_or(""),
+        about.join(", "),
+        tree["place"].as_str().unwrap_or("")
+    )
+}
+
 /// The tree on one line, then each page on a line that starts with its id, indented under
 /// the page it was opened from.
 fn render_tree(answer: &Value) -> String {
     let pages = list(&answer["pages"]);
-    let mut about = vec![format!("{} pages", pages.len())];
-    if let Some(waiting) = answer["waiting"].as_u64().filter(|&n| n > 0) {
-        about.push(format!("{waiting} waiting"));
-    }
-    let mut out = format!(
-        "{}  {} ({}) — {}\n",
-        answer["id"].as_str().unwrap_or(""),
-        answer["name"].as_str().unwrap_or(""),
-        about.join(", "),
-        answer["place"].as_str().unwrap_or("")
-    );
+    let mut out = tree_line(answer, pages.len() as u64);
     for page in pages {
         let depth = page["depth"].as_u64().unwrap_or(0) as usize;
         let _ = writeln!(
@@ -467,7 +640,13 @@ fn render_tree(answer: &Value) -> String {
 /// Canopy does not know it. Anything else is a launch request (`None`).
 pub(crate) fn decode(value: Value) -> Option<Result<Ask>> {
     let query = value.get("query")?.to_string();
-    Some(Look::deserialize(value).map(Ask::Look).map_err(|error| {
+    let ask = match value["query"].as_str() {
+        Some(word) if Change::QUERIES.contains(&word) => {
+            Change::deserialize(value).map(Ask::Change)
+        }
+        _ => Look::deserialize(value).map(Ask::Look),
+    };
+    Some(ask.map_err(|error| {
         anyhow!(
             "This Canopy does not understand the command {query} ({error}). \
              If it is older than the canopy command, restart it."
@@ -477,7 +656,11 @@ pub(crate) fn decode(value: Value) -> Option<Result<Ask>> {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, collections::HashMap, collections::HashSet, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        collections::{HashMap, HashSet},
+        rc::Rc,
+    };
 
     use serde_json::json;
     use url::Url;
@@ -485,7 +668,7 @@ mod tests {
     use super::*;
     use crate::browser::{
         CaptureKind, CapturePayload, Move, Navigation, NavigationTarget, Slot, SourceContext,
-        TreeId, Visibility,
+        Visibility,
     };
 
     fn call(line: &[&str]) -> Result<Call> {
@@ -569,6 +752,174 @@ mod tests {
             call(&["session", "tree", "--json", PAGE]).unwrap(),
             look(Look::Tree { page: page() }, true)
         );
+    }
+
+    fn tree() -> TreeId {
+        PAGE.parse().unwrap()
+    }
+
+    fn change(change: Change, json: bool) -> Call {
+        Call {
+            ask: Ask::Change(change),
+            json,
+        }
+    }
+
+    fn opened(addresses: &[&str], under: Option<VisitId>) -> Change {
+        Change::Open {
+            urls: addresses
+                .iter()
+                .map(|address| Url::parse(address).unwrap())
+                .collect(),
+            under,
+        }
+    }
+
+    #[test]
+    fn open_reads_addresses_as_a_launch_does_and_under_from_anywhere() {
+        assert_eq!(
+            call(&["session", "open", "example.org", "https://docs.rs/tokio"]).unwrap(),
+            change(
+                opened(&["https://example.org/", "https://docs.rs/tokio"], None),
+                false
+            )
+        );
+        for line in [
+            &[
+                "session",
+                "open",
+                "--under",
+                PAGE,
+                "example.org/a",
+                "--json",
+            ][..],
+            &[
+                "session",
+                "open",
+                "example.org/a",
+                "--under",
+                PAGE,
+                "--json",
+            ],
+            &[
+                "session",
+                "--json",
+                "open",
+                "--under",
+                PAGE,
+                "example.org/a",
+            ],
+        ] {
+            assert_eq!(
+                call(line).unwrap(),
+                change(opened(&["https://example.org/a"], Some(page())), true),
+                "{line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn open_missing_an_address_or_given_a_bad_one_says_what_it_expects() {
+        for line in [
+            &["session", "open"][..],
+            &["session", "open", "--json"],
+            &["session", "open", "--under", PAGE],
+        ] {
+            assert_eq!(
+                refusal(line),
+                "canopy session open expects an address.",
+                "{line:?}"
+            );
+        }
+        assert_eq!(
+            refusal(&["session", "open", "rust", "async"]),
+            "Cannot open rust. It is not a web address."
+        );
+        assert!(refusal(&["session", "open", "file:///etc/passwd"])
+            .starts_with("Cannot open file:///etc/passwd."));
+        for line in [
+            &["session", "open", "example.org", "--under"][..],
+            &["session", "open", "--under", "example.org", "example.org"],
+        ] {
+            assert_eq!(
+                refusal(line),
+                "--under expects a page id, as canopy session --json prints them.",
+                "{line:?}"
+            );
+        }
+        assert_eq!(
+            refusal(&["session", "open", "example.org", "--text"]),
+            "canopy session open does not take --text. Use --help."
+        );
+        assert_eq!(
+            refusal(&["session", "tree", PAGE, "--under", PAGE]),
+            "canopy session tree does not take --under. Use --help."
+        );
+    }
+
+    #[test]
+    fn name_takes_a_tree_id_then_every_word_left_as_the_name() {
+        let named = |name: &str| Change::Name {
+            tree: tree(),
+            name: name.into(),
+        };
+        assert_eq!(
+            call(&["session", "name", PAGE, "Graceful", "shutdown"]).unwrap(),
+            change(named("Graceful shutdown"), false)
+        );
+        assert_eq!(
+            call(&[
+                "session",
+                "name",
+                PAGE,
+                "Graceful shutdown in Tokio",
+                "--json"
+            ])
+            .unwrap(),
+            change(named("Graceful shutdown in Tokio"), true)
+        );
+        assert_eq!(
+            call(&["session", "--json", "name", PAGE, ""]).unwrap(),
+            change(named(""), true)
+        );
+        for (line, name) in [
+            (
+                &["session", "name", PAGE, "--draft", "notes"][..],
+                "--draft notes",
+            ),
+            (&["session", "name", PAGE, "--text"], "--text"),
+            (
+                &["session", "name", PAGE, "--under the hood"],
+                "--under the hood",
+            ),
+            (
+                &["session", "name", PAGE, "Rust", "--", "async"],
+                "Rust -- async",
+            ),
+        ] {
+            assert_eq!(call(line).unwrap(), change(named(name), false), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn name_missing_its_tree_or_its_name_says_what_it_expects() {
+        assert_eq!(
+            refusal(&["session", "name"]),
+            "canopy session name expects a tree id."
+        );
+        assert!(refusal(&["session", "name", "example.org", "Docs"])
+            .starts_with("example.org is not a tree id."));
+        assert!(refusal(&["session", "name", "Docs", PAGE]).starts_with("Docs is not a tree id."));
+        for line in [
+            &["session", "name", PAGE][..],
+            &["session", "name", PAGE, "--json"],
+        ] {
+            assert_eq!(
+                refusal(line),
+                "canopy session name expects a name. Pass \"\" to go back to the automatic name.",
+                "{line:?}"
+            );
+        }
     }
 
     #[test]
@@ -666,9 +1017,42 @@ mod tests {
                 capture: Some(12),
             }),
             Ask::Look(Look::Tree { page: page() }),
+            Ask::Change(Change::Name {
+                tree: tree(),
+                name: "Graceful shutdown".into(),
+            }),
+            Ask::Change(Change::Name {
+                tree: tree(),
+                name: String::new(),
+            }),
+            Ask::Change(opened(
+                &["https://example.org/a", "http://b.example/"],
+                None,
+            )),
+            Ask::Change(opened(&["https://example.org/a"], Some(page()))),
         ] {
             assert_eq!(decode(encode(&ask)).unwrap().unwrap(), ask);
         }
+        assert_eq!(
+            decode(json!({ "query": "open", "urls": ["https://example.org/a"] }))
+                .unwrap()
+                .unwrap(),
+            Ask::Change(opened(&["https://example.org/a"], None))
+        );
+        assert_eq!(
+            encode(&Ask::Change(opened(
+                &["https://example.org/a"],
+                Some(page())
+            ))),
+            json!({ "query": "open", "urls": ["https://example.org/a"], "under": PAGE })
+        );
+        assert_eq!(
+            encode(&Ask::Change(Change::Name {
+                tree: tree(),
+                name: "Docs".into()
+            })),
+            json!({ "query": "name", "tree": PAGE, "name": "Docs" })
+        );
         assert_eq!(
             decode(json!({ "query": "read", "page": PAGE }))
                 .unwrap()
@@ -706,6 +1090,33 @@ mod tests {
                 "read",
             ),
             (json!({ "query": "search", "terms": ["a"] }), "search"),
+            (
+                json!({ "query": "name", "tree": "example.org", "name": "Docs" }),
+                "a tree id",
+            ),
+            (json!({ "query": "name", "tree": PAGE }), "name"),
+            (
+                json!({ "query": "name", "tree": PAGE, "name": "Docs", "force": true }),
+                "force",
+            ),
+            (json!({ "query": "open" }), "urls"),
+            (json!({ "query": "open", "urls": ["example"] }), "open"),
+            (
+                json!({ "query": "open", "urls": [], "under": "example.org" }),
+                "a page id",
+            ),
+            (
+                json!({ "query": "open", "urls": [], "activation": "token" }),
+                "activation",
+            ),
+            (
+                json!({ "query": "agent-writes", "on": true }),
+                "agent-writes",
+            ),
+            (
+                json!({ "query": "session", "agent_writes": true }),
+                "agent_writes",
+            ),
         ] {
             let error = decode(message.clone())
                 .expect("a message with a query is never a launch")
@@ -729,9 +1140,11 @@ mod tests {
     /// The window as the policy sees it: a real store in a temp folder, and the text each
     /// loaded page would give.
     struct FakeHost {
-        browser: Browser,
+        browser: RefCell<Browser>,
         navigation: Navigation,
         live: HashMap<VisitId, std::result::Result<String, String>>,
+        /// Settings → Let agents change trees.
+        writes: Cell<bool>,
         _folder: tempfile::TempDir,
     }
 
@@ -739,37 +1152,42 @@ mod tests {
         fn new() -> Self {
             let folder = tempfile::tempdir().unwrap();
             Self {
-                browser: Browser::open(&folder.path().join("forest.sqlite3")).unwrap(),
+                browser: RefCell::new(
+                    Browser::open(&folder.path().join("forest.sqlite3")).unwrap(),
+                ),
                 navigation: Navigation::default(),
                 live: HashMap::new(),
+                writes: Cell::new(false),
                 _folder: folder,
             }
         }
 
         /// Opens `path` and shows it, as the window does when a load commits.
         fn show(&mut self, path: &str, target: NavigationTarget) -> VisitId {
-            let url = self
-                .browser
+            let browser = self.browser.get_mut();
+            let url = browser
                 .navigate(&mut self.navigation, url(path), target)
                 .unwrap();
             let ticket = self.navigation.pending_ticket().unwrap();
             self.navigation.started(ticket);
-            assert!(self
-                .browser
+            assert!(browser
                 .commit_load(&mut self.navigation, ticket, url, Visibility::Selected)
                 .unwrap());
-            self.browser.snapshot().unwrap().current.unwrap()
+            browser.snapshot().unwrap().current.unwrap()
         }
 
         /// A link of `parent` opened in the background and not read yet.
         fn wait(&mut self, parent: VisitId, path: &str) -> VisitId {
             let source = SourceContext {
-                page_url: self.browser.visit(parent).unwrap().url,
+                page_url: self.browser.get_mut().visit(parent).unwrap().url,
                 citation_url: None,
                 link_text: String::new(),
                 excerpt: String::new(),
             };
-            self.browser.queue_link(parent, url(path), source).unwrap()
+            self.browser
+                .get_mut()
+                .queue_link(parent, url(path), source)
+                .unwrap()
         }
 
         /// Keeps `text` for the shown page, as Remember pages does. Gives the saved text's id.
@@ -783,30 +1201,44 @@ mod tests {
                 kind,
             };
             self.browser
+                .get_mut()
                 .capture_for_document(&self.navigation, &document, payload)
                 .unwrap()
                 .expect("saved")
         }
 
         fn ask(&self, look: Look) -> Result<Value> {
+            self.answer(Ask::Look(look))
+        }
+
+        fn change(&self, change: Change) -> Result<Value> {
+            self.answer(Ask::Change(change))
+        }
+
+        fn answer(&self, ask: Ask) -> Result<Value> {
             let answered = Rc::new(RefCell::new(None));
             let slot = answered.clone();
-            answer(Ask::Look(look), self, move |answer| {
+            answer(ask, self, move |answer| {
                 assert!(slot.replace(Some(answer)).is_none(), "answered twice");
             });
             let answer = answered.borrow_mut().take();
             answer.expect("answered")
         }
+
+        /// Every row a change could touch.
+        fn stored(&self) -> (crate::browser::Snapshot, Vec<crate::browser::TreeState>) {
+            let browser = self.browser.borrow();
+            (browser.snapshot().unwrap(), browser.tree_states().unwrap())
+        }
     }
 
     impl Host for FakeHost {
         fn look<T>(&self, read: impl FnOnce(&Browser, &Seen) -> Result<T>) -> Result<T> {
-            let forest = ForestProjection::from_snapshot(
-                self.browser.snapshot()?,
-                self.browser.tree_states()?,
-            )?;
+            let browser = self.browser.borrow();
+            let forest =
+                ForestProjection::from_snapshot(browser.snapshot()?, browser.tree_states()?)?;
             read(
-                &self.browser,
+                &browser,
                 &Seen {
                     forest: &forest,
                     live: &HashSet::new(),
@@ -818,7 +1250,7 @@ mod tests {
         }
 
         fn shown_text(&self, done: Box<dyn FnOnce(Result<String>)>) {
-            let shown = self.browser.snapshot().unwrap().current;
+            let shown = self.browser.borrow().snapshot().unwrap().current;
             done(match shown.and_then(|id| self.live.get(&id)) {
                 Some(text) => text.clone().map_err(|error| anyhow!(error)),
                 None => Err(anyhow!("No page is shown.")),
@@ -831,6 +1263,18 @@ mod tests {
                     .get(&page)
                     .map(|text| text.clone().map_err(|error| anyhow!(error))),
             )
+        }
+
+        fn writes_on(&self) -> bool {
+            self.writes.get()
+        }
+
+        fn plant(&self, under: Option<VisitId>, urls: &[Url]) -> Result<Vec<Planted>> {
+            self.browser.borrow_mut().plant(under, urls)
+        }
+
+        fn rename(&self, tree: TreeId, name: &str) -> Result<()> {
+            self.browser.borrow_mut().rename_tree(tree, name)
         }
     }
 
@@ -892,10 +1336,11 @@ mod tests {
         let child = host.show("child", NavigationTarget::ChildOf(root));
         let waiting = host.wait(child, "waiting");
         let dismissed = host.wait(child, "dismissed");
-        host.browser.dismiss(dismissed).unwrap();
-        host.browser.put_away_branches(&[closed]).unwrap();
-        host.browser.place_tree(TreeId(old), Move::History).unwrap();
-        host.browser
+        let browser = host.browser.get_mut();
+        browser.dismiss(dismissed).unwrap();
+        browser.put_away_branches(&[closed]).unwrap();
+        browser.place_tree(TreeId(old), Move::History).unwrap();
+        browser
             .place_tree(TreeId(kept), Move::Shelf(Slot::First))
             .unwrap();
         host.live
@@ -1256,9 +1701,8 @@ mod tests {
         let window = window();
         let stored = |host: &FakeHost| {
             (
-                host.browser.snapshot().unwrap(),
-                host.browser.tree_states().unwrap(),
-                host.browser.captures(window.old).unwrap(),
+                host.stored(),
+                host.browser.borrow().captures(window.old).unwrap(),
             )
         };
         let before = stored(&window.host);
@@ -1284,5 +1728,249 @@ mod tests {
             let _ = window.host.ask(look);
         }
         assert!(before == stored(&window.host));
+    }
+
+    fn named(tree: VisitId, name: &str) -> Change {
+        Change::Name {
+            tree: TreeId(tree),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn with_the_switch_off_every_change_is_refused_and_nothing_is_stored() {
+        let window = window();
+        let before = window.host.stored();
+        for change in [
+            named(window.root, "Research"),
+            named(window.old, ""),
+            named(window.child, "Not a tree"),
+            opened(&["https://example.org/tree"], None),
+            opened(&["https://example.org/source"], Some(window.child)),
+            opened(&["https://example.org/source"], Some(window.waiting)),
+            opened(&[], None),
+        ] {
+            let error = window.host.change(change).unwrap_err().to_string();
+            assert_eq!(
+                error,
+                "Changing trees from the command line is off. Turn it on in Canopy: \
+                 Settings → Let agents change trees."
+            );
+        }
+        let after = window.host.stored();
+        assert_eq!(
+            (after.0.visits.len(), after.1.len()),
+            (before.0.visits.len(), before.1.len())
+        );
+        assert!(before == after);
+        assert!(!window.host.writes_on());
+    }
+
+    #[test]
+    fn name_names_a_tree_wherever_it_is_kept_and_an_empty_name_goes_back() {
+        let window = window();
+        window.host.writes.set(true);
+        let shown = window.host.stored().0.current;
+        let answer = window
+            .host
+            .change(named(window.root, "  Graceful   shutdown "))
+            .unwrap();
+        assert_eq!(
+            answer,
+            json!({
+                "id": window.root.to_string(),
+                "name": "Graceful shutdown",
+                "place": "open",
+                "page_count": 6,
+                "waiting": 1,
+            })
+        );
+        assert_eq!(
+            render(
+                &Ask::Change(named(window.root, "Graceful shutdown")),
+                &answer
+            ),
+            format!(
+                "{}  Graceful shutdown (6 pages, 1 waiting) — open\n",
+                window.root
+            )
+        );
+        let old = window.host.change(named(window.old, "Kestrels")).unwrap();
+        assert_eq!(
+            (&old["name"], &old["place"], &old["page_count"]),
+            (&json!("Kestrels"), &json!("history"), &json!(1))
+        );
+        assert_eq!(
+            render(&Ask::Change(named(window.old, "Kestrels")), &old),
+            format!("{}  Kestrels (1 page) — history\n", window.old)
+        );
+        let back = window.host.change(named(window.root, "")).unwrap();
+        assert_eq!(back["name"], "example.org");
+        assert_eq!(
+            window.host.stored().0.current,
+            shown,
+            "the page on screen is the same"
+        );
+    }
+
+    #[test]
+    fn name_refuses_a_page_id_with_the_tree_id_to_pass() {
+        let window = window();
+        window.host.writes.set(true);
+        let before = window.host.stored();
+        assert_eq!(
+            window
+                .host
+                .change(named(window.waiting, "Docs"))
+                .unwrap_err()
+                .to_string(),
+            format!(
+                "{} is a page of the tree {}, so pass that tree id.",
+                window.waiting, window.root
+            )
+        );
+        assert_eq!(
+            window
+                .host
+                .change(named(page(), "Docs"))
+                .unwrap_err()
+                .to_string(),
+            format!("Canopy has no tree {PAGE}.")
+        );
+        assert!(before == window.host.stored());
+    }
+
+    #[test]
+    fn open_makes_each_address_a_tree_at_the_end_of_the_tabs_that_waits_unshown() {
+        let window = window();
+        window.host.writes.set(true);
+        let before = window.host.stored();
+        let ask = opened(
+            &["https://tokio.rs/topics/shutdown", "https://docs.rs/tokio"],
+            None,
+        );
+        let answer = window.host.change(ask.clone()).unwrap();
+        let roots = ids(&answer["pages"]);
+        assert_eq!(
+            answer,
+            json!({ "pages": [
+                { "id": roots[0], "tree": roots[0], "url": "https://tokio.rs/topics/shutdown", "new": true },
+                { "id": roots[1], "tree": roots[1], "url": "https://docs.rs/tokio", "new": true },
+            ] })
+        );
+        assert_eq!(
+            render(&Ask::Change(ask), &answer),
+            format!("{}\n{}\n", roots[0], roots[1])
+        );
+        let after = window.host.stored();
+        assert_eq!(after.0.current, before.0.current);
+        assert_eq!(after.0.visits.len(), before.0.visits.len() + 2);
+        let session = window.host.ask(Look::Session { text: false }).unwrap();
+        assert_eq!(session["shown"]["id"], window.child.to_string());
+        assert!(session["pending"].is_null());
+        let tabs = list(&session["tabs"]);
+        assert_eq!(
+            ids(&session["tabs"]),
+            [window.root.to_string(), roots[0].clone(), roots[1].clone()]
+        );
+        for tab in &tabs[1..] {
+            assert_eq!((&tab["shown"], &tab["waiting"]), (&json!(false), &json!(1)));
+            assert_eq!(tab["pages"][0]["marks"], json!(["waiting"]));
+        }
+        let first = roots[0].parse().unwrap();
+        assert_eq!(
+            read(&window.host, first).unwrap_err().to_string(),
+            "This page is kept for later and is not loaded now. It loads when the user opens it."
+        );
+        assert_eq!(tabs[1]["name"], "tokio.rs");
+    }
+
+    #[test]
+    fn open_under_a_page_makes_waiting_pages_and_opening_again_adds_nothing() {
+        let window = window();
+        window.host.writes.set(true);
+        let shown = window.host.stored().0.current;
+        let ask = opened(
+            &["https://example.org/a", "https://example.org/b"],
+            Some(window.child),
+        );
+        let answer = window.host.change(ask.clone()).unwrap();
+        let pages = ids(&answer["pages"]);
+        assert_eq!(
+            answer,
+            json!({ "pages": [
+                { "id": pages[0], "tree": window.root.to_string(), "url": "https://example.org/a", "new": true },
+                { "id": pages[1], "tree": window.root.to_string(), "url": "https://example.org/b", "new": true },
+            ] })
+        );
+        let tree = window.host.ask(Look::Tree { page: window.root }).unwrap();
+        assert_eq!(tree["waiting"], 3);
+        for page in list(&tree["pages"])
+            .iter()
+            .filter(|page| pages.contains(&page["id"].as_str().unwrap().to_owned()))
+        {
+            assert_eq!(page["parent"], window.child.to_string());
+            assert_eq!(page["marks"], json!(["waiting"]));
+        }
+        let stored = window.host.stored();
+        let again = window.host.change(ask.clone()).unwrap();
+        assert_eq!(ids(&again["pages"]), pages);
+        assert_eq!(
+            list(&again["pages"])
+                .iter()
+                .map(|page| &page["new"])
+                .collect::<Vec<_>>(),
+            [&json!(false), &json!(false)]
+        );
+        assert_eq!(
+            render(&Ask::Change(ask), &again),
+            format!("{}\n{}\n", pages[0], pages[1])
+        );
+        assert!(stored == window.host.stored());
+        assert_eq!(stored.0.current, shown);
+    }
+
+    #[test]
+    fn open_passes_on_the_sentence_that_refuses_a_page_or_an_address() {
+        let window = window();
+        window.host.writes.set(true);
+        let before = window.host.stored();
+        let refusal = |under: VisitId| {
+            window
+                .host
+                .change(opened(&["https://example.org/source"], Some(under)))
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(
+            refusal(window.waiting),
+            format!(
+                "Page {} is still waiting to be read, so open pages under its parent {}.",
+                window.waiting, window.child
+            )
+        );
+        assert!(refusal(window.under).contains("is in a closed branch"));
+        assert!(refusal(window.dismissed).contains("was dismissed"));
+        assert!(refusal(window.old).contains("is in a tree in History"));
+        assert_eq!(refusal(page()), format!("Canopy has no page {PAGE}."));
+        for under in [None, Some(window.child)] {
+            assert_eq!(
+                window
+                    .host
+                    .change(opened(
+                        &["https://example.org/valid", "file:///etc/passwd"],
+                        under
+                    ))
+                    .unwrap_err()
+                    .to_string(),
+                "Only HTTP and HTTPS addresses are supported."
+            );
+        }
+        assert!(before == window.host.stored());
+        let saved = window
+            .host
+            .change(opened(&["https://example.org/source"], Some(window.kept)))
+            .unwrap();
+        assert_eq!(saved["pages"][0]["tree"], window.kept.to_string());
     }
 }

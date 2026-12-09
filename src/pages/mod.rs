@@ -3082,6 +3082,22 @@ impl Pages {
             self.go(Go::Visit(last))
         }
     }
+    /// Puts `urls` in the forest for a command, as new trees or waiting under `under`. No
+    /// page is shown, selected or focused, and the window is not raised.
+    pub fn plant(
+        &self,
+        under: Option<VisitId>,
+        urls: &[Url],
+    ) -> Result<Vec<crate::browser::Planted>> {
+        let planted = self.browser.borrow_mut().plant(under, urls)?;
+        for page in planted.iter().filter(|page| page.new) {
+            // Loads only a waiting page of an open tree, so a new tree's first page stays
+            // unloaded until the owner arrives there.
+            self.queue_background(page.id);
+        }
+        self.receive(PageEvent::Changed);
+        Ok(planted)
+    }
     pub fn reload(&self) -> Result<()> {
         self.reload_for(None)
     }

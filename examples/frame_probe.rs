@@ -135,6 +135,7 @@ fn main() -> Result<()> {
             reading: None,
             pending: None,
             capture_enabled: false,
+            agent_writes: false,
             blocking: Default::default(),
             trees_help: true,
             theme: ThemeMode::Light,

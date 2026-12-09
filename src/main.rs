@@ -2,7 +2,6 @@ use std::{ffi::OsString, os::fd::AsRawFd, path::PathBuf};
 
 use anyhow::{bail, Context, Result};
 use canopy::{
-    address::Destination,
     agent::{self, Call},
     instance::{self, Launch, Request},
     shortcuts::default_help_shortcuts,
@@ -25,6 +24,8 @@ Usage: canopy [--data-dir PATH] [ADDRESS...]
        canopy [--data-dir PATH] session search WORDS... [--json]
        canopy [--data-dir PATH] session read PAGE [--capture ID] [--json]
        canopy [--data-dir PATH] session tree PAGE [--json]
+       canopy [--data-dir PATH] session open ADDRESS... [--under PAGE] [--json]
+       canopy [--data-dir PATH] session name TREE NAME... [--json]
 
 Each ADDRESS opens as a new tree, and the last one is shown. When Canopy is already
 open on the same data directory, the addresses open in that window instead.
@@ -44,6 +45,15 @@ text saved when it was read. --capture picks one saved text by the id search pri
 session tree lists every page of the tree PAGE is in, whether that tree is open, saved
 for later or in History. PAGE is a page id, as session --json prints them. None of
 them loads, opens or changes anything.
+
+session open and session name change trees. They work only while Settings → Let agents
+change trees is on. session open makes each ADDRESS a new tree at the end of the tabs,
+kept for later and not loaded until you select it. With --under, each ADDRESS waits
+under PAGE instead, as a middle-clicked link does, and loads in the background. It
+prints the id of each page and never changes the page on screen. session name gives the
+tree TREE the name NAME, and \"\" goes back to the automatic name. TREE is the id of a
+tree's first page. NAME cannot hold the words --json, -h, --help, --data-dir,
+--secret-store or --device-name, which stay options wherever they stand.
 
 --login-helper chooses where saved logins are kept, from the next start of Canopy.
 NAME is a password manager's helper, a program called canopy-login-NAME next to
@@ -174,13 +184,7 @@ fn launch_command(args: Vec<OsString>) -> Result<Command> {
             Some(option) if option.starts_with('-') => {
                 bail!("Unknown option: {option}. Use --help.")
             }
-            Some(address) => match canopy::address::destination(address) {
-                Ok(Destination::Address(url)) => urls.push(url),
-                Ok(Destination::Search(_)) => {
-                    bail!("Cannot open {address}. It is not a web address.")
-                }
-                Err(error) => bail!("Cannot open {address}. {error}"),
-            },
+            Some(address) => urls.push(canopy::address::from_command_line(address)?),
             None => bail!(
                 "Cannot open {}. It is not a web address.",
                 arg.to_string_lossy()
@@ -447,10 +451,82 @@ mod tests {
                 json: false,
             })
         );
+        let named = parse(&["session", "name", page, "Tokio", "--data-dir", "/d", "docs"]).unwrap();
+        assert_eq!(named.data_dir, Some(PathBuf::from("/d")));
+        assert_eq!(
+            named.command,
+            Command::Ask(Call {
+                ask: agent::Ask::Change(agent::Change::Name {
+                    tree: page.parse().unwrap(),
+                    name: "Tokio docs".into(),
+                }),
+                json: false,
+            })
+        );
+        let opened = parse(&[
+            "session",
+            "open",
+            "example.org",
+            "--under",
+            page,
+            "--data-dir",
+            "/d",
+        ])
+        .unwrap();
+        assert_eq!(opened.data_dir, Some(PathBuf::from("/d")));
+        assert_eq!(
+            opened.command,
+            Command::Ask(Call {
+                ask: agent::Ask::Change(agent::Change::Open {
+                    urls: vec![Url::parse("https://example.org/").unwrap()],
+                    under: Some(page.parse().unwrap()),
+                }),
+                json: false,
+            })
+        );
         assert!(command(&["--json"]).is_err(), "--json belongs to session");
         assert!(command(&["session", "example.org"]).is_err());
         assert!(command(&["example.org", "session"]).is_err());
         assert!(command(&["session", "--import-chrome"]).is_err());
+    }
+
+    #[test]
+    fn a_tree_name_holds_every_word_but_the_options_of_the_line() {
+        let page = "01M9BJ4F6CCFTXK0HH2Z7Z942V";
+        let named = |words: &[&str]| {
+            let line = [&["session", "name", page][..], words].concat();
+            parse(&line).unwrap()
+        };
+        let name = |invocation: &Invocation| match &invocation.command {
+            Command::Ask(Call {
+                ask: agent::Ask::Change(agent::Change::Name { name, .. }),
+                json,
+            }) => (name.clone(), *json),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            name(&named(&["--draft", "-x", "--", "notes"])),
+            ("--draft -x -- notes".into(), false)
+        );
+        assert_eq!(
+            name(&named(&["Rust", "--json", "async"])),
+            ("Rust async".into(), true)
+        );
+        for help in ["-h", "--help"] {
+            assert_eq!(named(&["Rust", help, "async"]).command, Command::Help);
+        }
+        let moved = named(&["Rust", "--data-dir", "/d", "async"]);
+        assert_eq!(name(&moved), ("Rust async".into(), false));
+        assert_eq!(moved.data_dir, Some(PathBuf::from("/d")));
+        #[cfg(feature = "sync")]
+        {
+            let device = named(&["Rust", "--device-name", "Laptop", "async"]);
+            assert_eq!(name(&device), ("Rust async".into(), false));
+            assert_eq!(device.device_name.as_deref(), Some("Laptop"));
+            let store = named(&["Rust", "--secret-store", "file", "async"]);
+            assert_eq!(name(&store), ("Rust async".into(), false));
+            assert!(store.secret_store.is_some());
+        }
     }
 
     #[test]

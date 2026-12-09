@@ -43,6 +43,7 @@ pub struct Ui {
     /// The desktop's light or dark preference, which `Theme: System` follows.
     desktop: Rc<appearance::Desktop>,
     canopy_layout: canopy_layout::Setting,
+    agent_writes: agent::Switch,
     mail_popup: mail_popup::Setting,
     column: RefCell<WindowColumn>,
     layout: Cell<WindowLayout>,
@@ -180,6 +181,7 @@ impl Ui {
                 mail,
                 desktop,
                 canopy_layout: canopy_layout::Setting::load(data_dir),
+                agent_writes: agent::Switch::load(data_dir),
                 mail_popup: mail_popup::Setting::load(data_dir),
                 window,
                 pages,
@@ -593,6 +595,7 @@ impl Ui {
                 playing: self.pages.playing_visits(),
                 forest,
                 capture_enabled: browser.capture_enabled()?,
+                agent_writes: self.agent_writes.on(),
                 blocking: self.pages.blocking_view(),
                 trees_help: browser.trees_help()?,
                 theme: browser.theme_mode()?,
@@ -1215,6 +1218,11 @@ impl ChromeHost for Ui {
             }
             ChromeIntent::SetCaptureEnabled(enabled) => {
                 let result = self.pages.set_capture_enabled(enabled);
+                self.schedule_refresh();
+                result
+            }
+            ChromeIntent::SetAgentWrites(on) => {
+                let result = self.agent_writes.set(on);
                 self.schedule_refresh();
                 result
             }
