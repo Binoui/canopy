@@ -1,6 +1,7 @@
 mod agent;
 mod appearance;
 mod canopy_layout;
+mod clipboard;
 mod column;
 mod logins;
 mod mail_popup;
@@ -9,7 +10,6 @@ use std::{
     cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
-    sync::Arc,
 };
 
 use anyhow::Result;
@@ -25,15 +25,17 @@ use crate::{
         PaletteSeed, Toast,
     },
     forest::ForestProjection,
-    logins::{autofill::SaveWatch, Login, LoginProvider, Logins, SavedLogin},
+    logins::DeletedLogin,
     pages::{DownloadEvent, FindAction, FindTarget, Go, PageEvent, Pages},
     shortcuts::{is_modifier_key, EditorKey, EditorUpdate, KeyCombo, Shortcut, ShortcutSettings},
     window_layout::{LayoutStamp, Size, WindowLayout},
 };
 
 pub use crate::window_layout::ColumnRest;
+pub use clipboard::SecretClipboard;
 pub use column::ColumnIntent;
 use column::{ColumnFocus, NativeColumnEvent, WindowColumn};
+pub use logins::{LoginBar, LoginDriver, LoginSources};
 
 pub struct Ui {
     pub window: gtk::Window,
@@ -59,22 +61,13 @@ pub struct Ui {
     draining_cookies: Cell<bool>,
     cookies_pending: Cell<bool>,
     data_dir: PathBuf,
-    vault: Option<Arc<Logins>>,
-    /// Where saved logins are kept. `None` when the vault could not be opened.
-    logins: RefCell<Option<Rc<dyn LoginProvider>>>,
-    /// The page on screen that shows sign-in fields, and the number of the lookup made
-    /// for it, so an answer that arrives for an earlier page is dropped.
-    login_page: RefCell<Option<Url>>,
-    lookups: Cell<u64>,
-    /// The provider asked to be unlocked before it answers for this page.
-    logins_locked: Cell<bool>,
-    /// The accounts offered for the page on screen, and the number of that offer.
-    offered: RefCell<(u64, Vec<SavedLogin>)>,
-    /// The login the user last sent to a page, until the page shows whether it was accepted.
-    save_watch: RefCell<SaveWatch>,
-    /// The login offered for saving, and the number of that offer.
-    saving: RefCell<Option<(u64, Login)>>,
-    save_offers: Cell<u64>,
+    login_sources: Rc<LoginSources>,
+    login_driver: Rc<LoginDriver>,
+    clipboard: SecretClipboard,
+    passwords_open: Cell<bool>,
+    passwords_query: RefCell<String>,
+    deleted_login: RefCell<Option<(u64, DeletedLogin)>>,
+    deleted_token: Cell<u64>,
 }
 
 impl Ui {
@@ -168,10 +161,13 @@ impl Ui {
         inbox.prepare()?;
         let cookie_monitor = gio::File::for_path(inbox.directory())
             .monitor_directory(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>)?;
-        let (logins, logins_problem) = logins::provider(data_dir, vault.clone());
+        let (login_sources, logins_problem) = LoginSources::from_vault(data_dir, vault);
+        let login_sources = Rc::new(login_sources);
         let ui = Rc::new_cyclic(|me: &Weak<Ui>| {
             let host: Weak<dyn ChromeHost> = me.clone();
             chrome.attach(host);
+            let bar: Weak<dyn LoginBar> = me.clone();
+            let login_driver = LoginDriver::new(login_sources.clone(), bar);
             let mail = crate::mail::MailWatch::start(pages.clone(), mail_origin, {
                 let me = me.clone();
                 move |signed_out| {
@@ -210,21 +206,24 @@ impl Ui {
                 draining_cookies: Cell::new(false),
                 cookies_pending: Cell::new(false),
                 data_dir: data_dir.to_owned(),
-                vault,
-                logins: RefCell::new(logins),
-                login_page: RefCell::new(None),
-                lookups: Cell::new(0),
-                logins_locked: Cell::new(false),
-                offered: RefCell::default(),
-                save_watch: RefCell::default(),
-                saving: RefCell::new(None),
-                save_offers: Cell::new(0),
+                login_sources,
+                login_driver,
+                clipboard: SecretClipboard::new(),
+                passwords_open: Cell::new(false),
+                passwords_query: RefCell::new(String::new()),
+                deleted_login: RefCell::new(None),
+                deleted_token: Cell::new(0),
             }
         });
         let mail = Rc::downgrade(&ui.mail);
+        let weak_destroy = Rc::downgrade(&ui);
         ui.window.connect_destroy(move |_| {
             if let Some(mail) = mail.upgrade() {
                 mail.stop();
+            }
+            if let Some(ui) = weak_destroy.upgrade() {
+                ui.clipboard.clear_if_owned();
+                ui.deleted_login.borrow_mut().take();
             }
         });
         let weak = Rc::downgrade(&ui);
@@ -1246,7 +1245,8 @@ impl ChromeHost for Ui {
             ChromeIntent::OpenFile(id) => ui.open_file(id, false),
             ChromeIntent::OpenFileFolder(id) => ui.open_file(id, true),
             ChromeIntent::FillLogin { offer, index } => ui.fill_login(offer, index),
-            ChromeIntent::AnswerSave { offer, save } => ui.answer_save(offer, save),
+            ChromeIntent::AnswerSave { offer, answer } => ui.answer_save(offer, answer),
+            ChromeIntent::Passwords(intent) => ui.handle_passwords(intent),
             ChromeIntent::SetPasswordProvider(choice) => ui.choose_password_provider(choice),
             ChromeIntent::UnlockLogins => {
                 ui.unlock_logins();

@@ -378,3 +378,9 @@ name = "bookmark_manage_smoke"
 path = "tests/bookmark_manage_smoke.rs"
 harness = false
 required-features = ["gui-smoke"]
+
+[[test]]
+name = "passwords_ui_smoke"
+path = "tests/passwords_ui_smoke.rs"
+harness = false
+required-features = ["gui-smoke"]

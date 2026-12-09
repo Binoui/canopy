@@ -521,11 +521,73 @@ body[data-find] #search-pill :is(span, kbd) { display: none; }
   .shortcut-editor-keys { justify-content: flex-start; }
 }
 
+/* ---------- passwords ---------- */
+#passwords-modal { position: absolute; inset: 0; z-index: 36; }
+.passwords-box { max-height: calc(var(--window-height, 800px) - 32px); gap: 10px; }
+.passwords-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.passwords-head h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.passwords-head-actions { display: flex; align-items: center; gap: 6px; }
+.passwords-head-actions .action { min-height: 28px; }
+.passwords-box .action.primary { background: var(--green-soft); color: var(--green-ink); border-color: transparent; font-weight: 600; }
+.passwords-notice, .passwords-banner {
+  padding: 8px 10px; border-radius: 8px; background: var(--tile); border: 1px solid var(--border);
+  font-size: 12px; color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.passwords-banner-actions { display: flex; gap: 6px; }
+.passwords-form {
+  display: flex; flex-direction: column; gap: 8px; padding: 10px 12px;
+  border-radius: 9px; background: var(--tile); border: 1px solid var(--border);
+}
+.passwords-form-head { font-size: 13px; }
+.passwords-form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.passwords-field { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); }
+.passwords-field .menu-input { margin: 0; width: 100%; background: var(--bg); min-height: 30px; }
+.passwords-secret-input { display: flex; gap: 5px; align-items: center; }
+.passwords-secret-input .menu-input { flex: 1; min-width: 0; }
+.passwords-form-error { font-size: 12px; color: var(--red, #d65c5c); }
+.passwords-form-actions { display: flex; justify-content: flex-end; gap: 6px; }
+#passwords-search { margin: 0; width: 100%; flex: none; background: var(--tile); min-height: 32px; }
+#passwords-search:focus-visible { outline: none; }
+.passwords-scroll { flex: 1; min-height: 0; overflow: auto; padding: 0 2px; scrollbar-width: thin; }
+.passwords-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 10px; border-radius: 8px;
+}
+.passwords-row:hover, .passwords-row:focus-within { background: var(--hover); }
+.passwords-row + .passwords-row { border-top: 1px solid var(--border); }
+.passwords-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.passwords-site-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.passwords-site { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.passwords-badge {
+  font-size: 10.5px; padding: 1px 6px; border-radius: 999px;
+  background: var(--tile); border: 1px solid var(--border); color: var(--muted); flex: none;
+}
+.passwords-user { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.passwords-revealed {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+  padding: 2px 6px; border-radius: 5px; background: var(--tile); border: 1px solid var(--border);
+  color: var(--text); width: fit-content; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  user-select: text;
+}
+.passwords-actions { display: flex; align-items: center; gap: 5px; flex: none; }
+.passwords-actions .action { min-height: 26px; font-size: 11.5px; }
+.passwords-never { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
+.passwords-never .menu-heading { padding-left: 4px; }
+.passwords-never-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 6px 10px; border-radius: 8px; font-size: 12.5px;
+}
+.passwords-never-row:hover { background: var(--hover); }
+@media (max-width: 640px) {
+  .passwords-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .passwords-row { flex-direction: column; align-items: flex-start; }
+}
+
 /* ---------- toast ---------- */
 #toast, #error-toast {
   position: absolute; left: 50%; top: calc(var(--header) + 9px); transform: translateX(-50%); width: max-content; max-width: min(560px, calc(100% - 40px));
   padding: 8px 14px; border-radius: 10px; background: var(--text); color: var(--bg); font-size: 12.5px;
-  box-shadow: 0 6px 20px var(--shadow); pointer-events: none; transition: opacity .2s; z-index: 10;
+  box-shadow: 0 6px 20px var(--shadow); pointer-events: none; transition: opacity .2s; z-index: 40;
 }
 #error-toast { background: var(--danger); color: #fff; overflow-wrap: anywhere; }
 .error-view #error-toast { display: flow-root; position: static; transform: none; margin: 16px; }
@@ -571,7 +633,7 @@ body[data-find] #search-pill :is(span, kbd) { display: none; }
 
 .node-menu-title { display: flex; align-items: center; gap: 9px; padding: 9px 12px; border-bottom: 1px solid var(--border); font-weight: 600; max-width: 280px; }
 .node-menu-title span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#toast.settled, #toast.deleted, #toast.bookmark-removed { top: calc(var(--window-height) - 18px); transform: translate(-50%, -100%); }
+#toast.settled, #toast.deleted, #toast.bookmark-removed, #toast.login-removed { top: calc(var(--window-height) - 18px); transform: translate(-50%, -100%); }
 #palette-input:focus-visible { outline: none; }
 
 :where(#tabs) .tab:focus-visible { outline-offset: -4px; }
