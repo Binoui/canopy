@@ -1,0 +1,25 @@
+pkgbase = canopy-browser
+	pkgdesc = A personal browser where browsing forms trees
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://canopy.binoui.dev
+	arch = x86_64
+	license = MIT
+	license = OFL-1.1
+	makedepends = cargo
+	makedepends = pkgconf
+	depends = gtk3
+	depends = webkit2gtk-4.1
+	depends = libsoup3
+	depends = sqlite
+	depends = bubblewrap
+	depends = xdg-dbus-proxy
+	optdepends = bitwarden-cli: sign in with Bitwarden via canopy-login-bitwarden
+	optdepends = python: run the Bitwarden login helper
+	provides = canopy-browser
+	conflicts = canopy-browser-bin
+	conflicts = canopy-bin
+	source = canopy-browser-0.1.0.tar.gz::https://github.com/Binoui/canopy/archive/refs/tags/v0.1.0.tar.gz
+	sha256sums = SKIP
+
+pkgname = canopy-browser

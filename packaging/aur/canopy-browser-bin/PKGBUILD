@@ -1,0 +1,31 @@
+# Maintainer: Benjamin Houx <benjamin@binoui.dev>
+pkgname=canopy-browser-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='A personal browser where browsing forms trees (prebuilt binary)'
+arch=('x86_64')
+url='https://canopy.binoui.dev'
+license=('MIT' 'OFL-1.1')
+depends=('gtk3' 'webkit2gtk-4.1' 'libsoup3' 'sqlite' 'bubblewrap' 'xdg-dbus-proxy')
+optdepends=(
+  'bitwarden-cli: sign in with Bitwarden via canopy-login-bitwarden'
+  'python: run the Bitwarden login helper'
+)
+provides=('canopy-browser')
+conflicts=('canopy-browser' 'canopy-bin')
+source=("https://github.com/Binoui/canopy/releases/download/v${pkgver}/canopy-v${pkgver}-linux-${CARCH}.tar.gz")
+# Run updpkgsums after tagging v0.1.0 to replace SKIP with the release checksum.
+sha256sums=('SKIP')
+
+package() {
+  cd "canopy-v${pkgver}-linux-${CARCH}"
+  install -Dm755 canopy "${pkgdir}/usr/bin/canopy"
+  install -Dm755 canopy-login-bitwarden "${pkgdir}/usr/bin/canopy-login-bitwarden"
+  install -Dm644 canopy.desktop "${pkgdir}/usr/share/applications/canopy.desktop"
+  install -Dm644 canopy.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/canopy.svg"
+  for size in 16 22 24 32; do
+    install -Dm644 canopy-small.svg "${pkgdir}/usr/share/icons/hicolor/${size}x${size}/apps/canopy.svg"
+  done
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 Inter-LICENSE.txt "${pkgdir}/usr/share/licenses/${pkgname}/Inter-LICENSE.txt"
+}
