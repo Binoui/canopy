@@ -7,7 +7,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -305,7 +304,7 @@ internal fun SiteIcon(pictures: MapPictures, site: String, size: Dp, modifier: M
         val shape = RoundedCornerShape(6.dp)
         val iconFrame = modifier.size(size).clip(shape)
         val darkIcon = remember(icon) { icon.hasDarkForeground() }
-        val backing = if (isSystemInDarkTheme() && darkIcon) {
+        val backing = if (Appearance.siteIconNeedsLightBacking(LocalCanopyDarkTheme.current, darkIcon)) {
             iconFrame.background(Color.White).padding(2.dp)
         } else iconFrame
         Image(icon.asImageBitmap(), null, backing)

@@ -36,7 +36,7 @@ Choose **Settings → Column** to change how it rests. Canopy remembers your cho
 
 When space is tight, old branches fold first. A folded row opens its last-viewed page. Click its **+N** to see every page in the branch. Click **N earlier pages** to unfold the older part of your path. These folds stay open while the window is open.
 
-The Bookmarks band shows up to sixteen top-level tiles, with folder chips to the right of its heading. Overflow tiles and chips open lists. Right-click a tile or list row to remove its bookmark.
+The Bookmarks band on the new-tree page shows up to twelve bookmark cards, with **Show all** when more exist. When you use folders, tabs appear for **All**, **Unfiled**, and each folder. Click **+ Add** to add a bookmark with its address, title, and optional folder. Click a card's edit button, right-click it for **Edit bookmark…**, or click the bookmark button on a bookmarked page to change its title, address, or folder. Click a card's **×** or right-click to remove it, with **Undo** in the toast. Select a folder tab or right-click it to rename the folder or delete the folder and all bookmarks inside it, also with **Undo**. Drag a bookmark card to reorder it, or drop it onto a folder tab or **Unfiled** to move it.
 
 The tab row has one Tab stop. **Left** and **Right** move between visible tabs, and **Home** and **End** move to the ends. **Tab** from the current tab reaches **Later** and **Saved text**. **F6** from the strip returns to the page.
 
@@ -200,11 +200,19 @@ The keyring may ask you to unlock it the first time a login is filled. Sign-up a
 
 ### Save a login
 
-When you sign in or sign up with a login the vault does not hold, the key button names the destination once the site has let you in, for example **Save to Canopy vault?** or **Save to Bitwarden?**. For a saved account with a different password, it offers to update the password in that provider. Click the button and confirm the destination to keep the login, or **Not now** to let it go. Nothing is saved until you choose. An offer you do not answer goes away after five minutes.
+When you sign in or sign up with a login the vault does not hold, the key button names the destination once the site has let you in, for example **Save to Canopy vault?** or **Save to Bitwarden?**. For a saved account with a different password, it offers to update the password in that provider. Click the button and confirm the destination to keep the login, choose **Never for this site** to stop Canopy from asking on that origin, or choose **Not now** to let it go. Nothing is saved until you choose. An offer you do not answer goes away after five minutes.
 
 Canopy waits for the page to stop asking for a password before it offers. If the site sends you back to its sign-in page, or nothing happens for a minute, there is no offer. A site that keeps its sign-in form on screen after letting you in gets no offer either.
 
-With **Canopy vault** selected, a login you save stays in the encrypted vault on this computer, next to the ones brought in from Chrome, and replaces the imported copy of the same account. Importing from Chrome again does not bring the old password back. There is no list of saved logins to edit or delete yet, and no way to tell Canopy never to ask for a site.
+With **Canopy vault** selected, a login you save stays in the encrypted vault on this computer, next to the ones brought in from Chrome, and replaces the imported copy of the same account. Importing from Chrome again does not bring the old password back.
+
+### Manage saved logins
+
+Open **Settings → Passwords → Manage passwords…** to view and edit logins in the Canopy vault. Search by site or username, add a new login with **Add login**, or edit an existing login's site, username, or password.
+
+Each row lets you reveal the password, copy it to the clipboard, edit it, or delete it. Copied passwords clear from the clipboard automatically after 30 seconds. Deleting a login offers **Undo** in the toast.
+
+Origins where you chose **Never for this site** appear under **Never saved**, where you can remove any origin to re-enable save offers. Click **Export CSV…** and confirm to save all Canopy vault passwords as an unencrypted plaintext CSV file.
 
 ### Keep logins in your password manager
 
@@ -249,7 +257,7 @@ Any answer can instead be `{"locked": true}` or `{"error": "why"}`. `state` is t
 
 ## Sign in through a popup
 
-Buttons such as **Continue with Google** open a small window above Canopy. The site's address is shown at the top of the window, so check it before you type a password. The window closes by itself when the site is done, or press **Ctrl+W** to close it. Popup windows are not saved in your trees, and the vault does not fill logins in them yet.
+Buttons such as **Continue with Google** open a small window above Canopy. The site's address is shown at the top of the window, so check it before you type a password. When your vault or helper holds a login for the popup's site, the bar at the top offers to unlock or fill it. After you sign in with a new or changed password, the popup offers to save or update the login, or lets you pick **Never for this site** or **Not now**. The window closes by itself when the site is done, or press **Ctrl+W** to close it. Popup windows are not saved in your trees.
 
 A site that opens a window without giving it a size gets a waiting page instead, after the current page, like a link opened with a middle click.
 
@@ -292,6 +300,18 @@ xdg-settings set default-web-browser canopy.desktop
 `xdg-settings get default-web-browser` shows the current choice. Links clicked in other apps then open in Canopy.
 
 The running window holds a lock on `instance.lock` in its data folder and listens on `instance.sock` next to it. The system releases the lock when Canopy quits or crashes, so a crash never blocks the next start. If the window cannot open the addresses, the second launch prints the reason and exits with an error.
+
+## Sync across devices
+
+Sync is off by default and connects Linux and Android through a self-hosted `canopy-sync-server`. Canopy encrypts your trees, bookmarks, and Canopy vault logins on your device before upload, so the server stores only encrypted items and account metadata. Saved page text stays on the device where you read it.
+
+1. Open **Settings → Sync**.
+2. Choose **Sign up** to create an account or **Sign in** to connect an existing one.
+3. Enter your sync server URL, email, password, and invite code if your server requires one.
+
+If your system keyring is unavailable or the account password was reset, **Settings → Sync** asks for your password to unlock sync. While signed in, use **Sync now** to run a sync immediately, view active and signed-out devices under **Devices**, or click **Sign out** to disconnect this device while keeping your local trees.
+
+Trees open on your other devices appear in Canopy under their device name. Click **Continue here** to move a tree to this device, or open a waiting page from that tree directly.
 
 ## Let agents see what is open
 

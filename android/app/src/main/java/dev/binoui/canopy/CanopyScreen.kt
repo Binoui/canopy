@@ -42,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -53,6 +54,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -116,6 +118,15 @@ private val DarkColors = darkColorScheme(
     surfaceContainerLow = Color(0xFF1E2520),
     surfaceContainerHigh = Color(0xFF29352D),
 )
+
+internal val LocalCanopyDarkTheme = staticCompositionLocalOf { false }
+
+@Composable
+private fun CanopyTheme(darkTheme: Boolean, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalCanopyDarkTheme provides darkTheme) {
+        MaterialTheme(colorScheme = if (darkTheme) DarkColors else LightColors, content = content)
+    }
+}
 
 private sealed interface ChromeSheet {
     data class Address(val url: String, val newTreeOnly: Boolean = false) : ChromeSheet
@@ -290,7 +301,7 @@ internal fun CanopyScreen(
         if (persistedTheme != null) applyTheme(persistedTheme, isDark)
     }
 
-    MaterialTheme(colorScheme = if (isDark) DarkColors else LightColors) {
+    CanopyTheme(darkTheme = isDark) {
         val typography = MaterialTheme.typography
         val chipHeight = with(LocalDensity.current) {
             maxOf(48.dp, typography.titleSmall.lineHeight.toDp() + typography.bodySmall.lineHeight.toDp() + 8.dp)

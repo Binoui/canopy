@@ -82,7 +82,7 @@ The strip under the tree tabs shows Previous, Current, Next, and pages marked fo
 A tree is also a place to keep things. Links you open with a middle click wait in the tree until you read them. Files you download hang as leaves on the page they came from. The text of the pages you read is saved, so a few remembered words find the page again, along with the comment that linked to it.
 
 > [!NOTE]
-> **Prototype.** Canopy is a personal browser in active development and runs on Linux only. It has no extensions, no list of all downloads, no editor for saved logins, and resuming a page does not restore its forms. The [guide](docs/guide.md) says plainly what each feature does not do yet.
+> **Prototype.** Canopy is a personal browser in active development for Linux, with an [Android companion](docs/android.md) and optional self-hosted [sync](docs/guide.md#sync-across-devices). It has no extensions, no list of all downloads, and restarting does not restore open forms. The [guide](docs/guide.md) says plainly what each feature does not do yet.
 
 ## A look inside
 
@@ -179,6 +179,7 @@ Each heading links to its part of the [guide](docs/guide.md).
 ### [A new-tree page that knows your habits](docs/guide.md#find-your-way-around)
 
 - **Ctrl+T** opens the **New tree** tab with pinned trees, bookmarks and up to three suggestions from your own history, each with the reason it is there.
+- Add, edit, and remove bookmarks, organize them into folders, rename or delete folders, and drag bookmarks to reorder or move them between folders.
 - Keep a suggestion as a bookmark or a pinned tree, or dismiss it for good.
 - Until Canopy has history of its own, your busiest Chrome sites fill in.
 
@@ -202,9 +203,16 @@ Each heading links to its part of the [guide](docs/guide.md).
 ### [Logins, yours or your password manager's](docs/guide.md#sign-in-with-a-saved-login)
 
 - By default, saved logins live in an encrypted Canopy vault whose key stays in your system keyring.
-- Nothing is filled until you ask, with the key button or **Ctrl+Shift+L**, and only on the exact site the login was saved for.
-- Once a site lets you in, Canopy offers to save the login and names the vault that will receive it.
+- Nothing is filled until you ask, with the key button or **Ctrl+Shift+L**, and only on the exact site the login was saved for. Sign-in popups support filling and saving too.
+- Once a site lets you in, Canopy offers to save the login and names the vault that will receive it, or lets you pick **Never for this site**.
+- Open **Settings → Passwords → Manage passwords…** to search, add, edit, reveal, copy, or delete saved logins, manage the never-save list, or export the vault as CSV.
 - Open **Settings → Passwords** to see the active vault or choose Bitwarden for your next session. Bitwarden uses its `bw` tool. A [helper for another manager](docs/guide.md#write-a-helper) is a small program that answers three questions in JSON.
+
+### [Sync across devices](docs/guide.md#sync-across-devices)
+
+- Optional end-to-end encrypted sync connects Linux and Android through a self-hosted `canopy-sync-server`.
+- Trees, bookmarks, and Canopy vault logins sync while the server stores only encrypted items. Saved page text stays on the device where you read it.
+- Trees open on your other devices appear in Canopy so you can continue reading from any device.
 
 ### [Coming from Chrome](docs/guide.md#bring-your-chrome-history)
 
@@ -258,10 +266,11 @@ These are the defaults. Change most of them in **Settings → Keyboard shortcuts
 
 ### Arch Linux
 
-Install `canopy-browser` from the AUR to build from source, or install `canopy-browser-bin` for a prebuilt binary once published:
+Both `canopy-browser` (build from source) and `canopy-browser-bin` (prebuilt binary) are available on the AUR once published:
 
 ```sh
 yay -S canopy-browser
+yay -S canopy-browser-bin
 ```
 
 ### Prebuilt downloads
