@@ -87,15 +87,17 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - uses: taiki-e/install-action@cargo-ndk
+      - uses: taiki-e/install-action@cargo-binstall
 
-      - uses: android-actions/setup-android@v3
+      - name: Install cargo-ndk
+        run: cargo binstall --no-confirm cargo-ndk
 
       - name: Install Android SDK components
         run: |
           set -euo pipefail
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-36" "build-tools;36.1.0" "ndk;29.0.14206865"
+          sdkmanager="$(command -v sdkmanager || find "${ANDROID_HOME}/cmdline-tools" -name sdkmanager -type f | head -n 1)"
+          yes | "${sdkmanager}" --licenses >/dev/null || true
+          "${sdkmanager}" "platforms;android-36" "build-tools;36.1.0" "ndk;29.0.14206865"
           echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/29.0.14206865" >> "${GITHUB_ENV}"
 
       - uses: gradle/actions/setup-gradle@v4
