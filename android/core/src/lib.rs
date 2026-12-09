@@ -105,6 +105,12 @@ pub fn decide(url: String, main_frame: bool) -> Decision {
     views::decide(&url, main_frame).into()
 }
 
+/// Decides from memory alone how to handle a popup window on the main thread.
+#[uniffi::export]
+pub fn plan_popup(opener: PopupOpener, first: PopupFirst) -> PopupPlan {
+    views::plan_popup(opener.into(), first.into()).into()
+}
+
 #[uniffi::export]
 pub fn site_initial(site: String) -> String {
     canopy::naming::site_initial(&site)
@@ -215,6 +221,9 @@ pub enum BrowserInput {
         text: String,
         scope: AddressScope,
     },
+    Incoming {
+        url: String,
+    },
     Retry {
         view: ViewKey,
         url: String,
@@ -273,7 +282,7 @@ pub enum BrowserInput {
         issue: u64,
         accepted: bool,
     },
-    PopupTarget {
+    PageAsked {
         from: DocumentKey,
         url: String,
     },
@@ -409,6 +418,7 @@ pub enum ChromeEffect {
     Undoable { undo: Undo },
     Actions { sheet: ActionSheet },
     Reading { page: PageId },
+    EnterPage,
     LaterRefused,
     ShowIslands,
 }
@@ -485,6 +495,28 @@ pub enum Decision {
     Refuse,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum PopupOpener {
+    Script,
+    Link { href: Option<String> },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum PopupFirst {
+    NotYet,
+    TimedOut,
+    Address { url: String },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum PopupPlan {
+    Child,
+    Overlay,
+    Outside,
+    Wait,
+    Refuse,
+}
+
 fn input_error(what: &str, value: &str) -> BrowserError {
     BrowserError::Input(format!("Not a valid {what}: {value:?}"))
 }
@@ -546,6 +578,11 @@ impl BrowserInput {
                 text,
                 scope: scope.into(),
             },
+            Self::Incoming { url } => {
+                let url = canopy::address::web_url(&url)
+                    .map_err(|error| BrowserError::Input(error.to_string()))?;
+                views::Input::Incoming(url)
+            }
             Self::Retry { view, url } => {
                 let Some(url) = web(&url) else {
                     return Ok(None);
@@ -618,12 +655,12 @@ impl BrowserInput {
                 issue,
                 accepted,
             },
-            Self::PopupTarget { from, url } => {
+            Self::PageAsked { from, url } => {
                 let from = from.parse()?;
                 let Some(url) = web(&url) else {
                     return Ok(None);
                 };
-                views::Input::PopupTarget { from, url }
+                views::Input::PageAsked { from, url }
             }
             Self::ViewLost { view } => views::Input::ViewLost(view.into()),
             Self::ViewAct { view, act } => views::Input::ViewAct {
@@ -994,6 +1031,7 @@ impl From<views::ChromeEffect> for ChromeEffect {
                 sheet: sheet.into(),
             },
             views::ChromeEffect::Reading(page) => Self::Reading { page: page.into() },
+            views::ChromeEffect::EnterPage => Self::EnterPage,
             views::ChromeEffect::LaterRefused => Self::LaterRefused,
             views::ChromeEffect::ShowIslands => Self::ShowIslands,
         }
@@ -1121,6 +1159,37 @@ impl From<views::Decision> for Decision {
             views::Decision::Proceed => Self::Proceed,
             views::Decision::Outside => Self::Outside,
             views::Decision::Refuse => Self::Refuse,
+        }
+    }
+}
+
+impl From<PopupOpener> for views::PopupOpener {
+    fn from(opener: PopupOpener) -> Self {
+        match opener {
+            PopupOpener::Script => Self::Script,
+            PopupOpener::Link { href } => Self::Link { href },
+        }
+    }
+}
+
+impl From<PopupFirst> for views::PopupFirst {
+    fn from(first: PopupFirst) -> Self {
+        match first {
+            PopupFirst::NotYet => Self::NotYet,
+            PopupFirst::TimedOut => Self::TimedOut,
+            PopupFirst::Address { url } => Self::Address(url),
+        }
+    }
+}
+
+impl From<views::PopupPlan> for PopupPlan {
+    fn from(plan: views::PopupPlan) -> Self {
+        match plan {
+            views::PopupPlan::Child => Self::Child,
+            views::PopupPlan::Overlay => Self::Overlay,
+            views::PopupPlan::Outside => Self::Outside,
+            views::PopupPlan::Wait => Self::Wait,
+            views::PopupPlan::Refuse => Self::Refuse,
         }
     }
 }
@@ -1791,6 +1860,157 @@ mod tests {
         let reopened = MobileBrowser::open(dir.path().to_string_lossy().into_owned()).unwrap();
         let resumed = reopened.send(BrowserInput::Resume).unwrap().frame.unwrap();
         assert_eq!(resumed.theme, ThemeMode::Light);
+    }
+
+    #[test]
+    fn incoming_links_and_page_asked_cross_the_door() {
+        let dir = tempfile::tempdir().unwrap();
+        let browser = MobileBrowser::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        browser.send(BrowserInput::Resume).unwrap();
+
+        for rejected in [
+            "not a url",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "mailto:hello@example.org",
+        ] {
+            let err = browser.send(BrowserInput::Incoming {
+                url: rejected.into(),
+            });
+            assert!(
+                matches!(err, Err(BrowserError::Input(_))),
+                "incoming must reject {rejected:?}: {err:?}"
+            );
+        }
+
+        let external = "https://example.org/from-outside".to_owned();
+        let incoming = browser
+            .send(BrowserInput::Incoming {
+                url: external.clone(),
+            })
+            .unwrap();
+        assert_eq!(incoming.chrome, [ChromeEffect::EnterPage]);
+        let [EngineEffect::Mount { view }, EngineEffect::Issue { id, operation, .. }, EngineEffect::Show { .. }] =
+            &incoming.engine[..]
+        else {
+            panic!("expected mount, issue, show: {:?}", incoming.engine);
+        };
+        assert_eq!(
+            operation,
+            &Operation::LoadUrl {
+                url: external.clone()
+            }
+        );
+        let (view, issue) = (*view, *id);
+
+        let mut frame = None;
+        for input in [
+            BrowserInput::Issued {
+                view,
+                issue,
+                accepted: true,
+            },
+            observe(
+                view,
+                Observation::Started {
+                    url: external.clone(),
+                },
+            ),
+            observe(
+                view,
+                Observation::HistoryChanged {
+                    url: external.clone(),
+                    history: EngineHistory {
+                        entries: vec![external.clone()],
+                        index: 0,
+                    },
+                },
+            ),
+        ] {
+            frame = browser.send(input).unwrap().frame.or(frame);
+        }
+        let doc = frame.unwrap().showing.unwrap().document.unwrap();
+
+        let child_url = "https://example.org/child".to_owned();
+        let asked = browser
+            .send(BrowserInput::PageAsked {
+                from: doc.clone(),
+                url: child_url.clone(),
+            })
+            .unwrap();
+        assert!(matches!(
+            asked.engine.as_slice(),
+            [EngineEffect::Issue {
+                view: issued_view,
+                operation: Operation::LoadUrl { url },
+                ..
+            }] if *issued_view == view && url == &child_url
+        ));
+
+        let invalid_url = browser
+            .send(BrowserInput::PageAsked {
+                from: doc,
+                url: "not a url".into(),
+            })
+            .unwrap();
+        assert_eq!(invalid_url, Update::default());
+    }
+
+    #[test]
+    fn plan_popup_crosses_the_door() {
+        assert_eq!(
+            plan_popup(PopupOpener::Script, PopupFirst::NotYet),
+            PopupPlan::Overlay
+        );
+        assert_eq!(
+            plan_popup(
+                PopupOpener::Link {
+                    href: Some("https://example.org/a".into()),
+                },
+                PopupFirst::NotYet,
+            ),
+            PopupPlan::Wait
+        );
+        assert_eq!(
+            plan_popup(
+                PopupOpener::Link {
+                    href: Some("https://example.org/a".into()),
+                },
+                PopupFirst::Address {
+                    url: "https://example.org/a#top".into(),
+                },
+            ),
+            PopupPlan::Child
+        );
+        assert_eq!(
+            plan_popup(
+                PopupOpener::Link {
+                    href: Some("https://example.org/a".into()),
+                },
+                PopupFirst::Address {
+                    url: "https://oauth.example.net/authorize".into(),
+                },
+            ),
+            PopupPlan::Overlay
+        );
+        assert_eq!(
+            plan_popup(
+                PopupOpener::Link { href: None },
+                PopupFirst::Address {
+                    url: "mailto:hello@example.org".into(),
+                },
+            ),
+            PopupPlan::Outside
+        );
+        assert_eq!(
+            plan_popup(
+                PopupOpener::Link { href: None },
+                PopupFirst::Address {
+                    url: "file:///etc/passwd".into(),
+                },
+            ),
+            PopupPlan::Refuse
+        );
     }
 }
 

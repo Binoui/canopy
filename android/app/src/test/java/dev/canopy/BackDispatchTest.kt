@@ -211,4 +211,47 @@ class BackDispatchTest {
             ),
         )
     }
+
+    @Test
+    fun backNavigatesOrClosesPopupAfterSheetAndBeforeFindOrPage() {
+        assertEquals(
+            BackAction.DismissSheet,
+            decideBack(
+                sheetOpen = true,
+                moving = false,
+                level = ZoomLevel.Page,
+                forestTab = ForestTab.Open,
+                hasShowing = true,
+                libraryFromStart = false,
+                findOpen = true,
+                popup = PopupBack.History,
+            ),
+        )
+        assertEquals(
+            BackAction.PopupBack,
+            decideBack(
+                sheetOpen = false,
+                moving = true,
+                level = ZoomLevel.Page,
+                forestTab = ForestTab.Open,
+                hasShowing = true,
+                libraryFromStart = false,
+                findOpen = true,
+                popup = PopupBack.History,
+            ),
+        )
+        assertEquals(
+            BackAction.ClosePopup,
+            decideBack(
+                sheetOpen = false,
+                moving = false,
+                level = ZoomLevel.Page,
+                forestTab = ForestTab.Open,
+                hasShowing = true,
+                libraryFromStart = false,
+                findOpen = true,
+                popup = PopupBack.Close,
+            ),
+        )
+    }
 }

@@ -148,12 +148,13 @@ internal class BrowserController(application: Application) {
         }
     }
 
-    fun attach(container: FrameLayout, fullscreen: FullscreenVideo): Long {
+    fun attach(container: FrameLayout, popups: FrameLayout, fullscreen: FullscreenVideo): Long {
         detach(attachment)
         val owner = ++attachment
         currentEngine.value = EngineChrome()
         host = WebViewHost(
             container = container,
+            popupsLayer = popups,
             pictures = pictures,
             fullscreen = fullscreen,
             onChrome = { chrome ->
@@ -200,6 +201,16 @@ internal class BrowserController(application: Application) {
 
     fun back() {
         host?.back()
+    }
+
+    fun popupBack(): Boolean = host?.popupBack() == true
+
+    fun closePopup() {
+        host?.closePopup()
+    }
+
+    fun retryPopup() {
+        host?.retryPopup()
     }
 
     fun openFind() {

@@ -697,3 +697,126 @@ fn refused_certificate_enters_unreached_keeps_reason_and_dismisses_back_to_page_
         assert_eq!(phone.showing().address, Some(url(A)));
     }
 }
+
+#[test]
+fn incoming_plants_new_tree_emits_enter_page_and_rejects_non_web_urls_on_both_paths() {
+    for mut phone in both_paths() {
+        let first = open_first_page(&mut phone, A);
+        let page_a = phone.id(A);
+
+        let update = phone.send(Input::Incoming(url(B)));
+        let [EngineEffect::Mount(second), EngineEffect::Issue {
+            view,
+            operation: Operation::LoadUrl(load_url),
+            ..
+        }, EngineEffect::Show(shown)] = &update.engine[..]
+        else {
+            panic!("expected mount, issue, show: {:?}", update.engine);
+        };
+        assert_ne!(*second, first);
+        assert_eq!((*view, load_url, *shown), (*second, &url(B), *second));
+        assert_eq!(update.chrome, [ChromeEffect::EnterPage]);
+
+        phone.ack();
+        commit_page(&mut phone, *second, B, 2, 102);
+
+        let trees = phone.views.trees().unwrap();
+        assert_eq!(trees.len(), 2, "incoming link plants a separate tree");
+        assert_eq!(phone.showing().page.as_ref().unwrap().url, url(B));
+        assert_ne!(phone.showing().page.as_ref().unwrap().id, page_a);
+
+        for rejected in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "mailto:hello@example.org",
+            "about:blank",
+        ] {
+            let err = phone
+                .views
+                .send(Input::Incoming(Url::parse(rejected).unwrap()))
+                .unwrap_err();
+            assert!(
+                matches!(err, Error::Input(_)),
+                "incoming must reject non-web url {rejected}: {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn address_emits_enter_page_only_after_valid_parse_on_both_paths() {
+    for mut phone in both_paths() {
+        let new_tree = phone.send(Input::Address {
+            text: A.into(),
+            scope: AddressScope::NewTree,
+        });
+        assert_eq!(new_tree.chrome, [ChromeEffect::EnterPage]);
+        let view = phone.ack()[0].0;
+        commit_page(&mut phone, view, A, 1, 101);
+
+        let child = phone.send(Input::Address {
+            text: B.into(),
+            scope: AddressScope::ThisTree,
+        });
+        assert_eq!(child.chrome, [ChromeEffect::EnterPage]);
+        phone.ack();
+        commit_page(&mut phone, view, B, 2, 102);
+
+        let invalid = phone.views.send(Input::Address {
+            text: "javascript:alert(1)".into(),
+            scope: AddressScope::ThisTree,
+        });
+        assert!(matches!(invalid, Err(Error::Input(_))));
+    }
+}
+
+#[test]
+fn page_asked_follows_child_for_active_document_and_ignores_stale_or_hidden_views_on_both_paths() {
+    for mut phone in both_paths() {
+        open_first_page(&mut phone, A);
+        let first_doc = phone.showing().document.expect("active document on first view");
+
+        let second = phone.type_address(B, AddressScope::NewTree);
+        commit_page(&mut phone, second, B, 2, 102);
+        let second_doc = phone.showing().document.expect("active document on second view");
+
+        let from_hidden = phone.send(Input::PageAsked {
+            from: first_doc,
+            url: url(C),
+        });
+        assert!(
+            from_hidden.engine.is_empty(),
+            "hidden view must not trigger PageAsked: {:?}",
+            from_hidden.engine
+        );
+        assert_eq!(phone.showing().view, second);
+
+        let asked = phone.send(Input::PageAsked {
+            from: second_doc,
+            url: url(C),
+        });
+        assert_eq!(issue_of(&asked), (second, Operation::LoadUrl(url(C))));
+        phone.ack();
+        commit_page(&mut phone, second, C, 3, 103);
+
+        let stale = phone.send(Input::PageAsked {
+            from: second_doc,
+            url: url("https://example.org/stale"),
+        });
+        assert!(
+            stale.engine.is_empty(),
+            "stale generation must not trigger PageAsked: {:?}",
+            stale.engine
+        );
+        assert_eq!(phone.showing().page.as_ref().unwrap().url, url(C));
+
+        let page_b = phone.id(B);
+        let page_c = phone.id(C);
+        let forest = phone.views.forest().unwrap();
+        assert_eq!(
+            forest.visit(page_c).unwrap().parent,
+            Some(page_b),
+            "PageAsked commits as a child of the active page"
+        );
+    }
+}
