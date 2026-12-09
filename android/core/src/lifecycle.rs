@@ -27,6 +27,7 @@ pub enum PageAct {
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
 pub enum TreeAct {
+    ContinueHere,
     Tidy,
     Shelve,
     Settle,
@@ -130,6 +131,7 @@ pub struct LibraryRow {
     pub waiting: u32,
     pub sites: String,
     pub when: String,
+    pub open_on: Option<String>,
     pub hit: Option<PageBadge>,
 }
 
@@ -203,6 +205,7 @@ impl From<views::PageAct> for PageAct {
 impl From<TreeAct> for views::TreeAct {
     fn from(act: TreeAct) -> Self {
         match act {
+            TreeAct::ContinueHere => Self::ContinueHere,
             TreeAct::Tidy => Self::Tidy,
             TreeAct::Shelve => Self::Shelve,
             TreeAct::Settle => Self::Settle,
@@ -215,6 +218,7 @@ impl From<TreeAct> for views::TreeAct {
 impl From<views::TreeAct> for TreeAct {
     fn from(act: views::TreeAct) -> Self {
         match act {
+            views::TreeAct::ContinueHere => Self::ContinueHere,
             views::TreeAct::Tidy => Self::Tidy,
             views::TreeAct::Shelve => Self::Shelve,
             views::TreeAct::Settle => Self::Settle,
@@ -374,6 +378,7 @@ impl From<views::LibraryRow> for LibraryRow {
             waiting,
             sites,
             when,
+            open_on,
             hit,
         }: views::LibraryRow,
     ) -> Self {
@@ -383,6 +388,7 @@ impl From<views::LibraryRow> for LibraryRow {
             waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
             sites,
             when,
+            open_on,
             hit: hit.map(Into::into),
         }
     }

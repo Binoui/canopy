@@ -16,9 +16,11 @@ use url::Url;
 mod discovery;
 mod lifecycle;
 mod maps;
+mod sync;
 
 pub use discovery::*;
 pub use lifecycle::*;
+pub use sync::*;
 
 uniffi::setup_scaffolding!();
 
@@ -251,6 +253,9 @@ pub enum BrowserInput {
     OpenTree {
         tree: TreeId,
         page: Option<PageId>,
+    },
+    ContinueTree {
+        tree: TreeId,
     },
     PageAct {
         page: PageId,
@@ -641,6 +646,7 @@ impl BrowserInput {
                 tree: tree.parse()?,
                 page: page.map(PageId::parse).transpose()?,
             },
+            Self::ContinueTree { tree } => views::Input::ContinueTree(tree.parse()?),
             Self::PageAct { page, act } => views::Input::PageAct {
                 page: page.parse()?,
                 act: act.into(),

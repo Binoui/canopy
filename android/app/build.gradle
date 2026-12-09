@@ -43,6 +43,7 @@ def nativeOutput = layout.buildDirectory.dir('generated/uniffi')
 def buildCore = tasks.register('buildCanopyCore', BuildCanopyCore) {
     buildScript.set(rootProject.layout.projectDirectory.file('build-core.sh'))
     inputs.files new File(canopyRoot, 'Cargo.toml'), new File(canopyRoot, 'Cargo.lock')
+    inputs.dir new File(canopyRoot, 'crates')
     inputs.dir new File(canopyRoot, 'src')
     inputs.dir rootProject.file('core')
     inputs.property 'ndkPath', providers.environmentVariable('ANDROID_NDK_HOME').orElse('')

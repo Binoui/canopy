@@ -2,7 +2,8 @@ use canopy::views;
 use url::Url;
 
 use super::{
-    input_error, AddressScope, BrowserError, MobileBrowser, PageId, TreeBadge, TreeId,
+    input_error, AddressScope, BrowserError, ElsewhereGroup, MobileBrowser, PageId, TreeBadge,
+    TreeId,
 };
 
 #[uniffi::export]
@@ -100,6 +101,7 @@ pub struct ShelfCard {
     pub waiting: u32,
     pub sites: String,
     pub when: String,
+    pub open_on: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
@@ -154,6 +156,7 @@ pub struct SuggestionCard {
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
 pub struct StartScreenData {
     pub shelf: Vec<ShelfCard>,
+    pub elsewhere: Vec<ElsewhereGroup>,
     pub bookmarks: Vec<BookmarkRow>,
     pub suggestions: Vec<SuggestionCard>,
 }
@@ -354,6 +357,7 @@ impl From<views::ShelfCard> for ShelfCard {
             waiting,
             sites,
             when,
+            open_on,
         }: views::ShelfCard,
     ) -> Self {
         Self {
@@ -362,6 +366,7 @@ impl From<views::ShelfCard> for ShelfCard {
             waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
             sites,
             when,
+            open_on,
         }
     }
 }
@@ -466,12 +471,14 @@ impl From<views::Start> for StartScreenData {
     fn from(
         views::Start {
             shelf,
+            elsewhere,
             bookmarks,
             suggestions,
         }: views::Start,
     ) -> Self {
         Self {
             shelf: shelf.into_iter().map(Into::into).collect(),
+            elsewhere: elsewhere.into_iter().map(Into::into).collect(),
             bookmarks: bookmarks.into_iter().map(Into::into).collect(),
             suggestions: suggestions.into_iter().map(Into::into).collect(),
         }
