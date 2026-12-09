@@ -254,4 +254,21 @@ class BackDispatchTest {
             ),
         )
     }
+
+    @Test
+    fun backDismissesSavedTextSheetBeforePopupFindOrPage() {
+        assertEquals(
+            BackAction.DismissSheet,
+            decideBack(
+                sheetOpen = true,
+                moving = false,
+                level = ZoomLevel.Page,
+                forestTab = ForestTab.Open,
+                hasShowing = true,
+                libraryFromStart = false,
+                findOpen = true,
+                popup = PopupBack.Close,
+            ),
+        )
+    }
 }

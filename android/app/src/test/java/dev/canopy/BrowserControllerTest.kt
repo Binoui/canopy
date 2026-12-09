@@ -7,9 +7,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.canopy_android.AddressScope
 import uniffi.canopy_android.BrowserInput
+import uniffi.canopy_android.CaptureTicket
+import uniffi.canopy_android.DocumentKey
+import uniffi.canopy_android.PageId
+import uniffi.canopy_android.ViewKey
 
 class BrowserControllerTest {
     @Test
@@ -45,5 +51,82 @@ class BrowserControllerTest {
         } finally {
             worker.cancel()
         }
+    }
+
+    @Test
+    fun replayLineRedactsPrivateCapturePayloads() {
+        val doc = DocumentKey(ViewKey(3uL), PageId("01ARZ3NDEKTSV4RRFFQ69G5FAV"), 7uL)
+        val secretBody = "CONFIDENTIAL_MEDICAL_RECORD_42"
+        val secretTitle = "Private Patient Portal"
+        val secretCitation = "https://portal.example/records#secret-9"
+        val payload = """{"document_url":"https://portal.example/records","title":"$secretTitle","text":"$secretBody","citation_url":"$secretCitation","blocked":false}"""
+
+        val capturedLine = BrowserInput.Captured(
+            ticket = CaptureTicket(doc, "https://portal.example/records", 19uL),
+            rawJson = payload,
+        ).replayLine()
+        assertFalse(capturedLine.contains(secretBody))
+        assertFalse(capturedLine.contains(secretTitle))
+        assertFalse(capturedLine.contains(secretCitation))
+        assertTrue(capturedLine.contains("serial=19"))
+        assertTrue(capturedLine.contains("bytes=${payload.length}"))
+
+        val selectionLine = BrowserInput.RememberSelection(
+            document = doc,
+            rawJson = payload,
+        ).replayLine()
+        assertFalse(selectionLine.contains(secretBody))
+        assertFalse(selectionLine.contains(secretTitle))
+        assertFalse(selectionLine.contains(secretCitation))
+        assertTrue(selectionLine.contains("bytes=${payload.length}"))
+    }
+
+    @Test
+    fun captureDeliveryGuardRejectsStaleEpochDeadSlotOrMismatchedUrl() {
+        assertTrue(
+            shouldDeliverCapture(
+                alive = true,
+                startEpoch = 4L,
+                currentEpoch = 4L,
+                expectedUrl = "https://example.org/post",
+                currentUrl = "https://example.org/post",
+            ),
+        )
+        assertFalse(
+            shouldDeliverCapture(
+                alive = false,
+                startEpoch = 4L,
+                currentEpoch = 4L,
+                expectedUrl = "https://example.org/post",
+                currentUrl = "https://example.org/post",
+            ),
+        )
+        assertFalse(
+            shouldDeliverCapture(
+                alive = true,
+                startEpoch = 4L,
+                currentEpoch = 5L,
+                expectedUrl = "https://example.org/post",
+                currentUrl = "https://example.org/post",
+            ),
+        )
+        assertFalse(
+            shouldDeliverCapture(
+                alive = true,
+                startEpoch = 4L,
+                currentEpoch = 4L,
+                expectedUrl = "https://example.org/post",
+                currentUrl = "https://example.org/other",
+            ),
+        )
+        assertFalse(
+            shouldDeliverCapture(
+                alive = true,
+                startEpoch = 4L,
+                currentEpoch = 4L,
+                expectedUrl = null,
+                currentUrl = null,
+            ),
+        )
     }
 }

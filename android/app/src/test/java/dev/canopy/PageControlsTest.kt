@@ -6,11 +6,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.canopy_android.CaptureId
+import uniffi.canopy_android.CaptureKind
 import uniffi.canopy_android.CertificateProblem
 import uniffi.canopy_android.DocumentKey
 import uniffi.canopy_android.Failure
 import uniffi.canopy_android.FailureReason
+import uniffi.canopy_android.PageBadge
 import uniffi.canopy_android.PageId
+import uniffi.canopy_android.SavedCaptureSummary
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
 import uniffi.canopy_android.ThemeMode
@@ -129,10 +133,44 @@ class PageControlsTest {
             forward = null,
             desktop = false,
             siteBlocking = true,
+            hasSavedText = false,
         )
         assertEquals(doc to true, siteBlockingControl(base))
         assertEquals(doc to false, siteBlockingControl(base.copy(siteBlocking = false)))
         assertNull(siteBlockingControl(base.copy(siteBlocking = null)))
         assertNull(siteBlockingControl(base.copy(document = null)))
+    }
+
+    @Test
+    fun savedTextPageRequiresBothPageAndHasSavedText() {
+        val view = ViewKey(1uL)
+        val pageId = PageId("01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        val badge = PageBadge(pageId, "Example", "https://example.org/", "example.org")
+        val base = Showing(
+            view = view,
+            document = DocumentKey(view, pageId, 1uL),
+            page = badge,
+            address = "https://example.org/",
+            tree = null,
+            status = Status.Ready,
+            next = null,
+            bookmarked = false,
+            forward = null,
+            desktop = false,
+            siteBlocking = true,
+            hasSavedText = true,
+        )
+        assertEquals(pageId, savedTextPage(base))
+        assertNull(savedTextPage(base.copy(hasSavedText = false)))
+        assertNull(savedTextPage(base.copy(page = null)))
+
+        assertEquals(
+            "Today at 10:15",
+            savedCaptureChipLabel(SavedCaptureSummary(CaptureId(1L), CaptureKind.PAGE, "Today at 10:15", 1L)),
+        )
+        assertEquals(
+            "Selection · Today at 10:20",
+            savedCaptureChipLabel(SavedCaptureSummary(CaptureId(2L), CaptureKind.SELECTION, "Today at 10:20", 2L)),
+        )
     }
 }

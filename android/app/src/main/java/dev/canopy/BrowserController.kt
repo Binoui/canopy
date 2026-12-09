@@ -25,6 +25,7 @@ import uniffi.canopy_android.BlocklistRefresh
 import uniffi.canopy_android.BookmarksList
 import uniffi.canopy_android.BrowserException
 import uniffi.canopy_android.BrowserInput
+import uniffi.canopy_android.CaptureId
 import uniffi.canopy_android.ChromeEffect
 import uniffi.canopy_android.ElsewhereGroup
 import uniffi.canopy_android.FlowMap
@@ -38,6 +39,7 @@ import uniffi.canopy_android.Omnibox
 import uniffi.canopy_android.OmniboxPick
 import uniffi.canopy_android.OmniboxQuery
 import uniffi.canopy_android.PageId
+import uniffi.canopy_android.SavedTextView
 import uniffi.canopy_android.StartScreenData
 import uniffi.canopy_android.SyncRequest
 import uniffi.canopy_android.SyncState
@@ -101,6 +103,7 @@ internal sealed interface Panel {
     data object Trees : Panel
     data class Library(val query: LibraryQuery) : Panel
     data object Queue : Panel
+    data class SavedText(val page: PageId, val capture: CaptureId?) : Panel
 }
 
 internal sealed interface PanelData {
@@ -109,6 +112,7 @@ internal sealed interface PanelData {
     data class Trees(val trees: List<TreeCard>, val elsewhere: List<ElsewhereGroup> = emptyList()) : PanelData
     data class Library(val library: uniffi.canopy_android.LibraryList) : PanelData
     data class Queue(val queue: uniffi.canopy_android.Queue?) : PanelData
+    data class SavedText(val page: PageId, val requested: CaptureId?, val view: SavedTextView?) : PanelData
 }
 
 @MainThread
@@ -265,6 +269,11 @@ internal class BrowserController(application: Application) {
                                         Panel.Trees -> PanelData.Trees(store.trees(), store.elsewhere())
                                         is Panel.Library -> PanelData.Library(store.library(request.query))
                                         Panel.Queue -> PanelData.Queue(store.queue())
+                                        is Panel.SavedText -> PanelData.SavedText(
+                                            page = request.page,
+                                            requested = request.capture,
+                                            view = store.savedText(request.page, request.capture),
+                                        )
                                     }
                                 }
                                 if (owner == attachment && message.generation == panelGeneration) {
@@ -475,6 +484,10 @@ internal class BrowserController(application: Application) {
 
     fun capturePage(): Bitmap? = host?.capture()
 
+    fun captureSelectionNow() {
+        host?.captureSelectionNow()
+    }
+
     fun whenPageDrawn(ready: () -> Unit) {
         host?.whenPageDrawn(ready)
     }
@@ -529,6 +542,14 @@ internal class BrowserController(application: Application) {
     private companion object {
         const val DRIVER_TAG = "CanopyDriver"
     }
+}
+
+internal fun BrowserInput.replayLine(): String = when (this) {
+    is BrowserInput.Captured ->
+        "Captured(document=${ticket.document}, serial=${ticket.serial}, bytes=${rawJson.length})"
+    is BrowserInput.RememberSelection ->
+        "RememberSelection(document=$document, bytes=${rawJson.length})"
+    else -> toString().replace("\r", "\\r").replace("\n", "\\n")
 }
 
 private fun Any.replayLine(): String = toString().replace("\r", "\\r").replace("\n", "\\n")

@@ -77,6 +77,7 @@ import uniffi.canopy_android.ActionSheet
 import uniffi.canopy_android.AddressScope
 import uniffi.canopy_android.BlockingState
 import uniffi.canopy_android.BrowserInput
+import uniffi.canopy_android.CaptureId
 import uniffi.canopy_android.ChromeEffect
 import uniffi.canopy_android.ImageOffer
 import uniffi.canopy_android.LibraryPlace
@@ -128,6 +129,7 @@ private sealed interface ChromeSheet {
     data object PageMenu : ChromeSheet
     data object Settings : ChromeSheet
     data object Sync : ChromeSheet
+    data class SavedText(val page: PageId, val capture: CaptureId?) : ChromeSheet
 }
 
 internal enum class PopupBack {
@@ -217,6 +219,7 @@ internal fun CanopyScreen(
     val moving = scene != null
 
     val activePanel: Panel? = when {
+        sheet is ChromeSheet.SavedText -> (sheet as ChromeSheet.SavedText).let { Panel.SavedText(it.page, it.capture) }
         sheet is ChromeSheet.Queue -> Panel.Queue
         sheet is ChromeSheet.Bookmarks -> Panel.Bookmarks(bookmarksQuery)
         level == ZoomLevel.Islands && forestTab == ForestTab.Open && list -> Panel.Trees
@@ -438,6 +441,15 @@ internal fun CanopyScreen(
                                 launch { snackbar.showSnackbar("The page changed. Link wasn’t saved.") }
                             }
                             ChromeEffect.ShowIslands -> showIslands.value()
+                            is ChromeEffect.SavedText -> {
+                                if (motion.scene == null) {
+                                    sheet = ChromeSheet.SavedText(effect.page, effect.capture)
+                                }
+                            }
+                            is ChromeEffect.Notice -> {
+                                snackbar.currentSnackbarData?.dismiss()
+                                launch { snackbar.showSnackbar(effect.message) }
+                            }
                         }
                     }
                 }
@@ -962,6 +974,8 @@ internal fun CanopyScreen(
                                 browser.send(BrowserInput.SetSiteBlocking(document, on))
                             },
                             onFind = { browser.openFind() },
+                            onRememberSelection = { browser.captureSelectionNow() },
+                            onReadSavedText = { pageId -> sheet = ChromeSheet.SavedText(pageId, null) },
                             onCopy = { url ->
                                 context.getSystemService(ClipboardManager::class.java)
                                     ?.setPrimaryClip(ClipData.newPlainText("Link", url))
@@ -984,13 +998,37 @@ internal fun CanopyScreen(
                     ChromeSheet.Settings -> SettingsSheet(
                         theme = themeMode,
                         blocking = frame?.blocking ?: BlockingState(on = true, detail = null),
+                        captureEnabled = frame?.captureEnabled ?: true,
                         syncStatus = syncStatus,
                         dismiss = dismiss,
                         onTheme = { mode -> browser.send(BrowserInput.Theme(mode)) },
                         onBlocking = { on -> browser.send(BrowserInput.SetBlocking(on)) },
+                        onCaptureEnabled = { enabled -> browser.send(BrowserInput.SetCaptureEnabled(enabled)) },
                         onSync = { sheet = ChromeSheet.Sync },
                         onPasswords = { sheet = ChromeSheet.Passwords },
                     )
+                    is ChromeSheet.SavedText -> {
+                        val savedPanel = (panel as? PanelData.SavedText)?.takeIf {
+                            it.page == openSheet.page && it.requested == openSheet.capture
+                        }
+                        SavedTextSheet(
+                            view = savedPanel?.view,
+                            loading = savedPanel == null,
+                            dismiss = dismiss,
+                            onSelectCapture = { captureId ->
+                                sheet = ChromeSheet.SavedText(openSheet.page, captureId)
+                            },
+                            onCopy = { text ->
+                                context.getSystemService(ClipboardManager::class.java)
+                                    ?.setPrimaryClip(ClipData.newPlainText("Saved text", text))
+                                snackbar.currentSnackbarData?.dismiss()
+                                scope.launch { snackbar.showSnackbar("Saved text copied") }
+                            },
+                            onOpenLive = { captureId ->
+                                browser.send(BrowserInput.OpenSavedLive(captureId))
+                            },
+                        )
+                    }
                     ChromeSheet.Sync -> SyncSheet(
                         status = syncStatus,
                         server = syncServer,
