@@ -149,6 +149,7 @@ pub(crate) fn load_snapshot(conn: &Connection) -> Result<LedgerSnapshot> {
             (Entity::Device(d), Field::Device, Value::Meta(m)) => {
                 snap.devices.insert(d, m);
             }
+            (Entity::Sealed(_), Field::Sealed, Value::Sealed(_)) => {}
             (e, f, v) => {
                 bail!("Mismatched entity/field/value in ledger: {e:?} {f:?} {v:?}")
             }

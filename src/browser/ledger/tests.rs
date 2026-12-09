@@ -1147,17 +1147,18 @@ fn binding_checks_and_device_directory_and_plain_decode() {
     assert!(Incoming::decode_plain(dev1, snap.seq + 1, true, &snap.body).is_err());
     assert!(Incoming::decode_plain(dev1, snap.seq, false, &snap.body).is_err());
 
+    let future_reader = OUR_READER_VERSION + 1;
     let future_body = serde_json::json!({
         "format": 99,
-        "min_reader": 2,
+        "min_reader": future_reader,
         "device": dev1.to_string(),
         "seq": 2,
         "kind": "batch",
-        "rows": [["p:01", "future_field", [1, 0], {"unsupported": true}]]
+        "rows": [["z:unknown_future_entity", "future_field", [1, 0], {"unsupported": true}]]
     });
     let future =
         Incoming::decode_plain(dev1, 2, false, &serde_json::to_vec(&future_body).unwrap()).unwrap();
-    assert_eq!(future.min_reader, 2);
+    assert_eq!(future.min_reader, future_reader);
     assert!(future.assertions.is_empty());
 
     let devices = vec![
@@ -1511,4 +1512,572 @@ fn bookmark_folder_ops_converge_across_two_devices() {
     assert_eq!(synced_view(&a), synced_view(&b));
     a.b.ledger_check().unwrap();
     b.b.ledger_check().unwrap();
+}
+
+fn test_sealed_id(byte: u8) -> SealedId {
+    SealedId([byte; 16])
+}
+
+fn test_sealed_value(account_tag: u32, epoch: u32, fill: char, len: usize) -> SealedValue {
+    let ct: String = std::iter::repeat_n(fill, len).collect();
+    SealedValue::from_sealed_parts(account_tag, epoch, &ct).unwrap()
+}
+
+#[test]
+fn sealed_value_and_id_validation_rejects_plaintext_and_bad_shapes() {
+    let min_ct = "A".repeat(SEALED_CT_MIN);
+    let max_ct = "Z".repeat(SEALED_CT_MAX);
+    let alphabet_ct = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+    let valid_min = SealedValue::parse(&format!("0123456789abcdef.{min_ct}")).unwrap();
+    assert_eq!(valid_min.tag(), (0x0123_4567, 0x89ab_cdef));
+    assert_eq!(valid_min.ciphertext_b64(), min_ct);
+    assert_eq!(valid_min.as_str(), format!("0123456789abcdef.{min_ct}"));
+
+    let valid_max = SealedValue::parse(&format!("0000000100000002.{max_ct}")).unwrap();
+    assert_eq!(valid_max.tag(), (1, 2));
+    assert_eq!(valid_max.ciphertext_b64().len(), SEALED_CT_MAX);
+
+    let from_parts = SealedValue::from_sealed_parts(0xdead_beef, 42, alphabet_ct).unwrap();
+    assert_eq!(from_parts.tag(), (0xdead_beef, 42));
+    assert_eq!(from_parts.ciphertext_b64(), alphabet_ct);
+    assert_eq!(
+        from_parts.as_str(),
+        format!("deadbeef0000002a.{alphabet_ct}")
+    );
+
+    let (field, decoded) =
+        Value::decode("sealed", &Value::Sealed(from_parts.clone()).encode()).unwrap();
+    assert_eq!(field, Some(Field::Sealed));
+    assert_eq!(decoded, Value::Sealed(from_parts));
+
+    let too_short = format!("0123456789abcdef.{}", "a".repeat(SEALED_CT_MIN - 1));
+    let too_long = format!("0123456789abcdef.{}", "a".repeat(SEALED_CT_MAX + 1));
+    let padded_json = format!("{{\"p\":\"secret\",\"pad\":\"{}\"}}", "x".repeat(60));
+    let uppercase_hex = format!("0123456789ABCDEF.{min_ct}");
+    let short_tag = format!("0123456789abcde.{min_ct}");
+    let long_tag = format!("0123456789abcdef0.{min_ct}");
+    let missing_dot = format!("0123456789abcdef_{min_ct}");
+    let bad_b64_plus = format!("0123456789abcdef.+{}", "a".repeat(SEALED_CT_MIN - 1));
+    let bad_b64_slash = format!("0123456789abcdef./{}", "a".repeat(SEALED_CT_MIN - 1));
+    let bad_b64_pad = format!("0123456789abcdef.{}=", "a".repeat(SEALED_CT_MIN - 1));
+    let bad_b64_space = format!("0123456789abcdef. {}", "a".repeat(SEALED_CT_MIN - 1));
+
+    for bad in [
+        r#"{"p":"secret"}"#,
+        &padded_json,
+        &too_short,
+        &too_long,
+        &uppercase_hex,
+        &short_tag,
+        &long_tag,
+        &missing_dot,
+        &bad_b64_plus,
+        &bad_b64_slash,
+        &bad_b64_pad,
+        &bad_b64_space,
+    ] {
+        assert!(SealedValue::parse(bad).is_err(), "should reject {bad:?}");
+    }
+
+    assert!(Value::decode("sealed", r#"{"p":"secret"}"#).is_err());
+    assert!(Value::decode("sealed", r#""{\"p\":\"secret\"}""#).is_err());
+    assert!(SealedValue::from_sealed_parts(1, 1, "short").is_err());
+    assert!(SealedValue::from_sealed_parts(1, 1, &format!("{min_ct}=")).is_err());
+
+    let id = SealedId([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let encoded = Entity::Sealed(id).encode();
+    assert_eq!(encoded, "s:00112233445566778899aabbccddeeff");
+    assert_eq!(Entity::decode(&encoded).unwrap(), Entity::Sealed(id));
+    assert!(Entity::decode("s:00112233445566778899AABBCCDDEEFF").is_err());
+    assert!(Entity::decode("s:001122").is_err());
+    assert!(Entity::decode("s:zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz").is_err());
+
+    let dev = DeviceId(ulid::Ulid::new());
+    let mismatched_field = serde_json::json!({
+        "format": 1,
+        "min_reader": 2,
+        "device": dev.to_string(),
+        "seq": 1,
+        "kind": "batch",
+        "rows": [[encoded, "title", [100, 0], "nope"]]
+    });
+    assert!(decode_plain_body(&serde_json::to_vec(&mismatched_field).unwrap()).is_err());
+
+    let mismatched_entity = serde_json::json!({
+        "format": 1,
+        "min_reader": 2,
+        "device": dev.to_string(),
+        "seq": 1,
+        "kind": "batch",
+        "rows": [[format!("p:{}", VisitId(ulid::Ulid::new())), "sealed", [100, 0], valid_min.as_str()]]
+    });
+    assert!(decode_plain_body(&serde_json::to_vec(&mismatched_entity).unwrap()).is_err());
+}
+
+#[test]
+fn dynamic_min_reader_and_simulated_v1_hold() {
+    let pass = Pass::for_test();
+    let mut sender = browser();
+    let sender_id = sender.ledger_device_id().unwrap();
+    let mut receiver = browser();
+
+    sender.add_roots(&[url("https://v1.test/")]).unwrap();
+    let forest_batch = sender.ledger_take_batch(&pass).unwrap().unwrap();
+    sender.ledger_acked(&pass, forest_batch.seq).unwrap();
+    let (_, _, _, forest_min_reader, _) = decode_outgoing(&forest_batch).unwrap();
+    assert_eq!(forest_min_reader, 1);
+
+    let forest_snap = sender.ledger_take_snapshot(&pass, false).unwrap();
+    sender.ledger_acked(&pass, forest_snap.seq).unwrap();
+    let (snap_dev, snap_seq, snap_kind, snap_min_reader, snap_rows) =
+        decode_plain_body_with_reader(&forest_snap.body, 1).unwrap();
+    assert_eq!(snap_min_reader, 1);
+
+    let (dev, seq, kind, mr, rows) = decode_plain_body_with_reader(&forest_batch.body, 1).unwrap();
+    assert_eq!(mr, 1);
+    let applied_v1 = receiver
+        .ledger_apply_at_with_reader(
+            &pass,
+            vec![
+                Incoming {
+                    device: dev,
+                    seq,
+                    snapshot: kind == OutKind::Snapshot,
+                    min_reader: mr,
+                    assertions: rows,
+                },
+                Incoming {
+                    device: snap_dev,
+                    seq: snap_seq,
+                    snapshot: snap_kind == OutKind::Snapshot,
+                    min_reader: snap_min_reader,
+                    assertions: snap_rows,
+                },
+            ],
+            i64::MAX / 2,
+            1,
+        )
+        .unwrap();
+    assert!(applied_v1.held.is_empty());
+    assert!(applied_v1.forest_changed);
+    assert!(!applied_v1.sealed);
+    assert_eq!(
+        receiver.ledger_cursors(&pass).unwrap(),
+        vec![(sender_id, forest_snap.seq)]
+    );
+
+    let sealed_row = SealedRow {
+        id: test_sealed_id(0x42),
+        stamp: Stamp {
+            ms: 2_000_000,
+            n: 0,
+            device: sender_id,
+            cut: false,
+        },
+        value: test_sealed_value(0x1122_3344, 1, 'A', 48),
+    };
+    sender
+        .ledger_put_sealed(&pass, std::slice::from_ref(&sealed_row))
+        .unwrap();
+    let sealed_batch = sender.ledger_take_batch(&pass).unwrap().unwrap();
+    sender.ledger_acked(&pass, sealed_batch.seq).unwrap();
+    let (_, _, _, sealed_min_reader, _) = decode_outgoing(&sealed_batch).unwrap();
+    assert_eq!(sealed_min_reader, 2);
+
+    let sealed_snap = sender.ledger_take_snapshot(&pass, false).unwrap();
+    sender.ledger_acked(&pass, sealed_snap.seq).unwrap();
+    let (_, _, _, sealed_snap_min_reader, _) = decode_outgoing(&sealed_snap).unwrap();
+    assert_eq!(sealed_snap_min_reader, 2);
+
+    let (dev, seq, kind, mr, v1_rows) =
+        decode_plain_body_with_reader(&sealed_batch.body, 1).unwrap();
+    assert_eq!(mr, 2);
+    assert!(v1_rows.is_empty());
+    let held_v1 = receiver
+        .ledger_apply_at_with_reader(
+            &pass,
+            vec![Incoming {
+                device: dev,
+                seq,
+                snapshot: kind == OutKind::Snapshot,
+                min_reader: mr,
+                assertions: v1_rows,
+            }],
+            i64::MAX / 2,
+            1,
+        )
+        .unwrap();
+    assert_eq!(
+        held_v1.held.get(&sender_id),
+        Some(&StreamHold::NeedsUpdate { min_reader: 2 })
+    );
+    assert!(!held_v1.sealed);
+    assert_eq!(
+        receiver.ledger_cursors(&pass).unwrap(),
+        vec![(sender_id, forest_snap.seq)]
+    );
+
+    let future_reader = OUR_READER_VERSION + 1;
+    let future_body = serde_json::to_vec(&serde_json::json!({
+        "format": 99,
+        "min_reader": future_reader,
+        "device": sender_id.to_string(),
+        "seq": forest_snap.seq + 1,
+        "kind": "batch",
+        "rows": [["x:not_a_v2_entity", "future", [1, 0], {"a": 1}]]
+    }))
+    .unwrap();
+    let future_item =
+        Incoming::decode_plain(sender_id, forest_snap.seq + 1, false, &future_body).unwrap();
+    assert_eq!(future_item.min_reader, future_reader);
+    assert!(future_item.assertions.is_empty());
+    let held_v2 = receiver
+        .ledger_apply_at(&pass, vec![future_item], i64::MAX / 2)
+        .unwrap();
+    assert_eq!(
+        held_v2.held.get(&sender_id),
+        Some(&StreamHold::NeedsUpdate {
+            min_reader: future_reader
+        })
+    );
+    assert_eq!(
+        receiver.ledger_cursors(&pass).unwrap(),
+        vec![(sender_id, forest_snap.seq)]
+    );
+}
+
+#[test]
+fn sealed_equal_stamp_tie_break_prefers_higher_epoch() {
+    let id = test_sealed_id(0xab);
+    let dev = DeviceId(ulid::Ulid::new());
+    let stamp = Stamp {
+        ms: 5000,
+        n: 3,
+        device: dev,
+        cut: false,
+    };
+    let lower_epoch = test_sealed_value(0x0000_0001, 1, 'z', 48);
+    let higher_epoch = test_sealed_value(0x0000_0001, 2, 'A', 48);
+
+    let a_low = Assertion {
+        entity: Entity::Sealed(id),
+        field: Some(Field::Sealed),
+        raw_field: Field::Sealed.name().to_owned(),
+        stamp,
+        value: Value::Sealed(lower_epoch.clone()),
+    };
+    let a_high = Assertion {
+        entity: Entity::Sealed(id),
+        field: Some(Field::Sealed),
+        raw_field: Field::Sealed.name().to_owned(),
+        stamp,
+        value: Value::Sealed(higher_epoch.clone()),
+    };
+
+    let low_row = merge::Row {
+        value: a_low.value.clone(),
+        stamp,
+    };
+    let high_row = merge::Row {
+        value: a_high.value.clone(),
+        stamp,
+    };
+
+    assert_eq!(
+        merge::merge_row(Some(&low_row), &a_high),
+        Some(high_row.clone())
+    );
+    assert_eq!(merge::merge_row(Some(&high_row), &a_low), None);
+    assert_eq!(merge::merge_row(Some(&high_row), &a_high), None);
+
+    let pass = Pass::for_test();
+    let mut b1 = browser();
+    let mut b2 = browser();
+    let d_low = DeviceId(ulid::Ulid::new());
+    let d_high = DeviceId(ulid::Ulid::new());
+
+    let item_low = Incoming {
+        device: d_low,
+        seq: 1,
+        snapshot: false,
+        min_reader: 2,
+        assertions: vec![a_low],
+    };
+    let item_high = Incoming {
+        device: d_high,
+        seq: 1,
+        snapshot: false,
+        min_reader: 2,
+        assertions: vec![a_high],
+    };
+
+    let ap1 = b1
+        .ledger_apply_at(&pass, vec![item_low.clone(), item_high.clone()], 10_000)
+        .unwrap();
+    let ap2 = b2
+        .ledger_apply_at(&pass, vec![item_high, item_low], 10_000)
+        .unwrap();
+    assert!(ap1.sealed);
+    assert!(ap2.sealed);
+
+    let expected = vec![SealedRow {
+        id,
+        stamp,
+        value: higher_epoch,
+    }];
+    assert_eq!(b1.ledger_sealed(&pass).unwrap(), expected);
+    assert_eq!(b2.ledger_sealed(&pass).unwrap(), expected);
+}
+
+#[test]
+fn snapshot_includes_foreign_authored_sealed_rows_across_devices() {
+    let pass = Pass::for_test();
+    let mut dev_a = browser();
+    let mut dev_b = browser();
+    let mut dev_c = browser();
+
+    let id_a = dev_a.ledger_device_id().unwrap();
+    let id_b = dev_b.ledger_device_id().unwrap();
+    let foreign_author = DeviceId(ulid::Ulid::new());
+
+    let foreign_sealed = SealedRow {
+        id: test_sealed_id(0x01),
+        stamp: Stamp {
+            ms: 10_000,
+            n: 2,
+            device: foreign_author,
+            cut: false,
+        },
+        value: test_sealed_value(0xaaaa_bbbb, 3, 'M', 64),
+    };
+    let a_sealed = SealedRow {
+        id: test_sealed_id(0x02),
+        stamp: Stamp {
+            ms: 10_500,
+            n: 0,
+            device: id_a,
+            cut: false,
+        },
+        value: test_sealed_value(0xaaaa_bbbb, 3, 'N', 64),
+    };
+
+    dev_a.add_roots(&[url("https://from-a.test/")]).unwrap();
+    dev_a
+        .ledger_put_sealed(&pass, &[foreign_sealed.clone(), a_sealed.clone()])
+        .unwrap();
+    let batch_a = dev_a.ledger_take_batch(&pass).unwrap().unwrap();
+    dev_a.ledger_acked(&pass, batch_a.seq).unwrap();
+
+    let applied_b = dev_b
+        .ledger_apply_at(
+            &pass,
+            vec![Incoming::from_outgoing(&batch_a).unwrap()],
+            i64::MAX / 2,
+        )
+        .unwrap();
+    assert!(applied_b.sealed);
+    assert!(applied_b.forest_changed);
+    assert_eq!(
+        dev_b.ledger_sealed(&pass).unwrap(),
+        vec![foreign_sealed.clone(), a_sealed.clone()]
+    );
+
+    dev_b.add_roots(&[url("https://from-b.test/")]).unwrap();
+    let batch_b = dev_b.ledger_take_batch(&pass).unwrap().unwrap();
+    dev_b.ledger_acked(&pass, batch_b.seq).unwrap();
+
+    let snap_b = dev_b.ledger_take_snapshot(&pass, false).unwrap();
+    dev_b.ledger_acked(&pass, snap_b.seq).unwrap();
+    let (snap_dev, _, snap_kind, snap_mr, snap_rows) = decode_outgoing(&snap_b).unwrap();
+    assert_eq!(snap_dev, id_b);
+    assert_eq!(snap_kind, OutKind::Snapshot);
+    assert_eq!(snap_mr, 2);
+    assert!(snap_rows.iter().any(|r| {
+        r.entity == Entity::Sealed(foreign_sealed.id) && r.stamp == foreign_sealed.stamp
+    }));
+    assert!(snap_rows
+        .iter()
+        .any(|r| r.entity == Entity::Sealed(a_sealed.id) && r.stamp == a_sealed.stamp));
+
+    let applied_c = dev_c
+        .ledger_apply_at(
+            &pass,
+            vec![Incoming::from_outgoing(&snap_b).unwrap()],
+            i64::MAX / 2,
+        )
+        .unwrap();
+    assert!(applied_c.sealed);
+    assert_eq!(
+        dev_c.ledger_sealed(&pass).unwrap(),
+        vec![foreign_sealed, a_sealed]
+    );
+    dev_a.ledger_check().unwrap();
+    dev_b.ledger_check().unwrap();
+    dev_c.ledger_check().unwrap();
+}
+
+#[test]
+fn sealed_exchange_primitives_applied_flag_and_projection_isolation() {
+    let pass = Pass::for_test();
+    let mut writer = browser();
+    let mut reader = browser();
+    let writer_id = writer.ledger_device_id().unwrap();
+
+    reader.add_roots(&[url("https://local.test/")]).unwrap();
+    let reader_batch = reader.ledger_take_batch(&pass).unwrap().unwrap();
+    reader.ledger_acked(&pass, reader_batch.seq).unwrap();
+
+    let count_domain_rows = |b: &Browser| -> (i64, i64, i64, i64, i64, i64) {
+        let count = |table: &str| -> i64 {
+            b.connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        (
+            count("visits"),
+            count("tree_state"),
+            count("visit_events"),
+            count("origins"),
+            count("bookmarks"),
+            count("declined_suggestions"),
+        )
+    };
+    let domain_before = count_domain_rows(&reader);
+
+    let row1 = SealedRow {
+        id: test_sealed_id(0x10),
+        stamp: Stamp {
+            ms: 9_000_000_000_000,
+            n: 5,
+            device: writer_id,
+            cut: false,
+        },
+        value: test_sealed_value(0x0000_00aa, 1, 'B', 50),
+    };
+    let row2 = SealedRow {
+        id: test_sealed_id(0x20),
+        stamp: Stamp {
+            ms: 9_000_000_000_001,
+            n: 0,
+            device: writer_id,
+            cut: false,
+        },
+        value: test_sealed_value(0x0000_00bb, 1, 'C', 50),
+    };
+    writer
+        .ledger_put_sealed(&pass, &[row2.clone(), row1.clone()])
+        .unwrap();
+    assert_eq!(writer.ledger_pending_count(&pass).unwrap(), 2);
+    assert_eq!(
+        writer.ledger_sealed(&pass).unwrap(),
+        vec![row1.clone(), row2.clone()]
+    );
+    let hlc: (i64, u32) = writer
+        .connection
+        .query_row(
+            "SELECT hlc_ms, hlc_n FROM sync_state WHERE singleton = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(hlc >= (row2.stamp.ms, row2.stamp.n));
+    writer.ledger_check().unwrap();
+
+    let bad_cut = SealedRow {
+        stamp: row1.stamp.repair(),
+        ..row1.clone()
+    };
+    assert!(writer.ledger_put_sealed(&pass, &[bad_cut]).is_err());
+
+    let batch1 = writer.ledger_take_batch(&pass).unwrap().unwrap();
+    writer.ledger_acked(&pass, batch1.seq).unwrap();
+
+    let applied_sealed = reader
+        .ledger_apply_at(
+            &pass,
+            vec![Incoming::from_outgoing(&batch1).unwrap()],
+            9_000_000_000_010,
+        )
+        .unwrap();
+    assert!(applied_sealed.sealed);
+    assert!(!applied_sealed.forest_changed);
+    assert!(applied_sealed.removed.is_empty());
+    assert!(applied_sealed.left_here.is_empty());
+    assert!(applied_sealed.cut.is_empty());
+    assert_eq!(count_domain_rows(&reader), domain_before);
+    assert_eq!(
+        reader.ledger_sealed(&pass).unwrap(),
+        vec![row1.clone(), row2.clone()]
+    );
+    reader.ledger_check().unwrap();
+
+    let stale_item = Incoming {
+        device: writer_id,
+        seq: batch1.seq + 1,
+        snapshot: false,
+        min_reader: 2,
+        assertions: vec![Assertion {
+            entity: Entity::Sealed(row1.id),
+            field: Some(Field::Sealed),
+            raw_field: Field::Sealed.name().to_owned(),
+            stamp: Stamp {
+                ms: row1.stamp.ms - 10,
+                n: 0,
+                device: writer_id,
+                cut: false,
+            },
+            value: Value::Sealed(test_sealed_value(0x0000_00aa, 1, 'D', 50)),
+        }],
+    };
+    let applied_stale = reader
+        .ledger_apply_at(&pass, vec![stale_item], 9_000_000_000_010)
+        .unwrap();
+    assert!(!applied_stale.sealed);
+    assert!(!applied_stale.forest_changed);
+
+    writer
+        .add_roots(&[url("https://forest-only.test/")])
+        .unwrap();
+    let forest_only = writer.ledger_take_batch(&pass).unwrap().unwrap();
+    writer.ledger_acked(&pass, forest_only.seq).unwrap();
+    let mut forest_incoming = Incoming::from_outgoing(&forest_only).unwrap();
+    forest_incoming.seq = batch1.seq + 2;
+    let applied_forest = reader
+        .ledger_apply_at(&pass, vec![forest_incoming], 9_000_000_000_010)
+        .unwrap();
+    assert!(!applied_forest.sealed);
+    assert!(applied_forest.forest_changed);
+
+    reader.ledger_forget_sealed(&pass, &[row2.id]).unwrap();
+    assert_eq!(reader.ledger_sealed(&pass).unwrap(), vec![row1.clone()]);
+    let snap_after_one_forget = reader.ledger_take_snapshot(&pass, true).unwrap();
+    reader
+        .ledger_acked(&pass, snap_after_one_forget.seq)
+        .unwrap();
+    let (_, _, _, mr1, snap_rows1) = decode_outgoing(&snap_after_one_forget).unwrap();
+    assert_eq!(mr1, 2);
+    assert!(!snap_rows1
+        .iter()
+        .any(|r| r.entity == Entity::Sealed(row2.id)));
+    assert!(snap_rows1
+        .iter()
+        .any(|r| r.entity == Entity::Sealed(row1.id)));
+
+    reader.ledger_forget_sealed(&pass, &[row1.id]).unwrap();
+    assert!(reader.ledger_sealed(&pass).unwrap().is_empty());
+    let snap_after_all_forget = reader.ledger_take_snapshot(&pass, false).unwrap();
+    reader
+        .ledger_acked(&pass, snap_after_all_forget.seq)
+        .unwrap();
+    let (_, _, _, mr2, snap_rows2) = decode_outgoing(&snap_after_all_forget).unwrap();
+    assert_eq!(mr2, 1);
+    assert!(!snap_rows2
+        .iter()
+        .any(|r| matches!(r.entity, Entity::Sealed(_))));
+
+    reader.ledger_check().unwrap();
 }

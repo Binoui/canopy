@@ -188,7 +188,107 @@ pub(crate) const MAX_AHEAD_MS: i64 = 24 * 60 * 60 * 1000;
 pub(crate) const BATCH_CAP: usize = 2000;
 
 #[allow(dead_code)]
-pub(crate) const OUR_READER_VERSION: u32 = 1;
+pub(crate) const OUR_READER_VERSION: u32 = 2;
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    }
+}
+
+/// 16-byte opaque identifier for a sealed register, encoded as 32 lowercase hex chars after `s:`.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) struct SealedId(pub [u8; 16]);
+
+impl std::fmt::Display for SealedId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for b in self.0 {
+            write!(f, "{b:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::str::FromStr for SealedId {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let bytes = s.as_bytes();
+        ensure!(
+            bytes.len() == 32,
+            "Sealed id must be 32 lowercase hex chars"
+        );
+        let mut out = [0u8; 16];
+        for (i, chunk) in bytes.chunks_exact(2).enumerate() {
+            let hi = hex_nibble(chunk[0]).context("Invalid hex in sealed id")?;
+            let lo = hex_nibble(chunk[1]).context("Invalid hex in sealed id")?;
+            out[i] = (hi << 4) | lo;
+        }
+        Ok(Self(out))
+    }
+}
+
+const SEALED_CT_MIN: usize = 40;
+const SEALED_CT_MAX: usize = 21_800;
+
+/// Opaque sealed payload validated to `<account_tag:08x><epoch:08x>.<base64url_nopad>`.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SealedValue(String);
+
+#[allow(dead_code)]
+impl SealedValue {
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
+        let bytes = raw.as_bytes();
+        ensure!(
+            bytes.len() >= 17 + SEALED_CT_MIN && bytes.len() <= 17 + SEALED_CT_MAX,
+            "Invalid sealed value length"
+        );
+        ensure!(
+            bytes[..16].iter().all(|&b| hex_nibble(b).is_some()),
+            "Sealed value prefix must be 16 lowercase hex chars"
+        );
+        ensure!(bytes[16] == b'.', "Missing separator in sealed value");
+        ensure!(
+            bytes[17..]
+                .iter()
+                .all(|&b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_')),
+            "Invalid base64url character in sealed value"
+        );
+        Ok(Self(raw.to_owned()))
+    }
+
+    pub(crate) fn from_sealed_parts(account_tag: u32, epoch: u32, ct_b64: &str) -> Result<Self> {
+        Self::parse(&format!("{account_tag:08x}{epoch:08x}.{ct_b64}"))
+    }
+
+    pub(crate) fn tag(&self) -> (u32, u32) {
+        let account =
+            u32::from_str_radix(&self.0[0..8], 16).expect("account tag validated by SealedValue");
+        let epoch =
+            u32::from_str_radix(&self.0[8..16], 16).expect("epoch validated by SealedValue");
+        (account, epoch)
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn ciphertext_b64(&self) -> &str {
+        &self.0[17..]
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SealedRow {
+    pub id: SealedId,
+    pub stamp: Stamp,
+    pub value: SealedValue,
+}
 
 /// Tree lifetime identifier, minted at birth, detach, and undo, and retired by attach.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -212,10 +312,23 @@ pub(crate) enum Entity {
     Bookmark(Url),
     Declined(String),
     Device(DeviceId),
+    Sealed(SealedId),
 }
 
 #[allow(dead_code)]
 impl Entity {
+    pub(crate) fn reader(&self) -> u32 {
+        match self {
+            Self::Sealed(_) => 2,
+            Self::Page(_)
+            | Self::Tree(_)
+            | Self::Event(_)
+            | Self::Bookmark(_)
+            | Self::Declined(_)
+            | Self::Device(_) => 1,
+        }
+    }
+
     pub(crate) fn encode(&self) -> String {
         match self {
             Self::Page(id) => format!("p:{id}"),
@@ -224,6 +337,7 @@ impl Entity {
             Self::Bookmark(url) => format!("b:{}", url.as_str()),
             Self::Declined(key) => format!("d:{key}"),
             Self::Device(id) => format!("v:{id}"),
+            Self::Sealed(id) => format!("s:{id}"),
         }
     }
 
@@ -251,6 +365,9 @@ impl Entity {
             "v" => Ok(Self::Device(
                 rest.parse().context("Invalid device entity id")?,
             )),
+            "s" => Ok(Self::Sealed(
+                rest.parse().context("Invalid sealed entity id")?,
+            )),
             _ => bail!("Unknown ledger entity prefix: {prefix}"),
         }
     }
@@ -277,6 +394,7 @@ pub(crate) enum Field {
     Declined,
     Device,
     Retired,
+    Sealed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -309,6 +427,7 @@ impl Field {
         Self::Declined,
         Self::Device,
         Self::Retired,
+        Self::Sealed,
     ];
 
     pub(crate) fn rule(self) -> Rule {
@@ -328,7 +447,8 @@ impl Field {
             | Self::Library
             | Self::Bookmark
             | Self::Declined
-            | Self::Device => Rule::LastWriter,
+            | Self::Device
+            | Self::Sealed => Rule::LastWriter,
         }
     }
 
@@ -353,6 +473,7 @@ impl Field {
             Self::Declined => "declined",
             Self::Device => "device",
             Self::Retired => "retired",
+            Self::Sealed => "sealed",
         }
     }
 
@@ -378,6 +499,7 @@ impl Field {
             "declined" => Self::Declined,
             "device" => Self::Device,
             "retired" => Self::Retired,
+            "sealed" => Self::Sealed,
             _ => return None,
         })
     }
@@ -399,6 +521,7 @@ pub(crate) enum Value {
     Bookmark(Option<BookmarkValue>),
     Flag(bool),
     Meta(DeviceMeta),
+    Sealed(SealedValue),
     Unknown(serde_json::Value),
 }
 
@@ -554,6 +677,7 @@ impl Value {
                 "name": m.name,
             })
             .to_string(),
+            Self::Sealed(s) => json!(s.as_str()).to_string(),
             Self::Unknown(v) => v.to_string(),
         }
     }
@@ -799,6 +923,10 @@ impl Value {
                 )?;
                 Value::Meta(DeviceMeta { name, kind })
             }
+            Field::Sealed => {
+                let s = v.as_str().context("Expected string for sealed")?;
+                Value::Sealed(SealedValue::parse(s)?)
+            }
         };
         Ok((Some(field), value))
     }
@@ -928,16 +1056,22 @@ pub struct Applied {
     pub cut: Vec<TreeId>,
     pub forest_changed: bool,
     pub held: HashMap<DeviceId, StreamHold>,
+    pub(crate) sealed: bool,
 }
 
 impl Applied {
-    fn from_projection(p: project::ProjectOutcome, held: HashMap<DeviceId, StreamHold>) -> Self {
+    fn from_projection(
+        p: project::ProjectOutcome,
+        held: HashMap<DeviceId, StreamHold>,
+        sealed: bool,
+    ) -> Self {
         Self {
             removed: p.removed,
             left_here: p.left_here,
             cut: p.cut,
             forest_changed: p.forest_changed,
             held,
+            sealed,
         }
     }
 }
@@ -1111,8 +1245,10 @@ fn encode_batch_plain(
     rows: &[RawRow],
 ) -> Result<Vec<u8>> {
     let me = device.to_string();
+    let mut min_reader = 1u32;
     let mut encoded_rows = Vec::with_capacity(rows.len());
     for row in rows {
+        min_reader = min_reader.max(Entity::decode(&row.entity)?.reader());
         let stamp = if row.stamp_cut {
             json!([row.stamp_ms, row.stamp_n, row.stamp_dev, 1])
         } else if row.stamp_dev == me {
@@ -1126,7 +1262,7 @@ fn encode_batch_plain(
     }
     let plain = json!({
         "format": 1u32,
-        "min_reader": 1u32,
+        "min_reader": min_reader,
         "device": me,
         "seq": seq,
         "kind": kind.as_str(),
@@ -1138,6 +1274,13 @@ fn encode_batch_plain(
 #[allow(dead_code)]
 pub(crate) fn decode_plain_body(
     body: &[u8],
+) -> Result<(DeviceId, u64, OutKind, u32, Vec<Assertion>)> {
+    decode_plain_body_with_reader(body, OUR_READER_VERSION)
+}
+
+fn decode_plain_body_with_reader(
+    body: &[u8],
+    reader_version: u32,
 ) -> Result<(DeviceId, u64, OutKind, u32, Vec<Assertion>)> {
     let v: serde_json::Value = serde_json::from_slice(body)?;
     let obj = v
@@ -1166,7 +1309,7 @@ pub(crate) fn decode_plain_body(
             .and_then(serde_json::Value::as_str)
             .context("Missing kind")?,
     )?;
-    if min_reader > OUR_READER_VERSION {
+    if min_reader > reader_version {
         return Ok((device, seq, kind, min_reader, Vec::new()));
     }
     ensure!(format == 1, "Unsupported batch format {format}");
@@ -1201,6 +1344,14 @@ pub(crate) fn decode_plain_body(
         };
         let value_json = serde_json::to_string(&arr[3])?;
         let (field, value) = Value::decode(&raw_field, &value_json)?;
+        ensure!(
+            match (&entity, field) {
+                (Entity::Sealed(_), Some(Field::Sealed)) | (Entity::Sealed(_), None) => true,
+                (Entity::Sealed(_), Some(_)) | (_, Some(Field::Sealed)) => false,
+                _ => true,
+            },
+            "Mismatched sealed entity/field pair: {entity:?} {raw_field}"
+        );
         assertions.push(Assertion {
             entity,
             field,
@@ -1685,9 +1836,10 @@ impl Browser {
     /// Builds a snapshot item in `sync_outbox`. Requires an empty outbox.
     ///
     /// With `all = false`, carries every winning row stamped by this database's current or
-    /// former ids plus every cycle repair (`stamp_cut = 1`), minus fields and arrivals of gone
-    /// pages (their `gone` rows stay). With `all = true`, carries every live row regardless of
-    /// author (used after an account reset wipes the server).
+    /// former ids, every cycle repair (`stamp_cut = 1`), and every `s:` sealed winner regardless
+    /// of author, minus fields and arrivals of gone pages (their `gone` rows stay). With
+    /// `all = true`, carries every live row regardless of author (used after an account reset
+    /// wipes the server).
     pub(crate) fn ledger_take_snapshot(&mut self, _: &Pass, all: bool) -> Result<Outgoing> {
         let tx = self
             .connection
@@ -1728,6 +1880,7 @@ impl Browser {
                  WHERE stamp_dev = (SELECT device_id FROM sync_state WHERE singleton = 1)
                     OR stamp_dev IN (SELECT device_id FROM sync_former)
                     OR stamp_cut = 1
+                    OR (entity >= 's:' AND entity < 's;')
                  ORDER BY entity, field"
             };
             let mut stmt = tx.prepare(sql)?;
@@ -1814,9 +1967,19 @@ impl Browser {
     /// Re-applying an item writes nothing.
     pub(crate) fn ledger_apply_at(
         &mut self,
+        pass: &Pass,
+        incoming: Vec<Incoming>,
+        now_ms: i64,
+    ) -> Result<Applied> {
+        self.ledger_apply_at_with_reader(pass, incoming, now_ms, OUR_READER_VERSION)
+    }
+
+    fn ledger_apply_at_with_reader(
+        &mut self,
         _: &Pass,
         incoming: Vec<Incoming>,
         now_ms: i64,
+        reader_version: u32,
     ) -> Result<Applied> {
         let tx = self
             .connection
@@ -1827,7 +1990,8 @@ impl Browser {
         let read = clock.state();
         let mut held = HashMap::new();
         let mut own_parents = HashMap::new();
-        let mut won = false;
+        let mut forest_won = false;
+        let mut sealed_won = false;
         let mut advanced = false;
         for item in incoming {
             if item.device == me || held.contains_key(&item.device) {
@@ -1848,7 +2012,7 @@ impl Browser {
                     expected: cursor + 1,
                     got: item.seq,
                 })
-            } else if item.min_reader > OUR_READER_VERSION {
+            } else if item.min_reader > reader_version {
                 Some(StreamHold::NeedsUpdate {
                     min_reader: item.min_reader,
                 })
@@ -1862,7 +2026,13 @@ impl Browser {
                 continue;
             }
             for assertion in &item.assertions {
-                won |= merge_assertion(&tx, &mut clock, assertion, &mut own_parents)?;
+                if merge_assertion(&tx, &mut clock, assertion, &mut own_parents)? {
+                    if matches!(assertion.entity, Entity::Sealed(_)) {
+                        sealed_won = true;
+                    } else {
+                        forest_won = true;
+                    }
+                }
             }
             cursors.insert(item.device, item.seq);
             advanced = true;
@@ -1873,17 +2043,17 @@ impl Browser {
             )?;
         }
         if advanced {
-            won |= claim_successor_trees(&tx, &mut clock, now_ms)?;
+            forest_won |= claim_successor_trees(&tx, &mut clock, now_ms)?;
         }
         if clock.state() != read {
             write_clock(&tx, &clock)?;
         }
-        let projected = if won {
+        let projected = if forest_won {
             project::project(&tx, &own_parents)?
         } else {
             project::ProjectOutcome::default()
         };
-        let applied = Applied::from_projection(projected, held);
+        let applied = Applied::from_projection(projected, held, sealed_won);
         tx.commit()?;
         Ok(applied)
     }
@@ -1897,14 +2067,106 @@ impl Browser {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut clock = read_clock(&tx)?;
         let mut own_parents = HashMap::new();
+        let mut sealed = false;
         for row in rows {
-            merge_assertion(&tx, &mut clock, row, &mut own_parents)?;
+            if merge_assertion(&tx, &mut clock, row, &mut own_parents)?
+                && matches!(row.entity, Entity::Sealed(_))
+            {
+                sealed = true;
+            }
         }
         write_clock(&tx, &clock)?;
         let applied =
-            Applied::from_projection(project::project(&tx, &own_parents)?, HashMap::new());
+            Applied::from_projection(project::project(&tx, &own_parents)?, HashMap::new(), sealed);
         tx.commit()?;
         Ok(applied)
+    }
+
+    /// Every `s:` sealed winner in `sync_ledger`, ordered by entity id.
+    pub(crate) fn ledger_sealed(&self, _: &Pass) -> Result<Vec<SealedRow>> {
+        let mut stmt = self.connection.prepare(
+            "SELECT entity, value, stamp_ms, stamp_n, stamp_dev, stamp_cut
+             FROM sync_ledger
+             WHERE entity >= 's:' AND entity < 's;' AND field = 'sealed'
+             ORDER BY entity",
+        )?;
+        let raw: Vec<(String, String, i64, u32, String, bool)> = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get::<_, i64>(5)? != 0,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        raw.into_iter()
+            .map(|(entity, value, ms, n, dev, cut)| {
+                let Entity::Sealed(id) = Entity::decode(&entity)? else {
+                    bail!("Expected sealed entity in sealed range: {entity}");
+                };
+                let (_, Value::Sealed(value)) = Value::decode("sealed", &value)? else {
+                    bail!("Expected sealed value for {entity}");
+                };
+                Ok(SealedRow {
+                    id,
+                    stamp: Stamp {
+                        ms,
+                        n,
+                        device: dev.parse()?,
+                        cut,
+                    },
+                    value,
+                })
+            })
+            .collect()
+    }
+
+    /// Writes each sealed row as a pending local assertion (`out_seq = 0, mine = 1`) at its exact
+    /// stamp and advances the forest HLC to at least every written stamp, in one transaction.
+    pub(crate) fn ledger_put_sealed(&mut self, _: &Pass, rows: &[SealedRow]) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut clock = read_clock(&tx)?;
+        let before = clock.state();
+        for row in rows {
+            ensure!(
+                !row.stamp.cut,
+                "Sealed row stamp cannot carry a cycle cut bit"
+            );
+            let entity = Entity::Sealed(row.id).encode();
+            let value = Value::Sealed(row.value.clone()).encode();
+            write_local(&tx, &entity, Field::Sealed, &value, row.stamp)?;
+            clock.observe(row.stamp);
+        }
+        if clock.state() != before {
+            write_clock(&tx, &clock)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Removes `s:` rows sealed for another account so they never ride into a snapshot.
+    pub(crate) fn ledger_forget_sealed(&mut self, _: &Pass, ids: &[SealedId]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut stmt = tx.prepare("DELETE FROM sync_ledger WHERE entity = ?1")?;
+        for &id in ids {
+            stmt.execute([Entity::Sealed(id).encode()])?;
+        }
+        drop(stmt);
+        tx.commit()?;
+        Ok(())
     }
 
     /// Cursors for the puller: each device stream's last applied seq.
@@ -1946,8 +2208,11 @@ impl Browser {
         let mut applied = Applied::default();
         if added {
             write_clock(&tx, &clock)?;
-            applied =
-                Applied::from_projection(project::project(&tx, &HashMap::new())?, HashMap::new());
+            applied = Applied::from_projection(
+                project::project(&tx, &HashMap::new())?,
+                HashMap::new(),
+                false,
+            );
         }
         tx.commit()?;
         Ok(applied)
