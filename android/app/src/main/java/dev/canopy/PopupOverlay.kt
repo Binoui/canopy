@@ -74,6 +74,7 @@ internal data class PopupChrome(
     val canGoBack: Boolean,
     val progress: Int = 100,
     val failure: Failure? = null,
+    val surfaceId: Long = 0L,
 )
 
 @MainThread
@@ -82,17 +83,20 @@ internal class PopupOverlay(
     private val main: Handler,
     private val requests: PageRequests,
     private val downloads: Downloads,
+    private val logins: LoginSurfaceRegistry,
     private val asPage: (DocumentKey, String) -> Unit,
     private val publish: (PopupChrome?) -> Unit,
 ) {
     private class ActivePopup(
         val id: Long,
+        val surfaceId: Long,
         val owner: ViewKey,
         val from: DocumentKey,
         val webView: WebView,
         val classifier: PopupClassifier,
         var shown: Boolean = false,
         var origin: String = NEW_WINDOW_LABEL,
+        var committedUrl: String? = null,
         var title: String = "",
         var progress: Int = 0,
         var failure: Failure? = null,
@@ -126,12 +130,14 @@ internal class PopupOverlay(
 
         val active = ActivePopup(
             id = ++nextId,
+            surfaceId = logins.allocateSurfaceId(),
             owner = opener,
             from = from,
             webView = child,
             classifier = PopupClassifier(kind),
         )
         current = active
+        logins.registerSurface(active.surfaceId, child) { active.committedUrl ?: child.url }
         child.webViewClient = popupClient(active)
         child.webChromeClient = popupChromeClient(active)
         child.setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
@@ -209,18 +215,19 @@ internal class PopupOverlay(
         if (current?.owner == owner) close()
     }
 
-    fun close() {
+    fun close(scriptClosed: Boolean = false) {
         cancelTimeout()
         val active = current ?: return
         current = null
+        logins.unregisterSurface(active.surfaceId, active.webView, scriptClosed = scriptClosed)
         requests.retire(active.owner)
         layer.removeView(active.webView)
         publish(null)
         active.webView.destroy()
     }
 
-    private fun closeIf(active: ActivePopup) {
-        if (current === active) close()
+    private fun closeIf(active: ActivePopup, scriptClosed: Boolean = false) {
+        if (current === active) close(scriptClosed = scriptClosed)
     }
 
     private fun cancelTimeout() {
@@ -255,6 +262,7 @@ internal class PopupOverlay(
                 canGoBack = active.webView.canGoBack(),
                 progress = active.progress,
                 failure = active.failure,
+                surfaceId = active.surfaceId,
             ),
         )
     }
@@ -313,6 +321,8 @@ internal class PopupOverlay(
                 if (handleUnshownAddress(active, url)) return
                 if (!active.shown) return
             }
+            active.committedUrl = url
+            logins.onNewDocument(active.surfaceId)
             active.origin = formatPopupOrigin(url)
             active.progress = 0
             if (active.failure?.url != url) {
@@ -321,14 +331,21 @@ internal class PopupOverlay(
             publishActive(active)
         }
 
+        override fun onPageCommitVisible(view: WebView, url: String) {
+            if (current !== active) return
+            active.committedUrl = url
+        }
+
         override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
             if (current !== active) return
+            active.committedUrl = url
             active.origin = formatPopupOrigin(url)
             publishActive(active)
         }
 
         override fun onPageFinished(view: WebView, url: String) {
             if (current !== active) return
+            active.committedUrl = url
             active.origin = formatPopupOrigin(url)
             active.progress = 100
             publishActive(active)
@@ -374,7 +391,7 @@ internal class PopupOverlay(
         }
 
         override fun onCloseWindow(window: WebView?) {
-            closeIf(active)
+            closeIf(active, scriptClosed = true)
         }
 
         override fun onShowFileChooser(

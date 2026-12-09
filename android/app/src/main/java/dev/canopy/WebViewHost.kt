@@ -57,6 +57,7 @@ internal data class EngineChrome(
     val find: FindState? = null,
     val popup: PopupChrome? = null,
     val prompt: SitePrompt? = null,
+    val activeSurfaceId: Long? = null,
 )
 
 @MainThread
@@ -67,6 +68,7 @@ internal class WebViewHost(
     private val fullscreen: FullscreenVideo,
     private val port: ActivityPort,
     private val downloads: Downloads,
+    private val logins: LoginSurfaceRegistry,
     private val onChrome: (EngineChrome) -> Unit = {},
     private val send: (BrowserInput) -> Unit,
 ) {
@@ -87,6 +89,7 @@ internal class WebViewHost(
         main = main,
         requests = requests,
         downloads = downloads,
+        logins = logins,
         asPage = { from, url ->
             views[from.view]?.slot?.emit(BrowserInput.PageAsked(from, url))
         },
@@ -280,8 +283,17 @@ internal class WebViewHost(
     }
 
     private fun publishChrome() {
-        val progress = visible?.let { views[it]?.progress } ?: 100
-        onChrome(EngineChrome(progress = progress, find = find.state(), popup = popupChrome, prompt = promptChrome))
+        val active = visible?.let { views[it] }
+        val progress = active?.progress ?: 100
+        onChrome(
+            EngineChrome(
+                progress = progress,
+                find = find.state(),
+                popup = popupChrome,
+                prompt = promptChrome,
+                activeSurfaceId = active?.surfaceId,
+            ),
+        )
     }
 
     private fun retire(key: ViewKey) {
@@ -289,6 +301,7 @@ internal class WebViewHost(
         fullscreen.hide(key)
         popups.closeFor(key)
         requests.retire(key)
+        logins.unregisterSurface(mounted.surfaceId, mounted.webView)
         mounted.slot.retire()
         if (visible == key) {
             if (find.open) applyFind(find.close(), mounted.webView)
@@ -300,11 +313,13 @@ internal class WebViewHost(
     }
 
     private inner class MountedView(private val key: ViewKey) {
+        val surfaceId = logins.allocateSurfaceId()
         private val configuration = ViewConfiguration.get(container.context)
         private val slopSquared = configuration.scaledTouchSlop.toFloat().let { it * it }
         private var tap: TouchDown? = null
         var startedUrl: String? = null
             private set
+        private var committedUrl: String? = null
         private var scale = container.resources.displayMetrics.density
         var progress = 100
             private set
@@ -400,6 +415,7 @@ internal class WebViewHost(
                 false
             }
             if (listening) observe(Observation.Listening)
+            logins.registerSurface(surfaceId, webView) { committedUrl ?: webView.url }
             webView.setOnLongClickListener { offerLink() }
             container.addView(
                 webView,
@@ -471,6 +487,9 @@ internal class WebViewHost(
 
             override fun onNavigationCompleted(navigation: Navigation) {
                 val event = event(navigation)
+                if (event.committed && !event.errorPage) {
+                    committedUrl = event.url
+                }
                 navigations.forget(navigation)
                 observe(Observation.NavigationCompleted(event, webView.history()))
             }
@@ -569,15 +588,23 @@ internal class WebViewHost(
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 startedUrl = url
+                committedUrl = url
+                logins.onNewDocument(surfaceId)
                 updateProgress(0)
                 if (!listening) observe(Observation.Started(url))
             }
 
+            override fun onPageCommitVisible(view: WebView, url: String) {
+                committedUrl = url
+            }
+
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                committedUrl = url
                 if (slot.alive && !listening) observe(Observation.HistoryChanged(url, webView.history()))
             }
 
             override fun onPageFinished(view: WebView, url: String) {
+                committedUrl = url
                 updateProgress(100)
                 observe(Observation.Finished(url))
             }

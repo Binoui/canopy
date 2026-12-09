@@ -123,6 +123,7 @@ private sealed interface ChromeSheet {
     data class Rename(val tree: TreeId, val initialName: String) : ChromeSheet
     data object Queue : ChromeSheet
     data object Bookmarks : ChromeSheet
+    data object Passwords : ChromeSheet
     data object PageMenu : ChromeSheet
     data object Settings : ChromeSheet
     data object Sync : ChromeSheet
@@ -186,6 +187,9 @@ internal fun CanopyScreen(
     val panel by browser.panel.collectAsState()
     val engine by browser.engine.collectAsState()
     val syncStatus by browser.syncStatus.collectAsState()
+    val loginSurfaces by browser.passwords.surfaces.collectAsState()
+    val handedOffSave by browser.passwords.handedOffSave.collectAsState()
+    val passwordsState by browser.passwords.state.collectAsState()
     val showing = frame?.showing
     val maps by browser.maps.collectAsState()
     var level by rememberSaveable { mutableStateOf(ZoomLevel.Page) }
@@ -241,6 +245,15 @@ internal fun CanopyScreen(
         browser.notices.collect { message ->
             snackbar.currentSnackbarData?.dismiss()
             launch { snackbar.showSnackbar(message) }
+        }
+    }
+
+    LaunchedEffect(passwordsState.error, sheet) {
+        val message = passwordsState.error ?: return@LaunchedEffect
+        if (sheet !is ChromeSheet.Passwords) {
+            snackbar.currentSnackbarData?.dismiss()
+            snackbar.showSnackbar(message)
+            browser.passwords.clearError()
         }
     }
 
@@ -755,6 +768,14 @@ internal fun CanopyScreen(
                             onClose = browser::stopFind,
                         )
                     }
+                    if (level == ZoomLevel.Page && !moving && showing != null && engine.popup == null) {
+                        AutofillBar(
+                            surfaceState = engine.activeSurfaceId?.let { loginSurfaces[it] },
+                            handedOffSave = handedOffSave,
+                            onPickLogin = browser.passwords::pickLogin,
+                            onAnswerSave = browser.passwords::answerSave,
+                        )
+                    }
                     if (level == ZoomLevel.Islands || showing != null) {
                         val drag = remember(currentGestures) { { currentGestures.value } }
                         Box(
@@ -807,6 +828,9 @@ internal fun CanopyScreen(
                     PopupOverlayChrome(
                         popup = activePopup,
                         layer = popups,
+                        loginState = loginSurfaces[activePopup.surfaceId],
+                        onPickLogin = browser.passwords::pickLogin,
+                        onAnswerSave = browser.passwords::answerSave,
                         onClose = browser::closePopup,
                         onRetry = browser::retryPopup,
                     )
@@ -830,6 +854,31 @@ internal fun CanopyScreen(
                         dismiss = dismiss,
                         onOpen = pickOmnibox,
                         onRemove = { browser.send(BrowserInput.RemoveBookmark(it)) },
+                    )
+                    ChromeSheet.Passwords -> PasswordsSheet(
+                        passwords = browser.passwords,
+                        pictures = browser.pictures,
+                        dismiss = dismiss,
+                        onNotice = { message ->
+                            snackbar.currentSnackbarData?.dismiss()
+                            scope.launch { snackbar.showSnackbar(message) }
+                        },
+                        onDeleted = { undoToken ->
+                            snackbar.currentSnackbarData?.dismiss()
+                            scope.launch {
+                                val result = snackbar.showSnackbar(
+                                    "Password deleted",
+                                    actionLabel = "Undo",
+                                    duration = SnackbarDuration.Long,
+                                )
+                                if (result == SnackbarResult.ActionPerformed) {
+                                    browser.passwords.undoDelete(undoToken)
+                                        .onFailure { error ->
+                                            snackbar.showSnackbar(error.message ?: "Could not restore password.")
+                                        }
+                                }
+                            }
+                        },
                     )
                     is ChromeSheet.Link -> LinkSheet(openSheet.offer, browser.pictures, dismiss) {
                         browser.send(BrowserInput.ChooseLink(openSheet.offer.id, it))
@@ -924,6 +973,7 @@ internal fun CanopyScreen(
                                 } catch (_: ActivityNotFoundException) {
                                 }
                             },
+                            onPasswords = { sheet = ChromeSheet.Passwords },
                             onSettings = { sheet = ChromeSheet.Settings },
                         )
                     }
@@ -933,6 +983,7 @@ internal fun CanopyScreen(
                         dismiss = dismiss,
                         onTheme = { mode -> browser.send(BrowserInput.Theme(mode)) },
                         onSync = { sheet = ChromeSheet.Sync },
+                        onPasswords = { sheet = ChromeSheet.Passwords },
                     )
                     ChromeSheet.Sync -> SyncSheet(
                         status = syncStatus,
