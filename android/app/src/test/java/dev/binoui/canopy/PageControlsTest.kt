@@ -36,6 +36,33 @@ class PageControlsTest {
     }
 
     @Test
+    fun siteIconBackingFollowsResolvedAppTheme() {
+        val cases = listOf(
+            Triple(ThemeMode.SYSTEM, false, false) to false,
+            Triple(ThemeMode.SYSTEM, false, true) to false,
+            Triple(ThemeMode.SYSTEM, true, false) to false,
+            Triple(ThemeMode.SYSTEM, true, true) to true,
+            Triple(ThemeMode.LIGHT, false, false) to false,
+            Triple(ThemeMode.LIGHT, false, true) to false,
+            Triple(ThemeMode.LIGHT, true, false) to false,
+            Triple(ThemeMode.LIGHT, true, true) to false,
+            Triple(ThemeMode.DARK, false, false) to false,
+            Triple(ThemeMode.DARK, false, true) to true,
+            Triple(ThemeMode.DARK, true, false) to false,
+            Triple(ThemeMode.DARK, true, true) to true,
+        )
+        for ((input, expected) in cases) {
+            val (mode, systemDark, darkForeground) = input
+            val appDark = Appearance.dark(mode, systemNight = systemDark)
+            assertEquals(
+                "mode=$mode systemDark=$systemDark darkForeground=$darkForeground",
+                expected,
+                Appearance.siteIconNeedsLightBacking(appDarkTheme = appDark, darkForeground = darkForeground),
+            )
+        }
+    }
+
+    @Test
     fun desktopUserAgentStripsAndroidWebViewAndMobileTokens() {
         val mobileUa =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP2A.240805.005; wv) " +
