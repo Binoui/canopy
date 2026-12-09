@@ -945,9 +945,11 @@ pub(crate) struct Assertion {
 #[allow(dead_code)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Outgoing {
+    pub device: DeviceId,
     pub seq: u64,
     pub kind: OutKind,
     pub body: Vec<u8>,
+    pub covers: Vec<(DeviceId, u64)>,
 }
 
 #[allow(dead_code)]
@@ -1782,14 +1784,17 @@ impl Browser {
         )?;
         tx.commit()?;
         Ok(Some(Outgoing {
+            device,
             seq,
             kind: OutKind::Batch,
             body,
+            covers: Vec::new(),
         }))
     }
 
     /// Returns built, unacknowledged outbox items, oldest first.
     pub(crate) fn ledger_unacked(&self, _: &Pass) -> Result<Vec<Outgoing>> {
+        let device = places::device_id_on(&self.connection)?;
         let mut stmt = self
             .connection
             .prepare("SELECT seq, kind, body FROM sync_outbox ORDER BY seq ASC")?;
@@ -1805,9 +1810,11 @@ impl Browser {
         rows.into_iter()
             .map(|(seq, kind, body)| {
                 Ok(Outgoing {
+                    device,
                     seq: u64::try_from(seq)?,
                     kind: OutKind::parse(&kind)?,
                     body,
+                    covers: Vec::new(),
                 })
             })
             .collect()
@@ -1879,6 +1886,11 @@ impl Browser {
                  FROM sync_ledger
                  WHERE stamp_dev = (SELECT device_id FROM sync_state WHERE singleton = 1)
                     OR stamp_dev IN (SELECT device_id FROM sync_former)
+                    OR stamp_dev IN (
+                        SELECT substr(entity, 3) FROM sync_ledger
+                        WHERE entity >= 'v:' AND entity < 'v;'
+                          AND field = 'retired' AND value = 'true'
+                    )
                     OR stamp_cut = 1
                     OR (entity >= 's:' AND entity < 's;')
                  ORDER BY entity, field"
@@ -1944,11 +1956,36 @@ impl Browser {
             "INSERT INTO sync_outbox(seq, kind, body) VALUES (?1, 'snapshot', ?2)",
             params![next_seq, &body],
         )?;
+        let covers: Vec<(DeviceId, u64)> = {
+            let mut stmt = tx.prepare(
+                "SELECT substr(l.entity, 3), c.seq
+                 FROM sync_ledger l
+                 JOIN sync_cursors c ON c.device_id = substr(l.entity, 3)
+                 WHERE l.entity >= 'v:' AND l.entity < 'v;'
+                   AND l.field = 'retired' AND l.value = 'true'
+                   AND c.seq > 0
+                 ORDER BY c.device_id",
+            )?;
+            let raw: Vec<(String, i64)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut out = Vec::with_capacity(raw.len());
+            for (peer_raw, peer_seq) in raw {
+                let peer: DeviceId = peer_raw.parse()?;
+                if peer != device {
+                    out.push((peer, u64::try_from(peer_seq)?));
+                }
+            }
+            out
+        };
+
         tx.commit()?;
         Ok(Outgoing {
+            device,
             seq,
             kind: OutKind::Snapshot,
             body,
+            covers,
         })
     }
 
