@@ -307,11 +307,7 @@ impl Views {
         Ok(())
     }
 
-    pub(super) fn continue_tree(
-        &mut self,
-        tree: TreeId,
-        update: &mut Update,
-    ) -> Result<(), Error> {
+    pub(super) fn continue_tree(&mut self, tree: TreeId, update: &mut Update) -> Result<(), Error> {
         let open = self.forest()?;
         if let Some(summary) = open.tree(tree) {
             let target = self.tree_target(&open, summary);

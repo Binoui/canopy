@@ -199,7 +199,12 @@ fn typed_omnibox_respects_scope_url_named_bookmark_and_invalid_input() {
     phone.title(view, EXAMPLE, "Example Guide");
     let example_id = phone.id(EXAMPLE);
 
-    let reddit_bm = add_bookmark(&mut phone, "https://reddit.example/", "reddit", Some("Social"));
+    let reddit_bm = add_bookmark(
+        &mut phone,
+        "https://reddit.example/",
+        "reddit",
+        Some("Social"),
+    );
     let guide_bm = add_bookmark(&mut phone, "https://guides.example/", "Guide Notes", None);
 
     let new_tree_words = phone
@@ -358,7 +363,20 @@ fn picking_visit_reopens_exact_page_across_open_put_away_dismissed_shelf_and_his
     assert_eq!(issued.len(), 1);
     phone.load(issued[0].0, DOCS_CHILD);
     assert!(phone.views.forest().unwrap().is_drawn(child_id));
-    assert_eq!(phone.frame.as_ref().unwrap().showing.as_ref().unwrap().page.as_ref().unwrap().id, child_id);
+    assert_eq!(
+        phone
+            .frame
+            .as_ref()
+            .unwrap()
+            .showing
+            .as_ref()
+            .unwrap()
+            .page
+            .as_ref()
+            .unwrap()
+            .id,
+        child_id
+    );
 
     let tree = TreeId(root_id);
     phone.send(Input::TreeAct {
@@ -373,7 +391,17 @@ fn picking_visit_reopens_exact_page_across_open_put_away_dismissed_shelf_and_his
     assert_eq!(issued[0].1, Operation::LoadUrl(url(DOCS)));
     phone.load(issued[0].0, DOCS);
     assert_eq!(
-        phone.frame.as_ref().unwrap().showing.as_ref().unwrap().page.as_ref().unwrap().id,
+        phone
+            .frame
+            .as_ref()
+            .unwrap()
+            .showing
+            .as_ref()
+            .unwrap()
+            .page
+            .as_ref()
+            .unwrap()
+            .id,
         root_id
     );
 
@@ -391,7 +419,17 @@ fn picking_visit_reopens_exact_page_across_open_put_away_dismissed_shelf_and_his
     assert_eq!(issued[0].1, Operation::LoadUrl(url(DOCS_CHILD)));
     phone.load(issued[0].0, DOCS_CHILD);
     assert_eq!(
-        phone.frame.as_ref().unwrap().showing.as_ref().unwrap().page.as_ref().unwrap().id,
+        phone
+            .frame
+            .as_ref()
+            .unwrap()
+            .showing
+            .as_ref()
+            .unwrap()
+            .page
+            .as_ref()
+            .unwrap()
+            .id,
         child_id
     );
 
@@ -439,7 +477,10 @@ fn path_pick_classic_opens_two_hops_with_redirect_and_preserves_buffered_root_ti
 
     phone.load(view, SECOND_HOP);
     let child_id = phone.id(SECOND_HOP);
-    assert_eq!(phone.views.browser.visit(child_id).unwrap().parent, Some(root_id));
+    assert_eq!(
+        phone.views.browser.visit(child_id).unwrap().parent,
+        Some(root_id)
+    );
 }
 
 #[test]
@@ -483,7 +524,10 @@ fn path_pick_listener_opens_two_hops_with_redirect() {
 
     let root_id = phone.id(FIRST_HOP_REDIRECT);
     let child_id = phone.id(SECOND_HOP);
-    assert_eq!(phone.views.browser.visit(child_id).unwrap().parent, Some(root_id));
+    assert_eq!(
+        phone.views.browser.visit(child_id).unwrap().parent,
+        Some(root_id)
+    );
 }
 
 #[test]
@@ -682,8 +726,18 @@ fn start_screen_shelf_bookmarks_undo_and_frozen_suggestions() {
         &[NOW - 12 * DAY, NOW - 13 * DAY],
     );
 
-    let unfiled_bm = add_bookmark(&mut phone, "https://unfiled.example.org/", "Unfiled Site", None);
-    let work_bm = add_bookmark(&mut phone, "https://work.example.org/", "Work Portal", Some("Work"));
+    let unfiled_bm = add_bookmark(
+        &mut phone,
+        "https://unfiled.example.org/",
+        "Unfiled Site",
+        None,
+    );
+    let work_bm = add_bookmark(
+        &mut phone,
+        "https://work.example.org/",
+        "Work Portal",
+        Some("Work"),
+    );
 
     let grouped = phone.views.bookmarks("").unwrap();
     assert_eq!(grouped.total, 2);
@@ -740,13 +794,12 @@ fn start_screen_shelf_bookmarks_undo_and_frozen_suggestions() {
             .cloned()
             .collect::<Vec<_>>()
     );
-    assert!(phone
+    assert!(!phone
         .views
         .bookmarks("frequent")
         .unwrap()
         .sections
-        .first()
-        .is_some());
+        .is_empty());
 
     phone.send(Input::KeepSuggestion(path_card.keep.clone()));
     assert!(phone

@@ -47,8 +47,11 @@ fn remove_visit_from_db(phone: &Phone, id: VisitId) {
         [id.to_string()],
     )
     .unwrap();
-    conn.execute("DELETE FROM tree_state WHERE root_id = ?1", [id.to_string()])
-        .unwrap();
+    conn.execute(
+        "DELETE FROM tree_state WHERE root_id = ?1",
+        [id.to_string()],
+    )
+    .unwrap();
     conn.execute("DELETE FROM visits WHERE id = ?1", [id.to_string()])
         .unwrap();
 }
@@ -230,7 +233,13 @@ fn elsewhere_groups_by_device_and_continue_here_claims_tree_to_local_tabs() {
         "desktop",
         Some(1_700_000_200_000),
     );
-    register_device(&phone, laptop, "ThinkPad", "desktop", Some(1_700_000_100_000));
+    register_device(
+        &phone,
+        laptop,
+        "ThinkPad",
+        "desktop",
+        Some(1_700_000_100_000),
+    );
 
     let v1 = phone.type_address(BONSAI, AddressScope::NewTree);
     phone.load(v1, BONSAI);
@@ -336,7 +345,13 @@ fn elsewhere_groups_by_device_and_continue_here_claims_tree_to_local_tabs() {
 fn shelf_cards_in_library_and_start_expose_open_on_device_name() {
     let mut phone = Phone::new();
     let desktop = DeviceId(ulid::Ulid::new());
-    register_device(&phone, desktop, "Padman", "desktop", Some(1_700_000_000_000));
+    register_device(
+        &phone,
+        desktop,
+        "Padman",
+        "desktop",
+        Some(1_700_000_000_000),
+    );
 
     let v1 = phone.type_address(BONSAI, AddressScope::NewTree);
     phone.load(v1, BONSAI);
@@ -364,7 +379,10 @@ fn shelf_cards_in_library_and_start_expose_open_on_device_name() {
         })
         .unwrap()();
     let rows = &shelf.sections[0].rows;
-    let bonsai_row = rows.iter().find(|r| r.tree.id == TreeId(bonsai_id)).unwrap();
+    let bonsai_row = rows
+        .iter()
+        .find(|r| r.tree.id == TreeId(bonsai_id))
+        .unwrap();
     let example_row = rows
         .iter()
         .find(|r| r.tree.id == TreeId(example_id))
@@ -484,19 +502,18 @@ fn views_with_sync_pulls_elsewhere_continues_here_and_retires_remote_delete() {
         invite: None,
     });
 
-    let wait_desktop = |pred: &dyn Fn(&Sync, &mut Browser) -> bool,
-                        sync: &Sync,
-                        browser: &mut Browser| {
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while Instant::now() < deadline {
-            sync.pump(browser);
-            if pred(sync, browser) {
-                return;
+    let wait_desktop =
+        |pred: &dyn Fn(&Sync, &mut Browser) -> bool, sync: &Sync, browser: &mut Browser| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < deadline {
+                sync.pump(browser);
+                if pred(sync, browser) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
             }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        panic!("desktop timed out, status={:?}", sync.status());
-    };
+            panic!("desktop timed out, status={:?}", sync.status());
+        };
     wait_desktop(
         &|s, _| matches!(s.status().state, State::UpToDate { .. }),
         &desktop_sync,
@@ -574,12 +591,20 @@ fn views_with_sync_pulls_elsewhere_continues_here_and_retires_remote_delete() {
     while Instant::now() < deadline {
         desktop_sync.pump(&mut desktop_browser);
         let pumped = phone.views.sync_pump().unwrap();
-        if pumped.update.engine.contains(&EngineEffect::Retire(phone_view)) {
+        if pumped
+            .update
+            .engine
+            .contains(&EngineEffect::Retire(phone_view))
+        {
             assert!(pumped
                 .update
                 .engine
                 .contains(&EngineEffect::ForgetPages(vec![root_id])));
-            assert!(pumped.update.frame.as_ref().is_some_and(|f| f.showing.is_none()));
+            assert!(pumped
+                .update
+                .frame
+                .as_ref()
+                .is_some_and(|f| f.showing.is_none()));
             retired = true;
             break;
         }
