@@ -273,16 +273,36 @@ pub enum SyncIntent {
     Unlock {
         password: crate::secret::Secret,
     },
+    ChangePassword {
+        current: crate::secret::Secret,
+        new: crate::secret::Secret,
+    },
+    MakeRecoveryKey {
+        password: crate::secret::Secret,
+    },
+    Recover {
+        server: Url,
+        email: String,
+        recovery_key: crate::secret::Secret,
+        new_password: crate::secret::Secret,
+    },
+    ResetAccount {
+        server: Url,
+        email: String,
+        code: String,
+        new_password: crate::secret::Secret,
+    },
     RenameDevice(String),
     RemoveDevice(crate::browser::DeviceId),
     SyncNow,
     DismissNotice,
+    CopyRecoveryKey,
 }
 
 #[cfg(feature = "sync")]
 impl SyncIntent {
-    pub fn into_request(self) -> crate::sync::Request {
-        match self {
+    pub fn into_request(self) -> Option<crate::sync::Request> {
+        Some(match self {
             Self::SignUp {
                 server,
                 email,
@@ -305,11 +325,40 @@ impl SyncIntent {
             },
             Self::SignOut => crate::sync::Request::SignOut,
             Self::Unlock { password } => crate::sync::Request::Unlock { password },
+            Self::ChangePassword { current, new } => {
+                crate::sync::Request::ChangePassword { current, new }
+            }
+            Self::MakeRecoveryKey { password } => {
+                crate::sync::Request::MakeRecoveryKey { password }
+            }
+            Self::Recover {
+                server,
+                email,
+                recovery_key,
+                new_password,
+            } => crate::sync::Request::Recover {
+                server,
+                email,
+                recovery_key,
+                new_password,
+            },
+            Self::ResetAccount {
+                server,
+                email,
+                code,
+                new_password,
+            } => crate::sync::Request::ResetAccount {
+                server,
+                email,
+                code,
+                new_password,
+            },
             Self::RenameDevice(name) => crate::sync::Request::RenameDevice(name),
             Self::RemoveDevice(id) => crate::sync::Request::RemoveDevice(id),
             Self::SyncNow => crate::sync::Request::SyncNow,
             Self::DismissNotice => crate::sync::Request::DismissNotice,
-        }
+            Self::CopyRecoveryKey => return None,
+        })
     }
 }
 
@@ -2193,11 +2242,19 @@ fn parse_passwords_intent(message: &mut Value) -> Result<PasswordsIntent> {
 #[cfg(feature = "sync")]
 fn parse_sync_intent(message: &mut Value) -> Result<SyncIntent> {
     use crate::secret::Secret;
-    // The password moves out of the message into a `Secret`, which wipes it on drop.
-    let password = match message.get_mut("password").map(Value::take) {
-        Some(Value::String(s)) if !s.is_empty() => Some(Secret::new(s)),
-        _ => None,
+    let take_secret = |message: &mut Value, key: &str, trim_check: bool| -> Option<Secret> {
+        match message.get_mut(key).map(Value::take) {
+            Some(Value::String(s)) if !s.is_empty() && (!trim_check || !s.trim().is_empty()) => {
+                Some(Secret::new(s))
+            }
+            _ => None,
+        }
     };
+    let password = take_secret(message, "password", false);
+    let current = take_secret(message, "current", false);
+    let new = take_secret(message, "new", false);
+    let recovery_key = take_secret(message, "recoveryKey", true);
+    let new_password = take_secret(message, "newPassword", false);
     let message = &*message;
     let text = |key: &str| -> Result<String> {
         let s = message[key]
@@ -2207,9 +2264,6 @@ fn parse_sync_intent(message: &mut Value) -> Result<SyncIntent> {
             .with_context(|| format!("Missing {key}"))?;
         Ok(s.to_owned())
     };
-    let mut password = password;
-    let mut secret =
-        |key: &str| -> Result<Secret> { password.take().with_context(|| format!("Missing {key}")) };
     let server = || -> Result<Url> {
         let raw = text("server")?;
         Url::parse(&raw).context("Enter a valid server URL (https://… or http://127.0.0.1:…)")
@@ -2218,7 +2272,7 @@ fn parse_sync_intent(message: &mut Value) -> Result<SyncIntent> {
         "signup" => Ok(SyncIntent::SignUp {
             server: server()?,
             email: text("email")?,
-            password: secret("password")?,
+            password: password.context("Missing password")?,
             invite: message["invite"]
                 .as_str()
                 .map(str::trim)
@@ -2228,11 +2282,30 @@ fn parse_sync_intent(message: &mut Value) -> Result<SyncIntent> {
         "signin" => Ok(SyncIntent::SignIn {
             server: server()?,
             email: text("email")?,
-            password: secret("password")?,
+            password: password.context("Missing password")?,
         }),
         "signout" => Ok(SyncIntent::SignOut),
         "unlock" => Ok(SyncIntent::Unlock {
-            password: secret("password")?,
+            password: password.context("Missing password")?,
+        }),
+        "change-password" => Ok(SyncIntent::ChangePassword {
+            current: current.context("Missing current")?,
+            new: new.context("Missing new")?,
+        }),
+        "make-recovery-key" => Ok(SyncIntent::MakeRecoveryKey {
+            password: password.context("Missing password")?,
+        }),
+        "recover" => Ok(SyncIntent::Recover {
+            server: server()?,
+            email: text("email")?,
+            recovery_key: recovery_key.context("Missing recoveryKey")?,
+            new_password: new_password.context("Missing newPassword")?,
+        }),
+        "reset-account" => Ok(SyncIntent::ResetAccount {
+            server: server()?,
+            email: text("email")?,
+            code: text("code")?,
+            new_password: new_password.context("Missing newPassword")?,
         }),
         "rename" => Ok(SyncIntent::RenameDevice(text("name")?)),
         "remove" => Ok(SyncIntent::RemoveDevice(
@@ -2240,6 +2313,7 @@ fn parse_sync_intent(message: &mut Value) -> Result<SyncIntent> {
         )),
         "sync-now" => Ok(SyncIntent::SyncNow),
         "dismiss" => Ok(SyncIntent::DismissNotice),
+        "copy-recovery-key" => Ok(SyncIntent::CopyRecoveryKey),
         other => anyhow::bail!("Unknown sync action: {other}"),
     }
 }
@@ -2282,6 +2356,7 @@ fn sync_status_value(status: &crate::sync::Status) -> Value {
             "host": acct.server.host_str().unwrap_or(acct.server.as_str()),
             "email": acct.email,
             "thisDevice": acct.this_device.to_string(),
+            "hasRecoveryKey": acct.has_recovery_key,
             "usedBytes": acct.used_bytes,
             "quotaBytes": acct.quota_bytes,
             "devices": acct.devices.iter().map(|d| json!({
@@ -2302,8 +2377,13 @@ fn sync_status_value(status: &crate::sync::Status) -> Value {
         Notice::SignedOutLocally => json!({ "kind": "signed_out_locally", "text": "Signed out on this device. The server still lists it: Canopy tells the server at your next sign-in, or retries when the system keyring is available. Your local trees are kept." }),
         Notice::CredentialsNotSaved(why) => json!({ "kind": "credentials_not_saved", "dismissable": true, "text": format!("Could not save the sync sign-in to the system keyring ({why}). Sync goes on until Canopy closes; after a restart it asks for your password.") }),
         Notice::NewDevice { .. } => json!({ "kind": "new_device", "text": "This copy of Canopy now syncs as a new device." }),
-        Notice::PasswordChanged => json!({ "kind": "password_changed", "text": "Sync password changed." }),
-        Notice::RecoveryKey(_) => json!({ "kind": "recovery_key", "text": "Recovery key created." }),
+        Notice::PasswordChanged => json!({ "kind": "password_changed", "dismissable": true, "text": "Sync password changed. Other devices will ask for the new password." }),
+        Notice::RecoveryKey(secret) => json!({
+            "kind": "recovery_key",
+            "key": secret.expose(),
+            "dismissable": true,
+            "text": "Save this recovery key now. It will not be shown again, and Canopy cannot recover your data without it.",
+        }),
         Notice::ClockSkew { .. } => json!({ "kind": "clock_skew", "text": "Another device's clock is ahead of this computer." }),
         Notice::MoveUndone { .. } => json!({ "kind": "move_undone", "text": "A conflicting move was placed in History." }),
     });
@@ -2676,5 +2756,213 @@ mod forest_asset_tests {
                 "expected Ignore for {malformed}"
             );
         }
+    }
+
+    #[cfg(feature = "sync")]
+    #[test]
+    fn sync_intent_parses_lifecycle_and_device_actions() {
+        use crate::{browser::DeviceId, secret::Secret};
+
+        let mut msg = json!({
+            "action": "change-password",
+            "current": "old pass",
+            "new": "new pass",
+        });
+        assert_eq!(
+            parse_sync_intent(&mut msg).unwrap(),
+            SyncIntent::ChangePassword {
+                current: Secret::new("old pass".into()),
+                new: Secret::new("new pass".into()),
+            }
+        );
+        assert!(msg["current"].is_null());
+        assert!(msg["new"].is_null());
+
+        let mut msg = json!({
+            "action": "make-recovery-key",
+            "password": "my secret",
+        });
+        assert_eq!(
+            parse_sync_intent(&mut msg).unwrap(),
+            SyncIntent::MakeRecoveryKey {
+                password: Secret::new("my secret".into()),
+            }
+        );
+        assert!(msg["password"].is_null());
+
+        let mut msg = json!({
+            "action": "recover",
+            "server": " https://sync.example.com ",
+            "email": " user@example.com ",
+            "recoveryKey": "ABCD-EFGH-JKLM-NPQR-STVW-XYZ0-1234-5678",
+            "newPassword": "fresh password",
+        });
+        let intent = parse_sync_intent(&mut msg).unwrap();
+        assert_eq!(
+            intent,
+            SyncIntent::Recover {
+                server: Url::parse("https://sync.example.com").unwrap(),
+                email: "user@example.com".into(),
+                recovery_key: Secret::new("ABCD-EFGH-JKLM-NPQR-STVW-XYZ0-1234-5678".into()),
+                new_password: Secret::new("fresh password".into()),
+            }
+        );
+        assert!(msg["recoveryKey"].is_null());
+        assert!(msg["newPassword"].is_null());
+        assert!(matches!(
+            intent.into_request(),
+            Some(crate::sync::Request::Recover { .. })
+        ));
+
+        let mut msg = json!({
+            "action": "reset-account",
+            "server": "http://127.0.0.1:8080",
+            "email": "user@example.com",
+            "code": " reset-123 ",
+            "newPassword": "fresh password",
+        });
+        let intent = parse_sync_intent(&mut msg).unwrap();
+        assert_eq!(
+            intent,
+            SyncIntent::ResetAccount {
+                server: Url::parse("http://127.0.0.1:8080").unwrap(),
+                email: "user@example.com".into(),
+                code: "reset-123".into(),
+                new_password: Secret::new("fresh password".into()),
+            }
+        );
+        assert!(matches!(
+            intent.into_request(),
+            Some(crate::sync::Request::ResetAccount { .. })
+        ));
+
+        let mut msg = json!({ "action": "rename", "name": "  Work Laptop  " });
+        assert_eq!(
+            parse_sync_intent(&mut msg).unwrap(),
+            SyncIntent::RenameDevice("Work Laptop".into())
+        );
+
+        let dev_id = DeviceId(ulid::Ulid::new());
+        let mut msg = json!({ "action": "remove", "device": dev_id.to_string() });
+        assert_eq!(
+            parse_sync_intent(&mut msg).unwrap(),
+            SyncIntent::RemoveDevice(dev_id)
+        );
+
+        let mut msg = json!({ "action": "copy-recovery-key" });
+        let copy_intent = parse_sync_intent(&mut msg).unwrap();
+        assert_eq!(copy_intent, SyncIntent::CopyRecoveryKey);
+        assert!(copy_intent.into_request().is_none());
+
+        let mut bad_url = json!({
+            "action": "recover",
+            "server": "not a url",
+            "email": "user@example.com",
+            "recoveryKey": "ABCD-EFGH",
+            "newPassword": "secret",
+        });
+        assert!(parse_sync_intent(&mut bad_url).is_err());
+        assert!(bad_url["recoveryKey"].is_null());
+        assert!(bad_url["newPassword"].is_null());
+
+        for invalid in [
+            json!({ "action": "change-password", "current": "", "new": "x" }),
+            json!({ "action": "change-password", "current": "x", "new": "" }),
+            json!({ "action": "make-recovery-key", "password": "" }),
+            json!({
+                "action": "recover",
+                "server": "https://sync.example.com",
+                "email": "user@example.com",
+                "recoveryKey": "   ",
+                "newPassword": "x"
+            }),
+            json!({
+                "action": "reset-account",
+                "server": "https://sync.example.com",
+                "email": "user@example.com",
+                "code": "   ",
+                "newPassword": "x"
+            }),
+            json!({ "action": "rename", "name": "   " }),
+            json!({ "action": "remove", "device": "not-a-ulid" }),
+        ] {
+            let mut copy = invalid.clone();
+            assert!(
+                parse_sync_intent(&mut copy).is_err(),
+                "expected error for {invalid}"
+            );
+        }
+    }
+
+    #[cfg(feature = "sync")]
+    #[test]
+    fn sync_status_serializes_recovery_key_and_account_metadata() {
+        use crate::{
+            browser::DeviceId,
+            secret::Secret,
+            sync::{Account, Device, DeviceKind, Notice, PasswordReason, State, Status},
+        };
+
+        let this_device = DeviceId(ulid::Ulid::new());
+        let other_device = DeviceId(ulid::Ulid::new());
+        let status = Status {
+            state: State::UpToDate {
+                at_ms: 1_700_000_000_000,
+            },
+            account: Some(Account {
+                server: Url::parse("https://sync.example.com").unwrap(),
+                email: "alice@example.com".into(),
+                this_device,
+                devices: vec![
+                    Device {
+                        id: this_device,
+                        name: "ThinkPad".into(),
+                        kind: DeviceKind::Desktop,
+                        last_seen_ms: Some(1_700_000_000_000),
+                        retired: false,
+                    },
+                    Device {
+                        id: other_device,
+                        name: "Pixel".into(),
+                        kind: DeviceKind::Phone,
+                        last_seen_ms: Some(1_700_000_000_000),
+                        retired: false,
+                    },
+                ],
+                has_recovery_key: true,
+                used_bytes: 12_345,
+                quota_bytes: 100_000_000,
+            }),
+            notice: Some(Notice::RecoveryKey(Secret::new(
+                "ABCD-EFGH-JKLM-NPQR-STVW-XYZ0-1234-5678".into(),
+            ))),
+        };
+
+        let value = sync_status_value(&status);
+        assert_eq!(value["account"]["hasRecoveryKey"], true);
+        assert_eq!(value["account"]["usedBytes"], 12_345);
+        assert_eq!(value["account"]["quotaBytes"], 100_000_000);
+        assert_eq!(value["notice"]["kind"], "recovery_key");
+        assert_eq!(
+            value["notice"]["key"],
+            "ABCD-EFGH-JKLM-NPQR-STVW-XYZ0-1234-5678"
+        );
+        assert_eq!(value["notice"]["dismissable"], true);
+        assert!(value["notice"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("will not be shown again"));
+
+        let pw_changed = sync_status_value(&Status {
+            state: State::NeedsPassword {
+                reason: PasswordReason::PasswordChanged,
+            },
+            account: status.account.clone(),
+            notice: Some(Notice::PasswordChanged),
+        });
+        assert_eq!(pw_changed["state"]["kind"], "needs_password");
+        assert_eq!(pw_changed["state"]["reason"], "password_changed");
+        assert_eq!(pw_changed["notice"]["kind"], "password_changed");
+        assert_eq!(pw_changed["notice"]["dismissable"], true);
     }
 }

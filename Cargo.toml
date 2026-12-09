@@ -385,3 +385,9 @@ name = "passwords_ui_smoke"
 path = "tests/passwords_ui_smoke.rs"
 harness = false
 required-features = ["gui-smoke"]
+
+[[test]]
+name = "sync_ui_smoke"
+path = "tests/sync_ui_smoke.rs"
+harness = false
+required-features = ["gui-smoke"]

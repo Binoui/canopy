@@ -716,7 +716,8 @@ function keepPopoverInside() {
 
 function closePopover(restoreFocus = true) {
   if (!S.popover) return;
-  const { anchor, title, parent } = S.popover;
+  const { kind, anchor, title, parent } = S.popover;
+  if (kind === 'sync') resetSyncPopoverState();
   anchor.setAttribute('aria-expanded', 'false');
   S.popover = null;
   setTooltip(anchor, title);
@@ -947,6 +948,7 @@ function renderPopover() {
   popover.setAttribute('role', ['node', 'tree', 'bookmark', 'move-tree'].includes(kind) ? 'menu' : 'dialog');
   popover.setAttribute('aria-label', kind === 'node' ? 'Page actions' : kind === 'tree' ? 'Tree actions' : kind === 'memory' ? 'Saved text' : kind === 'errors' ? 'Recent errors' : kind.replaceAll('-', ' '));
   popover.classList.toggle('mail', kind === 'mail');
+  popover.classList.toggle('sync', kind === 'sync');
   if (kind !== 'node') delete popover.dataset.nodeHtml;
   if (kind === 'node') {
     const v = visit(data);
@@ -1356,116 +1358,7 @@ function renderPopover() {
     $('password-vault').onclick = () => intent('password-vault');
     $('password-bitwarden').onclick = () => intent('password-bitwarden');
   } else if (kind === 'sync') {
-    const sync = S.sync ?? { state: { kind: 'off' }, account: null, notice: null };
-    S.syncForm ??= { mode: 'signin', server: '', email: '', password: '', invite: '' };
-    const st = sync.state;
-    const acct = sync.account;
-    const signedIn = !!acct && st.kind !== 'needs_password' && st.kind !== 'off' && st.kind !== 'removed';
-    let html = '<div class="menu-heading">Sync</div>';
-    if (sync.notice) {
-      html += `<div class="sync-notice" id="sync-notice">${esc(sync.notice.text)}`
-        + (sync.notice.dismissable ? ' <button class="sync-secondary" id="sync-dismiss">Dismiss</button>' : '')
-        + '</div>';
-    }
-    if (signedIn) {
-      html += `<div class="menu-hint" id="sync-account-email">${esc(acct.email)}</div>`
-        + `<div class="menu-hint" id="sync-account-status">${esc(syncStateLabel(st))} · ${esc(acct.host)}</div>`
-        + (st.kind === 'failed' && st.message ? `<div class="sync-error" id="sync-error">${esc(st.message)}</div>` : '')
-        + '<div class="sync-actions">'
-        + '<button class="sync-secondary" id="sync-now">Sync now</button>'
-        + '<button class="sync-secondary" id="sync-signout">Sign out</button>'
-        + '</div>'
-        + '<div class="menu-separator"></div>'
-        + '<div class="menu-heading">Devices</div>';
-      const activeDevs = (acct.devices ?? []).filter((d) => !d.retired);
-      const retiredDevs = (acct.devices ?? []).filter((d) => d.retired);
-      for (const d of activeDevs) {
-        html += `<div class="sync-device-row"><span class="grow">${esc(d.name)}</span><span class="menu-detail">${d.current ? 'This device' : esc(d.kind)}</span></div>`;
-      }
-      for (const d of retiredDevs) {
-        html += `<div class="sync-device-row retired"><span class="grow">${esc(d.name)}</span><span class="menu-detail">Signed out</span></div>`;
-      }
-      popover.innerHTML = html;
-      $('sync-now').onclick = () => post({ t: 'sync', action: 'sync-now' });
-      $('sync-signout').onclick = () => post({ t: 'sync', action: 'signout' });
-    } else if (st.kind === 'needs_password' && acct) {
-      const reasonText = st.reason === 'account_reset'
-        ? 'The account was reset. Enter the new password to resume sync.'
-        : st.reason === 'keyring_unavailable'
-          ? 'System keyring is unavailable. Enter your password to unlock sync.'
-          : 'Enter your password to unlock sync.';
-      html += `<div class="menu-hint">${esc(acct.email)} · ${esc(acct.host)}</div>`
-        + `<div class="menu-hint">${esc(reasonText)}</div>`
-        + `<input class="menu-input" id="sync-password" type="password" placeholder="Password" value="${esc(S.syncForm.password)}" autocomplete="current-password">`
-        + '<div class="sync-actions">'
-        + '<button class="sync-primary" id="sync-unlock">Unlock</button>'
-        + '<button class="sync-secondary" id="sync-signout">Sign out</button>'
-        + '</div>';
-      popover.innerHTML = html;
-      const pw = $('sync-password');
-      pw.oninput = () => { S.syncForm.password = pw.value; };
-      const submitUnlock = () => {
-        if (!pw.value) return;
-        post({ t: 'sync', action: 'unlock', password: pw.value });
-        S.syncForm.password = '';
-      };
-      $('sync-unlock').onclick = submitUnlock;
-      pw.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); submitUnlock(); } };
-      $('sync-signout').onclick = () => post({ t: 'sync', action: 'signout' });
-    } else {
-      const mode = S.syncForm.mode === 'signup' ? 'signup' : 'signin';
-      if (st.kind === 'needs_password' && st.reason === 'copied_profile') {
-        html += '<div class="sync-notice" id="sync-copied-hint">This copy of Canopy needs to sign in as a new device.</div>';
-      } else if (st.kind === 'removed') {
-        html += '<div class="sync-error">This device was removed from sync. Your local trees are kept.</div>';
-      } else if (st.kind === 'failed' && st.message) {
-        html += `<div class="sync-error" id="sync-error">${esc(st.message)}</div>`;
-      } else if (st.kind === 'working') {
-        html += '<div class="menu-hint" id="sync-working">Connecting…</div>';
-      }
-      html += '<div class="segmented" id="sync-mode">'
-        + `<button id="sync-mode-signin" data-sync-mode="signin" aria-pressed="${mode === 'signin'}">Sign in</button>`
-        + `<button id="sync-mode-signup" data-sync-mode="signup" aria-pressed="${mode === 'signup'}">Sign up</button>`
-        + '</div>'
-        + `<input class="menu-input" id="sync-server" type="url" placeholder="Server URL (https://…)" value="${esc(S.syncForm.server)}" spellcheck="false" autocomplete="off">`
-        + `<input class="menu-input" id="sync-email" type="email" placeholder="Email" value="${esc(S.syncForm.email)}" spellcheck="false" autocomplete="off">`
-        + `<input class="menu-input" id="sync-password" type="password" placeholder="Password" value="${esc(S.syncForm.password)}" autocomplete="off">`
-        + (mode === 'signup'
-          ? `<input class="menu-input" id="sync-invite" type="text" placeholder="Invite code (if required)" value="${esc(S.syncForm.invite)}" spellcheck="false" autocomplete="off">`
-          : '')
-        + '<div class="sync-actions">'
-        + `<button class="sync-primary" id="sync-submit"${st.kind === 'working' ? ' disabled' : ''}>${mode === 'signup' ? 'Sign up' : 'Sign in'}</button>`
-        + '</div>';
-      popover.innerHTML = html;
-      for (const b of popover.querySelectorAll('[data-sync-mode]')) {
-        b.onclick = () => { S.syncForm.mode = b.dataset.syncMode; refreshPopover(); };
-      }
-      const bindInput = (id, key) => {
-        const el = $(id);
-        if (!el) return;
-        el.oninput = () => { S.syncForm[key] = el.value; };
-        el.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); submitAuth(); } };
-      };
-      const submitAuth = () => {
-        const server = ($('sync-server')?.value ?? '').trim();
-        const email = ($('sync-email')?.value ?? '').trim();
-        const password = $('sync-password')?.value ?? '';
-        const invite = ($('sync-invite')?.value ?? '').trim();
-        if (!server || !email || !password) return;
-        S.syncForm.server = server;
-        S.syncForm.email = email;
-        S.syncForm.password = '';
-        S.syncForm.invite = '';
-        post({ t: 'sync', action: mode, server, email, password, invite: invite || null });
-      };
-      bindInput('sync-server', 'server');
-      bindInput('sync-email', 'email');
-      bindInput('sync-password', 'password');
-      bindInput('sync-invite', 'invite');
-      $('sync-submit').onclick = submitAuth;
-    }
-    const dismiss = $('sync-dismiss');
-    if (dismiss) dismiss.onclick = () => post({ t: 'sync', action: 'dismiss' });
+    renderSyncPopover(popover);
   } else if (kind === 'settings') {
     const theme = S.frame?.theme ?? 'dark';
     const rest = S.layout?.column.rest ?? 'rail';
@@ -1517,7 +1410,11 @@ function renderPopover() {
     const act = (id, fn) => { $(id).onclick = fn; };
     act('menu-shortcuts', () => shortcutEditorAct('open'));
     act('menu-passwords', () => openPopover('passwords', $('menu-passwords')));
-    if (S.sync) act('menu-sync', () => { closePopover(false); openPopover('sync', $('settings-button')); $('sync-server')?.focus(); });
+    if (S.sync) act('menu-sync', () => {
+      closePopover(false);
+      openPopover('sync', $('settings-button'));
+      ($('sync-server') ?? $('sync-password'))?.focus();
+    });
     act('menu-find', () => { closePopover(false); intent('find-open'); });
     act('menu-bookmark', () => { closePopover(false); intent('bookmark', { action: 'toggle' }); });
     act('menu-copy', () => { const url = visit(page)?.url; closePopover(false); if (url) post({ t: 'copy', text: url }); });
@@ -1547,6 +1444,590 @@ function renderPopover() {
       intent('theme', { mode: button.dataset.mode });
       refreshPopover();
     });
+  }
+}
+
+function syncFormState() {
+  return S.syncForm ??= {
+    mode: 'signin',
+    server: '',
+    email: '',
+    password: '',
+    invite: '',
+    current: '',
+    newPassword: '',
+    confirmPassword: '',
+    recoveryKey: '',
+    resetCode: '',
+  };
+}
+
+function syncUiState() {
+  return S.syncUi ??= {
+    view: null,
+    submitted: false,
+    renameDevice: null,
+    removeDevice: null,
+    error: null,
+    copiedKey: false,
+  };
+}
+
+function clearSyncSecrets() {
+  const form = syncFormState();
+  form.password = '';
+  form.current = '';
+  form.newPassword = '';
+  form.confirmPassword = '';
+  form.recoveryKey = '';
+  form.resetCode = '';
+  form.invite = '';
+}
+
+function resetSyncPopoverState() {
+  clearSyncSecrets();
+  const ui = syncUiState();
+  ui.view = null;
+  ui.submitted = false;
+  ui.renameDevice = null;
+  ui.removeDevice = null;
+  ui.error = null;
+  ui.copiedKey = false;
+}
+
+function openSyncSubview(view) {
+  const ui = syncUiState();
+  clearSyncSecrets();
+  ui.renameDevice = null;
+  ui.removeDevice = null;
+  ui.error = null;
+  ui.submitted = false;
+  ui.view = view;
+  const popover = $('popover');
+  if (popover) popover.scrollTop = 0;
+  refreshPopover();
+}
+
+function cancelSyncStep() {
+  const ui = syncUiState();
+  if (ui.renameDevice) {
+    ui.renameDevice = null;
+    ui.error = null;
+    refreshPopover();
+    $('sync-device-rename-btn')?.focus();
+    return true;
+  }
+  if (ui.removeDevice) {
+    const id = ui.removeDevice.id;
+    ui.removeDevice = null;
+    ui.error = null;
+    refreshPopover();
+    $('popover').querySelector(`[data-sync-remove="${CSS.escape(id)}"]`)?.focus();
+    return true;
+  }
+  if (ui.view) {
+    openSyncSubview(null);
+    controlsIn($('popover'))[0]?.focus();
+    return true;
+  }
+  return false;
+}
+
+function reconcileSyncUi(value) {
+  const ui = syncUiState();
+  const st = value?.state ?? { kind: 'off' };
+  const acct = value?.account ?? null;
+  const signedIn = !!acct && st.kind !== 'needs_password' && st.kind !== 'off' && st.kind !== 'removed';
+  if (value?.notice?.kind !== 'recovery_key') ui.copiedKey = false;
+  if (value?.notice?.kind === 'recovery_key' && ui.view === 'recovery') {
+    ui.view = null;
+    ui.submitted = false;
+    ui.error = null;
+  }
+  if (value?.notice?.kind === 'password_changed' && ui.view === 'password') {
+    ui.view = null;
+    ui.submitted = false;
+    ui.error = null;
+  }
+  if (signedIn) syncFormState().mode = 'signin';
+  if (signedIn && (ui.view === 'recover' || ui.view === 'reset')) {
+    ui.view = null;
+    ui.submitted = false;
+    ui.error = null;
+  }
+  if (!signedIn && (ui.view === 'password' || ui.view === 'recovery')) {
+    ui.view = null;
+    ui.submitted = false;
+    ui.error = null;
+    ui.renameDevice = null;
+    ui.removeDevice = null;
+  }
+  if (ui.removeDevice) {
+    const stillActive = (acct?.devices ?? []).some((d) => !d.retired && d.id === ui.removeDevice.id);
+    if (!stillActive) ui.removeDevice = null;
+  }
+}
+
+function formatBytes(bytes) {
+  const n = Math.max(0, Number(bytes) || 0);
+  if (n < 1000) return `${Math.round(n)} B`;
+  const units = ['kB', 'MB', 'GB', 'TB'];
+  let value = n / 1000;
+  let unit = 0;
+  while (value >= 999.5 && unit + 1 < units.length) {
+    value /= 1000;
+    unit += 1;
+  }
+  return `${value < 9.95 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+}
+
+function syncNoticeHtml(notice, copiedKey) {
+  if (!notice) return '';
+  if (notice.kind === 'recovery_key' && notice.key) {
+    return '<div class="sync-recovery-card" id="sync-recovery-card" role="alert">'
+      + '<div class="sync-recovery-title">Save your recovery key</div>'
+      + `<div class="sync-recovery-warn" id="sync-recovery-warn">${esc(notice.text)}</div>`
+      + `<div class="sync-recovery-code" id="sync-recovery-key-value">${esc(notice.key)}</div>`
+      + '<div class="sync-actions">'
+      + `<button class="sync-secondary" id="sync-copy-recovery-key">${copiedKey ? 'Copied' : 'Copy'}</button>`
+      + '<button class="sync-primary" id="sync-dismiss">I saved it</button>'
+      + '</div></div>';
+  }
+  return `<div class="sync-notice" id="sync-notice"><span class="sync-notice-body">${esc(notice.text)}</span>`
+    + (notice.dismissable ? '<button class="sync-secondary" id="sync-dismiss">Dismiss</button>' : '')
+    + '</div>';
+}
+
+function syncQuotaHtml(acct) {
+  if (!acct || !(acct.quotaBytes > 0)) return '';
+  const used = Math.max(0, Number(acct.usedBytes) || 0);
+  const quota = Number(acct.quotaBytes);
+  const rawPct = (used / quota) * 100;
+  const pct = clamp(Math.round(rawPct), 0, 100);
+  const fillWidth = used > 0 ? clamp(rawPct, 2, 100) : 0;
+  const tone = rawPct >= 95 ? ' full' : rawPct >= 85 ? ' warn' : '';
+  return '<div class="sync-quota" id="sync-quota">'
+    + '<div class="sync-quota-head"><span>Storage</span>'
+    + `<span class="sync-quota-value" id="sync-quota-text">${esc(`${formatBytes(used)} / ${formatBytes(quota)}`)}</span></div>`
+    + `<div class="sync-quota-track" role="progressbar" aria-label="Sync storage used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">`
+    + `<div class="sync-quota-fill${tone}" style="width:${fillWidth.toFixed(1)}%"></div>`
+    + '</div></div>';
+}
+
+function syncErrorHtml(st, localError, showServerError = true) {
+  if (localError) return `<div class="sync-error" id="sync-error" role="alert">${esc(localError)}</div>`;
+  if (showServerError && st.kind === 'failed' && st.message) return `<div class="sync-error" id="sync-error" role="alert">${esc(st.message)}</div>`;
+  return '';
+}
+
+function renderSyncPopover(popover) {
+  const sync = S.sync ?? { state: { kind: 'off' }, account: null, notice: null };
+  const form = syncFormState();
+  const ui = syncUiState();
+  const st = sync.state ?? { kind: 'off' };
+  const acct = sync.account ?? null;
+  const working = st.kind === 'working';
+  const signedIn = !!acct && st.kind !== 'needs_password' && st.kind !== 'off' && st.kind !== 'removed';
+  const needsPassword = st.kind === 'needs_password' && !!acct && st.reason !== 'copied_profile';
+
+  const wireCommon = () => {
+    const dismiss = $('sync-dismiss');
+    if (dismiss) dismiss.onclick = () => { ui.copiedKey = false; post({ t: 'sync', action: 'dismiss' }); };
+    const copyKey = $('sync-copy-recovery-key');
+    if (copyKey) {
+      copyKey.onclick = () => {
+        post({ t: 'sync', action: 'copy-recovery-key' });
+        ui.copiedKey = true;
+        refreshPopover();
+      };
+    }
+    const back = $('sync-subview-back');
+    if (back) back.onclick = () => openSyncSubview(null);
+  };
+
+  if (signedIn && ui.view === 'password') {
+    popover.innerHTML = '<div class="sync-subhead">'
+      + '<button class="sync-back" id="sync-subview-back" aria-label="Back to Sync">← Back</button>'
+      + '<div class="menu-heading">Change password</div></div>'
+      + '<div class="menu-hint">Other signed-in devices will need the new password to keep syncing.</div>'
+      + syncErrorHtml(st, ui.error, ui.submitted)
+      + `<input class="menu-input" id="sync-current-password" type="password" placeholder="Current password" value="${esc(form.current)}" autocomplete="current-password">`
+      + `<input class="menu-input" id="sync-new-password" type="password" placeholder="New password" value="${esc(form.newPassword)}" autocomplete="new-password">`
+      + `<input class="menu-input" id="sync-confirm-password" type="password" placeholder="Confirm new password" value="${esc(form.confirmPassword)}" autocomplete="new-password">`
+      + '<div class="sync-actions">'
+      + '<button class="sync-secondary" id="sync-password-cancel">Cancel</button>'
+      + `<button class="sync-primary" id="sync-password-submit"${working ? ' disabled' : ''}>${working ? 'Changing…' : 'Change password'}</button>`
+      + '</div>';
+    wireCommon();
+    const submit = () => {
+      const current = $('sync-current-password')?.value ?? '';
+      const next = $('sync-new-password')?.value ?? '';
+      const confirm = $('sync-confirm-password')?.value ?? '';
+      if (!current || !next || !confirm) {
+        ui.error = 'Fill in all password fields.';
+        refreshPopover();
+        return;
+      }
+      if (next !== confirm) {
+        ui.error = 'New passwords do not match.';
+        refreshPopover();
+        return;
+      }
+      if (next === current) {
+        ui.error = 'New password must differ from current password.';
+        refreshPopover();
+        return;
+      }
+      ui.error = null;
+      ui.submitted = true;
+      clearSyncSecrets();
+      post({ t: 'sync', action: 'change-password', current, new: next });
+      refreshPopover();
+    };
+    const bind = (id, key) => {
+      const el = $(id);
+      if (!el) return;
+      el.oninput = () => { form[key] = el.value; if (ui.error) { ui.error = null; } };
+      el.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } };
+    };
+    bind('sync-current-password', 'current');
+    bind('sync-new-password', 'newPassword');
+    bind('sync-confirm-password', 'confirmPassword');
+    $('sync-password-submit').onclick = submit;
+    $('sync-password-cancel').onclick = () => openSyncSubview(null);
+    return;
+  }
+
+  if (signedIn && ui.view === 'recovery') {
+    const replacing = !!acct.hasRecoveryKey;
+    popover.innerHTML = '<div class="sync-subhead">'
+      + '<button class="sync-back" id="sync-subview-back" aria-label="Back to Sync">← Back</button>'
+      + '<div class="menu-heading">Recovery key</div></div>'
+      + `<div class="menu-hint">${replacing
+        ? 'Generating a new recovery key replaces the previous one. Confirm your current password to continue.'
+        : 'A recovery key lets you regain access to synced data if you forget your password. Confirm your current password to generate one.'}</div>`
+      + syncErrorHtml(st, ui.error, ui.submitted)
+      + `<input class="menu-input" id="sync-recovery-password" type="password" placeholder="Current password" value="${esc(form.password)}" autocomplete="current-password">`
+      + '<div class="sync-actions">'
+      + '<button class="sync-secondary" id="sync-recovery-cancel">Cancel</button>'
+      + `<button class="sync-primary" id="sync-recovery-submit"${working ? ' disabled' : ''}>${working ? 'Generating…' : replacing ? 'Replace key' : 'Generate key'}</button>`
+      + '</div>';
+    wireCommon();
+    const pw = $('sync-recovery-password');
+    pw.oninput = () => { form.password = pw.value; if (ui.error) ui.error = null; };
+    const submit = () => {
+      const password = pw.value;
+      if (!password) {
+        ui.error = 'Enter your current password.';
+        refreshPopover();
+        return;
+      }
+      ui.error = null;
+      ui.submitted = true;
+      clearSyncSecrets();
+      post({ t: 'sync', action: 'make-recovery-key', password });
+      refreshPopover();
+    };
+    pw.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } };
+    $('sync-recovery-submit').onclick = submit;
+    $('sync-recovery-cancel').onclick = () => openSyncSubview(null);
+    return;
+  }
+
+  if (!signedIn && (ui.view === 'recover' || ui.view === 'reset')) {
+    const mode = ui.view;
+    let html = '<div class="sync-subhead">'
+      + '<button class="sync-back" id="sync-subview-back" aria-label="Back to Sync">← Back</button>'
+      + '<div class="menu-heading">Account recovery</div></div>'
+      + '<div class="segmented" id="sync-recovery-mode">'
+      + `<button id="sync-tab-recover" data-sync-recovery-mode="recover" aria-pressed="${mode === 'recover'}">Recovery key</button>`
+      + `<button id="sync-tab-reset" data-sync-recovery-mode="reset" aria-pressed="${mode === 'reset'}">Reset code</button>`
+      + '</div>';
+    if (mode === 'reset') {
+      html += '<div class="sync-warn" id="sync-reset-warn">Resetting clears old encrypted sync data on the server and starts fresh with a new password. Local trees on this device are kept.</div>';
+    } else {
+      html += '<div class="menu-hint">Use your saved recovery key to set a new password without losing synced data.</div>';
+    }
+    html += syncErrorHtml(st, ui.error, ui.submitted)
+      + (working ? '<div class="menu-hint" id="sync-working">Connecting…</div>' : '')
+      + `<input class="menu-input" id="sync-recover-server" type="url" placeholder="Server URL (https://…)" value="${esc(form.server)}" spellcheck="false" autocomplete="off">`
+      + `<input class="menu-input" id="sync-recover-email" type="email" placeholder="Email" value="${esc(form.email)}" spellcheck="false" autocomplete="off">`
+      + (mode === 'recover'
+        ? `<input class="menu-input" id="sync-recover-key" type="text" placeholder="Recovery key (XXXX-XXXX-…)" value="${esc(form.recoveryKey)}" spellcheck="false" autocomplete="off">`
+        : `<input class="menu-input" id="sync-reset-code" type="text" placeholder="Admin reset code" value="${esc(form.resetCode)}" spellcheck="false" autocomplete="off">`)
+      + `<input class="menu-input" id="sync-recover-new-password" type="password" placeholder="New password" value="${esc(form.newPassword)}" autocomplete="new-password">`
+      + `<input class="menu-input" id="sync-recover-confirm-password" type="password" placeholder="Confirm new password" value="${esc(form.confirmPassword)}" autocomplete="new-password">`
+      + '<div class="sync-actions">'
+      + '<button class="sync-secondary" id="sync-recover-cancel">Cancel</button>'
+      + (mode === 'recover'
+        ? `<button class="sync-primary" id="sync-recover-submit"${working ? ' disabled' : ''}>${working ? 'Recovering…' : 'Recover account'}</button>`
+        : `<button class="sync-danger" id="sync-reset-submit"${working ? ' disabled' : ''}>${working ? 'Resetting…' : 'Reset account'}</button>`)
+      + '</div>';
+    popover.innerHTML = html;
+    wireCommon();
+    for (const btn of popover.querySelectorAll('[data-sync-recovery-mode]')) {
+      btn.onclick = () => {
+        ui.view = btn.dataset.syncRecoveryMode;
+        ui.submitted = false;
+        ui.error = null;
+        refreshPopover();
+      };
+    }
+    const submit = () => {
+      const server = ($('sync-recover-server')?.value ?? '').trim();
+      const email = ($('sync-recover-email')?.value ?? '').trim();
+      const newPassword = $('sync-recover-new-password')?.value ?? '';
+      const confirmPassword = $('sync-recover-confirm-password')?.value ?? '';
+      const credential = mode === 'recover'
+        ? ($('sync-recover-key')?.value ?? '').trim()
+        : ($('sync-reset-code')?.value ?? '').trim();
+      if (!server || !email || !credential || !newPassword || !confirmPassword) {
+        ui.error = 'Fill in all required fields.';
+        refreshPopover();
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        ui.error = 'New passwords do not match.';
+        refreshPopover();
+        return;
+      }
+      form.server = server;
+      form.email = email;
+      ui.error = null;
+      ui.submitted = true;
+      clearSyncSecrets();
+      if (mode === 'recover') {
+        post({ t: 'sync', action: 'recover', server, email, recoveryKey: credential, newPassword });
+      } else {
+        post({ t: 'sync', action: 'reset-account', server, email, code: credential, newPassword });
+      }
+      refreshPopover();
+    };
+    const bind = (id, key) => {
+      const el = $(id);
+      if (!el) return;
+      el.oninput = () => { form[key] = el.value; if (ui.error) ui.error = null; };
+      el.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } };
+    };
+    bind('sync-recover-server', 'server');
+    bind('sync-recover-email', 'email');
+    bind('sync-recover-key', 'recoveryKey');
+    bind('sync-reset-code', 'resetCode');
+    bind('sync-recover-new-password', 'newPassword');
+    bind('sync-recover-confirm-password', 'confirmPassword');
+    ($('sync-recover-submit') ?? $('sync-reset-submit')).onclick = submit;
+    $('sync-recover-cancel').onclick = () => openSyncSubview(null);
+    return;
+  }
+
+  let html = '<div class="menu-heading">Sync</div>' + syncNoticeHtml(sync.notice, ui.copiedKey);
+
+  if (signedIn) {
+    html += `<div class="menu-hint" id="sync-account-email">${esc(acct.email)}</div>`
+      + `<div class="menu-hint" id="sync-account-status">${esc(syncStateLabel(st))} · ${esc(acct.host)}</div>`
+      + syncQuotaHtml(acct)
+      + syncErrorHtml(st, ui.error)
+      + '<div class="sync-actions">'
+      + `<button class="sync-secondary" id="sync-now"${working ? ' disabled' : ''}>Sync now</button>`
+      + '<button class="sync-secondary" id="sync-signout">Sign out</button>'
+      + '</div>'
+      + '<div class="menu-separator"></div>'
+      + '<div class="menu-heading">Devices</div>';
+    const activeDevs = (acct.devices ?? []).filter((d) => !d.retired);
+    const retiredDevs = (acct.devices ?? []).filter((d) => d.retired);
+    for (const d of activeDevs) {
+      if (d.current && ui.renameDevice) {
+        html += '<div class="sync-device-edit" id="sync-device-edit">'
+          + `<input class="menu-input" id="sync-device-name-input" type="text" placeholder="Device name" value="${esc(ui.renameDevice.draft)}" maxlength="80" spellcheck="false" aria-label="Device name">`
+          + '<div class="sync-actions">'
+          + '<button class="sync-secondary" id="sync-device-rename-cancel">Cancel</button>'
+          + '<button class="sync-primary" id="sync-device-rename-save">Save</button>'
+          + '</div></div>';
+      } else if (d.current) {
+        html += `<div class="sync-device-row" data-device-current="true"><span class="grow" id="sync-this-device-name">${esc(d.name)}</span>`
+          + '<span class="menu-detail">This device</span>'
+          + '<button class="sync-row-action" id="sync-device-rename-btn" title="Rename this device">Rename</button></div>';
+      } else if (ui.removeDevice?.id === d.id) {
+        html += `<div class="sync-confirm" id="sync-remove-confirm" role="alert">`
+          + `<div>Remove ${esc(d.name)}? It will stop syncing and keep its local trees.</div>`
+          + '<div class="sync-actions">'
+          + '<button class="sync-secondary" id="sync-remove-cancel">Cancel</button>'
+          + '<button class="sync-danger" id="sync-remove-confirm-btn">Remove</button>'
+          + '</div></div>';
+      } else {
+        html += `<div class="sync-device-row" data-device-id="${esc(d.id)}"><span class="grow">${esc(d.name)}</span>`
+          + `<span class="menu-detail">${esc(d.kind)}</span>`
+          + `<button class="sync-row-action danger" data-sync-remove="${esc(d.id)}" data-sync-remove-name="${esc(d.name)}">Remove</button></div>`;
+      }
+    }
+    for (const d of retiredDevs) {
+      html += `<div class="sync-device-row retired"><span class="grow">${esc(d.name)}</span><span class="menu-detail">Signed out</span></div>`;
+    }
+    html += '<div class="menu-separator"></div>'
+      + '<div class="menu-heading">Account</div>'
+      + '<button class="menu-row" id="sync-open-password"><span class="grow">Change password</span></button>'
+      + `<button class="menu-row" id="sync-open-recovery"><span class="grow">Recovery key</span><span class="menu-detail" id="sync-recovery-status">${acct.hasRecoveryKey ? 'Saved' : 'Not set'}</span></button>`;
+    popover.innerHTML = html;
+    wireCommon();
+    $('sync-now').onclick = () => post({ t: 'sync', action: 'sync-now' });
+    $('sync-signout').onclick = () => post({ t: 'sync', action: 'signout' });
+    const renameBtn = $('sync-device-rename-btn');
+    if (renameBtn) {
+      renameBtn.onclick = () => {
+        const currentDev = activeDevs.find((d) => d.current);
+        ui.removeDevice = null;
+        ui.error = null;
+        ui.renameDevice = { draft: currentDev?.name ?? '' };
+        refreshPopover();
+        const input = $('sync-device-name-input');
+        input?.focus();
+        input?.select();
+      };
+    }
+    const renameInput = $('sync-device-name-input');
+    if (renameInput) {
+      const saveRename = () => {
+        const nextName = renameInput.value.trim();
+        if (!nextName) {
+          ui.error = 'Device name cannot be empty.';
+          refreshPopover();
+          return;
+        }
+        ui.renameDevice = null;
+        ui.error = null;
+        post({ t: 'sync', action: 'rename', name: nextName });
+        refreshPopover();
+      };
+      renameInput.oninput = () => { if (ui.renameDevice) ui.renameDevice.draft = renameInput.value; };
+      renameInput.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); saveRename(); } };
+      $('sync-device-rename-save').onclick = saveRename;
+      $('sync-device-rename-cancel').onclick = () => { ui.renameDevice = null; ui.error = null; refreshPopover(); };
+    }
+    for (const btn of popover.querySelectorAll('[data-sync-remove]')) {
+      btn.onclick = () => {
+        ui.renameDevice = null;
+        ui.error = null;
+        ui.removeDevice = { id: btn.dataset.syncRemove, name: btn.dataset.syncRemoveName };
+        refreshPopover();
+        $('sync-remove-confirm-btn')?.focus();
+      };
+    }
+    const removeConfirm = $('sync-remove-confirm-btn');
+    if (removeConfirm) {
+      removeConfirm.onclick = () => {
+        const target = ui.removeDevice?.id;
+        ui.removeDevice = null;
+        if (target) post({ t: 'sync', action: 'remove', device: target });
+        refreshPopover();
+      };
+      $('sync-remove-cancel').onclick = () => { ui.removeDevice = null; refreshPopover(); };
+    }
+    $('sync-open-password').onclick = () => {
+      openSyncSubview('password');
+      $('sync-current-password')?.focus();
+    };
+    $('sync-open-recovery').onclick = () => {
+      openSyncSubview('recovery');
+      $('sync-recovery-password')?.focus();
+    };
+  } else if (needsPassword) {
+    const reasonText = st.reason === 'password_changed'
+      ? 'Your sync password was changed on another device. Enter the new password to resume sync.'
+      : st.reason === 'account_reset'
+        ? 'This account was reset on another device. Enter the new password to resume sync.'
+        : st.reason === 'keyring_unavailable'
+          ? 'System keyring is unavailable. Enter your password to unlock sync.'
+          : 'Enter your password to unlock sync.';
+    html += `<div class="menu-hint">${esc(acct.email)} · ${esc(acct.host)}</div>`
+      + `<div class="menu-hint" id="sync-reason">${esc(reasonText)}</div>`
+      + syncErrorHtml(st, ui.error)
+      + `<input class="menu-input" id="sync-password" type="password" placeholder="Password" value="${esc(form.password)}" autocomplete="current-password">`
+      + '<div class="sync-actions">'
+      + `<button class="sync-primary" id="sync-unlock"${working ? ' disabled' : ''}>Unlock</button>`
+      + '<button class="sync-secondary" id="sync-signout">Sign out</button>'
+      + '</div>'
+      + '<button class="sync-link" id="sync-open-recover">Forgot password? Recover account</button>';
+    popover.innerHTML = html;
+    wireCommon();
+    const pw = $('sync-password');
+    pw.oninput = () => { form.password = pw.value; };
+    const submitUnlock = () => {
+      if (!pw.value) return;
+      post({ t: 'sync', action: 'unlock', password: pw.value });
+      form.password = '';
+    };
+    $('sync-unlock').onclick = submitUnlock;
+    pw.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); submitUnlock(); } };
+    $('sync-signout').onclick = () => post({ t: 'sync', action: 'signout' });
+    $('sync-open-recover').onclick = () => {
+      form.server = acct.server ?? form.server;
+      form.email = acct.email ?? form.email;
+      openSyncSubview('recover');
+      $('sync-recover-key')?.focus();
+    };
+  } else {
+    const mode = form.mode === 'signup' ? 'signup' : 'signin';
+    if (st.kind === 'needs_password' && st.reason === 'copied_profile') {
+      html += '<div class="sync-notice" id="sync-copied-hint"><span class="sync-notice-body">This copy of Canopy needs to sign in as a new device.</span></div>';
+    } else if (st.kind === 'removed') {
+      html += '<div class="sync-error">This device was removed from sync. Your local trees are kept.</div>';
+    }
+    html += syncErrorHtml(st, ui.error);
+    if (working) {
+      html += '<div class="menu-hint" id="sync-working">Connecting…</div>';
+    }
+    html += '<div class="segmented" id="sync-mode">'
+      + `<button id="sync-mode-signin" data-sync-mode="signin" aria-pressed="${mode === 'signin'}">Sign in</button>`
+      + `<button id="sync-mode-signup" data-sync-mode="signup" aria-pressed="${mode === 'signup'}">Sign up</button>`
+      + '</div>'
+      + `<input class="menu-input" id="sync-server" type="url" placeholder="Server URL (https://…)" value="${esc(form.server)}" spellcheck="false" autocomplete="off">`
+      + `<input class="menu-input" id="sync-email" type="email" placeholder="Email" value="${esc(form.email)}" spellcheck="false" autocomplete="off">`
+      + `<input class="menu-input" id="sync-password" type="password" placeholder="Password" value="${esc(form.password)}" autocomplete="off">`
+      + (mode === 'signup'
+        ? `<input class="menu-input" id="sync-invite" type="text" placeholder="Invite code (if required)" value="${esc(form.invite)}" spellcheck="false" autocomplete="off">`
+        : '')
+      + '<div class="sync-actions">'
+      + `<button class="sync-primary" id="sync-submit"${working ? ' disabled' : ''}>${mode === 'signup' ? 'Sign up' : 'Sign in'}</button>`
+      + '</div>'
+      + (mode === 'signin'
+        ? '<button class="sync-link" id="sync-open-recover">Forgot password? Recover account</button>'
+        : '');
+    popover.innerHTML = html;
+    wireCommon();
+    for (const b of popover.querySelectorAll('[data-sync-mode]')) {
+      b.onclick = () => { form.mode = b.dataset.syncMode; ui.error = null; refreshPopover(); };
+    }
+    const submitAuth = () => {
+      const server = ($('sync-server')?.value ?? '').trim();
+      const email = ($('sync-email')?.value ?? '').trim();
+      const password = $('sync-password')?.value ?? '';
+      const invite = ($('sync-invite')?.value ?? '').trim();
+      if (!server || !email || !password) return;
+      form.server = server;
+      form.email = email;
+      form.password = '';
+      form.invite = '';
+      ui.error = null;
+      post({ t: 'sync', action: mode, server, email, password, invite: invite || null });
+    };
+    const bindInput = (id, key) => {
+      const el = $(id);
+      if (!el) return;
+      el.oninput = () => { form[key] = el.value; };
+      el.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); submitAuth(); } };
+    };
+    bindInput('sync-server', 'server');
+    bindInput('sync-email', 'email');
+    bindInput('sync-password', 'password');
+    bindInput('sync-invite', 'invite');
+    $('sync-submit').onclick = submitAuth;
+    const openRecover = $('sync-open-recover');
+    if (openRecover) {
+      openRecover.onclick = () => {
+        openSyncSubview('recover');
+        ($('sync-recover-server')?.value ? $('sync-recover-email')?.value ? $('sync-recover-key') : $('sync-recover-email') : $('sync-recover-server'))?.focus();
+      };
+    }
   }
 }
 
@@ -2786,6 +3267,7 @@ window.canopy = {
   },
   syncStatus(value) {
     S.sync = value;
+    reconcileSyncUi(value);
     if (['sync', 'settings'].includes(S.popover?.kind)) refreshPopover();
   },
   loginsLocked(keeper) {
@@ -2985,7 +3467,10 @@ window.canopy = {
         break;
       case 'reader': closeReader(); break;
       case 'palette': closePalette(); break;
-      case 'popover': closePopover(); break;
+      case 'popover':
+        if (S.popover?.kind === 'sync' && cancelSyncStep()) break;
+        closePopover();
+        break;
       case 'overlay': closeOverlay(); break;
       case 'tabPreview': tabPreview.close(true); break;
       case 'start':

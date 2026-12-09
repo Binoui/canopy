@@ -1258,8 +1258,23 @@ impl ChromeHost for Ui {
                 Ok(())
             }
             #[cfg(feature = "sync")]
+            ChromeIntent::Sync(crate::chrome::SyncIntent::CopyRecoveryKey) => {
+                if let Some(crate::sync::Notice::RecoveryKey(secret)) =
+                    self.pages.sync_status().notice
+                {
+                    if ui.clipboard.copy_secret(secret) {
+                        ui.chrome.toast(Toast::Info("Recovery key copied".into()));
+                    } else {
+                        ui.report_error("Could not copy recovery key to the clipboard.");
+                    }
+                }
+                Ok(())
+            }
+            #[cfg(feature = "sync")]
             ChromeIntent::Sync(action) => {
-                self.pages.sync_request(action.into_request());
+                if let Some(request) = action.into_request() {
+                    self.pages.sync_request(request);
+                }
                 Ok(())
             }
         };
