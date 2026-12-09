@@ -256,11 +256,9 @@ impl StripFit {
         } else {
             0
         };
-        let named_width = if named == 0 {
-            0
-        } else {
-            (ICON + name_room / named).min(NAMED_MAX)
-        };
+        let named_width = name_room
+            .checked_div(named)
+            .map_or(0, |share| (ICON + share).min(NAMED_MAX));
         let (step_width, current_width) = if named > 0 {
             (STEP_NAMED, CURRENT_NAMED)
         } else {

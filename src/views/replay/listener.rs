@@ -76,7 +76,13 @@ impl Phone {
         phone
     }
 
-    pub(super) fn navigate(&mut self, view: ViewKey, navigation: u64, to: &str, flags: NavigationFlags) {
+    pub(super) fn navigate(
+        &mut self,
+        view: ViewKey,
+        navigation: u64,
+        to: &str,
+        flags: NavigationFlags,
+    ) {
         let url = url(to);
         self.observe(
             view,

@@ -71,7 +71,14 @@ fn follow_link(phone: &mut Phone, view: ViewKey, to: &str, nav: u64, page: u64) 
     }
 }
 
-fn finish_reload(phone: &mut Phone, view: ViewKey, expected: &str, final_url: &str, nav: u64, page: u64) {
+fn finish_reload(
+    phone: &mut Phone,
+    view: ViewKey,
+    expected: &str,
+    final_url: &str,
+    nav: u64,
+    page: u64,
+) {
     if phone.listener {
         phone.navigate(view, nav, expected, DRIVER_RELOAD);
         if final_url != expected {
@@ -439,7 +446,10 @@ fn set_bookmark_toggles_idempotently_and_updates_frame_on_both_paths() {
             view,
             act: ViewAct::SetBookmark { on: true },
         });
-        assert_eq!(duplicate.frame, None, "setting bookmark true twice is a no-op");
+        assert_eq!(
+            duplicate.frame, None,
+            "setting bookmark true twice is a no-op"
+        );
         assert!(phone.showing().bookmarked);
 
         phone.send(Input::ViewAct {
@@ -491,7 +501,11 @@ fn desktop_site_configures_before_reload_and_reapplies_after_retirement_on_both_
 
         phone.ack();
         finish_reload(&mut phone, first, A, A, 2, 102);
-        assert_eq!(phone.rows().pages.len(), 1, "desktop reload writes no duplicate row");
+        assert_eq!(
+            phone.rows().pages.len(),
+            1,
+            "desktop reload writes no duplicate row"
+        );
 
         let second = phone.type_address(B, AddressScope::NewTree);
         commit_page(&mut phone, second, B, 3, 103);
@@ -657,7 +671,10 @@ fn refused_certificate_enters_unreached_keeps_reason_and_dismisses_back_to_page_
             view,
             url: url(BAD_CERT),
         });
-        assert_eq!(issue_of(&retried), (view, Operation::LoadUrl(url(BAD_CERT))));
+        assert_eq!(
+            issue_of(&retried),
+            (view, Operation::LoadUrl(url(BAD_CERT)))
+        );
         phone.ack();
         if phone.listener {
             phone.navigate(view, 3, BAD_CERT, DRIVER_LOAD);
@@ -690,8 +707,14 @@ fn refused_certificate_enters_unreached_keeps_reason_and_dismisses_back_to_page_
         );
 
         let back = phone.back();
-        assert!(back.engine.is_empty(), "dismissing Unreached does not traverse engine");
-        assert!(back.chrome.is_empty(), "dismissing Unreached stays on the page underneath");
+        assert!(
+            back.engine.is_empty(),
+            "dismissing Unreached does not traverse engine"
+        );
+        assert!(
+            back.chrome.is_empty(),
+            "dismissing Unreached stays on the page underneath"
+        );
         assert_eq!(phone.showing().status, Status::Ready);
         assert_eq!(phone.showing().page.as_ref().unwrap().id, page_a);
         assert_eq!(phone.showing().address, Some(url(A)));
@@ -774,11 +797,17 @@ fn address_emits_enter_page_only_after_valid_parse_on_both_paths() {
 fn page_asked_follows_child_for_active_document_and_ignores_stale_or_hidden_views_on_both_paths() {
     for mut phone in both_paths() {
         open_first_page(&mut phone, A);
-        let first_doc = phone.showing().document.expect("active document on first view");
+        let first_doc = phone
+            .showing()
+            .document
+            .expect("active document on first view");
 
         let second = phone.type_address(B, AddressScope::NewTree);
         commit_page(&mut phone, second, B, 2, 102);
-        let second_doc = phone.showing().document.expect("active document on second view");
+        let second_doc = phone
+            .showing()
+            .document
+            .expect("active document on second view");
 
         let from_hidden = phone.send(Input::PageAsked {
             from: first_doc,
@@ -933,7 +962,13 @@ fn offer_image_opens_child_or_new_tree_ignores_later_and_gates_on_active_documen
         commit_page(&mut phone, first, IMG, 2, 102);
         let page_img = phone.id(IMG);
         assert_eq!(
-            phone.views.forest().unwrap().visit(page_img).unwrap().parent,
+            phone
+                .views
+                .forest()
+                .unwrap()
+                .visit(page_img)
+                .unwrap()
+                .parent,
             Some(page_a),
             "ChooseLink::Open on ImageOffer commits as child"
         );

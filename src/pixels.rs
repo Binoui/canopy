@@ -56,8 +56,10 @@ impl Pixels {
         if top_limit.is_some()
             && alpha
             && bytes
-                .chunks_exact(4)
-                .all(|pixel| u32::from_ne_bytes(pixel.try_into().unwrap()) >> 24 == 0)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|&pixel| u32::from_ne_bytes(pixel) >> 24 == 0)
         {
             return None;
         }

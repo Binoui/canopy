@@ -222,9 +222,9 @@ impl std::str::FromStr for SealedId {
             "Sealed id must be 32 lowercase hex chars"
         );
         let mut out = [0u8; 16];
-        for (i, chunk) in bytes.chunks_exact(2).enumerate() {
-            let hi = hex_nibble(chunk[0]).context("Invalid hex in sealed id")?;
-            let lo = hex_nibble(chunk[1]).context("Invalid hex in sealed id")?;
+        for (i, &[hi_byte, lo_byte]) in bytes.as_chunks::<2>().0.iter().enumerate() {
+            let hi = hex_nibble(hi_byte).context("Invalid hex in sealed id")?;
+            let lo = hex_nibble(lo_byte).context("Invalid hex in sealed id")?;
             out[i] = (hi << 4) | lo;
         }
         Ok(Self(out))

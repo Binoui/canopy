@@ -206,10 +206,9 @@ fn index_tree(
     let text = TreeText::new(forest, summary);
     let sites = sites_line(text.hosts(), 2);
     let (stamp, open_on) = match summary.place {
-        Place::Shelf { saved_at, open_on } => (
-            saved_at,
-            open_on.map(|device| device_name(devices, device)),
-        ),
+        Place::Shelf { saved_at, open_on } => {
+            (saved_at, open_on.map(|device| device_name(devices, device)))
+        }
         Place::History { settled_at } => (settled_at, None),
         _ => (0, None),
     };

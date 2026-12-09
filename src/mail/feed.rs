@@ -166,7 +166,7 @@ fn utc_ms(text: &str) -> Option<i64> {
     if !(1..=12).contains(&month) || !(1..=days[(month - 1) as usize]).contains(&day) {
         return None;
     }
-    let (time, fraction) = time.split_once('.').map_or((time, ""), |p| p);
+    let (time, fraction) = time.split_once('.').unwrap_or((time, ""));
     if !fraction.bytes().all(|c| c.is_ascii_digit()) {
         return None;
     }

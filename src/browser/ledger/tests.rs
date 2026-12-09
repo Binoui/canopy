@@ -684,6 +684,7 @@ fn ledger_check_passes_after_schema_18_migration_and_catches_drift() {
 }
 
 #[test]
+#[ignore = "timing: wall-clock microbenchmark sensitive to debug and CI load; run with --release -- --ignored"]
 fn commit_load_trigger_overhead() {
     use std::time::Instant;
 
