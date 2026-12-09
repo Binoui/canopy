@@ -42,7 +42,6 @@ use crate::{
 
 const WORLD: World = World::ReadingMemory;
 const ROUTE_SETTLED: Duration = Duration::from_secs(3);
-const HELPER: &str = include_str!("../capture.js");
 const CONTEXT_MENU_OVERRIDE: &str = "
 window.addEventListener('contextmenu', event => {
     if (event.shiftKey) event.stopImmediatePropagation();
@@ -590,7 +589,7 @@ impl LivePage {
         let mut config = ViewConfig {
             scripts: vec![
                 UserScript {
-                    source: HELPER,
+                    source: crate::capture::DESKTOP_HELPER_JS,
                     world: WORLD,
                     frames: Frames::Top,
                     time: ScriptTime::DocumentStart,

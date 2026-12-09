@@ -2,6 +2,7 @@ pub mod address;
 pub mod agent;
 pub mod browser;
 pub mod budget;
+pub mod capture;
 pub mod days;
 pub mod download;
 pub mod forest;

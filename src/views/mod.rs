@@ -32,6 +32,7 @@ mod library;
 mod lifecycle;
 mod listener;
 mod maps;
+mod memory;
 mod sync;
 mod view;
 
@@ -58,7 +59,7 @@ use crate::{
 };
 use view::{Attempt, Committing, Kind, Owner, Path, Screen, Step, View};
 
-pub use crate::browser::{BookmarkId, ThemeMode};
+pub use crate::browser::{BookmarkId, CaptureKind, ThemeMode};
 pub use crate::days::Transitions;
 pub use crate::suggest::SuggestionKey;
 pub use discovery::{
@@ -72,6 +73,7 @@ pub use library::{
 pub use lifecycle::{
     ActionSheet, PageAct, PageChoice, Subject, TreeAct, TreeChoice, Undo, UndoToken,
 };
+pub use memory::{CaptureId, CaptureTicket, SavedCapture, SavedCaptureSummary, SavedTextView};
 #[cfg(feature = "sync")]
 pub use sync::SyncPump;
 pub use sync::{DeviceId, DeviceKind, ElsewhereGroup, ElsewhereTree};
@@ -286,6 +288,16 @@ pub enum Input {
         on: bool,
     },
     BlockingUpdated,
+    SetCaptureEnabled(bool),
+    Captured {
+        ticket: CaptureTicket,
+        raw_json: String,
+    },
+    RememberSelection {
+        document: DocumentKey,
+        raw_json: String,
+    },
+    OpenSavedLive(CaptureId),
 }
 
 /// One main-frame callback, with the values the driver reads.
@@ -391,6 +403,11 @@ pub enum EngineEffect {
     Stop(ViewKey),
     /// Apply view-level page settings before the next load or reload.
     Configure { view: ViewKey, desktop: bool },
+    /// Evaluate the DOM capture script for this ticket's committed document.
+    Capture {
+        ticket: CaptureTicket,
+        kind: CaptureKind,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -425,6 +442,13 @@ pub enum ChromeEffect {
     LaterRefused,
     /// Back has nothing left in this tree: zoom out to all trees.
     ShowIslands,
+    /// Open the offline saved-text reader for `page` (optionally selecting `capture`).
+    SavedText {
+        page: VisitId,
+        capture: Option<CaptureId>,
+    },
+    /// Show a transient user-facing notice.
+    Notice(String),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -470,6 +494,7 @@ pub struct Frame {
     pub revision: u64,
     pub theme: ThemeMode,
     pub blocking: BlockingState,
+    pub capture_enabled: bool,
     /// `None` on the start screen.
     pub showing: Option<Showing>,
 }
@@ -492,6 +517,7 @@ pub struct Showing {
     pub forward: Option<PageBadge>,
     pub desktop: bool,
     pub site_blocking: Option<bool>,
+    pub has_saved_text: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -656,6 +682,7 @@ struct PageFacts {
     at: (u64, VisitId),
     bookmarked: bool,
     forward: Option<VisitId>,
+    has_saved_text: bool,
 }
 
 /// The one owner of the forest and of every web view's navigation state.
@@ -669,6 +696,7 @@ pub struct Views {
     revision: u64,
     placed: u64,
     theme: ThemeMode,
+    capture_enabled: bool,
     desktop_trees: HashSet<TreeId>,
     forest: Option<(u64, Arc<ForestProjection>)>,
     all_forest: Option<(u64, Arc<ForestProjection>)>,
@@ -694,6 +722,7 @@ impl Views {
     /// Nothing is shown until [`Input::Resume`].
     pub fn new(browser: Browser) -> Self {
         let theme = browser.theme_mode().unwrap_or(ThemeMode::System);
+        let capture_enabled = browser.capture_enabled().unwrap_or(true);
         Self {
             browser,
             views: BTreeMap::new(),
@@ -704,6 +733,7 @@ impl Views {
             revision: 0,
             placed: 0,
             theme,
+            capture_enabled,
             desktop_trees: HashSet::new(),
             forest: None,
             all_forest: None,
@@ -768,7 +798,13 @@ impl Views {
         #[cfg(feature = "sync")]
         let local_mutation = !matches!(
             input,
-            Input::Resume | Input::DetachHost | Input::LocalZone(_) | Input::BlockingUpdated
+            Input::Resume
+                | Input::DetachHost
+                | Input::LocalZone(_)
+                | Input::BlockingUpdated
+                | Input::SetCaptureEnabled(_)
+                | Input::Captured { .. }
+                | Input::RememberSelection { .. }
         );
         match input {
             Input::Resume => self.resume(&mut update)?,
@@ -840,6 +876,12 @@ impl Views {
                 self.set_site_blocking(document, on, &mut update)?
             }
             Input::BlockingUpdated => {}
+            Input::SetCaptureEnabled(enabled) => self.set_capture_enabled(enabled, &mut update)?,
+            Input::Captured { ticket, raw_json } => self.captured(ticket, raw_json)?,
+            Input::RememberSelection { document, raw_json } => {
+                self.remember_selection(document, raw_json, &mut update)?
+            }
+            Input::OpenSavedLive(id) => self.open_saved_live(id, &mut update)?,
         }
         #[cfg(feature = "sync")]
         if local_mutation && (self.revision != revision_before || should_poke_without_revision) {
@@ -856,6 +898,7 @@ impl Views {
     fn resume(&mut self, update: &mut Update) -> Result<(), Error> {
         let choice = policy::startup_choice(&mut self.browser)?;
         self.theme = self.browser.theme_mode()?;
+        self.capture_enabled = self.browser.capture_enabled()?;
         self.moved_places();
         let page = match choice.page {
             StartupPage::Reload => self.forest()?.current(),
@@ -1573,8 +1616,13 @@ impl Views {
                     {
                         update.engine.push(EngineEffect::ScrollTo { view: key, y });
                     }
+                    self.maybe_auto_capture(key, update);
                 }
-                _ => {}
+                _ => {
+                    if matches!(view.path, Path::Listener(_)) {
+                        view.finished_url = Some(url);
+                    }
+                }
             },
             Observation::Failed { url, reason } => view.failed(url, reason),
             Observation::Scrolled { url, y } => {
@@ -1828,6 +1876,8 @@ impl Views {
         let view = self.views.get_mut(&key).expect("a live view");
         if !committed {
             view.screen = Screen::Foreign;
+        } else if finished {
+            self.maybe_auto_capture(key, update);
         }
         Ok(())
     }
@@ -2049,6 +2099,7 @@ impl Views {
                 revision: self.revision,
                 theme: self.theme,
                 blocking,
+                capture_enabled: self.capture_enabled,
                 showing: None,
             });
         };
@@ -2088,22 +2139,25 @@ impl Views {
                 waiting: waiting.pages().len(),
             })
         });
-        let (bookmarked, forward_id) = if let Some(page_id) = page.map(|visit| visit.id) {
-            let at = (self.revision, page_id);
-            if self.page_facts.as_ref().is_none_or(|facts| facts.at != at) {
-                let bookmarked = self.browser.is_bookmarked(page_id)?;
-                let forward = self.browser.forward(&display_forest, page_id)?;
-                self.page_facts = Some(PageFacts {
-                    at,
-                    bookmarked,
-                    forward,
-                });
-            }
-            let facts = self.page_facts.as_ref().expect("just populated");
-            (facts.bookmarked, facts.forward)
-        } else {
-            (false, None)
-        };
+        let (bookmarked, forward_id, has_saved_text) =
+            if let Some(page_id) = page.map(|visit| visit.id) {
+                let at = (self.revision, page_id);
+                if self.page_facts.as_ref().is_none_or(|facts| facts.at != at) {
+                    let bookmarked = self.browser.is_bookmarked(page_id)?;
+                    let forward = self.browser.forward(&display_forest, page_id)?;
+                    let has_saved_text = self.browser.saved_text_id(page_id)?.is_some();
+                    self.page_facts = Some(PageFacts {
+                        at,
+                        bookmarked,
+                        forward,
+                        has_saved_text,
+                    });
+                }
+                let facts = self.page_facts.as_ref().expect("just populated");
+                (facts.bookmarked, facts.forward, facts.has_saved_text)
+            } else {
+                (false, None, false)
+            };
         let forward = forward_id
             .and_then(|id| display_forest.visit(id))
             .map(badge);
@@ -2112,6 +2166,7 @@ impl Views {
             revision: self.revision,
             theme: self.theme,
             blocking,
+            capture_enabled: self.capture_enabled,
             showing: Some(Showing {
                 view: key,
                 document,
@@ -2124,6 +2179,7 @@ impl Views {
                 forward,
                 desktop,
                 site_blocking,
+                has_saved_text,
             }),
         })
     }

@@ -52,6 +52,7 @@ import uniffi.canopy_android.BlockingState
 import uniffi.canopy_android.DocumentKey
 import uniffi.canopy_android.Failure
 import uniffi.canopy_android.ImageOffer
+import uniffi.canopy_android.PageId
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
 import uniffi.canopy_android.SurfaceLoginState
@@ -76,6 +77,9 @@ internal fun siteBlockingControl(showing: Showing): Pair<DocumentKey, Boolean>? 
     return document to blocked
 }
 
+internal fun savedTextPage(showing: Showing): PageId? =
+    showing.page?.id?.takeIf { showing.hasSavedText }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PageMenuSheet(
@@ -85,6 +89,8 @@ internal fun PageMenuSheet(
     onViewAct: (ViewAct) -> Unit,
     onSiteBlocking: (DocumentKey, Boolean) -> Unit,
     onFind: () -> Unit,
+    onRememberSelection: () -> Unit,
+    onReadSavedText: (PageId) -> Unit,
     onCopy: (String) -> Unit,
     onShare: (String) -> Unit,
     onPasswords: () -> Unit,
@@ -93,6 +99,7 @@ internal fun PageMenuSheet(
     val activeUrl = activePageUrl(showing)
     val forward = showing.forward
     val siteBlocking = siteBlockingControl(showing)
+    val savedPage = savedTextPage(showing)
 
     ModalBottomSheet(onDismissRequest = dismiss) {
         Column(
@@ -169,6 +176,21 @@ internal fun PageMenuSheet(
                     onFind()
                 },
             )
+            PageMenuRow(
+                title = "Remember selection",
+                enabled = showing.document != null,
+                onClick = {
+                    dismiss()
+                    onRememberSelection()
+                },
+            )
+            savedPage?.let { pageId ->
+                PageMenuRow(
+                    title = "Read saved text",
+                    enabled = true,
+                    onClick = { onReadSavedText(pageId) },
+                )
+            }
             PageMenuRow(
                 title = "Copy link",
                 enabled = activeUrl.isNotBlank(),
@@ -317,10 +339,12 @@ private fun PageMenuToggleRow(
 internal fun SettingsSheet(
     theme: ThemeMode,
     blocking: BlockingState,
+    captureEnabled: Boolean,
     syncStatus: SyncStatus,
     dismiss: () -> Unit,
     onTheme: (ThemeMode) -> Unit,
     onBlocking: (Boolean) -> Unit,
+    onCaptureEnabled: (Boolean) -> Unit,
     onSync: () -> Unit,
     onPasswords: () -> Unit,
 ) {
@@ -371,6 +395,18 @@ internal fun SettingsSheet(
                 checked = blocking.on,
                 subtitle = blocking.detail,
                 onToggle = { onBlocking(!blocking.on) },
+            )
+            Text(
+                "Reading memory",
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp, start = 4.dp, end = 4.dp),
+            )
+            PageMenuToggleRow(
+                title = "Remember pages",
+                checked = captureEnabled,
+                subtitle = "Save page text locally for offline search and reading",
+                onToggle = { onCaptureEnabled(!captureEnabled) },
             )
             Text(
                 "Account",

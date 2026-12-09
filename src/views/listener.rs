@@ -236,6 +236,10 @@ impl Views {
         if flags.initiated_by_page {
             view.path_continuation = None;
         }
+        if !flags.same_document {
+            view.pending_capture = None;
+            view.finished_url = None;
+        }
         if let Path::Listener(listener) = &mut view.path {
             listener.started(navigation, url, flags);
         }
@@ -350,6 +354,8 @@ impl Views {
         view.generation += 1;
         view.press_at_ms = None;
         view.added_in_page_at_ms = None;
+        view.pending_capture = None;
+        let finished = view.finished_url.take().as_ref() == Some(&url);
         let form_post = std::mem::take(&mut view.form_post);
         let index = match view.follow(&url, flags, history.as_ref()) {
             Some((_, index)) => Some(index),
@@ -409,7 +415,7 @@ impl Views {
         };
         let committed = match request {
             Some((ticket, forget_earlier)) => {
-                self.commit(key, ticket, url, forget_earlier, false, None, update)?
+                self.commit(key, ticket, url, forget_earlier, finished, None, update)?
             }
             None => false,
         };
@@ -419,6 +425,9 @@ impl Views {
         } else {
             Screen::Foreign
         };
+        if committed && finished {
+            self.maybe_auto_capture(key, update);
+        }
         Ok(())
     }
 }

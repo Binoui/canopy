@@ -3,13 +3,17 @@ package dev.canopy
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
+import android.view.ActionMode
 import android.view.KeyEvent
+import android.view.Menu
+import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -39,6 +43,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import uniffi.canopy_android.BrowserInput
+import uniffi.canopy_android.CaptureKind
+import uniffi.canopy_android.CaptureTicket
 import uniffi.canopy_android.Decision
 import uniffi.canopy_android.DocumentKey
 import uniffi.canopy_android.EngineEffect
@@ -51,7 +57,18 @@ import uniffi.canopy_android.PopupOpener
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
 import uniffi.canopy_android.ViewKey
+import uniffi.canopy_android.captureScript
 import uniffi.canopy_android.decide
+
+private const val REMEMBER_SELECTION_MENU_ID = 0x43414E50
+
+internal fun shouldDeliverCapture(
+    alive: Boolean,
+    startEpoch: Long,
+    currentEpoch: Long,
+    expectedUrl: String?,
+    currentUrl: String?,
+): Boolean = alive && startEpoch == currentEpoch && expectedUrl != null && currentUrl == expectedUrl
 
 internal data class EngineChrome(
     val progress: Int = 100,
@@ -122,7 +139,8 @@ internal class WebViewHost(
                     }
                     mounted.updateProgress(0)
                     val accepted = mounted.slot.issue(effect.id, effect.operation)
-                    if (!accepted) mounted.updateProgress(mounted.webView.progress)
+                    if (accepted) mounted.advanceNavEpoch()
+                    else mounted.updateProgress(mounted.webView.progress)
                 }
             }
             is EngineEffect.Stop -> {
@@ -133,6 +151,9 @@ internal class WebViewHost(
             }
             is EngineEffect.Configure -> {
                 views[effect.view]?.configure(effect.desktop)
+            }
+            is EngineEffect.Capture -> {
+                views[effect.ticket.document.view]?.runCapture(effect.ticket, effect.kind)
             }
             is EngineEffect.Show -> {
                 if (effect.view == visible) return
@@ -216,6 +237,10 @@ internal class WebViewHost(
 
     fun saveScroll() {
         visible?.let { views[it]?.saveScroll() }
+    }
+
+    fun captureSelectionNow() {
+        visible?.let { views[it]?.captureSelectionNow() }
     }
 
     fun whenPageDrawn(ready: () -> Unit) {
@@ -308,6 +333,7 @@ internal class WebViewHost(
         popups.closeFor(key)
         requests.retire(key)
         logins.unregisterSurface(mounted.surfaceId, mounted.webView)
+        mounted.advanceNavEpoch()
         mounted.slot.retire()
         if (visible == key) {
             if (find.open) applyFind(find.close(), mounted.webView)
@@ -330,6 +356,11 @@ internal class WebViewHost(
         var progress = 100
             private set
         private var desktop = false
+        private var navEpoch = 0L
+
+        fun advanceNavEpoch() {
+            navEpoch++
+        }
 
         inner class ObservingWebView : WebView(container.context), PageEngine {
             override fun url(): String? = super.getUrl()
@@ -341,6 +372,12 @@ internal class WebViewHost(
                     history.currentIndex,
                 )
             }
+
+            override fun startActionMode(callback: ActionMode.Callback?): ActionMode? =
+                super.startActionMode(callback?.let(::wrapSelectionActionMode))
+
+            override fun startActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? =
+                super.startActionMode(callback?.let(::wrapSelectionActionMode), type)
 
             override fun dispatchTouchEvent(event: MotionEvent): Boolean {
                 when (event.actionMasked) {
@@ -474,6 +511,109 @@ internal class WebViewHost(
             webView.scrollTo(webView.scrollX, (y * scale).roundToInt())
         }
 
+        fun runCapture(ticket: CaptureTicket, kind: CaptureKind) {
+            if (!slot.alive || webView.url != ticket.expectedUrl) return
+            val startEpoch = navEpoch
+            webView.evaluateJavascript(captureScript(kind)) { rawJson ->
+                if (!shouldDeliverCapture(slot.alive, startEpoch, navEpoch, ticket.expectedUrl, webView.url)) {
+                    return@evaluateJavascript
+                }
+                slot.emit(BrowserInput.Captured(ticket, rawJson ?: "null"))
+            }
+        }
+
+        fun captureSelectionNow(onDone: () -> Unit = {}) {
+            val doc = document()
+            val expectedUrl = webView.url
+            if (doc == null || expectedUrl == null || !slot.alive) {
+                onDone()
+                return
+            }
+            val startEpoch = navEpoch
+            webView.evaluateJavascript(captureScript(CaptureKind.SELECTION)) { rawJson ->
+                try {
+                    if (shouldDeliverCapture(slot.alive, startEpoch, navEpoch, expectedUrl, webView.url) &&
+                        document() == doc
+                    ) {
+                        slot.emit(BrowserInput.RememberSelection(doc, rawJson ?: "null"))
+                    }
+                } finally {
+                    onDone()
+                }
+            }
+        }
+
+        private fun wrapSelectionActionMode(callback: ActionMode.Callback): ActionMode.Callback {
+            fun addMenuItem(menu: Menu) {
+                val existing = menu.findItem(REMEMBER_SELECTION_MENU_ID)
+                if (document() != null) {
+                    if (existing == null) {
+                        menu.add(Menu.NONE, REMEMBER_SELECTION_MENU_ID, Menu.NONE, "Remember selection")
+                    }
+                } else if (existing != null) {
+                    menu.removeItem(REMEMBER_SELECTION_MENU_ID)
+                }
+            }
+
+            return if (callback is ActionMode.Callback2) {
+                object : ActionMode.Callback2() {
+                    override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                        val created = callback.onCreateActionMode(mode, menu)
+                        if (created) addMenuItem(menu)
+                        return created
+                    }
+
+                    override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+                        val updated = callback.onPrepareActionMode(mode, menu)
+                        addMenuItem(menu)
+                        return updated
+                    }
+
+                    override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                        if (item.itemId == REMEMBER_SELECTION_MENU_ID) {
+                            captureSelectionNow(onDone = { mode.finish() })
+                            return true
+                        }
+                        return callback.onActionItemClicked(mode, item)
+                    }
+
+                    override fun onDestroyActionMode(mode: ActionMode) {
+                        callback.onDestroyActionMode(mode)
+                    }
+
+                    override fun onGetContentRect(mode: ActionMode?, view: View?, outRect: Rect?) {
+                        callback.onGetContentRect(mode, view, outRect)
+                    }
+                }
+            } else {
+                object : ActionMode.Callback {
+                    override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                        val created = callback.onCreateActionMode(mode, menu)
+                        if (created) addMenuItem(menu)
+                        return created
+                    }
+
+                    override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+                        val updated = callback.onPrepareActionMode(mode, menu)
+                        addMenuItem(menu)
+                        return updated
+                    }
+
+                    override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                        if (item.itemId == REMEMBER_SELECTION_MENU_ID) {
+                            captureSelectionNow(onDone = { mode.finish() })
+                            return true
+                        }
+                        return callback.onActionItemClicked(mode, item)
+                    }
+
+                    override fun onDestroyActionMode(mode: ActionMode) {
+                        callback.onDestroyActionMode(mode)
+                    }
+                }
+            }
+        }
+
         private fun document(): DocumentKey? {
             if (!slot.alive || visible != key) return null
             return showing?.document?.takeIf { it.view == key }
@@ -486,6 +626,7 @@ internal class WebViewHost(
         private inner class NavigationEvents : NavigationListener {
             override fun onNavigationStarted(navigation: Navigation) {
                 val ev = event(navigation)
+                if (!ev.sameDocument) advanceNavEpoch()
                 blocking.navigationStarted(ev.navigation.toLong(), ev.url, ev.sameDocument)
                 observe(Observation.NavigationStarted(ev))
             }
@@ -501,6 +642,7 @@ internal class WebViewHost(
                 if (ev.committed && !ev.errorPage) {
                     committedUrl = ev.url
                 }
+                if (!ev.sameDocument && (ev.committed || ev.errorPage)) advanceNavEpoch()
                 blocking.navigationCompleted(
                     ev.navigation.toLong(),
                     ev.url,
@@ -613,6 +755,7 @@ internal class WebViewHost(
                 startedUrl = url
                 committedUrl = url
                 logins.onNewDocument(surfaceId)
+                advanceNavEpoch()
                 blocking.pageStarted(url)
                 updateProgress(0)
                 if (!listening) observe(Observation.Started(url))
@@ -637,6 +780,7 @@ internal class WebViewHost(
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) {
+                    advanceNavEpoch()
                     blocking.pageEnded()
                     updateProgress(100)
                     observe(
@@ -650,6 +794,7 @@ internal class WebViewHost(
 
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
                 handler.cancel()
+                advanceNavEpoch()
                 blocking.pageEnded()
                 updateProgress(100)
                 observe(Observation.Failed(error.url, EngineFailure.Certificate(error.primaryError)))

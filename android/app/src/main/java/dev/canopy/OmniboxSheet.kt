@@ -292,7 +292,7 @@ private fun OmniboxRowItem(
                         subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = subtitleColor,
-                        maxLines = 1,
+                        maxLines = if (row.icon is OmniboxIcon.Saved) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -346,6 +346,16 @@ internal fun OmniboxIconView(
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Text("⌕", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+        }
+        OmniboxIcon.Saved -> Surface(
+            modifier.size(size),
+            color = colors.surfaceContainerHigh,
+            contentColor = colors.primary,
+            shape = RoundedCornerShape(9.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text("¶", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             }
         }
     }
