@@ -13,10 +13,10 @@ mod page_scale;
 pub mod policy;
 mod settle;
 pub use bookmarks::{
-    AddBookmarkResult, Bookmark, BookmarkAction, BookmarkDraft, BookmarkError, BookmarkId,
-    BookmarkOutcome, BookmarkSelection, BookmarkSlot, BookmarkToggle, BookmarkUndoId, BookmarkUrl,
-    FolderName, ImportedBookmark, PlaceResult, Placed, Placement, RemovedBookmarks, Restored,
-    UpdateBookmarkResult,
+    match_bookmarks, AddBookmarkResult, Bookmark, BookmarkAction, BookmarkDraft, BookmarkError,
+    BookmarkId, BookmarkMatch, BookmarkMatches, BookmarkOutcome, BookmarkSelection, BookmarkSlot,
+    BookmarkToggle, BookmarkUndoId, BookmarkUrl, FolderName, ImportedBookmark, PlaceResult, Placed,
+    Placement, RemovedBookmarks, Restored, UpdateBookmarkResult,
 };
 pub use history::{Arrival, ArrivalKind, LogOrder, Showings};
 pub(crate) use moves::OwnTreeMove;
@@ -816,6 +816,31 @@ impl Browser {
         Ok(id.parse()?)
     }
 
+    pub fn matching_visits(&self, query: &str, limit: usize) -> Result<Vec<Visit>> {
+        let query = query.trim();
+        if query.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let literal = query
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let pattern = format!("%{literal}%");
+        let mut statement = self.connection.prepare_cached(&format!(
+            r"SELECT {VISIT_COLUMNS} FROM visits v LEFT JOIN origins o ON o.visit_id=v.id
+              WHERE v.title LIKE ?1 ESCAPE '\' OR v.url LIKE ?1 ESCAPE '\'
+                 OR o.source_page_url LIKE ?1 ESCAPE '\' OR o.source_excerpt LIKE ?1 ESCAPE '\'
+                 OR o.source_link_text LIKE ?1 ESCAPE '\'
+              ORDER BY v.created_at DESC, v.rowid DESC LIMIT ?2",
+        ))?;
+        let mut rows = statement.query(params![pattern, limit as i64])?;
+        let mut visits = Vec::new();
+        while let Some(row) = rows.next()? {
+            visits.push(visit_from_row(row)?);
+        }
+        Ok(visits)
+    }
+
     pub fn search(&self, query: &str) -> Result<Vec<SearchHit>> {
         let query = query.trim();
         if query.is_empty() {
@@ -851,27 +876,12 @@ impl Browser {
                 });
             }
         }
-        let literal = query
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_");
-        let pattern = format!("%{literal}%");
-        let mut statement = self.connection.prepare(
-            r"SELECT v.id FROM visits v LEFT JOIN origins o ON o.visit_id=v.id
-              WHERE v.title LIKE ?1 ESCAPE '\' OR v.url LIKE ?1 ESCAPE '\'
-                 OR o.source_page_url LIKE ?1 ESCAPE '\' OR o.source_excerpt LIKE ?1 ESCAPE '\'
-                 OR o.source_link_text LIKE ?1 ESCAPE '\'
-              ORDER BY v.created_at DESC, v.rowid DESC LIMIT 100",
-        )?;
-        let ids = statement.query_map([pattern], |row| row.get::<_, String>(0))?;
-        for id in ids {
-            let id = id?.parse()?;
-            if captured_visits.contains(&id) {
+        for visit in self.matching_visits(query, 100)? {
+            if captured_visits.contains(&visit.id) {
                 continue;
             }
-            let visit = self.visit(id)?;
             hits.push(SearchHit {
-                visit: id,
+                visit: visit.id,
                 capture_id: None,
                 title: visit.label().to_owned(),
                 excerpt: visit
@@ -5793,5 +5803,72 @@ mod tests {
         assert_eq!(b.snapshot().unwrap(), snapshot);
         assert_eq!(b.tree_states().unwrap(), states);
         assert_eq!(b.visit(head).unwrap().parent, Some(a));
+    }
+
+    #[test]
+    fn matching_visits_keeps_captured_visits_and_excludes_capture_only_matches() {
+        let mut b = memory();
+        let both = follow(&mut b, "amber-page", NavigationTarget::Root);
+        let both_url = b.visit(both).unwrap().url;
+        b.title_changed(&both_url, "Amber Guide").unwrap();
+        b.save_capture(
+            both,
+            &both_url,
+            CapturePayload {
+                document_url: both_url.clone(),
+                citation_url: None,
+                title: "Amber Guide".into(),
+                text: "amber text and unique_capture_only_token".into(),
+                kind: CaptureKind::Page,
+            },
+        )
+        .unwrap();
+
+        let capture_only = follow(&mut b, "plain-page", NavigationTarget::Root);
+        let capture_only_url = b.visit(capture_only).unwrap().url;
+        b.title_changed(&capture_only_url, "Plain Page").unwrap();
+        b.save_capture(
+            capture_only,
+            &capture_only_url,
+            CapturePayload {
+                document_url: capture_only_url.clone(),
+                citation_url: None,
+                title: "Plain Page".into(),
+                text: "contains secret_body_only_phrase".into(),
+                kind: CaptureKind::Page,
+            },
+        )
+        .unwrap();
+
+        let literal_like = follow(&mut b, "percent_50", NavigationTarget::Root);
+        let literal_url = b.visit(literal_like).unwrap().url;
+        b.title_changed(&literal_url, "100% pure_match").unwrap();
+
+        let visits = b.matching_visits("amber", 8).unwrap();
+        assert_eq!(visits.len(), 1);
+        assert_eq!(visits[0].id, both);
+
+        let search_hits = b.search("amber").unwrap();
+        assert!(search_hits
+            .iter()
+            .any(|h| h.visit == both && h.capture_id.is_some()));
+        assert!(!search_hits
+            .iter()
+            .any(|h| h.visit == both && h.capture_id.is_none()));
+
+        assert!(b
+            .matching_visits("secret_body_only_phrase", 8)
+            .unwrap()
+            .is_empty());
+        assert!(b
+            .matching_visits("unique_capture_only_token", 8)
+            .unwrap()
+            .is_empty());
+
+        let escaped = b.matching_visits("100% pure_", 8).unwrap();
+        assert_eq!(escaped.len(), 1);
+        assert_eq!(escaped[0].id, literal_like);
+        assert!(b.matching_visits("   ", 8).unwrap().is_empty());
+        assert!(b.matching_visits("amber", 0).unwrap().is_empty());
     }
 }
