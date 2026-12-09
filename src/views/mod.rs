@@ -32,6 +32,7 @@ mod library;
 mod lifecycle;
 mod listener;
 mod maps;
+mod sync;
 mod view;
 
 use std::{
@@ -69,6 +70,9 @@ pub use library::{
 pub use lifecycle::{
     ActionSheet, PageAct, PageChoice, Subject, TreeAct, TreeChoice, Undo, UndoToken,
 };
+#[cfg(feature = "sync")]
+pub use sync::SyncPump;
+pub use sync::{DeviceId, DeviceKind, ElsewhereGroup, ElsewhereTree};
 
 const LIVE_LIMIT: usize = 2;
 
@@ -209,6 +213,8 @@ pub enum Input {
         tree: TreeId,
         page: Option<VisitId>,
     },
+    /// Claims a tree from another device (or reopens it) via `Move::Continue` and opens its newest arrival.
+    ContinueTree(TreeId),
     PageAct {
         page: VisitId,
         act: PageAct,
@@ -647,6 +653,10 @@ pub struct Views {
     zone: Transitions,
     undoable: Option<(UndoToken, lifecycle::Pending)>,
     frame: Option<Frame>,
+    #[cfg(feature = "sync")]
+    sync: Option<crate::sync::Sync>,
+    #[cfg(feature = "sync")]
+    sync_devices_snapshot: Vec<crate::sync::Device>,
     #[cfg(test)]
     pub(crate) library_builds: u64,
 }
@@ -674,6 +684,10 @@ impl Views {
             zone: Transitions::UTC,
             undoable: None,
             frame: None,
+            #[cfg(feature = "sync")]
+            sync: None,
+            #[cfg(feature = "sync")]
+            sync_devices_snapshot: Vec::new(),
             #[cfg(test)]
             library_builds: 0,
         }
@@ -708,6 +722,15 @@ impl Views {
     /// Applies one input. Each store write in it is one short transaction.
     pub fn send(&mut self, input: Input) -> Result<Update, Error> {
         let mut update = Update::default();
+        #[cfg(feature = "sync")]
+        let revision_before = self.revision;
+        #[cfg(feature = "sync")]
+        let should_poke_without_revision = matches!(input, Input::DeclineSuggestion(_));
+        #[cfg(feature = "sync")]
+        let local_mutation = !matches!(
+            input,
+            Input::Resume | Input::DetachHost | Input::LocalZone(_)
+        );
         match input {
             Input::Resume => self.resume(&mut update)?,
             Input::DetachHost => {
@@ -739,6 +762,7 @@ impl Views {
                 update.chrome.push(ChromeEffect::Reading(page));
             }
             Input::OpenTree { tree, page } => self.open_tree(tree, page, &mut update)?,
+            Input::ContinueTree(tree) => self.continue_tree(tree, &mut update)?,
             Input::PageAct { page, act } => self.page_act(page, act, &mut update)?,
             Input::TreeAct { tree, act } => self.tree_act(tree, act, &mut update)?,
             Input::Undo(token) => self.undo(token, &mut update)?,
@@ -772,6 +796,10 @@ impl Views {
                 self.browser.set_theme_mode(mode)?;
                 self.theme = mode;
             }
+        }
+        #[cfg(feature = "sync")]
+        if local_mutation && (self.revision != revision_before || should_poke_without_revision) {
+            self.poke_sync();
         }
         let frame = self.frame_now()?;
         if self.frame.as_ref() != Some(&frame) {
@@ -1906,6 +1934,13 @@ impl Views {
         };
         let forest = self.forest()?;
         let view = &self.views[&key];
+        let view_page = view.page();
+        let display_forest = if view_page.is_some_and(|p| forest.visit(p).is_none()) {
+            self.all_forest()?
+        } else {
+            forest.clone()
+        };
+        let view = &self.views[&key];
         let status = match (view.loading(), view.screen.failed(), &view.screen) {
             (Some(url), _, _) => Status::Loading(url.clone()),
             (_, Some(url), _) => Status::Failed(view.failure_for(url)),
@@ -1922,12 +1957,12 @@ impl Views {
             _ => None,
         };
         let desktop = view.desktop;
-        let page = view.page().and_then(|page| forest.visit(page));
+        let page = view_page.and_then(|page| display_forest.visit(page));
         let tree = page
-            .and_then(|page| forest.tree_of(page.id))
-            .and_then(|tree| forest.tree(tree));
+            .and_then(|page| display_forest.tree_of(page.id))
+            .and_then(|tree| display_forest.tree(tree));
         let next = page.and_then(|page| {
-            let waiting = Waiting::of_at(&forest, page.id);
+            let waiting = Waiting::of_at(&display_forest, page.id);
             waiting.pages().first().map(|first| NextUp {
                 page: badge(first),
                 waiting: waiting.pages().len(),
@@ -1937,7 +1972,7 @@ impl Views {
             let at = (self.revision, page_id);
             if self.page_facts.as_ref().is_none_or(|facts| facts.at != at) {
                 let bookmarked = self.browser.is_bookmarked(page_id)?;
-                let forward = self.browser.forward(&forest, page_id)?;
+                let forward = self.browser.forward(&display_forest, page_id)?;
                 self.page_facts = Some(PageFacts {
                     at,
                     bookmarked,
@@ -1949,7 +1984,7 @@ impl Views {
         } else {
             (false, None)
         };
-        let forward = forward_id.and_then(|id| forest.visit(id)).map(badge);
+        let forward = forward_id.and_then(|id| display_forest.visit(id)).map(badge);
         Ok(Frame {
             revision: self.revision,
             theme: self.theme,
@@ -1958,7 +1993,7 @@ impl Views {
                 document,
                 page: page.map(badge),
                 address,
-                tree: tree.map(|tree| tree_badge(&forest, tree, page.map(|page| page.id))),
+                tree: tree.map(|tree| tree_badge(&display_forest, tree, page.map(|page| page.id))),
                 status,
                 next,
                 bookmarked,

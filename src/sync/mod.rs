@@ -16,6 +16,7 @@ use crate::browser::ledger::{Binding, Disconnect, OwnStream, VaultBinding};
 pub use crate::browser::DeviceId;
 use crate::browser::{Browser, TreeId};
 use crate::secret::Secret;
+pub use zeroize::Zeroizing;
 #[cfg(any(test, debug_assertions, feature = "gui-smoke"))]
 pub use secret_store::FileSecret;
 #[cfg(feature = "desktop-profile")]
@@ -72,9 +73,15 @@ impl Installation {
             .iter()
             .find_map(|path| {
                 let id = std::fs::read_to_string(path).ok()?;
-                let id = id.trim();
-                (!id.is_empty()).then(|| Self::on_machine(id, data_dir))
+                Self::from_id(&id, data_dir)
             })
+    }
+
+    /// Builds an installation fingerprint from a platform-supplied machine or app-instance id
+    /// and the database's data directory. Returns `None` when `machine_id` is blank.
+    pub fn from_id(machine_id: &str, data_dir: &std::path::Path) -> Option<Self> {
+        let id = machine_id.trim();
+        (!id.is_empty()).then(|| Self::on_machine(id, data_dir))
     }
 
     pub(crate) fn on_machine(machine_id: &str, data_dir: &std::path::Path) -> Self {

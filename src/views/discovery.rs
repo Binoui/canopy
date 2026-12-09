@@ -21,6 +21,7 @@ use crate::{
 use super::{
     library::saved_when,
     lifecycle::{self, TreeAct},
+    sync::{device_map, device_name, elsewhere_groups, ElsewhereGroup},
     tree_badge,
     view::PathContinuation,
     AddressScope, ChromeEffect, Error, TreeBadge, Update, Views,
@@ -108,6 +109,7 @@ pub struct ShelfCard {
     pub waiting: usize,
     pub sites: String,
     pub when: String,
+    pub open_on: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -162,6 +164,7 @@ pub struct SuggestionCard {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Start {
     pub shelf: Vec<ShelfCard>,
+    pub elsewhere: Vec<ElsewhereGroup>,
     pub bookmarks: Vec<BookmarkRow>,
     pub suggestions: Vec<SuggestionCard>,
 }
@@ -364,6 +367,7 @@ impl Views {
 
     pub(crate) fn start_at(&mut self, now_ms: i64) -> Result<Start, Error> {
         let all = self.all_forest()?;
+        let devices = device_map(&self.browser)?;
         let today = Civil::at(now_ms, &self.zone);
         let shelf = all
             .shelf()
@@ -371,9 +375,12 @@ impl Views {
             .map(|summary| {
                 let text = TreeText::new(&all, summary);
                 let sites = sites_line(text.hosts(), 2);
-                let stamp = match summary.place {
-                    Place::Shelf { saved_at, .. } => saved_at,
-                    _ => 0,
+                let (stamp, open_on) = match summary.place {
+                    Place::Shelf { saved_at, open_on } => (
+                        saved_at,
+                        open_on.map(|device| device_name(&devices, device)),
+                    ),
+                    _ => (0, None),
                 };
                 let at = Civil::at(stamp, &self.zone);
                 ShelfCard {
@@ -382,9 +389,11 @@ impl Views {
                     waiting: summary.dot_count,
                     sites,
                     when: saved_when(&at, &today),
+                    open_on,
                 }
             })
             .collect();
+        let elsewhere = elsewhere_groups(&all, &devices);
 
         let raw_bookmarks = self.browser.bookmarks()?;
         let bookmarks = raw_bookmarks.iter().map(bookmark_row).collect();
@@ -398,6 +407,7 @@ impl Views {
 
         Ok(Start {
             shelf,
+            elsewhere,
             bookmarks,
             suggestions,
         })

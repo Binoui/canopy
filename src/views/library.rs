@@ -1,7 +1,7 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use crate::{
-    browser::{ForestScope, Place, TreeId},
+    browser::{ledger::SyncDeviceInfo, DeviceId, ForestScope, Place, TreeId},
     days::{self, Civil, Transitions},
     forest::{
         find::{sites_line, Found, TreeText},
@@ -10,7 +10,11 @@ use crate::{
     },
 };
 
-use super::{badge, tree_badge, Error, PageAct, PageBadge, TreeBadge, Views};
+use super::{
+    badge,
+    sync::{device_map, device_name},
+    tree_badge, Error, PageAct, PageBadge, TreeBadge, Views,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LibraryPlace {
@@ -49,6 +53,7 @@ pub struct LibraryRow {
     pub waiting: usize,
     pub sites: String,
     pub when: String,
+    pub open_on: Option<String>,
     pub hit: Option<PageBadge>,
 }
 
@@ -71,6 +76,7 @@ struct IndexedTree {
     text: TreeText,
     sites: String,
     at: Civil,
+    open_on: Option<String>,
 }
 
 pub(super) struct LibraryIndex {
@@ -80,16 +86,20 @@ pub(super) struct LibraryIndex {
 }
 
 impl LibraryIndex {
-    fn build(forest: ForestProjection, zone: &Transitions) -> Self {
+    fn build(
+        forest: ForestProjection,
+        devices: &HashMap<DeviceId, SyncDeviceInfo>,
+        zone: &Transitions,
+    ) -> Self {
         let shelf = forest
             .shelf()
             .into_iter()
-            .map(|summary| index_tree(&forest, summary, zone))
+            .map(|summary| index_tree(&forest, summary, devices, zone))
             .collect();
         let history = forest
             .history()
             .iter()
-            .map(|summary| index_tree(&forest, summary, zone))
+            .map(|summary| index_tree(&forest, summary, devices, zone))
             .collect();
         Self {
             forest,
@@ -135,6 +145,7 @@ impl LibraryIndex {
                     waiting: summary.dot_count,
                     sites: entry.sites.clone(),
                     when,
+                    open_on: entry.open_on.clone(),
                     hit,
                 },
             ));
@@ -186,19 +197,28 @@ impl LibraryIndex {
     }
 }
 
-fn index_tree(forest: &ForestProjection, summary: &TreeSummary, zone: &Transitions) -> IndexedTree {
+fn index_tree(
+    forest: &ForestProjection,
+    summary: &TreeSummary,
+    devices: &HashMap<DeviceId, SyncDeviceInfo>,
+    zone: &Transitions,
+) -> IndexedTree {
     let text = TreeText::new(forest, summary);
     let sites = sites_line(text.hosts(), 2);
-    let stamp = match summary.place {
-        Place::Shelf { saved_at, .. } => saved_at,
-        Place::History { settled_at } => settled_at,
-        _ => 0,
+    let (stamp, open_on) = match summary.place {
+        Place::Shelf { saved_at, open_on } => (
+            saved_at,
+            open_on.map(|device| device_name(devices, device)),
+        ),
+        Place::History { settled_at } => (settled_at, None),
+        _ => (0, None),
     };
     IndexedTree {
         tree: summary.id,
         text,
         sites,
         at: Civil::at(stamp, zone),
+        open_on,
     }
 }
 
@@ -218,7 +238,8 @@ impl Views {
             }
         }
         let forest = self.browser.forest(ForestScope::All)?;
-        let index = Arc::new(LibraryIndex::build(forest, &self.zone));
+        let devices = device_map(&self.browser)?;
+        let index = Arc::new(LibraryIndex::build(forest, &devices, &self.zone));
         #[cfg(test)]
         {
             self.library_builds += 1;

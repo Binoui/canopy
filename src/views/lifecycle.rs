@@ -1,17 +1,18 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::{
     browser::{
-        tidy_page_count, BranchBatch, DeleteId, Deleted, Landing, Move, Place, RemovedBookmarks,
-        Slot, TidyScope, TreeId, VisitId, VisitState,
+        ledger::SyncDeviceInfo, tidy_page_count, BranchBatch, DeleteId, Deleted, DeviceId, Landing,
+        Move, Place, RemovedBookmarks, Slot, TidyScope, TreeId, VisitId, VisitState,
     },
     forest::{Dot, ForestProjection, TreeSummary},
     naming,
 };
 
 use super::{
-    badge, tree_badge, ChromeEffect, EngineEffect, Error, PageBadge, TreeBadge, Update, ViewKey,
-    Views,
+    badge,
+    sync::{device_map, device_name},
+    tree_badge, ChromeEffect, EngineEffect, Error, PageBadge, TreeBadge, Update, ViewKey, Views,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,6 +26,7 @@ pub enum PageAct {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TreeAct {
+    ContinueHere,
     Tidy,
     Shelve,
     Settle,
@@ -227,7 +229,15 @@ pub(super) fn tree_choices(summary: &TreeSummary, tidy_count: usize) -> Vec<Tree
             choices.push(rename());
             choices.push(delete("Delete tree"));
         }
-        Place::Shelf { .. } => {
+        Place::Shelf { open_on, .. } => {
+            if open_on.is_some() {
+                choices.push(TreeChoice {
+                    act: TreeAct::ContinueHere,
+                    label: "Continue here".into(),
+                    detail: None,
+                    destructive: false,
+                });
+            }
             choices.push(settle());
             choices.push(rename());
             choices.push(delete("Delete tree"));
@@ -238,6 +248,12 @@ pub(super) fn tree_choices(summary: &TreeSummary, tidy_count: usize) -> Vec<Tree
             choices.push(delete("Delete"));
         }
         Place::Elsewhere { .. } => {
+            choices.push(TreeChoice {
+                act: TreeAct::ContinueHere,
+                label: "Continue here".into(),
+                detail: None,
+                destructive: false,
+            });
             choices.push(shelve());
             choices.push(settle());
             choices.push(rename());
@@ -262,10 +278,8 @@ impl Views {
             return Ok(());
         }
         let place = {
-            let index = self.library_index()?;
-            index
-                .forest
-                .tree(tree)
+            let all = self.all_forest()?;
+            all.tree(tree)
                 .map(|summary| summary.place)
                 .ok_or_else(|| Error::Gone("This tree no longer exists.".into()))?
         };
@@ -280,7 +294,44 @@ impl Views {
         let summary = open
             .tree(tree)
             .ok_or_else(|| Error::Gone("This tree is not open any more.".into()))?;
+        if let Some(requested) = page {
+            if !open.is_drawn(requested) && open.visit(requested).is_some() {
+                self.restore_into_tree(requested, tree, update)?;
+                update.chrome.push(ChromeEffect::Reading(requested));
+                return Ok(());
+            }
+        }
         let target = self.pick_tree_page(&open, summary, page);
+        self.open(target, update)?;
+        update.chrome.push(ChromeEffect::Reading(target));
+        Ok(())
+    }
+
+    pub(super) fn continue_tree(
+        &mut self,
+        tree: TreeId,
+        update: &mut Update,
+    ) -> Result<(), Error> {
+        let open = self.forest()?;
+        if let Some(summary) = open.tree(tree) {
+            let target = self.tree_target(&open, summary);
+            self.open(target, update)?;
+            update.chrome.push(ChromeEffect::Reading(target));
+            return Ok(());
+        }
+        {
+            let all = self.all_forest()?;
+            if all.tree(tree).is_none() {
+                return Err(Error::Gone("This tree no longer exists.".into()));
+            }
+        }
+        self.browser.place_tree(tree, Move::Continue)?;
+        self.moved_places();
+        let open = self.forest()?;
+        let summary = open
+            .tree(tree)
+            .ok_or_else(|| Error::Gone("This tree is not open any more.".into()))?;
+        let target = self.tree_target(&open, summary);
         self.open(target, update)?;
         update.chrome.push(ChromeEffect::Reading(target));
         Ok(())
@@ -311,23 +362,24 @@ impl Views {
             }
             Subject::Tree(tree) => {
                 let open = self.forest()?;
+                let devices = device_map(&self.browser)?;
                 if let Some(summary) = open.tree(tree) {
                     let tidy = self.tidy_count(&open, tree);
                     let reading = self.shown_page().map(|(_, page)| page);
                     update.chrome.push(ChromeEffect::Actions(ActionSheet::Tree {
                         tree: tree_badge(&open, summary, reading),
-                        place: place_label(summary.place).into(),
+                        place: place_label(summary.place, &devices),
                         choices: tree_choices(summary, tidy),
                     }));
                     return Ok(());
                 }
-                let index = self.library_index()?;
-                let Some(summary) = index.forest.tree(tree) else {
+                let all = self.all_forest()?;
+                let Some(summary) = all.tree(tree) else {
                     return Ok(());
                 };
                 update.chrome.push(ChromeEffect::Actions(ActionSheet::Tree {
-                    tree: tree_badge(&index.forest, summary, None),
-                    place: place_label(summary.place).into(),
+                    tree: tree_badge(&all, summary, None),
+                    place: place_label(summary.place, &devices),
                     choices: tree_choices(summary, 0),
                 }));
             }
@@ -458,6 +510,9 @@ impl Views {
             return Ok(());
         }
         match act {
+            TreeAct::ContinueHere => {
+                self.continue_tree(tree, update)?;
+            }
             TreeAct::Tidy => {
                 let Some(scope) = tidy_scope else {
                     return Ok(());
@@ -781,12 +836,16 @@ fn drawn_descendants(forest: &ForestProjection, head: VisitId) -> usize {
     count
 }
 
-fn place_label(place: Place) -> &'static str {
+fn place_label(place: Place, devices: &HashMap<DeviceId, SyncDeviceInfo>) -> String {
     match place {
-        Place::Tab { .. } => "Open",
-        Place::Shelf { .. } => "Saved for later",
-        Place::History { .. } => "History",
-        Place::Elsewhere { .. } => "On another device",
+        Place::Tab { .. } => "Open".into(),
+        Place::Shelf {
+            open_on: Some(device),
+            ..
+        } => format!("Saved for later · Open on {}", device_name(devices, device)),
+        Place::Shelf { open_on: None, .. } => "Saved for later".into(),
+        Place::History { .. } => "History".into(),
+        Place::Elsewhere { device } => format!("On {}", device_name(devices, device)),
     }
 }
 
