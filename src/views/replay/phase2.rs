@@ -820,3 +820,169 @@ fn page_asked_follows_child_for_active_document_and_ignores_stale_or_hidden_view
         );
     }
 }
+
+#[test]
+fn saved_download_records_once_and_ignores_deleted_visit() {
+    let mut phone = Phone::new();
+    open_first_page(&mut phone, A);
+    let page_a = phone.id(A);
+    let file = SavedFile {
+        path: std::path::PathBuf::from("/storage/emulated/0/Download/paper.pdf"),
+        size: 12_345,
+        source: Some(url("https://example.org/files/paper.pdf")),
+    };
+
+    phone.send(Input::Saved {
+        page: page_a,
+        file: file.clone(),
+    });
+    let downloads = phone.views.browser.downloads().unwrap();
+    assert_eq!(downloads.len(), 1);
+    assert_eq!(downloads[0].visit, page_a);
+    assert_eq!(downloads[0].path, file.path);
+    assert_eq!(downloads[0].size, file.size);
+    assert_eq!(downloads[0].source, file.source);
+
+    phone.send(Input::Saved {
+        page: page_a,
+        file: file.clone(),
+    });
+    assert_eq!(
+        phone.views.browser.downloads().unwrap().len(),
+        1,
+        "duplicate Saved for the same visit and path is idempotent"
+    );
+
+    phone.send(Input::PageAct {
+        page: page_a,
+        act: PageAct::Delete,
+    });
+    let after_delete = phone
+        .views
+        .send(Input::Saved {
+            page: page_a,
+            file: SavedFile {
+                path: std::path::PathBuf::from("/storage/emulated/0/Download/after-delete.pdf"),
+                size: 99,
+                source: None,
+            },
+        })
+        .expect("Saved for a deleted visit returns Ok");
+    assert!(after_delete.engine.is_empty());
+    assert!(after_delete.chrome.is_empty());
+    assert!(
+        phone
+            .views
+            .browser
+            .downloads()
+            .unwrap()
+            .iter()
+            .all(|d| d.path.to_str() != Some("/storage/emulated/0/Download/after-delete.pdf")),
+        "deleted visit must not record a download row"
+    );
+}
+
+#[test]
+fn offer_image_opens_child_or_new_tree_ignores_later_and_gates_on_active_document() {
+    const IMG: &str = "https://example.org/image.png";
+    const IMG2: &str = "https://example.org/image2.png";
+
+    for mut phone in both_paths() {
+        let first = open_first_page(&mut phone, A);
+        let page_a = phone.id(A);
+        let first_doc = phone
+            .showing()
+            .document
+            .expect("active document on first view");
+
+        let offered = phone.send(Input::OfferImage {
+            from: first_doc,
+            src: url(IMG),
+        });
+        let [ChromeEffect::ImageSheet(offer)] = &offered.chrome[..] else {
+            panic!("expected ImageSheet: {:?}", offered.chrome);
+        };
+        assert_eq!(offer.page, page_a);
+        assert_eq!(offer.url, url(IMG));
+
+        let later = phone.send(Input::ChooseLink {
+            offer: offer.id,
+            choice: LinkChoice::Later,
+        });
+        assert!(later.engine.is_empty());
+        assert!(
+            later.chrome.is_empty(),
+            "Later on image offer must not queue or emit LaterRefused: {:?}",
+            later.chrome
+        );
+        assert_eq!(phone.showing().next, None);
+
+        let offered = phone.send(Input::OfferImage {
+            from: first_doc,
+            src: url(IMG),
+        });
+        let [ChromeEffect::ImageSheet(offer)] = &offered.chrome[..] else {
+            panic!("expected ImageSheet: {:?}", offered.chrome);
+        };
+        let open_child = phone.send(Input::ChooseLink {
+            offer: offer.id,
+            choice: LinkChoice::Open,
+        });
+        assert_eq!(issue_of(&open_child), (first, Operation::LoadUrl(url(IMG))));
+        phone.ack();
+        commit_page(&mut phone, first, IMG, 2, 102);
+        let page_img = phone.id(IMG);
+        assert_eq!(
+            phone.views.forest().unwrap().visit(page_img).unwrap().parent,
+            Some(page_a),
+            "ChooseLink::Open on ImageOffer commits as child"
+        );
+
+        let stale = phone.send(Input::OfferImage {
+            from: first_doc,
+            src: url(IMG2),
+        });
+        assert!(
+            stale.chrome.is_empty(),
+            "stale generation must not emit ImageSheet"
+        );
+
+        let img_doc = phone
+            .showing()
+            .document
+            .expect("active document on committed image page");
+        let offered = phone.send(Input::OfferImage {
+            from: img_doc,
+            src: url(IMG2),
+        });
+        let [ChromeEffect::ImageSheet(offer)] = &offered.chrome[..] else {
+            panic!("expected ImageSheet: {:?}", offered.chrome);
+        };
+        let open_tree = phone.send(Input::ChooseLink {
+            offer: offer.id,
+            choice: LinkChoice::NewTree,
+        });
+        let [EngineEffect::Mount(second), EngineEffect::Issue {
+            view,
+            operation: Operation::LoadUrl(load_url),
+            ..
+        }, EngineEffect::Show(shown)] = &open_tree.engine[..]
+        else {
+            panic!("expected mount, issue, show: {:?}", open_tree.engine);
+        };
+        assert_ne!(*second, first);
+        assert_eq!((*view, load_url, *shown), (*second, &url(IMG2), *second));
+        phone.ack();
+        commit_page(&mut phone, *second, IMG2, 3, 103);
+        assert_eq!(phone.views.trees().unwrap().len(), 2);
+
+        let hidden = phone.send(Input::OfferImage {
+            from: img_doc,
+            src: url(B),
+        });
+        assert!(
+            hidden.chrome.is_empty(),
+            "hidden view must not emit ImageSheet"
+        );
+    }
+}

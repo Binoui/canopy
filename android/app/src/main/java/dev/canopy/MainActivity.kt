@@ -23,6 +23,7 @@ import uniffi.canopy_android.ThemeMode
 class MainActivity : ComponentActivity() {
     private val browser get() = (application as CanopyApplication).browser
     private val fullscreen = FullscreenVideo(this)
+    private val activityPort = ActivityPortImpl(this)
     private val timezoneReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_TIMEZONE_CHANGED) {
@@ -41,7 +42,7 @@ class MainActivity : ComponentActivity() {
         applySystemBars(resolvedDark)
         val pages = FrameLayout(this)
         val popups = FrameLayout(this)
-        attachment = browser.attach(pages, popups, fullscreen)
+        attachment = browser.attach(pages, popups, fullscreen, activityPort)
         browser.setPageAppearance(attachment, resolvedDark)
         extractIncomingUrl(intent, restored = savedInstanceState != null)?.let { url ->
             setIntent(Intent(Intent.ACTION_MAIN))
@@ -127,6 +128,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         unregisterReceiver(timezoneReceiver)
+        activityPort.close()
         browser.detach(attachment)
         super.onDestroy()
     }

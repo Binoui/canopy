@@ -3,6 +3,7 @@ package dev.canopy
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.net.Uri
 import android.net.http.SslError
 import android.os.Handler
 import android.os.Looper
@@ -12,8 +13,12 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.webkit.GeolocationPermissions
+import android.webkit.MimeTypeMap
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -51,6 +56,7 @@ internal data class EngineChrome(
     val progress: Int = 100,
     val find: FindState? = null,
     val popup: PopupChrome? = null,
+    val prompt: SitePrompt? = null,
 )
 
 @MainThread
@@ -59,15 +65,28 @@ internal class WebViewHost(
     private val popupsLayer: FrameLayout,
     private val pictures: MapPictures,
     private val fullscreen: FullscreenVideo,
+    private val port: ActivityPort,
+    private val downloads: Downloads,
     private val onChrome: (EngineChrome) -> Unit = {},
     private val send: (BrowserInput) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val views = mutableMapOf<ViewKey, MountedView>()
     private var popupChrome: PopupChrome? = null
+    private var promptChrome: SitePrompt? = null
+    private val requests = PageRequests(
+        port = port,
+        isVisible = { it == visible },
+        publish = { prompt ->
+            promptChrome = prompt
+            publishChrome()
+        },
+    )
     private val popups = PopupOverlay(
         layer = popupsLayer,
         main = main,
+        requests = requests,
+        downloads = downloads,
         asPage = { from, url ->
             views[from.view]?.slot?.emit(BrowserInput.PageAsked(from, url))
         },
@@ -114,6 +133,7 @@ internal class WebViewHost(
                 visible?.let { previous ->
                     fullscreen.hide(previous)
                     popups.closeFor(previous)
+                    requests.retire(previous)
                     views[previous]?.webView?.apply {
                         if (activityVisible) onPause()
                         visibility = View.INVISIBLE
@@ -234,9 +254,17 @@ internal class WebViewHost(
         popups.retry()
     }
 
+    fun answerPrompt(id: Long, allow: Boolean) {
+        requests.answer(id, allow)
+    }
+
+    fun activeUserAgent(): String? = visible?.let { views[it]?.webView?.settings?.userAgentString }
+
     fun close() {
         popups.close()
         popupChrome = null
+        requests.close()
+        promptChrome = null
         if (find.open) find.close()
         views.keys.toList().forEach(::retire)
         onChrome(EngineChrome())
@@ -253,13 +281,14 @@ internal class WebViewHost(
 
     private fun publishChrome() {
         val progress = visible?.let { views[it]?.progress } ?: 100
-        onChrome(EngineChrome(progress = progress, find = find.state(), popup = popupChrome))
+        onChrome(EngineChrome(progress = progress, find = find.state(), popup = popupChrome, prompt = promptChrome))
     }
 
     private fun retire(key: ViewKey) {
         val mounted = views.remove(key) ?: return
         fullscreen.hide(key)
         popups.closeFor(key)
+        requests.retire(key)
         mounted.slot.retire()
         if (visible == key) {
             if (find.open) applyFind(find.close(), mounted.webView)
@@ -349,6 +378,20 @@ internal class WebViewHost(
                 if (slot.alive && key == visible) {
                     applyFind(find.onResult(activeOrdinal, numberOfMatches, isDoneCounting), webView)
                 }
+            }
+            webView.setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
+                if (!slot.alive) return@setDownloadListener
+                val page = showing?.takeIf { it.view == key }?.page?.id ?: return@setDownloadListener
+                downloads.start(
+                    DownloadOrder(
+                        page = page,
+                        url = url,
+                        userAgent = userAgent,
+                        contentDisposition = contentDisposition,
+                        mimeType = mimetype,
+                        contentLength = contentLength,
+                    ),
+                )
             }
             listening = WebViewFeature.isFeatureSupported(WebViewFeature.NAVIGATION_LISTENER) && try {
                 WebViewCompat.addNavigationListener(webView, NavigationEvents())
@@ -471,6 +514,12 @@ internal class WebViewHost(
             tap = null
             val from = document() ?: return false
             val hit = webView.hitTestResult
+            if (hit.type == WebView.HitTestResult.IMAGE_TYPE) {
+                val src = hit.extra?.takeIf { it.isNotBlank() } ?: return false
+                if (decide(src, true) != Decision.PROCEED) return false
+                slot.emit(BrowserInput.OfferImage(from, src))
+                return true
+            }
             if (hit.type != WebView.HitTestResult.SRC_ANCHOR_TYPE &&
                 hit.type != WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
             ) return false
@@ -599,6 +648,60 @@ internal class WebViewHost(
                     else -> PopupOpener.Script
                 }
                 return popups.open(key, from, opener, darkPages, result)
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView,
+                filePathCallback: ValueCallback<Array<Uri>>,
+                fileChooserParams: FileChooserParams,
+            ): Boolean {
+                if (!slot.alive) {
+                    filePathCallback.onReceiveValue(null)
+                    return true
+                }
+                val order = FileOrder(
+                    acceptMimeTypes = normalizeAcceptTypes(
+                        fileChooserParams.acceptTypes,
+                        MimeTypeMap.getSingleton()::getMimeTypeFromExtension,
+                    ),
+                    multiple = fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE,
+                )
+                return requests.openFileChooser(key, order) { filePathCallback.onReceiveValue(it) }
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest) {
+                if (!slot.alive) {
+                    request.deny()
+                    return
+                }
+                requests.requestMedia(
+                    view = key,
+                    origin = formatPopupOrigin(request.origin?.toString()),
+                    resources = request.resources.toSet(),
+                    grant = { request.grant(it) },
+                    deny = { request.deny() },
+                )
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                requests.cancelMedia(formatPopupOrigin(request.origin?.toString()))
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String,
+                callback: GeolocationPermissions.Callback,
+            ) {
+                if (!slot.alive) {
+                    callback.invoke(origin, false, false)
+                    return
+                }
+                requests.requestLocation(key, formatPopupOrigin(origin)) { allow ->
+                    callback.invoke(origin, allow, false)
+                }
+            }
+
+            override fun onGeolocationPermissionsHidePrompt() {
+                requests.cancelLocation()
             }
         }
     }

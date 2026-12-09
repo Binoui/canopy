@@ -1,11 +1,16 @@
 package dev.canopy
 
 import android.graphics.Bitmap
+import android.net.Uri
 import android.net.http.SslError
 import android.os.Handler
 import android.os.Message
+import android.webkit.GeolocationPermissions
+import android.webkit.MimeTypeMap
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -75,6 +80,8 @@ internal data class PopupChrome(
 internal class PopupOverlay(
     private val layer: FrameLayout,
     private val main: Handler,
+    private val requests: PageRequests,
+    private val downloads: Downloads,
     private val asPage: (DocumentKey, String) -> Unit,
     private val publish: (PopupChrome?) -> Unit,
 ) {
@@ -127,6 +134,19 @@ internal class PopupOverlay(
         current = active
         child.webViewClient = popupClient(active)
         child.webChromeClient = popupChromeClient(active)
+        child.setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
+            if (current !== active) return@setDownloadListener
+            downloads.start(
+                DownloadOrder(
+                    page = active.from.page,
+                    url = url,
+                    userAgent = userAgent,
+                    contentDisposition = contentDisposition,
+                    mimeType = mimetype,
+                    contentLength = contentLength,
+                ),
+            )
+        }
 
         when (active.classifier.start()) {
             PopupPlan.OVERLAY -> reveal(active)
@@ -193,6 +213,7 @@ internal class PopupOverlay(
         cancelTimeout()
         val active = current ?: return
         current = null
+        requests.retire(active.owner)
         layer.removeView(active.webView)
         publish(null)
         active.webView.destroy()
@@ -354,6 +375,60 @@ internal class PopupOverlay(
 
         override fun onCloseWindow(window: WebView?) {
             closeIf(active)
+        }
+
+        override fun onShowFileChooser(
+            webView: WebView,
+            filePathCallback: ValueCallback<Array<Uri>>,
+            fileChooserParams: FileChooserParams,
+        ): Boolean {
+            if (current !== active) {
+                filePathCallback.onReceiveValue(null)
+                return true
+            }
+            val order = FileOrder(
+                acceptMimeTypes = normalizeAcceptTypes(
+                    fileChooserParams.acceptTypes,
+                    MimeTypeMap.getSingleton()::getMimeTypeFromExtension,
+                ),
+                multiple = fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE,
+            )
+            return requests.openFileChooser(active.owner, order) { filePathCallback.onReceiveValue(it) }
+        }
+
+        override fun onPermissionRequest(request: PermissionRequest) {
+            if (current !== active) {
+                request.deny()
+                return
+            }
+            requests.requestMedia(
+                view = active.owner,
+                origin = formatPopupOrigin(request.origin?.toString()),
+                resources = request.resources.toSet(),
+                grant = { request.grant(it) },
+                deny = { request.deny() },
+            )
+        }
+
+        override fun onPermissionRequestCanceled(request: PermissionRequest) {
+            requests.cancelMedia(formatPopupOrigin(request.origin?.toString()))
+        }
+
+        override fun onGeolocationPermissionsShowPrompt(
+            origin: String,
+            callback: GeolocationPermissions.Callback,
+        ) {
+            if (current !== active) {
+                callback.invoke(origin, false, false)
+                return
+            }
+            requests.requestLocation(active.owner, formatPopupOrigin(origin)) { allow ->
+                callback.invoke(origin, allow, false)
+            }
+        }
+
+        override fun onGeolocationPermissionsHidePrompt() {
+            requests.cancelLocation()
         }
     }
 

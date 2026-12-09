@@ -93,9 +93,11 @@ import uniffi.canopy_android.ActionSheet
 import uniffi.canopy_android.AddressScope
 import uniffi.canopy_android.BrowserInput
 import uniffi.canopy_android.ChromeEffect
+import uniffi.canopy_android.ImageOffer
 import uniffi.canopy_android.LibraryPlace
 import uniffi.canopy_android.LibraryQuery
 import uniffi.canopy_android.LibraryRow
+import uniffi.canopy_android.LinkChoice
 import uniffi.canopy_android.LinkOffer
 import uniffi.canopy_android.MapRoom
 import uniffi.canopy_android.PageId
@@ -130,6 +132,7 @@ private val DarkColors = darkColorScheme(
 private sealed interface ChromeSheet {
     data class Address(val url: String, val newTreeOnly: Boolean = false) : ChromeSheet
     data class Link(val offer: LinkOffer) : ChromeSheet
+    data class Image(val offer: ImageOffer) : ChromeSheet
     data class Actions(val sheet: ActionSheet) : ChromeSheet
     data class Rename(val tree: TreeId, val initialName: String) : ChromeSheet
     data object Queue : ChromeSheet
@@ -239,6 +242,13 @@ internal fun CanopyScreen(
         }
     }
 
+    LaunchedEffect(browser) {
+        browser.notices.collect { message ->
+            snackbar.currentSnackbarData?.dismiss()
+            launch { snackbar.showSnackbar(message) }
+        }
+    }
+
     LaunchedEffect(openingPage, showing) {
         val opening = openingPage ?: return@LaunchedEffect
         when {
@@ -322,6 +332,7 @@ internal fun CanopyScreen(
 
                 val pinchDisabled = sheet != null ||
                     engine.popup != null ||
+                    engine.prompt != null ||
                     engine.find != null ||
                     (level == ZoomLevel.Islands && (forestTab != ForestTab.Open || list))
                 val currentGestures = rememberUpdatedState(ZoomGestures(
@@ -359,6 +370,11 @@ internal fun CanopyScreen(
                             is ChromeEffect.LinkSheet -> {
                                 if (level == ZoomLevel.Page && motion.scene == null && sheet == null) {
                                     sheet = ChromeSheet.Link(effect.offer)
+                                }
+                            }
+                            is ChromeEffect.ImageSheet -> {
+                                if (level == ZoomLevel.Page && motion.scene == null && sheet == null) {
+                                    sheet = ChromeSheet.Image(effect.offer)
                                 }
                             }
                             is ChromeEffect.Undoable -> {
@@ -719,6 +735,29 @@ internal fun CanopyScreen(
                     is ChromeSheet.Link -> LinkSheet(openSheet.offer, browser.pictures, dismiss) {
                         browser.send(BrowserInput.ChooseLink(openSheet.offer.id, it))
                     }
+                    is ChromeSheet.Image -> ImageSheet(
+                        offer = openSheet.offer,
+                        pictures = browser.pictures,
+                        dismiss = dismiss,
+                        onOpen = { browser.send(BrowserInput.ChooseLink(openSheet.offer.id, LinkChoice.OPEN)) },
+                        onNewTree = { browser.send(BrowserInput.ChooseLink(openSheet.offer.id, LinkChoice.NEW_TREE)) },
+                        onDownload = { browser.downloadImage(openSheet.offer.page, openSheet.offer.url) },
+                        onCopy = {
+                            context.getSystemService(ClipboardManager::class.java)
+                                ?.setPrimaryClip(ClipData.newPlainText("Image link", openSheet.offer.url))
+                            snackbar.currentSnackbarData?.dismiss()
+                            scope.launch { snackbar.showSnackbar("Image link copied") }
+                        },
+                        onShare = {
+                            val share = Intent(Intent.ACTION_SEND)
+                                .setType("text/plain")
+                                .putExtra(Intent.EXTRA_TEXT, openSheet.offer.url)
+                            try {
+                                context.startActivity(Intent.createChooser(share, null))
+                            } catch (_: ActivityNotFoundException) {
+                            }
+                        },
+                    )
                     is ChromeSheet.Actions -> ActionSheetView(
                         sheet = openSheet.sheet,
                         pictures = browser.pictures,
@@ -795,6 +834,12 @@ internal fun CanopyScreen(
                         onTheme = { mode -> browser.send(BrowserInput.Theme(mode)) },
                     )
                     null -> Unit
+                }
+                engine.prompt?.let { activePrompt ->
+                    SitePermissionDialog(
+                        prompt = activePrompt,
+                        onAnswer = { allow -> browser.answerPrompt(activePrompt.id, allow) },
+                    )
                 }
             }
         }

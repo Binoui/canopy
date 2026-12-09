@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
@@ -28,6 +29,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -45,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import uniffi.canopy_android.Failure
+import uniffi.canopy_android.ImageOffer
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
 import uniffi.canopy_android.ThemeMode
@@ -500,6 +503,111 @@ internal fun PopupOverlayChrome(
                     )
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ImageSheet(
+    offer: ImageOffer,
+    pictures: MapPictures,
+    dismiss: () -> Unit,
+    onOpen: () -> Unit,
+    onNewTree: () -> Unit,
+    onDownload: () -> Unit,
+    onCopy: () -> Unit,
+    onShare: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = dismiss) {
+        Column(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SiteIcon(pictures, iconSite(offer.url).orEmpty(), 36.dp)
+                Column {
+                    Text(
+                        "Image",
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        offer.url,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            PageMenuRow(title = "Open image", enabled = true) {
+                dismiss()
+                onOpen()
+            }
+            PageMenuRow(title = "Open in a new tree", enabled = true) {
+                dismiss()
+                onNewTree()
+            }
+            PageMenuRow(title = "Download image", enabled = true) {
+                dismiss()
+                onDownload()
+            }
+            PageMenuRow(title = "Copy image link", enabled = true) {
+                dismiss()
+                onCopy()
+            }
+            PageMenuRow(title = "Share image link", enabled = true) {
+                dismiss()
+                onShare()
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SitePermissionDialog(
+    prompt: SitePrompt,
+    onAnswer: (Boolean) -> Unit,
+) {
+    val capabilities = describePromptCapabilities(prompt)
+    AlertDialog(
+        onDismissRequest = { onAnswer(false) },
+        title = { Text(prompt.origin, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = { Text("Allow this site to use $capabilities?") },
+        dismissButton = {
+            TextButton(onClick = { onAnswer(false) }) {
+                Text("Deny")
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onAnswer(true) }) {
+                Text("Allow")
+            }
+        },
+    )
+}
+
+internal fun describePromptCapabilities(prompt: SitePrompt): String = when (prompt) {
+    is SitePrompt.Location -> "Location"
+    is SitePrompt.Media -> {
+        val parts = buildList {
+            if (prompt.camera) add("Camera")
+            if (prompt.microphone) add("Microphone")
+            if (prompt.midi) add("MIDI devices")
+            if (prompt.protectedMedia) add("Protected media")
+            if (prompt.other && !prompt.midi && !prompt.protectedMedia) add("Protected media or MIDI devices")
+        }
+        when (parts.size) {
+            0 -> "Site permissions"
+            1 -> parts[0]
+            2 -> "${parts[0]} and ${parts[1].lowercase()}"
+            else -> parts.dropLast(1).joinToString(", ") + ", and " + parts.last().lowercase()
         }
     }
 }
