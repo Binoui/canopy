@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
+#[cfg(feature = "vault")]
+use std::sync::Arc;
 
 use crate::{
     browser::{
@@ -40,6 +42,7 @@ pub struct ElsewhereTree {
 pub struct SyncPump {
     pub update: Update,
     pub status: Option<crate::sync::Status>,
+    pub logins_changed: bool,
 }
 
 pub(super) fn device_map(browser: &Browser) -> Result<HashMap<DeviceId, SyncDeviceInfo>, Error> {
@@ -189,16 +192,15 @@ impl Views {
         }
 
         for (&key, view) in &mut self.views {
-            let keep_elsewhere_foreground = self.shown == Some(key)
-                && view.page().is_some_and(|p| !open.is_drawn(p));
+            let keep_elsewhere_foreground =
+                self.shown == Some(key) && view.page().is_some_and(|p| !open.is_drawn(p));
             view.slots.unbind(|v| {
                 applied.removed.contains(&v) || (!keep_elsewhere_foreground && !open.is_drawn(v))
             });
         }
 
         self.offer.take_if(|offer| {
-            !self.views.contains_key(&offer.from.view)
-                || applied.removed.contains(&offer.from.page)
+            !self.views.contains_key(&offer.from.view) || applied.removed.contains(&offer.from.page)
         });
 
         if shown_gone {
@@ -224,6 +226,16 @@ impl Views {
         views
     }
 
+    #[cfg(feature = "vault")]
+    pub fn attach_logins(&mut self, logins: Arc<crate::logins::Logins>) {
+        #[cfg(feature = "sync")]
+        if let Some(sync) = &self.sync {
+            logins.set_wake(sync.poker());
+            sync.poke();
+        }
+        self.logins = Some(logins);
+    }
+
     #[cfg(feature = "sync")]
     pub fn sync_request(&self, request: crate::sync::Request) {
         if let Some(sync) = &self.sync {
@@ -243,7 +255,7 @@ impl Views {
         let Some(sync) = &self.sync else {
             return Ok(SyncPump::default());
         };
-        let pump = sync.pump(&mut self.browser);
+        let pump = sync.pump_with(&mut self.browser, self.logins.as_deref());
         let update = if let Some(applied) = pump.applied {
             if let Some(status) = &pump.status {
                 self.sync_devices_snapshot = status
@@ -278,6 +290,7 @@ impl Views {
         Ok(SyncPump {
             update,
             status: pump.status,
+            logins_changed: pump.logins_changed,
         })
     }
 
@@ -286,5 +299,241 @@ impl Views {
         if let Some(sync) = &self.sync {
             sync.poke();
         }
+    }
+}
+
+#[cfg(all(test, feature = "sync", not(target_os = "android")))]
+mod tests {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    use std::time::{Duration, Instant};
+
+    use canopy_sync_server::config::{Config, ConfigFile, ServerHashParams, SignupMode};
+    use canopy_sync_server::crypto::ServerSecret;
+    use canopy_sync_server::routes::AppState;
+    use canopy_sync_server::store::Store;
+    use url::Url;
+
+    use crate::address::WebOrigin;
+    use crate::browser::Browser;
+    use crate::logins::{Login, Logins};
+    use crate::secret::Secret;
+    use crate::secrets::{FileSecret, Purpose};
+    use crate::sync::{DeviceKind, DeviceLabel, Installation, Request, Start, State};
+
+    use super::Views;
+
+    struct SyncServer {
+        url: Url,
+        shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+        handle: Option<std::thread::JoinHandle<()>>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl SyncServer {
+        fn start() -> Self {
+            let dir = tempfile::tempdir().expect("server tempdir");
+            let file = ConfigFile {
+                signup: SignupMode::Open,
+                ..Default::default()
+            };
+            let mut config = Config::from_parts(dir.path().to_path_buf(), file);
+            config.server_hash = ServerHashParams {
+                m_kib: 256,
+                t: 1,
+                p: 1,
+            };
+            let store = Store::open(&dir.path().join("sync.sqlite3")).expect("server store");
+            let secret = ServerSecret::load_or_create(&dir.path().join("server.secret"))
+                .expect("server secret");
+            let state = AppState::new(config, store, secret).expect("app state");
+
+            let (addr_tx, addr_rx) = std::sync::mpsc::channel();
+            let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+            let handle = std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                    .expect("tokio runtime");
+                rt.block_on(async move {
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                        .await
+                        .expect("bind");
+                    let addr = listener.local_addr().expect("local addr");
+                    let _ = addr_tx.send(addr);
+                    let _ = canopy_sync_server::serve(listener, state, async {
+                        let _ = stop_rx.await;
+                    })
+                    .await;
+                });
+            });
+            let addr = addr_rx.recv().expect("server address");
+            Self {
+                url: Url::parse(&format!("http://{addr}")).expect("server url"),
+                shutdown: Some(stop_tx),
+                handle: Some(handle),
+                _dir: dir,
+            }
+        }
+    }
+
+    impl Drop for SyncServer {
+        fn drop(&mut self) {
+            if let Some(tx) = self.shutdown.take() {
+                let _ = tx.send(());
+            }
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    struct SyncedPhone {
+        views: Views,
+        vault: Arc<Logins>,
+        wakes: Arc<AtomicUsize>,
+        logins_changes: usize,
+        _dir: tempfile::TempDir,
+    }
+
+    impl SyncedPhone {
+        fn open(name: &str, install_id: &str) -> Self {
+            let dir = tempfile::tempdir().expect("phone tempdir");
+            let browser = Browser::open(&dir.path().join("forest.sqlite3")).expect("open browser");
+            let wakes = Arc::new(AtomicUsize::new(0));
+            let wake_counter = Arc::clone(&wakes);
+            let start = Start {
+                device: DeviceLabel {
+                    name: name.to_owned(),
+                    kind: DeviceKind::Phone,
+                },
+                secrets: Box::new(FileSecret::new(dir.path(), Purpose::Sync)),
+                wake: Arc::new(move || {
+                    wake_counter.fetch_add(1, Ordering::SeqCst);
+                }),
+                installation: Installation::from_id(install_id, dir.path()),
+            };
+            let mut views = Views::with_sync(browser, start);
+            let vault = Arc::new(
+                Logins::open_with(
+                    dir.path(),
+                    Box::new(FileSecret::new(dir.path(), Purpose::Logins)),
+                )
+                .expect("open vault"),
+            );
+            views.attach_logins(Arc::clone(&vault));
+            Self {
+                views,
+                vault,
+                wakes,
+                logins_changes: 0,
+                _dir: dir,
+            }
+        }
+
+        fn pump(&mut self) -> bool {
+            let pumped = self.views.sync_pump().expect("sync pump");
+            if pumped.logins_changed {
+                self.logins_changes += 1;
+            }
+            pumped.status.is_some() || pumped.logins_changed || pumped.update.frame.is_some()
+        }
+    }
+
+    fn pump_until(
+        phones: &mut [&mut SyncedPhone],
+        timeout: Duration,
+        done: impl Fn(&[&mut SyncedPhone]) -> bool,
+    ) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let mut progressed = false;
+            for phone in phones.iter_mut() {
+                if phone.pump() {
+                    progressed = true;
+                }
+            }
+            if done(phones) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for synced phone vault"
+            );
+            if !progressed {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    #[test]
+    fn attach_logins_wakes_sync_and_reports_logins_changed() {
+        let server = SyncServer::start();
+        let mut phone_a = SyncedPhone::open("Phone A", "install-a");
+        let mut phone_b = SyncedPhone::open("Phone B", "install-b");
+
+        phone_a.views.sync_request(Request::SignUp {
+            server: server.url.clone(),
+            email: "alice@canopy.test".into(),
+            password: Secret::new("correct-horse-battery-staple".into()),
+            invite: None,
+        });
+        pump_until(&mut [&mut phone_a], Duration::from_secs(15), |p| {
+            matches!(p[0].views.sync_status().state, State::UpToDate { .. })
+        });
+
+        phone_b.views.sync_request(Request::SignIn {
+            server: server.url.clone(),
+            email: "alice@canopy.test".into(),
+            password: Secret::new("correct-horse-battery-staple".into()),
+        });
+        pump_until(
+            &mut [&mut phone_a, &mut phone_b],
+            Duration::from_secs(15),
+            |p| {
+                matches!(p[0].views.sync_status().state, State::UpToDate { .. })
+                    && matches!(p[1].views.sync_status().state, State::UpToDate { .. })
+            },
+        );
+
+        phone_a.wakes.store(0, Ordering::SeqCst);
+        phone_b.logins_changes = 0;
+
+        let origin = WebOrigin::of(&Url::parse("https://example.org/login").unwrap()).unwrap();
+        phone_a
+            .vault
+            .add(Login {
+                origin,
+                username: "alice".into(),
+                password: Secret::new("s3cr3t-pass".into()),
+                last_used: 1_700_000_000_000,
+            })
+            .expect("add local login");
+
+        pump_until(
+            &mut [&mut phone_a, &mut phone_b],
+            Duration::from_secs(15),
+            |p| {
+                p[0].wakes.load(Ordering::SeqCst) > 0
+                    && p[1].logins_changes > 0
+                    && p[1].vault.entries("").expect("entries").len() == 1
+            },
+        );
+
+        let entries = phone_b.vault.entries("").expect("entries");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].origin.as_str(), "https://example.org");
+        assert_eq!(entries[0].username, "alice");
+        assert_eq!(
+            phone_b
+                .vault
+                .secret(entries[0].id)
+                .expect("secret")
+                .expose(),
+            "s3cr3t-pass"
+        );
     }
 }

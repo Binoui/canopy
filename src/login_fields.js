@@ -1,4 +1,29 @@
 (() => {
+  const androidBridge =
+    typeof canopyLoginBridge !== 'undefined' &&
+    canopyLoginBridge &&
+    typeof canopyLoginBridge.postMessage === 'function'
+      ? canopyLoginBridge
+      : null;
+  if (androidBridge && window.top !== window) return;
+
+  const stringify = JSON.stringify;
+  const parse = JSON.parse;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+  const DomEvent = Event;
+  const bridgePost = androidBridge ? androidBridge.postMessage.bind(androidBridge) : null;
+  const bridgeListen =
+    androidBridge && typeof androidBridge.addEventListener === 'function'
+      ? androidBridge.addEventListener.bind(androidBridge)
+      : null;
+
+  let docNonce = '';
+  if (androidBridge) {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    for (let i = 0; i < bytes.length; i++) docNonce += bytes[i].toString(16).padStart(2, '0');
+  }
+
   const hint = field => (field.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
 
   function usable(field) {
@@ -73,9 +98,9 @@
   // Sets the field the way typing would, so the page's own scripts notice the value.
   function put(field, value) {
     field.focus();
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, value);
-    field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-    field.dispatchEvent(new Event('change', { bubbles: true }));
+    setValue.call(field, value);
+    field.dispatchEvent(new DomEvent('input', { bubbles: true, composed: true }));
+    field.dispatchEvent(new DomEvent('change', { bubbles: true }));
   }
 
   // Fills only a document of the origin the login was saved for; the check and the fill
@@ -96,16 +121,20 @@
     };
   }
 
-  // Tells Canopy when sign-in fields appear or go away. The message carries only routing
-  // metadata: Canopy asks for the state itself, against the document it knows.
-  let reported = 'false/false/false';
+  // Tells Canopy when sign-in fields appear or go away. On desktop the message carries
+  // only routing metadata; on Android it carries the state bound to this document's nonce.
+  let reported = androidBridge ? '' : 'false/false/false';
   let timer = 0;
   function check() {
     const now = state();
     const key = `${now.username}/${now.password}/${now.asks}`;
     if (key === reported) return;
     reported = key;
-    try { webkit.messageHandlers.canopyLoginFields.postMessage(JSON.stringify(routeMeta())); } catch (_) {}
+    if (bridgePost) {
+      try { bridgePost(stringify({ t: 'fields', nonce: docNonce, state: now })); } catch (_) {}
+    } else {
+      try { webkit.messageHandlers.canopyLoginFields.postMessage(stringify(routeMeta())); } catch (_) {}
+    }
   }
   // At most one look every 300 ms, however busy the page is.
   function soon() {
@@ -121,7 +150,7 @@
   // A page returning from the page cache has a new owner on Canopy's side.
   addEventListener('pageshow', event => {
     if (event.persisted) {
-      reported = 'false/false/false';
+      reported = androidBridge ? '' : 'false/false/false';
       soon();
     }
   });
@@ -147,32 +176,32 @@
     return '';
   }
 
-  // Non-secret digest for deduplicating submit/click/keydown in one gesture without
-  // retaining the password string in memory.
-  function digest(text) {
-    let a = 0x811c9dc5;
-    let b = 0x9e3779b9;
-    for (let i = 0; i < text.length; i++) {
-      const ch = text.charCodeAt(i);
-      a = Math.imul(a ^ ch, 0x01000193) >>> 0;
-      b = Math.imul(b ^ ch, 0x85ebca6b) >>> 0;
-    }
-    return `${text.length}:${a.toString(16)}:${b.toString(16)}`;
-  }
-
   // Tells Canopy the user name and password as the user sends them, since the page may be
   // gone a moment later. Canopy offers to save them only once the page stops asking.
-  let sentDigest = '';
+  let sentKey = '';
+  let sentTimer = 0;
   function send() {
     const all = inputs();
     const password = sentPassword(all);
     if (!password) return;
     const username = usernameField(all, password)?.value || keptUsername(password);
-    const message = JSON.stringify({ ...routeMeta(), origin: location.origin, username, password: password.value });
-    const nextDigest = digest(message);
-    if (nextDigest === sentDigest) return;
-    sentDigest = nextDigest;
-    try { webkit.messageHandlers.canopyLoginSent.postMessage(message); } catch (_) {}
+    const sig = `${location.origin}\0${username}\0${password.value.length}`;
+    if (sig === sentKey) return;
+    sentKey = sig;
+    clearTimeout(sentTimer);
+    sentTimer = setTimeout(() => {
+      sentKey = '';
+      sentTimer = 0;
+    }, 250);
+    if (bridgePost) {
+      try {
+        bridgePost(stringify({ t: 'sent', nonce: docNonce, origin: location.origin, username, password: password.value }));
+      } catch (_) {}
+    } else {
+      try {
+        webkit.messageHandlers.canopyLoginSent.postMessage(stringify({ ...routeMeta(), origin: location.origin, username, password: password.value }));
+      } catch (_) {}
+    }
   }
   const source = event => event.composedPath()[0];
   addEventListener('submit', send, true);
@@ -183,5 +212,20 @@
     if (event.isTrusted && event.key === 'Enter' && source(event)?.localName === 'input') send();
   }, true);
 
-  Object.defineProperty(globalThis, '__canopyLogins', { value: Object.freeze({ state, fill }) });
+  if (bridgeListen) {
+    bridgeListen('message', event => {
+      try {
+        const m = parse(event.data);
+        if (m && m.t === 'fill' && m.nonce === docNonce && typeof m.origin === 'string' && location.origin === m.origin) {
+          fill(
+            m.origin,
+            typeof m.username === 'string' ? m.username : '',
+            typeof m.password === 'string' ? m.password : '',
+          );
+        }
+      } catch (_) {}
+    });
+  } else {
+    Object.defineProperty(globalThis, '__canopyLogins', { value: Object.freeze({ state, fill }) });
+  }
 })();

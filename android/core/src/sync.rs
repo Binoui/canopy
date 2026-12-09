@@ -6,7 +6,9 @@ use std::{
 use canopy::{
     browser::Browser,
     secret::Secret,
-    sync::{self, DeviceKind, DeviceLabel, Installation, SecretError, SecretStore, Start, Zeroizing},
+    sync::{
+        self, DeviceKind, DeviceLabel, Installation, SecretError, SecretStore, Start, Zeroizing,
+    },
     views,
 };
 use url::Url;
@@ -199,6 +201,7 @@ pub struct SyncStatus {
 pub struct SyncPumpResult {
     pub update: Update,
     pub status: Option<SyncStatus>,
+    pub logins_changed: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
@@ -255,6 +258,12 @@ impl MobileBrowser {
         Ok(Arc::new(Self {
             views: Mutex::new(views::Views::with_sync(browser, start)),
         }))
+    }
+
+    pub fn attach_vault(&self, vault: Arc<crate::MobileVault>) -> Result<(), BrowserError> {
+        let mut views = self.lock()?;
+        views.attach_logins(vault.logins_arc());
+        Ok(())
     }
 
     pub fn sync_request(&self, request: SyncRequest) -> Result<(), BrowserError> {
@@ -472,10 +481,17 @@ impl From<sync::Status> for SyncStatus {
 }
 
 impl From<views::SyncPump> for SyncPumpResult {
-    fn from(views::SyncPump { update, status }: views::SyncPump) -> Self {
+    fn from(
+        views::SyncPump {
+            update,
+            status,
+            logins_changed,
+        }: views::SyncPump,
+    ) -> Self {
         Self {
             update: update.into(),
             status: status.map(Into::into),
+            logins_changed,
         }
     }
 }
@@ -590,11 +606,72 @@ mod tests {
         while wakes.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(wakes.load(Ordering::SeqCst) > 0, "worker wakes store thread on startup");
+        assert!(
+            wakes.load(Ordering::SeqCst) > 0,
+            "worker wakes store thread on startup"
+        );
         let pumped = browser.sync_pump().unwrap();
-        let status = pumped.status.unwrap_or_else(|| browser.sync_status().unwrap());
+        assert!(!pumped.logins_changed);
+        let status = pumped
+            .status
+            .unwrap_or_else(|| browser.sync_status().unwrap());
         assert_eq!(status.state, SyncState::Off);
         assert!(status.account.is_none());
+    }
+
+    #[test]
+    fn attach_vault_wires_mobile_vault_and_sync_pump() {
+        use crate::{MobileVault, PlatformSecrets, SecretFailure};
+        use std::collections::HashMap;
+
+        struct MemoryVaultSecrets(Mutex<HashMap<String, Vec<u8>>>);
+        impl PlatformSecrets for MemoryVaultSecrets {
+            fn load(&self, name: String) -> Result<Option<Vec<u8>>, SecretFailure> {
+                Ok(self.0.lock().unwrap().get(&name).cloned())
+            }
+            fn save(&self, name: String, blob: Vec<u8>) -> Result<(), SecretFailure> {
+                self.0.lock().unwrap().insert(name, blob);
+                Ok(())
+            }
+            fn clear(&self, name: String) -> Result<(), SecretFailure> {
+                self.0.lock().unwrap().remove(&name);
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let browser = MobileBrowser::open_with_sync(
+            dir.path().to_string_lossy().into_owned(),
+            "Pixel 8".into(),
+            Some("android-install-vault".into()),
+            Box::new(MemorySecrets {
+                blob: Mutex::new(None),
+                fail_unavailable: false,
+            }),
+            Box::new(CountingWaker(wakes.clone())),
+        )
+        .unwrap();
+        let vault = MobileVault::open(
+            dir.path().to_string_lossy().into_owned(),
+            Box::new(MemoryVaultSecrets(Mutex::new(HashMap::new()))),
+        )
+        .unwrap();
+
+        browser.attach_vault(Arc::clone(&vault)).unwrap();
+        assert!(!vault.logins_arc().take_changed());
+
+        vault
+            .add(
+                "https://example.org".into(),
+                "alice".into(),
+                "hunter2".into(),
+            )
+            .unwrap();
+        assert!(vault.logins_arc().take_changed());
+
+        let pumped = browser.sync_pump().unwrap();
+        assert!(!pumped.logins_changed);
     }
 
     #[test]

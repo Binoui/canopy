@@ -630,6 +630,7 @@ dependencies = [
  "tempfile",
  "uniffi",
  "url",
+ "zeroize",
 ]
 
 [[package]]

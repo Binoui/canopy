@@ -657,6 +657,8 @@ pub struct Views {
     sync: Option<crate::sync::Sync>,
     #[cfg(feature = "sync")]
     sync_devices_snapshot: Vec<crate::sync::Device>,
+    #[cfg(feature = "vault")]
+    logins: Option<Arc<crate::logins::Logins>>,
     #[cfg(test)]
     pub(crate) library_builds: u64,
 }
@@ -688,6 +690,8 @@ impl Views {
             sync: None,
             #[cfg(feature = "sync")]
             sync_devices_snapshot: Vec::new(),
+            #[cfg(feature = "vault")]
+            logins: None,
             #[cfg(test)]
             library_builds: 0,
         }
