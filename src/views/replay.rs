@@ -2655,6 +2655,8 @@ fn failed(at: &str) -> Status {
     })
 }
 
+#[cfg(feature = "content-blocking")]
+mod blocking;
 mod discovery;
 mod lifecycle;
 mod listener;

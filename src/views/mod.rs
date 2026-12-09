@@ -44,6 +44,8 @@ use std::{
 
 use url::Url;
 
+#[cfg(feature = "content-blocking")]
+use crate::{address::WebOrigin, blocking::BlockingPrefs};
 use crate::{
     address::{self, web_url, Destination},
     browser::{
@@ -278,6 +280,12 @@ pub enum Input {
         act: ViewAct,
     },
     Theme(ThemeMode),
+    SetBlocking(bool),
+    SetSiteBlocking {
+        document: DocumentKey,
+        on: bool,
+    },
+    BlockingUpdated,
 }
 
 /// One main-frame callback, with the values the driver reads.
@@ -440,12 +448,28 @@ pub struct SavedFile {
     pub source: Option<Url>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BlockingState {
+    pub on: bool,
+    pub detail: Option<String>,
+}
+
+impl Default for BlockingState {
+    fn default() -> Self {
+        Self {
+            on: true,
+            detail: None,
+        }
+    }
+}
+
 /// What the screen shows.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Frame {
     /// Moves whenever the forest changed. The host re-reads its maps when it moves.
     pub revision: u64,
     pub theme: ThemeMode,
+    pub blocking: BlockingState,
     /// `None` on the start screen.
     pub showing: Option<Showing>,
 }
@@ -467,6 +491,7 @@ pub struct Showing {
     pub bookmarked: bool,
     pub forward: Option<PageBadge>,
     pub desktop: bool,
+    pub site_blocking: Option<bool>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -659,6 +684,8 @@ pub struct Views {
     sync_devices_snapshot: Vec<crate::sync::Device>,
     #[cfg(feature = "vault")]
     logins: Option<Arc<crate::logins::Logins>>,
+    #[cfg(feature = "content-blocking")]
+    blocking: Option<BlockingPrefs>,
     #[cfg(test)]
     pub(crate) library_builds: u64,
 }
@@ -692,9 +719,17 @@ impl Views {
             sync_devices_snapshot: Vec::new(),
             #[cfg(feature = "vault")]
             logins: None,
+            #[cfg(feature = "content-blocking")]
+            blocking: None,
             #[cfg(test)]
             library_builds: 0,
         }
+    }
+
+    #[cfg(feature = "content-blocking")]
+    pub fn with_blocking(mut self, prefs: BlockingPrefs) -> Self {
+        self.blocking = Some(prefs);
+        self
     }
 
     /// The open trees in tab order. The host reads them when it shows its list of trees
@@ -733,7 +768,7 @@ impl Views {
         #[cfg(feature = "sync")]
         let local_mutation = !matches!(
             input,
-            Input::Resume | Input::DetachHost | Input::LocalZone(_)
+            Input::Resume | Input::DetachHost | Input::LocalZone(_) | Input::BlockingUpdated
         );
         match input {
             Input::Resume => self.resume(&mut update)?,
@@ -800,6 +835,11 @@ impl Views {
                 self.browser.set_theme_mode(mode)?;
                 self.theme = mode;
             }
+            Input::SetBlocking(on) => self.set_blocking(on)?,
+            Input::SetSiteBlocking { document, on } => {
+                self.set_site_blocking(document, on, &mut update)?
+            }
+            Input::BlockingUpdated => {}
         }
         #[cfg(feature = "sync")]
         if local_mutation && (self.revision != revision_before || should_poke_without_revision) {
@@ -1201,7 +1241,12 @@ impl Views {
         Ok(())
     }
 
-    fn page_asked(&mut self, from: DocumentKey, url: Url, update: &mut Update) -> Result<(), Error> {
+    fn page_asked(
+        &mut self,
+        from: DocumentKey,
+        url: Url,
+        update: &mut Update,
+    ) -> Result<(), Error> {
         if !self.active_document(from) || web_url(url.as_str()).is_err() {
             return Ok(());
         }
@@ -1356,12 +1401,7 @@ impl Views {
         Ok(())
     }
 
-    fn desktop_site(
-        &mut self,
-        key: ViewKey,
-        on: bool,
-        update: &mut Update,
-    ) -> Result<(), Error> {
+    fn desktop_site(&mut self, key: ViewKey, on: bool, update: &mut Update) -> Result<(), Error> {
         let forest = self.forest()?;
         let Some(view) = self.views.get_mut(&key) else {
             return Ok(());
@@ -1382,6 +1422,80 @@ impl Views {
             self.reload(key, update)?;
         }
         Ok(())
+    }
+
+    fn set_blocking(&mut self, on: bool) -> Result<(), Error> {
+        #[cfg(feature = "content-blocking")]
+        if let Some(prefs) = self.blocking.as_mut() {
+            prefs.set_on(on)?;
+        }
+        #[cfg(not(feature = "content-blocking"))]
+        let _ = on;
+        Ok(())
+    }
+
+    fn set_site_blocking(
+        &mut self,
+        document: DocumentKey,
+        on: bool,
+        update: &mut Update,
+    ) -> Result<(), Error> {
+        #[cfg(feature = "content-blocking")]
+        {
+            if !self.shows(document) {
+                return Ok(());
+            }
+            let Some(view) = self.views.get(&document.view) else {
+                return Ok(());
+            };
+            if !matches!(view.screen, Screen::Page) || view.loading().is_some() {
+                return Ok(());
+            }
+            let Some(origin) = view
+                .navigation
+                .current
+                .as_ref()
+                .and_then(|current| WebOrigin::of(&current.page_url))
+            else {
+                return Ok(());
+            };
+            let changed = match self.blocking.as_mut() {
+                Some(prefs) => prefs.set_site(origin, on)?,
+                None => false,
+            };
+            if changed {
+                self.reload(document.view, update)?;
+            }
+        }
+        #[cfg(not(feature = "content-blocking"))]
+        let _ = (document, on, update);
+        Ok(())
+    }
+
+    fn blocking_state(&self) -> BlockingState {
+        #[cfg(feature = "content-blocking")]
+        if let Some(prefs) = self.blocking.as_ref() {
+            let status = prefs.status();
+            return BlockingState {
+                on: status.on,
+                detail: status.detail,
+            };
+        }
+        BlockingState::default()
+    }
+
+    fn site_blocking_for(&self, address: Option<&Url>) -> Option<bool> {
+        #[cfg(feature = "content-blocking")]
+        {
+            self.blocking
+                .as_ref()
+                .and_then(|prefs| address.and_then(|url| prefs.site_blocking(url)))
+        }
+        #[cfg(not(feature = "content-blocking"))]
+        {
+            let _ = address;
+            None
+        }
     }
 
     fn issued(&mut self, key: ViewKey, issue: u64, accepted: bool) {
@@ -1929,10 +2043,12 @@ impl Views {
     }
 
     fn frame_now(&mut self) -> Result<Frame, Error> {
+        let blocking = self.blocking_state();
         let Some(key) = self.shown else {
             return Ok(Frame {
                 revision: self.revision,
                 theme: self.theme,
+                blocking,
                 showing: None,
             });
         };
@@ -1988,10 +2104,14 @@ impl Views {
         } else {
             (false, None)
         };
-        let forward = forward_id.and_then(|id| display_forest.visit(id)).map(badge);
+        let forward = forward_id
+            .and_then(|id| display_forest.visit(id))
+            .map(badge);
+        let site_blocking = self.site_blocking_for(address.as_ref());
         Ok(Frame {
             revision: self.revision,
             theme: self.theme,
+            blocking,
             showing: Some(Showing {
                 view: key,
                 document,
@@ -2003,6 +2123,7 @@ impl Views {
                 bookmarked,
                 forward,
                 desktop,
+                site_blocking,
             }),
         })
     }
