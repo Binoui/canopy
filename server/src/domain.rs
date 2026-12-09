@@ -16,6 +16,7 @@ const MAX_EMAIL_LEN: usize = 254;
 const MAX_WRAPPED_KEY_BYTES: usize = 1024;
 const MIN_WRAPPED_KEY_BYTES: usize = 41;
 const MAX_DEVICE_META_BYTES: usize = 4096;
+const MAX_COVERS_ENTRIES: usize = 256;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Email {
@@ -283,4 +284,54 @@ pub fn parse_since(raw: Option<&str>) -> Result<BTreeMap<String, u64>, ApiError>
         cursors.insert(dev.as_str().to_owned(), seq);
     }
     Ok(cursors)
+}
+
+pub fn parse_covers(raw: Option<&str>) -> Result<BTreeMap<String, u64>, ApiError> {
+    let mut covers = BTreeMap::new();
+    let Some(raw) = raw else {
+        return Ok(covers);
+    };
+    if raw.trim().is_empty() {
+        return Ok(covers);
+    }
+    let mut count = 0usize;
+    for entry in raw.split(',') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            return Err(ApiError::bad_request("invalid X-Canopy-Covers header"));
+        }
+        count += 1;
+        if count > MAX_COVERS_ENTRIES {
+            return Err(ApiError::bad_request("too many X-Canopy-Covers entries"));
+        }
+        let Some((dev, seq_str)) = entry.split_once(':') else {
+            return Err(ApiError::bad_request("invalid X-Canopy-Covers header"));
+        };
+        let dev = DeviceId::parse(dev)?;
+        let seq: u64 = seq_str
+            .trim()
+            .parse()
+            .map_err(|_| ApiError::bad_request("invalid X-Canopy-Covers sequence number"))?;
+        if seq == 0 || i64::try_from(seq).is_err() {
+            return Err(ApiError::bad_request(
+                "X-Canopy-Covers sequence number out of range",
+            ));
+        }
+        covers
+            .entry(dev.as_str().to_owned())
+            .and_modify(|existing: &mut u64| *existing = (*existing).max(seq))
+            .or_insert(seq);
+    }
+    Ok(covers)
+}
+
+pub fn parse_bool_flag(raw: Option<&str>, name: &'static str) -> Result<bool, ApiError> {
+    let Some(raw) = raw else {
+        return Ok(false);
+    };
+    match raw.trim() {
+        "" | "0" | "false" => Ok(false),
+        "1" | "true" => Ok(true),
+        _ => Err(ApiError::bad_request(format!("invalid {name} parameter"))),
+    }
 }

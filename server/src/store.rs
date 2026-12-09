@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 use canopy_sync_wire::{
     AccountView, DeviceView, KdfInfo, OwnHead, Rebound, RecoveryBegun, ResetBegun, Session,
-    SignedUp, StreamItem, StreamsPage,
+    SignedUp, StreamItem, StreamsPage, ERROR_CODE_INVALID_CREDENTIALS, ERROR_CODE_PASSWORD_CHANGED,
 };
 use data_encoding::BASE64URL_NOPAD;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -20,7 +20,7 @@ use crate::domain::{
 use crate::error::ApiError;
 use crate::SCHEMA;
 
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 /// Fixed quota charge per row in `items` to bound durable row and B-tree index
 /// overhead (account_id, device_id, seq, kind, epoch, 32-byte digest, stored_at,
 /// record header, and primary-key index entry).
@@ -148,6 +148,9 @@ impl Store {
             .context("Failed to read SQLite schema version")?;
         match user_version {
             SCHEMA_VERSION => {}
+            1 => {
+                migrate_v1_to_v2(&tx).context("Failed to migrate sync server schema v1 -> v2")?;
+            }
             0 => {
                 let table_count: i64 = tx
                     .query_row(
@@ -553,6 +556,7 @@ impl Store {
                     params![auth.account_id, auth.device_id],
                 )
                 .map_err(db_err)?;
+                prune_covered_retired_streams_tx(tx, &auth.account_id)?;
             } else {
                 tx.execute(
                     "DELETE FROM sessions WHERE token_hash = ?1",
@@ -608,6 +612,7 @@ impl Store {
                 params![now, auth.account_id, auth.device_id],
             )
             .map_err(db_err)?;
+            prune_covered_retired_streams_tx(tx, &auth.account_id)?;
             Ok(())
         })
     }
@@ -719,6 +724,7 @@ impl Store {
                 params![now, auth.account_id, target.as_str()],
             )
             .map_err(db_err)?;
+            prune_covered_retired_streams_tx(tx, &auth.account_id)?;
             Ok(())
         })
     }
@@ -751,6 +757,7 @@ impl Store {
         new_auth_hash: &str,
         new_wrapped_key: &WrappedKeyBytes,
     ) -> Result<(), ApiError> {
+        let now = now_unix_secs();
         self.write_tx(|tx| {
             ensure_session_active_tx(tx, auth)?;
             let updated = tx
@@ -768,8 +775,18 @@ impl Store {
                 )
                 .map_err(db_err)?;
             if updated != 1 {
-                return Err(ApiError::unauthorized("credentials changed"));
+                return Err(ApiError::unauthorized_code(
+                    ERROR_CODE_INVALID_CREDENTIALS,
+                    "credentials changed",
+                ));
             }
+            revoke_sessions_tx(
+                tx,
+                &auth.account_id,
+                Some(&auth.token_hash),
+                RevokeReason::PasswordChanged,
+                now,
+            )?;
             Ok(())
         })
     }
@@ -797,7 +814,10 @@ impl Store {
                 )
                 .map_err(db_err)?;
             if updated != 1 {
-                return Err(ApiError::unauthorized("credentials changed"));
+                return Err(ApiError::unauthorized_code(
+                    ERROR_CODE_INVALID_CREDENTIALS,
+                    "credentials changed",
+                ));
             }
             tx.execute(
                 "DELETE FROM reset_tokens WHERE account_id = ?1 AND purpose = ?2",
@@ -985,11 +1005,7 @@ impl Store {
             )
             .map_err(db_err)?;
 
-            tx.execute(
-                "DELETE FROM sessions WHERE account_id = ?1",
-                params![account_id],
-            )
-            .map_err(db_err)?;
+            revoke_sessions_tx(tx, &account_id, None, RevokeReason::PasswordChanged, now)?;
 
             tx.execute(
                 "UPDATE devices
@@ -1161,19 +1177,25 @@ impl Store {
             )
             .map_err(db_err)?;
             tx.execute(
-                "DELETE FROM wiped_sessions WHERE expires_at < ?1",
-                params![now],
-            )
-            .map_err(db_err)?;
-            tx.execute(
-                "INSERT OR REPLACE INTO wiped_sessions (token_hash, account_id, expires_at)
-                 SELECT token_hash, account_id, ?2 FROM sessions WHERE account_id = ?1",
-                params![account_id, now + WIPED_SESSION_TTL_SECS],
-            )
-            .map_err(db_err)?;
-            tx.execute(
-                "DELETE FROM sessions WHERE account_id = ?1",
+                "DELETE FROM device_cursors WHERE account_id = ?1",
                 params![account_id],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "DELETE FROM snapshot_covers WHERE account_id = ?1",
+                params![account_id],
+            )
+            .map_err(db_err)?;
+            revoke_sessions_tx(tx, &account_id, None, RevokeReason::Wiped, now)?;
+            tx.execute(
+                "UPDATE revoked_sessions
+                 SET reason = ?2, expires_at = ?3
+                 WHERE account_id = ?1 AND reason != ?2",
+                params![
+                    account_id,
+                    RevokeReason::Wiped.as_str(),
+                    now + WIPED_SESSION_TTL_SECS,
+                ],
             )
             .map_err(db_err)?;
             tx.execute(
@@ -1247,6 +1269,7 @@ impl Store {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn put_stream_item(
         &self,
         auth: &AuthContext,
@@ -1255,6 +1278,7 @@ impl Store {
         epoch: u32,
         digest: DigestBytes,
         body: &[u8],
+        covers: &BTreeMap<String, u64>,
     ) -> Result<PutOutcome, ApiError> {
         if seq == 0 {
             return Err(ApiError::bad_request("seq must be at least 1"));
@@ -1316,13 +1340,20 @@ impl Store {
                 return Err(ApiError::precondition_failed("sequence gap"));
             }
 
+            let prunable_retired = if kind == ItemKind::Snapshot {
+                record_snapshot_covers_tx(tx, auth, covers)?;
+                find_prunable_retired_streams_tx(tx, &auth.account_id)?
+            } else {
+                Vec::new()
+            };
+
             let used_bytes = u64::try_from(used_bytes_i64.max(0)).unwrap_or(0);
             let quota_bytes = u64::try_from(quota_bytes_i64.max(0)).unwrap_or(0);
             let item_charge = (body.len() as u64)
                 .checked_add(ITEM_ROW_OVERHEAD_BYTES)
                 .ok_or_else(|| ApiError::insufficient_storage("quota exceeded"))?;
 
-            let reclaimed: u64 = if kind == ItemKind::Snapshot {
+            let own_reclaimed: u64 = if kind == ItemKind::Snapshot {
                 let overhead_i64 = ITEM_ROW_OVERHEAD_BYTES as i64;
                 let sum: i64 = tx
                     .query_row(
@@ -1337,6 +1368,10 @@ impl Store {
             } else {
                 0
             };
+            let retired_reclaimed = prunable_retired
+                .iter()
+                .fold(0u64, |acc, (_, bytes)| acc.saturating_add(*bytes));
+            let reclaimed = own_reclaimed.saturating_add(retired_reclaimed);
 
             let new_used = used_bytes
                 .saturating_sub(reclaimed)
@@ -1358,6 +1393,7 @@ impl Store {
                     params![auth.account_id, auth.device_id, seq_i64],
                 )
                 .map_err(db_err)?;
+                delete_retired_streams_tx(tx, &auth.account_id, &prunable_retired)?;
             }
 
             tx.execute(
@@ -1398,9 +1434,10 @@ impl Store {
         auth: &AuthContext,
         since: &BTreeMap<String, u64>,
         devices_after: Option<&DeviceId>,
+        paging: bool,
         limits: StreamsPageLimits,
-    ) -> Result<StreamsPage, ApiError> {
-        let conn = self.lock();
+    ) -> Result<(StreamsPage, bool), ApiError> {
+        let mut conn = self.lock();
         let active: bool = conn
             .query_row(
                 "SELECT 1
@@ -1422,6 +1459,31 @@ impl Store {
             )?);
         }
 
+        let mut pruned_any = false;
+        if !paging && !since.is_empty() {
+            let advances = collect_retired_cursor_advances(&conn, auth, since)?;
+            if !advances.is_empty() {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(db_err)?;
+                ensure_session_active_tx(&tx, auth)?;
+                for (peer_id, seq) in advances {
+                    let seq_i64 = i64::try_from(seq)
+                        .map_err(|_| ApiError::internal("cursor exceeds SQLite range"))?;
+                    tx.execute(
+                        "INSERT INTO device_cursors (account_id, device_id, peer_id, seq)
+                         VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT(account_id, device_id, peer_id) DO UPDATE
+                           SET seq = MAX(device_cursors.seq, excluded.seq)",
+                        params![auth.account_id, auth.device_id, peer_id, seq_i64],
+                    )
+                    .map_err(db_err)?;
+                }
+                pruned_any = prune_covered_retired_streams_tx(&tx, &auth.account_id)? > 0;
+                tx.commit().map_err(db_err)?;
+            }
+        }
+
         let key_epoch: u32 = conn
             .query_row(
                 "SELECT key_epoch FROM accounts WHERE id = ?1",
@@ -1437,10 +1499,14 @@ impl Store {
         let devices_after_str = devices_after.map(DeviceId::as_str);
         let mut dev_stmt = conn
             .prepare(
-                "SELECT id, meta, created_at, last_seen_at, retired_at
-                 FROM devices
-                 WHERE account_id = ?1 AND (?2 IS NULL OR id > ?2)
-                 ORDER BY id ASC
+                "SELECT d.id, d.meta, d.created_at, d.last_seen_at, d.retired_at,
+                        CASE WHEN d.retired_at IS NOT NULL
+                             THEN COALESCE((SELECT MAX(i.seq) FROM items i WHERE i.account_id = d.account_id AND i.device_id = d.id), 0)
+                             ELSE 0
+                        END
+                 FROM devices d
+                 WHERE d.account_id = ?1 AND (?2 IS NULL OR d.id > ?2)
+                 ORDER BY d.id ASC
                  LIMIT ?3",
             )
             .map_err(db_err)?;
@@ -1450,12 +1516,14 @@ impl Store {
                 |r| {
                     let meta: Vec<u8> = r.get(1)?;
                     let retired_at: Option<i64> = r.get(4)?;
+                    let head_i64: i64 = r.get(5)?;
                     Ok(DeviceView {
                         id: r.get(0)?,
                         meta: BASE64URL_NOPAD.encode(&meta),
                         created_at: r.get(2)?,
                         last_seen_at: r.get(3)?,
                         retired: retired_at.is_some(),
+                        stream_head: u64::try_from(head_i64.max(0)).unwrap_or(0),
                     })
                 },
             )
@@ -1590,17 +1658,20 @@ impl Store {
             }
         }
 
-        Ok(StreamsPage {
-            key_epoch,
-            items,
-            devices,
-            own: OwnHead {
-                head: own_head,
-                digests: own_digests,
+        Ok((
+            StreamsPage {
+                key_epoch,
+                items,
+                devices,
+                own: OwnHead {
+                    head: own_head,
+                    digests: own_digests,
+                },
+                more: items_more || own_more || devices_more,
+                devices_cursor,
             },
-            more: items_more || own_more || devices_more,
-            devices_cursor,
-        })
+            pruned_any,
+        ))
     }
 
     pub fn create_invites(&self, count: u32) -> Result<Vec<String>> {
@@ -1745,24 +1816,341 @@ fn ensure_session_active_tx(tx: &Transaction<'_>, auth: &AuthContext) -> Result<
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum RevokeReason {
+    Wiped,
+    PasswordChanged,
+}
+
+impl RevokeReason {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Wiped => "wiped",
+            Self::PasswordChanged => "password_changed",
+        }
+    }
+}
+
+fn migrate_v1_to_v2(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS revoked_sessions (
+             token_hash BLOB PRIMARY KEY,
+             account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+             reason TEXT NOT NULL CHECK (reason IN ('wiped', 'password_changed')),
+             expires_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_revoked_sessions_expires
+             ON revoked_sessions(expires_at);
+         INSERT OR REPLACE INTO revoked_sessions (token_hash, account_id, reason, expires_at)
+             SELECT token_hash, account_id, 'wiped', expires_at FROM wiped_sessions;
+         DROP TABLE wiped_sessions;
+         CREATE TABLE IF NOT EXISTS device_cursors (
+             account_id TEXT NOT NULL,
+             device_id TEXT NOT NULL,
+             peer_id TEXT NOT NULL,
+             seq INTEGER NOT NULL,
+             PRIMARY KEY (account_id, device_id, peer_id),
+             FOREIGN KEY (account_id, device_id) REFERENCES devices(account_id, id) ON DELETE CASCADE,
+             FOREIGN KEY (account_id, peer_id) REFERENCES devices(account_id, id) ON DELETE CASCADE
+         );
+         CREATE INDEX IF NOT EXISTS idx_device_cursors_peer
+             ON device_cursors(account_id, peer_id);
+         CREATE TABLE IF NOT EXISTS snapshot_covers (
+             account_id TEXT NOT NULL,
+             device_id TEXT NOT NULL,
+             peer_id TEXT NOT NULL,
+             seq INTEGER NOT NULL,
+             PRIMARY KEY (account_id, device_id, peer_id),
+             FOREIGN KEY (account_id, device_id) REFERENCES devices(account_id, id) ON DELETE CASCADE,
+             FOREIGN KEY (account_id, peer_id) REFERENCES devices(account_id, id) ON DELETE CASCADE
+         );
+         CREATE INDEX IF NOT EXISTS idx_snapshot_covers_peer
+             ON snapshot_covers(account_id, peer_id);
+         PRAGMA user_version = 2;",
+    )?;
+    Ok(())
+}
+
+fn revoke_sessions_tx(
+    tx: &Transaction<'_>,
+    account_id: &str,
+    keep_token_hash: Option<&[u8; 32]>,
+    reason: RevokeReason,
+    now: i64,
+) -> Result<(), ApiError> {
+    tx.execute(
+        "DELETE FROM revoked_sessions WHERE expires_at < ?1",
+        params![now],
+    )
+    .map_err(db_err)?;
+    let expires_at = now + WIPED_SESSION_TTL_SECS;
+    match keep_token_hash {
+        Some(keep) => {
+            tx.execute(
+                "INSERT OR REPLACE INTO revoked_sessions (token_hash, account_id, reason, expires_at)
+                 SELECT token_hash, account_id, ?2, ?3
+                 FROM sessions
+                 WHERE account_id = ?1 AND token_hash != ?4",
+                params![account_id, reason.as_str(), expires_at, keep.as_slice()],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "DELETE FROM sessions WHERE account_id = ?1 AND token_hash != ?2",
+                params![account_id, keep.as_slice()],
+            )
+            .map_err(db_err)?;
+        }
+        None => {
+            tx.execute(
+                "INSERT OR REPLACE INTO revoked_sessions (token_hash, account_id, reason, expires_at)
+                 SELECT token_hash, account_id, ?2, ?3
+                 FROM sessions
+                 WHERE account_id = ?1",
+                params![account_id, reason.as_str(), expires_at],
+            )
+            .map_err(db_err)?;
+            tx.execute(
+                "DELETE FROM sessions WHERE account_id = ?1",
+                params![account_id],
+            )
+            .map_err(db_err)?;
+        }
+    }
+    Ok(())
+}
+
+fn collect_retired_cursor_advances(
+    conn: &Connection,
+    auth: &AuthContext,
+    since: &BTreeMap<String, u64>,
+) -> Result<Vec<(String, u64)>, ApiError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT d.id,
+                    COALESCE((SELECT MAX(i.seq) FROM items i WHERE i.account_id = d.account_id AND i.device_id = d.id), 0),
+                    COALESCE(c.seq, 0)
+             FROM devices d
+             LEFT JOIN device_cursors c
+               ON c.account_id = d.account_id
+              AND c.device_id = ?2
+              AND c.peer_id = d.id
+             WHERE d.account_id = ?1
+               AND d.id != ?2
+               AND d.retired_at IS NOT NULL",
+        )
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map(params![auth.account_id, auth.device_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(db_err)?;
+    let mut advances = Vec::new();
+    for row in rows {
+        let (peer_id, head_i64, cur_i64) = row.map_err(db_err)?;
+        let head = u64::try_from(head_i64.max(0)).unwrap_or(0);
+        if head == 0 {
+            continue;
+        }
+        let cur = u64::try_from(cur_i64.max(0)).unwrap_or(0);
+        if let Some(&seq) = since.get(&peer_id) {
+            if seq >= 1 && seq <= head && seq > cur {
+                advances.push((peer_id, seq));
+            }
+        }
+    }
+    Ok(advances)
+}
+
+fn record_snapshot_covers_tx(
+    tx: &Transaction<'_>,
+    auth: &AuthContext,
+    covers: &BTreeMap<String, u64>,
+) -> Result<(), ApiError> {
+    tx.execute(
+        "DELETE FROM snapshot_covers WHERE account_id = ?1 AND device_id = ?2",
+        params![auth.account_id, auth.device_id],
+    )
+    .map_err(db_err)?;
+    for (peer_id, &seq) in covers {
+        if peer_id == &auth.device_id {
+            continue;
+        }
+        let peer_info: Option<(bool, i64)> = tx
+            .query_row(
+                "SELECT d.retired_at IS NOT NULL,
+                        COALESCE((SELECT MAX(i.seq) FROM items i WHERE i.account_id = d.account_id AND i.device_id = d.id), 0)
+                 FROM devices d
+                 WHERE d.account_id = ?1 AND d.id = ?2",
+                params![auth.account_id, peer_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let Some((is_retired, peer_head_i64)) = peer_info else {
+            continue;
+        };
+        let seq_i64 = i64::try_from(seq)
+            .map_err(|_| ApiError::bad_request("X-Canopy-Covers sequence number out of range"))?;
+        tx.execute(
+            "INSERT INTO snapshot_covers (account_id, device_id, peer_id, seq)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![auth.account_id, auth.device_id, peer_id, seq_i64],
+        )
+        .map_err(db_err)?;
+        let peer_head = u64::try_from(peer_head_i64.max(0)).unwrap_or(0);
+        if is_retired && peer_head > 0 {
+            let capped = seq.min(peer_head);
+            let capped_i64 = i64::try_from(capped)
+                .map_err(|_| ApiError::internal("cursor exceeds SQLite range"))?;
+            tx.execute(
+                "INSERT INTO device_cursors (account_id, device_id, peer_id, seq)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(account_id, device_id, peer_id) DO UPDATE
+                   SET seq = MAX(device_cursors.seq, excluded.seq)",
+                params![auth.account_id, auth.device_id, peer_id, capped_i64],
+            )
+            .map_err(db_err)?;
+        }
+    }
+    Ok(())
+}
+
+fn find_prunable_retired_streams_tx(
+    tx: &Transaction<'_>,
+    account_id: &str,
+) -> Result<Vec<(String, u64)>, ApiError> {
+    let active_count: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM devices WHERE account_id = ?1 AND retired_at IS NULL",
+            params![account_id],
+            |r| r.get(0),
+        )
+        .map_err(db_err)?;
+    if active_count < 1 {
+        return Ok(Vec::new());
+    }
+    let overhead_i64 = ITEM_ROW_OVERHEAD_BYTES as i64;
+    let mut stmt = tx
+        .prepare(
+            "WITH retired_heads AS (
+                 SELECT r.id AS id,
+                        MAX(i.seq) AS head,
+                        SUM(LENGTH(i.body) + ?2) AS bytes
+                 FROM devices r
+                 JOIN items i
+                   ON i.account_id = r.account_id AND i.device_id = r.id
+                 WHERE r.account_id = ?1
+                   AND r.retired_at IS NOT NULL
+                 GROUP BY r.id
+             )
+             SELECT rh.id, rh.bytes
+             FROM retired_heads rh
+             WHERE EXISTS (
+                 SELECT 1
+                 FROM snapshot_covers sc
+                 JOIN devices s
+                   ON s.account_id = sc.account_id AND s.id = sc.device_id
+                 WHERE sc.account_id = ?1
+                   AND sc.peer_id = rh.id
+                   AND s.retired_at IS NULL
+                   AND sc.seq >= rh.head
+             )
+             AND NOT EXISTS (
+                 SELECT 1
+                 FROM devices a
+                 LEFT JOIN device_cursors dc
+                   ON dc.account_id = a.account_id
+                  AND dc.device_id = a.id
+                  AND dc.peer_id = rh.id
+                 WHERE a.account_id = ?1
+                   AND a.retired_at IS NULL
+                   AND COALESCE(dc.seq, 0) < rh.head
+             )
+             ORDER BY rh.id ASC",
+        )
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map(params![account_id, overhead_i64], |r| {
+            let id: String = r.get(0)?;
+            let bytes_i64: i64 = r.get(1)?;
+            Ok((id, u64::try_from(bytes_i64.max(0)).unwrap_or(0)))
+        })
+        .map_err(db_err)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(db_err)?;
+    Ok(rows)
+}
+
+fn delete_retired_streams_tx(
+    tx: &Transaction<'_>,
+    account_id: &str,
+    prunable: &[(String, u64)],
+) -> Result<(), ApiError> {
+    for (retired_id, _) in prunable {
+        tx.execute(
+            "DELETE FROM items WHERE account_id = ?1 AND device_id = ?2",
+            params![account_id, retired_id],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM device_cursors WHERE account_id = ?1 AND peer_id = ?2",
+            params![account_id, retired_id],
+        )
+        .map_err(db_err)?;
+        tx.execute(
+            "DELETE FROM snapshot_covers WHERE account_id = ?1 AND peer_id = ?2",
+            params![account_id, retired_id],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+fn prune_covered_retired_streams_tx(
+    tx: &Transaction<'_>,
+    account_id: &str,
+) -> Result<usize, ApiError> {
+    let prunable = find_prunable_retired_streams_tx(tx, account_id)?;
+    if prunable.is_empty() {
+        return Ok(0);
+    }
+    delete_retired_streams_tx(tx, account_id, &prunable)?;
+    let reclaimed = prunable
+        .iter()
+        .fold(0u64, |acc, (_, bytes)| acc.saturating_add(*bytes));
+    let reclaimed_i64 = i64::try_from(reclaimed).unwrap_or(i64::MAX);
+    tx.execute(
+        "UPDATE accounts SET used_bytes = MAX(0, used_bytes - ?1) WHERE id = ?2",
+        params![reclaimed_i64, account_id],
+    )
+    .map_err(db_err)?;
+    Ok(prunable.len())
+}
+
 fn session_revoked_error(
     conn: &Connection,
     token_hash: &[u8; 32],
     now: i64,
 ) -> Result<ApiError, ApiError> {
-    let wiped: bool = conn
+    let reason: Option<String> = conn
         .query_row(
-            "SELECT 1 FROM wiped_sessions WHERE token_hash = ?1 AND expires_at >= ?2",
+            "SELECT reason FROM revoked_sessions WHERE token_hash = ?1 AND expires_at >= ?2",
             params![token_hash.as_slice(), now],
-            |_| Ok(true),
+            |r| r.get(0),
         )
         .optional()
-        .map_err(db_err)?
-        .unwrap_or(false);
-    if wiped {
-        Ok(ApiError::gone("account was reset"))
-    } else {
-        Ok(ApiError::unauthorized("invalid or revoked token"))
+        .map_err(db_err)?;
+    match reason.as_deref() {
+        Some("wiped") => Ok(ApiError::gone("account was reset")),
+        Some("password_changed") => Ok(ApiError::unauthorized_code(
+            ERROR_CODE_PASSWORD_CHANGED,
+            "password was changed",
+        )),
+        _ => Ok(ApiError::unauthorized("invalid or revoked token")),
     }
 }
 
@@ -1922,22 +2310,28 @@ fn charge_account_quota_tx(
 fn list_devices_conn(conn: &Connection, account_id: &str) -> Result<Vec<DeviceView>, ApiError> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, meta, created_at, last_seen_at, retired_at
-             FROM devices
-             WHERE account_id = ?1
-             ORDER BY created_at ASC, id ASC",
+            "SELECT d.id, d.meta, d.created_at, d.last_seen_at, d.retired_at,
+                    CASE WHEN d.retired_at IS NOT NULL
+                         THEN COALESCE((SELECT MAX(i.seq) FROM items i WHERE i.account_id = d.account_id AND i.device_id = d.id), 0)
+                         ELSE 0
+                    END
+             FROM devices d
+             WHERE d.account_id = ?1
+             ORDER BY d.created_at ASC, d.id ASC",
         )
         .map_err(db_err)?;
     let devices = stmt
         .query_map(params![account_id], |r| {
             let meta: Vec<u8> = r.get(1)?;
             let retired_at: Option<i64> = r.get(4)?;
+            let head_i64: i64 = r.get(5)?;
             Ok(DeviceView {
                 id: r.get(0)?,
                 meta: BASE64URL_NOPAD.encode(&meta),
                 created_at: r.get(2)?,
                 last_seen_at: r.get(3)?,
                 retired: retired_at.is_some(),
+                stream_head: u64::try_from(head_i64.max(0)).unwrap_or(0),
             })
         })
         .map_err(db_err)?

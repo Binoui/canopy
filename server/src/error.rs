@@ -7,6 +7,7 @@ use canopy_sync_wire::ErrorBody;
 pub struct ApiError {
     pub status: StatusCode,
     pub message: String,
+    pub code: Option<&'static str>,
     pub retry_after: Option<u64>,
 }
 
@@ -15,6 +16,7 @@ impl ApiError {
         Self {
             status,
             message: message.into(),
+            code: None,
             retry_after: None,
         }
     }
@@ -25,6 +27,15 @@ impl ApiError {
 
     pub fn unauthorized(message: impl Into<String>) -> Self {
         Self::new(StatusCode::UNAUTHORIZED, message)
+    }
+
+    pub fn unauthorized_code(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            message: message.into(),
+            code: Some(code),
+            retry_after: None,
+        }
     }
 
     pub fn forbidden(message: impl Into<String>) -> Self {
@@ -55,6 +66,7 @@ impl ApiError {
         Self {
             status: StatusCode::TOO_MANY_REQUESTS,
             message: "rate limit exceeded".to_owned(),
+            code: None,
             retry_after: Some(retry_after.max(1)),
         }
     }
@@ -63,6 +75,7 @@ impl ApiError {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,
             message: "server busy, try again later".to_owned(),
+            code: None,
             retry_after: Some(retry_after.max(1)),
         }
     }
@@ -80,6 +93,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let body = Json(ErrorBody {
             error: self.message,
+            code: self.code.map(str::to_owned),
         });
         let mut response = (self.status, body).into_response();
         if let Some(secs) = self.retry_after {

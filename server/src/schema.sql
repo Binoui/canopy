@@ -25,14 +25,15 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS idx_sessions_account_device
     ON sessions(account_id, device_id);
 
-CREATE TABLE IF NOT EXISTS wiped_sessions (
+CREATE TABLE IF NOT EXISTS revoked_sessions (
     token_hash BLOB PRIMARY KEY,
     account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    reason TEXT NOT NULL CHECK (reason IN ('wiped', 'password_changed')),
     expires_at INTEGER NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_wiped_sessions_expires
-    ON wiped_sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_revoked_sessions_expires
+    ON revoked_sessions(expires_at);
 
 CREATE TABLE IF NOT EXISTS devices (
     account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -43,6 +44,32 @@ CREATE TABLE IF NOT EXISTS devices (
     retired_at INTEGER,
     PRIMARY KEY (account_id, id)
 );
+
+CREATE TABLE IF NOT EXISTS device_cursors (
+    account_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    peer_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    PRIMARY KEY (account_id, device_id, peer_id),
+    FOREIGN KEY (account_id, device_id) REFERENCES devices(account_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (account_id, peer_id) REFERENCES devices(account_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_device_cursors_peer
+    ON device_cursors(account_id, peer_id);
+
+CREATE TABLE IF NOT EXISTS snapshot_covers (
+    account_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    peer_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    PRIMARY KEY (account_id, device_id, peer_id),
+    FOREIGN KEY (account_id, device_id) REFERENCES devices(account_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (account_id, peer_id) REFERENCES devices(account_id, id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_snapshot_covers_peer
+    ON snapshot_covers(account_id, peer_id);
 
 CREATE TABLE IF NOT EXISTS items (
     account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
