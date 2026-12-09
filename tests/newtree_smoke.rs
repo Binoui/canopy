@@ -810,15 +810,12 @@ fn bookmarks(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
     key("ctrl+k")?;
     type_text("folder-Weekend")?;
     wait("bookmark palette group", || {
-        visible(ui, "#palette [data-kind=bookmark]")
-    })?;
-    assert_eq!(
         chrome(
             ui,
-            "document.querySelectorAll('#palette [data-kind=bookmark]').length"
-        )?,
-        1
-    );
+            "S.palette?.shown === 'folder-Weekend' && document.querySelectorAll('#palette [data-kind=bookmark]').length === 1",
+        )
+        .is_ok_and(|v| v == true)
+    })?;
     assert!(text(ui, "#palette-results").contains("Bookmarks"));
     key("Escape")?;
 
