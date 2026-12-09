@@ -3,7 +3,7 @@ mod order;
 use super::{now_ms, Browser, ImportedPage, VisitId};
 use crate::address::{destination, web_url, Destination};
 use anyhow::Result;
-use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use url::Url;
@@ -157,6 +157,50 @@ pub struct Bookmark {
     pub folder: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum BookmarkMatch {
+    Named,
+    Starts,
+    Mentions,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BookmarkMatches<'a> {
+    pub rows: Vec<&'a Bookmark>,
+    pub opens_first_in_new_tree: bool,
+}
+
+pub fn match_bookmarks<'a>(
+    bookmarks: &'a [Bookmark],
+    query: &str,
+    limit: usize,
+) -> BookmarkMatches<'a> {
+    let query = query.trim();
+    if query.is_empty() || limit == 0 {
+        return BookmarkMatches {
+            rows: Vec::new(),
+            opens_first_in_new_tree: false,
+        };
+    }
+    let needle = query.to_lowercase();
+    let mut matched: Vec<_> = bookmarks
+        .iter()
+        .filter_map(|b| Some((b.match_query(&needle)?, b)))
+        .collect();
+    matched.sort_by_key(|(rank, _)| *rank);
+    matched.truncate(limit);
+    let single_word = !query.contains(char::is_whitespace);
+    let opens_first_in_new_tree = matched.first().is_some_and(|(rank, _)| match rank {
+        BookmarkMatch::Named => true,
+        BookmarkMatch::Starts => single_word,
+        BookmarkMatch::Mentions => false,
+    });
+    BookmarkMatches {
+        rows: matched.into_iter().map(|(_, b)| b).collect(),
+        opens_first_in_new_tree,
+    }
+}
+
 impl Bookmark {
     pub fn label(&self) -> &str {
         let title = self.title.trim();
@@ -164,6 +208,24 @@ impl Bookmark {
             self.url.host_str().unwrap_or(self.url.as_str())
         } else {
             title
+        }
+    }
+
+    pub fn match_query(&self, needle: &str) -> Option<BookmarkMatch> {
+        if needle.is_empty() {
+            return None;
+        }
+        let title = self.title.trim().to_lowercase();
+        if title == needle {
+            Some(BookmarkMatch::Named)
+        } else if title.starts_with(needle)
+            || crate::naming::site_key(&self.url).starts_with(needle)
+        {
+            Some(BookmarkMatch::Starts)
+        } else if title.contains(needle) || self.url.as_str().to_lowercase().contains(needle) {
+            Some(BookmarkMatch::Mentions)
+        } else {
+            None
         }
     }
 }
@@ -381,6 +443,10 @@ impl Browser {
             })
         })
         .collect()
+    }
+
+    pub fn bookmark(&self, id: BookmarkId) -> Result<Option<Bookmark>> {
+        load_by_id(&self.connection, id)
     }
 
     pub fn add_bookmark(&mut self, draft: BookmarkDraft) -> Result<AddBookmarkResult> {
@@ -843,8 +909,8 @@ fn load_by_url(tx: &Transaction<'_>, url: &str) -> Result<Option<Bookmark>> {
     .transpose()
 }
 
-fn load_by_id(tx: &Transaction<'_>, id: BookmarkId) -> Result<Option<Bookmark>> {
-    let row = tx
+fn load_by_id(conn: &Connection, id: BookmarkId) -> Result<Option<Bookmark>> {
+    let row = conn
         .query_row(
             "SELECT id,url,title,folder FROM bookmarks WHERE id=?1",
             [id.0],
@@ -1572,5 +1638,85 @@ mod tests {
         assert_eq!(added.url.as_str(), "https://cur.test/");
         let again = b.bookmark_current().unwrap().unwrap();
         assert_eq!(again, added);
+    }
+
+    #[test]
+    fn match_bookmarks_ranks_named_starts_mentions_and_preserves_ties() {
+        let mut b = memory();
+        let add = |b: &mut Browser, title: &str, url: &str| {
+            let AddBookmarkResult::Added(bm) = b.add_bookmark(draft(url, title, None)).unwrap()
+            else {
+                panic!("expected Added");
+            };
+            bm
+        };
+        let mention_first = add(&mut b, "Notes on rust", "https://notes.test/1");
+        let mention_second = add(&mut b, "More rust links", "https://notes.test/2");
+        let site_start = add(&mut b, "Documentation", "https://www.rust-lang.org/learn");
+        let title_start = add(&mut b, "Rust Book", "https://doc.example.org/book");
+        let exact = add(&mut b, "Rust", "https://elsewhere.example/");
+        let all = b.bookmarks().unwrap();
+
+        let single = match_bookmarks(&all, "rust", 8);
+        let ids: Vec<_> = single.rows.iter().map(|bm| bm.id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                exact.id,
+                site_start.id,
+                title_start.id,
+                mention_first.id,
+                mention_second.id,
+            ]
+        );
+        assert!(single.opens_first_in_new_tree);
+
+        let one_word_start = match_bookmarks(&all, "rus", 8);
+        assert_eq!(one_word_start.rows[0].id, site_start.id);
+        assert!(one_word_start.opens_first_in_new_tree);
+
+        let multi_word_start = match_bookmarks(&all, "notes on", 8);
+        assert_eq!(multi_word_start.rows[0].id, mention_first.id);
+        assert!(!multi_word_start.opens_first_in_new_tree);
+
+        let multi_word_exact = match_bookmarks(&all, "rust book", 8);
+        assert_eq!(multi_word_exact.rows[0].id, title_start.id);
+        assert!(multi_word_exact.opens_first_in_new_tree);
+
+        let mention_only = match_bookmarks(&all, "links", 8);
+        assert_eq!(mention_only.rows[0].id, mention_second.id);
+        assert!(!mention_only.opens_first_in_new_tree);
+
+        assert_eq!(
+            match_bookmarks(&all, "   ", 8),
+            BookmarkMatches {
+                rows: Vec::new(),
+                opens_first_in_new_tree: false,
+            }
+        );
+        assert_eq!(
+            match_bookmarks(&all, "rust", 0),
+            BookmarkMatches {
+                rows: Vec::new(),
+                opens_first_in_new_tree: false,
+            }
+        );
+        assert_eq!(exact.match_query(""), None);
+    }
+
+    #[test]
+    fn bookmark_lookup_by_id_returns_present_or_none() {
+        let mut b = memory();
+        let AddBookmarkResult::Added(saved) = b
+            .add_bookmark(draft("https://lookup.test/", "Lookup", Some("Work")))
+            .unwrap()
+        else {
+            panic!("expected Added");
+        };
+        assert_eq!(b.bookmark(saved.id).unwrap(), Some(saved.clone()));
+        b.remove_bookmarks(&BookmarkSelection::One(saved.id))
+            .unwrap();
+        assert_eq!(b.bookmark(saved.id).unwrap(), None);
+        assert_eq!(b.bookmark(BookmarkId::from_raw(999_999)).unwrap(), None);
     }
 }

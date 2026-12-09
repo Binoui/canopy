@@ -26,8 +26,16 @@ pub(super) struct View {
     pub form_post: bool,
     pub scroll_after_load: Option<(VisitId, i64)>,
     pub failure: Option<FailureNote>,
+    pub path_continuation: Option<PathContinuation>,
     pub desktop: bool,
     pub shown_at: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct PathContinuation {
+    pub ticket: LoadTicket,
+    pub issue: u64,
+    pub second: Url,
 }
 
 pub(super) struct FailureNote {
@@ -129,6 +137,13 @@ impl View {
     }
 
     pub fn begin(&mut self, attempt: Attempt) {
+        if self
+            .path_continuation
+            .as_ref()
+            .is_some_and(|c| c.issue != attempt.id)
+        {
+            self.path_continuation = None;
+        }
         match &mut self.path {
             Path::Classic(classic) => classic.begin(attempt, &mut self.navigation),
             Path::Listener(listener) => listener.begin(attempt),
@@ -137,6 +152,14 @@ impl View {
 
     /// The host answered the issue `id`, before running it when `accepted`.
     pub fn acknowledged(&mut self, id: u64, accepted: bool) {
+        if !accepted
+            && self
+                .path_continuation
+                .as_ref()
+                .is_some_and(|c| c.issue == id)
+        {
+            self.path_continuation = None;
+        }
         match &mut self.path {
             Path::Classic(classic) => classic.acknowledged(id, accepted, &mut self.navigation),
             Path::Listener(listener) => listener.acknowledged(id, accepted, &mut self.navigation),
@@ -172,6 +195,11 @@ impl View {
         }
         let owner = classic.owner_of_start(&url, form_post, &mut self.screen);
         classic.answered();
+        if let Some(cont) = &self.path_continuation {
+            if !matches!(&owner, Owner::Attempt(attempt) if attempt.id == cont.issue) {
+                self.path_continuation = None;
+            }
+        }
         self.press_at_ms = None;
         self.added_in_page_at_ms = None;
         self.generation += 1;
@@ -210,6 +238,7 @@ impl View {
     /// `onReceivedError` for the main frame, or a certificate the host refused. The error
     /// page belongs to the attempt that failed, and its store request stays for a retry.
     pub fn failed(&mut self, url: Url, reason: FailureReason) {
+        self.path_continuation = None;
         self.note_failure(url.clone(), reason.clone());
         let Path::Classic(classic) = &mut self.path else {
             return;
@@ -242,6 +271,7 @@ impl View {
     }
 
     pub fn stop(&mut self) {
+        self.path_continuation = None;
         match &mut self.path {
             Path::Classic(classic) => {
                 let mut abandoned = Vec::new();

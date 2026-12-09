@@ -230,8 +230,13 @@ impl Views {
         url: &Url,
         flags: NavigationFlags,
     ) {
-        if let Some(Path::Listener(listener)) = self.views.get_mut(&key).map(|view| &mut view.path)
-        {
+        let Some(view) = self.views.get_mut(&key) else {
+            return;
+        };
+        if flags.initiated_by_page {
+            view.path_continuation = None;
+        }
+        if let Path::Listener(listener) = &mut view.path {
             listener.started(navigation, url, flags);
         }
     }
@@ -278,12 +283,22 @@ impl Views {
         let (page, error_page) = match end {
             NavigationEnd::Committed { page } => (page, false),
             NavigationEnd::ErrorPage { page, reason } => {
+                view.path_continuation = None;
                 if let Some(reason) = reason {
                     view.note_failure(url.clone(), reason);
                 }
                 (page, true)
             }
             NavigationEnd::NotCommitted => {
+                if let Initiator::Driver(attempt) = &initiator {
+                    if view
+                        .path_continuation
+                        .as_ref()
+                        .is_some_and(|c| c.issue == attempt.id)
+                    {
+                        view.path_continuation = None;
+                    }
+                }
                 let leaves_page = !flags.same_document
                     && view
                         .failure
@@ -394,7 +409,7 @@ impl Views {
         };
         let committed = match request {
             Some((ticket, forget_earlier)) => {
-                self.commit(key, ticket, url, forget_earlier, false, update)?
+                self.commit(key, ticket, url, forget_earlier, false, None, update)?
             }
             None => false,
         };

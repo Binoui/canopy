@@ -2655,6 +2655,7 @@ fn failed(at: &str) -> Status {
     })
 }
 
+mod discovery;
 mod lifecycle;
 mod listener;
 mod phase2;

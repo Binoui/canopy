@@ -27,6 +27,7 @@
 //! (`listener`): each navigation arrives as one object, so its document is attributed
 //! exactly. Both paths share the slots, the in-page rule and every store write.
 
+mod discovery;
 mod library;
 mod lifecycle;
 mod listener;
@@ -54,8 +55,14 @@ use crate::{
 };
 use view::{Attempt, Committing, Kind, Owner, Path, Screen, Step, View};
 
-pub use crate::browser::ThemeMode;
+pub use crate::browser::{BookmarkId, ThemeMode};
 pub use crate::days::Transitions;
+pub use crate::suggest::SuggestionKey;
+pub use discovery::{
+    BookmarkRow, BookmarkSection, BookmarksList, Omnibox, OmniboxGroup, OmniboxIcon, OmniboxPick,
+    OmniboxQuery, OmniboxRow, OmniboxSection, ShelfCard, Start, SuggestionCard, SuggestionKeep,
+    SuggestionKind,
+};
 pub use library::{
     Library, LibraryPlace, LibraryQuery, LibraryRow, LibrarySection, Queue, QueueRow,
 };
@@ -181,6 +188,11 @@ pub enum Input {
         text: String,
         scope: AddressScope,
     },
+    /// Runs a row picked from the omnibox, Start screen, or Bookmarks sheet.
+    Pick(OmniboxPick),
+    RemoveBookmark(BookmarkId),
+    KeepSuggestion(SuggestionKeep),
+    DeclineSuggestion(SuggestionKey),
     /// An external http(s) link opened from another app.
     Incoming(Url),
     Retry {
@@ -628,7 +640,9 @@ pub struct Views {
     theme: ThemeMode,
     desktop_trees: HashSet<TreeId>,
     forest: Option<(u64, Arc<ForestProjection>)>,
+    all_forest: Option<(u64, Arc<ForestProjection>)>,
     library: Option<(u64, Arc<library::LibraryIndex>)>,
+    suggested: Option<Vec<crate::suggest::Suggestion>>,
     page_facts: Option<PageFacts>,
     zone: Transitions,
     undoable: Option<(UndoToken, lifecycle::Pending)>,
@@ -653,7 +667,9 @@ impl Views {
             theme,
             desktop_trees: HashSet::new(),
             forest: None,
+            all_forest: None,
             library: None,
+            suggested: None,
             page_facts: None,
             zone: Transitions::UTC,
             undoable: None,
@@ -699,7 +715,9 @@ impl Views {
                 self.shown = None;
                 self.offer = None;
                 self.undoable = None;
+                self.all_forest = None;
                 self.library = None;
+                self.suggested = None;
                 self.page_facts = None;
                 self.frame = None;
                 return Ok(update);
@@ -709,6 +727,10 @@ impl Views {
                 self.retire_beyond_limit(&mut update);
             }
             Input::Address { text, scope } => self.address(&text, scope, &mut update)?,
+            Input::Pick(pick) => self.pick(pick, &mut update)?,
+            Input::RemoveBookmark(id) => self.remove_bookmark(id, &mut update)?,
+            Input::KeepSuggestion(keep) => self.keep_suggestion(keep, &mut update)?,
+            Input::DeclineSuggestion(key) => self.decline_suggestion(key)?,
             Input::Incoming(url) => self.incoming(url, &mut update)?,
             Input::Retry { view, url } => self.retry(view, url, &mut update)?,
             Input::Next { expected } => self.next(expected, &mut update)?,
@@ -774,6 +796,8 @@ impl Views {
             .extend(views.into_keys().map(EngineEffect::Retire));
         self.shown = None;
         self.offer = None;
+        self.all_forest = None;
+        self.suggested = None;
         self.page_facts = None;
         self.frame = None;
         if let Some(page) = page {
@@ -924,6 +948,28 @@ impl Views {
         Ok(())
     }
 
+    fn restore_into_tree(
+        &mut self,
+        page: VisitId,
+        tree: TreeId,
+        update: &mut Update,
+    ) -> Result<(), Error> {
+        let forest = self.forest()?;
+        let target = self
+            .views
+            .iter()
+            .filter(|(_, view)| view_tree(view, &forest) == Some(tree))
+            .max_by_key(|(_, view)| view.shown_at)
+            .map(|(&key, _)| key);
+        let scroll = self.browser.scroll(page)?;
+        let key = self.load(target, update, |browser, navigation| {
+            browser.restore(navigation, page)
+        })?;
+        self.views.get_mut(&key).expect("loaded").scroll_after_load = scroll.map(|y| (page, y));
+        self.show(key, update);
+        Ok(())
+    }
+
     fn back(
         &mut self,
         key: ViewKey,
@@ -935,6 +981,7 @@ impl Views {
         }
         let forest = self.forest()?;
         let view = self.views.get_mut(&key).expect("the shown view is live");
+        view.path_continuation = None;
         match &history {
             Some(history) => {
                 view.slots.follow(history);
@@ -1330,6 +1377,11 @@ impl Views {
                     } else {
                         self.serial += 1;
                         classic.announced(Attempt::page(self.serial, url), &mut view.navigation);
+                        if let Some(cont) = &view.path_continuation {
+                            if classic.attempt.as_ref().map(|a| a.id) != Some(cont.issue) {
+                                view.path_continuation = None;
+                            }
+                        }
                     }
                 }
             }
@@ -1488,7 +1540,15 @@ impl Views {
                     ..
                 } => {
                     return self
-                        .commit(key, ticket, url, attempt.forget_earlier, false, update)
+                        .commit(
+                            key,
+                            ticket,
+                            url,
+                            attempt.forget_earlier,
+                            false,
+                            None,
+                            update,
+                        )
                         .map(drop);
                 }
                 Kind::Load(ticket) => view.navigation.failed(ticket),
@@ -1507,7 +1567,7 @@ impl Views {
             }) {
                 let ticket = view.navigation.native_request(route.clone());
                 return self
-                    .commit(key, ticket, route, false, false, update)
+                    .commit(key, ticket, route, false, false, None, update)
                     .map(drop);
             }
             if step == Step::Added && shown && address::same_resource(&url, &document.page_url) {
@@ -1530,7 +1590,7 @@ impl Views {
             };
             if let Some((ticket, url)) = target {
                 return self
-                    .commit(key, ticket, url, false, false, update)
+                    .commit(key, ticket, url, false, false, None, update)
                     .map(drop);
             }
         }
@@ -1615,21 +1675,18 @@ impl Views {
         };
         let committed = match request {
             Some((ticket, forget_earlier)) => {
-                self.commit(key, ticket, url, forget_earlier, finished, update)?
+                self.commit(key, ticket, url, forget_earlier, finished, title, update)?
             }
             None => false,
         };
         let view = self.views.get_mut(&key).expect("a live view");
         if !committed {
             view.screen = Screen::Foreign;
-        } else if let (Some(title), Some(document)) = (title, &view.navigation.current) {
-            self.browser
-                .title_for_document(&view.navigation, document, &title)?;
-            self.touch();
         }
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn commit(
         &mut self,
         key: ViewKey,
@@ -1637,8 +1694,10 @@ impl Views {
         url: Url,
         forget_earlier: bool,
         finished: bool,
+        title: Option<String>,
         update: &mut Update,
     ) -> Result<bool, Error> {
+        let open_before = self.forest()?;
         let visibility = if self.shown == Some(key) {
             Visibility::Selected
         } else {
@@ -1663,7 +1722,23 @@ impl Views {
                 update.engine.push(EngineEffect::ScrollTo { view: key, y });
             }
         }
-        self.touch();
+        if let (Some(title), Some(document)) = (title, view.navigation.current.as_ref()) {
+            self.browser
+                .title_for_document(&view.navigation, document, &title)?;
+        }
+        let continuation = view.path_continuation.take();
+        if open_before.visit(page).is_some() && !open_before.is_drawn(page) {
+            self.moved_places();
+        } else {
+            self.touch();
+        }
+        if let Some(cont) = continuation {
+            if cont.ticket == ticket && self.shown == Some(key) {
+                self.load(Some(key), update, |browser, navigation| {
+                    browser.navigate(navigation, cont.second, NavigationTarget::ChildOf(page))
+                })?;
+            }
+        }
         Ok(true)
     }
 
@@ -1724,8 +1799,14 @@ impl Views {
     }
 
     fn show(&mut self, key: ViewKey, update: &mut Update) {
+        self.suggested = None;
         if self.shown == Some(key) {
             return;
+        }
+        if let Some(old) = self.shown {
+            if let Some(view) = self.views.get_mut(&old) {
+                view.path_continuation = None;
+            }
         }
         let at = self.next_serial();
         self.views.get_mut(&key).expect("a live view").shown_at = at;
@@ -1801,6 +1882,17 @@ impl Views {
         }
         let forest = Arc::new(self.browser.forest(ForestScope::Open)?);
         self.forest = Some((self.revision, forest.clone()));
+        Ok(forest)
+    }
+
+    fn all_forest(&mut self) -> Result<Arc<ForestProjection>, Error> {
+        if let Some((revision, forest)) = &self.all_forest {
+            if *revision == self.revision {
+                return Ok(forest.clone());
+            }
+        }
+        let forest = Arc::new(self.browser.forest(ForestScope::All)?);
+        self.all_forest = Some((self.revision, forest.clone()));
         Ok(forest)
     }
 

@@ -2,10 +2,10 @@
 
 use url::Url;
 
-use super::{view::short_host, ChromeIntent, PaletteScope};
+use super::{ChromeIntent, PaletteScope};
 use crate::{
     address::{destination, web_search, Destination},
-    browser::{Bookmark, ImportedPage, NavigationTarget, SearchHit, VisitId},
+    browser::{match_bookmarks, Bookmark, ImportedPage, NavigationTarget, SearchHit, VisitId},
     forest::ForestProjection,
 };
 
@@ -57,30 +57,6 @@ impl Group {
     }
 }
 
-/// How well a bookmark answers the typed words, best first.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-enum Answer {
-    /// The words are its title.
-    Named,
-    /// Its title or its site starts with the words.
-    Starts,
-    /// Its title or its address contains the words.
-    Mentions,
-}
-
-fn answer(bookmark: &Bookmark, needle: &str) -> Option<Answer> {
-    let title = bookmark.title.trim().to_lowercase();
-    if title == needle {
-        Some(Answer::Named)
-    } else if title.starts_with(needle) || short_host(&bookmark.url).starts_with(needle) {
-        Some(Answer::Starts)
-    } else if title.contains(needle) || bookmark.url.as_str().to_lowercase().contains(needle) {
-        Some(Answer::Mentions)
-    } else {
-        None
-    }
-}
-
 /// The palette's results for `query`, in display order, and the item Enter runs first.
 /// Pages and saved text stay distinct: a saved-text hit opens the local reader. Imported
 /// pages already in the forest are left out, so the forest's own visit wins.
@@ -125,27 +101,17 @@ pub(crate) fn results(
             _ => None,
         })
         .collect();
-    let needle = query.to_lowercase();
-    let mut matched: Vec<_> = bookmarks
-        .iter()
-        .filter_map(|b| Some((answer(b, &needle)?, b)))
-        .collect();
-    matched.sort_by_key(|(answer, _)| *answer);
-    matched.truncate(GROUP_LIMIT);
-    // One word can be the start of a name. A few words that start a title are a search.
-    let named = matched.first().is_some_and(|(answer, _)| match answer {
-        Answer::Named => true,
-        Answer::Starts => !query.contains(char::is_whitespace),
-        Answer::Mentions => false,
-    });
+    let matched = match_bookmarks(bookmarks, query, GROUP_LIMIT);
+    let named = matched.opens_first_in_new_tree;
     let history: Vec<_> = imported
         .into_iter()
-        .filter(|p| !shown.contains(&p.url) && !matched.iter().any(|(_, b)| b.url == p.url))
+        .filter(|p| !shown.contains(&p.url) && !matched.rows.iter().any(|b| b.url == p.url))
         .collect();
     items.extend(
         matched
+            .rows
             .into_iter()
-            .map(|(_, b)| (Group::Bookmarks, PaletteItem::Bookmark(b.clone()))),
+            .map(|b| (Group::Bookmarks, PaletteItem::Bookmark(b.clone()))),
     );
     items.extend(saved.into_iter().take(GROUP_LIMIT).map(|hit| {
         (

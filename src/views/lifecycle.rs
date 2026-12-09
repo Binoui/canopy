@@ -2,8 +2,8 @@ use std::collections::HashSet;
 
 use crate::{
     browser::{
-        tidy_page_count, BranchBatch, DeleteId, Deleted, Landing, Move, Place, Slot, TidyScope,
-        TreeId, VisitId, VisitState,
+        tidy_page_count, BranchBatch, DeleteId, Deleted, Landing, Move, Place, RemovedBookmarks,
+        Slot, TidyScope, TreeId, VisitId, VisitState,
     },
     forest::{Dot, ForestProjection, TreeSummary},
     naming,
@@ -107,6 +107,12 @@ pub(super) enum Pending {
         record: Deleted,
         return_to: Option<ReturnTo>,
     },
+    RemovedBookmarks(RemovedBookmarks),
+}
+
+enum UndoOutcome {
+    Reconcile(Option<ReturnTo>),
+    BookmarksRestored(bool),
 }
 
 pub(super) fn page_choices(forest: &ForestProjection, page: VisitId) -> Vec<PageChoice> {
@@ -556,21 +562,30 @@ impl Views {
         if *saved != token {
             return Ok(());
         }
-        let reopen = self.apply_pending_undo()?;
+        let outcome = self.apply_pending_undo()?;
         self.undoable = None;
-        self.reconcile(Landing::Unchanged, update)?;
-        if let Some(rt) = reopen {
-            if self.still_at(rt.landed) && self.forest()?.is_drawn(rt.page) {
-                self.open(rt.page, update)?;
-                update.chrome.push(ChromeEffect::Reading(rt.page));
+        match outcome {
+            UndoOutcome::BookmarksRestored(restored) => {
+                if restored {
+                    self.touch();
+                }
+            }
+            UndoOutcome::Reconcile(reopen) => {
+                self.reconcile(Landing::Unchanged, update)?;
+                if let Some(rt) = reopen {
+                    if self.still_at(rt.landed) && self.forest()?.is_drawn(rt.page) {
+                        self.open(rt.page, update)?;
+                        update.chrome.push(ChromeEffect::Reading(rt.page));
+                    }
+                }
             }
         }
         Ok(())
     }
 
-    fn apply_pending_undo(&mut self) -> Result<Option<ReturnTo>, Error> {
+    fn apply_pending_undo(&mut self) -> Result<UndoOutcome, Error> {
         let Some((_, pending)) = self.undoable.as_ref() else {
-            return Ok(None);
+            return Ok(UndoOutcome::Reconcile(None));
         };
         Ok(match pending {
             Pending::Later { page } => {
@@ -579,9 +594,9 @@ impl Views {
                 {
                     self.browser.dismiss(*page)?;
                 }
-                None
+                UndoOutcome::Reconcile(None)
             }
-            Pending::Placed { tree, prior } => match *prior {
+            Pending::Placed { tree, prior } => UndoOutcome::Reconcile(match *prior {
                 TreePrior::Tab { return_to } => {
                     self.browser.place_tree(*tree, Move::Open)?;
                     return_to
@@ -594,14 +609,14 @@ impl Views {
                     self.browser.place_tree(*tree, Move::History)?;
                     None
                 }
-            },
+            }),
             Pending::PutAway { batch, return_to } => {
                 let restored = self.browser.undo_put_away(batch)?;
-                if restored.is_empty() {
+                UndoOutcome::Reconcile(if restored.is_empty() {
                     None
                 } else {
                     *return_to
-                }
+                })
             }
             Pending::Deleted {
                 id,
@@ -609,12 +624,16 @@ impl Views {
                 return_to,
             } => {
                 let copies = self.browser.undo_delete(*id, record)?;
-                return_to.and_then(|rt| {
+                UndoOutcome::Reconcile(return_to.and_then(|rt| {
                     copies.get(&rt.page).copied().map(|page| ReturnTo {
                         page,
                         landed: rt.landed,
                     })
-                })
+                }))
+            }
+            Pending::RemovedBookmarks(removed) => {
+                let result = self.browser.restore_bookmarks(removed)?;
+                UndoOutcome::BookmarksRestored(result.restored > 0)
             }
         })
     }
