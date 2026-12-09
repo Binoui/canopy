@@ -17,7 +17,7 @@ From the repository root, build the release APK.
 ./android/gradlew -p android :app:assembleRelease
 ```
 
-Find the APK at `android/app/build/outputs/apk/release/app-release.apk`.
+Find the APK at `android/app/build/outputs/apk/release/app-release.apk` with application ID `dev.binoui.canopy`.
 It supports Android 8.0 and later on arm64 and x86_64 devices.
 
 Gradle signs the APK with this machine's debug key by default. To use an
@@ -25,6 +25,7 @@ existing release key, set `canopyReleaseStoreFile` to the absolute keystore
 path in `~/.gradle/gradle.properties`. Set `canopyReleaseStorePassword`,
 `canopyReleaseKeyAlias`, and `canopyReleaseKeyPassword` in the same file.
 Use the same signing key for every update to an existing installation.
+Installing `dev.binoui.canopy` installs side by side with any older `dev.canopy` build.
 
 ## Install on your phone
 
@@ -45,15 +46,24 @@ adb install -r android/app/build/outputs/apk/release/app-release.apk
 If several devices are connected, put `-s SERIAL` before `install`. Open
 **Canopy** in the launcher after the install succeeds.
 
-## Milestone 1 limits
+## What works on Android
 
-Trees and your current page stay on the device. Sync and accounts are a later
-milestone. Canopy uses Android's system WebView and its classic navigation
-callbacks, so the installed WebView version affects page behavior.
+Canopy for Android (`dev.binoui.canopy`) shares the desktop's Rust core through UniFFI and renders pages with Android's system WebView.
 
-Release verification for this milestone uses the Pixel 8 emulator on Android
-16. The phone install steps and other hardware and WebView versions need a
-device check.
+- **Trees and maps.** Browse with the Flow map, Islands map, Open list, Shelf, and History. Long-press a page or tree, or tap the tree menu, for actions including **Delete page**, **Delete branch**, and **Delete tree**.
+- **Sync and Elsewhere.** Optional end-to-end encrypted sync connects to a self-hosted `canopy-sync-server`. Trees open on your other devices appear under **Elsewhere** so you can continue a tree or open a waiting page on your phone.
+- **Bookmarks.** View and search bookmarks from the start screen, address search, and the Bookmarks sheet, toggle the current page's bookmark from the page menu, and remove bookmarks from the list.
+- **Passwords and autofill.** Saved logins live in an encrypted vault whose key stays in the Android Keystore. Canopy offers autofill and save prompts in both pages and sign-in popups, and **Settings → Passwords** lets you search, add, edit, reveal, copy, or delete logins, manage the never-save list, and export CSV.
+- **Ad and tracker blocking.** The shared Rust core blocks ads and trackers by default, with a global toggle in Settings and a per-site toggle in the page menu.
+- **Reading memory.** Saved page text is searchable with FTS5 in the omnibox and readable offline in the **Saved text** sheet.
+- **Navigation.** Canopy uses AndroidX `NavigationListener` when the installed system WebView supports it, and falls back to classic `WebViewClient` navigation callbacks on older WebView builds.
+
+## Current limits
+
+- There is no bookmarks editor or folder management UI on Android yet. Folders created on Linux sync and display in the list, and you can open, search, toggle, or remove bookmarks.
+- There is no in-app list of all downloads yet. Downloads go through Android's system download manager into your Downloads folder.
+- Page behavior depends on the Android System WebView version installed on the device.
+- Installing `dev.binoui.canopy` installs side by side with any older `dev.canopy` build instead of upgrading it in place.
 
 See the [Android Debug Bridge guide](https://developer.android.com/tools/adb)
 for help connecting a device.
