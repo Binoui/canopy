@@ -14,7 +14,7 @@ use super::Ui;
 use crate::{
     chrome::{PasswordChoice, SaveOffer, Toast},
     login_helper::{self, LoginHelper},
-    logins::{Login, LoginProvider, Logins, Reply, SavedLogin, VAULT_NAME},
+    logins::{autofill::unsaved, Login, LoginProvider, Logins, Reply, SavedLogin, VAULT_NAME},
     pages::LoginEvent,
 };
 
@@ -277,26 +277,4 @@ impl Ui {
         );
         Ok(())
     }
-}
-
-/// Whether `login` differs from what is saved: `Some(true)` for a new password on a saved
-/// account, `Some(false)` for a new account, `None` when there is nothing to save. A login
-/// sent without a user name belongs to the site's only saved account.
-fn unsaved(provider: &dyn LoginProvider, login: &mut Login, saved: &[SavedLogin]) -> Option<bool> {
-    if login.username.is_empty() {
-        match saved {
-            [] => {}
-            [only] => login.username.clone_from(&only.username),
-            _ => return None,
-        }
-    }
-    let mut update = false;
-    for account in saved.iter().filter(|s| s.username == login.username) {
-        // A password that cannot be read cannot be compared; saving would fail too.
-        if provider.password(account).ok()?.expose() == login.password.expose() {
-            return None;
-        }
-        update = true;
-    }
-    Some(update)
 }

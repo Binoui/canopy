@@ -4,7 +4,6 @@ mod canopy_layout;
 mod column;
 mod logins;
 mod mail_popup;
-mod save_watch;
 
 use std::{
     cell::{Cell, RefCell},
@@ -25,7 +24,7 @@ use crate::{
         PaletteSeed, Toast,
     },
     forest::ForestProjection,
-    logins::{Login, LoginProvider, SavedLogin},
+    logins::{autofill::SaveWatch, Login, LoginProvider, SavedLogin},
     pages::{DownloadEvent, FindAction, FindTarget, Go, PageEvent, Pages},
     shortcuts::{is_modifier_key, EditorKey, EditorUpdate, KeyCombo, Shortcut, ShortcutSettings},
     window_layout::{LayoutStamp, Size, WindowLayout},
@@ -70,7 +69,7 @@ pub struct Ui {
     /// The accounts offered for the page on screen, and the number of that offer.
     offered: RefCell<(u64, Vec<SavedLogin>)>,
     /// The login the user last sent to a page, until the page shows whether it was accepted.
-    save_watch: RefCell<save_watch::SaveWatch>,
+    save_watch: RefCell<SaveWatch>,
     /// The login offered for saving, and the number of that offer.
     saving: RefCell<Option<(u64, Login)>>,
     save_offers: Cell<u64>,

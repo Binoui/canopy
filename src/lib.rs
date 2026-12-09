@@ -36,11 +36,11 @@ pub mod cookies;
 pub mod import;
 #[cfg(feature = "desktop-profile")]
 mod key_store;
-#[cfg(feature = "desktop-profile")]
+#[cfg(feature = "vault")]
 pub mod logins;
-#[cfg(any(feature = "desktop-profile", feature = "sync"))]
+#[cfg(any(feature = "vault", feature = "sync"))]
 pub mod secret;
-#[cfg(any(feature = "desktop-profile", feature = "sync"))]
+#[cfg(any(feature = "vault", feature = "sync"))]
 pub mod secrets;
 #[cfg(feature = "sync")]
 pub mod sync;

@@ -21,7 +21,7 @@ bindgen = ["uniffi/cli"]
 sync = ["canopy/sync"]
 
 [dependencies]
-canopy = { path = "../..", default-features = false, features = ["sync"] }
+canopy = { path = "../..", default-features = false, features = ["sync", "vault"] }
 uniffi = "=0.33.0"
 url = "2.5"
 

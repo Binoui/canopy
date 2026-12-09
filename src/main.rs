@@ -353,7 +353,7 @@ fn import_chrome(data_dir: &std::path::Path, profile: &std::path::Path) -> Resul
     match chrome.logins {
         Ok(read) => {
             let result = canopy::logins::Logins::open(data_dir)
-                .and_then(|mut vault| vault.upsert_imported(&chrome.source, &read.items));
+                .and_then(|vault| vault.upsert_imported(&chrome.source, &read.items));
             match result {
                 Ok(count) => println!(
                     "Imported {count} passwords into the encrypted vault{}.",
