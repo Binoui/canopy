@@ -397,10 +397,8 @@ impl Sync {
         let installation = installation.as_ref().map(Installation::as_str);
 
         let mut received_items = Vec::new();
-        let mut latest_devices: Option<(
-            Vec<Device>,
-            std::collections::HashMap<DeviceId, u64>,
-        )> = None;
+        let mut latest_devices: Option<(Vec<Device>, std::collections::HashMap<DeviceId, u64>)> =
+            None;
         let mut notice_override: Option<Notice> = None;
         let mut total_applied = Applied::default();
         let mut any_applied = false;

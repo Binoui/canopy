@@ -2893,10 +2893,7 @@ mod login_sync_tests {
                 && matches!(ps[0].profile.sync.status().state, State::UpToDate { .. })
         });
         assert!(
-            matches!(
-                a.profile.sync.status().notice,
-                Some(Notice::RecoveryKey(_))
-            ),
+            matches!(a.profile.sync.status().notice, Some(Notice::RecoveryKey(_))),
             "RecoveryKey notice must survive sync ticks until dismissed"
         );
 
@@ -2927,7 +2924,10 @@ mod login_sync_tests {
                 && ps[1].vault.entries("").unwrap().len() == 1
         });
         let c_entry = &c.vault.entries("").unwrap()[0];
-        assert_eq!(c.vault.secret(c_entry.id).unwrap().expose(), "vault-secret-1");
+        assert_eq!(
+            c.vault.secret(c_entry.id).unwrap().expose(),
+            "vault-secret-1"
+        );
         assert_eq!(server.store.list_accounts().unwrap()[0].key_epoch, 1);
 
         b.profile.sync.request(Request::Unlock {
@@ -3141,11 +3141,7 @@ mod login_sync_tests {
 
         d1.commit_root("https://chain.test/d1", "D1 Root");
         wait_until(&mut [&mut d1, &mut d2], Duration::from_secs(20), |ps| {
-            ps[1]
-                .forest()
-                .trees()
-                .iter()
-                .any(|t| t.title == "D1 Root")
+            ps[1].forest().trees().iter().any(|t| t.title == "D1 Root")
         });
         assert!(server.stream_head(d1_id) > 0);
         let used_with_d1 = server.store.list_accounts().unwrap()[0].used_bytes;

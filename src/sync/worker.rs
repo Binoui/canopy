@@ -403,14 +403,12 @@ impl Pusher {
 
     fn emit_status(&mut self, state: State, notice: Option<Notice>) {
         self.last_state = state.clone();
-        let notice = notice
-            .or_else(|| self.sticky.clone())
-            .or_else(|| {
-                self.unsaved
-                    .clone()
-                    .filter(|_| self.session.is_some())
-                    .map(Notice::CredentialsNotSaved)
-            });
+        let notice = notice.or_else(|| self.sticky.clone()).or_else(|| {
+            self.unsaved
+                .clone()
+                .filter(|_| self.session.is_some())
+                .map(Notice::CredentialsNotSaved)
+        });
         let account = self
             .session
             .as_ref()
@@ -1283,85 +1281,61 @@ impl Pusher {
         );
     }
 
+    fn emit_failed(&mut self, message: impl Into<String>) {
+        self.emit_status(
+            State::Failed {
+                message: message.into(),
+            },
+            None,
+        );
+    }
+
+    fn session_snapshot(
+        &self,
+    ) -> Option<(
+        Client,
+        String,
+        AccountId,
+        u32,
+        Zeroizing<String>,
+        AccountKey,
+    )> {
+        self.session.as_ref().map(|s| {
+            (
+                s.client.clone(),
+                s.blob.email.clone(),
+                s.blob.account_id,
+                s.blob.key_epoch,
+                Zeroizing::new(s.blob.session_token.expose().to_owned()),
+                AccountKey::from_bytes(s.blob.account_key.as_bytes()),
+            )
+        })
+    }
+
     fn handle_change_password(&mut self, current: Secret, new: Secret) {
         self.sticky = None;
         if current.expose().is_empty() || new.expose().is_empty() {
-            self.emit_status(
-                State::Failed {
-                    message: "Password cannot be empty.".to_owned(),
-                },
-                None,
-            );
+            self.emit_failed("Password cannot be empty.");
             return;
         }
         let Some((client, email, account_id, key_epoch, token, account_key)) =
-            self.session.as_ref().map(|s| {
-                (
-                    s.client.clone(),
-                    s.blob.email.clone(),
-                    s.blob.account_id,
-                    s.blob.key_epoch,
-                    Zeroizing::new(s.blob.session_token.expose().to_owned()),
-                    AccountKey::from_bytes(s.blob.account_key.as_bytes()),
-                )
-            })
+            self.session_snapshot()
         else {
-            self.emit_status(
-                State::Failed {
-                    message: "Sign in before changing your password.".to_owned(),
-                },
-                None,
-            );
+            self.emit_failed("Sign in before changing your password.");
             return;
         };
         self.emit_status(State::Working, None);
-        let kdf_wire = match client.prelogin(&email) {
-            Ok(k) => k,
-            Err(err) => {
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
+        let current_auth_b64 = match stretch_current_auth(&client, &email, current.expose()) {
+            Ok(a) => a,
+            Err(msg) => {
+                self.emit_failed(msg);
                 return;
             }
         };
-        let current_kdf = match parse_kdf_info(&kdf_wire) {
-            Ok(k) => k,
-            Err(err) => {
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
-                return;
-            }
-        };
-        let current_stretched = match keys::stretch(current.expose(), &current_kdf) {
-            Ok(s) => s,
-            Err(err) => {
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
-                return;
-            }
-        };
-        let (current_auth, _) = current_stretched.split();
-        let current_auth_b64 = current_auth.to_base64url();
         let new_creds = match make_credentials(new.expose(), &account_key, account_id, key_epoch) {
             Ok(c) => c,
             Err(err) => {
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
+                self.emit_failed(err.to_string());
                 return;
             }
         };
@@ -1384,140 +1358,59 @@ impl Pusher {
             Err(ClientError::Unauthorized(lost)) => self.lose_session(lost),
             Err(ClientError::StaleEpoch(_)) => self.handle_stale_epoch(),
             Err(ClientError::BadCredentials(_)) => {
+                self.emit_failed("Current password is incorrect.");
+            }
+            Err(err) if err.reply_lost() && landed(&client, &email, &new_salt) == Some(true) => {
+                self.sticky = Some(Notice::PasswordChanged);
                 self.emit_status(
-                    State::Failed {
-                        message: "Current password is incorrect.".to_owned(),
-                    },
-                    None,
+                    State::UpToDate { at_ms: now_ms() },
+                    Some(Notice::PasswordChanged),
                 );
             }
-            Err(err) if err.reply_lost() => {
-                if landed(&client, &email, &new_salt) == Some(true) {
-                    self.sticky = Some(Notice::PasswordChanged);
-                    self.emit_status(
-                        State::UpToDate { at_ms: now_ms() },
-                        Some(Notice::PasswordChanged),
-                    );
-                } else {
-                    self.emit_status(
-                        State::Failed {
-                            message: err.to_string(),
-                        },
-                        None,
-                    );
-                }
-            }
-            Err(err) => {
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
-            }
+            Err(err) => self.emit_failed(err.to_string()),
         }
     }
 
     fn handle_make_recovery_key(&mut self, password: Secret) {
         self.sticky = None;
         if password.expose().is_empty() {
-            self.emit_status(
-                State::Failed {
-                    message: "Password cannot be empty.".to_owned(),
-                },
-                None,
-            );
+            self.emit_failed("Password cannot be empty.");
             return;
         }
         let Some((client, email, account_id, key_epoch, token, account_key)) =
-            self.session.as_ref().map(|s| {
-                (
-                    s.client.clone(),
-                    s.blob.email.clone(),
-                    s.blob.account_id,
-                    s.blob.key_epoch,
-                    Zeroizing::new(s.blob.session_token.expose().to_owned()),
-                    AccountKey::from_bytes(s.blob.account_key.as_bytes()),
-                )
-            })
+            self.session_snapshot()
         else {
-            self.emit_status(
-                State::Failed {
-                    message: "Sign in before creating a recovery key.".to_owned(),
-                },
-                None,
-            );
+            self.emit_failed("Sign in before creating a recovery key.");
             return;
         };
         self.emit_status(State::Working, None);
-        let kdf_wire = match client.prelogin(&email) {
-            Ok(k) => k,
-            Err(err) => {
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
+        let auth_b64 = match stretch_current_auth(&client, &email, password.expose()) {
+            Ok(a) => a,
+            Err(msg) => {
+                self.emit_failed(msg);
                 return;
             }
         };
-        let kdf = match parse_kdf_info(&kdf_wire) {
-            Ok(k) => k,
+        let prepared: anyhow::Result<(RecoverySecret, RecoverySet)> = (|| {
+            let recovery_secret = RecoverySecret::generate()?;
+            let (rec_auth, rec_wrap) = recovery_secret.split();
+            let rec_auth_b64 = rec_auth.to_base64url();
+            let rec_wrapped = account_key.wrap_recovery(&rec_wrap, account_id, key_epoch)?;
+            Ok((
+                recovery_secret,
+                RecoverySet {
+                    auth_key: (*auth_b64).clone(),
+                    recovery_auth: (*rec_auth_b64).clone(),
+                    recovery_wrapped_key: BASE64URL_NOPAD.encode(&rec_wrapped.0),
+                },
+            ))
+        })();
+        let (recovery_secret, mut req) = match prepared {
+            Ok(pair) => pair,
             Err(err) => {
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
+                self.emit_failed(err.to_string());
                 return;
             }
-        };
-        let stretched = match keys::stretch(password.expose(), &kdf) {
-            Ok(s) => s,
-            Err(err) => {
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
-                return;
-            }
-        };
-        let (auth_key, _) = stretched.split();
-        let auth_b64 = auth_key.to_base64url();
-        let recovery_secret = match RecoverySecret::generate() {
-            Ok(r) => r,
-            Err(err) => {
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
-                return;
-            }
-        };
-        let (rec_auth, rec_wrap) = recovery_secret.split();
-        let rec_auth_b64 = rec_auth.to_base64url();
-        let rec_wrapped = match account_key.wrap_recovery(&rec_wrap, account_id, key_epoch) {
-            Ok(w) => w,
-            Err(err) => {
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
-                return;
-            }
-        };
-        let mut req = RecoverySet {
-            auth_key: (*auth_b64).clone(),
-            recovery_auth: (*rec_auth_b64).clone(),
-            recovery_wrapped_key: BASE64URL_NOPAD.encode(&rec_wrapped.0),
         };
         let res = client.set_recovery(&token, &req);
         req.auth_key.zeroize();
@@ -1536,22 +1429,8 @@ impl Pusher {
             }
             Err(ClientError::Unauthorized(lost)) => self.lose_session(lost),
             Err(ClientError::StaleEpoch(_)) => self.handle_stale_epoch(),
-            Err(ClientError::BadCredentials(_)) => {
-                self.emit_status(
-                    State::Failed {
-                        message: "Password is incorrect.".to_owned(),
-                    },
-                    None,
-                );
-            }
-            Err(err) => {
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
-            }
+            Err(ClientError::BadCredentials(_)) => self.emit_failed("Password is incorrect."),
+            Err(err) => self.emit_failed(err.to_string()),
         }
     }
 
@@ -1565,35 +1444,20 @@ impl Pusher {
         self.sticky = None;
         let email = email.trim().to_owned();
         if email.is_empty() || new_password.expose().is_empty() {
-            self.emit_status(
-                State::Failed {
-                    message: "Email and new password are required.".to_owned(),
-                },
-                None,
-            );
+            self.emit_failed("Email and new password are required.");
             return;
         }
-        let client = match Client::new(server) {
-            Ok(c) => c,
-            Err(err) => {
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
+        let (client, rec_secret) = match (
+            Client::new(server),
+            RecoverySecret::parse(recovery_key.expose()),
+        ) {
+            (Ok(c), Ok(r)) => (c, r),
+            (Err(err), _) => {
+                self.emit_failed(err.to_string());
                 return;
             }
-        };
-        let rec_secret = match RecoverySecret::parse(recovery_key.expose()) {
-            Ok(r) => r,
-            Err(err) => {
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
+            (_, Err(err)) => {
+                self.emit_failed(err.to_string());
                 return;
             }
         };
@@ -1609,149 +1473,66 @@ impl Pusher {
         };
         let begin_res = client.recovery_begin(&begin_req);
         begin_req.recovery_auth.zeroize();
-        let mut begun = match begin_res {
+        let begun = match begin_res {
             Ok(b) => b,
             Err(err) => {
                 self.restore_session(suspended);
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
+                self.emit_failed(err.to_string());
                 return;
             }
         };
-        let account_id: AccountId = match begun.account_id.parse() {
-            Ok(id) => id,
+        let reset_token = Zeroizing::new(begun.reset_token);
+        let prepared: anyhow::Result<(AccountId, AccountKey, Credentials)> = (|| {
+            let account_id: AccountId = begun
+                .account_id
+                .parse()
+                .map_err(|err| anyhow::anyhow!("Invalid account id from server: {err}"))?;
+            let wrapped = BASE64URL_NOPAD
+                .decode(begun.recovery_wrapped_key.as_bytes())
+                .map(RecoveryWrappedKey)
+                .map_err(|err| {
+                    anyhow::anyhow!("Invalid recovery wrapped key from server: {err}")
+                })?;
+            let account_key =
+                AccountKey::unwrap_recovery(&wrapped, &rec_wrap, account_id, begun.key_epoch)?;
+            let creds = make_credentials(
+                new_password.expose(),
+                &account_key,
+                account_id,
+                begun.key_epoch,
+            )?;
+            Ok((account_id, account_key, creds))
+        })();
+        let (account_id, account_key, new_creds) = match prepared {
+            Ok(v) => v,
             Err(err) => {
-                begun.reset_token.zeroize();
                 self.restore_session(suspended);
-                self.emit_status(
-                    State::Failed {
-                        message: format!("Invalid account id from server: {err}"),
-                    },
-                    None,
-                );
+                self.emit_failed(err.to_string());
                 return;
             }
         };
-        let wrapped_bytes = match BASE64URL_NOPAD.decode(begun.recovery_wrapped_key.as_bytes()) {
-            Ok(b) => RecoveryWrappedKey(b),
-            Err(err) => {
-                begun.reset_token.zeroize();
-                self.restore_session(suspended);
-                self.emit_status(
-                    State::Failed {
-                        message: format!("Invalid recovery wrapped key from server: {err}"),
-                    },
-                    None,
-                );
-                return;
-            }
-        };
-        let account_key = match AccountKey::unwrap_recovery(
-            &wrapped_bytes,
-            &rec_wrap,
-            account_id,
-            begun.key_epoch,
-        ) {
-            Ok(k) => k,
-            Err(err) => {
-                begun.reset_token.zeroize();
-                self.restore_session(suspended);
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
-                return;
-            }
-        };
-        let new_creds =
-            match make_credentials(new_password.expose(), &account_key, account_id, begun.key_epoch)
-            {
-                Ok(c) => c,
-                Err(err) => {
-                    begun.reset_token.zeroize();
-                    self.restore_session(suspended);
-                    self.emit_status(
-                        State::Failed {
-                            message: err.to_string(),
-                        },
-                        None,
-                    );
-                    return;
-                }
-            };
         let new_salt = new_creds.kdf.salt.clone();
         let device_id = DeviceId(ulid::Ulid::new());
         let mut reset_req = RecoveryReset {
-            reset_token: begun.reset_token,
+            reset_token: (*reset_token).clone(),
             new: new_creds,
             device_id: device_id.to_string(),
         };
         let res = client.recovery_reset(&reset_req);
         reset_req.reset_token.zeroize();
         reset_req.new.auth_key.zeroize();
-        match res {
-            Ok(session) => {
-                let token = match SessionToken::new(session.token) {
-                    Ok(t) => t,
-                    Err(err) => {
-                        self.restore_session(suspended);
-                        self.emit_status(
-                            State::Failed {
-                                message: err.to_string(),
-                            },
-                            None,
-                        );
-                        return;
-                    }
-                };
-                self.finish_enrollment(
-                    client,
-                    account_id,
-                    email,
-                    session.key_epoch,
-                    device_id,
-                    token,
-                    account_key,
-                    false,
-                    true,
-                );
-            }
-            Err(err) if err.reply_lost() => {
-                if landed(&client, &email, &new_salt) == Some(true) {
-                    self.handle_sign_in_with(
-                        client.server().clone(),
-                        email,
-                        new_password.expose(),
-                        false,
-                        None,
-                        true,
-                    );
-                } else {
-                    self.restore_session(suspended);
-                    self.emit_status(
-                        State::Failed {
-                            message: err.to_string(),
-                        },
-                        None,
-                    );
-                }
-            }
-            Err(err) => {
-                self.restore_session(suspended);
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
-            }
-        }
+        self.finish_reset_flow(
+            res,
+            suspended,
+            client,
+            account_id,
+            email,
+            device_id,
+            account_key,
+            new_password.expose(),
+            &new_salt,
+            false,
+        );
     }
 
     fn handle_reset_account(
@@ -1765,23 +1546,13 @@ impl Pusher {
         let email = email.trim().to_owned();
         let mut code = Zeroizing::new(code.trim().to_owned());
         if email.is_empty() || code.is_empty() || new_password.expose().is_empty() {
-            self.emit_status(
-                State::Failed {
-                    message: "Email, reset code, and new password are required.".to_owned(),
-                },
-                None,
-            );
+            self.emit_failed("Email, reset code, and new password are required.");
             return;
         }
         let client = match Client::new(server) {
             Ok(c) => c,
             Err(err) => {
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
+                self.emit_failed(err.to_string());
                 return;
             }
         };
@@ -1795,89 +1566,78 @@ impl Pusher {
         };
         let begin_res = client.reset_begin(&begin_req);
         begin_req.code.zeroize();
-        let mut begun = match begin_res {
+        let begun = match begin_res {
             Ok(b) => b,
             Err(err) => {
                 self.restore_session(suspended);
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
+                self.emit_failed(err.to_string());
                 return;
             }
         };
-        let account_id: AccountId = match begun.account_id.parse() {
-            Ok(id) => id,
+        let reset_token = Zeroizing::new(begun.reset_token);
+        let prepared: anyhow::Result<(AccountId, AccountKey, Credentials)> = (|| {
+            let account_id: AccountId = begun
+                .account_id
+                .parse()
+                .map_err(|err| anyhow::anyhow!("Invalid account id from server: {err}"))?;
+            let account_key = AccountKey::generate()?;
+            let creds = make_credentials(
+                new_password.expose(),
+                &account_key,
+                account_id,
+                begun.key_epoch,
+            )?;
+            Ok((account_id, account_key, creds))
+        })();
+        let (account_id, account_key, new_creds) = match prepared {
+            Ok(v) => v,
             Err(err) => {
-                begun.reset_token.zeroize();
                 self.restore_session(suspended);
-                self.emit_status(
-                    State::Failed {
-                        message: format!("Invalid account id from server: {err}"),
-                    },
-                    None,
-                );
+                self.emit_failed(err.to_string());
                 return;
             }
         };
-        let account_key = match AccountKey::generate() {
-            Ok(k) => k,
-            Err(err) => {
-                begun.reset_token.zeroize();
-                self.restore_session(suspended);
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
-                return;
-            }
-        };
-        let new_creds =
-            match make_credentials(new_password.expose(), &account_key, account_id, begun.key_epoch)
-            {
-                Ok(c) => c,
-                Err(err) => {
-                    begun.reset_token.zeroize();
-                    self.restore_session(suspended);
-                    self.emit_status(
-                        State::Failed {
-                            message: err.to_string(),
-                        },
-                        None,
-                    );
-                    return;
-                }
-            };
         let new_salt = new_creds.kdf.salt.clone();
         let device_id = DeviceId(ulid::Ulid::new());
         let mut reset_req = Reset {
-            reset_token: begun.reset_token,
+            reset_token: (*reset_token).clone(),
             new: new_creds,
             device_id: device_id.to_string(),
         };
         let res = client.wipe_reset(&reset_req);
         reset_req.reset_token.zeroize();
         reset_req.new.auth_key.zeroize();
+        self.finish_reset_flow(
+            res,
+            suspended,
+            client,
+            account_id,
+            email,
+            device_id,
+            account_key,
+            new_password.expose(),
+            &new_salt,
+            true,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_reset_flow(
+        &mut self,
+        res: Result<canopy_sync_wire::Session, ClientError>,
+        suspended: Option<SuspendedSession>,
+        client: Client,
+        account_id: AccountId,
+        email: String,
+        device_id: DeviceId,
+        account_key: AccountKey,
+        new_password: &str,
+        new_salt: &str,
+        all_rows: bool,
+    ) {
         match res {
-            Ok(session) => {
-                let token = match SessionToken::new(session.token) {
-                    Ok(t) => t,
-                    Err(err) => {
-                        self.restore_session(suspended);
-                        self.emit_status(
-                            State::Failed {
-                                message: err.to_string(),
-                            },
-                            None,
-                        );
-                        return;
-                    }
-                };
-                self.finish_enrollment(
+            Ok(session) => match SessionToken::new(session.token) {
+                Ok(token) => self.finish_enrollment(
                     client,
                     account_id,
                     email,
@@ -1885,38 +1645,27 @@ impl Pusher {
                     device_id,
                     token,
                     account_key,
+                    all_rows,
                     true,
+                ),
+                Err(err) => {
+                    self.restore_session(suspended);
+                    self.emit_failed(err.to_string());
+                }
+            },
+            Err(err) if err.reply_lost() && landed(&client, &email, new_salt) == Some(true) => {
+                self.handle_sign_in_with(
+                    client.server().clone(),
+                    email,
+                    new_password,
+                    all_rows,
+                    None,
                     true,
                 );
-            }
-            Err(err) if err.reply_lost() => {
-                if landed(&client, &email, &new_salt) == Some(true) {
-                    self.handle_sign_in_with(
-                        client.server().clone(),
-                        email,
-                        new_password.expose(),
-                        true,
-                        None,
-                        true,
-                    );
-                } else {
-                    self.restore_session(suspended);
-                    self.emit_status(
-                        State::Failed {
-                            message: err.to_string(),
-                        },
-                        None,
-                    );
-                }
             }
             Err(err) => {
                 self.restore_session(suspended);
-                self.emit_status(
-                    State::Failed {
-                        message: err.to_string(),
-                    },
-                    None,
-                );
+                self.emit_failed(err.to_string());
             }
         }
     }
@@ -2059,8 +1808,9 @@ impl Pusher {
         let device = session.blob.device_id;
         match session.client.sign_out(session.blob.session_token.expose()) {
             Ok(())
-            | Err(ClientError::Unauthorized(SessionLost::Revoked(_)) | ClientError::StaleEpoch(_)) =>
-            {
+            | Err(
+                ClientError::Unauthorized(SessionLost::Revoked(_)) | ClientError::StaleEpoch(_),
+            ) => {
                 self.emit(Event::Forgotten(device));
                 self.finish_sign_out();
             }
@@ -2944,6 +2694,18 @@ pub(super) fn parse_bound_to(bound_to: &str) -> Option<(url::Url, String)> {
     let _account = parts.next()?;
     let email = parts.next()?.to_owned();
     Some((server, email))
+}
+
+fn stretch_current_auth(
+    client: &Client,
+    email: &str,
+    password: &str,
+) -> Result<Zeroizing<String>, String> {
+    let kdf_wire = client.prelogin(email).map_err(|e| e.to_string())?;
+    let kdf = parse_kdf_info(&kdf_wire).map_err(|e| e.to_string())?;
+    let stretched = keys::stretch(password, &kdf).map_err(|e| e.to_string())?;
+    let (auth_key, _) = stretched.split();
+    Ok(auth_key.to_base64url())
 }
 
 fn make_credentials(
