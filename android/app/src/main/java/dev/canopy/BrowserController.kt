@@ -31,6 +31,7 @@ import uniffi.canopy_android.Islands
 import uniffi.canopy_android.LibraryQuery
 import uniffi.canopy_android.MapRoom
 import uniffi.canopy_android.MobileBrowser
+import uniffi.canopy_android.MobileVault
 import uniffi.canopy_android.Omnibox
 import uniffi.canopy_android.OmniboxPick
 import uniffi.canopy_android.OmniboxQuery
@@ -111,6 +112,7 @@ internal sealed interface PanelData {
 @MainThread
 internal class BrowserController(application: Application) {
     private sealed interface Message {
+        data class AttachVault(val vault: MobileVault) : Message
         data class Send(val attachment: Long, val input: BrowserInput) : Message
         data class SendGlobal(val input: BrowserInput) : Message
         data class Sync(val request: SyncRequest) : Message
@@ -149,6 +151,9 @@ internal class BrowserController(application: Application) {
     )
 
     val pictures = MapPictures(application, scope)
+    val passwords = PasswordsController(application, scope, worker) { vault ->
+        mailbox.send(Message.AttachVault(vault))
+    }
     val maps = currentMaps.asStateFlow()
     val frame = currentFrame.asStateFlow()
     val panel = currentPanel.asStateFlow()
@@ -186,6 +191,10 @@ internal class BrowserController(application: Application) {
             mailbox.receiveAll { message ->
                 try {
                     when (message) {
+                        is Message.AttachVault -> {
+                            withContext(worker) { store.attachVault(message.vault) }
+                            scheduleSyncPump()
+                        }
                         is Message.Send -> {
                             val owner = message.attachment
                             val update = withContext(worker) {
@@ -215,6 +224,9 @@ internal class BrowserController(application: Application) {
                             val pumped = withContext(worker) { store.syncPump() }
                             if (host != null) publish(pumped.update)
                             pumped.status?.let { currentSyncStatus.value = it }
+                            if (pumped.loginsChanged) {
+                                passwords.onSyncedLoginsChanged()
+                            }
                         }
                         is Message.ReadMaps -> {
                             val owner = message.attachment
@@ -281,7 +293,7 @@ internal class BrowserController(application: Application) {
                         is Message.ReadPanel -> message.attachment == attachment && message.generation == panelGeneration
                         is Message.ReadOmnibox -> message.attachment == attachment && omniboxTracker.shouldSurfaceError(message.generation)
                         is Message.SubmitOmnibox -> message.attachment == attachment
-                        is Message.SendGlobal, is Message.Sync, Message.SyncPump -> host != null
+                        is Message.AttachVault, is Message.SendGlobal, is Message.Sync, Message.SyncPump -> host != null
                     }
                     if (shouldSurface) {
                         currentError.value = error.message ?: "Canopy could not complete that action."
@@ -307,6 +319,7 @@ internal class BrowserController(application: Application) {
             fullscreen = fullscreen,
             port = activityPort,
             downloads = downloads,
+            logins = passwords,
             onChrome = { chrome ->
                 if (owner == attachment) currentEngine.value = chrome
             },
@@ -325,6 +338,7 @@ internal class BrowserController(application: Application) {
     fun setForeground(owner: Long, foreground: Boolean) {
         if (owner == attachment) {
             host?.setForeground(foreground)
+            passwords.setForeground(foreground)
             sync(SyncRequest.Foreground(foreground))
             if (!foreground) {
                 sync(SyncRequest.Background)

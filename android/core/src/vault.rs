@@ -693,6 +693,20 @@ impl MobileVault {
         self.sweep_at(Instant::now())
     }
 
+    pub fn refresh_surfaces(&self) -> Vec<SurfaceLoginState> {
+        let now = Instant::now();
+        let mut session = self.lock_session();
+        let mut changed = Vec::new();
+        for surface in session.surfaces.values_mut() {
+            let steps = surface.autofill.refresh();
+            if !steps.is_empty() {
+                surface.drive(&self.logins, steps, now);
+                changed.push(surface.state.clone());
+            }
+        }
+        changed
+    }
+
     pub fn drop_surface(&self, surface_id: u64) {
         let mut session = self.lock_session();
         session.surfaces.remove(&surface_id);
@@ -1195,5 +1209,43 @@ mod tests {
         let vault = open_vault(dir.path(), &secrets);
         let entries = vault.entries("".into()).unwrap();
         assert_eq!(vault.reveal_password(entries[0].id).unwrap(), "gold");
+    }
+
+    #[test]
+    fn refresh_surfaces_recomputes_offers_after_vault_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = MemorySecrets::new();
+        let vault = open_vault(dir.path(), &secrets);
+
+        let initial = vault.on_fields(
+            7,
+            "https://sync.example.test/login".into(),
+            true,
+            true,
+            true,
+        );
+        assert!(initial.usernames.is_empty());
+
+        let added = vault
+            .add(
+                "https://sync.example.test".into(),
+                "synced-user".into(),
+                "synced-secret".into(),
+            )
+            .unwrap();
+
+        let refreshed = vault.refresh_surfaces();
+        assert_eq!(refreshed.len(), 1);
+        assert_eq!(refreshed[0].surface_id, 7);
+        assert_eq!(refreshed[0].usernames, vec!["synced-user".to_owned()]);
+        let filled = vault.pick_login(7, refreshed[0].offer_id, 0).unwrap();
+        assert_eq!(filled.username, "synced-user");
+        assert_eq!(filled.password, "synced-secret");
+
+        vault.delete(added.id).unwrap();
+        let cleared = vault.refresh_surfaces();
+        assert_eq!(cleared.len(), 1);
+        assert_eq!(cleared[0].surface_id, 7);
+        assert!(cleared[0].usernames.is_empty());
     }
 }

@@ -50,8 +50,10 @@ import uniffi.canopy_android.Failure
 import uniffi.canopy_android.ImageOffer
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
+import uniffi.canopy_android.SurfaceLoginState
 import uniffi.canopy_android.SyncStatus
 import uniffi.canopy_android.ThemeMode
+import uniffi.canopy_android.VaultSaveDecision
 import uniffi.canopy_android.ViewAct
 
 internal fun activePageUrl(showing: Showing?): String {
@@ -74,6 +76,7 @@ internal fun PageMenuSheet(
     onFind: () -> Unit,
     onCopy: (String) -> Unit,
     onShare: (String) -> Unit,
+    onPasswords: () -> Unit,
     onSettings: () -> Unit,
 ) {
     val activeUrl = activePageUrl(showing)
@@ -168,6 +171,11 @@ internal fun PageMenuSheet(
                     dismiss()
                     onViewAct(ViewAct.DesktopSite(!showing.desktop))
                 },
+            )
+            PageMenuRow(
+                title = "Passwords",
+                enabled = true,
+                onClick = onPasswords,
             )
             PageMenuRow(
                 title = "Settings",
@@ -276,6 +284,7 @@ internal fun SettingsSheet(
     dismiss: () -> Unit,
     onTheme: (ThemeMode) -> Unit,
     onSync: () -> Unit,
+    onPasswords: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val choices = listOf(
@@ -341,6 +350,11 @@ internal fun SettingsSheet(
                     Text("›", style = MaterialTheme.typography.titleLarge, color = colors.onSurfaceVariant)
                 }
             }
+            PageMenuRow(
+                title = "Passwords",
+                enabled = true,
+                onClick = onPasswords,
+            )
         }
     }
 }
@@ -468,6 +482,9 @@ internal fun LoadErrorOverlay(
 internal fun PopupOverlayChrome(
     popup: PopupChrome,
     layer: FrameLayout,
+    loginState: SurfaceLoginState? = null,
+    onPickLogin: (Long, ULong, Int) -> Unit = { _, _, _ -> },
+    onAnswerSave: (Long, ULong, VaultSaveDecision) -> Unit = { _, _, _ -> },
     onClose: () -> Unit,
     onRetry: () -> Unit,
 ) {
@@ -538,6 +555,11 @@ internal fun PopupOverlayChrome(
                     )
                 }
             }
+            AutofillBar(
+                surfaceState = loginState,
+                onPickLogin = onPickLogin,
+                onAnswerSave = onAnswerSave,
+            )
         }
     }
 }
