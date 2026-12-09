@@ -34,7 +34,7 @@ use crate::{
     window_layout::{Rect, WindowLayout},
 };
 use anyhow::Result;
-pub use engine::{CookieApplyError, DownloadEvent};
+pub use engine::{CookieApplyError, DownloadEvent, SiteDataCategories, SiteDataScope};
 use engine::{EngineView, World};
 use gtk::prelude::*;
 pub use live::find::{
@@ -4105,6 +4105,17 @@ impl Pages {
         self.context
             .engine()
             .apply_cookie_batches(batches, Box::new(done));
+    }
+
+    pub fn clear_site_data(
+        &self,
+        categories: SiteDataCategories,
+        scope: SiteDataScope,
+        done: impl FnOnce(Result<()>) + 'static,
+    ) {
+        self.context
+            .engine()
+            .clear_site_data(categories, scope, Box::new(done));
     }
     // The per-branch PR calls the checkpoint lifecycle.
     #[cfg_attr(not(feature = "gui-smoke"), allow(dead_code))]

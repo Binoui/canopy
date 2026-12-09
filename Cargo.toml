@@ -403,3 +403,9 @@ name = "permissions_smoke"
 path = "tests/permissions_smoke.rs"
 harness = false
 required-features = ["gui-smoke"]
+
+[[test]]
+name = "site_data_smoke"
+path = "tests/site_data_smoke.rs"
+harness = false
+required-features = ["gui-smoke"]

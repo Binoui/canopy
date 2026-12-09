@@ -726,6 +726,7 @@ function closePopover(restoreFocus = true) {
   if (!S.popover) return;
   const { kind, anchor, title, parent } = S.popover;
   if (kind === 'sync') resetSyncPopoverState();
+  if (kind === 'clear-data') S.clearData = null;
   anchor.setAttribute('aria-expanded', 'false');
   S.popover = null;
   setTooltip(anchor, title);
@@ -958,6 +959,7 @@ function renderPopover() {
   popover.classList.toggle('mail', kind === 'mail');
   popover.classList.toggle('sync', kind === 'sync');
   popover.classList.toggle('permissions', kind === 'permissions');
+  popover.classList.toggle('clear-data', kind === 'clear-data');
   if (kind !== 'node') delete popover.dataset.nodeHtml;
   if (kind === 'node') {
     const v = visit(data);
@@ -1404,6 +1406,8 @@ function renderPopover() {
         else intent('revoke-origin-permissions', { origin });
       };
     }
+  } else if (kind === 'clear-data') {
+    renderClearDataPopover(popover, data);
   } else if (kind === 'settings') {
     const theme = S.frame?.theme ?? 'dark';
     const rest = S.layout?.column.rest ?? 'rail';
@@ -1411,6 +1415,7 @@ function renderPopover() {
     const blocking = S.frame?.blocking;
     const agentWrites = S.frame?.agentWrites;
     const site = pageShows() ? blocking?.site : null;
+    const siteOrigin = pageShows() ? S.frame?.siteOrigin : null;
     const onPage = !!(page && visit(page));
     const bookmarked = !!S.frame?.bookmark?.current;
     const canBookmark = !!S.frame?.bookmark?.canBookmark;
@@ -1431,6 +1436,7 @@ function renderPopover() {
       + (currentLoading() ? item('menu-stop', 'Stop loading', 'stop') : '')
       + `<div class="menu-row menu-zoom" data-key="zoom"><span class="grow">Page size</span><span class="zoom-steps">${zoomButton('menu-zoom-out', '−', 'Smaller', 'page-size-decrease')}${zoomButton('menu-zoom-reset', `${percent}%`, 'Reset page size', 'page-size-reset')}${zoomButton('menu-zoom-in', '+', 'Larger', 'page-size-increase')}</span></div>`
       + switchRow('site-blocking', site)
+      + `<button class="menu-row" role="menuitem" id="menu-clear-site-data" data-key="clear-site-data" aria-haspopup="dialog"${siteOrigin ? '' : ' disabled'}><span class="grow">Clear site data…</span>${siteOrigin ? `<span class="menu-detail">${esc(siteOrigin.host)}</span>` : ''}</button>`
       + '<div class="menu-separator" data-key="trees-separator"></div><div class="menu-heading" data-key="trees-title">Trees</div>'
       + item('menu-back', back ? `Back to ${back}` : 'Back', 'back', !!back)
       + item('menu-forward', forward ? `Forward to ${forward}` : 'Forward', 'forward', !!forward)
@@ -1447,6 +1453,7 @@ function renderPopover() {
       + `<button class="menu-row" role="menuitem" id="menu-passwords" data-key="passwords" aria-haspopup="dialog"${S.passwordSettings ? '' : ' disabled'}><span class="grow">Passwords</span><span class="menu-detail">${esc(S.passwordSettings?.active ?? 'Unavailable')}</span></button>`
       + `<button class="menu-row" role="menuitem" id="menu-permissions" data-key="permissions" aria-haspopup="dialog"><span class="grow">Site permissions</span><span class="menu-detail">${esc(permissionsSummary())}</span></button>`
       + (S.sync ? `<button class="menu-row" role="menuitem" id="menu-sync" data-key="sync" aria-haspopup="dialog"><span class="grow">Sync</span><span class="menu-detail">${esc(syncSummary(S.sync))}</span></button>` : '')
+      + '<button class="menu-row" role="menuitem" id="menu-clear-data" data-key="clear-data" aria-haspopup="dialog"><span class="grow">Clear browsing data…</span></button>'
       + captureRow()
       + switchRow('blocking', blocking)
       + switchRow('agent-writes', agentWrites)
@@ -1485,6 +1492,11 @@ function renderPopover() {
     if (site) act('site-blocking', () => intent('block-site', {
       on: !site.on, origin: site.origin, document: site.document,
     }));
+    act('menu-clear-site-data', () => {
+      if (!siteOrigin) return;
+      openClearDataPopover({ scope: 'site', origin: siteOrigin.origin, host: siteOrigin.host });
+    });
+    act('menu-clear-data', () => openClearDataPopover({ scope: 'all' }));
     for (const button of popover.querySelectorAll('[data-column-rest]')) {
       button.onclick = () => intent('set-column-rest', { rest: button.dataset.columnRest });
     }
@@ -1494,6 +1506,159 @@ function renderPopover() {
       intent('theme', { mode: button.dataset.mode });
       refreshPopover();
     });
+  }
+}
+
+function openClearDataPopover(target) {
+  S.clearData = {
+    scope: target.scope,
+    origin: target.origin ?? null,
+    host: target.host ?? null,
+    cookies: true,
+    cache: true,
+    storage: true,
+    confirming: false,
+    busy: false,
+    error: null,
+  };
+  closePopover(false);
+  openPopover('clear-data', $('settings-button'), target);
+}
+
+function clearDataSummary(state) {
+  const parts = [];
+  if (state.cookies) parts.push('cookies');
+  if (state.cache) parts.push('cache');
+  if (state.storage) parts.push('site storage');
+  if (parts.length <= 1) return parts[0] ?? '';
+  if (parts.length === 2) return `${parts[0]} and ${parts[1]}`;
+  return `${parts[0]}, ${parts[1]}, and ${parts[2]}`;
+}
+
+function cancelClearDataStep() {
+  if (!S.clearData) return false;
+  if (S.clearData.busy) return true;
+  if (S.clearData.confirming) {
+    S.clearData.confirming = false;
+    S.clearData.error = null;
+    refreshPopover();
+    $('clear-data-start')?.focus();
+    return true;
+  }
+  return false;
+}
+
+function renderClearDataPopover(popover, data) {
+  const state = S.clearData ??= {
+    scope: data?.scope ?? 'all',
+    origin: data?.origin ?? null,
+    host: data?.host ?? null,
+    cookies: true,
+    cache: true,
+    storage: true,
+    confirming: false,
+    busy: false,
+    error: null,
+  };
+  const isSite = state.scope === 'site';
+  const noneSelected = !state.cookies && !state.cache && !state.storage;
+  const heading = isSite ? 'Clear site data' : 'Clear browsing data';
+  const summary = clearDataSummary(state);
+  const checkRow = (id, key, label, detail) =>
+    `<label class="clear-data-option" for="${id}">`
+    + `<input type="checkbox" id="${id}"${state[key] ? ' checked' : ''}${state.busy ? ' disabled' : ''}>`
+    + `<span class="clear-data-text"><span class="clear-data-label">${esc(label)}</span>`
+    + `<span class="clear-data-detail">${esc(detail)}</span></span></label>`;
+
+  let html = '<div class="sync-subhead">'
+    + `<button class="sync-back" id="clear-data-back" aria-label="Back to Settings"${state.busy ? ' disabled' : ''}>← Back</button>`
+    + `<div class="menu-heading">${heading}</div></div>`
+    + (isSite && state.host
+      ? `<div class="menu-hint" id="clear-data-site-host">Only data for <strong>${esc(state.host)}</strong> will be removed.</div>`
+      : '<div class="menu-hint">Remove stored data for all sites. Open pages and trees stay open.</div>')
+    + (state.error ? `<div class="sync-error" id="clear-data-error" role="alert">${esc(state.error)}</div>` : '')
+    + '<div class="clear-data-list">'
+    + checkRow('clear-data-cookies', 'cookies', 'Cookies', 'Sign-ins and site preferences')
+    + checkRow('clear-data-cache', 'cache', 'Cache', 'Disk and memory cache')
+    + checkRow('clear-data-storage', 'storage', 'Site storage', 'Local storage and IndexedDB')
+    + '</div>';
+
+  if (state.confirming) {
+    const targetText = isSite && state.host ? `for ${state.host}` : 'for all sites';
+    html += '<div class="sync-confirm" id="clear-data-confirm" role="alert">'
+      + `<div>Clear ${esc(summary)} ${esc(targetText)}? This cannot be undone.</div>`
+      + '<div class="sync-actions">'
+      + `<button class="sync-secondary" id="clear-data-confirm-cancel"${state.busy ? ' disabled' : ''}>Cancel</button>`
+      + `<button class="sync-danger" id="clear-data-confirm-btn"${state.busy ? ' disabled' : ''}>${state.busy ? 'Clearing…' : isSite ? 'Clear site data' : 'Clear data'}</button>`
+      + '</div></div>';
+  } else {
+    html += '<div class="sync-actions">'
+      + `<button class="sync-secondary" id="clear-data-cancel"${state.busy ? ' disabled' : ''}>Cancel</button>`
+      + `<button class="sync-danger" id="clear-data-start"${noneSelected || state.busy ? ' disabled' : ''}>${isSite ? 'Clear site data…' : 'Clear data…'}</button>`
+      + '</div>';
+  }
+
+  popover.innerHTML = html;
+
+  const wireCheck = (id, key) => {
+    const input = $(id);
+    if (!input) return;
+    input.onchange = () => {
+      state[key] = input.checked;
+      state.error = null;
+      if (!state.cookies && !state.cache && !state.storage) state.confirming = false;
+      renderClearDataPopover(popover, data);
+      $(id)?.focus();
+    };
+  };
+  wireCheck('clear-data-cookies', 'cookies');
+  wireCheck('clear-data-cache', 'cache');
+  wireCheck('clear-data-storage', 'storage');
+
+  $('clear-data-back').onclick = () => {
+    if (state.busy) return;
+    S.clearData = null;
+    closePopover(false);
+    openPopover('settings', $('settings-button'));
+  };
+  const cancelBtn = $('clear-data-cancel');
+  if (cancelBtn) cancelBtn.onclick = () => { if (!state.busy) closePopover(); };
+  const startBtn = $('clear-data-start');
+  if (startBtn) {
+    startBtn.onclick = () => {
+      if (noneSelected || state.busy) return;
+      state.confirming = true;
+      state.error = null;
+      renderClearDataPopover(popover, data);
+      $('clear-data-confirm-btn')?.focus();
+    };
+  }
+  const confirmCancel = $('clear-data-confirm-cancel');
+  if (confirmCancel) {
+    confirmCancel.onclick = () => {
+      if (state.busy) return;
+      state.confirming = false;
+      state.error = null;
+      renderClearDataPopover(popover, data);
+      $('clear-data-start')?.focus();
+    };
+  }
+  const confirmBtn = $('clear-data-confirm-btn');
+  if (confirmBtn) {
+    confirmBtn.onclick = () => {
+      if (noneSelected || state.busy) return;
+      state.busy = true;
+      state.error = null;
+      renderClearDataPopover(popover, data);
+      const payload = {
+        scope: state.scope,
+        cookies: state.cookies,
+        cache: state.cache,
+        storage: state.storage,
+      };
+      if (isSite && state.origin) payload.origin = state.origin;
+      intent('clear-site-data', payload);
+    };
   }
 }
 
@@ -3482,6 +3647,17 @@ window.canopy = {
     if (['errors', 'settings'].includes(S.popover?.kind)) refreshPopover();
     if (S.popover?.kind === 'errors' && value.unread) post({ t: 'errors', action: 'read' });
   },
+  siteDataResult(result) {
+    if (!S.clearData) return;
+    S.clearData.busy = false;
+    if (result?.ok) {
+      S.clearData = null;
+      if (S.popover?.kind === 'clear-data') closePopover();
+    } else {
+      S.clearData.error = result?.message || 'Could not clear site data.';
+      if (S.popover?.kind === 'clear-data') renderClearDataPopover($('popover'), S.popover.data);
+    }
+  },
   queued({ id, from }) {
     queuedPulses.set(id, { from, at: performance.now() });
     flushQueuedPulses();
@@ -3616,6 +3792,7 @@ window.canopy = {
       case 'palette': closePalette(); break;
       case 'popover':
         if (S.popover?.kind === 'sync' && cancelSyncStep()) break;
+        if (S.popover?.kind === 'clear-data' && cancelClearDataStep()) break;
         closePopover();
         break;
       case 'overlay': closeOverlay(); break;

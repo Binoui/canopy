@@ -9,8 +9,9 @@ use crate::{
     browser::VisitId,
     chrome::{FaviconSource, Favicons},
     pages::engine::{
-        CookieApplyError, DownloadEvent, DownloadPage, DownloadSink, Engine, EngineView, Fetched,
-        LocalFuture, RuleStore, ViewConfig,
+        website_data_matches_origin, CookieApplyError, DownloadEvent, DownloadPage, DownloadSink,
+        Engine, EngineView, Fetched, LocalFuture, RuleStore, SiteDataCategories, SiteDataScope,
+        ViewConfig,
     },
 };
 use anyhow::{Context, Result};
@@ -289,6 +290,92 @@ impl WebKitEngine {
         }
         .advance();
     }
+
+    fn clear_site_data(
+        &self,
+        categories: SiteDataCategories,
+        scope: SiteDataScope,
+        done: Box<dyn FnOnce(Result<()>)>,
+    ) {
+        use webkit2gtk::{WebsiteDataManagerExt, WebsiteDataManagerExtManual, WebsiteDataTypes};
+
+        if categories.is_empty() {
+            done(Err(anyhow::anyhow!(
+                "Select at least one data category to clear."
+            )));
+            return;
+        }
+        let Some(manager) = self.native.website_data_manager() else {
+            done(Err(anyhow::anyhow!(
+                "The website data manager is unavailable."
+            )));
+            return;
+        };
+
+        let mut types = WebsiteDataTypes::empty();
+        if categories.cookies {
+            types |= WebsiteDataTypes::COOKIES;
+        }
+        if categories.cache {
+            types |= WebsiteDataTypes::MEMORY_CACHE | WebsiteDataTypes::DISK_CACHE;
+        }
+        if categories.storage {
+            types |= WebsiteDataTypes::LOCAL_STORAGE
+                | WebsiteDataTypes::SESSION_STORAGE
+                | WebsiteDataTypes::INDEXEDDB_DATABASES
+                | WebsiteDataTypes::WEBSQL_DATABASES
+                | WebsiteDataTypes::OFFLINE_APPLICATION_CACHE
+                | WebsiteDataTypes::SERVICE_WORKER_REGISTRATIONS
+                | WebsiteDataTypes::DOM_CACHE;
+        }
+
+        match scope {
+            SiteDataScope::All => {
+                let done = glib::thread_guard::ThreadGuard::new(done);
+                manager.clear(
+                    types,
+                    glib::TimeSpan::from_seconds(0),
+                    None::<&gio::Cancellable>,
+                    move |result| {
+                        (done.into_inner())(result.map_err(Into::into));
+                    },
+                );
+            }
+            SiteDataScope::Origin(origin) => {
+                let manager_for_remove = manager.clone();
+                manager.fetch(types, None::<&gio::Cancellable>, move |result| {
+                    let entries = match result {
+                        Ok(entries) => entries,
+                        Err(error) => {
+                            done(Err(error.into()));
+                            return;
+                        }
+                    };
+                    let matching: Vec<_> = entries
+                        .iter()
+                        .filter(|entry| {
+                            entry
+                                .name()
+                                .is_some_and(|name| website_data_matches_origin(&name, &origin))
+                        })
+                        .collect();
+                    if matching.is_empty() {
+                        done(Ok(()));
+                        return;
+                    }
+                    let done = glib::thread_guard::ThreadGuard::new(done);
+                    manager_for_remove.remove(
+                        types,
+                        &matching,
+                        None::<&gio::Cancellable>,
+                        move |result| {
+                            (done.into_inner())(result.map_err(Into::into));
+                        },
+                    );
+                });
+            }
+        }
+    }
 }
 
 struct CookieDrain {
@@ -561,6 +648,15 @@ impl Engine for WebKitEngine {
         done: Box<dyn FnOnce(std::result::Result<usize, CookieApplyError>)>,
     ) {
         WebKitEngine::apply_cookie_batches(self, batches, done);
+    }
+
+    fn clear_site_data(
+        &self,
+        categories: SiteDataCategories,
+        scope: SiteDataScope,
+        done: Box<dyn FnOnce(Result<()>)>,
+    ) {
+        WebKitEngine::clear_site_data(self, categories, scope, done);
     }
 
     fn fetch(

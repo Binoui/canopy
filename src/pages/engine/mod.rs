@@ -54,6 +54,14 @@ pub trait Engine {
         done: Box<dyn FnOnce(std::result::Result<usize, CookieApplyError>)>,
     );
 
+    /// Clears selected site data for `scope`. `done` runs once on the main thread.
+    fn clear_site_data(
+        &self,
+        categories: SiteDataCategories,
+        scope: SiteDataScope,
+        done: Box<dyn FnOnce(Result<()>)>,
+    );
+
     /// Fetches `url` outside any page with the profile's cookies, HttpOnly ones included, and
     /// without following redirects. `done` runs once, after this call returns.
     fn fetch(
@@ -755,6 +763,102 @@ pub struct Fetched {
     pub body: Vec<u8>,
 }
 
+/// Which categories of website data to clear.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SiteDataCategories {
+    pub cookies: bool,
+    pub cache: bool,
+    pub storage: bool,
+}
+
+impl SiteDataCategories {
+    pub const fn is_empty(self) -> bool {
+        !self.cookies && !self.cache && !self.storage
+    }
+
+    pub fn summary(self) -> String {
+        let mut parts = Vec::new();
+        if self.cookies {
+            parts.push("cookies");
+        }
+        if self.cache {
+            parts.push("cache");
+        }
+        if self.storage {
+            parts.push("site storage");
+        }
+        match parts.as_slice() {
+            [] => String::new(),
+            [one] => (*one).to_owned(),
+            [first, second] => format!("{first} and {second}"),
+            [first, second, third] => format!("{first}, {second}, and {third}"),
+            _ => parts.join(", "),
+        }
+    }
+}
+
+/// Whether site data clearing applies globally or to a single site origin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SiteDataScope {
+    All,
+    Origin(crate::address::WebOrigin),
+}
+
+impl SiteDataScope {
+    pub fn host_label(&self) -> Option<String> {
+        let Self::Origin(origin) = self else {
+            return None;
+        };
+        let url = Url::parse(origin.as_str()).ok()?;
+        let host = url.host_str()?;
+        Some(match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        })
+    }
+}
+
+fn normalize_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let host = if trimmed.contains("://") {
+        Url::parse(trimmed)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))?
+    } else if let Some((h, _)) = trimmed.split_once(':') {
+        if trimmed.matches(':').count() == 1 {
+            h.to_owned()
+        } else {
+            trimmed.to_owned()
+        }
+    } else {
+        trimmed.to_owned()
+    };
+    let clean = host
+        .trim_matches(|c| c == '[' || c == ']' || c == '.')
+        .to_ascii_lowercase();
+    (!clean.is_empty()).then_some(clean)
+}
+
+/// Returns whether a website-data entry named `entry_name` belongs to `origin`.
+/// WebKit groups some site data under the registrable domain, so a multi-label parent
+/// domain also matches subdomains of that domain.
+pub fn website_data_matches_origin(entry_name: &str, origin: &crate::address::WebOrigin) -> bool {
+    let (Some(entry), Some(host)) = (normalize_host(entry_name), normalize_host(origin.as_str()))
+    else {
+        return false;
+    };
+    if entry == host {
+        return true;
+    }
+    entry.contains('.')
+        && host.len() > entry.len()
+        && host.ends_with(&entry)
+        && host.as_bytes()[host.len() - entry.len() - 1] == b'.'
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -818,5 +922,107 @@ mod tests {
             );
         }
         assert_eq!(*log.borrow(), vec!["refuse"]);
+    }
+
+    #[test]
+    fn site_data_categories_empty_and_summary() {
+        let none = SiteDataCategories::default();
+        assert!(none.is_empty());
+        assert_eq!(none.summary(), "");
+
+        let cookies = SiteDataCategories {
+            cookies: true,
+            cache: false,
+            storage: false,
+        };
+        assert!(!cookies.is_empty());
+        assert_eq!(cookies.summary(), "cookies");
+
+        let pair = SiteDataCategories {
+            cookies: true,
+            cache: false,
+            storage: true,
+        };
+        assert_eq!(pair.summary(), "cookies and site storage");
+
+        let all = SiteDataCategories {
+            cookies: true,
+            cache: true,
+            storage: true,
+        };
+        assert_eq!(all.summary(), "cookies, cache, and site storage");
+    }
+
+    #[test]
+    fn site_data_scope_host_label() {
+        assert_eq!(SiteDataScope::All.host_label(), None);
+
+        let origin =
+            crate::address::WebOrigin::of(&Url::parse("https://example.com/a").unwrap()).unwrap();
+        assert_eq!(
+            SiteDataScope::Origin(origin).host_label(),
+            Some("example.com".to_owned())
+        );
+
+        let local =
+            crate::address::WebOrigin::of(&Url::parse("http://a.localhost:8080/x").unwrap())
+                .unwrap();
+        assert_eq!(
+            SiteDataScope::Origin(local).host_label(),
+            Some("a.localhost:8080".to_owned())
+        );
+    }
+
+    #[test]
+    fn website_data_origin_matching() {
+        let origin = |raw: &str| {
+            crate::address::WebOrigin::of(&Url::parse(raw).unwrap()).expect("valid web origin")
+        };
+
+        assert!(website_data_matches_origin(
+            "example.com",
+            &origin("https://example.com")
+        ));
+        assert!(website_data_matches_origin(
+            ".Example.COM.",
+            &origin("https://example.com:8443")
+        ));
+        assert!(website_data_matches_origin(
+            "example.com",
+            &origin("https://sub.example.com")
+        ));
+        assert!(website_data_matches_origin(
+            "a.localhost",
+            &origin("http://a.localhost:12345")
+        ));
+        assert!(website_data_matches_origin(
+            "127.0.0.1",
+            &origin("http://127.0.0.1:8080")
+        ));
+        assert!(website_data_matches_origin(
+            "::1",
+            &origin("http://[::1]:8080")
+        ));
+
+        assert!(!website_data_matches_origin(
+            "b.localhost",
+            &origin("http://a.localhost:12345")
+        ));
+        assert!(!website_data_matches_origin(
+            "localhost",
+            &origin("http://a.localhost:12345")
+        ));
+        assert!(!website_data_matches_origin(
+            "example.com",
+            &origin("https://badexample.com")
+        ));
+        assert!(!website_data_matches_origin(
+            "sub.example.com",
+            &origin("https://example.com")
+        ));
+        assert!(!website_data_matches_origin(
+            "",
+            &origin("https://example.com")
+        ));
     }
 }

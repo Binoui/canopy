@@ -525,7 +525,8 @@ mod tests {
         chrome::Favicons,
         pages::engine::{
             CookieApplyError, DownloadPage, DownloadSink, EngineView, Fetched, LocalFuture,
-            NotificationHandle, PermissionAnswer, RuleStore, ViewConfig,
+            NotificationHandle, PermissionAnswer, RuleStore, SiteDataCategories, SiteDataScope,
+            ViewConfig,
         },
     };
     use std::rc::Weak;
@@ -557,6 +558,14 @@ mod tests {
             &self,
             _: Vec<crate::cookies::Batch>,
             _: Box<dyn FnOnce(std::result::Result<usize, CookieApplyError>)>,
+        ) {
+            unreachable!()
+        }
+        fn clear_site_data(
+            &self,
+            _: SiteDataCategories,
+            _: SiteDataScope,
+            _: Box<dyn FnOnce(Result<()>)>,
         ) {
             unreachable!()
         }

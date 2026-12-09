@@ -176,8 +176,20 @@ pub(crate) fn frame(
         .into_iter()
         .map(|f| json!({ "name": f.name, "count": f.count }))
         .collect();
+    let current_site_origin = current
+        .and_then(|id| frame.forest.visit(id))
+        .and_then(|visit| crate::address::WebOrigin::of(&visit.url))
+        .map(|origin| {
+            let text = origin.as_str();
+            let host = text.split_once("://").map_or(text, |(_, host)| host);
+            json!({
+                "origin": text,
+                "host": host,
+            })
+        });
     json!({
         "current": current.map(|id| id.to_string()),
+        "siteOrigin": current_site_origin,
         "newTree": new_tree,
         "pageArea": page_area_value(&frame.page_area),
         "tabs": tabs,

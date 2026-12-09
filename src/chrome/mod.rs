@@ -241,6 +241,10 @@ pub enum ChromeIntent {
         document: crate::browser::Document,
         on: bool,
     },
+    ClearSiteData {
+        categories: crate::pages::SiteDataCategories,
+        scope: crate::pages::SiteDataScope,
+    },
     RememberSelection,
     /// Open a downloaded file with the app the desktop uses for it.
     OpenFile(i64),
@@ -1090,6 +1094,11 @@ impl HtmlChrome {
         } else {
             self.inner.call("toast", &[json!(kind), json!(text)]);
         }
+    }
+
+    pub fn site_data_result(&self, ok: bool, message: &str) {
+        self.inner
+            .call("siteDataResult", &[json!({ "ok": ok, "message": message })]);
     }
 
     pub fn show_trees_help(&self) {
@@ -2028,6 +2037,7 @@ impl Inner {
                     on: message["on"].as_bool()?,
                 }
             }
+            "clear-site-data" => parse_clear_site_data_intent(message)?,
             "capture" => ChromeIntent::SetCaptureEnabled(message["on"].as_bool()?),
             "agent-writes" => ChromeIntent::SetAgentWrites(message["on"].as_bool()?),
             "remember" => ChromeIntent::RememberSelection,
@@ -2266,6 +2276,28 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
         position: LogicalPosition::new(x, y).into(),
         size: LogicalSize::new(width.max(1.), height.max(1.)).into(),
     }
+}
+
+fn parse_clear_site_data_intent(message: &Value) -> Option<ChromeIntent> {
+    let categories = crate::pages::SiteDataCategories {
+        cookies: message["cookies"].as_bool()?,
+        cache: message["cache"].as_bool()?,
+        storage: message["storage"].as_bool()?,
+    };
+    if categories.is_empty() {
+        return None;
+    }
+    let scope = match message["scope"].as_str()? {
+        "all" => crate::pages::SiteDataScope::All,
+        "site" => {
+            let raw = message["origin"].as_str()?;
+            let url = Url::parse(raw).ok()?;
+            let origin = crate::address::WebOrigin::of(&url)?;
+            crate::pages::SiteDataScope::Origin(origin)
+        }
+        _ => return None,
+    };
+    Some(ChromeIntent::ClearSiteData { categories, scope })
 }
 
 fn parse_passwords_intent(message: &mut Value) -> Result<PasswordsIntent> {
@@ -3038,5 +3070,90 @@ mod forest_asset_tests {
         assert_eq!(pw_changed["state"]["reason"], "password_changed");
         assert_eq!(pw_changed["notice"]["kind"], "password_changed");
         assert_eq!(pw_changed["notice"]["dismissable"], true);
+    }
+
+    #[test]
+    fn parse_clear_site_data_intent_validates_scope_categories_and_origin() {
+        use crate::{
+            address::WebOrigin,
+            pages::{SiteDataCategories, SiteDataScope},
+        };
+
+        let all = parse_clear_site_data_intent(&json!({
+            "scope": "all",
+            "cookies": true,
+            "cache": true,
+            "storage": false,
+        }));
+        assert_eq!(
+            all,
+            Some(ChromeIntent::ClearSiteData {
+                categories: SiteDataCategories {
+                    cookies: true,
+                    cache: true,
+                    storage: false,
+                },
+                scope: SiteDataScope::All,
+            })
+        );
+
+        let site = parse_clear_site_data_intent(&json!({
+            "scope": "site",
+            "origin": "http://a.localhost:8080",
+            "cookies": true,
+            "cache": false,
+            "storage": true,
+        }));
+        assert_eq!(
+            site,
+            Some(ChromeIntent::ClearSiteData {
+                categories: SiteDataCategories {
+                    cookies: true,
+                    cache: false,
+                    storage: true,
+                },
+                scope: SiteDataScope::Origin(
+                    WebOrigin::of(&Url::parse("http://a.localhost:8080").unwrap()).unwrap()
+                ),
+            })
+        );
+
+        assert_eq!(
+            parse_clear_site_data_intent(&json!({
+                "scope": "all",
+                "cookies": false,
+                "cache": false,
+                "storage": false,
+            })),
+            None
+        );
+        assert_eq!(
+            parse_clear_site_data_intent(&json!({
+                "scope": "site",
+                "origin": "file:///etc/passwd",
+                "cookies": true,
+                "cache": false,
+                "storage": false,
+            })),
+            None
+        );
+        assert_eq!(
+            parse_clear_site_data_intent(&json!({
+                "scope": "site",
+                "cookies": true,
+                "cache": false,
+                "storage": false,
+            })),
+            None
+        );
+        assert_eq!(
+            parse_clear_site_data_intent(&json!({
+                "scope": "unknown",
+                "cookies": true,
+                "cache": true,
+                "storage": true,
+            })),
+            None
+        );
     }
 }
