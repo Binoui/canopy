@@ -13,9 +13,11 @@ use std::{
 use canopy::{browser::Browser, views};
 use url::Url;
 
+mod discovery;
 mod lifecycle;
 mod maps;
 
+pub use discovery::*;
 pub use lifecycle::*;
 
 uniffi::setup_scaffolding!();
@@ -220,6 +222,18 @@ pub enum BrowserInput {
     Address {
         text: String,
         scope: AddressScope,
+    },
+    Pick {
+        pick: OmniboxPick,
+    },
+    RemoveBookmark {
+        id: BookmarkId,
+    },
+    KeepSuggestion {
+        keep: SuggestionKeep,
+    },
+    DeclineSuggestion {
+        key: SuggestionKey,
     },
     Incoming {
         url: String,
@@ -601,6 +615,10 @@ impl BrowserInput {
                 text,
                 scope: scope.into(),
             },
+            Self::Pick { pick } => views::Input::Pick(pick.parse()?),
+            Self::RemoveBookmark { id } => views::Input::RemoveBookmark(id.parse()?),
+            Self::KeepSuggestion { keep } => views::Input::KeepSuggestion(keep.parse()?),
+            Self::DeclineSuggestion { key } => views::Input::DeclineSuggestion(key.parse()?),
             Self::Incoming { url } => {
                 let url = canopy::address::web_url(&url)
                     .map_err(|error| BrowserError::Input(error.to_string()))?;
@@ -913,6 +931,15 @@ impl From<AddressScope> for views::AddressScope {
         match scope {
             AddressScope::ThisTree => Self::ThisTree,
             AddressScope::NewTree => Self::NewTree,
+        }
+    }
+}
+
+impl From<views::AddressScope> for AddressScope {
+    fn from(scope: views::AddressScope) -> Self {
+        match scope {
+            views::AddressScope::ThisTree => Self::ThisTree,
+            views::AddressScope::NewTree => Self::NewTree,
         }
     }
 }
