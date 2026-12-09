@@ -17,10 +17,12 @@ mod discovery;
 mod lifecycle;
 mod maps;
 mod sync;
+mod vault;
 
 pub use discovery::*;
 pub use lifecycle::*;
 pub use sync::*;
+pub use vault::*;
 
 uniffi::setup_scaffolding!();
 
