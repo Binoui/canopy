@@ -138,6 +138,7 @@ fn main() -> Result<()> {
             capture_enabled: false,
             agent_writes: false,
             blocking: Default::default(),
+            permissions: Vec::new(),
             trees_help: true,
             theme: ThemeMode::Light,
             sync_devices: Default::default(),

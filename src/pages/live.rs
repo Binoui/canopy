@@ -24,7 +24,7 @@ pub(super) mod page_scale;
 mod popup;
 
 use crate::{
-    address::{same_resource, web_url},
+    address::{same_resource, web_url, WebOrigin},
     browser::{
         policy::{back_target, same_open_tree, BackEntry, BackFrom, BackTarget},
         CaptureKind, CapturePayload, Document, ForestScope, LoadTicket, Navigation,
@@ -34,9 +34,9 @@ use crate::{
     forest::ForestProjection,
     pages::engine::{
         EngineView, EntryId, Frames, History, HistoryItem, LoadEvent, LoadFailure, LoadFailureKind,
-        MessageHandler, NavigationType, NewWindow, Observer, PolicyDecision, PolicyDecisionType,
-        Request, Responder, ScriptDialog, ScriptDialogType, ScriptTime, UserScript, ViewConfig,
-        ViewEvent, World,
+        MessageHandler, NavigationType, NewWindow, Observer, PermissionRequest, PolicyDecision,
+        PolicyDecisionType, Request, Responder, ScriptDialog, ScriptDialogType, ScriptTime,
+        UserScript, ViewConfig, ViewEvent, WebNotification, World,
     },
 };
 
@@ -391,6 +391,8 @@ impl LivePage {
 
     pub(super) fn cancel_foreground(&self) {
         self.answer_form_return(false);
+        let view_id = self.state.navigation.borrow().view_id();
+        self.state.owner().clear_permissions_for_view(view_id);
         let state = &self.state;
         state.cancel_loading();
         state.end_response();
@@ -700,14 +702,51 @@ impl LivePage {
             }
         };
         let on_permission_request = {
-            let weak = state.pages.clone();
-            move |view: &gtk::Widget, request: &dyn Responder| {
-                if !is_selected(&weak, view) {
+            let weak = Rc::downgrade(&state);
+            move |view: &gtk::Widget, request: PermissionRequest| {
+                let Some(state) = Pages::enter_native(&weak) else {
                     request.refuse();
-                    true
-                } else {
-                    false
+                    return true;
+                };
+                if state.retired.get() || state.is_background() || !is_selected(&state.pages, view)
+                {
+                    request.refuse();
+                    return true;
                 }
+                let uri = request
+                    .origin_uri()
+                    .map(str::to_owned)
+                    .or_else(|| state.native.uri());
+                let Some(origin) = uri.as_deref().and_then(WebOrigin::parse) else {
+                    request.refuse();
+                    return true;
+                };
+                let view_id = state.navigation.borrow().view_id();
+                state
+                    .owner()
+                    .handle_permission_request(view_id, origin, request);
+                true
+            }
+        };
+        let on_show_notification = {
+            let weak = Rc::downgrade(&state);
+            move |notification: WebNotification| {
+                let Some(state) = Pages::enter_native(&weak) else {
+                    notification.close();
+                    return true;
+                };
+                if state.retired.get() || state.is_background() {
+                    notification.close();
+                    return true;
+                }
+                let fallback_uri = state.native.uri();
+                let view_id = state.navigation.borrow().view_id();
+                state.owner().handle_web_notification(
+                    view_id,
+                    notification,
+                    fallback_uri.as_deref(),
+                );
+                true
             }
         };
         let on_file_chooser = {
@@ -756,6 +795,7 @@ impl LivePage {
                     state.answer_form_return(false);
                     let owner = state.owner();
                     let view = state.navigation.borrow().view_id();
+                    owner.clear_permissions_for_view(view);
                     if state.is_background() {
                         state.emit(PageEvent::Error(String::new()));
                         return;
@@ -806,6 +846,8 @@ impl LivePage {
                 let url = state.native.uri().and_then(|uri| web_url(&uri).ok());
                 match event {
                     LoadEvent::Started => {
+                        let view_id = state.navigation.borrow().view_id();
+                        state.owner().clear_pending_permissions_for_view(view_id);
                         if matches!(*state.issue.borrow(), Issue::Cancelling(_)) {
                             return;
                         }
@@ -852,6 +894,8 @@ impl LivePage {
                         }
                     }
                     LoadEvent::Committed => {
+                        let view_id = state.navigation.borrow().view_id();
+                        state.owner().clear_permissions_for_view(view_id);
                         *state.history_cursor.borrow_mut() = state.native.history().current_id();
                         let existing = state
                             .history
@@ -1292,9 +1336,7 @@ impl LivePage {
                         false
                     }
                     ViewEvent::ScriptDialog(dialog) => on_script_dialog(&view, &*dialog),
-                    ViewEvent::PermissionRequest(request) => {
-                        on_permission_request(&view, &*request)
-                    }
+                    ViewEvent::PermissionRequest(request) => on_permission_request(&view, request),
                     ViewEvent::FileChooser(request) => on_file_chooser(&view, &*request),
                     ViewEvent::Print => on_print(&view),
                     ViewEvent::EnterFullscreen => on_enter_fullscreen(&view),
@@ -1308,9 +1350,8 @@ impl LivePage {
                         on_create(&view, &*request);
                         false
                     }
-                    ViewEvent::Close
-                    | ViewEvent::ReadyToShow { .. }
-                    | ViewEvent::ShowNotification => false,
+                    ViewEvent::ShowNotification(notification) => on_show_notification(notification),
+                    ViewEvent::Close | ViewEvent::ReadyToShow { .. } => false,
                     ViewEvent::FoundText(count) => {
                         find::found_text(&weak, count);
                         false
@@ -1358,7 +1399,9 @@ impl LivePage {
 
     fn detach(&self) {
         self.state.cancel_loading();
-        if self.state.pages.upgrade().is_some() {
+        if let Some(owner) = self.state.pages.upgrade() {
+            let view_id = self.state.navigation.borrow().view_id();
+            owner.clear_permissions_for_view(view_id);
             self.answer_form_return(false);
         } else if let Some(decision) = self.state.form_return.borrow_mut().take() {
             decision.1.ignore();

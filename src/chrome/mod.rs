@@ -93,6 +93,7 @@ pub struct ChromeFrame {
     /// Settings → Let agents change trees.
     pub agent_writes: bool,
     pub blocking: crate::pages::BlockingView,
+    pub permissions: Vec<crate::permissions::SitePermissions>,
     pub trees_help: bool,
     pub theme: ThemeMode,
     pub declined: std::collections::HashSet<crate::suggest::SuggestionKey>,
@@ -152,6 +153,16 @@ pub enum ChromeIntent {
         question: u64,
         proceed: bool,
     },
+    AnswerPermission {
+        id: u64,
+        decision: crate::permissions::PermissionDecision,
+        remember: bool,
+    },
+    RevokePermission {
+        origin: crate::address::WebOrigin,
+        kind: crate::permissions::PermissionKind,
+    },
+    RevokeOriginPermissions(crate::address::WebOrigin),
     Stop,
     SelectTree(TreeId),
     SelectTab(TreeId),
@@ -801,6 +812,19 @@ impl HtmlChrome {
         if open.is_some() {
             let _ = self.inner.view.focus();
         }
+    }
+
+    pub fn permission_prompt(&self, prompt: Option<&crate::permissions::PermissionPrompt>) {
+        let value = prompt.map_or(Value::Null, |prompt| {
+            json!({
+                "id": prompt.id,
+                "origin": prompt.origin.as_str(),
+                "site": crate::permissions::display_origin(&prompt.origin),
+                "kind": prompt.kind.as_str(),
+                "action": prompt.kind.prompt_action(),
+            })
+        });
+        self.inner.call("permissionPrompt", &[value]);
     }
 
     pub(crate) fn start_open(&self) -> bool {
@@ -2037,6 +2061,20 @@ impl Inner {
             "keep-suggestion" => start::keep(&self.chip(message)?)?,
             "decline-suggestion" => ChromeIntent::Decline(self.chip(message)?.key()),
             "find" => find::intent(message)?,
+            "answer-permission" => ChromeIntent::AnswerPermission {
+                id: message["id"].as_u64()?,
+                decision: crate::permissions::PermissionDecision::parse(
+                    message["decision"].as_str()?,
+                )?,
+                remember: message["remember"].as_bool().unwrap_or(false),
+            },
+            "revoke-permission" => ChromeIntent::RevokePermission {
+                origin: crate::address::WebOrigin::parse(message["origin"].as_str()?)?,
+                kind: crate::permissions::PermissionKind::parse(message["permission"].as_str()?)?,
+            },
+            "revoke-origin-permissions" => ChromeIntent::RevokeOriginPermissions(
+                crate::address::WebOrigin::parse(message["origin"].as_str()?)?,
+            ),
             _ => return None,
         })
     }

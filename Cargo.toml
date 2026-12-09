@@ -397,3 +397,9 @@ name = "external_uri_smoke"
 path = "tests/external_uri_smoke.rs"
 harness = false
 required-features = ["gui-smoke"]
+
+[[test]]
+name = "permissions_smoke"
+path = "tests/permissions_smoke.rs"
+harness = false
+required-features = ["gui-smoke"]

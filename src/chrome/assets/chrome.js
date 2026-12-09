@@ -22,12 +22,13 @@ const ICONS = {
   key: '<circle cx="7.5" cy="15.5" r="5.5" stroke-width="1.7"/><path d="M21 2l-9.6 9.6M15.5 7.5l3 3L22 7l-3-3" stroke-width="1.7"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" stroke-width="1.7"/>',
   settings: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" stroke-width="1.6"/><circle cx="12" cy="12" r="3" stroke-width="1.6"/>',
+  shield: '<path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z" stroke-width="1.7"/>',
 };
 
 const $ = (id) => document.getElementById(id);
 const post = (message) => window.ipc.postMessage(JSON.stringify(message));
 /// The old GTK buttons did not take focus from the page.
-const NAVIGATES = new Set(['reload', 'back', 'forward', 'stop', 'restore', 'restore-tab-row', 'settle-current', 'open-suggestion', 'open-bookmark', 'open-mail', 'open-inbox', 'open-citation', 'open-saved', 'branch-queued', 'fill-login', 'save-login']);
+const NAVIGATES = new Set(['reload', 'back', 'forward', 'stop', 'restore', 'restore-tab-row', 'settle-current', 'open-suggestion', 'open-bookmark', 'open-mail', 'open-inbox', 'open-citation', 'open-saved', 'branch-queued', 'fill-login', 'save-login', 'answer-permission']);
 const intent = (kind, extra = {}, { keepFocus = false } = {}) => {
   post({ t: 'intent', kind, ...extra });
   if (!keepFocus && NAVIGATES.has(kind) && S.surface === 'reading' && !veiled()) post({ t: 'focus', target: 'page' });
@@ -64,6 +65,7 @@ const S = {
   surface: 'reading',
   overlay: null,
   formReturn: false,
+  permissionPrompt: null,
   layer: 'none',
   popover: null,
   switcher: null,
@@ -176,7 +178,8 @@ function syncLayer() {
   const escape = S.formReturn ? 'formReturn' : S.keyboard?.editor ? 'shortcuts'
     : S.passwords.open ? 'passwords'
     : S.reader ? 'reader' : S.palette ? 'palette' : S.popover ? 'popover'
-    : S.overlay ? 'overlay' : preview ? 'tabPreview' : S.surface !== 'reading' && current() ? 'start' : null;
+    : S.overlay ? 'overlay' : S.permissionPrompt ? 'permissionPrompt'
+    : preview ? 'tabPreview' : S.surface !== 'reading' && current() ? 'start' : null;
   const toast = $('toast');
   if (!toast.hidden && toast.dataset.waiting && laterVisible(toast.dataset.waiting)) toast.hidden = true;
   const pageInteractive = !S.keyboard?.editor && !S.passwords.open && !S.formReturn && !S.palette && !S.reader && !S.overlay && !S.switcher && S.surface === 'reading' && !veiled();
@@ -197,6 +200,7 @@ function syncLayer() {
       paintBottom = Math.max(paintBottom, rect[1] + rect[3] + 52);
     }
     if (!$('popover').hidden) add($('popover'), 30);
+    if (!$('permission-prompt').hidden) add($('permission-prompt'), 28);
     if (!toast.hidden) {
       for (const button of toast.querySelectorAll('button')) add(button);
       paintBottom = Math.max(paintBottom, toast.getBoundingClientRect().bottom + 24);
@@ -947,12 +951,13 @@ function refreshPopover() {
 function renderPopover() {
   const popover = $('popover');
   const { kind, data } = S.popover;
-  if (['errors', 'settings', 'tree'].includes(kind) && popover.dataset.kind !== kind) popover.replaceChildren();
+  if (['errors', 'settings', 'tree', 'permissions'].includes(kind) && popover.dataset.kind !== kind) popover.replaceChildren();
   popover.dataset.kind = kind;
   popover.setAttribute('role', ['node', 'tree', 'bookmark', 'move-tree'].includes(kind) ? 'menu' : 'dialog');
-  popover.setAttribute('aria-label', kind === 'node' ? 'Page actions' : kind === 'tree' ? 'Tree actions' : kind === 'memory' ? 'Saved text' : kind === 'errors' ? 'Recent errors' : kind.replaceAll('-', ' '));
+  popover.setAttribute('aria-label', kind === 'node' ? 'Page actions' : kind === 'tree' ? 'Tree actions' : kind === 'memory' ? 'Saved text' : kind === 'errors' ? 'Recent errors' : kind === 'permissions' ? 'Site permissions' : kind.replaceAll('-', ' '));
   popover.classList.toggle('mail', kind === 'mail');
   popover.classList.toggle('sync', kind === 'sync');
+  popover.classList.toggle('permissions', kind === 'permissions');
   if (kind !== 'node') delete popover.dataset.nodeHtml;
   if (kind === 'node') {
     const v = visit(data);
@@ -1368,6 +1373,37 @@ function renderPopover() {
     $('password-bitwarden').onclick = () => intent('password-bitwarden');
   } else if (kind === 'sync') {
     renderSyncPopover(popover);
+  } else if (kind === 'permissions') {
+    const sites = S.frame?.permissions ?? [];
+    popover.innerHTML = '<div class="sync-subhead">'
+      + '<button class="sync-back" id="permissions-back">← Settings</button>'
+      + '<div class="menu-heading">Site permissions</div>'
+      + '</div>'
+      + (sites.length
+        ? sites.map((site) =>
+          `<div class="permissions-site" data-origin="${esc(site.origin)}">`
+          + `<div class="permissions-site-head"><span class="permissions-origin" title="${esc(site.origin)}">${esc(site.site)}</span>`
+          + `<button class="sync-row-action danger" data-revoke-origin="${esc(site.origin)}" aria-label="Clear all permissions for ${esc(site.site)}">Clear</button></div>`
+          + site.items.map((item) =>
+            `<div class="permissions-item" data-permission-kind="${esc(item.kind)}">`
+            + `<span class="permissions-label">${esc(item.label)}</span>`
+            + `<span class="permissions-badge ${esc(item.decision)}">${esc(item.decisionLabel)}</span>`
+            + `<button class="sync-row-action" data-revoke-origin="${esc(site.origin)}" data-revoke-kind="${esc(item.kind)}" aria-label="Remove ${esc(item.label)} for ${esc(site.site)}">Remove</button>`
+            + '</div>').join('')
+          + '</div>').join('')
+        : '<div class="menu-hint" id="permissions-empty">No saved site permissions</div>');
+    $('permissions-back').onclick = () => {
+      closePopover(false);
+      openPopover('settings', $('settings-button'));
+    };
+    for (const button of popover.querySelectorAll('[data-revoke-origin]')) {
+      button.onclick = () => {
+        const origin = button.dataset.revokeOrigin;
+        const permission = button.dataset.revokeKind;
+        if (permission) intent('revoke-permission', { origin, permission });
+        else intent('revoke-origin-permissions', { origin });
+      };
+    }
   } else if (kind === 'settings') {
     const theme = S.frame?.theme ?? 'dark';
     const rest = S.layout?.column.rest ?? 'rail';
@@ -1409,6 +1445,7 @@ function renderPopover() {
       + '</div></div><div class="menu-separator" data-key="capture-separator"></div>'
       + '<button class="menu-row" role="menuitem" id="menu-shortcuts" data-key="shortcuts" aria-haspopup="dialog"><span class="grow">Keyboard shortcuts</span></button>'
       + `<button class="menu-row" role="menuitem" id="menu-passwords" data-key="passwords" aria-haspopup="dialog"${S.passwordSettings ? '' : ' disabled'}><span class="grow">Passwords</span><span class="menu-detail">${esc(S.passwordSettings?.active ?? 'Unavailable')}</span></button>`
+      + `<button class="menu-row" role="menuitem" id="menu-permissions" data-key="permissions" aria-haspopup="dialog"><span class="grow">Site permissions</span><span class="menu-detail">${esc(permissionsSummary())}</span></button>`
       + (S.sync ? `<button class="menu-row" role="menuitem" id="menu-sync" data-key="sync" aria-haspopup="dialog"><span class="grow">Sync</span><span class="menu-detail">${esc(syncSummary(S.sync))}</span></button>` : '')
       + captureRow()
       + switchRow('blocking', blocking)
@@ -1419,6 +1456,10 @@ function renderPopover() {
     const act = (id, fn) => { $(id).onclick = fn; };
     act('menu-shortcuts', () => shortcutEditorAct('open'));
     act('menu-passwords', () => openPopover('passwords', $('menu-passwords')));
+    act('menu-permissions', () => {
+      closePopover(false);
+      openPopover('permissions', $('settings-button'));
+    });
     if (S.sync) act('menu-sync', () => {
       closePopover(false);
       openPopover('sync', $('settings-button'));
@@ -3557,6 +3598,12 @@ window.canopy = {
     syncLayer();
     if (open) $('form-return-cancel').focus();
   },
+  permissionPrompt(prompt) {
+    const previousId = S.permissionPrompt?.id ?? null;
+    S.permissionPrompt = prompt ?? null;
+    renderPermissionPrompt(prompt && prompt.id !== previousId);
+    syncLayer();
+  },
   escape(surface) {
     switch (surface) {
       case 'formReturn': answerFormReturn(false); break;
@@ -3572,6 +3619,7 @@ window.canopy = {
         closePopover();
         break;
       case 'overlay': closeOverlay(); break;
+      case 'permissionPrompt': answerPermission('deny', false); break;
       case 'tabPreview': tabPreview.close(true); break;
       case 'start':
         // Leaving a new tree that is still loading gives it up.
@@ -3656,6 +3704,7 @@ window.canopy = {
       veil: !$('veil').hidden, pageArea: S.frame?.pageArea ?? null,
       pageScale: S.pageScale,
       reader: !!S.reader, popover: S.popover?.kind ?? null, logins: loginNames(), save: S.save, locked: S.locked,
+      permissionPrompt: S.permissionPrompt, permissions: S.frame?.permissions ?? [],
       dark: document.documentElement.classList.contains('dark'),
       motion: motion.busy(sampleMotion),
       nodes: [...$('strip-track').querySelectorAll('[data-strip-tab]')].map(el => el.dataset.id), rows: S.palette?.rows ?? [],
@@ -4233,6 +4282,36 @@ new ResizeObserver(() => fitTabs()).observe($('tabs'));
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
 document.addEventListener('DOMContentLoaded', () => post({ t: 'ready' }));
+
+function permissionsSummary() {
+  const count = S.frame?.permissions?.length ?? 0;
+  return count === 0 ? '' : count === 1 ? '1 site' : `${count} sites`;
+}
+
+function renderPermissionPrompt(resetRemember = false) {
+  const banner = $('permission-prompt');
+  const prompt = S.permissionPrompt;
+  if (!prompt) {
+    banner.hidden = true;
+    return;
+  }
+  banner.querySelector('.permission-prompt-icon').innerHTML = icon('shield');
+  $('permission-prompt-text').innerHTML = `<strong>${esc(prompt.site)}</strong> wants to ${esc(prompt.action)}`;
+  if (resetRemember) $('permission-remember').checked = true;
+  banner.hidden = false;
+}
+
+function answerPermission(decision, remember = $('permission-remember').checked) {
+  const prompt = S.permissionPrompt;
+  if (!prompt) return;
+  S.permissionPrompt = null;
+  renderPermissionPrompt();
+  syncLayer();
+  intent('answer-permission', { id: prompt.id, decision, remember });
+}
+
+$('permission-allow').addEventListener('click', () => answerPermission('allow'));
+$('permission-block').addEventListener('click', () => answerPermission('deny'));
 
 function answerFormReturn(proceed, focusPage = true) {
   if (!S.formReturn) return;

@@ -76,6 +76,7 @@ impl WebKitView {
         settings.set_enable_webgl(config.media);
         settings.set_enable_webaudio(config.media);
         settings.set_enable_media(config.media_elements);
+        settings.set_enable_media_stream(config.media);
         settings.set_enable_back_forward_navigation_gestures(false);
         settings.set_enable_page_cache(config.page_cache);
         settings.set_user_agent(None);
