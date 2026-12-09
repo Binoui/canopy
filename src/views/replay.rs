@@ -139,6 +139,7 @@ impl Phone {
                 EngineEffect::ForgetPages(_) => {}
                 EngineEffect::Stop(_) => {}
                 EngineEffect::Configure { .. } => {}
+                EngineEffect::Capture { .. } => {}
             }
         }
         if let Some(frame) = &update.frame {
@@ -1503,7 +1504,17 @@ fn resume_after_a_restart_shows_the_same_page() {
     phone.start(view, CUTTING);
     phone.history_push(view, CUTTING);
     let update = phone.finish(view, CUTTING);
-    assert_eq!(update.engine, [EngineEffect::ScrollTo { view, y: 640 }]);
+    assert_eq!(
+        update.engine.first(),
+        Some(&EngineEffect::ScrollTo { view, y: 640 })
+    );
+    assert!(update.engine.iter().any(|effect| matches!(
+        effect,
+        EngineEffect::Capture {
+            ticket,
+            kind: CaptureKind::Page,
+        } if ticket.expected_url == url(CUTTING)
+    )));
 
     assert_eq!(
         phone.rows(),
@@ -2660,6 +2671,7 @@ mod blocking;
 mod discovery;
 mod lifecycle;
 mod listener;
+mod memory;
 mod phase2;
 mod round2;
 mod sync;

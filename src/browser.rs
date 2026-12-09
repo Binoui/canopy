@@ -841,41 +841,46 @@ impl Browser {
         Ok(visits)
     }
 
+    pub fn search_captures(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        let query = query.trim();
+        if query.is_empty() || limit == 0 || !query.chars().any(char::is_alphanumeric) {
+            return Ok(Vec::new());
+        }
+        let phrase = query
+            .strip_prefix('"')
+            .and_then(|q| q.strip_suffix('"'))
+            .unwrap_or(query);
+        let literal = format!("\"{}\"", phrase.replace('"', "\"\""));
+        let mut statement = self.connection.prepare(
+            "SELECT c.visit_id, c.id, c.title, snippet(captures_fts, 1, '', '', '…', 28),
+                c.captured_at, c.source_page_url, c.source_citation_url,
+                c.source_link_text, c.source_excerpt
+             FROM captures_fts JOIN captures c ON c.id=captures_fts.rowid
+             WHERE captures_fts MATCH ?1 ORDER BY bm25(captures_fts), c.id DESC LIMIT ?2",
+        )?;
+        let mut rows = statement.query(params![literal, limit as i64])?;
+        let mut hits = Vec::new();
+        while let Some(row) = rows.next()? {
+            hits.push(SearchHit {
+                visit: row.get::<_, String>(0)?.parse()?,
+                capture_id: Some(row.get(1)?),
+                title: row.get(2)?,
+                excerpt: row.get(3)?,
+                captured_at: Some(row.get(4)?),
+                source: source_from_row(row, 5)?,
+                state: VisitState::Opened,
+            });
+        }
+        Ok(hits)
+    }
+
     pub fn search(&self, query: &str) -> Result<Vec<SearchHit>> {
         let query = query.trim();
         if query.is_empty() {
             return Ok(Vec::new());
         }
-        let mut hits = Vec::new();
-        let mut captured_visits = HashSet::new();
-        if query.chars().any(char::is_alphanumeric) {
-            let phrase = query
-                .strip_prefix('"')
-                .and_then(|q| q.strip_suffix('"'))
-                .unwrap_or(query);
-            let literal = format!("\"{}\"", phrase.replace('"', "\"\""));
-            let mut statement = self.connection.prepare(
-                "SELECT c.visit_id, c.id, c.title, snippet(captures_fts, 1, '', '', '…', 28),
-                    c.captured_at, c.source_page_url, c.source_citation_url,
-                    c.source_link_text, c.source_excerpt
-                 FROM captures_fts JOIN captures c ON c.id=captures_fts.rowid
-                 WHERE captures_fts MATCH ?1 ORDER BY bm25(captures_fts), c.id DESC LIMIT 100",
-            )?;
-            let mut rows = statement.query([literal])?;
-            while let Some(row) = rows.next()? {
-                let visit = row.get::<_, String>(0)?.parse()?;
-                captured_visits.insert(visit);
-                hits.push(SearchHit {
-                    visit,
-                    capture_id: Some(row.get(1)?),
-                    title: row.get(2)?,
-                    excerpt: row.get(3)?,
-                    captured_at: Some(row.get(4)?),
-                    source: source_from_row(row, 5)?,
-                    state: VisitState::Opened,
-                });
-            }
-        }
+        let mut hits = self.search_captures(query, 100)?;
+        let captured_visits: HashSet<VisitId> = hits.iter().map(|hit| hit.visit).collect();
         for visit in self.matching_visits(query, 100)? {
             if captured_visits.contains(&visit.id) {
                 continue;
@@ -1504,13 +1509,18 @@ impl Browser {
         Ok(Some(self.connection.last_insert_rowid()))
     }
 
-    pub fn capture(&self, id: i64) -> Result<Capture> {
+    pub(crate) fn capture_optional(&self, id: i64) -> Result<Option<Capture>> {
         let mut statement = self.connection.prepare(
             "SELECT id,visit_id,document_url,citation_url,title,body,captured_at,kind,
                 source_page_url,source_citation_url,source_link_text,source_excerpt FROM captures WHERE id=?1",
         )?;
         let mut rows = statement.query([id])?;
-        capture_from_row(rows.next()?.context("This saved text no longer exists.")?)
+        rows.next()?.map(capture_from_row).transpose()
+    }
+
+    pub fn capture(&self, id: i64) -> Result<Capture> {
+        self.capture_optional(id)?
+            .context("This saved text no longer exists.")
     }
 
     /// The saved text to read a page from: its newest page text, else its newest selection.

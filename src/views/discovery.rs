@@ -21,6 +21,7 @@ use crate::{
 use super::{
     library::saved_when,
     lifecycle::{self, TreeAct},
+    memory::{capture_when, CaptureId},
     sync::{device_map, device_name, elsewhere_groups, ElsewhereGroup},
     tree_badge,
     view::PathContinuation,
@@ -37,6 +38,7 @@ pub enum OmniboxPick {
     Bookmark(BookmarkId),
     Tree(TreeId),
     Path { first: Url, second: Url },
+    SavedText { page: VisitId, capture: CaptureId },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -45,6 +47,7 @@ pub enum OmniboxIcon {
     Path { first: String, second: String },
     Web,
     Search,
+    Saved,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -60,6 +63,7 @@ pub enum OmniboxGroup {
     Web,
     Bookmarks,
     Forest,
+    SavedText,
     Elsewhere,
 }
 
@@ -71,6 +75,7 @@ impl OmniboxGroup {
             Self::Web => "On the web",
             Self::Bookmarks => "Bookmarks",
             Self::Forest => "In your forest",
+            Self::SavedText => "Saved text",
             Self::Elsewhere => "Elsewhere",
         }
     }
@@ -205,6 +210,14 @@ impl Views {
             .map(|b| bookmark_omnibox_row(b))
             .collect();
 
+        let today = Civil::at(now_ms, &self.zone);
+        let saved_rows: Vec<OmniboxRow> = self
+            .browser
+            .search_captures(trimmed, GROUP_LIMIT)?
+            .into_iter()
+            .filter_map(|hit| saved_text_omnibox_row(&all, hit, &today, &self.zone))
+            .collect();
+
         let typed_group = match effective_scope {
             AddressScope::NewTree => OmniboxGroup::Web,
             AddressScope::ThisTree => OmniboxGroup::Elsewhere,
@@ -248,11 +261,13 @@ impl Views {
                 (OmniboxGroup::Web, web_rows),
                 (OmniboxGroup::Bookmarks, bookmark_rows),
                 (OmniboxGroup::Forest, forest_rows),
+                (OmniboxGroup::SavedText, saved_rows),
             ],
             AddressScope::ThisTree => [
                 (OmniboxGroup::Forest, forest_rows),
                 (OmniboxGroup::Bookmarks, bookmark_rows),
                 (OmniboxGroup::Elsewhere, web_rows),
+                (OmniboxGroup::SavedText, saved_rows),
             ],
         };
         let mut sections: Vec<OmniboxSection> = ordered
@@ -543,8 +558,7 @@ impl Views {
     pub(super) fn pick(&mut self, pick: OmniboxPick, update: &mut Update) -> Result<(), Error> {
         match pick {
             OmniboxPick::Navigate { url, scope } => {
-                let url =
-                    web_url(url.as_str()).map_err(|error| Error::Input(error.to_string()))?;
+                let url = web_url(url.as_str()).map_err(|error| Error::Input(error.to_string()))?;
                 match (scope, self.shown_page()) {
                     (AddressScope::ThisTree, Some((view, page))) => {
                         self.load(Some(view), update, |browser, navigation| {
@@ -578,6 +592,12 @@ impl Views {
                 Err(error) => return Err(error),
             },
             OmniboxPick::Path { first, second } => self.open_path(first, second, update)?,
+            OmniboxPick::SavedText { page, capture } => {
+                update.chrome.push(ChromeEffect::SavedText {
+                    page,
+                    capture: Some(capture),
+                });
+            }
         }
         Ok(())
     }
@@ -755,6 +775,42 @@ fn forest_hit_row(forest: &ForestProjection, visit: &Visit) -> Option<OmniboxRow
             waiting: dot.is_some(),
         },
         pick: OmniboxPick::Visit(visit.id),
+        is_default: false,
+    })
+}
+
+fn saved_text_omnibox_row(
+    forest: &ForestProjection,
+    hit: crate::browser::SearchHit,
+    today: &Civil,
+    zone: &days::Transitions,
+) -> Option<OmniboxRow> {
+    let capture = CaptureId(hit.capture_id?);
+    let title = if hit.title.trim().is_empty() {
+        forest
+            .visit(hit.visit)
+            .map(|visit| naming::page_name(&visit.title, &visit.url))
+            .unwrap_or_else(|| "Saved text".into())
+    } else {
+        hit.title
+    };
+    let when = hit.captured_at.map(|ms| capture_when(ms, today, zone));
+    let snippet: String = hit.excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let subtitle = match (when, snippet.is_empty()) {
+        (Some(when), false) => Some(format!("{when} · {snippet}")),
+        (Some(when), true) => Some(when),
+        (None, false) => Some(snippet),
+        (None, true) => None,
+    };
+    Some(OmniboxRow {
+        key: format!("saved:{}", capture.0),
+        title,
+        subtitle,
+        icon: OmniboxIcon::Saved,
+        pick: OmniboxPick::SavedText {
+            page: hit.visit,
+            capture,
+        },
         is_default: false,
     })
 }

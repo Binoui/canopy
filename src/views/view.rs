@@ -9,7 +9,10 @@ use crate::{
     forest::ForestProjection,
 };
 
-use super::{listener::Listener, DocumentKey, EngineHistory, Failure, FailureReason, ViewKey};
+use super::{
+    listener::Listener, memory::PendingCapture, DocumentKey, EngineHistory, Failure, FailureReason,
+    ViewKey,
+};
 
 #[derive(Default)]
 pub(super) struct View {
@@ -25,6 +28,9 @@ pub(super) struct View {
     pub added_in_page_at_ms: Option<u64>,
     pub form_post: bool,
     pub scroll_after_load: Option<(VisitId, i64)>,
+    pub pending_capture: Option<PendingCapture>,
+    pub auto_captured: Option<(DocumentKey, Url)>,
+    pub finished_url: Option<Url>,
     pub failure: Option<FailureNote>,
     pub path_continuation: Option<PathContinuation>,
     pub desktop: bool,
@@ -183,6 +189,8 @@ impl View {
             };
             self.press_at_ms = None;
             self.added_in_page_at_ms = None;
+            self.pending_capture = None;
+            self.finished_url = None;
             self.generation += 1;
             self.screen = Screen::Committing(Committing {
                 url,
@@ -202,6 +210,8 @@ impl View {
         }
         self.press_at_ms = None;
         self.added_in_page_at_ms = None;
+        self.pending_capture = None;
+        self.finished_url = None;
         self.generation += 1;
         self.screen = Screen::Committing(Committing {
             url,
@@ -268,10 +278,14 @@ impl View {
             }
         }
         self.scroll_after_load = None;
+        self.pending_capture = None;
+        self.finished_url = None;
     }
 
     pub fn stop(&mut self) {
         self.path_continuation = None;
+        self.pending_capture = None;
+        self.finished_url = None;
         match &mut self.path {
             Path::Classic(classic) => {
                 let mut abandoned = Vec::new();
