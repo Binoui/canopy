@@ -1681,3 +1681,931 @@ fn rebind_save_unavailable_warns_until_saved() {
 fn rebind_save_failed_warns_until_dismissed() {
     rebind_save_refused(false);
 }
+
+mod login_sync_tests {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use canopy_sync_wire::{Credentials, KdfInfo, Reset, ResetBegin, ResetBegun};
+    use data_encoding::BASE64URL_NOPAD;
+
+    use super::*;
+    use crate::address::WebOrigin;
+    use crate::browser::ledger::SealedId;
+    use crate::logins::{Change, Login, Logins};
+    use crate::secrets::{Purpose, SecretError, SecretStore};
+    use crate::sync::keys::{self, AccountId, AccountKey, KdfParams};
+
+    struct ToggleSecret {
+        inner: FileSecret,
+        locked: Arc<AtomicBool>,
+    }
+
+    impl SecretStore for ToggleSecret {
+        fn load(&self) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, SecretError> {
+            if self.locked.load(Ordering::SeqCst) {
+                return Err(SecretError::Unavailable("keyring locked".into()));
+            }
+            self.inner.load()
+        }
+
+        fn save(&self, value: &[u8]) -> Result<(), SecretError> {
+            if self.locked.load(Ordering::SeqCst) {
+                return Err(SecretError::Unavailable("keyring locked".into()));
+            }
+            self.inner.save(value)
+        }
+
+        fn clear(&self) -> Result<(), SecretError> {
+            self.inner.clear()
+        }
+    }
+
+    struct VaultProfile {
+        profile: Profile,
+        vault: Logins,
+        logins_changes: usize,
+    }
+
+    impl VaultProfile {
+        fn open(dir: PathBuf, name: &str) -> Self {
+            let sync_secrets = Box::new(FileSecret::for_data_dir(&dir));
+            let vault_secrets = Box::new(FileSecret::new(&dir, Purpose::Logins));
+            Self::open_with(dir, name, sync_secrets, vault_secrets)
+        }
+
+        fn open_with(
+            dir: PathBuf,
+            name: &str,
+            sync_secrets: Box<dyn SecretStore>,
+            vault_secrets: Box<dyn SecretStore>,
+        ) -> Self {
+            let profile = Profile::open_with(&dir, name, sync_secrets, here(&dir));
+            let vault = Logins::open_with(&dir, vault_secrets).expect("open vault");
+            vault.set_wake(profile.sync.poker());
+            Self {
+                profile,
+                vault,
+                logins_changes: 0,
+            }
+        }
+
+        fn pump_once(&mut self) -> bool {
+            self.profile.woken.store(false, Ordering::SeqCst);
+            let p = self
+                .profile
+                .sync
+                .pump_with(&mut self.profile.browser, Some(&self.vault));
+            if let Some(status) = &p.status {
+                if let Some(notice) = &status.notice {
+                    self.profile.notices.push(notice.clone());
+                }
+            }
+            if p.logins_changed {
+                self.logins_changes += 1;
+            }
+            p.applied.is_some() || p.status.is_some() || p.logins_changed
+        }
+    }
+
+    fn origin(raw: &str) -> WebOrigin {
+        WebOrigin::of(&Url::parse(raw).unwrap()).unwrap()
+    }
+
+    fn login(site: &str, username: &str, password: &str) -> Login {
+        Login {
+            origin: origin(site),
+            username: username.to_owned(),
+            password: Secret::new(password.to_owned()),
+            last_used: 1_700_000_000_000,
+        }
+    }
+
+    fn wait_vaults(
+        profiles: &mut [&mut VaultProfile],
+        timeout: Duration,
+        cond: impl Fn(&[&mut VaultProfile]) -> bool,
+    ) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let mut progress = false;
+            for p in profiles.iter_mut() {
+                if p.pump_once() {
+                    progress = true;
+                }
+            }
+            if cond(profiles) {
+                return;
+            }
+            if Instant::now() >= deadline {
+                let states: Vec<_> = profiles
+                    .iter()
+                    .map(|p| p.profile.sync.status().state)
+                    .collect();
+                panic!("timed out waiting for login sync condition; states = {states:?}");
+            }
+            if !progress {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        }
+    }
+
+    fn pump_vaults_for(profiles: &mut [&mut VaultProfile], duration: Duration) {
+        let deadline = Instant::now() + duration;
+        while Instant::now() < deadline {
+            for p in profiles.iter_mut() {
+                p.pump_once();
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    fn sign_up_vault(p: &mut VaultProfile, server: &TestServer, email: &str, password: &str) {
+        p.profile.sync.request(Request::SignUp {
+            server: server.url.clone(),
+            email: email.to_owned(),
+            password: Secret::new(password.to_owned()),
+            invite: None,
+        });
+        wait_vaults(&mut [p], Duration::from_secs(20), |ps| {
+            matches!(ps[0].profile.sync.status().state, State::UpToDate { .. })
+                && ps[0]
+                    .profile
+                    .browser
+                    .ledger_pending_count(&super::super::Pass::for_test())
+                    .unwrap()
+                    == 0
+        });
+    }
+
+    fn sign_in_vault(p: &mut VaultProfile, server: &TestServer, email: &str, password: &str) {
+        p.profile.sync.request(Request::SignIn {
+            server: server.url.clone(),
+            email: email.to_owned(),
+            password: Secret::new(password.to_owned()),
+        });
+        wait_vaults(&mut [p], Duration::from_secs(20), |ps| {
+            matches!(ps[0].profile.sync.status().state, State::UpToDate { .. })
+        });
+    }
+
+    fn reset_account_on_server(server: &TestServer, email: &str, new_password: &str) -> u32 {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let code = server.store.create_reset_code(email).unwrap();
+        let begun: ResetBegun = agent
+            .post(server.url.join("/v1/reset/begin").unwrap().as_str())
+            .send_json(&ResetBegin {
+                email: email.to_owned(),
+                code,
+            })
+            .unwrap()
+            .body_mut()
+            .read_json()
+            .unwrap();
+        let account_id: AccountId = begun.account_id.parse().unwrap();
+        let kdf = KdfParams::generate().unwrap();
+        let stretched = keys::stretch(new_password, &kdf).unwrap();
+        let (auth_key, wrap_key) = stretched.split();
+        let new_account_key = AccountKey::generate().unwrap();
+        let wrapped = new_account_key
+            .wrap(&wrap_key, account_id, begun.key_epoch)
+            .unwrap();
+        let reset = agent
+            .post(server.url.join("/v1/reset").unwrap().as_str())
+            .send_json(&Reset {
+                reset_token: begun.reset_token,
+                new: Credentials {
+                    kdf: KdfInfo {
+                        alg: canopy_sync_wire::KDF_ALG_ARGON2ID.to_owned(),
+                        m_kib: kdf.m_kib,
+                        t: kdf.t,
+                        p: kdf.p,
+                        salt: BASE64URL_NOPAD.encode(&kdf.salt),
+                    },
+                    auth_key: (*auth_key.to_base64url()).clone(),
+                    wrapped_key: BASE64URL_NOPAD.encode(&wrapped.0),
+                },
+                device_id: super::super::DeviceId(ulid::Ulid::new()).to_string(),
+            })
+            .unwrap();
+        assert_eq!(reset.status().as_u16(), 200);
+        begun.key_epoch
+    }
+
+    fn read_stamps(dir: &Path) -> Vec<(String, String, i64, u32, String)> {
+        let conn = rusqlite::Connection::open(dir.join("logins.sqlite3")).unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT origin, username, stamp_ms, stamp_n, stamp_dev
+                 FROM items
+                 WHERE kind='login' AND source='canopy' AND gone_ms IS NULL
+                 ORDER BY origin, username",
+            )
+            .unwrap();
+        stmt.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    }
+
+    fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+        !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    #[test]
+    fn login_save_edit_delete_and_chrome_non_resurrection() {
+        let server = TestServer::start(SignupMode::Open);
+        let root = tempfile::tempdir().unwrap();
+        let mut a = VaultProfile::open(root.path().join("a"), "Desktop A");
+        let mut b = VaultProfile::open(root.path().join("b"), "Desktop B");
+
+        sign_up_vault(&mut a, &server, "crud@example.com", "pass-crud-2026");
+        sign_in_vault(&mut b, &server, "crud@example.com", "pass-crud-2026");
+
+        a.vault
+            .keep(login("https://example.test", "alice", "secret-v1"))
+            .unwrap();
+
+        wait_vaults(&mut [&mut a, &mut b], Duration::from_secs(15), |ps| {
+            ps[1].vault.entries("").unwrap().len() == 1
+        });
+        assert!(b.logins_changes >= 1);
+        let b_entry = &b.vault.entries("").unwrap()[0];
+        assert_eq!(b_entry.origin, origin("https://example.test"));
+        assert_eq!(b_entry.username, "alice");
+        assert_eq!(b.vault.secret(b_entry.id).unwrap().expose(), "secret-v1");
+
+        b.vault
+            .change(
+                b_entry.id,
+                Change {
+                    origin: Some(origin("https://renamed.test")),
+                    username: Some("alice-renamed".into()),
+                    password: Some(Secret::new("secret-v2".into())),
+                },
+            )
+            .unwrap();
+
+        wait_vaults(&mut [&mut a, &mut b], Duration::from_secs(15), |ps| {
+            let entries = ps[0].vault.entries("").unwrap();
+            entries.len() == 1
+                && entries[0].origin == origin("https://renamed.test")
+                && entries[0].username == "alice-renamed"
+        });
+        let a_entry = &a.vault.entries("").unwrap()[0];
+        assert_eq!(a.vault.secret(a_entry.id).unwrap().expose(), "secret-v2");
+
+        a.vault.delete(a_entry.id).unwrap();
+        wait_vaults(&mut [&mut a, &mut b], Duration::from_secs(15), |ps| {
+            ps[1].vault.entries("").unwrap().is_empty()
+        });
+
+        b.vault
+            .upsert_imported(
+                "chrome:Default",
+                &[login("https://renamed.test", "alice-renamed", "old-chrome")],
+            )
+            .unwrap();
+        assert!(
+            b.vault.entries("").unwrap().is_empty(),
+            "re-importing Chrome after synced delete must not resurrect the login"
+        );
+    }
+
+    #[test]
+    fn never_save_syncs_and_allow_save_re_enables() {
+        let server = TestServer::start(SignupMode::Open);
+        let root = tempfile::tempdir().unwrap();
+        let mut a = VaultProfile::open(root.path().join("a"), "A");
+        let mut b = VaultProfile::open(root.path().join("b"), "B");
+
+        sign_up_vault(&mut a, &server, "never@example.com", "pass-never-2026");
+        sign_in_vault(&mut b, &server, "never@example.com", "pass-never-2026");
+
+        let bank = origin("https://bank.test");
+        a.vault.never_save(&bank).unwrap();
+        wait_vaults(&mut [&mut a, &mut b], Duration::from_secs(15), |ps| {
+            !ps[1].vault.saves_allowed(&bank).unwrap()
+        });
+
+        b.vault.allow_save(&bank).unwrap();
+        wait_vaults(&mut [&mut a, &mut b], Duration::from_secs(15), |ps| {
+            ps[0].vault.saves_allowed(&bank).unwrap()
+        });
+    }
+
+    #[test]
+    fn offline_edits_before_sign_in_and_during_needs_password() {
+        let server = TestServer::start(SignupMode::Open);
+        let root = tempfile::tempdir().unwrap();
+        let dir_a = root.path().join("a");
+        let dir_b = root.path().join("b");
+
+        let mut a = VaultProfile::open(dir_a.clone(), "A");
+        a.vault
+            .keep(login("https://pre.test", "early", "pre-enroll-pw"))
+            .unwrap();
+
+        sign_up_vault(&mut a, &server, "offline@example.com", "pass-offline-2026");
+
+        let mut b = VaultProfile::open(dir_b.clone(), "B");
+        sign_in_vault(&mut b, &server, "offline@example.com", "pass-offline-2026");
+        wait_vaults(&mut [&mut a, &mut b], Duration::from_secs(15), |ps| {
+            ps[1].vault.entries("").unwrap().len() == 1
+        });
+        let b_entry = &b.vault.entries("").unwrap()[0];
+        assert_eq!(
+            b.vault.secret(b_entry.id).unwrap().expose(),
+            "pre-enroll-pw"
+        );
+        drop(b);
+
+        let mut b_locked = VaultProfile::open_with(
+            dir_b.clone(),
+            "B",
+            Box::new(NoKeyring),
+            Box::new(FileSecret::new(&dir_b, Purpose::Logins)),
+        );
+        wait_vaults(&mut [&mut b_locked], Duration::from_secs(10), |ps| {
+            matches!(
+                ps[0].profile.sync.status().state,
+                State::NeedsPassword {
+                    reason: PasswordReason::KeyringUnavailable
+                }
+            )
+        });
+
+        b_locked
+            .vault
+            .keep(login(
+                "https://locked-edit.test",
+                "offline-user",
+                "written-during-needs-password",
+            ))
+            .unwrap();
+
+        b_locked.profile.sync.request(Request::Unlock {
+            password: Secret::new("pass-offline-2026".into()),
+        });
+        wait_vaults(
+            &mut [&mut a, &mut b_locked],
+            Duration::from_secs(20),
+            |ps| ps[0].vault.entries("locked-edit").unwrap().len() == 1,
+        );
+        let synced = &a.vault.entries("locked-edit").unwrap()[0];
+        assert_eq!(
+            a.vault.secret(synced.id).unwrap().expose(),
+            "written-during-needs-password"
+        );
+    }
+
+    #[test]
+    fn concurrent_offline_duplicates_collapse_identical_and_keep_conflicting() {
+        let mut server = TestServer::start(SignupMode::Open);
+        let root = tempfile::tempdir().unwrap();
+        let mut a = VaultProfile::open(root.path().join("a"), "A");
+        let mut b = VaultProfile::open(root.path().join("b"), "B");
+
+        sign_up_vault(&mut a, &server, "dups@example.com", "pass-dups-2026");
+        sign_in_vault(&mut b, &server, "dups@example.com", "pass-dups-2026");
+
+        server.stop();
+
+        a.vault
+            .keep(login("https://same.test", "alice", "identical-pw"))
+            .unwrap();
+        b.vault
+            .keep(login("https://same.test", "alice", "identical-pw"))
+            .unwrap();
+
+        a.vault
+            .keep(login("https://conflict.test", "bob", "pw-from-a"))
+            .unwrap();
+        b.vault
+            .keep(login("https://conflict.test", "bob", "pw-from-b"))
+            .unwrap();
+
+        let _server = server.restart(SignupMode::Open);
+        a.profile.sync.request(Request::SyncNow);
+        b.profile.sync.request(Request::SyncNow);
+
+        wait_vaults(&mut [&mut a, &mut b], Duration::from_secs(25), |ps| {
+            let a_same = ps[0].vault.entries("same.test").unwrap();
+            let b_same = ps[1].vault.entries("same.test").unwrap();
+            let a_conf = ps[0].vault.entries("conflict.test").unwrap();
+            let b_conf = ps[1].vault.entries("conflict.test").unwrap();
+            a_same.len() == 1 && b_same.len() == 1 && a_conf.len() == 2 && b_conf.len() == 2
+        });
+
+        pump_vaults_for(&mut [&mut a, &mut b], Duration::from_millis(400));
+
+        assert_eq!(a.vault.entries("same.test").unwrap().len(), 1);
+        assert_eq!(b.vault.entries("same.test").unwrap().len(), 1);
+        assert_eq!(
+            a.vault
+                .secret(a.vault.entries("same.test").unwrap()[0].id)
+                .unwrap()
+                .expose(),
+            "identical-pw"
+        );
+
+        let a_conf_pws: BTreeSet<String> = a
+            .vault
+            .entries("conflict.test")
+            .unwrap()
+            .into_iter()
+            .map(|e| a.vault.secret(e.id).unwrap().expose().to_owned())
+            .collect();
+        let b_conf_pws: BTreeSet<String> = b
+            .vault
+            .entries("conflict.test")
+            .unwrap()
+            .into_iter()
+            .map(|e| b.vault.secret(e.id).unwrap().expose().to_owned())
+            .collect();
+        let expected: BTreeSet<String> = ["pw-from-a".to_owned(), "pw-from-b".to_owned()]
+            .into_iter()
+            .collect();
+        assert_eq!(a_conf_pws, expected);
+        assert_eq!(b_conf_pws, expected);
+    }
+
+    #[test]
+    fn account_reset_reseals_at_original_stamps_and_converges_to_fresh_device() {
+        let server = TestServer::start(SignupMode::Open);
+        let root = tempfile::tempdir().unwrap();
+        let dir_a = root.path().join("a");
+        let mut a = VaultProfile::open(dir_a.clone(), "A");
+
+        sign_up_vault(&mut a, &server, "reset@example.com", "old-pass-2026");
+        a.vault
+            .keep(login("https://one.test", "alice", "pw-one"))
+            .unwrap();
+        a.vault
+            .keep(login("https://two.test", "bob", "pw-two"))
+            .unwrap();
+
+        wait_vaults(&mut [&mut a], Duration::from_secs(15), |ps| {
+            let pass = super::super::Pass::for_test();
+            ps[0].profile.browser.ledger_sealed(&pass).unwrap().len() == 2
+                && ps[0].profile.browser.ledger_pending_count(&pass).unwrap() == 0
+        });
+        let original_stamps = read_stamps(&dir_a);
+        assert_eq!(original_stamps.len(), 2);
+
+        let new_epoch = reset_account_on_server(&server, "reset@example.com", "new-pass-2026");
+        assert_eq!(new_epoch, 2);
+        a.profile.sync.request(Request::SyncNow);
+
+        wait_vaults(&mut [&mut a], Duration::from_secs(15), |ps| {
+            ps[0].profile.sync.status().state
+                == State::NeedsPassword {
+                    reason: PasswordReason::AccountReset,
+                }
+        });
+
+        a.profile.sync.request(Request::Unlock {
+            password: Secret::new("new-pass-2026".into()),
+        });
+        wait_vaults(&mut [&mut a], Duration::from_secs(20), |ps| {
+            let pass = super::super::Pass::for_test();
+            let rows = ps[0].profile.browser.ledger_sealed(&pass).unwrap();
+            matches!(ps[0].profile.sync.status().state, State::UpToDate { .. })
+                && rows.len() == 2
+                && rows.iter().all(|r| r.value.tag().1 == new_epoch)
+                && ps[0].profile.browser.ledger_pending_count(&pass).unwrap() == 0
+        });
+        assert_eq!(
+            read_stamps(&dir_a),
+            original_stamps,
+            "reset re-seals at original stamps without re-stamping"
+        );
+
+        let dir_c = root.path().join("c");
+        let mut c = VaultProfile::open(dir_c.clone(), "Fresh C");
+        sign_in_vault(&mut c, &server, "reset@example.com", "new-pass-2026");
+        wait_vaults(&mut [&mut a, &mut c], Duration::from_secs(15), |ps| {
+            ps[1].vault.entries("").unwrap().len() == 2
+        });
+        assert_eq!(read_stamps(&dir_c), original_stamps);
+        let c_one = &c.vault.entries("one.test").unwrap()[0];
+        let c_two = &c.vault.entries("two.test").unwrap()[0];
+        assert_eq!(c.vault.secret(c_one.id).unwrap().expose(), "pw-one");
+        assert_eq!(c.vault.secret(c_two.id).unwrap().expose(), "pw-two");
+    }
+
+    #[test]
+    fn locked_keyring_defers_snapshot_after_reset_while_browsing_syncs() {
+        let server = TestServer::start(SignupMode::Open);
+        let root = tempfile::tempdir().unwrap();
+        let dir_a = root.path().join("a");
+        let vault_locked = Arc::new(AtomicBool::new(false));
+        let mut a = VaultProfile::open_with(
+            dir_a.clone(),
+            "A",
+            Box::new(FileSecret::for_data_dir(&dir_a)),
+            Box::new(ToggleSecret {
+                inner: FileSecret::new(&dir_a, Purpose::Logins),
+                locked: Arc::clone(&vault_locked),
+            }),
+        );
+
+        sign_up_vault(&mut a, &server, "defer@example.com", "old-defer-2026");
+        a.vault
+            .keep(login("https://keep.test", "alice", "keep-secret"))
+            .unwrap();
+        wait_vaults(&mut [&mut a], Duration::from_secs(15), |ps| {
+            let pass = super::super::Pass::for_test();
+            ps[0].profile.browser.ledger_sealed(&pass).unwrap().len() == 1
+                && ps[0].profile.browser.ledger_pending_count(&pass).unwrap() == 0
+        });
+        drop(a);
+
+        let new_epoch = reset_account_on_server(&server, "defer@example.com", "new-defer-2026");
+        assert_eq!(new_epoch, 2);
+
+        vault_locked.store(true, Ordering::SeqCst);
+        let mut a = VaultProfile::open_with(
+            dir_a.clone(),
+            "A",
+            Box::new(FileSecret::for_data_dir(&dir_a)),
+            Box::new(ToggleSecret {
+                inner: FileSecret::new(&dir_a, Purpose::Logins),
+                locked: Arc::clone(&vault_locked),
+            }),
+        );
+        wait_vaults(&mut [&mut a], Duration::from_secs(15), |ps| {
+            ps[0].profile.sync.status().state
+                == State::NeedsPassword {
+                    reason: PasswordReason::AccountReset,
+                }
+        });
+
+        a.profile.sync.request(Request::Unlock {
+            password: Secret::new("new-defer-2026".into()),
+        });
+        wait_vaults(&mut [&mut a], Duration::from_secs(20), |ps| {
+            matches!(ps[0].profile.sync.status().state, State::UpToDate { .. })
+        });
+
+        let locked_page = a
+            .profile
+            .commit_root("https://browsing-while-locked.test/", "Locked Browsing");
+        pump_vaults_for(&mut [&mut a], Duration::from_millis(600));
+        assert!(
+            matches!(a.profile.sync.status().state, State::UpToDate { .. }),
+            "browsing sync must not fail while vault keyring is locked: {:?}",
+            a.profile.sync.status().state
+        );
+
+        let a_device = a.profile.browser.ledger_device_id().unwrap().to_string();
+        let conn = rusqlite::Connection::open(server._dir.path().join("sync.sqlite3")).unwrap();
+        let snap_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM items WHERE device_id = ?1 AND kind = 'snapshot'",
+                [&a_device],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            snap_count, 0,
+            "snapshot must be deferred while keyring is locked after reset"
+        );
+        let batch_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM items WHERE device_id = ?1 AND kind = 'batch'",
+                [&a_device],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            batch_count >= 1,
+            "browsing batch must still upload while snapshot is deferred"
+        );
+
+        vault_locked.store(false, Ordering::SeqCst);
+        a.profile.sync.request(Request::SyncNow);
+        wait_vaults(&mut [&mut a], Duration::from_secs(15), |ps| {
+            let pass = super::super::Pass::for_test();
+            let rows = ps[0].profile.browser.ledger_sealed(&pass).unwrap();
+            let snaps: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM items WHERE device_id = ?1 AND kind = 'snapshot'",
+                    [&a_device],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            rows.len() == 1 && rows[0].value.tag().1 == new_epoch && snaps == 1
+        });
+
+        let dir_b = root.path().join("b");
+        let b_locked = Arc::new(AtomicBool::new(false));
+        let mut b = VaultProfile::open_with(
+            dir_b.clone(),
+            "B",
+            Box::new(FileSecret::for_data_dir(&dir_b)),
+            Box::new(ToggleSecret {
+                inner: FileSecret::new(&dir_b, Purpose::Logins),
+                locked: Arc::clone(&b_locked),
+            }),
+        );
+        sign_in_vault(&mut b, &server, "defer@example.com", "new-defer-2026");
+        wait_vaults(&mut [&mut a, &mut b], Duration::from_secs(15), |ps| {
+            ps[1].profile.forest().tree(TreeId(locked_page)).is_some()
+                && ps[1].vault.entries("keep.test").unwrap().len() == 1
+        });
+        assert_eq!(
+            b.vault
+                .secret(b.vault.entries("keep.test").unwrap()[0].id)
+                .unwrap()
+                .expose(),
+            "keep-secret"
+        );
+
+        b_locked.store(true, Ordering::SeqCst);
+        let b_page = b
+            .profile
+            .commit_root("https://normal-locked-browsing.test/", "Normal Locked");
+        wait_vaults(&mut [&mut a, &mut b], Duration::from_secs(15), |ps| {
+            ps[0].profile.forest().tree(TreeId(b_page)).is_some()
+        });
+    }
+
+    #[test]
+    fn account_switch_forgets_foreign_sealed_rows_and_chrome_imports_stay_local() {
+        let server = TestServer::start(SignupMode::Open);
+        let root = tempfile::tempdir().unwrap();
+        let mut a = VaultProfile::open(root.path().join("a"), "A");
+        let mut b = VaultProfile::open(root.path().join("b"), "B");
+
+        sign_up_vault(&mut a, &server, "acct1@example.com", "pass-acct1-2026");
+        sign_in_vault(&mut b, &server, "acct1@example.com", "pass-acct1-2026");
+
+        a.vault
+            .keep(login("https://canopy.test", "alice", "canopy-pw"))
+            .unwrap();
+        a.vault
+            .upsert_imported(
+                "chrome:Default",
+                &[login("https://chrome.test", "local-chrome", "chrome-pw")],
+            )
+            .unwrap();
+
+        wait_vaults(&mut [&mut a, &mut b], Duration::from_secs(15), |ps| {
+            let pass = super::super::Pass::for_test();
+            ps[1].vault.entries("").unwrap().len() == 1
+                && ps[0].profile.browser.ledger_pending_count(&pass).unwrap() == 0
+        });
+        pump_vaults_for(&mut [&mut a, &mut b], Duration::from_millis(300));
+        let pass = super::super::Pass::for_test();
+        let acct1_rows = a.profile.browser.ledger_sealed(&pass).unwrap();
+        assert_eq!(
+            acct1_rows.len(),
+            1,
+            "Chrome import must never enter sync_ledger"
+        );
+        assert!(
+            b.vault.entries("chrome.test").unwrap().is_empty(),
+            "Chrome import must never sync to peer"
+        );
+        let acct1_tag = acct1_rows[0].value.tag().0;
+
+        let foreign_only = SealedId([0xde; 16]);
+        let foreign_row = crate::browser::ledger::SealedRow {
+            id: foreign_only,
+            stamp: acct1_rows[0].stamp,
+            value: acct1_rows[0].value.clone(),
+        };
+        a.profile
+            .browser
+            .ledger_put_sealed(&pass, &[foreign_row])
+            .unwrap();
+        assert_eq!(a.profile.browser.ledger_sealed(&pass).unwrap().len(), 2);
+
+        a.profile.sync.request(Request::SignOut);
+        wait_vaults(&mut [&mut a], Duration::from_secs(15), |ps| {
+            ps[0].profile.sync.status().state == State::Off
+        });
+
+        sign_up_vault(&mut a, &server, "acct2@example.com", "pass-acct2-2026");
+        wait_vaults(&mut [&mut a], Duration::from_secs(15), |ps| {
+            let rows = ps[0].profile.browser.ledger_sealed(&pass).unwrap();
+            rows.len() == 1 && rows[0].value.tag().0 != acct1_tag
+        });
+        let acct2_rows = a.profile.browser.ledger_sealed(&pass).unwrap();
+        assert!(
+            !acct2_rows.iter().any(|r| r.id == foreign_only),
+            "foreign-account s: row must be forgotten on account switch"
+        );
+    }
+
+    #[test]
+    fn sentinel_byte_scan_zero_plaintext_leaks() {
+        let mut server = TestServer::start(SignupMode::Open);
+        let root = tempfile::tempdir().unwrap();
+        let dir_a = root.path().join("a");
+        let dir_b = root.path().join("b");
+        let dir_c = root.path().join("c");
+
+        let sentinel_pw_1 = "SENTINEL-PW-9f8a7b6c";
+        let sentinel_user_1 = "sentinel-user-4d3e2f1a";
+        let sentinel_pw_edit = "SENTINEL-PW-EDIT-7e6d5c4b";
+        let sentinel_pw_del = "SENTINEL-PW-DEL-1a2b3c4d";
+        let sentinel_user_del = "sentinel-del-user-8f7e6d5c";
+
+        let mut a = VaultProfile::open(dir_a.clone(), "A");
+        let mut b = VaultProfile::open(dir_b.clone(), "B");
+
+        sign_up_vault(
+            &mut a,
+            &server,
+            "sentinel@example.com",
+            "sentinel-pass-2026",
+        );
+        sign_in_vault(
+            &mut b,
+            &server,
+            "sentinel@example.com",
+            "sentinel-pass-2026",
+        );
+
+        let id1 = a
+            .vault
+            .keep(login(
+                "https://sentinel.test",
+                sentinel_user_1,
+                sentinel_pw_1,
+            ))
+            .unwrap();
+        let id2 = a
+            .vault
+            .keep(login(
+                "https://sentinel-del.test",
+                sentinel_user_del,
+                sentinel_pw_del,
+            ))
+            .unwrap();
+
+        wait_vaults(&mut [&mut a, &mut b], Duration::from_secs(15), |ps| {
+            ps[1].vault.entries("").unwrap().len() == 2
+        });
+
+        server.stop();
+        a.vault
+            .change(
+                id1,
+                Change {
+                    origin: None,
+                    username: None,
+                    password: Some(Secret::new(sentinel_pw_edit.into())),
+                },
+            )
+            .unwrap();
+        a.vault.delete(id2).unwrap();
+
+        let pass = super::super::Pass::for_test();
+        wait_vaults(&mut [&mut a], Duration::from_secs(10), |ps| {
+            !ps[0]
+                .profile
+                .browser
+                .ledger_unacked(&pass)
+                .unwrap()
+                .is_empty()
+        });
+        let unacked_bodies: Vec<Vec<u8>> = a
+            .profile
+            .browser
+            .ledger_unacked(&pass)
+            .unwrap()
+            .into_iter()
+            .map(|o| o.body)
+            .collect();
+        assert!(!unacked_bodies.is_empty());
+
+        let server = server.restart(SignupMode::Open);
+        a.profile.sync.request(Request::SyncNow);
+        b.profile.sync.request(Request::SyncNow);
+        wait_vaults(&mut [&mut a, &mut b], Duration::from_secs(20), |ps| {
+            let entries = ps[1].vault.entries("").unwrap();
+            entries.len() == 1
+                && ps[1].vault.secret(entries[0].id).unwrap().expose() == sentinel_pw_edit
+        });
+
+        let new_epoch =
+            reset_account_on_server(&server, "sentinel@example.com", "sentinel-reset-2026");
+        assert_eq!(new_epoch, 2);
+        a.profile.sync.request(Request::SyncNow);
+        wait_vaults(&mut [&mut a], Duration::from_secs(15), |ps| {
+            ps[0].profile.sync.status().state
+                == State::NeedsPassword {
+                    reason: PasswordReason::AccountReset,
+                }
+        });
+        a.profile.sync.request(Request::Unlock {
+            password: Secret::new("sentinel-reset-2026".into()),
+        });
+        wait_vaults(&mut [&mut a], Duration::from_secs(20), |ps| {
+            matches!(ps[0].profile.sync.status().state, State::UpToDate { .. })
+                && ps[0].profile.browser.ledger_pending_count(&pass).unwrap() == 0
+        });
+
+        let mut c = VaultProfile::open(dir_c.clone(), "C");
+        sign_in_vault(
+            &mut c,
+            &server,
+            "sentinel@example.com",
+            "sentinel-reset-2026",
+        );
+        wait_vaults(&mut [&mut a, &mut c], Duration::from_secs(15), |ps| {
+            ps[1].vault.entries("").unwrap().len() == 1
+        });
+        assert_eq!(
+            c.vault
+                .secret(c.vault.entries("").unwrap()[0].id)
+                .unwrap()
+                .expose(),
+            sentinel_pw_edit
+        );
+
+        let all_sentinels = [
+            sentinel_pw_1.as_bytes(),
+            sentinel_user_1.as_bytes(),
+            sentinel_pw_edit.as_bytes(),
+            sentinel_pw_del.as_bytes(),
+            sentinel_user_del.as_bytes(),
+        ];
+        let password_sentinels = [
+            sentinel_pw_1.as_bytes(),
+            sentinel_pw_edit.as_bytes(),
+            sentinel_pw_del.as_bytes(),
+        ];
+
+        for body in &unacked_bodies {
+            for needle in &all_sentinels {
+                assert!(
+                    !contains_bytes(body, needle),
+                    "sentinel {:?} leaked in sync_outbox body",
+                    std::str::from_utf8(needle).unwrap()
+                );
+            }
+        }
+
+        let server_conn =
+            rusqlite::Connection::open(server._dir.path().join("sync.sqlite3")).unwrap();
+        let mut stmt = server_conn.prepare("SELECT body FROM items").unwrap();
+        let server_blobs: Vec<Vec<u8>> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(!server_blobs.is_empty());
+        for blob in &server_blobs {
+            for needle in &all_sentinels {
+                assert!(
+                    !contains_bytes(blob, needle),
+                    "sentinel {:?} leaked in server item blob",
+                    std::str::from_utf8(needle).unwrap()
+                );
+            }
+        }
+
+        for dir in [&dir_a, &dir_b, &dir_c] {
+            for name in ["forest.sqlite3", "forest.sqlite3-wal", "forest.sqlite3-shm"] {
+                let path = dir.join(name);
+                if path.exists() {
+                    let bytes = std::fs::read(&path).unwrap();
+                    for needle in &all_sentinels {
+                        assert!(
+                            !contains_bytes(&bytes, needle),
+                            "sentinel {:?} leaked in {}",
+                            std::str::from_utf8(needle).unwrap(),
+                            path.display()
+                        );
+                    }
+                }
+            }
+            for name in ["logins.sqlite3", "logins.sqlite3-wal"] {
+                let path = dir.join(name);
+                if path.exists() {
+                    let bytes = std::fs::read(&path).unwrap();
+                    for needle in &password_sentinels {
+                        assert!(
+                            !contains_bytes(&bytes, needle),
+                            "password sentinel {:?} leaked in {}",
+                            std::str::from_utf8(needle).unwrap(),
+                            path.display()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

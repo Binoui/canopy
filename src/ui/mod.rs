@@ -9,6 +9,7 @@ use std::{
     cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
+    sync::Arc,
 };
 
 use anyhow::Result;
@@ -24,7 +25,7 @@ use crate::{
         PaletteSeed, Toast,
     },
     forest::ForestProjection,
-    logins::{autofill::SaveWatch, Login, LoginProvider, SavedLogin},
+    logins::{autofill::SaveWatch, Login, LoginProvider, Logins, SavedLogin},
     pages::{DownloadEvent, FindAction, FindTarget, Go, PageEvent, Pages},
     shortcuts::{is_modifier_key, EditorKey, EditorUpdate, KeyCombo, Shortcut, ShortcutSettings},
     window_layout::{LayoutStamp, Size, WindowLayout},
@@ -58,6 +59,7 @@ pub struct Ui {
     draining_cookies: Cell<bool>,
     cookies_pending: Cell<bool>,
     data_dir: PathBuf,
+    vault: Option<Arc<Logins>>,
     /// Where saved logins are kept. `None` when the vault could not be opened.
     logins: RefCell<Option<Rc<dyn LoginProvider>>>,
     /// The page on screen that shows sign-in fields, and the number of the lookup made
@@ -125,8 +127,18 @@ impl Ui {
             column.placement(),
         );
         #[cfg(feature = "sync")]
-        let pages =
-            Pages::mount_in_window_with_sync(&fixed, browser, data_dir, layout, sync_config)?;
+        let vault = logins::open_vault(data_dir, &sync_config);
+        #[cfg(not(feature = "sync"))]
+        let vault = logins::open_vault(data_dir);
+        #[cfg(feature = "sync")]
+        let pages = Pages::mount_in_window_with_sync(
+            &fixed,
+            browser,
+            data_dir,
+            layout,
+            sync_config,
+            vault.clone(),
+        )?;
         #[cfg(not(feature = "sync"))]
         let pages = Pages::mount_in_window(&fixed, browser, data_dir, layout)?;
         let mail_origin = crate::mail::Origin::configured();
@@ -156,7 +168,7 @@ impl Ui {
         inbox.prepare()?;
         let cookie_monitor = gio::File::for_path(inbox.directory())
             .monitor_directory(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>)?;
-        let (logins, logins_problem) = logins::provider(data_dir);
+        let (logins, logins_problem) = logins::provider(data_dir, vault.clone());
         let ui = Rc::new_cyclic(|me: &Weak<Ui>| {
             let host: Weak<dyn ChromeHost> = me.clone();
             chrome.attach(host);
@@ -198,6 +210,7 @@ impl Ui {
                 draining_cookies: Cell::new(false),
                 cookies_pending: Cell::new(false),
                 data_dir: data_dir.to_owned(),
+                vault,
                 logins: RefCell::new(logins),
                 login_page: RefCell::new(None),
                 lookups: Cell::new(0),
@@ -307,6 +320,10 @@ impl Ui {
                 PageEvent::Sync(status) => {
                     ui.chrome.sync_status(&status);
                     ui.schedule_refresh();
+                }
+                #[cfg(feature = "sync")]
+                PageEvent::LoginsChanged => {
+                    ui.synced_logins_changed();
                 }
             }
         });

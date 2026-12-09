@@ -11,6 +11,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::browser::ledger::{Disconnect, Incoming, OutKind, Outgoing, OwnStream, VaultBinding};
 use crate::browser::DeviceId;
+use crate::logins::exchange::LoginsKey;
 
 use super::client::{Client, ClientError, PutStatus};
 use super::keys::{
@@ -119,6 +120,7 @@ pub(super) enum Event {
     Paused(Vec<(DeviceId, String)>),
     /// Sign out started: build and send every pending row now, then answer `Command::Flushed`.
     Flush,
+    LoginsKey(Option<LoginsKey>),
     Status(Box<Status>),
 }
 
@@ -195,6 +197,12 @@ impl ActiveSession {
 
     fn bound_to(&self) -> String {
         bound_to_string(self.client.server(), self.blob.account_id, &self.blob.email)
+    }
+
+    fn logins_key(&self) -> LoginsKey {
+        self.blob
+            .account_key
+            .logins_key(self.blob.account_id, self.blob.key_epoch)
     }
 
     fn to_puller(&self) -> Arc<PullerSession> {
@@ -475,11 +483,13 @@ impl Pusher {
                         let device_id = blob.device_id;
                         let session = ActiveSession::new(client, blob);
                         let bound_to = session.bound_to();
+                        let logins_key = session.logins_key();
                         self.session = Some(session);
                         self.emit(Event::VaultLoaded {
                             vault: VaultBinding::Present(device_id),
                             bound_to: Some(bound_to),
                         });
+                        self.emit(Event::LoginsKey(Some(logins_key)));
                         self.emit_status(State::Working, None);
                     }
                     Err(err) => {
@@ -639,6 +649,7 @@ impl Pusher {
                 device,
             } => {
                 self.clear_puller_session();
+                self.emit(Event::LoginsKey(None));
                 self.unlock_target = Some(UnlockTarget {
                     server,
                     email,
@@ -1245,6 +1256,7 @@ impl Pusher {
         }
         let bound_to = active.bound_to();
         let devices = active.devices.clone();
+        let logins_key = active.logins_key();
         self.session = Some(active);
         self.unlock_target = None;
         self.signing_out = None;
@@ -1260,6 +1272,7 @@ impl Pusher {
             retired_devices,
             all_rows,
         });
+        self.emit(Event::LoginsKey(Some(logins_key)));
         self.publish_puller_session(true);
         self.emit_status(State::Working, None);
         self.forget_signed_out();
@@ -1272,6 +1285,7 @@ impl Pusher {
                 // here and the server hears of it later.
                 Some(device) => {
                     self.forget.push(device);
+                    self.emit(Event::LoginsKey(None));
                     self.emit(Event::Disconnected(Disconnect::SignOutPending));
                     self.emit_status(State::Off, Some(Notice::SignedOutLocally));
                 }
@@ -1329,6 +1343,7 @@ impl Pusher {
         self.offline_since = None;
         self.debounce_until = None;
         self.unlock_target = None;
+        self.emit(Event::LoginsKey(None));
         self.emit(Event::Disconnected(Disconnect::SignedOut));
         self.emit_status(State::Off, Some(Notice::SignedOut));
     }
@@ -1341,6 +1356,7 @@ impl Pusher {
         self.rebind = None;
         if !rebind {
             self.clear_puller_session();
+            self.emit(Event::LoginsKey(None));
             if let Some(session) = self.session.take() {
                 self.unlock_target = Some(UnlockTarget {
                     server: session.blob.server,
@@ -1358,6 +1374,7 @@ impl Pusher {
             return;
         }
         if self.session.is_none() {
+            self.emit(Event::LoginsKey(None));
             self.emit_status(
                 State::NeedsPassword {
                     reason: PasswordReason::CopiedProfile,
@@ -1471,6 +1488,7 @@ impl Pusher {
         }
         let bound_to = session.bound_to();
         let devices = session.devices.clone();
+        let logins_key = session.logins_key();
         let encoded = session.blob.encode();
         self.emit(Event::Devices(devices));
         self.emit(Event::SessionEstablished {
@@ -1479,6 +1497,7 @@ impl Pusher {
             retired_devices,
             all_rows: false,
         });
+        self.emit(Event::LoginsKey(Some(logins_key)));
         self.publish_puller_session(true);
         let _ = self.save_vault(encoded);
         self.emit_status(State::Working, None);
@@ -1723,12 +1742,14 @@ impl Pusher {
         self.rebind = None;
         self.offline_since = None;
         let _ = self.secrets.clear();
+        self.emit(Event::LoginsKey(None));
         self.emit(Event::Disconnected(Disconnect::Removed));
         self.emit_status(State::Removed, None);
     }
 
     fn handle_stale_epoch(&mut self) {
         self.clear_puller_session();
+        self.emit(Event::LoginsKey(None));
         self.signing_out = None;
         if let Some(session) = self.session.take() {
             self.unlock_target = Some(UnlockTarget {

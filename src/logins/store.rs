@@ -32,15 +32,15 @@ use super::{
 pub(super) const SAVED: &str = "canopy";
 const SCHEMA_VERSION: i32 = 2;
 
-struct VaultInner {
-    db: Connection,
+pub(super) struct VaultInner {
+    pub(super) db: Connection,
     secrets: Box<dyn SecretStore>,
     key: Option<Zeroizing<[u8; 32]>>,
     device: DeviceId,
     clock: Hlc,
-    revision: u64,
+    pub(super) revision: u64,
     changed: bool,
-    held: usize,
+    pub(super) held: usize,
     wake: Option<Wake>,
 }
 
@@ -477,6 +477,7 @@ impl Logins {
                     syncable,
                 ))
             })?;
+            let _ = inner.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
             inner.revision += 1;
             if syncable {
                 inner.changed = true;
@@ -820,7 +821,7 @@ impl Logins {
         std::mem::replace(&mut inner.changed, false)
     }
 
-    fn lock(&self) -> MutexGuard<'_, VaultInner> {
+    pub(super) fn lock(&self) -> MutexGuard<'_, VaultInner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -871,7 +872,10 @@ impl Logins {
 }
 
 impl VaultInner {
-    fn run_tx<T>(&mut self, body: impl FnOnce(&mut Self, &mut Hlc) -> Result<T>) -> Result<T> {
+    pub(super) fn run_tx<T>(
+        &mut self,
+        body: impl FnOnce(&mut Self, &mut Hlc) -> Result<T>,
+    ) -> Result<T> {
         self.db.execute_batch("BEGIN IMMEDIATE")?;
         let (ms, n) = self.clock.state();
         let mut tx_clock = Hlc::new(ms, n, self.device);
@@ -899,7 +903,7 @@ impl VaultInner {
         }
     }
 
-    fn vault_key(&mut self) -> Result<Zeroizing<[u8; 32]>> {
+    pub(super) fn vault_key(&mut self) -> Result<Zeroizing<[u8; 32]>> {
         let expected: Option<Vec<u8>> = self
             .db
             .query_row("SELECT key_id FROM vault WHERE singleton=1", [], |r| {
@@ -1117,38 +1121,43 @@ fn init_schema(db: &Connection) -> Result<(DeviceId, Hlc)> {
                 db.execute_batch("PRAGMA user_version = 2;")?;
             }
             1 => {
-                db.execute_batch(ITEMS_DDL)?;
-                let device = DeviceId(ulid::Ulid::new());
-                let dev_str = device.to_string();
-                let now = now_ms();
-                db.execute(
-                    "INSERT INTO items(
-                        id, uid, kind, source, origin, username, sealed, made_ms, gone_ms,
-                        last_used, stamp_ms, stamp_n, stamp_dev
-                     )
-                     SELECT
-                        id,
-                        CASE WHEN source = 'canopy' THEN randomblob(16) ELSE NULL END,
-                        'login',
-                        source,
-                        origin,
-                        username,
-                        sealed,
-                        last_used,
-                        NULL,
-                        last_used,
-                        ?1,
-                        ROW_NUMBER() OVER (ORDER BY id),
-                        ?2
-                     FROM logins",
-                    params![now, dev_str],
-                )?;
-                let migrated: i64 = db.query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))?;
-                db.execute(
-                    "INSERT INTO clock(singleton, device, hlc_ms, hlc_n) VALUES(1, ?1, ?2, ?3)",
-                    params![dev_str, now, migrated],
-                )?;
-                db.execute_batch("DROP TABLE logins; PRAGMA user_version = 2;")?;
+                if table_exists(db, "items")? {
+                    recover_v1_rollback(db)?;
+                } else {
+                    db.execute_batch(ITEMS_DDL)?;
+                    let device = DeviceId(ulid::Ulid::new());
+                    let dev_str = device.to_string();
+                    let now = now_ms();
+                    db.execute(
+                        "INSERT INTO items(
+                            id, uid, kind, source, origin, username, sealed, made_ms, gone_ms,
+                            last_used, stamp_ms, stamp_n, stamp_dev
+                         )
+                         SELECT
+                            id,
+                            CASE WHEN source = 'canopy' THEN randomblob(16) ELSE NULL END,
+                            'login',
+                            source,
+                            origin,
+                            username,
+                            sealed,
+                            last_used,
+                            NULL,
+                            last_used,
+                            ?1,
+                            ROW_NUMBER() OVER (ORDER BY id),
+                            ?2
+                         FROM logins",
+                        params![now, dev_str],
+                    )?;
+                    let migrated: i64 =
+                        db.query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))?;
+                    db.execute(
+                        "INSERT INTO clock(singleton, device, hlc_ms, hlc_n) VALUES(1, ?1, ?2, ?3)",
+                        params![dev_str, now, migrated],
+                    )?;
+                    db.execute_batch("DROP TABLE logins; PRAGMA user_version = 2;")?;
+                }
             }
             SCHEMA_VERSION => {}
             _ => return Err(LoginsError::Storage),
@@ -1173,14 +1182,142 @@ fn init_schema(db: &Connection) -> Result<(DeviceId, Hlc)> {
     }
 }
 
-fn parse_origin(raw: &str) -> Result<WebOrigin> {
+fn table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
+    let count: i64 = db.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+        [name],
+        |r| r.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+fn recover_v1_rollback(db: &Connection) -> Result<()> {
+    if table_exists(db, "logins")? {
+        let stray: Vec<(String, String, String, Vec<u8>, i64)> = {
+            let mut stmt = db.prepare(
+                "SELECT source, origin, username, sealed, last_used FROM logins ORDER BY id",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        if !stray.is_empty() {
+            let (dev_raw, hlc_ms, hlc_n): (String, i64, u32) = db.query_row(
+                "SELECT device, hlc_ms, hlc_n FROM clock WHERE singleton=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            let device: DeviceId = dev_raw.parse().map_err(|_| LoginsError::Corrupt)?;
+            let mut clock = Hlc::new(hlc_ms, hlc_n, device);
+            let now = now_ms();
+            let mut clock_changed = false;
+
+            for (source, origin, username, sealed, last_used) in stray {
+                if source == SAVED {
+                    let stamp = clock.issue(now);
+                    clock_changed = true;
+                    let existing: Option<i64> = db
+                        .query_row(
+                            "SELECT id FROM items
+                             WHERE kind='login' AND source=?1 AND origin=?2 AND username=?3 AND gone_ms IS NULL
+                             ORDER BY stamp_ms DESC, stamp_n DESC, stamp_dev DESC, id DESC
+                             LIMIT 1",
+                            params![SAVED, origin, username],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if let Some(id) = existing {
+                        db.execute(
+                            "UPDATE items
+                             SET sealed=?1, last_used=MAX(last_used, ?2),
+                                 stamp_ms=?3, stamp_n=?4, stamp_dev=?5
+                             WHERE id=?6",
+                            params![
+                                sealed,
+                                last_used,
+                                stamp.ms,
+                                stamp.n,
+                                stamp.device.to_string(),
+                                id
+                            ],
+                        )?;
+                    } else {
+                        let uid = seal::random_uid();
+                        db.execute(
+                            "INSERT INTO items(
+                                uid, kind, source, origin, username, sealed, made_ms, gone_ms,
+                                last_used, stamp_ms, stamp_n, stamp_dev
+                             ) VALUES(?1, 'login', ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10)",
+                            params![
+                                uid.0.as_slice(),
+                                SAVED,
+                                origin,
+                                username,
+                                sealed,
+                                last_used,
+                                last_used,
+                                stamp.ms,
+                                stamp.n,
+                                stamp.device.to_string()
+                            ],
+                        )?;
+                    }
+                } else {
+                    let existing: Option<(i64, Option<i64>)> = db
+                        .query_row(
+                            "SELECT id, gone_ms FROM items
+                             WHERE kind='login' AND source=?1 AND origin=?2 AND username=?3",
+                            params![source, origin, username],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()?;
+                    match existing {
+                        Some((_, Some(_))) => {}
+                        Some((id, None)) => {
+                            db.execute(
+                                "UPDATE items SET sealed=?1, last_used=MAX(last_used, ?2) WHERE id=?3",
+                                params![sealed, last_used, id],
+                            )?;
+                        }
+                        None => {
+                            db.execute(
+                                "INSERT INTO items(
+                                    uid, kind, source, origin, username, sealed, made_ms, gone_ms,
+                                    last_used, stamp_ms, stamp_n, stamp_dev
+                                 ) VALUES(NULL, 'login', ?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, 0, ?8)",
+                                params![
+                                    source, origin, username, sealed, last_used, last_used, now,
+                                    dev_raw
+                                ],
+                            )?;
+                        }
+                    }
+                }
+            }
+
+            if clock_changed {
+                let (new_ms, new_n) = clock.state();
+                db.execute(
+                    "UPDATE clock SET hlc_ms=?1, hlc_n=?2 WHERE singleton=1",
+                    params![new_ms, new_n],
+                )?;
+            }
+        }
+        db.execute_batch("DROP TABLE logins;")?;
+    }
+    db.execute_batch("PRAGMA user_version = 2;")?;
+    Ok(())
+}
+
+pub(super) fn parse_origin(raw: &str) -> Result<WebOrigin> {
     Url::parse(raw)
         .ok()
         .and_then(|url| WebOrigin::of(&url))
         .ok_or(LoginsError::Corrupt)
 }
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)

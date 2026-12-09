@@ -220,6 +220,338 @@ fn future_schema_version_is_refused() {
 }
 
 #[test]
+fn v1_rollback_recovers_empty_and_nonempty_logins_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("logins.sqlite3");
+    let key = [0x6Bu8; 32];
+    let site_a = origin("https://alpha.test");
+    let site_b = origin("https://beta.test");
+    let site_c = origin("https://gamma.test");
+    let site_d = origin("https://delta.test");
+    let bank = origin("https://bank.test");
+
+    let (alice_id, alice_uid, clock_before) = {
+        let vault = Logins::open_with(
+            dir.path(),
+            Box::new(StaticStore(Zeroizing::new(key.to_vec()))),
+        )
+        .unwrap();
+        let alice_id = vault
+            .add(login(site_a.as_str(), "alice", "alpha-pw"))
+            .unwrap();
+        vault
+            .upsert_imported(
+                "chrome:Default",
+                &[login(site_b.as_str(), "bob", "beta-pw")],
+            )
+            .unwrap();
+        vault.never_save(&bank).unwrap();
+
+        let (alice_uid, clock_before): (Vec<u8>, (String, i64, u32)) = vault.with_db(|db| {
+            let uid: Vec<u8> = db
+                .query_row(
+                    "SELECT uid FROM items WHERE id=?1",
+                    [alice_id.value()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let clock: (String, i64, u32) = db
+                .query_row(
+                    "SELECT device, hlc_ms, hlc_n FROM clock WHERE singleton=1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            (uid, clock)
+        });
+        (alice_id, alice_uid, clock_before)
+    };
+
+    let simulate_v1_open = || {
+        let db = Connection::open(&db_path).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE IF NOT EXISTS vault(singleton INTEGER PRIMARY KEY CHECK(singleton=1), key_id BLOB NOT NULL);
+             CREATE TABLE IF NOT EXISTS logins(
+                 id INTEGER PRIMARY KEY,
+                 source TEXT NOT NULL,
+                 origin TEXT NOT NULL,
+                 username TEXT NOT NULL,
+                 sealed BLOB NOT NULL,
+                 last_used INTEGER NOT NULL,
+                 UNIQUE(source, origin, username)
+             );
+             CREATE INDEX IF NOT EXISTS logins_origin ON logins(origin);
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        db
+    };
+
+    drop(simulate_v1_open());
+
+    let touches = Arc::new(AtomicUsize::new(0));
+    let recovered = Logins::open_with(dir.path(), Box::new(FailingStore(touches.clone()))).unwrap();
+    assert_eq!(touches.load(Ordering::SeqCst), 0);
+
+    let (version, logins_exists, clock_after, uid_after): (i32, bool, (String, i64, u32), Vec<u8>) =
+        recovered.with_db(|db| {
+            let version: i32 = db
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            let logins_exists: bool = db
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='logins'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+                > 0;
+            let clock: (String, i64, u32) = db
+                .query_row(
+                    "SELECT device, hlc_ms, hlc_n FROM clock WHERE singleton=1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            let uid: Vec<u8> = db
+                .query_row(
+                    "SELECT uid FROM items WHERE id=?1",
+                    [alice_id.value()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            (version, logins_exists, clock, uid)
+        });
+    assert_eq!(version, 2);
+    assert!(!logins_exists);
+    assert_eq!(clock_after, clock_before);
+    assert_eq!(uid_after, alice_uid);
+    assert_eq!(recovered.entries("").unwrap().len(), 2);
+    assert_eq!(recovered.never_saves().unwrap(), vec![bank.clone()]);
+    assert_eq!(touches.load(Ordering::SeqCst), 0);
+    drop(recovered);
+
+    let unlocked = Logins::open_with(
+        dir.path(),
+        Box::new(StaticStore(Zeroizing::new(key.to_vec()))),
+    )
+    .unwrap();
+    let entries = unlocked.entries("").unwrap();
+    assert_eq!(unlocked.secret(entries[0].id).unwrap().expose(), "alpha-pw");
+    assert_eq!(unlocked.secret(entries[1].id).unwrap().expose(), "beta-pw");
+    drop(unlocked);
+
+    {
+        let db = simulate_v1_open();
+        let sealed_a2 =
+            seal::seal_local(&key, &site_a, "alice", &Secret::new("alpha-v1-pw".into())).unwrap();
+        let sealed_b2 =
+            seal::seal_local(&key, &site_b, "bob", &Secret::new("beta-v1-pw".into())).unwrap();
+        let sealed_c =
+            seal::seal_local(&key, &site_c, "carol", &Secret::new("gamma-pw".into())).unwrap();
+        let sealed_d =
+            seal::seal_local(&key, &site_d, "dave", &Secret::new("delta-pw".into())).unwrap();
+        for (source, site, user, sealed, last_used) in [
+            ("canopy", site_a.as_str(), "alice", sealed_a2, 500i64),
+            ("chrome:Default", site_b.as_str(), "bob", sealed_b2, 501i64),
+            ("canopy", site_c.as_str(), "carol", sealed_c, 502i64),
+            ("chrome:Default", site_d.as_str(), "dave", sealed_d, 503i64),
+        ] {
+            db.execute(
+                "INSERT INTO logins(source, origin, username, sealed, last_used) VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![source, site, user, sealed, last_used],
+            )
+            .unwrap();
+        }
+    }
+
+    let touches2 = Arc::new(AtomicUsize::new(0));
+    let merged = Logins::open_with(dir.path(), Box::new(FailingStore(touches2.clone()))).unwrap();
+    assert_eq!(touches2.load(Ordering::SeqCst), 0);
+    let (version2, logins_exists2, uid_after_merge): (i32, bool, Vec<u8>) = merged.with_db(|db| {
+        let version: i32 = db
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        let logins_exists: bool = db
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='logins'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+            > 0;
+        let uid: Vec<u8> = db
+            .query_row(
+                "SELECT uid FROM items WHERE id=?1",
+                [alice_id.value()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        (version, logins_exists, uid)
+    });
+    assert_eq!(version2, 2);
+    assert!(!logins_exists2);
+    assert_eq!(uid_after_merge, alice_uid);
+    drop(merged);
+
+    let final_vault = Logins::open_with(
+        dir.path(),
+        Box::new(StaticStore(Zeroizing::new(key.to_vec()))),
+    )
+    .unwrap();
+    let all = final_vault.entries("").unwrap();
+    let pairs: Vec<(String, String, String)> = all
+        .iter()
+        .map(|entry| {
+            (
+                entry.origin.as_str().to_owned(),
+                entry.username.clone(),
+                final_vault.secret(entry.id).unwrap().expose().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            (
+                "https://alpha.test".to_owned(),
+                "alice".to_owned(),
+                "alpha-v1-pw".to_owned(),
+            ),
+            (
+                "https://beta.test".to_owned(),
+                "bob".to_owned(),
+                "beta-v1-pw".to_owned(),
+            ),
+            (
+                "https://delta.test".to_owned(),
+                "dave".to_owned(),
+                "delta-pw".to_owned(),
+            ),
+            (
+                "https://gamma.test".to_owned(),
+                "carol".to_owned(),
+                "gamma-pw".to_owned(),
+            ),
+        ]
+    );
+    assert_eq!(final_vault.never_saves().unwrap(), vec![bank]);
+}
+
+#[test]
+fn delete_truncates_wal_and_wipes_ciphertext_while_connection_is_open() {
+    let contains_bytes = |haystack: &[u8], needle: &[u8]| -> bool {
+        !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+    };
+    let db_files = ["logins.sqlite3", "logins.sqlite3-wal", "logins.sqlite3-shm"];
+
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Logins::with_key(dir.path(), [0x91; 32]);
+    vault
+        .upsert_imported(
+            "chrome:Default",
+            &[login("https://wipe.test", "alice", "shadowed-import-pw")],
+        )
+        .unwrap();
+    let id = vault
+        .add(login("https://wipe.test", "alice", "canopy-delete-pw"))
+        .unwrap();
+
+    let (saved_ct, imported_ct): (Vec<u8>, Vec<u8>) = vault.with_db(|db| {
+        let saved: Vec<u8> = db
+            .query_row("SELECT sealed FROM items WHERE id=?1", [id.value()], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let imported: Vec<u8> = db
+            .query_row(
+                "SELECT sealed FROM items WHERE source='chrome:Default' AND username='alice'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        (saved, imported)
+    });
+    assert!(!saved_ct.is_empty());
+    assert!(!imported_ct.is_empty());
+
+    let seen_before_delete = db_files.iter().any(|name| {
+        let path = dir.path().join(name);
+        path.exists() && contains_bytes(&std::fs::read(path).unwrap(), &saved_ct)
+    });
+    assert!(
+        seen_before_delete,
+        "expected saved ciphertext on disk before delete"
+    );
+
+    let deleted = vault.delete(id).unwrap();
+
+    for name in db_files {
+        let path = dir.path().join(name);
+        if path.exists() {
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(
+                !contains_bytes(&bytes, &saved_ct),
+                "saved ciphertext lingered in {name} while connection remained open"
+            );
+            assert!(
+                !contains_bytes(&bytes, &imported_ct),
+                "imported ciphertext lingered in {name} while connection remained open"
+            );
+            if name == "logins.sqlite3-wal" {
+                assert!(
+                    bytes.is_empty(),
+                    "expected logins.sqlite3-wal to be truncated to 0 bytes, found {} bytes",
+                    bytes.len()
+                );
+            }
+        }
+    }
+
+    assert_eq!(vault.secret(id), Err(LoginsError::Gone));
+    let restored = vault.restore(deleted).unwrap();
+    assert_eq!(vault.secret(restored).unwrap().expose(), "canopy-delete-pw");
+    drop(vault);
+
+    let reopened = Logins::with_key(dir.path(), [0x91; 32]);
+    let checkpointed_ct: Vec<u8> = reopened.with_db(|db| {
+        db.query_row(
+            "SELECT sealed FROM items WHERE id=?1",
+            [restored.value()],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert!(
+        contains_bytes(
+            &std::fs::read(dir.path().join("logins.sqlite3")).unwrap(),
+            &checkpointed_ct
+        ),
+        "expected checkpointed ciphertext in logins.sqlite3 before delete"
+    );
+
+    let _ = reopened.delete(restored).unwrap();
+    for name in db_files {
+        let path = dir.path().join(name);
+        if path.exists() {
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(
+                !contains_bytes(&bytes, &checkpointed_ct),
+                "checkpointed ciphertext lingered in {name} while connection remained open"
+            );
+            if name == "logins.sqlite3-wal" {
+                assert!(
+                    bytes.is_empty(),
+                    "expected logins.sqlite3-wal to be truncated to 0 bytes, found {} bytes",
+                    bytes.len()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn crud_aad_rebind_wipe_and_restore_with_newer_stamp() {
     let dir = tempfile::tempdir().unwrap();
     let vault = Arc::new(Logins::with_key(dir.path(), [0x11; 32]));
@@ -1256,4 +1588,356 @@ fn autofill_concurrent_offer_and_save_lookups_and_answers() {
     let (noop, no_steps) = af.answer(offer.id, Answer::NotNow);
     assert!(matches!(noop, Settled::Nothing));
     assert!(no_steps.is_empty());
+}
+
+#[cfg(feature = "sync")]
+mod sync_exchange_tests {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    use zeroize::Zeroizing;
+
+    use super::*;
+    use crate::{
+        browser::{
+            ledger::{SealedId, SealedRow, SealedValue, Stamp},
+            DeviceId,
+        },
+        logins::{
+            exchange::{from_plain, judge, to_plain, Hold, LoginsKey, Plain, Record, Tag, Verdict},
+            rank::ItemUid,
+        },
+        secrets::{FileSecret, Purpose, SecretError, SecretStore},
+    };
+
+    fn stamp(ms: i64, n: u32, dev_byte: u128) -> Stamp {
+        Stamp {
+            ms,
+            n,
+            device: DeviceId(ulid::Ulid::from(dev_byte)),
+            cut: false,
+        }
+    }
+
+    #[test]
+    fn judge_covers_all_twelve_rows() {
+        let ours = Tag {
+            account_tag: 0xaaaa_bbbb,
+            epoch: 2,
+        };
+        let other_acct = Tag {
+            account_tag: 0x1111_2222,
+            epoch: 2,
+        };
+        let newer_epoch = Tag {
+            account_tag: 0xaaaa_bbbb,
+            epoch: 3,
+        };
+        let older_epoch = Tag {
+            account_tag: 0xaaaa_bbbb,
+            epoch: 1,
+        };
+        let s_low = stamp(100, 0, 1);
+        let s_mid = stamp(200, 0, 1);
+        let s_high = stamp(300, 0, 1);
+
+        assert_eq!(
+            judge(None, Some((s_mid, other_acct)), &ours),
+            Verdict::Forget
+        );
+        assert_eq!(
+            judge(None, Some((s_mid, newer_epoch)), &ours),
+            Verdict::Hold(Hold::NewerEpoch)
+        );
+        assert_eq!(
+            judge(None, Some((s_mid, older_epoch)), &ours),
+            Verdict::Hold(Hold::Stale)
+        );
+        assert_eq!(judge(None, Some((s_mid, ours)), &ours), Verdict::Absorb);
+
+        assert_eq!(judge(Some(s_mid), None, &ours), Verdict::Put);
+        assert_eq!(
+            judge(Some(s_mid), Some((s_high, other_acct)), &ours),
+            Verdict::Put
+        );
+        assert_eq!(
+            judge(Some(s_mid), Some((s_low, newer_epoch)), &ours),
+            Verdict::Hold(Hold::NewerEpoch)
+        );
+        assert_eq!(
+            judge(Some(s_mid), Some((s_mid, newer_epoch)), &ours),
+            Verdict::Hold(Hold::NewerEpoch)
+        );
+        assert_eq!(
+            judge(Some(s_mid), Some((s_high, newer_epoch)), &ours),
+            Verdict::Hold(Hold::NewerEpoch)
+        );
+        assert_eq!(
+            judge(Some(s_mid), Some((s_high, ours)), &ours),
+            Verdict::Absorb
+        );
+        assert_eq!(
+            judge(Some(s_mid), Some((s_high, older_epoch)), &ours),
+            Verdict::Hold(Hold::Stale)
+        );
+        assert_eq!(judge(Some(s_mid), Some((s_low, ours)), &ours), Verdict::Put);
+        assert_eq!(
+            judge(Some(s_mid), Some((s_low, older_epoch)), &ours),
+            Verdict::Put
+        );
+        assert_eq!(
+            judge(Some(s_mid), Some((s_mid, older_epoch)), &ours),
+            Verdict::Put
+        );
+        assert_eq!(
+            judge(Some(s_mid), Some((s_mid, ours)), &ours),
+            Verdict::Agree
+        );
+    }
+
+    #[test]
+    fn seal_binds_stamp_uid_account_and_epoch_in_aad() {
+        let key = LoginsKey::new([0x42; 16], 1, Zeroizing::new([0x99; 32]));
+        assert_eq!(format!("{key:?}"), "LoginsKey(..)");
+
+        let uid = ItemUid([0x11; 16]);
+        let st = stamp(1_700_000_000_000, 4, 7);
+        let plain = b"{\"v\":1,\"kind\":\"never\",\"o\":\"https://example.test\",\"made\":1}";
+        let sealed = key.seal(uid, st, plain).unwrap();
+        assert_eq!(key.open(uid, st, &sealed).unwrap().as_slice(), plain);
+
+        assert_eq!(
+            key.open(uid, stamp(1_700_000_000_001, 4, 7), &sealed),
+            Err(LoginsError::Corrupt)
+        );
+        assert_eq!(
+            key.open(uid, stamp(1_700_000_000_000, 5, 7), &sealed),
+            Err(LoginsError::Corrupt)
+        );
+        assert_eq!(
+            key.open(uid, stamp(1_700_000_000_000, 4, 8), &sealed),
+            Err(LoginsError::Corrupt)
+        );
+        assert_eq!(
+            key.open(ItemUid([0x12; 16]), st, &sealed),
+            Err(LoginsError::Corrupt)
+        );
+
+        let wrong_epoch = LoginsKey::new([0x42; 16], 2, Zeroizing::new([0x99; 32]));
+        assert_eq!(
+            wrong_epoch.open(uid, st, &sealed),
+            Err(LoginsError::Corrupt)
+        );
+        let wrong_account = LoginsKey::new([0x43; 16], 1, Zeroizing::new([0x99; 32]));
+        assert_eq!(
+            wrong_account.open(uid, st, &sealed),
+            Err(LoginsError::Corrupt)
+        );
+
+        let mut tampered_ct = sealed.ciphertext_b64().as_bytes().to_vec();
+        let last = tampered_ct.len() - 1;
+        tampered_ct[last] = if tampered_ct[last] == b'A' {
+            b'B'
+        } else {
+            b'A'
+        };
+        let tampered = SealedValue::from_sealed_parts(
+            key.tag().account_tag,
+            key.tag().epoch,
+            std::str::from_utf8(&tampered_ct).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(key.open(uid, st, &tampered), Err(LoginsError::Corrupt));
+    }
+
+    #[test]
+    fn plain_wire_format_omits_last_used_and_tombstone_password_and_holds_too_new() {
+        let live = Record::Login {
+            origin: origin("https://example.test"),
+            username: "alice".into(),
+            password: Some(Secret::new("hunter2".into())),
+            made_ms: 1234,
+            gone_ms: None,
+        };
+        let live_json = to_plain(&live).unwrap();
+        let live_text = std::str::from_utf8(&live_json).unwrap();
+        assert!(!live_text.contains("last_used"));
+        assert!(!live_text.contains("\"gone\""));
+        assert_eq!(from_plain(&live_json).unwrap(), Plain::Read(live));
+
+        let tomb = Record::Login {
+            origin: origin("https://example.test"),
+            username: "alice".into(),
+            password: Some(Secret::new("must-not-serialize".into())),
+            made_ms: 1234,
+            gone_ms: Some(5678),
+        };
+        let tomb_json = to_plain(&tomb).unwrap();
+        let tomb_text = std::str::from_utf8(&tomb_json).unwrap();
+        assert!(!tomb_text.contains("must-not-serialize"));
+        assert!(!tomb_text.contains("\"p\""));
+        assert!(tomb_text.contains("\"o\":\"https://example.test\""));
+        assert!(tomb_text.contains("\"u\":\"alice\""));
+        assert_eq!(
+            from_plain(&tomb_json).unwrap(),
+            Plain::Read(Record::Login {
+                origin: origin("https://example.test"),
+                username: "alice".into(),
+                password: None,
+                made_ms: 1234,
+                gone_ms: Some(5678),
+            })
+        );
+
+        let never_live = Record::Never {
+            origin: origin("https://bank.test"),
+            made_ms: 42,
+            gone_ms: None,
+        };
+        let never_json = to_plain(&never_live).unwrap();
+        assert!(!std::str::from_utf8(&never_json).unwrap().contains("gone"));
+        assert_eq!(from_plain(&never_json).unwrap(), Plain::Read(never_live));
+
+        let future = br#"{"v":2,"kind":"passkey","extra":{"nested":true}}"#;
+        assert_eq!(from_plain(future).unwrap(), Plain::TooNew);
+
+        let zero_ver = br#"{"v":0,"kind":"never","o":"https://bank.test","made":1}"#;
+        assert_eq!(from_plain(zero_ver), Err(LoginsError::Corrupt));
+    }
+
+    #[test]
+    fn reconcile_holds_too_new_and_corrupt_and_keeps_chrome_imports_local() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Logins::with_key(dir.path(), [0x55; 32]);
+        vault
+            .upsert_imported(
+                "chrome:Default",
+                &[login("https://imported.test", "local-only", "local-pw")],
+            )
+            .unwrap();
+        vault
+            .keep(login("https://synced.test", "alice", "sync-pw"))
+            .unwrap();
+
+        let key = LoginsKey::new([0x33; 16], 1, Zeroizing::new([0x77; 32]));
+        let st = stamp(5_000, 0, 99);
+        let too_new_uid = ItemUid([0xaa; 16]);
+        let too_new_row = SealedRow {
+            id: SealedId(too_new_uid.0),
+            stamp: st,
+            value: key
+                .seal(too_new_uid, st, br#"{"v":9,"future":"payload"}"#)
+                .unwrap(),
+        };
+        let corrupt_uid = ItemUid([0xbb; 16]);
+        let corrupt_row = SealedRow {
+            id: SealedId(corrupt_uid.0),
+            stamp: st,
+            value: SealedValue::from_sealed_parts(
+                key.tag().account_tag,
+                key.tag().epoch,
+                &"A".repeat(64),
+            )
+            .unwrap(),
+        };
+
+        let ex = vault
+            .reconcile(&key, &[too_new_row.clone(), corrupt_row.clone()])
+            .unwrap();
+        assert_eq!(
+            ex.put.len(),
+            1,
+            "only Canopy login is put, never Chrome import"
+        );
+        assert!(ex.forget.is_empty());
+        assert!(!ex.absorbed);
+        assert_eq!(vault.summary().unwrap().held, 2);
+        assert_ne!(ex.put[0].id, too_new_row.id);
+        assert_ne!(ex.put[0].id, corrupt_row.id);
+    }
+
+    #[test]
+    fn reconcile_with_locked_keyring_changes_nothing() {
+        struct ToggleStore {
+            inner: FileSecret,
+            locked: Arc<AtomicBool>,
+        }
+
+        impl SecretStore for ToggleStore {
+            fn load(&self) -> std::result::Result<Option<Zeroizing<Vec<u8>>>, SecretError> {
+                if self.locked.load(Ordering::SeqCst) {
+                    return Err(SecretError::Unavailable("locked".into()));
+                }
+                self.inner.load()
+            }
+
+            fn save(&self, value: &[u8]) -> std::result::Result<(), SecretError> {
+                if self.locked.load(Ordering::SeqCst) {
+                    return Err(SecretError::Unavailable("locked".into()));
+                }
+                self.inner.save(value)
+            }
+
+            fn clear(&self) -> std::result::Result<(), SecretError> {
+                self.inner.clear()
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let locked = Arc::new(AtomicBool::new(false));
+        let seeded = Logins::open_with(
+            dir.path(),
+            Box::new(ToggleStore {
+                inner: FileSecret::new(dir.path(), Purpose::Logins),
+                locked: Arc::clone(&locked),
+            }),
+        )
+        .unwrap();
+        seeded
+            .keep(login("https://existing.test", "alice", "pw1"))
+            .unwrap();
+        drop(seeded);
+
+        locked.store(true, Ordering::SeqCst);
+        let vault = Logins::open_with(
+            dir.path(),
+            Box::new(ToggleStore {
+                inner: FileSecret::new(dir.path(), Purpose::Logins),
+                locked: Arc::clone(&locked),
+            }),
+        )
+        .unwrap();
+        let before = vault.summary().unwrap();
+
+        let key = LoginsKey::new([0x21; 16], 1, Zeroizing::new([0x88; 32]));
+        let remote_never_uid = ItemUid([0xcc; 16]);
+        let st = stamp(9_000, 0, 77);
+        let remote_never = SealedRow {
+            id: SealedId(remote_never_uid.0),
+            stamp: st,
+            value: key
+                .seal(
+                    remote_never_uid,
+                    st,
+                    &to_plain(&Record::Never {
+                        origin: origin("https://blocked.test"),
+                        made_ms: 9_000,
+                        gone_ms: None,
+                    })
+                    .unwrap(),
+                )
+                .unwrap(),
+        };
+
+        assert_eq!(
+            vault.reconcile(&key, &[remote_never]),
+            Err(LoginsError::KeyringUnavailable)
+        );
+        assert_eq!(vault.summary().unwrap(), before);
+        assert!(vault
+            .saves_allowed(&origin("https://blocked.test"))
+            .unwrap());
+    }
 }

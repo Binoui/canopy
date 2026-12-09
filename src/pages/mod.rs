@@ -169,6 +169,8 @@ pub enum PageEvent {
     Fullscreen(bool),
     #[cfg(feature = "sync")]
     Sync(crate::sync::Status),
+    #[cfg(feature = "sync")]
+    LoginsChanged,
 }
 
 /// What the selected page reports about signing in.
@@ -485,6 +487,8 @@ pub struct Pages {
     #[cfg(feature = "sync")]
     sync: crate::sync::Sync,
     #[cfg(feature = "sync")]
+    sync_logins: Option<std::sync::Arc<crate::logins::Logins>>,
+    #[cfg(feature = "sync")]
     pumping_sync: Cell<bool>,
 }
 
@@ -534,6 +538,7 @@ impl Pages {
             data_dir,
             layout,
             SyncConfig::for_tests(),
+            None,
         )?;
         #[cfg(not(feature = "sync"))]
         let pages = Self::mount_in_window(container, browser, data_dir, layout)?;
@@ -569,8 +574,9 @@ impl Pages {
         data_dir: &Path,
         layout: WindowLayout,
         sync_config: SyncConfig,
+        logins: Option<std::sync::Arc<crate::logins::Logins>>,
     ) -> Result<Rc<Self>> {
-        Self::mount_inner(container, browser, data_dir, layout, sync_config)
+        Self::mount_inner(container, browser, data_dir, layout, sync_config, logins)
     }
 
     fn mount_inner(
@@ -579,6 +585,7 @@ impl Pages {
         data_dir: &Path,
         layout: WindowLayout,
         #[cfg(feature = "sync")] sync_config: SyncConfig,
+        #[cfg(feature = "sync")] logins: Option<std::sync::Arc<crate::logins::Logins>>,
     ) -> Result<Rc<Self>> {
         let context = context::PageContext::new(data_dir)?;
         let budget = crate::budget::Budget::of_machine()?;
@@ -605,6 +612,10 @@ impl Pages {
                 installation: crate::sync::Installation::of(data_dir),
             })
         };
+        #[cfg(feature = "sync")]
+        if let Some(vault) = logins.as_ref() {
+            vault.set_wake(sync.poker());
+        }
         let pages = Rc::new_cyclic(|me| Self {
             me: me.clone(),
             browser: RefCell::new(browser),
@@ -657,6 +668,8 @@ impl Pages {
             deleted: RefCell::new(None),
             #[cfg(feature = "sync")]
             sync,
+            #[cfg(feature = "sync")]
+            sync_logins: logins,
             #[cfg(feature = "sync")]
             pumping_sync: Cell::new(false),
         });
@@ -2457,7 +2470,9 @@ impl Pages {
             }
             return;
         }
-        let pump = self.sync.pump(&mut self.browser.borrow_mut());
+        let pump = self
+            .sync
+            .pump_with(&mut self.browser.borrow_mut(), self.sync_logins.as_deref());
         if let Some(applied) = pump.applied {
             let mut landing = Landing::Unchanged;
             if !applied.removed.is_empty() {
@@ -2478,6 +2493,9 @@ impl Pages {
         }
         if let Some(status) = pump.status {
             self.receive(PageEvent::Sync(status));
+        }
+        if pump.logins_changed {
+            self.receive(PageEvent::LoginsChanged);
         }
     }
 
