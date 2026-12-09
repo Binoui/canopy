@@ -31,7 +31,7 @@ The bar swipe goes page, Flow map, Islands, and stops at each level. `gesture pi
 
 ## P6. Restart keeps the place
 
-`adb -s $SERIAL shell am force-stop dev.canopy.debug`, then `$D open dev.canopy.debug`. Proof: the same page on screen and the same `NN-current` row as before the stop. For process death, press `$D home`, run `adb -s $SERIAL shell am kill dev.canopy.debug`, then open the app again.
+`adb -s $SERIAL shell am force-stop dev.binoui.canopy.debug`, then `$D open dev.binoui.canopy.debug`. Proof: the same page on screen and the same `NN-current` row as before the stop. For process death, press `$D home`, run `adb -s $SERIAL shell am kill dev.binoui.canopy.debug`, then open the app again.
 
 ## P7. Single-page-app routes
 
@@ -47,4 +47,4 @@ Needs the network. Open `https://m.youtube.com`, tap a video, and check that it 
 
 ## Phone only
 
-The phone's WebView reports navigations through AndroidX's navigation listener, and the emulator's does not. For a navigation change, run P1, P2, P4 and P7 on the phone too. In `$A log`, a view on the listener path logs `observation=Listening` and then `NavigationStarted` and `NavigationCompleted`. The classic path logs `Started` and `HistoryChanged`. Never touch `dev.canopy` there.
+The phone's WebView reports navigations through AndroidX's navigation listener, and the emulator's does not. For a navigation change, run P1, P2, P4 and P7 on the phone too. In `$A log`, a view on the listener path logs `observation=Listening` and then `NavigationStarted` and `NavigationCompleted`. The classic path logs `Started` and `HistoryChanged`. Never touch `dev.binoui.canopy` there.
