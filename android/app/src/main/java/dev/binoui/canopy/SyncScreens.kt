@@ -126,8 +126,12 @@ internal sealed interface SyncFormValidation<out T> {
     data class Invalid(val message: String) : SyncFormValidation<Nothing>
 }
 
-internal fun syncWindowNeedsFlagSecure(status: SyncStatus): Boolean =
-    status.notice is SyncNotice.RecoveryKey
+internal fun syncWindowNeedsFlagSecure(
+    status: SyncStatus,
+    authMode: SyncAuthMode = SyncAuthMode.SignIn,
+    signedIn: Boolean = false,
+): Boolean = status.notice is SyncNotice.RecoveryKey ||
+    (!signedIn && (authMode == SyncAuthMode.Recover || authMode == SyncAuthMode.ResetAccount))
 
 internal fun describePasswordReason(reason: SyncPasswordReason): String = when (reason) {
     SyncPasswordReason.ACCOUNT_RESET ->
@@ -171,6 +175,16 @@ internal fun validateMakeRecoveryKey(password: String): SyncFormValidation<SyncR
         SyncFormValidation.Valid(SyncRequest.MakeRecoveryKey(password = password))
     }
 
+private fun isValidServerUrl(server: String): Boolean {
+    val lower = server.lowercase()
+    val rest = when {
+        lower.startsWith("https://") -> server.substring(8)
+        lower.startsWith("http://") -> server.substring(7)
+        else -> return false
+    }
+    return rest.isNotBlank() && !rest.startsWith("/")
+}
+
 internal fun validateRecover(
     server: String,
     email: String,
@@ -183,6 +197,7 @@ internal fun validateRecover(
     val trimmedKey = recoveryKey.trim()
     return when {
         trimmedServer.isEmpty() -> SyncFormValidation.Invalid("Enter a server URL.")
+        !isValidServerUrl(trimmedServer) -> SyncFormValidation.Invalid("Server URL must start with https:// or http://.")
         trimmedEmail.isEmpty() -> SyncFormValidation.Invalid("Enter an email address.")
         trimmedKey.isEmpty() -> SyncFormValidation.Invalid("Enter your recovery key.")
         newPassword.isEmpty() -> SyncFormValidation.Invalid("Enter a new password.")
@@ -210,6 +225,7 @@ internal fun validateResetAccount(
     val trimmedCode = code.trim()
     return when {
         trimmedServer.isEmpty() -> SyncFormValidation.Invalid("Enter a server URL.")
+        !isValidServerUrl(trimmedServer) -> SyncFormValidation.Invalid("Server URL must start with https:// or http://.")
         trimmedEmail.isEmpty() -> SyncFormValidation.Invalid("Enter an email address.")
         trimmedCode.isEmpty() -> SyncFormValidation.Invalid("Enter the reset code.")
         newPassword.isEmpty() -> SyncFormValidation.Invalid("Enter a new password.")
@@ -334,12 +350,24 @@ internal fun SyncSheet(
         }
     }
 
+    LaunchedEffect(state is SyncState.NeedsPassword, account != null) {
+        if (state !is SyncState.NeedsPassword || account == null) {
+            recoverFromUnlock = false
+        }
+    }
+
     LaunchedEffect(authMode) {
         formError = null
     }
 
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheetState) {
-        ScopedFlagSecure(active = syncWindowNeedsFlagSecure(status))
+        ScopedFlagSecure(
+            active = syncWindowNeedsFlagSecure(
+                status = status,
+                authMode = authMode,
+                signedIn = signedInAccount != null,
+            ),
+        )
 
         Column(
             Modifier
@@ -614,7 +642,8 @@ internal fun SyncSheet(
                 }
 
                 else -> {
-                    if (recoverFromUnlock && state is SyncState.NeedsPassword && account != null) {
+                    val showingRecoverFromUnlock = recoverFromUnlock && state is SyncState.NeedsPassword && account != null
+                    if (showingRecoverFromUnlock) {
                         TextButton(
                             onClick = {
                                 recoverFromUnlock = false
@@ -653,7 +682,7 @@ internal fun SyncSheet(
                         }
                     }
 
-                    if (authMode != SyncAuthMode.ResetAccount && !recoverFromUnlock) {
+                    if (authMode != SyncAuthMode.ResetAccount && !showingRecoverFromUnlock) {
                         val tabs = listOf(
                             SyncAuthMode.SignIn to "Sign in",
                             SyncAuthMode.SignUp to "Sign up",
@@ -818,6 +847,7 @@ internal fun SyncSheet(
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(
                                 autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Password,
                                 imeAction = ImeAction.Next,
                             ),
                             shape = RoundedCornerShape(14.dp),
@@ -834,6 +864,7 @@ internal fun SyncSheet(
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(
                                 autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Password,
                                 imeAction = ImeAction.Next,
                             ),
                             shape = RoundedCornerShape(14.dp),

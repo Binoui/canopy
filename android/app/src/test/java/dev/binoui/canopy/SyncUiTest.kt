@@ -182,6 +182,7 @@ class SyncUiTest {
     @Test
     fun validatesRecoverAndResetAccountForms() {
         assertTrue(validateRecover("", "a@b.c", "KEY", "pw", "pw") is SyncFormValidation.Invalid)
+        assertTrue(validateRecover("sync.example.org", "a@b.c", "KEY", "pw", "pw") is SyncFormValidation.Invalid)
         assertTrue(validateRecover("https://s", " ", "KEY", "pw", "pw") is SyncFormValidation.Invalid)
         assertTrue(validateRecover("https://s", "a@b.c", "  ", "pw", "pw") is SyncFormValidation.Invalid)
         assertTrue(validateRecover("https://s", "a@b.c", "KEY", "", "") is SyncFormValidation.Invalid)
@@ -235,9 +236,13 @@ class SyncUiTest {
         val dismissed = withKey.copy(notice = null)
         val passwordNotice = withKey.copy(notice = SyncNotice.PasswordChanged)
 
-        assertTrue(syncWindowNeedsFlagSecure(withKey))
-        assertFalse(syncWindowNeedsFlagSecure(dismissed))
-        assertFalse(syncWindowNeedsFlagSecure(passwordNotice))
+        assertTrue(syncWindowNeedsFlagSecure(withKey, SyncAuthMode.SignIn, signedIn = true))
+        assertFalse(syncWindowNeedsFlagSecure(dismissed, SyncAuthMode.SignIn, signedIn = true))
+        assertFalse(syncWindowNeedsFlagSecure(passwordNotice, SyncAuthMode.SignIn, signedIn = true))
+        assertTrue(syncWindowNeedsFlagSecure(SyncStatus(SyncState.Off, null, null), SyncAuthMode.Recover, signedIn = false))
+        assertTrue(syncWindowNeedsFlagSecure(SyncStatus(SyncState.Off, null, null), SyncAuthMode.ResetAccount, signedIn = false))
+        assertFalse(syncWindowNeedsFlagSecure(SyncStatus(SyncState.Off, null, null), SyncAuthMode.SignIn, signedIn = false))
+        assertFalse(syncWindowNeedsFlagSecure(dismissed, SyncAuthMode.Recover, signedIn = true))
 
         val sheetWindow = FakeFlagSecureTarget(secured = false)
         val activityWindow = FakeFlagSecureTarget(secured = false)
