@@ -17,8 +17,8 @@ use crate::{
     address::WebOrigin,
     browser::{
         policy::{startup_choice, StartupPage as StartPage},
-        BranchBatch, Browser, Document, Landing, LoadTicket, MoveOutcome, MoveTo, NavigationTarget,
-        PutAway, TabPlacement, ThemeMode, TidyScope, TreeId, VisitId,
+        BranchBatch, Browser, Document, DormantBatch, Landing, LoadTicket, MoveOutcome, MoveTo,
+        NavigationTarget, PutAway, TabPlacement, ThemeMode, TidyScope, TreeId, VisitId,
     },
     chrome::Favicons,
     forest::ForestProjection,
@@ -291,6 +291,7 @@ enum Command {
     Go(Box<Go>, Option<Continuation>, bool),
     Settle(TreeId, Away),
     PutAway(VisitId),
+    PutAwayDormant(DormantBatch),
     CloseColumnPage(VisitId, ColumnClose),
     Tidy(TidyScope),
     Dismiss(VisitId, Option<DismissCompletion>),
@@ -1424,6 +1425,7 @@ impl Pages {
                 }
                 Command::Settle(tree, away) => self.settle_tree(tree, away),
                 Command::PutAway(head) => self.put_away_branch(head),
+                Command::PutAwayDormant(batch) => self.put_away_dormant(batch),
                 Command::CloseColumnPage(head, expected) => self.close_column_page(head, expected),
                 Command::Tidy(scope) => self.tidy(scope),
                 Command::Dismiss(head, done) => self.dismiss_with(head, done),
@@ -2531,6 +2533,14 @@ impl Pages {
             },
             Command::Settle(tree, _) => !holds(tree.root()),
             Command::PutAway(head) | Command::CloseColumnPage(head, _) => !holds(*head),
+            Command::PutAwayDormant(batch) => {
+                if holds(batch.tree.root()) {
+                    false
+                } else {
+                    batch.heads.retain(|head| !holds(*head));
+                    !batch.heads.is_empty()
+                }
+            }
             Command::Tidy(scope) => !holds(scope.here),
             Command::Dismiss(v, done) | Command::DropLater(v, done) if holds(*v) => {
                 canceled.extend(done.take());
@@ -2764,6 +2774,27 @@ impl Pages {
         let Some(result) = result else { return Ok(()) };
         let name = visit.label();
         self.finish_put_away(result, snapshot.current, format!("Put away ‘{name}’"))
+    }
+
+    pub(crate) fn put_away_dormant(&self, batch: DormantBatch) -> Result<()> {
+        self.answer_form_return(false);
+        if self.busy() {
+            self.commands
+                .borrow_mut()
+                .push_back(Command::PutAwayDormant(batch));
+            self.end_hold();
+            return Ok(());
+        }
+        let current = self.read(Browser::snapshot)?.current;
+        let playing = self.playing_visits();
+        let Some(action) = self
+            .browser
+            .borrow_mut()
+            .put_away_dormant_branches(&batch, &playing)?
+        else {
+            return Ok(());
+        };
+        self.finish_put_away(action, current, batch.label)
     }
 
     pub(crate) fn tidy(&self, scope: TidyScope) -> Result<()> {

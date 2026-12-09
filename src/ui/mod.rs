@@ -1193,6 +1193,7 @@ impl ChromeHost for Ui {
             }
             ChromeIntent::Tidy(scope) => self.pages.tidy(scope),
             ChromeIntent::PutAwayBranch(head) => self.pages.put_away_branch(head),
+            ChromeIntent::PutAwayDormant(batch) => self.pages.put_away_dormant(batch),
             ChromeIntent::MoveBranch { head, to } => self.pages.move_branch(head, to),
             ChromeIntent::UndoSettle(id) => {
                 self.pages.undo_settle(crate::pages::UndoTarget::Toast(id))

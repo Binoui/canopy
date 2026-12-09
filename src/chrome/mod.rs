@@ -172,6 +172,7 @@ pub enum ChromeIntent {
     DropLater(VisitId),
     Column(crate::ui::ColumnIntent),
     PutAwayBranch(VisitId),
+    PutAwayDormant(crate::browser::DormantBatch),
     CloseColumnPage(VisitId, crate::pages::ColumnClose),
     Tidy(crate::browser::TidyScope),
     MoveBranch {

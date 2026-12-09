@@ -44,6 +44,13 @@ pub struct TidyScope {
     pub here: VisitId,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DormantBatch {
+    pub tree: TreeId,
+    pub heads: Vec<VisitId>,
+    pub label: String,
+}
+
 pub fn tidy_page_count(
     forest: &ForestProjection,
     scope: TidyScope,
@@ -125,7 +132,7 @@ impl Browser {
     }
 
     pub(super) fn put_away_at(&mut self, heads: &[VisitId], at: i64) -> Result<Option<PutAway>> {
-        self.put_away_selected(at, |_| heads.to_vec())
+        self.put_away_selected(at, |_, _| Ok(heads.to_vec()))
     }
 
     pub fn tidy_current_tree(
@@ -133,22 +140,60 @@ impl Browser {
         scope: TidyScope,
         playing: &HashSet<VisitId>,
     ) -> Result<Option<PutAway>> {
-        self.put_away_selected(now_ms()?, |forest| {
-            tidy_heads(forest, scope, playing).collect()
+        self.put_away_selected(now_ms()?, |_, forest| {
+            Ok(tidy_heads(forest, scope, playing).collect())
+        })
+    }
+
+    pub fn put_away_dormant_branches(
+        &mut self,
+        batch: &DormantBatch,
+        playing: &HashSet<VisitId>,
+    ) -> Result<Option<PutAway>> {
+        self.put_away_selected(now_ms()?, |tx, forest| {
+            if !forest
+                .tree(batch.tree)
+                .is_some_and(|tree| tree.place.is_tab())
+            {
+                return Ok(Vec::new());
+            }
+            let shown = super::history::showings_on(tx)?;
+            let previous = shown.previous(forest);
+            let current = forest.current();
+            let root = batch.tree.root();
+            Ok(batch
+                .heads
+                .iter()
+                .copied()
+                .filter(|&head| {
+                    !forest.is_settled(head)
+                        && forest
+                            .visit(head)
+                            .is_some_and(|visit| visit.parent == Some(root))
+                        && !unsettled_pages(forest, [head]).any(|id| {
+                            current == Some(id)
+                                || previous == Some(id)
+                                || playing.contains(&id)
+                                || forest.is_waiting(id)
+                                || forest.dot(id).is_some()
+                        })
+                })
+                .collect())
         })
     }
 
     fn put_away_selected(
         &mut self,
         at: i64,
-        select: impl FnOnce(&ForestProjection) -> Vec<VisitId>,
+        select: impl FnOnce(&Transaction<'_>, &ForestProjection) -> Result<Vec<VisitId>>,
     ) -> Result<Option<PutAway>> {
         let mark = next_mark(self.last_branch_mark, at)?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let forest = forest_on(&tx)?;
-        let result = put_away(&tx, &forest, &select(&forest), mark)?;
+        let heads = select(&tx, &forest)?;
+        let result = put_away(&tx, &forest, &heads, mark)?;
         tx.commit()?;
         if result.is_some() {
             self.last_branch_mark = mark;
