@@ -78,7 +78,7 @@ impl SecretStore for BridgeSecretStore {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
+#[derive(Clone, Eq, PartialEq, uniffi::Enum)]
 pub enum SyncRequest {
     SignIn {
         server: String,
@@ -94,6 +94,31 @@ pub enum SyncRequest {
     Unlock {
         password: String,
     },
+    RenameDevice {
+        name: String,
+    },
+    RemoveDevice {
+        device_id: String,
+    },
+    ChangePassword {
+        current: String,
+        new_password: String,
+    },
+    MakeRecoveryKey {
+        password: String,
+    },
+    Recover {
+        server: String,
+        email: String,
+        recovery_key: String,
+        new_password: String,
+    },
+    ResetAccount {
+        server: String,
+        email: String,
+        code: String,
+        new_password: String,
+    },
     SignOut,
     SyncNow,
     DismissNotice,
@@ -101,6 +126,73 @@ pub enum SyncRequest {
         foreground: bool,
     },
     Background,
+}
+
+impl std::fmt::Debug for SyncRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SignIn { server, email, .. } => f
+                .debug_struct("SignIn")
+                .field("server", server)
+                .field("email", email)
+                .field("password", &"[REDACTED]")
+                .finish(),
+            Self::SignUp {
+                server,
+                email,
+                invite,
+                ..
+            } => f
+                .debug_struct("SignUp")
+                .field("server", server)
+                .field("email", email)
+                .field("password", &"[REDACTED]")
+                .field("invite", &invite.as_ref().map(|_| "[REDACTED]"))
+                .finish(),
+            Self::Unlock { .. } => f
+                .debug_struct("Unlock")
+                .field("password", &"[REDACTED]")
+                .finish(),
+            Self::RenameDevice { name } => {
+                f.debug_struct("RenameDevice").field("name", name).finish()
+            }
+            Self::RemoveDevice { device_id } => f
+                .debug_struct("RemoveDevice")
+                .field("device_id", device_id)
+                .finish(),
+            Self::ChangePassword { .. } => f
+                .debug_struct("ChangePassword")
+                .field("current", &"[REDACTED]")
+                .field("new_password", &"[REDACTED]")
+                .finish(),
+            Self::MakeRecoveryKey { .. } => f
+                .debug_struct("MakeRecoveryKey")
+                .field("password", &"[REDACTED]")
+                .finish(),
+            Self::Recover { server, email, .. } => f
+                .debug_struct("Recover")
+                .field("server", server)
+                .field("email", email)
+                .field("recovery_key", &"[REDACTED]")
+                .field("new_password", &"[REDACTED]")
+                .finish(),
+            Self::ResetAccount { server, email, .. } => f
+                .debug_struct("ResetAccount")
+                .field("server", server)
+                .field("email", email)
+                .field("code", &"[REDACTED]")
+                .field("new_password", &"[REDACTED]")
+                .finish(),
+            Self::SignOut => f.write_str("SignOut"),
+            Self::SyncNow => f.write_str("SyncNow"),
+            Self::DismissNotice => f.write_str("DismissNotice"),
+            Self::Foreground { foreground } => f
+                .debug_struct("Foreground")
+                .field("foreground", foreground)
+                .finish(),
+            Self::Background => f.write_str("Background"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
@@ -165,9 +257,11 @@ pub struct SyncAccount {
     pub quota_bytes: u64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
+#[derive(Clone, Eq, PartialEq, uniffi::Enum)]
 pub enum SyncNotice {
-    RecoveryKey,
+    RecoveryKey {
+        key: String,
+    },
     PasswordChanged,
     SignedOut,
     SignedOutLocally,
@@ -185,6 +279,44 @@ pub enum SyncNotice {
     NewDevice {
         previous_device_id: String,
     },
+}
+
+impl std::fmt::Debug for SyncNotice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RecoveryKey { .. } => f
+                .debug_struct("RecoveryKey")
+                .field("key", &"[REDACTED]")
+                .finish(),
+            Self::PasswordChanged => f.write_str("PasswordChanged"),
+            Self::SignedOut => f.write_str("SignedOut"),
+            Self::SignedOutLocally => f.write_str("SignedOutLocally"),
+            Self::CredentialsNotSaved { reason } => f
+                .debug_struct("CredentialsNotSaved")
+                .field("reason", reason)
+                .finish(),
+            Self::ClockSkew {
+                device_id,
+                device_name,
+            } => f
+                .debug_struct("ClockSkew")
+                .field("device_id", device_id)
+                .field("device_name", device_name)
+                .finish(),
+            Self::MoveUndone {
+                other_device_name,
+                tree_count,
+            } => f
+                .debug_struct("MoveUndone")
+                .field("other_device_name", other_device_name)
+                .field("tree_count", tree_count)
+                .finish(),
+            Self::NewDevice { previous_device_id } => f
+                .debug_struct("NewDevice")
+                .field("previous_device_id", previous_device_id)
+                .finish(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
@@ -304,11 +436,18 @@ impl SyncRequest {
             }
             Ok(trimmed.to_owned())
         };
-        let parse_password = |raw: String| -> Result<Secret, BrowserError> {
+        let parse_password = |raw: String, prompt: &str| -> Result<Secret, BrowserError> {
             if raw.is_empty() {
-                return Err(BrowserError::Input("Enter a password.".into()));
+                return Err(BrowserError::Input(prompt.into()));
             }
             Ok(Secret::new(raw))
+        };
+        let parse_non_empty = |raw: String, prompt: &str| -> Result<String, BrowserError> {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(BrowserError::Input(prompt.into()));
+            }
+            Ok(trimmed.to_owned())
         };
         Ok(match self {
             Self::SignIn {
@@ -318,7 +457,7 @@ impl SyncRequest {
             } => sync::Request::SignIn {
                 server: parse_server(server)?,
                 email: parse_email(email)?,
-                password: parse_password(password)?,
+                password: parse_password(password, "Enter a password.")?,
             },
             Self::SignUp {
                 server,
@@ -328,13 +467,55 @@ impl SyncRequest {
             } => sync::Request::SignUp {
                 server: parse_server(server)?,
                 email: parse_email(email)?,
-                password: parse_password(password)?,
+                password: parse_password(password, "Enter a password.")?,
                 invite: invite
                     .map(|code| code.trim().to_owned())
                     .filter(|code| !code.is_empty()),
             },
             Self::Unlock { password } => sync::Request::Unlock {
-                password: parse_password(password)?,
+                password: parse_password(password, "Enter a password.")?,
+            },
+            Self::RenameDevice { name } => {
+                sync::Request::RenameDevice(parse_non_empty(name, "Enter a device name.")?)
+            }
+            Self::RemoveDevice { device_id } => {
+                let id = device_id
+                    .trim()
+                    .parse::<sync::DeviceId>()
+                    .map_err(|_| BrowserError::Input("Invalid device ID.".into()))?;
+                sync::Request::RemoveDevice(id)
+            }
+            Self::ChangePassword {
+                current,
+                new_password,
+            } => sync::Request::ChangePassword {
+                current: parse_password(current, "Enter your current password.")?,
+                new: parse_password(new_password, "Enter a new password.")?,
+            },
+            Self::MakeRecoveryKey { password } => sync::Request::MakeRecoveryKey {
+                password: parse_password(password, "Enter your password.")?,
+            },
+            Self::Recover {
+                server,
+                email,
+                recovery_key,
+                new_password,
+            } => sync::Request::Recover {
+                server: parse_server(server)?,
+                email: parse_email(email)?,
+                recovery_key: Secret::new(parse_non_empty(recovery_key, "Enter a recovery key.")?),
+                new_password: parse_password(new_password, "Enter a new password.")?,
+            },
+            Self::ResetAccount {
+                server,
+                email,
+                code,
+                new_password,
+            } => sync::Request::ResetAccount {
+                server: parse_server(server)?,
+                email: parse_email(email)?,
+                code: parse_non_empty(code, "Enter a reset code.")?,
+                new_password: parse_password(new_password, "Enter a new password.")?,
             },
             Self::SignOut => sync::Request::SignOut,
             Self::SyncNow => sync::Request::SyncNow,
@@ -453,7 +634,9 @@ impl From<sync::Status> for SyncStatus {
             sync::State::Failed { message } => SyncState::Failed { message },
         };
         let notice = notice.map(|n| match n {
-            sync::Notice::RecoveryKey(_) => SyncNotice::RecoveryKey,
+            sync::Notice::RecoveryKey(secret) => SyncNotice::RecoveryKey {
+                key: secret.expose().to_owned(),
+            },
             sync::Notice::PasswordChanged => SyncNotice::PasswordChanged,
             sync::Notice::SignedOut => SyncNotice::SignedOut,
             sync::Notice::SignedOutLocally => SyncNotice::SignedOutLocally,
@@ -784,5 +967,199 @@ mod tests {
                 reason: "keystore locked".into()
             })
         );
+    }
+
+    #[test]
+    fn sync_request_parses_and_validates_account_lifecycle_requests() {
+        let device_ulid = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        assert!(matches!(
+            SyncRequest::RenameDevice { name: "   ".into() }.parse(),
+            Err(BrowserError::Input(_))
+        ));
+        assert!(matches!(
+            SyncRequest::RenameDevice {
+                name: "  Work Phone  ".into(),
+            }
+            .parse(),
+            Ok(sync::Request::RenameDevice(name)) if name == "Work Phone"
+        ));
+
+        assert!(matches!(
+            SyncRequest::RemoveDevice {
+                device_id: "not-a-ulid".into(),
+            }
+            .parse(),
+            Err(BrowserError::Input(_))
+        ));
+        assert!(matches!(
+            SyncRequest::RemoveDevice {
+                device_id: format!(" {device_ulid} "),
+            }
+            .parse(),
+            Ok(sync::Request::RemoveDevice(id)) if id.to_string() == device_ulid
+        ));
+
+        assert!(matches!(
+            SyncRequest::ChangePassword {
+                current: String::new(),
+                new_password: "next".into(),
+            }
+            .parse(),
+            Err(BrowserError::Input(_))
+        ));
+        assert!(matches!(
+            SyncRequest::ChangePassword {
+                current: "old".into(),
+                new_password: String::new(),
+            }
+            .parse(),
+            Err(BrowserError::Input(_))
+        ));
+        assert!(matches!(
+            SyncRequest::ChangePassword {
+                current: "old-pass".into(),
+                new_password: "new-pass".into(),
+            }
+            .parse(),
+            Ok(sync::Request::ChangePassword { current, new })
+                if current.expose() == "old-pass" && new.expose() == "new-pass"
+        ));
+
+        assert!(matches!(
+            SyncRequest::MakeRecoveryKey {
+                password: String::new(),
+            }
+            .parse(),
+            Err(BrowserError::Input(_))
+        ));
+        assert!(matches!(
+            SyncRequest::MakeRecoveryKey {
+                password: "pw".into(),
+            }
+            .parse(),
+            Ok(sync::Request::MakeRecoveryKey { password }) if password.expose() == "pw"
+        ));
+
+        assert!(matches!(
+            SyncRequest::Recover {
+                server: "bad-url".into(),
+                email: "alice@example.org".into(),
+                recovery_key: "ABCD-EFGH".into(),
+                new_password: "next".into(),
+            }
+            .parse(),
+            Err(BrowserError::Input(_))
+        ));
+        assert!(matches!(
+            SyncRequest::Recover {
+                server: "https://sync.example.org".into(),
+                email: "alice@example.org".into(),
+                recovery_key: "   ".into(),
+                new_password: "next".into(),
+            }
+            .parse(),
+            Err(BrowserError::Input(_))
+        ));
+        assert!(matches!(
+            SyncRequest::Recover {
+                server: "https://sync.example.org".into(),
+                email: "alice@example.org".into(),
+                recovery_key: "  ABCD-EFGH  ".into(),
+                new_password: String::new(),
+            }
+            .parse(),
+            Err(BrowserError::Input(_))
+        ));
+        assert!(matches!(
+            SyncRequest::Recover {
+                server: "https://sync.example.org".into(),
+                email: " alice@example.org ".into(),
+                recovery_key: "  ABCD-EFGH  ".into(),
+                new_password: "fresh-password".into(),
+            }
+            .parse(),
+            Ok(sync::Request::Recover {
+                server,
+                email,
+                recovery_key,
+                new_password,
+            }) if server.as_str() == "https://sync.example.org/"
+                && email == "alice@example.org"
+                && recovery_key.expose() == "ABCD-EFGH"
+                && new_password.expose() == "fresh-password"
+        ));
+
+        assert!(matches!(
+            SyncRequest::ResetAccount {
+                server: "https://sync.example.org".into(),
+                email: "alice@example.org".into(),
+                code: "   ".into(),
+                new_password: "next".into(),
+            }
+            .parse(),
+            Err(BrowserError::Input(_))
+        ));
+        assert!(matches!(
+            SyncRequest::ResetAccount {
+                server: "https://sync.example.org".into(),
+                email: "alice@example.org".into(),
+                code: "RESET-42".into(),
+                new_password: String::new(),
+            }
+            .parse(),
+            Err(BrowserError::Input(_))
+        ));
+        assert!(matches!(
+            SyncRequest::ResetAccount {
+                server: "https://sync.example.org".into(),
+                email: "alice@example.org".into(),
+                code: "  RESET-42  ".into(),
+                new_password: "brand-new".into(),
+            }
+            .parse(),
+            Ok(sync::Request::ResetAccount {
+                server,
+                email,
+                code,
+                new_password,
+            }) if server.as_str() == "https://sync.example.org/"
+                && email == "alice@example.org"
+                && code == "RESET-42"
+                && new_password.expose() == "brand-new"
+        ));
+    }
+
+    #[test]
+    fn recovery_key_notice_preserves_key_and_redacts_debug_output() {
+        let raw_key = "ABCD-EFGH-JKLM-NPQR-STVW-XYZ0-1234-5678";
+        let status = sync::Status {
+            state: sync::State::UpToDate { at_ms: 1000 },
+            account: None,
+            notice: Some(sync::Notice::RecoveryKey(Secret::new(raw_key.to_owned()))),
+        };
+        let converted: SyncStatus = status.into();
+        assert_eq!(
+            converted.notice,
+            Some(SyncNotice::RecoveryKey {
+                key: raw_key.to_owned(),
+            })
+        );
+        let debug_notice = format!("{:?}", converted.notice);
+        assert!(
+            !debug_notice.contains(raw_key),
+            "SyncNotice Debug must not leak recovery key: {debug_notice}"
+        );
+        assert!(debug_notice.contains("[REDACTED]"));
+
+        let recover_req = SyncRequest::Recover {
+            server: "https://sync.example.org".into(),
+            email: "alice@example.org".into(),
+            recovery_key: raw_key.into(),
+            new_password: "super-secret-password".into(),
+        };
+        let debug_req = format!("{recover_req:?}");
+        assert!(!debug_req.contains(raw_key));
+        assert!(!debug_req.contains("super-secret-password"));
+        assert!(debug_req.contains("[REDACTED]"));
     }
 }
