@@ -5,7 +5,6 @@ use url::Url;
 
 pub(crate) mod client;
 pub(crate) mod keys;
-pub(crate) mod secret_store;
 #[cfg(test)]
 mod tests;
 pub(crate) mod vault;
@@ -18,9 +17,10 @@ use crate::browser::{Browser, TreeId};
 use crate::secret::Secret;
 pub use zeroize::Zeroizing;
 #[cfg(any(test, debug_assertions, feature = "gui-smoke"))]
-pub use secret_store::FileSecret;
+pub use crate::secrets::FileSecret;
 #[cfg(feature = "desktop-profile")]
-pub use secret_store::KeyringSecret;
+pub use crate::secrets::KeyringSecret;
+pub use crate::secrets::{SecretError, SecretStore};
 
 const SNAPSHOT_BATCH_THRESHOLD: usize = 256;
 const SNAPSHOT_MIN_BYTES: usize = 1024 * 1024;
@@ -28,29 +28,6 @@ const SNAPSHOT_MIN_BYTES: usize = 1024 * 1024;
 /// Called from a worker thread when the store owner should `pump`.
 /// Must only schedule work on the store thread and return immediately.
 pub type Waker = Arc<dyn Fn() + Send + std::marker::Sync>;
-
-/// Platform secret storage holding one opaque `VaultBlob`.
-pub trait SecretStore: Send + 'static {
-    fn load(&self) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, SecretError>;
-    fn save(&self, blob: &[u8]) -> Result<(), SecretError>;
-    fn clear(&self) -> Result<(), SecretError>;
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SecretError {
-    Unavailable(String),
-    Failed(String),
-}
-
-impl std::fmt::Display for SecretError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unavailable(msg) | Self::Failed(msg) => f.write_str(msg),
-        }
-    }
-}
-
-impl std::error::Error for SecretError {}
 
 pub struct Start {
     pub device: DeviceLabel,

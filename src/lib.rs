@@ -40,6 +40,8 @@ mod key_store;
 pub mod logins;
 #[cfg(any(feature = "desktop-profile", feature = "sync"))]
 pub mod secret;
+#[cfg(any(feature = "desktop-profile", feature = "sync"))]
+pub mod secrets;
 #[cfg(feature = "sync")]
 pub mod sync;
 
