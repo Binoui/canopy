@@ -12,7 +12,11 @@ mod moves;
 mod page_scale;
 pub mod policy;
 mod settle;
-pub use bookmarks::{Bookmark, BookmarkId, BookmarkToggle, ImportedBookmark};
+pub use bookmarks::{
+    AddBookmarkResult, Bookmark, BookmarkAction, BookmarkDraft, BookmarkError, BookmarkId,
+    BookmarkOutcome, BookmarkToggle, BookmarkUndoId, BookmarkUrl, FolderName, ImportedBookmark,
+    RemovedBookmark, UpdateBookmarkResult,
+};
 pub use history::{Arrival, ArrivalKind, LogOrder, Showings};
 pub(crate) use moves::OwnTreeMove;
 pub use moves::{MoveOutcome, MoveTo, TabPlacement};
@@ -2124,7 +2128,12 @@ mod tests {
             .collect();
         b.replace_imported("chrome", &pages).unwrap();
         for page in &pages[..8] {
-            b.bookmark(&page.url, &page.title).unwrap();
+            b.add_bookmark(BookmarkDraft::new(
+                BookmarkUrl::try_from_url(page.url.clone()).unwrap(),
+                &page.title,
+                None,
+            ))
+            .unwrap();
         }
         b.decline(&crate::suggest::SuggestionKey::Page(pages[8].url.clone()))
             .unwrap();
@@ -2165,8 +2174,20 @@ mod tests {
         browser.decline(&key).unwrap();
         let mut browser = Browser::with_connection(browser.connection).unwrap();
         assert_eq!(browser.declined().unwrap(), HashSet::from([key]));
-        browser.bookmark(&url("kept"), "First title").unwrap();
-        browser.bookmark(&url("kept"), "Second title").unwrap();
+        browser
+            .add_bookmark(BookmarkDraft::new(
+                BookmarkUrl::try_from_url(url("kept")).unwrap(),
+                "First title",
+                None,
+            ))
+            .unwrap();
+        browser
+            .add_bookmark(BookmarkDraft::new(
+                BookmarkUrl::try_from_url(url("kept")).unwrap(),
+                "Second title",
+                None,
+            ))
+            .unwrap();
         assert_eq!(browser.bookmarks().unwrap().len(), 1);
         assert_eq!(browser.bookmarks().unwrap()[0].title, "First title");
     }
@@ -2481,8 +2502,9 @@ mod tests {
         let mut b = memory();
         assert_eq!(b.toggle_current_bookmark().unwrap(), BookmarkToggle::NoPage);
         let id = follow(&mut b, "chosen", NavigationTarget::Root);
-        assert_eq!(b.toggle_current_bookmark().unwrap(), BookmarkToggle::Added);
-        let bookmark = b.bookmarks().unwrap().remove(0);
+        let BookmarkToggle::Added(bookmark) = b.toggle_current_bookmark().unwrap() else {
+            panic!("expected Added");
+        };
         let visit = b
             .snapshot()
             .unwrap()
@@ -2491,10 +2513,10 @@ mod tests {
             .find(|v| v.id == id)
             .unwrap();
         assert_eq!((bookmark.url, bookmark.title), (visit.url, visit.title));
-        assert_eq!(
+        assert!(matches!(
             b.toggle_current_bookmark().unwrap(),
-            BookmarkToggle::Removed
-        );
+            BookmarkToggle::Removed(_)
+        ));
         assert!(b.bookmarks().unwrap().is_empty());
         b.toggle_current_bookmark().unwrap();
         assert!(b.bookmarks().unwrap()[0].id.get() > bookmark.id.get());

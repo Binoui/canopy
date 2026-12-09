@@ -651,7 +651,12 @@ impl Device {
 
     pub(crate) fn bookmark(&mut self, address: &str, title: &str) {
         self.tick();
-        self.b.bookmark(&url(address), title).unwrap();
+        let draft = crate::browser::BookmarkDraft::new(
+            crate::browser::BookmarkUrl::try_from_url(url(address)).unwrap(),
+            title,
+            None,
+        );
+        self.b.add_bookmark(draft).unwrap();
     }
 
     pub(crate) fn unbookmark_any(&mut self, rng: &mut Rng) {

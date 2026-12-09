@@ -424,11 +424,14 @@ fn main() -> Result<()> {
         check(&ui, "document.activeElement.dataset.start === 'tree'")?;
         focus(&ui, "[data-start=bookmark]")?;
         key("shift+F10")?;
-        check(
-            &ui,
-            "document.activeElement.hasAttribute('data-remove-bookmark')",
-        )?;
+        check(&ui, "document.activeElement.dataset.bmMenu === 'open'")?;
         capture(&shots, "bookmark-menu", theme)?;
+        key("Escape")?;
+        check(&ui, "document.activeElement.dataset.start === 'bookmark'")?;
+        key("F2")?;
+        wait("bookmark editor opens on F2", || {
+            visible(&ui, "#bm-editor-form")
+        })?;
         key("Escape")?;
         check(&ui, "document.activeElement.dataset.start === 'bookmark'")?;
         chrome(&ui, "(setSurface('reading'),true)")?;

@@ -472,6 +472,13 @@ pub struct Pages {
     observer: RefCell<Option<Observer>>,
     start: Cell<Option<StartPage>>,
     settle_undo: RefCell<Option<SettleUndo>>,
+    removed_bookmark: RefCell<
+        Option<(
+            crate::browser::BookmarkUndoId,
+            crate::browser::RemovedBookmark,
+        )>,
+    >,
+    next_bookmark_undo: Cell<u64>,
     /// The page shown fullscreen: it covers the whole window, chrome included.
     fullscreen: RefCell<Option<Weak<dyn EngineView>>>,
     deleted: RefCell<Option<crate::browser::Deleted>>,
@@ -610,6 +617,8 @@ impl Pages {
             observer: RefCell::new(None),
             start: Cell::new(None),
             settle_undo: RefCell::new(None),
+            removed_bookmark: RefCell::new(None),
+            next_bookmark_undo: Cell::new(0),
             fullscreen: RefCell::new(None),
             deleted: RefCell::new(None),
             #[cfg(feature = "sync")]
@@ -3166,16 +3175,83 @@ impl Pages {
     pub fn set_theme(&self, mode: ThemeMode) -> Result<()> {
         self.browser.borrow_mut().set_theme_mode(mode)
     }
-    pub fn toggle_current_bookmark(&self) -> Result<crate::browser::BookmarkToggle> {
-        self.browser.borrow_mut().toggle_current_bookmark()
-    }
-
-    pub fn remove_bookmark(&self, id: crate::browser::BookmarkId) -> Result<()> {
-        self.browser.borrow_mut().remove_bookmark(id)
-    }
-
-    pub fn bookmark(&self, url: &Url, title: &str) -> Result<()> {
-        self.browser.borrow_mut().bookmark(url, title)
+    pub fn bookmark_action(
+        &self,
+        action: crate::browser::BookmarkAction,
+    ) -> Result<crate::browser::BookmarkOutcome> {
+        use crate::browser::{
+            AddBookmarkResult, BookmarkAction, BookmarkOutcome, BookmarkToggle, BookmarkUndoId,
+            UpdateBookmarkResult,
+        };
+        let next_undo = || {
+            let seq = self.next_bookmark_undo.get().wrapping_add(1).max(1);
+            self.next_bookmark_undo.set(seq);
+            BookmarkUndoId::new(seq)
+        };
+        match action {
+            BookmarkAction::Add(draft) => match self.browser.borrow_mut().add_bookmark(draft)? {
+                AddBookmarkResult::Added(bm) => Ok(BookmarkOutcome::Added(bm)),
+                AddBookmarkResult::AlreadySaved(bm) => Ok(BookmarkOutcome::AlreadySaved(bm)),
+            },
+            BookmarkAction::BookmarkCurrent => {
+                match self.browser.borrow_mut().bookmark_current()? {
+                    Some(bm) => Ok(BookmarkOutcome::CurrentReady(bm)),
+                    None => Ok(BookmarkOutcome::NoPage),
+                }
+            }
+            BookmarkAction::ToggleCurrent => {
+                match self.browser.borrow_mut().toggle_current_bookmark()? {
+                    BookmarkToggle::Added(bm) => Ok(BookmarkOutcome::Added(bm)),
+                    BookmarkToggle::Removed(removed) => {
+                        let undo = next_undo();
+                        let label = removed.label().to_owned();
+                        *self.removed_bookmark.borrow_mut() = Some((undo, removed));
+                        Ok(BookmarkOutcome::Removed { undo, label })
+                    }
+                    BookmarkToggle::NoPage => Ok(BookmarkOutcome::NoPage),
+                }
+            }
+            BookmarkAction::Update {
+                id,
+                expected,
+                draft,
+            } => match self
+                .browser
+                .borrow_mut()
+                .update_bookmark(id, expected.as_ref(), draft)?
+            {
+                UpdateBookmarkResult::Updated(bm) => Ok(BookmarkOutcome::Updated(bm)),
+                UpdateBookmarkResult::Unchanged(bm) => Ok(BookmarkOutcome::Unchanged(bm)),
+                UpdateBookmarkResult::AlreadySaved(bm) => Ok(BookmarkOutcome::AlreadySaved(bm)),
+                UpdateBookmarkResult::ChangedElsewhere => Ok(BookmarkOutcome::ChangedElsewhere),
+            },
+            BookmarkAction::Remove(id) => match self.browser.borrow_mut().remove_bookmark(id)? {
+                Some(removed) => {
+                    let undo = next_undo();
+                    let label = removed.label().to_owned();
+                    *self.removed_bookmark.borrow_mut() = Some((undo, removed));
+                    Ok(BookmarkOutcome::Removed { undo, label })
+                }
+                None => Ok(BookmarkOutcome::NoOp),
+            },
+            BookmarkAction::UndoRemove(id) => {
+                let removed = {
+                    let mut slot = self.removed_bookmark.borrow_mut();
+                    if slot.as_ref().is_some_and(|(stored, _)| *stored == id) {
+                        slot.take().map(|(_, removed)| removed)
+                    } else {
+                        None
+                    }
+                };
+                let Some(removed) = removed else {
+                    return Ok(BookmarkOutcome::NoOp);
+                };
+                match self.browser.borrow_mut().restore_bookmark(&removed)? {
+                    Some(bm) => Ok(BookmarkOutcome::Restored(bm)),
+                    None => Ok(BookmarkOutcome::NoOp),
+                }
+            }
+        }
     }
     pub fn decline(&self, key: &crate::suggest::SuggestionKey) -> Result<()> {
         self.browser.borrow_mut().decline(key)

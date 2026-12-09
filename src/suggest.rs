@@ -405,7 +405,12 @@ mod tests {
     #[test]
     fn bookmarked_pages_and_path_roots_are_never_admitted() {
         let (_dir, mut b) = browser();
-        b.bookmark(&url("chosen.test"), "Chosen").unwrap();
+        b.add_bookmark(crate::browser::BookmarkDraft::new(
+            crate::browser::BookmarkUrl::try_from_url(url("chosen.test")).unwrap(),
+            "Chosen",
+            None,
+        ))
+        .unwrap();
         let events = [arrival("chosen.test", NOW), arrival("chosen.test", NOW)];
         assert!(ranked(&events, &[], &b.bookmarks().unwrap(), &HashSet::new()).is_empty());
         let s = Suggestion::Path {

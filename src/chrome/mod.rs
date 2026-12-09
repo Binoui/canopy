@@ -185,16 +185,14 @@ pub enum ChromeIntent {
         second: Url,
     },
     Bookmark {
-        url: Url,
-        title: String,
+        action: crate::browser::BookmarkAction,
+        editor_token: Option<u64>,
     },
     Decline(crate::suggest::SuggestionKey),
     SetTheme(ThemeMode),
     SetCanopyLayout(CanopyLayout),
     ShowTreesHelp(bool),
     Shortcuts(crate::shortcuts::EditorIntent),
-    /// Bookmark the page on screen, or remove that bookmark.
-    ToggleBookmark,
     /// Open find on the page on screen.
     OpenFind,
     Quit,
@@ -244,7 +242,6 @@ pub enum ChromeIntent {
         offer: u64,
         save: bool,
     },
-    RemoveBookmark(crate::browser::BookmarkId),
     Find {
         session: crate::pages::FindId,
         action: crate::pages::FindAction,
@@ -909,6 +906,23 @@ impl HtmlChrome {
         );
     }
 
+    pub fn edit_bookmark(&self, bookmark: &crate::browser::Bookmark) {
+        self.inner
+            .call("editBookmark", &[view::bookmark_value(bookmark)]);
+        let _ = self.inner.view.focus();
+    }
+
+    pub fn bookmark_reply(&self, reply: Value) {
+        self.inner.call("bookmarkReply", &[reply]);
+    }
+
+    pub fn bookmark_removed(&self, id: crate::browser::BookmarkUndoId, text: String) {
+        self.inner.call(
+            "toast",
+            &[json!("bookmark-removed"), json!(text), json!(id.wire_id())],
+        );
+    }
+
     pub fn toast(&self, toast: Toast) {
         let (kind, text) = match toast {
             Toast::Info(text) => ("info", text),
@@ -1473,6 +1487,14 @@ impl Inner {
                 }
             }
             "intent" => {
+                if message["kind"].as_str() == Some("bookmark") {
+                    if let Some(intent) = self.bookmark_intent(&message) {
+                        if let Some(host) = self.host() {
+                            host.dispatch(intent);
+                        }
+                    }
+                    return Ok(());
+                }
                 let intent = self.intent(&message);
                 if intent.is_none()
                     && matches!(message["kind"].as_str(), Some("open-mail" | "open-inbox"))
@@ -1657,6 +1679,89 @@ impl Inner {
             .cloned()
     }
 
+    fn bookmark_intent(&self, message: &Value) -> Option<ChromeIntent> {
+        use crate::browser::{Bookmark, BookmarkAction, BookmarkDraft, BookmarkId, BookmarkUndoId};
+        let action = message["action"].as_str()?;
+        let editor_token = message["token"].as_u64();
+        let reply_error = |field: &str, error: String| {
+            if let Some(token) = editor_token {
+                self.call(
+                    "bookmarkReply",
+                    &[json!({ "token": token, "ok": false, "field": field, "error": error })],
+                );
+            }
+        };
+        match action {
+            "add" => {
+                let raw_url = message["url"].as_str().unwrap_or_default();
+                let raw_title = message["title"].as_str().unwrap_or_default();
+                let raw_folder = message["folder"].as_str();
+                match BookmarkDraft::from_input(raw_url, raw_title, raw_folder) {
+                    Ok(draft) => Some(ChromeIntent::Bookmark {
+                        action: BookmarkAction::Add(draft),
+                        editor_token,
+                    }),
+                    Err(err) => {
+                        reply_error("url", err.to_string());
+                        None
+                    }
+                }
+            }
+            "current" => Some(ChromeIntent::Bookmark {
+                action: BookmarkAction::BookmarkCurrent,
+                editor_token: None,
+            }),
+            "toggle" => Some(ChromeIntent::Bookmark {
+                action: BookmarkAction::ToggleCurrent,
+                editor_token: None,
+            }),
+            "update" => {
+                let id = BookmarkId::from_raw(message["id"].as_i64()?);
+                let raw_url = message["url"].as_str().unwrap_or_default();
+                let raw_title = message["title"].as_str().unwrap_or_default();
+                let raw_folder = message["folder"].as_str();
+                let draft = match BookmarkDraft::from_input(raw_url, raw_title, raw_folder) {
+                    Ok(draft) => draft,
+                    Err(err) => {
+                        reply_error("url", err.to_string());
+                        return None;
+                    }
+                };
+                let expected = message["original"].as_object().and_then(|orig| {
+                    let url = Url::parse(orig.get("url")?.as_str()?).ok()?;
+                    let title = orig.get("title")?.as_str()?.to_owned();
+                    let folder = orig
+                        .get("folder")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned);
+                    Some(Bookmark {
+                        id,
+                        url,
+                        title,
+                        folder,
+                    })
+                });
+                Some(ChromeIntent::Bookmark {
+                    action: BookmarkAction::Update {
+                        id,
+                        expected,
+                        draft,
+                    },
+                    editor_token,
+                })
+            }
+            "remove" => Some(ChromeIntent::Bookmark {
+                action: BookmarkAction::Remove(BookmarkId::from_raw(message["id"].as_i64()?)),
+                editor_token,
+            }),
+            "undo-remove" => Some(ChromeIntent::Bookmark {
+                action: BookmarkAction::UndoRemove(BookmarkUndoId::parse(message["id"].as_str()?)?),
+                editor_token: None,
+            }),
+            _ => None,
+        }
+    }
+
     fn intent(&self, message: &Value) -> Option<ChromeIntent> {
         let id = |key: &str| message[key].as_str()?.parse::<VisitId>().ok();
         let frame = self.frame.borrow();
@@ -1792,7 +1897,6 @@ impl Inner {
             }),
             "trees-help" => ChromeIntent::ShowTreesHelp(message["show"].as_bool()?),
             "shortcuts" => ChromeIntent::Shortcuts(crate::shortcuts::EditorIntent::parse(message)?),
-            "toggle-bookmark" => ChromeIntent::ToggleBookmark,
             "find-open" => ChromeIntent::OpenFind,
             "quit" => ChromeIntent::Quit,
             "blocking" => ChromeIntent::SetBlocking(message["on"].as_bool()?),
@@ -1832,16 +1936,9 @@ impl Inner {
                     .clone(),
                 target: NavigationTarget::Root,
             },
-            "remove-bookmark" => ChromeIntent::RemoveBookmark(
-                frame
-                    .bookmarks
-                    .iter()
-                    .find(|b| Some(b.id.get()) == message["id"].as_i64())?
-                    .id,
-            ),
             "cancel" => ChromeIntent::CancelContinuation,
             "open-suggestion" => start::open(&self.chip(message)?),
-            "keep-suggestion" => start::keep(&self.chip(message)?),
+            "keep-suggestion" => start::keep(&self.chip(message)?)?,
             "decline-suggestion" => ChromeIntent::Decline(self.chip(message)?.key()),
             "find" => find::intent(message)?,
             _ => return None,
@@ -2180,6 +2277,7 @@ mod forest_asset_tests {
                     "event.code === 'Tab'",
                     "event.key === 'Escape'",
                     "event.key === 'F10'",
+                    "event.key === 'F2'",
                 ][..],
             ),
         ] {

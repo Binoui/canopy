@@ -211,7 +211,8 @@ fn main() -> Result<()> {
         chrome(&ui, "canopy.state().start.shelf.map(t=>t.id)")?,
         serde_json::json!(expected)
     );
-    assert!(text(&ui, ".band-head").contains("Saved for later"));
+    assert!(text(&ui, ".band-head").contains("Bookmarks"));
+    assert!(text(&ui, "#start-content").contains("Saved for later"));
     assert_eq!(
         chrome(
             &ui,
@@ -243,6 +244,10 @@ fn main() -> Result<()> {
     }
     println!("PASS empty page, placeholder, headings, shelf order, three columns, waiting count and last-page rings.");
     let other = *roots.iter().find(|id| **id != root).unwrap();
+    chrome(
+        &ui,
+        &format!("(() => {{ document.querySelector(\".tree-card[data-id='{root}']\")?.scrollIntoView({{ block: 'center' }}); return true; }})()"),
+    )?;
     let (x, y) = chrome_point(&ui, &format!(".tree-card[data-id='{root}']"))?;
     move_to(x, y)?;
     xdo(&["mousedown", "1"])?;
@@ -310,13 +315,21 @@ fn main() -> Result<()> {
     key("ctrl+x")?;
     assert!(!visible(&ui, "#palette"));
     key("Tab")?;
+    assert!(chrome_focused(&ui, "[data-start=add-bookmark]"));
+    chrome(
+        &ui,
+        "(() => { document.querySelector('.tree-card')?.focus(); return true; })()",
+    )?;
     assert!(chrome_focused(&ui, ".tree-card"));
     key("space")?;
     wait("Space activates card", || {
         chrome(&ui, "canopy.state().surface").is_ok_and(|s| s == "reading")
     })?;
     start_page(&ui)?;
-    key("Tab")?;
+    chrome(
+        &ui,
+        "(() => { document.querySelector('.tree-card')?.focus(); return true; })()",
+    )?;
     key("Return")?;
     wait("Enter activates card", || {
         chrome(&ui, "canopy.state().surface").is_ok_and(|s| s == "reading")
@@ -536,18 +549,63 @@ fn ctrl_d(ui: &Ui) -> Result<()> {
             (&saved[0].url, &saved[0].title),
             (&current.url, &current.title)
         );
+        if context != "start" {
+            wait("bookmark button pressed", || {
+                chrome(ui, "$('bookmark-button').getAttribute('aria-pressed')")
+                    .is_ok_and(|v| v == "true")
+            })?;
+        }
         key("ctrl+d")?;
-        wait("Bookmark removed toast", || {
-            toast_text(ui).is_some_and(|t| t == "Bookmark removed")
+        wait("Bookmark removed undo toast", || {
+            toast_text(ui).is_some_and(|t| t.starts_with("Bookmark removed") && t.contains("Undo"))
         })?;
         assert!(ui.pages.read(|b| b.bookmarks())?.is_empty());
+        if context == "page" {
+            click_chrome(ui, "#toast button")?;
+            wait("Undo restores bookmark", || {
+                ui.pages
+                    .read(|b| b.bookmarks())
+                    .is_ok_and(|rows| rows.len() == 1)
+            })?;
+            key("ctrl+d")?;
+            wait("removed again", || {
+                ui.pages
+                    .read(|b| b.bookmarks())
+                    .is_ok_and(|rows| rows.is_empty())
+            })?;
+        }
         assert_eq!(ui.snapshot()?.current, snapshot.current);
         assert_eq!(ui.snapshot()?.visits.len(), snapshot.visits.len());
         if context == "start" {
             key("Escape")?;
         }
     }
-    println!("PASS real Ctrl+D adds/removes the stored URL and title with page, chrome and start focus without navigation.");
+    click_chrome(ui, "#bookmark-button")?;
+    wait("bookmark editor opens from toolbar button", || {
+        visible(ui, "#bm-editor-form")
+    })?;
+    assert_eq!(ui.pages.read(|b| b.bookmarks())?.len(), 1);
+    chrome(ui, "(() => { $('bm-title').value = 'Edited Current'; $('bm-folder').value = 'Toolbar'; return true; })()")?;
+    click_chrome(ui, "#bm-save")?;
+    wait("editor closes after save", || {
+        !visible(ui, "#bm-editor-form")
+    })?;
+    let edited = ui.pages.read(|b| b.bookmarks())?;
+    assert_eq!(edited[0].title, "Edited Current");
+    assert_eq!(edited[0].folder.as_deref(), Some("Toolbar"));
+    click_chrome(ui, "#bookmark-button")?;
+    wait("editor reopens for bookmarked page", || {
+        visible(ui, "#bm-editor-form")
+    })?;
+    click_chrome(ui, "#bm-remove")?;
+    wait("remove from editor closes and removes", || {
+        !visible(ui, "#bm-editor-form")
+            && ui
+                .pages
+                .read(|b| b.bookmarks())
+                .is_ok_and(|rows| rows.is_empty())
+    })?;
+    println!("PASS real Ctrl+D, Undo restore, and toolbar #bookmark-button add/edit/remove work without navigation.");
     Ok(())
 }
 
@@ -562,6 +620,25 @@ fn bookmarks(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
             visits,
         })
     };
+    browser.import_pages(
+        "test",
+        &[],
+        &[make(
+            "folder-only",
+            "Folder Only",
+            "Other bookmarks › Reading",
+            1,
+        )?],
+    )?;
+    ui.dispatch(ChromeIntent::SetTheme(ThemeMode::Dark));
+    start_page(ui)?;
+    wait("folder-only bookmark renders immediately", || {
+        chrome(ui, "document.querySelectorAll('.bm-card').length").is_ok_and(|v| v == 1)
+    })?;
+    for bm in browser.bookmarks()? {
+        browser.remove_bookmark(bm.id)?;
+    }
+
     let mut imported = Vec::new();
     for i in 0..17 {
         imported.push(make(
@@ -587,18 +664,17 @@ fn bookmarks(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
     ui.dispatch(ChromeIntent::SetTheme(ThemeMode::Dark));
     start_page(ui)?;
     wait("bookmarks rendered", || {
-        chrome(ui, "canopy.state().start.bookmarks.tiles.length").is_ok_and(|v| v == 15)
+        chrome(ui, "canopy.state().start.bookmarks.total").is_ok_and(|v| v == 20)
     })?;
     assert_eq!(
-        chrome(
-            ui,
-            "document.querySelectorAll('[data-start=bookmark]').length"
-        )?,
-        15
+        chrome(ui, "document.querySelectorAll('.bm-card').length")?,
+        12
     );
-    assert_eq!(chrome(ui, "new Set([...document.querySelectorAll('[data-start=bookmark]')].map(e=>e.offsetTop)).size")?, 2);
-    assert!(text(ui, "[data-start=bookmark] .label").contains("127.0.0.1"));
-    assert_eq!(text(ui, "[data-start=more] .label"), "2 more");
+    assert!(text(ui, "[data-start=bookmark] .bm-title").contains("127.0.0.1"));
+    assert_eq!(
+        text(ui, "[data-start=toggle-bookmarks-expand]"),
+        "Show all 20 bookmarks"
+    );
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
         ui.dispatch(ChromeIntent::SetTheme(mode));
         pump(200);
@@ -610,84 +686,139 @@ fn bookmarks(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
                 "bookmarks-light"
             },
         )?;
-        click_chrome(ui, "[data-start=folder]")?;
-        assert_eq!(
-            chrome(
-                ui,
-                "document.querySelectorAll('#popover [data-start=bookmark]').length"
-            )?,
-            1
-        );
-        shots(
-            ui,
-            if mode == ThemeMode::Dark {
-                "folder-dark"
-            } else {
-                "folder-light"
-            },
-        )?;
-        key("Escape")?;
     }
-    click_chrome(ui, "[data-start=more]")?;
+    ui.dispatch(ChromeIntent::SetTheme(ThemeMode::Dark));
+    click_chrome(ui, "[data-start=toggle-bookmarks-expand]")?;
     assert_eq!(
-        chrome(
-            ui,
-            "document.querySelectorAll('#popover [data-start=bookmark]').length"
-        )?,
-        2
+        chrome(ui, "document.querySelectorAll('.bm-card').length")?,
+        20
     );
-    key("Escape")?;
+    assert_eq!(
+        text(ui, "[data-start=toggle-bookmarks-expand]"),
+        "Show fewer"
+    );
+    click_chrome(ui, "[data-start=toggle-bookmarks-expand]")?;
+    assert_eq!(
+        chrome(ui, "document.querySelectorAll('.bm-card').length")?,
+        12
+    );
+
+    click_chrome(ui, "[data-bm-filter=folder][data-bm-folder=Work]")?;
+    assert_eq!(
+        chrome(ui, "document.querySelectorAll('.bm-card').length")?,
+        1
+    );
+    assert_eq!(text(ui, "[data-start=bookmark] .bm-title"), "Work");
+
     let before_tile = ui.snapshot()?.visits.len();
     click_chrome(ui, "[data-start=bookmark]")?;
-    wait("tile bookmark plants", || {
+    wait("folder bookmark plants root", || {
         ui.snapshot().unwrap().visits.len() == before_tile + 1
-            && !ui.pages.selected_page().native.is_loading()
-    })?;
-    assert!(ui.snapshot()?.current_visit().unwrap().parent.is_none());
-    start_page(ui)?;
-    let count = ui.snapshot()?.visits.len();
-    click_chrome(ui, "[data-start=folder]")?;
-    click_chrome(ui, "#popover [data-start=bookmark]")?;
-    wait("folder bookmark opens", || {
-        ui.snapshot().unwrap().visits.len() == count + 1
             && !ui.pages.selected_page().native.is_loading()
     })?;
     let chosen = ui.snapshot()?.current_visit().unwrap().url.clone();
     assert!(ui.snapshot()?.current_visit().unwrap().parent.is_none());
     start_page(ui)?;
-    click_chrome(ui, "[data-start=folder]")?;
-    click_chrome(ui, "#popover [data-start=bookmark]")?;
-    wait("existing address still plants", || {
-        ui.snapshot().unwrap().visits.len() == count + 2
+    click_chrome(ui, "[data-bm-filter=folder][data-bm-folder=Work]")?;
+    click_chrome(ui, "[data-start=bookmark]")?;
+    wait("existing address still plants root", || {
+        ui.snapshot().unwrap().visits.len() == before_tile + 2
             && !ui.pages.selected_page().native.is_loading()
     })?;
     assert_eq!(ui.snapshot()?.current_visit().unwrap().url, chosen);
     assert!(ui.snapshot()?.current_visit().unwrap().parent.is_none());
+
     start_page(ui)?;
-    click_chrome(ui, "[data-start=folder]")?;
-    menu(ui, "#popover [data-start=bookmark]")?;
-    assert_eq!(text(ui, "#popover"), "Remove bookmark");
+    click_chrome(ui, "[data-bm-filter=all]")?;
+    click_chrome(ui, "[data-start=add-bookmark]")?;
+    wait("add bookmark editor opens", || {
+        visible(ui, "#bm-editor-form")
+    })?;
+    chrome(
+        ui,
+        "(() => { $('bm-url').value = 'not a url'; return true; })()",
+    )?;
+    click_chrome(ui, "#bm-save")?;
+    wait("invalid URL inline error", || visible(ui, "#bm-error"))?;
+    assert!(visible(ui, "#bm-editor-form"));
+    chrome(
+        ui,
+        &format!("(() => {{ $('bm-url').value = '{base}/bookmark-0'; return true; }})()"),
+    )?;
+    click_chrome(ui, "#bm-save")?;
+    wait("duplicate URL inline error", || {
+        text(ui, "#bm-error").contains("already bookmarked")
+    })?;
+    assert!(visible(ui, "#bm-editor-form"));
+    chrome(
+        ui,
+        &format!(
+            "(() => {{ $('bm-url').value = '{base}/added-new'; $('bm-title').value = 'Added New'; $('bm-folder').value = 'Reading'; return true; }})()"
+        ),
+    )?;
+    click_chrome(ui, "#bm-save")?;
+    wait("valid add closes editor and persists", || {
+        !visible(ui, "#bm-editor-form") && browser.bookmarks().unwrap().len() == 21
+    })?;
+
+    click_chrome(ui, "[data-bm-filter=folder][data-bm-folder=Reading]")?;
+    click_chrome(ui, "[data-start=edit-bookmark]")?;
+    wait("edit bookmark editor opens", || {
+        visible(ui, "#bm-editor-form")
+    })?;
+    chrome(
+        ui,
+        "(() => { $('bm-title').value = 'Renamed Reading'; return true; })()",
+    )?;
+    click_chrome(ui, "#bm-save")?;
+    wait("edit persists", || {
+        !visible(ui, "#bm-editor-form")
+            && browser
+                .bookmarks()
+                .unwrap()
+                .iter()
+                .any(|b| b.title == "Renamed Reading")
+    })?;
+
+    click_chrome(ui, "[data-start=remove-bookmark]")?;
+    wait("card removed with undo toast", || {
+        browser.bookmarks().unwrap().len() == 20
+            && toast_text(ui).is_some_and(|t| t.contains("Undo"))
+    })?;
+    click_chrome(ui, "#toast button")?;
+    wait("card restored by undo", || {
+        browser.bookmarks().unwrap().len() == 21
+    })?;
+
+    menu(ui, "[data-start=bookmark]")?;
+    assert!(text(ui, "#popover").contains("Edit bookmark"));
+    assert!(text(ui, "#popover").contains("Remove bookmark"));
     click_chrome(ui, "[data-remove-bookmark]")?;
-    wait("folder bookmark removed", || {
+    wait("context menu removes bookmark", || {
+        browser.bookmarks().unwrap().len() == 20
+    })?;
+
+    chrome(
+        ui,
+        "(() => { document.querySelector('[data-start=bookmark]').focus(); return true; })()",
+    )?;
+    key("Delete")?;
+    wait("Delete key removes bookmark", || {
         browser.bookmarks().unwrap().len() == 19
     })?;
-    menu(ui, "[data-start=bookmark]")?;
-    click_chrome(ui, "[data-remove-bookmark]")?;
-    wait("tile removed", || browser.bookmarks().unwrap().len() == 18)?;
+
     key("ctrl+k")?;
     type_text("folder-Weekend")?;
     wait("bookmark palette group", || {
-        visible(ui, "#palette [data-kind=bookmark]")
-    })?;
-    assert_eq!(
         chrome(
             ui,
-            "document.querySelectorAll('#palette [data-kind=bookmark]').length"
-        )?,
-        1
-    );
+            "S.palette?.shown === 'folder-Weekend' && document.querySelectorAll('#palette [data-kind=bookmark]').length === 1",
+        )
+        .is_ok_and(|v| v == true)
+    })?;
     assert!(text(ui, "#palette-results").contains("Bookmarks"));
     key("Escape")?;
+
     for i in 0..10 {
         browser.import_pages(
             "test",
@@ -702,22 +833,23 @@ fn bookmarks(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
     }
     ui.dispatch(ChromeIntent::SetTheme(ThemeMode::Dark));
     start_page(ui)?;
-    wait("folder overflow", || visible(ui, "[data-start=folders]"))?;
-    click_chrome(ui, "[data-start=folders]")?;
-    assert!(visible(ui, "#popover [data-start=folder]"));
-    click_chrome(ui, "#popover [data-start=folder]")?;
-    assert!(visible(ui, "#popover [data-start=bookmark]"));
-    browser.import_pages(
-        "test",
-        &[],
-        &[make("repaint", "Repaint", "Bookmarks bar", 0)?],
-    )?;
-    ui.dispatch(ChromeIntent::SetTheme(ThemeMode::Light));
-    pump(300);
-    assert!(visible(ui, "#popover [data-start=bookmark]"));
-    key("Escape")?;
-    key("Escape")?;
-    println!("PASS bookmark grid, overflow, folder lists, palette, always planting roots, tile and row removal, folder overflow, dark/light shots at 900 by 600.");
+    wait("folder expand button visible", || {
+        visible(ui, "[data-start=toggle-bookmark-folders]")
+    })?;
+    let collapsed_tabs = chrome(ui, "document.querySelectorAll('.bm-folder-tab').length")?
+        .as_u64()
+        .unwrap();
+    click_chrome(ui, "[data-start=toggle-bookmark-folders]")?;
+    let expanded_tabs = chrome(ui, "document.querySelectorAll('.bm-folder-tab').length")?
+        .as_u64()
+        .unwrap();
+    assert!(expanded_tabs > collapsed_tabs);
+    for bm in browser.bookmarks()? {
+        if bm.title != "Weekend" {
+            browser.remove_bookmark(bm.id)?;
+        }
+    }
+    println!("PASS bookmark grid, folder-only render, folder tabs, inline expand, + Add validation, edit, remove+Undo, Delete/F2, palette, and dark/light shots.");
     Ok(())
 }
 
@@ -1041,7 +1173,11 @@ fn chrome_fill(ui: &Ui, data: &std::path::Path) -> Result<()> {
         .collect();
     browser.replace_imported("test", &pages)?;
     for page in &pages[..8] {
-        browser.bookmark(&page.url, &page.title)?;
+        browser.add_bookmark(canopy::browser::BookmarkDraft::new(
+            canopy::browser::BookmarkUrl::try_from_url(page.url.clone())?,
+            &page.title,
+            None,
+        ))?;
     }
     browser.decline(&canopy::suggest::SuggestionKey::Page(pages[8].url.clone()))?;
     ui.dispatch(ChromeIntent::SetTheme(ThemeMode::Dark));

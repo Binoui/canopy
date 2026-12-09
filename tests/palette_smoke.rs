@@ -138,8 +138,14 @@ fn main() -> Result<()> {
     assert!(text(&ui, "#palette-results").contains("Renamed tree"));
     key("Escape")?;
     ui.dispatch(ChromeIntent::Bookmark {
-        url: web_url(&format!("http://127.0.0.1:{port}/bookmark"))?,
-        title: "Reading bookmark".into(),
+        action: canopy::browser::BookmarkAction::Add(canopy::browser::BookmarkDraft::new(
+            canopy::browser::BookmarkUrl::try_from_url(web_url(&format!(
+                "http://127.0.0.1:{port}/bookmark"
+            ))?)?,
+            "Reading bookmark",
+            None,
+        )),
+        editor_token: None,
     });
     refresh(&ui)?;
     open(&ui, "Reading")?;
@@ -191,7 +197,10 @@ fn main() -> Result<()> {
         &ui,
         "canopy.state().rows.findIndex(r=>r.title==='Reading bookmark')",
     )?;
-    ui.dispatch(ChromeIntent::RemoveBookmark(bookmark.id));
+    ui.dispatch(ChromeIntent::Bookmark {
+        action: canopy::browser::BookmarkAction::Remove(bookmark.id),
+        editor_token: None,
+    });
     refresh(&ui)?;
     click_chrome(&ui, &format!(".palette-item[data-row='{row}']"))?;
     wait("removed bookmark URL opened", || {

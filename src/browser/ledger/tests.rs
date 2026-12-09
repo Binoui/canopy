@@ -443,11 +443,15 @@ fn property_10000_random_browser_operations_pass_ledger_check() {
                     match rng.usize(3) {
                         0 => {
                             url_seq += 1;
-                            b.bookmark(
-                                &url(&format!("https://bm{session}.test/{url_seq}")),
+                            let draft = crate::browser::BookmarkDraft::new(
+                                crate::browser::BookmarkUrl::try_from_url(url(&format!(
+                                    "https://bm{session}.test/{url_seq}"
+                                )))
+                                .unwrap(),
                                 &format!("BM {url_seq}"),
-                            )
-                            .unwrap();
+                                None,
+                            );
+                            b.add_bookmark(draft).unwrap();
                         }
                         1 => {
                             b.toggle_current_bookmark().unwrap();
@@ -528,7 +532,12 @@ fn ledger_check_passes_after_schema_18_migration_and_catches_drift() {
     b.place_tree(TreeId(roots[1]), Move::Shelf(Slot::End))
         .unwrap();
     b.place_tree(TreeId(roots[2]), Move::History).unwrap();
-    b.bookmark(&url("https://bm.test/"), "Bookmark").unwrap();
+    b.add_bookmark(crate::browser::BookmarkDraft::new(
+        crate::browser::BookmarkUrl::try_from_url(url("https://bm.test/")).unwrap(),
+        "Bookmark",
+        None,
+    ))
+    .unwrap();
     b.decline(&format!("tree {}", roots[0]).parse().unwrap())
         .unwrap();
     b.connection
@@ -1058,4 +1067,104 @@ fn binding_checks_and_device_directory_and_plain_decode() {
     assert!(loaded[0].retired);
     assert_eq!(loaded[1].name, "Robofix");
     assert!(!loaded[1].retired);
+}
+
+#[test]
+fn bookmark_url_edit_syncs_tombstone_and_live_entry_and_rolls_back_on_error() {
+    use crate::browser::{AddBookmarkResult, BookmarkDraft, UpdateBookmarkResult};
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = Browser::open(&dir.path().join("db")).unwrap();
+    let AddBookmarkResult::Added(bm) = b
+        .add_bookmark(BookmarkDraft::from_input("https://old.test/", "Old", Some("Docs")).unwrap())
+        .unwrap()
+    else {
+        panic!("expected Added");
+    };
+    let UpdateBookmarkResult::Updated(edited) = b
+        .update_bookmark(
+            bm.id,
+            Some(&bm),
+            BookmarkDraft::from_input("https://new.test/", "New", Some("Docs")).unwrap(),
+        )
+        .unwrap()
+    else {
+        panic!("expected Updated");
+    };
+    assert_eq!(edited.id, bm.id);
+    b.ledger_check().unwrap();
+    let old_value: String = b
+        .connection
+        .query_row(
+            "SELECT value FROM sync_ledger WHERE entity='b:https://old.test/' AND field='bookmark'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let new_value: String = b
+        .connection
+        .query_row(
+            "SELECT value FROM sync_ledger WHERE entity='b:https://new.test/' AND field='bookmark'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(old_value, "null");
+    assert_ne!(new_value, "null");
+    assert!(new_value.contains("\"New\""));
+
+    b.connection
+        .execute_batch(
+            "CREATE TRIGGER abort_bm_insert BEFORE INSERT ON bookmarks
+             WHEN NEW.url = 'https://fail.test/'
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+    assert!(b
+        .update_bookmark(
+            edited.id,
+            Some(&edited),
+            BookmarkDraft::from_input("https://fail.test/", "Fail", Some("Docs")).unwrap(),
+        )
+        .is_err());
+    assert_eq!(b.bookmarks().unwrap(), vec![edited]);
+    b.ledger_check().unwrap();
+}
+
+#[test]
+fn bookmark_restore_supersedes_tombstone_in_sync_ledger() {
+    use crate::browser::{AddBookmarkResult, BookmarkDraft};
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = Browser::open(&dir.path().join("db")).unwrap();
+    let AddBookmarkResult::Added(bm) = b
+        .add_bookmark(
+            BookmarkDraft::from_input("https://undo.test/", "Undo", Some("Work")).unwrap(),
+        )
+        .unwrap()
+    else {
+        panic!("expected Added");
+    };
+    let removed = b.remove_bookmark(bm.id).unwrap().unwrap();
+    let value_after_remove: String = b
+        .connection
+        .query_row(
+            "SELECT value FROM sync_ledger WHERE entity='b:https://undo.test/' AND field='bookmark'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(value_after_remove, "null");
+
+    let restored = b.restore_bookmark(&removed).unwrap().unwrap();
+    assert_eq!(restored, bm);
+    let value_after_restore: String = b
+        .connection
+        .query_row(
+            "SELECT value FROM sync_ledger WHERE entity='b:https://undo.test/' AND field='bookmark'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_ne!(value_after_restore, "null");
+    assert!(value_after_restore.contains("\"Undo\""));
+    b.ledger_check().unwrap();
 }

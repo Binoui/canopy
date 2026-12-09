@@ -233,11 +233,13 @@ fn main() -> Result<()> {
     })?;
     assert!(visible(&ui, "#tab-row .tab[aria-selected=false] .tab-sub"));
     assert_eq!(text(&ui, "#tab-row .tab-sub"), "127.0.0.1");
-    assert!(chrome(&ui, "(() => {const b=S.frame.start.bookmarks;b.folders=[{name:'Research',count:1,rows:[]}];renderStart();openPopover('folder',document.querySelector('.folder-chip'),{folder:'Research'});renderStart();return !S.popover.anchor.hasAttribute('title');})()")? == true);
+    assert!(chrome(&ui, "(() => {const b=S.frame.start.bookmarks;b.empty=false;b.total=1;b.items=[{id:99,label:'Research',title:'Research',host:'example.org',url:'https://example.org',folder:null}];S.startPaint=null;renderStart();openPopover('bookmark',document.querySelector('[data-start=bookmark]'),99);S.startPaint=null;renderStart();return !S.popover.anchor.hasAttribute('title');})()")? == true);
     chrome(&ui, "(closePopover(false), true)")?;
-    assert_eq!(
-        chrome(&ui, "document.querySelector('.folder-chip').title")?,
-        "Research"
+    assert!(
+        chrome(
+            &ui,
+            "document.querySelector('[data-start=bookmark]').title.startsWith('Research')"
+        )? == true
     );
     println!("PASS shared menu lifecycle suppresses and restores native tooltips in both themes.");
     gtk::Settings::default()

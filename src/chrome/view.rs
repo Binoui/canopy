@@ -52,6 +52,17 @@ pub(crate) fn shortcuts(presentation: Presentation) -> Value {
     })
 }
 
+pub(super) fn bookmark_value(b: &crate::browser::Bookmark) -> Value {
+    json!({
+        "id": b.id.get(),
+        "label": super::start::bookmark_label(b),
+        "title": b.title,
+        "host": short_host(&b.url),
+        "url": b.url.as_str(),
+        "folder": b.folder,
+    })
+}
+
 pub(crate) fn frame(
     frame: &ChromeFrame,
     suggested: &[crate::suggest::Suggestion],
@@ -148,6 +159,25 @@ pub(crate) fn frame(
         })),
         _ => None,
     };
+    let active_visit = frame
+        .reading
+        .as_ref()
+        .map(|r| r.here)
+        .or(current)
+        .and_then(|id| forest.visit(id));
+    let can_bookmark =
+        active_visit.is_some_and(|visit| crate::address::web_url(visit.url.as_str()).is_ok());
+    let current_bookmark = active_visit.and_then(|visit| {
+        frame
+            .bookmarks
+            .iter()
+            .find(|mark| mark.url.as_str() == visit.url.as_str())
+            .map(bookmark_value)
+    });
+    let bookmark_folders: Vec<_> = super::start::bookmark_folders(&frame.bookmarks)
+        .into_iter()
+        .map(|f| json!({ "name": f.name, "count": f.count }))
+        .collect();
     json!({
         "current": current.map(|id| id.to_string()),
         "newTree": new_tree,
@@ -172,12 +202,11 @@ pub(crate) fn frame(
                 })
             }),
         },
-        "bookmarked": current.and_then(|id| forest.visit(id)).is_some_and(|visit| {
-            frame
-                .bookmarks
-                .iter()
-                .any(|mark| mark.url.as_str() == visit.url.as_str())
-        }),
+        "bookmark": {
+            "canBookmark": can_bookmark,
+            "current": current_bookmark,
+            "folders": bookmark_folders,
+        },
         "mail": mail_value(&frame.mail, &frame.mail_view),
         "treesHelp": frame.trees_help,
         "theme": match frame.theme {
@@ -1359,7 +1388,8 @@ mod tests {
             "queued"
         );
         assert_eq!(value["theme"], "dark");
-        assert_eq!(value["bookmarked"], false);
+        assert_eq!(value["bookmark"]["canBookmark"], true);
+        assert_eq!(value["bookmark"]["current"], Value::Null);
         assert!(value["mail"]["pin"].is_null());
         assert!(value.get("forest").is_none());
     }
