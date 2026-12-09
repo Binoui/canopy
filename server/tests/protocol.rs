@@ -13,10 +13,11 @@ use canopy_sync_server::rate_limit::{LimitBucket, RateLimiter};
 use canopy_sync_server::routes::AppState;
 use canopy_sync_server::store::{Store, DEVICE_ROW_OVERHEAD_BYTES, ITEM_ROW_OVERHEAD_BYTES};
 use canopy_sync_wire::{
-    AccountView, BatchPlain, Credentials, DeviceHello, DeviceMetaPut, HealthView, KdfInfo,
-    PasswordChange, Prelogin, Rebind, Rebound, RecoveryBegin, RecoveryBegun, RecoveryReset,
-    RecoverySet, Reset, ResetBegin, ResetBegun, ResetRequest, Session, SignIn, SignUp, SignedUp,
-    StreamsPage, HEADER_DIGEST, HEADER_EPOCH, KDF_ALG_ARGON2ID, KIND_BATCH, KIND_SNAPSHOT,
+    AccountView, BatchPlain, Credentials, DeviceHello, DeviceMetaPut, ErrorBody, HealthView,
+    KdfInfo, PasswordChange, Prelogin, Rebind, Rebound, RecoveryBegin, RecoveryBegun,
+    RecoveryReset, RecoverySet, Reset, ResetBegin, ResetBegun, ResetRequest, Session, SignIn,
+    SignUp, SignedUp, StreamsPage, ERROR_CODE_INVALID_CREDENTIALS, ERROR_CODE_PASSWORD_CHANGED,
+    HEADER_COVERS, HEADER_DIGEST, HEADER_EPOCH, KDF_ALG_ARGON2ID, KIND_BATCH, KIND_SNAPSHOT,
 };
 use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
@@ -1860,16 +1861,28 @@ fn gemini_8_protocol() {
         .status()
         .as_u16();
     assert_eq!(pw_change_status, 204);
+    let mut sess2_after_pw = agent
+        .get(&server.url("/v1/account"))
+        .header("authorization", &format!("Bearer {}", sess2.token))
+        .call()
+        .unwrap();
     assert_eq!(
-        agent
-            .get(&server.url("/v1/account"))
-            .header("authorization", &format!("Bearer {}", sess2.token))
-            .call()
-            .unwrap()
-            .status()
-            .as_u16(),
-        200,
-        "password change must keep other sessions active"
+        sess2_after_pw.status().as_u16(),
+        401,
+        "password change must revoke other sessions"
+    );
+    let pw_err: ErrorBody = sess2_after_pw.body_mut().read_json().unwrap();
+    assert_eq!(
+        pw_err.code.as_deref(),
+        Some(ERROR_CODE_PASSWORD_CHANGED),
+        "revoked sibling session must report password_changed"
+    );
+    let sess2 = sign_in_device(
+        &server,
+        &agent,
+        email,
+        &BASE64URL_NOPAD.encode(&new_auth2),
+        &dev2,
     );
 
     let recovery_secret = rand_bytes::<20>();
@@ -4935,4 +4948,716 @@ fn sign_in_resumes_an_active_device_and_refuses_a_retired_one() {
         409,
         "a retired device id stays retired"
     );
+}
+
+fn put_snapshot_with_covers(
+    server: &TestServer,
+    agent: &ureq::Agent,
+    creds: (&str, &str),
+    slot: (u64, u32),
+    digest: &str,
+    covers: &str,
+    body: &[u8],
+) -> u16 {
+    let (token, device_id) = creds;
+    let (seq, epoch) = slot;
+    let path = format!("/v1/streams/{device_id}/snapshot/{seq}");
+    agent
+        .put(&server.url(&path))
+        .header("authorization", &format!("Bearer {token}"))
+        .header(HEADER_EPOCH, &epoch.to_string())
+        .header(HEADER_DIGEST, digest)
+        .header(HEADER_COVERS, covers)
+        .send(body)
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+#[test]
+fn change_password_revokes_other_sessions_and_wakes_long_poll() {
+    let server = TestServer::start_open();
+    let agent = http_agent();
+    let alice = sign_up_user(&server, &agent, "pw-revoke@example.com", "pw1", None);
+    let dev2 = new_ulid();
+    let sess2 = sign_in_device(
+        &server,
+        &agent,
+        "pw-revoke@example.com",
+        &alice.auth_key_b64,
+        &dev2,
+    );
+
+    let bad_kdf = fast_kdf();
+    let (bad_auth, bad_wrap) = split_stretched(&stretch("wrong-current", &bad_kdf));
+    let bad_wrapped = aead_seal(
+        &bad_wrap,
+        &key_wrap_aad(b"canopy-sync/v1/key", &alice.account_id_bytes, 1),
+        &alice.account_key,
+    );
+    let mut wrong_pw = agent
+        .post(&server.url("/v1/password"))
+        .header("authorization", &format!("Bearer {}", alice.token))
+        .send_json(&PasswordChange {
+            auth_key: BASE64URL_NOPAD.encode(&bad_auth),
+            new: Credentials {
+                kdf: bad_kdf,
+                auth_key: BASE64URL_NOPAD.encode(&bad_auth),
+                wrapped_key: BASE64URL_NOPAD.encode(&bad_wrapped),
+            },
+        })
+        .unwrap();
+    assert_eq!(wrong_pw.status().as_u16(), 401);
+    let wrong_err: ErrorBody = wrong_pw.body_mut().read_json().unwrap();
+    assert_eq!(
+        wrong_err.code.as_deref(),
+        Some(ERROR_CODE_INVALID_CREDENTIALS)
+    );
+
+    let poll_url = server.url("/v1/streams?wait=10");
+    let token2 = sess2.token.clone();
+    let started = Arc::new(std::sync::Barrier::new(2));
+    let started_bg = started.clone();
+    let poller = std::thread::spawn(move || {
+        let bg_agent = http_agent();
+        started_bg.wait();
+        let mut resp = bg_agent
+            .get(&poll_url)
+            .header("authorization", &format!("Bearer {token2}"))
+            .call()
+            .unwrap();
+        let finished_at = Instant::now();
+        let status = resp.status().as_u16();
+        let body: ErrorBody = resp.body_mut().read_json().unwrap();
+        (status, body, finished_at)
+    });
+
+    started.wait();
+    std::thread::sleep(Duration::from_millis(80));
+
+    let kdf2 = fast_kdf();
+    let (auth2, wrap2) = split_stretched(&stretch("pw2", &kdf2));
+    let wrapped2 = aead_seal(
+        &wrap2,
+        &key_wrap_aad(b"canopy-sync/v1/key", &alice.account_id_bytes, 1),
+        &alice.account_key,
+    );
+    let change_started = Instant::now();
+    let change_status = agent
+        .post(&server.url("/v1/password"))
+        .header("authorization", &format!("Bearer {}", alice.token))
+        .send_json(&PasswordChange {
+            auth_key: alice.auth_key_b64.clone(),
+            new: Credentials {
+                kdf: kdf2,
+                auth_key: BASE64URL_NOPAD.encode(&auth2),
+                wrapped_key: BASE64URL_NOPAD.encode(&wrapped2),
+            },
+        })
+        .unwrap()
+        .status()
+        .as_u16();
+    assert_eq!(change_status, 204);
+
+    let (poll_status, poll_err, woke_at) = poller.join().unwrap();
+    assert_eq!(poll_status, 401);
+    assert_eq!(
+        poll_err.code.as_deref(),
+        Some(ERROR_CODE_PASSWORD_CHANGED),
+        "long poll must wake with password_changed"
+    );
+    assert!(
+        woke_at.saturating_duration_since(change_started) < Duration::from_millis(200),
+        "long poll took {:?}",
+        woke_at.saturating_duration_since(change_started)
+    );
+
+    let mut caller_acct = agent
+        .get(&server.url("/v1/account"))
+        .header("authorization", &format!("Bearer {}", alice.token))
+        .call()
+        .unwrap();
+    assert_eq!(caller_acct.status().as_u16(), 200);
+    let view: AccountView = caller_acct.body_mut().read_json().unwrap();
+    let dev2_view = view.devices.iter().find(|d| d.id == dev2).unwrap();
+    assert!(
+        !dev2_view.retired,
+        "password change must leave sibling device unretired"
+    );
+
+    let resumed = sign_in_device(
+        &server,
+        &agent,
+        "pw-revoke@example.com",
+        &BASE64URL_NOPAD.encode(&auth2),
+        &dev2,
+    );
+    assert_eq!(resumed.account_id, alice.account_id);
+}
+
+#[test]
+fn recovery_reset_marks_revoked_sessions_and_wipe_upgrades_to_410() {
+    let server = TestServer::start_open();
+    let agent = http_agent();
+    let email = "upgrade@example.com";
+    let alice = sign_up_user(&server, &agent, email, "pw1", None);
+    let dev2 = new_ulid();
+    let sess2 = sign_in_device(&server, &agent, email, &alice.auth_key_b64, &dev2);
+
+    let rec_secret = rand_bytes::<20>();
+    let (rec_auth, rec_wrap) = split_recovery(&rec_secret);
+    let rec_wrapped = aead_seal(
+        &rec_wrap,
+        &key_wrap_aad(b"canopy-sync/v1/recovery-key", &alice.account_id_bytes, 1),
+        &alice.account_key,
+    );
+    assert_eq!(
+        agent
+            .put(&server.url("/v1/recovery"))
+            .header("authorization", &format!("Bearer {}", alice.token))
+            .send_json(&RecoverySet {
+                auth_key: alice.auth_key_b64.clone(),
+                recovery_auth: BASE64URL_NOPAD.encode(&rec_auth),
+                recovery_wrapped_key: BASE64URL_NOPAD.encode(&rec_wrapped),
+            })
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+
+    let begun: RecoveryBegun = agent
+        .post(&server.url("/v1/recovery/begin"))
+        .send_json(&RecoveryBegin {
+            email: email.to_owned(),
+            recovery_auth: BASE64URL_NOPAD.encode(&rec_auth),
+        })
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    let kdf2 = fast_kdf();
+    let (auth2, wrap2) = split_stretched(&stretch("pw2", &kdf2));
+    let wrapped2 = aead_seal(
+        &wrap2,
+        &key_wrap_aad(b"canopy-sync/v1/key", &alice.account_id_bytes, 1),
+        &alice.account_key,
+    );
+    let dev3 = new_ulid();
+    let rec_resp = agent
+        .post(&server.url("/v1/recovery/reset"))
+        .send_json(&RecoveryReset {
+            reset_token: begun.reset_token,
+            new: Credentials {
+                kdf: kdf2,
+                auth_key: BASE64URL_NOPAD.encode(&auth2),
+                wrapped_key: BASE64URL_NOPAD.encode(&wrapped2),
+            },
+            device_id: dev3,
+        })
+        .unwrap();
+    assert_eq!(rec_resp.status().as_u16(), 200);
+
+    let mut old_sess = agent
+        .get(&server.url("/v1/account"))
+        .header("authorization", &format!("Bearer {}", sess2.token))
+        .call()
+        .unwrap();
+    assert_eq!(old_sess.status().as_u16(), 401);
+    let err: ErrorBody = old_sess.body_mut().read_json().unwrap();
+    assert_eq!(err.code.as_deref(), Some(ERROR_CODE_PASSWORD_CHANGED));
+
+    let code = server.store.create_reset_code(email).unwrap();
+    let wipe_begun: ResetBegun = agent
+        .post(&server.url("/v1/reset/begin"))
+        .send_json(&ResetBegin {
+            email: email.to_owned(),
+            code,
+        })
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    let kdf3 = fast_kdf();
+    let (auth3, wrap3) = split_stretched(&stretch("pw3", &kdf3));
+    let wrapped3 = aead_seal(
+        &wrap3,
+        &key_wrap_aad(
+            b"canopy-sync/v1/key",
+            &alice.account_id_bytes,
+            wipe_begun.key_epoch,
+        ),
+        &rand_bytes::<32>(),
+    );
+    let wipe_resp = agent
+        .post(&server.url("/v1/reset"))
+        .send_json(&Reset {
+            reset_token: wipe_begun.reset_token,
+            new: Credentials {
+                kdf: kdf3,
+                auth_key: BASE64URL_NOPAD.encode(&auth3),
+                wrapped_key: BASE64URL_NOPAD.encode(&wrapped3),
+            },
+            device_id: new_ulid(),
+        })
+        .unwrap();
+    assert_eq!(wipe_resp.status().as_u16(), 200);
+
+    let after_wipe = agent
+        .get(&server.url("/v1/account"))
+        .header("authorization", &format!("Bearer {}", sess2.token))
+        .call()
+        .unwrap();
+    assert_eq!(
+        after_wipe.status().as_u16(),
+        410,
+        "wipe reset must upgrade prior password_changed markers to 410"
+    );
+}
+
+#[test]
+fn retired_stream_pruned_only_when_covered_and_all_active_caught_up() {
+    let server = TestServer::start_open();
+    let agent = http_agent();
+    let email = "prune@example.com";
+    let retired = sign_up_user(&server, &agent, email, "pw", None);
+
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&retired.token, &retired.device_id),
+            (KIND_BATCH, 1, 1),
+            &BASE64URL_NOPAD.encode(&[0x01; 32]),
+            b"retired-item-1"
+        ),
+        201
+    );
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&retired.token, &retired.device_id),
+            (KIND_BATCH, 2, 1),
+            &BASE64URL_NOPAD.encode(&[0x02; 32]),
+            b"retired-item-2"
+        ),
+        201
+    );
+
+    let dev_a = new_ulid();
+    let sess_a = sign_in_device(&server, &agent, email, &retired.auth_key_b64, &dev_a);
+    let dev_b = new_ulid();
+    let sess_b = sign_in_device(&server, &agent, email, &retired.auth_key_b64, &dev_b);
+
+    assert_eq!(
+        agent
+            .delete(&server.url("/v1/sessions/current"))
+            .header("authorization", &format!("Bearer {}", retired.token))
+            .call()
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+
+    let batch_with_covers = agent
+        .put(&server.url(&format!("/v1/streams/{dev_a}/batches/1")))
+        .header("authorization", &format!("Bearer {}", sess_a.token))
+        .header(HEADER_EPOCH, "1")
+        .header(HEADER_DIGEST, &BASE64URL_NOPAD.encode(&[0x10; 32]))
+        .header(HEADER_COVERS, &format!("{}:2", retired.device_id))
+        .send(b"bad-batch")
+        .unwrap()
+        .status()
+        .as_u16();
+    assert_eq!(batch_with_covers, 400);
+
+    assert_eq!(
+        put_snapshot_with_covers(
+            &server,
+            &agent,
+            (&sess_a.token, &dev_a),
+            (1, 1),
+            &BASE64URL_NOPAD.encode(&[0x11; 32]),
+            "not-a-ulid:0",
+            b"bad-covers"
+        ),
+        400
+    );
+
+    let acct_before: AccountView = agent
+        .get(&server.url("/v1/account"))
+        .header("authorization", &format!("Bearer {}", sess_a.token))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    let r_view = acct_before
+        .devices
+        .iter()
+        .find(|d| d.id == retired.device_id)
+        .unwrap();
+    assert!(r_view.retired);
+    assert_eq!(r_view.stream_head, 2);
+    assert_eq!(
+        acct_before
+            .devices
+            .iter()
+            .find(|d| d.id == dev_a)
+            .unwrap()
+            .stream_head,
+        0
+    );
+
+    assert_eq!(
+        put_snapshot_with_covers(
+            &server,
+            &agent,
+            (&sess_a.token, &dev_a),
+            (1, 1),
+            &BASE64URL_NOPAD.encode(&[0x12; 32]),
+            &format!("{}:2", retired.device_id),
+            b"snap-a-covering-retired"
+        ),
+        201
+    );
+
+    let b_check_paused = get_streams(
+        &server,
+        &agent,
+        &sess_b.token,
+        &format!("?since={}:{}&wait=0", retired.device_id, u64::MAX),
+    );
+    assert_eq!(
+        b_check_paused
+            .devices
+            .iter()
+            .find(|d| d.id == retired.device_id)
+            .unwrap()
+            .stream_head,
+        2,
+        "paused u64::MAX sentinel must never mark peer caught up"
+    );
+
+    let b_check_paging = get_streams(
+        &server,
+        &agent,
+        &sess_b.token,
+        &format!("?since={}:2&paging=1&wait=0", retired.device_id),
+    );
+    assert_eq!(
+        b_check_paging
+            .devices
+            .iter()
+            .find(|d| d.id == retired.device_id)
+            .unwrap()
+            .stream_head,
+        2,
+        "paging=1 continuation pages must not record committed cursors"
+    );
+
+    let dev_c = new_ulid();
+    let sess_c = sign_in_device(&server, &agent, email, &retired.auth_key_b64, &dev_c);
+
+    let b_committed = get_streams(
+        &server,
+        &agent,
+        &sess_b.token,
+        &format!("?since={}:2&wait=0", retired.device_id),
+    );
+    assert_eq!(
+        b_committed
+            .devices
+            .iter()
+            .find(|d| d.id == retired.device_id)
+            .unwrap()
+            .stream_head,
+        2,
+        "dev_c is still active and behind, so retired stream must stay"
+    );
+
+    assert_eq!(
+        agent
+            .delete(&server.url(&format!("/v1/devices/{dev_c}")))
+            .header("authorization", &format!("Bearer {}", sess_a.token))
+            .call()
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+
+    let after_del = get_streams(&server, &agent, &sess_a.token, "?wait=0");
+    let r_after = after_del
+        .devices
+        .iter()
+        .find(|d| d.id == retired.device_id)
+        .unwrap();
+    assert!(r_after.retired, "retired device row stays for UI metadata");
+    assert_eq!(
+        r_after.stream_head, 0,
+        "removing lagging dev_c must unblock pruning of covered retired stream"
+    );
+
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&sess_b.token, &dev_b),
+            (KIND_BATCH, 1, 1),
+            &BASE64URL_NOPAD.encode(&[0x20; 32]),
+            b"dev-b-only"
+        ),
+        201
+    );
+    assert_eq!(
+        agent
+            .delete(&server.url("/v1/sessions/current"))
+            .header("authorization", &format!("Bearer {}", sess_a.token))
+            .call()
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+    assert_eq!(
+        agent
+            .delete(&server.url("/v1/sessions/current"))
+            .header("authorization", &format!("Bearer {}", sess_b.token))
+            .call()
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+    let conn = Connection::open(server.db_path()).unwrap();
+    let remaining_b_items: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM items WHERE device_id = ?1",
+            [&dev_b],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        remaining_b_items, 1,
+        "retiring the last active device must never prune streams when active_count == 0"
+    );
+    let _ = sess_c;
+}
+
+#[test]
+fn absorbing_snapshot_succeeds_at_tight_quota_atomically() {
+    let retired_body = vec![0xAA; 600];
+    let snap_body = vec![0xBB; 650];
+    let server = TestServer::start(move |cfg, _| {
+        cfg.quota_bytes = 2 * DEVICE_ROW_OVERHEAD_BYTES + ITEM_ROW_OVERHEAD_BYTES + 700;
+    });
+    let agent = http_agent();
+    let email = "tight-quota@example.com";
+    let retired = sign_up_user(&server, &agent, email, "pw", None);
+
+    assert_eq!(
+        put_item(
+            &server,
+            &agent,
+            (&retired.token, &retired.device_id),
+            (KIND_BATCH, 1, 1),
+            &BASE64URL_NOPAD.encode(&[0x31; 32]),
+            &retired_body
+        ),
+        201
+    );
+    let dev_a = new_ulid();
+    let sess_a = sign_in_device(&server, &agent, email, &retired.auth_key_b64, &dev_a);
+    assert_eq!(
+        agent
+            .delete(&server.url("/v1/sessions/current"))
+            .header("authorization", &format!("Bearer {}", retired.token))
+            .call()
+            .unwrap()
+            .status()
+            .as_u16(),
+        204
+    );
+
+    let too_big_snap = vec![0xCC; 800];
+    assert_eq!(
+        put_snapshot_with_covers(
+            &server,
+            &agent,
+            (&sess_a.token, &dev_a),
+            (1, 1),
+            &BASE64URL_NOPAD.encode(&[0x32; 32]),
+            &format!("{}:1", retired.device_id),
+            &too_big_snap
+        ),
+        507,
+        "oversized absorbing snapshot must fail with 507"
+    );
+    let after_507 = get_streams(&server, &agent, &sess_a.token, "?wait=0");
+    assert_eq!(
+        after_507.items.len(),
+        1,
+        "507 rollback must leave retired stream intact"
+    );
+    assert_eq!(
+        after_507
+            .devices
+            .iter()
+            .find(|d| d.id == retired.device_id)
+            .unwrap()
+            .stream_head,
+        1
+    );
+
+    assert_eq!(
+        put_snapshot_with_covers(
+            &server,
+            &agent,
+            (&sess_a.token, &dev_a),
+            (1, 1),
+            &BASE64URL_NOPAD.encode(&[0x33; 32]),
+            &format!("{}:1", retired.device_id),
+            &snap_body
+        ),
+        201,
+        "absorbing snapshot that fits once retired stream is reclaimed must succeed atomically"
+    );
+    let acct: AccountView = agent
+        .get(&server.url("/v1/account"))
+        .header("authorization", &format!("Bearer {}", sess_a.token))
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    assert_eq!(
+        acct.used_bytes,
+        2 * DEVICE_ROW_OVERHEAD_BYTES + ITEM_ROW_OVERHEAD_BYTES + snap_body.len() as u64
+    );
+    assert_eq!(
+        acct.devices
+            .iter()
+            .find(|d| d.id == retired.device_id)
+            .unwrap()
+            .stream_head,
+        0
+    );
+}
+
+#[test]
+fn schema_v1_to_v2_migration_preserves_wiped_sessions() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("v1.sqlite3");
+    let token_hash = [0x42u8; 32];
+    let expires_at = i64::MAX / 2;
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE accounts (
+                 id TEXT PRIMARY KEY,
+                 email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                 kdf TEXT NOT NULL,
+                 auth_hash TEXT NOT NULL,
+                 wrapped_key BLOB NOT NULL,
+                 key_epoch INTEGER NOT NULL DEFAULT 1,
+                 cred_version INTEGER NOT NULL DEFAULT 1,
+                 recovery_auth_hash TEXT,
+                 recovery_wrapped_key BLOB,
+                 quota_bytes INTEGER NOT NULL,
+                 used_bytes INTEGER NOT NULL DEFAULT 0,
+                 created_at INTEGER NOT NULL,
+                 verified_at INTEGER
+             );
+             CREATE TABLE sessions (
+                 token_hash BLOB PRIMARY KEY,
+                 account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                 device_id TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 last_used_at INTEGER NOT NULL
+             );
+             CREATE TABLE wiped_sessions (
+                 token_hash BLOB PRIMARY KEY,
+                 account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                 expires_at INTEGER NOT NULL
+             );
+             CREATE INDEX idx_wiped_sessions_expires ON wiped_sessions(expires_at);
+             CREATE TABLE devices (
+                 account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                 id TEXT NOT NULL,
+                 meta BLOB NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 last_seen_at INTEGER,
+                 retired_at INTEGER,
+                 PRIMARY KEY (account_id, id)
+             );
+             CREATE TABLE items (
+                 account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                 device_id TEXT NOT NULL,
+                 seq INTEGER NOT NULL,
+                 kind TEXT NOT NULL CHECK (kind IN ('batch', 'snapshot')),
+                 epoch INTEGER NOT NULL,
+                 body BLOB NOT NULL,
+                 digest BLOB NOT NULL,
+                 stored_at INTEGER NOT NULL,
+                 PRIMARY KEY (account_id, device_id, seq)
+             );
+             CREATE TABLE reset_codes (
+                 account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+                 code_hash BLOB NOT NULL,
+                 expires_at INTEGER NOT NULL
+             );
+             CREATE TABLE reset_tokens (
+                 token_hash BLOB PRIMARY KEY,
+                 account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                 purpose TEXT NOT NULL CHECK (purpose IN ('recovery', 'wipe_reset')),
+                 target_epoch INTEGER NOT NULL,
+                 expires_at INTEGER NOT NULL
+             );
+             CREATE TABLE invites (
+                 code_hash BLOB PRIMARY KEY,
+                 created_at INTEGER NOT NULL,
+                 used_by TEXT
+             );
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO accounts (id, email, kdf, auth_hash, wrapped_key, quota_bytes, created_at)
+             VALUES ('acct1', 'v1@example.com', '{}', 'hash', X'01', 10000, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO wiped_sessions (token_hash, account_id, expires_at)
+             VALUES (?1, 'acct1', ?2)",
+            rusqlite::params![token_hash.as_slice(), expires_at],
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(&db_path).expect("v1 -> v2 migration must succeed");
+    let err = store.authenticate(&token_hash).unwrap_err();
+    assert_eq!(
+        err.status.as_u16(),
+        410,
+        "migrated wiped_sessions entry must still return 410"
+    );
+
+    let conn = Connection::open(&db_path).unwrap();
+    let version: i32 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, canopy_sync_server::store::SCHEMA_VERSION);
+    let old_table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'wiped_sessions'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(old_table, 0);
 }

@@ -2082,3 +2082,68 @@ fn sealed_exchange_primitives_applied_flag_and_projection_isolation() {
 
     reader.ledger_check().unwrap();
 }
+
+#[test]
+fn snapshot_absorbs_retired_peer_rows_and_reports_atomic_covers() {
+    let pass = Pass::for_test();
+    let mut b = browser();
+    let me = b.ledger_device_id().unwrap();
+    let retired_peer = DeviceId(ulid::Ulid::from(201));
+    let active_peer = DeviceId(ulid::Ulid::from(202));
+
+    let root = b.add_roots(&[url("https://example.test/absorb")]).unwrap()[0];
+    let initial_batch = b.ledger_take_batch(&pass).unwrap().unwrap();
+    assert_eq!(initial_batch.device, me);
+    assert!(initial_batch.covers.is_empty());
+    b.ledger_acked(&pass, initial_batch.seq).unwrap();
+
+    b.connection
+        .execute(
+            "UPDATE sync_ledger SET stamp_dev = ?1, mine = 0 WHERE entity = ?2 AND field = 'title'",
+            params![retired_peer.to_string(), format!("p:{root}")],
+        )
+        .unwrap();
+    b.connection
+        .execute(
+            "UPDATE sync_ledger SET stamp_dev = ?1, mine = 0 WHERE entity = ?2 AND field = 'url'",
+            params![active_peer.to_string(), format!("p:{root}")],
+        )
+        .unwrap();
+    b.connection
+        .execute(
+            "INSERT INTO sync_cursors(device_id, seq) VALUES (?1, 7), (?2, 9), (?3, 4)",
+            params![
+                retired_peer.to_string(),
+                active_peer.to_string(),
+                me.to_string()
+            ],
+        )
+        .unwrap();
+
+    b.ledger_retired(&pass, &[retired_peer]).unwrap();
+
+    let snap = b.ledger_take_snapshot(&pass, false).unwrap();
+    assert_eq!(snap.device, me);
+    assert_eq!(snap.covers, vec![(retired_peer, 7)]);
+
+    let (_, _, _, _, rows) = decode_outgoing(&snap).unwrap();
+    assert!(
+        rows.iter()
+            .any(|a| a.entity == Entity::Page(root) && a.field == Some(Field::Title)),
+        "retired peer winning row must be absorbed into all=false snapshot"
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|a| a.entity == Entity::Page(root) && a.field == Some(Field::Url)),
+        "active peer winning row must stay out of all=false snapshot"
+    );
+
+    let unacked = b.ledger_unacked(&pass).unwrap();
+    assert_eq!(unacked.len(), 1);
+    assert_eq!(unacked[0].device, me);
+    assert!(unacked[0].covers.is_empty());
+
+    b.ledger_acked(&pass, snap.seq).unwrap();
+    b.ledger_check().unwrap();
+}

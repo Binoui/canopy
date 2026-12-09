@@ -12,7 +12,8 @@ use axum::{Json, Router};
 use canopy_sync_wire::{
     AccountView, DeviceMetaPut, HealthView, KdfInfo, PasswordChange, Prelogin, Rebind, Rebound,
     RecoveryBegin, RecoveryBegun, RecoveryReset, RecoverySet, Reset, ResetBegin, ResetBegun,
-    ResetRequest, Session, SignIn, SignUp, SignedUp, StreamsPage, HEADER_DIGEST, HEADER_EPOCH,
+    ResetRequest, Session, SignIn, SignUp, SignedUp, StreamsPage, ERROR_CODE_INVALID_CREDENTIALS,
+    HEADER_COVERS, HEADER_DIGEST, HEADER_EPOCH,
 };
 use serde::Deserialize;
 use tokio::sync::{watch, Semaphore};
@@ -23,8 +24,9 @@ use tower_http::trace::TraceLayer;
 use crate::config::Config;
 use crate::crypto::{hash_auth_secret, make_dummy_hash, sha256, verify_auth_secret, ServerSecret};
 use crate::domain::{
-    parse_since, AccountId, AuthContext, AuthSecret, DeviceId, DeviceMetaBytes, DigestBytes, Email,
-    ItemKind, ResetTokenPurpose, ValidatedKdf, WrappedKeyBytes,
+    parse_bool_flag, parse_covers, parse_since, AccountId, AuthContext, AuthSecret, DeviceId,
+    DeviceMetaBytes, DigestBytes, Email, ItemKind, ResetTokenPurpose, ValidatedKdf,
+    WrappedKeyBytes,
 };
 use crate::error::ApiError;
 use crate::rate_limit::{LimitBucket, RateLimiter};
@@ -619,13 +621,17 @@ async fn change_password(
     let hash_params = state.config.server_hash;
     let new_auth_hash = run_hash_job(&state, move || {
         if !verify_auth_secret(current_secret.as_bytes(), &stored.auth_hash) {
-            return Err(ApiError::unauthorized("invalid current credentials"));
+            return Err(ApiError::unauthorized_code(
+                ERROR_CODE_INVALID_CREDENTIALS,
+                "invalid current credentials",
+            ));
         }
         hash_auth_secret(new_secret.as_bytes(), hash_params).map_err(ApiError::from)
     })
     .await?;
 
     let store = state.store.clone();
+    let account_for_notify = auth.account_id.clone();
     run_blocking(move || {
         store.change_password(
             &auth,
@@ -636,6 +642,7 @@ async fn change_password(
         )
     })
     .await?;
+    state.watchers.notify(&account_for_notify);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -657,7 +664,10 @@ async fn set_recovery(
     let hash_params = state.config.server_hash;
     let recovery_auth_hash = run_hash_job(&state, move || {
         if !verify_auth_secret(current_secret.as_bytes(), &stored.auth_hash) {
-            return Err(ApiError::unauthorized("invalid current credentials"));
+            return Err(ApiError::unauthorized_code(
+                ERROR_CODE_INVALID_CREDENTIALS,
+                "invalid current credentials",
+            ));
         }
         hash_auth_secret(recovery_secret.as_bytes(), hash_params).map_err(ApiError::from)
     })
@@ -838,6 +848,7 @@ struct StreamsQuery {
     since: Option<String>,
     devices_after: Option<String>,
     wait: Option<u64>,
+    paging: Option<String>,
 }
 
 async fn get_streams(
@@ -853,19 +864,25 @@ async fn get_streams(
         .filter(|s| !s.is_empty())
         .map(DeviceId::parse)
         .transpose()?;
+    let paging = parse_bool_flag(query.paging.as_deref(), "paging")?;
     let wait_secs = query.wait.unwrap_or(0).min(MAX_WAIT_SECS);
     let limits = state.page_limits();
 
     let mut rx = state.watchers.subscribe(&auth.account_id);
 
-    let initial = {
+    let (initial, pruned) = {
         let store = state.store.clone();
         let auth_c = auth.clone();
         let since_c = since.clone();
         let devices_after_c = devices_after.clone();
-        run_blocking(move || store.get_streams(&auth_c, &since_c, devices_after_c.as_ref(), limits))
-            .await?
+        run_blocking(move || {
+            store.get_streams(&auth_c, &since_c, devices_after_c.as_ref(), paging, limits)
+        })
+        .await?
     };
+    if pruned {
+        state.watchers.notify(&auth.account_id);
+    }
 
     if !initial.items.is_empty()
         || !initial.own.digests.is_empty()
@@ -884,13 +901,13 @@ async fn get_streams(
             changed = rx.changed() => changed.is_ok(),
             _ = tokio::time::sleep_until(deadline) => false,
         };
-        let page = {
+        let (page, _) = {
             let store = state.store.clone();
             let auth_c = auth.clone();
             let since_c = since.clone();
             let devices_after_c = devices_after.clone();
             run_blocking(move || {
-                store.get_streams(&auth_c, &since_c, devices_after_c.as_ref(), limits)
+                store.get_streams(&auth_c, &since_c, devices_after_c.as_ref(), true, limits)
             })
             .await?
         };
@@ -961,10 +978,36 @@ async fn put_stream_item(
         .ok_or_else(|| ApiError::bad_request("missing X-Canopy-Digest header"))?;
     let digest = DigestBytes::parse(digest_raw)?;
 
+    let covers_raw = headers
+        .get_all(HEADER_COVERS)
+        .iter()
+        .map(|v| {
+            v.to_str()
+                .map_err(|_| ApiError::bad_request("invalid X-Canopy-Covers header"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let combined_covers = covers_raw
+        .iter()
+        .copied()
+        .filter(|s| !s.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(",");
+    let covers = if combined_covers.is_empty() {
+        std::collections::BTreeMap::new()
+    } else if kind == ItemKind::Batch {
+        return Err(ApiError::bad_request(
+            "X-Canopy-Covers is only allowed on snapshots",
+        ));
+    } else {
+        parse_covers(Some(&combined_covers))?
+    };
+
     let store = state.store.clone();
     let account_id = auth.account_id.clone();
-    let outcome =
-        run_blocking(move || store.put_stream_item(&auth, kind, seq, epoch, digest, &body)).await?;
+    let outcome = run_blocking(move || {
+        store.put_stream_item(&auth, kind, seq, epoch, digest, &body, &covers)
+    })
+    .await?;
 
     match outcome {
         PutOutcome::Created => {

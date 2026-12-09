@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 
 pub const HEADER_EPOCH: &str = "X-Canopy-Epoch";
 pub const HEADER_DIGEST: &str = "X-Canopy-Digest";
+pub const HEADER_COVERS: &str = "X-Canopy-Covers";
+
+pub const ERROR_CODE_PASSWORD_CHANGED: &str = "password_changed";
+pub const ERROR_CODE_INVALID_CREDENTIALS: &str = "invalid_credentials";
 
 pub const KDF_ALG_ARGON2ID: &str = "argon2id";
 pub const DEFAULT_KDF_M_KIB: u32 = 65_536;
@@ -154,6 +158,10 @@ pub struct AccountView {
     pub devices: Vec<DeviceView>,
 }
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DeviceView {
     pub id: String,
@@ -161,6 +169,8 @@ pub struct DeviceView {
     pub created_at: i64,
     pub last_seen_at: Option<i64>,
     pub retired: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stream_head: u64,
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -362,6 +372,8 @@ pub struct HealthView {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ErrorBody {
     pub error: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 #[cfg(test)]
@@ -411,6 +423,7 @@ mod tests {
                 created_at: 1_700_000_000,
                 last_seen_at: Some(1_700_000_010),
                 retired: false,
+                stream_head: 0,
             }],
             own: OwnHead {
                 head: 3,
@@ -469,5 +482,57 @@ mod tests {
         assert!(!format!("{creds:?}").contains("super-secret-auth"));
         assert!(!format!("{session:?}").contains("super-secret-token"));
         assert!(!format!("{begun:?}").contains("super-secret-reset"));
+    }
+
+    #[test]
+    fn device_view_stream_head_and_error_body_code_roundtrip() {
+        let active = DeviceView {
+            id: "01J00000000000000000000000".to_owned(),
+            meta: String::new(),
+            created_at: 1_700_000_000,
+            last_seen_at: None,
+            retired: false,
+            stream_head: 0,
+        };
+        let active_json = serde_json::to_string(&active).unwrap();
+        assert!(!active_json.contains("stream_head"));
+        assert_eq!(
+            serde_json::from_str::<DeviceView>(&active_json).unwrap(),
+            active
+        );
+
+        let retired = DeviceView {
+            retired: true,
+            stream_head: 12,
+            ..active
+        };
+        let retired_json = serde_json::to_string(&retired).unwrap();
+        assert!(retired_json.contains("\"stream_head\":12"));
+        assert_eq!(
+            serde_json::from_str::<DeviceView>(&retired_json).unwrap(),
+            retired
+        );
+
+        let plain_err = ErrorBody {
+            error: "revoked".to_owned(),
+            code: None,
+        };
+        let plain_json = serde_json::to_string(&plain_err).unwrap();
+        assert!(!plain_json.contains("code"));
+        assert_eq!(
+            serde_json::from_str::<ErrorBody>(&plain_json).unwrap(),
+            plain_err
+        );
+
+        let coded_err = ErrorBody {
+            error: "password changed".to_owned(),
+            code: Some(ERROR_CODE_PASSWORD_CHANGED.to_owned()),
+        };
+        let coded_json = serde_json::to_string(&coded_err).unwrap();
+        assert!(coded_json.contains(ERROR_CODE_PASSWORD_CHANGED));
+        assert_eq!(
+            serde_json::from_str::<ErrorBody>(&coded_json).unwrap(),
+            coded_err
+        );
     }
 }

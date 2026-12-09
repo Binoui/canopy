@@ -286,6 +286,9 @@ struct PumpState {
     last_pending_sent: Option<usize>,
     held: std::collections::HashMap<DeviceId, StreamHold>,
     paused: Vec<(DeviceId, String)>,
+    retired_streams: std::collections::HashMap<DeviceId, u64>,
+    covered_retired: std::collections::HashMap<DeviceId, u64>,
+    in_flight_covers: Vec<(DeviceId, u64)>,
     apply_error: Option<String>,
     logins_key: Option<LoginsKey>,
     logins_due: bool,
@@ -323,6 +326,9 @@ impl Default for PumpState {
             last_pending_sent: None,
             held: std::collections::HashMap::new(),
             paused: Vec::new(),
+            retired_streams: std::collections::HashMap::new(),
+            covered_retired: std::collections::HashMap::new(),
+            in_flight_covers: Vec::new(),
             apply_error: None,
             logins_key: None,
             logins_due: false,
@@ -391,7 +397,8 @@ impl Sync {
         let installation = installation.as_ref().map(Installation::as_str);
 
         let mut received_items = Vec::new();
-        let mut latest_devices: Option<Vec<Device>> = None;
+        let mut latest_devices: Option<(Vec<Device>, std::collections::HashMap<DeviceId, u64>)> =
+            None;
         let mut notice_override: Option<Notice> = None;
         let mut total_applied = Applied::default();
         let mut any_applied = false;
@@ -441,13 +448,18 @@ impl Sync {
                         } else if binding.device_id != device {
                             let old = binding.device_id;
                             let old_retired = retired_devices.contains(&old);
+                            let old_head = if all_rows {
+                                None
+                            } else {
+                                st.own.as_ref().map(|own| own.head)
+                            };
                             let res = browser.ledger_reenroll_bound(
                                 &pass,
                                 &bound_to,
                                 installation,
                                 device,
                                 old_retired,
-                                st.own.as_ref().map(|own| own.head),
+                                old_head,
                             );
                             if res.is_ok() {
                                 notice_override = Some(Notice::NewDevice { previous: old });
@@ -470,6 +482,8 @@ impl Sync {
                             st.reenrolling = false;
                             st.reported_keyring_unavailable = false;
                             st.in_flight = None;
+                            st.in_flight_covers.clear();
+                            st.covered_retired.clear();
                             st.needs_initial_snapshot = !resumed;
                             st.snapshot_all_rows = all_rows;
                             st.batches_since_snapshot = 0;
@@ -488,6 +502,9 @@ impl Sync {
                     st.awaiting_own_check = false;
                     st.reenrolling = false;
                     st.in_flight = None;
+                    st.in_flight_covers.clear();
+                    st.retired_streams.clear();
+                    st.covered_retired.clear();
                     st.needs_initial_snapshot = false;
                     st.snapshot_all_rows = false;
                     st.batch_ready = false;
@@ -532,6 +549,15 @@ impl Sync {
                     } else {
                         if st.in_flight == Some(seq) {
                             st.in_flight = None;
+                            let covers = std::mem::take(&mut st.in_flight_covers);
+                            if is_snapshot {
+                                for (dev, cover_seq) in covers {
+                                    st.covered_retired
+                                        .entry(dev)
+                                        .and_modify(|h| *h = (*h).max(cover_seq))
+                                        .or_insert(cover_seq);
+                                }
+                            }
                         }
                         if is_snapshot {
                             st.last_snapshot_bytes = bytes;
@@ -547,8 +573,11 @@ impl Sync {
                 worker::Event::Received(items) => {
                     received_items.extend(items);
                 }
-                worker::Event::Devices(devices) => {
-                    latest_devices = Some(devices);
+                worker::Event::Devices {
+                    devices,
+                    retired_streams,
+                } => {
+                    latest_devices = Some((devices, retired_streams));
                 }
                 worker::Event::OwnStream {
                     own,
@@ -597,7 +626,7 @@ impl Sync {
             }
         }
 
-        if let Some(devices) = latest_devices {
+        if let Some((devices, retired_streams)) = latest_devices {
             let infos: Vec<SyncDeviceInfo> = devices
                 .iter()
                 .map(|d| SyncDeviceInfo {
@@ -624,6 +653,9 @@ impl Sync {
                     Err(err) => st.apply_error = Some(err.to_string()),
                 }
             }
+            st.covered_retired
+                .retain(|dev, _| retired_streams.contains_key(dev));
+            st.retired_streams = retired_streams;
         }
 
         if !received_items.is_empty() {
@@ -717,6 +749,7 @@ impl Sync {
                     if !st.reenrolling {
                         st.reenrolling = true;
                         st.in_flight = None;
+                        st.in_flight_covers.clear();
                         let _ = self
                             .to_worker
                             .send(worker::Command::Reenroll { rebind, old });
@@ -802,10 +835,36 @@ impl Sync {
                                 Ok(unacked) if !unacked.is_empty() => {
                                     let first = unacked.into_iter().next().unwrap();
                                     st.in_flight = Some(first.seq);
+                                    st.in_flight_covers.clear();
                                     let _ = self.to_worker.send(worker::Command::Upload(first));
                                 }
                                 Ok(_) => {
+                                    let needs_absorbing_snapshot = if !st.retired_streams.is_empty()
+                                    {
+                                        browser.ledger_cursors(&pass).ok().is_some_and(|cursors| {
+                                            let cursor_map: std::collections::HashMap<
+                                                DeviceId,
+                                                u64,
+                                            > = cursors.into_iter().collect();
+                                            st.retired_streams.iter().any(|(&dev, &head)| {
+                                                head > 0
+                                                    && cursor_map.get(&dev).copied().unwrap_or(0)
+                                                        >= head
+                                                    && st
+                                                        .covered_retired
+                                                        .get(&dev)
+                                                        .copied()
+                                                        .unwrap_or(0)
+                                                        < head
+                                                    && !st.held.contains_key(&dev)
+                                                    && !st.paused.iter().any(|(p, _)| *p == dev)
+                                            })
+                                        })
+                                    } else {
+                                        false
+                                    };
                                     let should_snapshot = st.needs_initial_snapshot
+                                        || needs_absorbing_snapshot
                                         || st.batches_since_snapshot >= SNAPSHOT_BATCH_THRESHOLD
                                         || st.bytes_since_snapshot
                                             >= st.last_snapshot_bytes.max(SNAPSHOT_MIN_BYTES);
@@ -823,10 +882,17 @@ impl Sync {
                                         match browser
                                             .ledger_take_snapshot(&pass, st.snapshot_all_rows)
                                         {
-                                            Ok(snap) => {
+                                            Ok(mut snap) => {
+                                                snap.covers.retain(|(dev, _)| {
+                                                    st.retired_streams.contains_key(dev)
+                                                });
+                                                if snap.covers.len() > 256 {
+                                                    snap.covers.truncate(256);
+                                                }
                                                 st.needs_initial_snapshot = false;
                                                 st.snapshot_all_rows = false;
                                                 st.in_flight = Some(snap.seq);
+                                                st.in_flight_covers = snap.covers.clone();
                                                 let _ = self
                                                     .to_worker
                                                     .send(worker::Command::Upload(snap));
@@ -838,6 +904,7 @@ impl Sync {
                                         match browser.ledger_take_batch(&pass) {
                                             Ok(Some(batch)) => {
                                                 st.in_flight = Some(batch.seq);
+                                                st.in_flight_covers.clear();
                                                 let _ = self
                                                     .to_worker
                                                     .send(worker::Command::Upload(batch));

@@ -3,8 +3,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use canopy_sync_wire::{
-    AccountView, DeviceMetaPut, ErrorBody, KdfInfo, Prelogin, Rebind, Rebound, Session, SignIn,
-    SignUp, SignedUp, StreamsPage, HEADER_DIGEST, HEADER_EPOCH,
+    AccountView, DeviceMetaPut, ErrorBody, KdfInfo, PasswordChange, Prelogin, Rebind, Rebound,
+    RecoveryBegin, RecoveryBegun, RecoveryReset, RecoverySet, Reset, ResetBegin, ResetBegun,
+    Session, SignIn, SignUp, SignedUp, StreamsPage, ERROR_CODE_INVALID_CREDENTIALS,
+    ERROR_CODE_PASSWORD_CHANGED, HEADER_COVERS, HEADER_DIGEST, HEADER_EPOCH,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -16,10 +18,28 @@ use crate::browser::DeviceId;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum SessionLost {
+    Revoked(String),
+    PasswordChanged,
+}
+
+impl fmt::Display for SessionLost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Revoked(m) => f.write_str(m),
+            Self::PasswordChanged => {
+                f.write_str("Your account password was changed on another device.")
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum ClientError {
     InvalidServer(String),
-    Unauthorized(String),
+    Unauthorized(SessionLost),
+    BadCredentials(String),
     Conflict(String),
     StaleEpoch(String),
     PreconditionFailed(String),
@@ -38,13 +58,21 @@ impl ClientError {
             _ => false,
         }
     }
+
+    pub(crate) fn reply_lost(&self) -> bool {
+        match self {
+            Self::Network(_) => true,
+            Self::Rejected { status, .. } => *status >= 500,
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for ClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidServer(m)
-            | Self::Unauthorized(m)
+            | Self::BadCredentials(m)
             | Self::Conflict(m)
             | Self::StaleEpoch(m)
             | Self::PreconditionFailed(m)
@@ -52,6 +80,7 @@ impl fmt::Display for ClientError {
             | Self::InsufficientStorage(m)
             | Self::Network(m)
             | Self::Protocol(m) => f.write_str(m),
+            Self::Unauthorized(lost) => fmt::Display::fmt(lost, f),
             Self::Rejected { status, message } => {
                 write!(f, "Server rejected request ({status}): {message}")
             }
@@ -124,24 +153,36 @@ fn build_agent() -> ureq::Agent {
         .into()
 }
 
-fn parse_error_message(body: &str, status: u16) -> String {
+fn parse_error(body: &str, status: u16) -> (Option<String>, String) {
     if let Ok(parsed) = serde_json::from_str::<ErrorBody>(body) {
-        if !parsed.error.trim().is_empty() {
-            return parsed.error;
-        }
+        let message = if !parsed.error.trim().is_empty() {
+            parsed.error
+        } else {
+            format!("HTTP {status}")
+        };
+        return (parsed.code, message);
     }
     let trimmed = body.trim();
-    if !trimmed.is_empty() && trimmed.len() <= 240 {
+    let message = if !trimmed.is_empty() && trimmed.len() <= 240 {
         trimmed.to_owned()
     } else {
         format!("HTTP {status}")
-    }
+    };
+    (None, message)
 }
 
-fn classify_error(status: u16, body: &str) -> ClientError {
-    let message = parse_error_message(body, status);
+fn classify_error(status: u16, body: &str, authenticated: bool) -> ClientError {
+    let (code, message) = parse_error(body, status);
     match status {
-        401 => ClientError::Unauthorized(message),
+        401 => {
+            if !authenticated || code.as_deref() == Some(ERROR_CODE_INVALID_CREDENTIALS) {
+                ClientError::BadCredentials(message)
+            } else if code.as_deref() == Some(ERROR_CODE_PASSWORD_CHANGED) {
+                ClientError::Unauthorized(SessionLost::PasswordChanged)
+            } else {
+                ClientError::Unauthorized(SessionLost::Revoked(message))
+            }
+        }
         409 => ClientError::Conflict(message),
         410 => ClientError::StaleEpoch(message),
         412 => ClientError::PreconditionFailed(message),
@@ -165,6 +206,12 @@ fn decode_json<T: DeserializeOwned>(body: &str) -> Result<T, ClientError> {
         .map_err(|err| ClientError::Protocol(format!("Invalid JSON from sync server: {err}")))
 }
 
+#[derive(Clone, Copy)]
+enum JsonMethod {
+    Post,
+    Put,
+}
+
 impl Client {
     pub(crate) fn new(server: Url) -> Result<Self, ClientError> {
         let server = validate_server_url(&server)?;
@@ -183,14 +230,19 @@ impl Client {
         format!("{base}{path}")
     }
 
-    fn post_json<Req: Serialize, Resp: DeserializeOwned>(
+    fn send_json<Req: Serialize>(
         &self,
+        method: JsonMethod,
         path: &str,
         token: Option<&str>,
         req: &Req,
         expected: &[u16],
-    ) -> Result<Resp, ClientError> {
-        let mut call = self.agent.post(self.endpoint(path));
+    ) -> Result<String, ClientError> {
+        let url = self.endpoint(path);
+        let mut call = match method {
+            JsonMethod::Post => self.agent.post(url),
+            JsonMethod::Put => self.agent.put(url),
+        };
         if let Some(tok) = token {
             call = call.header("Authorization", &format!("Bearer {tok}"));
         }
@@ -199,10 +251,21 @@ impl Client {
             .map_err(|err| ClientError::Network(format!("Sync request failed: {err}")))?;
         let (status, text) = read_text(resp)?;
         if expected.contains(&status) {
-            decode_json(&text)
+            Ok(text)
         } else {
-            Err(classify_error(status, &text))
+            Err(classify_error(status, &text, token.is_some()))
         }
+    }
+
+    fn post_json<Req: Serialize, Resp: DeserializeOwned>(
+        &self,
+        path: &str,
+        token: Option<&str>,
+        req: &Req,
+        expected: &[u16],
+    ) -> Result<Resp, ClientError> {
+        let text = self.send_json(JsonMethod::Post, path, token, req, expected)?;
+        decode_json(&text)
     }
 
     pub(crate) fn prelogin(&self, email: &str) -> Result<KdfInfo, ClientError> {
@@ -228,6 +291,36 @@ impl Client {
         self.post_json("/v1/sessions/rebind", Some(token), req, &[200])
     }
 
+    pub(crate) fn change_password(
+        &self,
+        token: &str,
+        req: &PasswordChange,
+    ) -> Result<(), ClientError> {
+        self.send_json(JsonMethod::Post, "/v1/password", Some(token), req, &[204])?;
+        Ok(())
+    }
+
+    pub(crate) fn set_recovery(&self, token: &str, req: &RecoverySet) -> Result<(), ClientError> {
+        self.send_json(JsonMethod::Put, "/v1/recovery", Some(token), req, &[204])?;
+        Ok(())
+    }
+
+    pub(crate) fn recovery_begin(&self, req: &RecoveryBegin) -> Result<RecoveryBegun, ClientError> {
+        self.post_json("/v1/recovery/begin", None, req, &[200])
+    }
+
+    pub(crate) fn recovery_reset(&self, req: &RecoveryReset) -> Result<Session, ClientError> {
+        self.post_json("/v1/recovery/reset", None, req, &[200])
+    }
+
+    pub(crate) fn reset_begin(&self, req: &ResetBegin) -> Result<ResetBegun, ClientError> {
+        self.post_json("/v1/reset/begin", None, req, &[200])
+    }
+
+    pub(crate) fn wipe_reset(&self, req: &Reset) -> Result<Session, ClientError> {
+        self.post_json("/v1/reset", None, req, &[200])
+    }
+
     pub(crate) fn sign_out(&self, token: &str) -> Result<(), ClientError> {
         let resp = self
             .agent
@@ -239,7 +332,7 @@ impl Client {
         if status == 204 || status == 200 {
             Ok(())
         } else {
-            Err(classify_error(status, &text))
+            Err(classify_error(status, &text, true))
         }
     }
 
@@ -254,7 +347,7 @@ impl Client {
         if status == 200 {
             decode_json(&text)
         } else {
-            Err(classify_error(status, &text))
+            Err(classify_error(status, &text, true))
         }
     }
 
@@ -264,18 +357,14 @@ impl Client {
         device: DeviceId,
         meta_b64: String,
     ) -> Result<(), ClientError> {
-        let resp = self
-            .agent
-            .put(self.endpoint(&format!("/v1/devices/{device}/meta")))
-            .header("Authorization", &format!("Bearer {token}"))
-            .send_json(&DeviceMetaPut { meta: meta_b64 })
-            .map_err(|err| ClientError::Network(format!("Device metadata upload failed: {err}")))?;
-        let (status, text) = read_text(resp)?;
-        if status == 204 || status == 200 {
-            Ok(())
-        } else {
-            Err(classify_error(status, &text))
-        }
+        self.send_json(
+            JsonMethod::Put,
+            &format!("/v1/devices/{device}/meta"),
+            Some(token),
+            &DeviceMetaPut { meta: meta_b64 },
+            &[204, 200],
+        )?;
+        Ok(())
     }
 
     pub(crate) fn delete_device(&self, token: &str, device: DeviceId) -> Result<(), ClientError> {
@@ -289,7 +378,7 @@ impl Client {
         if status == 204 || status == 200 {
             Ok(())
         } else {
-            Err(classify_error(status, &text))
+            Err(classify_error(status, &text, true))
         }
     }
 
@@ -299,6 +388,7 @@ impl Client {
         since: &[(DeviceId, u64)],
         devices_after: Option<DeviceId>,
         wait_secs: u64,
+        paging: bool,
     ) -> Result<StreamsPage, ClientError> {
         let mut req = self
             .agent
@@ -318,6 +408,9 @@ impl Client {
         if wait_secs > 0 {
             req = req.query("wait", wait_secs.to_string());
         }
+        if paging {
+            req = req.query("paging", "1");
+        }
         let resp = req
             .call()
             .map_err(|err| ClientError::Network(format!("Streams fetch failed: {err}")))?;
@@ -325,7 +418,7 @@ impl Client {
         if status == 200 {
             decode_json(&text)
         } else {
-            Err(classify_error(status, &text))
+            Err(classify_error(status, &text, true))
         }
     }
 
@@ -338,6 +431,7 @@ impl Client {
         seq: u64,
         epoch: u32,
         digest_b64: &str,
+        covers: &[(DeviceId, u64)],
         body: &[u8],
     ) -> Result<PutStatus, ClientError> {
         let segment = match kind {
@@ -345,20 +439,29 @@ impl Client {
             OutKind::Snapshot => "snapshot",
         };
         let path = format!("/v1/streams/{device}/{segment}/{seq}");
-        let resp = self
+        let mut req = self
             .agent
             .put(self.endpoint(&path))
             .header("Authorization", &format!("Bearer {token}"))
             .header(HEADER_EPOCH, &epoch.to_string())
             .header(HEADER_DIGEST, digest_b64)
-            .header("Content-Type", "application/octet-stream")
+            .header("Content-Type", "application/octet-stream");
+        if !covers.is_empty() {
+            let encoded = covers
+                .iter()
+                .map(|(dev, seq)| format!("{dev}:{seq}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            req = req.header(HEADER_COVERS, &encoded);
+        }
+        let resp = req
             .send(body)
             .map_err(|err| ClientError::Network(format!("Upload failed: {err}")))?;
         let (status, text) = read_text(resp)?;
         match status {
             201 => Ok(PutStatus::Created),
             200 => Ok(PutStatus::Duplicate),
-            _ => Err(classify_error(status, &text)),
+            _ => Err(classify_error(status, &text, true)),
         }
     }
 }
@@ -375,5 +478,51 @@ mod tests {
         assert!(validate_server_url(&Url::parse("http://localhost:8787").unwrap()).is_ok());
         assert!(validate_server_url(&Url::parse("http://example.com:8787").unwrap()).is_err());
         assert!(validate_server_url(&Url::parse("ftp://example.com").unwrap()).is_err());
+    }
+
+    #[test]
+    fn classify_error_matrix_and_reply_lost() {
+        assert!(matches!(
+            classify_error(
+                401,
+                r#"{"error":"password was changed","code":"password_changed"}"#,
+                true
+            ),
+            ClientError::Unauthorized(SessionLost::PasswordChanged)
+        ));
+        assert!(matches!(
+            classify_error(
+                401,
+                r#"{"error":"invalid current credentials","code":"invalid_credentials"}"#,
+                true
+            ),
+            ClientError::BadCredentials(msg) if msg == "invalid current credentials"
+        ));
+        assert!(matches!(
+            classify_error(401, r#"{"error":"invalid or revoked token"}"#, true),
+            ClientError::Unauthorized(SessionLost::Revoked(msg)) if msg == "invalid or revoked token"
+        ));
+        assert!(matches!(
+            classify_error(401, r#"{"error":"invalid credentials"}"#, false),
+            ClientError::BadCredentials(msg) if msg == "invalid credentials"
+        ));
+        assert!(matches!(
+            classify_error(410, r#"{"error":"account was reset"}"#, true),
+            ClientError::StaleEpoch(msg) if msg == "account was reset"
+        ));
+
+        assert!(ClientError::Network("eof".to_owned()).reply_lost());
+        assert!(ClientError::Rejected {
+            status: 502,
+            message: "bad gateway".to_owned(),
+        }
+        .reply_lost());
+        assert!(!ClientError::Rejected {
+            status: 429,
+            message: "rate limit".to_owned(),
+        }
+        .reply_lost());
+        assert!(!ClientError::BadCredentials("bad".to_owned()).reply_lost());
+        assert!(!ClientError::Unauthorized(SessionLost::PasswordChanged).reply_lost());
     }
 }

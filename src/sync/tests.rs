@@ -891,7 +891,9 @@ fn review_sign_out_flushes_pending() {
         email: "flush@example.com".to_owned(),
         password: Secret::new("review-passphrase-2026".to_owned()),
     });
-    pump_for(&mut b, Duration::from_secs(3));
+    wait_until(&mut [&mut b], Duration::from_secs(20), |ps| {
+        ps[0].forest().tree(TreeId(last)).is_some()
+    });
     let seen = b.forest().tree(TreeId(last)).is_some();
     eprintln!("REVIEW flush: page opened before sign-out reached B = {seen}");
     assert!(seen);
@@ -977,7 +979,9 @@ fn review_keyring_unavailable_unlock() {
     a.sync.request(Request::Unlock {
         password: Secret::new("review-passphrase-2026".to_owned()),
     });
-    pump_for(&mut a, Duration::from_secs(5));
+    wait_until(&mut [&mut a], Duration::from_secs(20), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
     let after = a.sync.status().state;
     eprintln!(
         "REVIEW no keyring: at start {:?} (account shown: {}), after Unlock {after:?}",
@@ -2607,5 +2611,660 @@ mod login_sync_tests {
                 }
             }
         }
+    }
+
+    struct DropReplyProxy {
+        url: Url,
+        dropped: Arc<std::sync::atomic::AtomicUsize>,
+        stop: Arc<AtomicBool>,
+        accept: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl DropReplyProxy {
+        fn drop_once(target: std::net::SocketAddr, request_prefix: &'static [u8]) -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+            let dropped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let stop = Arc::new(AtomicBool::new(false));
+            let (dropped_bg, stop_bg) = (Arc::clone(&dropped), Arc::clone(&stop));
+            let accept = std::thread::spawn(move || {
+                while !stop_bg.load(Ordering::SeqCst) {
+                    let Ok((mut client, _)) = listener.accept() else {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    };
+                    client.set_nonblocking(false).unwrap();
+                    let dropped = Arc::clone(&dropped_bg);
+                    std::thread::spawn(move || {
+                        use std::io::{Read, Write};
+                        let mut req = Vec::new();
+                        let mut buf = [0u8; 4096];
+                        let header_end = loop {
+                            let Ok(n @ 1..) = client.read(&mut buf) else {
+                                return;
+                            };
+                            req.extend_from_slice(&buf[..n]);
+                            if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break pos + 4;
+                            }
+                        };
+                        let headers_str = String::from_utf8_lossy(&req[..header_end]).into_owned();
+                        let content_len: usize = headers_str
+                            .lines()
+                            .find_map(|line| {
+                                let (name, val) = line.split_once(':')?;
+                                name.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| val.trim().parse().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        while req.len() < header_end + content_len {
+                            let Ok(n @ 1..) = client.read(&mut buf) else {
+                                return;
+                            };
+                            req.extend_from_slice(&buf[..n]);
+                        }
+
+                        let mut forwarded = Vec::with_capacity(req.len() + 32);
+                        let mut lines = headers_str.split("\r\n");
+                        if let Some(req_line) = lines.next() {
+                            forwarded.extend_from_slice(req_line.as_bytes());
+                            forwarded.extend_from_slice(b"\r\n");
+                        }
+                        for line in lines {
+                            if line.is_empty() {
+                                break;
+                            }
+                            if line
+                                .split_once(':')
+                                .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("connection"))
+                            {
+                                continue;
+                            }
+                            forwarded.extend_from_slice(line.as_bytes());
+                            forwarded.extend_from_slice(b"\r\n");
+                        }
+                        forwarded.extend_from_slice(b"Connection: close\r\n\r\n");
+                        forwarded.extend_from_slice(&req[header_end..header_end + content_len]);
+
+                        let Ok(mut upstream) = std::net::TcpStream::connect(target) else {
+                            return;
+                        };
+                        if upstream.write_all(&forwarded).is_err() {
+                            return;
+                        }
+                        let mut resp = Vec::new();
+                        let _ = upstream.read_to_end(&mut resp);
+
+                        if req.starts_with(request_prefix)
+                            && dropped
+                                .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                                .is_ok()
+                        {
+                            let _ = client.shutdown(std::net::Shutdown::Both);
+                            return;
+                        }
+                        let _ = client.write_all(&resp);
+                        let _ = client.shutdown(std::net::Shutdown::Write);
+                    });
+                }
+            });
+            Self {
+                url,
+                dropped,
+                stop,
+                accept: Some(accept),
+            }
+        }
+
+        fn dropped(&self) -> usize {
+            self.dropped.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for DropReplyProxy {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(accept) = self.accept.take() {
+                let _ = accept.join();
+            }
+        }
+    }
+
+    #[test]
+    fn change_password_revokes_sibling_and_preserves_restart_state() {
+        let server = TestServer::start(SignupMode::Open);
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let email = "pw-e2e@example.com";
+
+        let mut a = Profile::open(dir_a.path().to_path_buf(), "Laptop A");
+        let mut b = Profile::open(dir_b.path().to_path_buf(), "Laptop B");
+
+        a.sync.request(Request::SignUp {
+            server: server.url.clone(),
+            email: email.to_owned(),
+            password: Secret::new("pw1".to_owned()),
+            invite: None,
+        });
+        wait_until(&mut [&mut a], Duration::from_secs(20), |ps| {
+            matches!(ps[0].sync.status().state, State::UpToDate { .. })
+        });
+        b.sync.request(Request::SignIn {
+            server: server.url.clone(),
+            email: email.to_owned(),
+            password: Secret::new("pw1".to_owned()),
+        });
+        wait_until(&mut [&mut a, &mut b], Duration::from_secs(20), |ps| {
+            matches!(ps[1].sync.status().state, State::UpToDate { .. })
+        });
+        let dev_b = b.sync.status().account.unwrap().this_device;
+
+        a.sync.request(Request::ChangePassword {
+            current: Secret::new("wrong-pw".to_owned()),
+            new: Secret::new("pw2".to_owned()),
+        });
+        wait_until(&mut [&mut a], Duration::from_secs(20), |ps| {
+            matches!(ps[0].sync.status().state, State::Failed { .. })
+        });
+        assert!(
+            a.sync.status().account.is_some(),
+            "wrong current password must keep the active session"
+        );
+
+        a.sync.request(Request::ChangePassword {
+            current: Secret::new("pw1".to_owned()),
+            new: Secret::new("pw2".to_owned()),
+        });
+        wait_until(&mut [&mut a, &mut b], Duration::from_secs(20), |ps| {
+            ps[0].sync.status().notice == Some(Notice::PasswordChanged)
+                && ps[1].sync.status().state
+                    == State::NeedsPassword {
+                        reason: PasswordReason::PasswordChanged,
+                    }
+        });
+
+        a.commit_root("https://pw-change.test/after", "After Change");
+        wait_until(&mut [&mut a], Duration::from_secs(20), |ps| {
+            ps[0]
+                .browser
+                .ledger_pending_count(&super::super::Pass::for_test())
+                .unwrap()
+                == 0
+                && matches!(ps[0].sync.status().state, State::UpToDate { .. })
+        });
+        assert_eq!(
+            a.sync.status().notice,
+            Some(Notice::PasswordChanged),
+            "PasswordChanged notice must survive sync ticks until dismissed"
+        );
+
+        a.sync.request(Request::DismissNotice);
+        wait_until(&mut [&mut a], Duration::from_secs(10), |ps| {
+            ps[0].sync.status().notice.is_none()
+        });
+
+        drop(b);
+        let mut b = Profile::open(dir_b.path().to_path_buf(), "Laptop B");
+        wait_until(&mut [&mut b], Duration::from_secs(20), |ps| {
+            ps[0].sync.status().state
+                == State::NeedsPassword {
+                    reason: PasswordReason::PasswordChanged,
+                }
+        });
+
+        b.sync.request(Request::Unlock {
+            password: Secret::new("pw2".to_owned()),
+        });
+        wait_until(&mut [&mut a, &mut b], Duration::from_secs(20), |ps| {
+            matches!(ps[1].sync.status().state, State::UpToDate { .. })
+                && ps[1]
+                    .forest()
+                    .trees()
+                    .iter()
+                    .any(|t| t.title == "After Change")
+        });
+        assert_eq!(
+            b.sync.status().account.unwrap().this_device,
+            dev_b,
+            "unlocking after password change must resume the same DeviceId"
+        );
+    }
+
+    #[test]
+    fn make_recovery_key_and_recover_preserves_trees_and_logins() {
+        let server = TestServer::start(SignupMode::Open);
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let dir_c = tempfile::tempdir().unwrap();
+        let dir_d = tempfile::tempdir().unwrap();
+        let email = "recover-e2e@example.com";
+
+        let mut a = VaultProfile::open(dir_a.path().to_path_buf(), "Laptop A");
+        let mut b = VaultProfile::open(dir_b.path().to_path_buf(), "Laptop B");
+        sign_up_vault(&mut a, &server, email, "pw1");
+        sign_in_vault(&mut b, &server, email, "pw1");
+        let old_dev_b = b.profile.sync.status().account.unwrap().this_device;
+
+        a.profile.commit_root("https://rec.test/tree", "Rec Tree");
+        a.vault
+            .keep(login("https://rec.test", "alice", "vault-secret-1"))
+            .unwrap();
+        wait_vaults(&mut [&mut a, &mut b], Duration::from_secs(20), |ps| {
+            ps[1]
+                .profile
+                .forest()
+                .trees()
+                .iter()
+                .any(|t| t.title == "Rec Tree")
+                && ps[1].vault.entries("").unwrap().len() == 1
+        });
+
+        a.profile.sync.request(Request::MakeRecoveryKey {
+            password: Secret::new("wrong-pw".to_owned()),
+        });
+        wait_vaults(&mut [&mut a], Duration::from_secs(20), |ps| {
+            matches!(ps[0].profile.sync.status().state, State::Failed { .. })
+        });
+        assert!(a.profile.sync.status().account.is_some());
+        assert!(!a.profile.sync.status().account.unwrap().has_recovery_key);
+
+        a.profile.sync.request(Request::MakeRecoveryKey {
+            password: Secret::new("pw1".to_owned()),
+        });
+        wait_vaults(&mut [&mut a], Duration::from_secs(20), |ps| {
+            matches!(
+                ps[0].profile.sync.status().notice,
+                Some(Notice::RecoveryKey(_))
+            )
+        });
+        let recovery_key = match a.profile.sync.status().notice.unwrap() {
+            Notice::RecoveryKey(key) => key,
+            other => panic!("expected RecoveryKey notice, got {other:?}"),
+        };
+        assert!(a.profile.sync.status().account.unwrap().has_recovery_key);
+
+        a.profile.commit_root("https://rec.test/second", "Second");
+        wait_vaults(&mut [&mut a], Duration::from_secs(20), |ps| {
+            ps[0]
+                .profile
+                .browser
+                .ledger_pending_count(&super::super::Pass::for_test())
+                .unwrap()
+                == 0
+                && matches!(ps[0].profile.sync.status().state, State::UpToDate { .. })
+        });
+        assert!(
+            matches!(a.profile.sync.status().notice, Some(Notice::RecoveryKey(_))),
+            "RecoveryKey notice must survive sync ticks until dismissed"
+        );
+
+        a.profile.sync.request(Request::DismissNotice);
+        wait_vaults(&mut [&mut a], Duration::from_secs(10), |ps| {
+            ps[0].profile.sync.status().notice.is_none()
+        });
+
+        let mut c = VaultProfile::open(dir_c.path().to_path_buf(), "Recovered C");
+        c.profile.sync.request(Request::Recover {
+            server: server.url.clone(),
+            email: email.to_owned(),
+            recovery_key: recovery_key.clone(),
+            new_password: Secret::new("pw2".to_owned()),
+        });
+        wait_vaults(&mut [&mut b, &mut c], Duration::from_secs(20), |ps| {
+            ps[0].profile.sync.status().state
+                == State::NeedsPassword {
+                    reason: PasswordReason::PasswordChanged,
+                }
+                && matches!(ps[1].profile.sync.status().state, State::UpToDate { .. })
+                && ps[1]
+                    .profile
+                    .forest()
+                    .trees()
+                    .iter()
+                    .any(|t| t.title == "Rec Tree")
+                && ps[1].vault.entries("").unwrap().len() == 1
+        });
+        let c_entry = &c.vault.entries("").unwrap()[0];
+        assert_eq!(
+            c.vault.secret(c_entry.id).unwrap().expose(),
+            "vault-secret-1"
+        );
+        assert_eq!(server.store.list_accounts().unwrap()[0].key_epoch, 1);
+
+        b.profile.sync.request(Request::Unlock {
+            password: Secret::new("pw2".to_owned()),
+        });
+        wait_vaults(&mut [&mut b], Duration::from_secs(20), |ps| {
+            matches!(ps[0].profile.sync.status().state, State::UpToDate { .. })
+        });
+        assert_ne!(
+            b.profile.sync.status().account.unwrap().this_device,
+            old_dev_b,
+            "recovery retires older devices so unlocking mints a fresh DeviceId"
+        );
+
+        let mut d = VaultProfile::open(dir_d.path().to_path_buf(), "Reuse D");
+        d.profile.sync.request(Request::Recover {
+            server: server.url.clone(),
+            email: email.to_owned(),
+            recovery_key,
+            new_password: Secret::new("pw3".to_owned()),
+        });
+        wait_vaults(&mut [&mut d], Duration::from_secs(20), |ps| {
+            matches!(ps[0].profile.sync.status().state, State::Failed { .. })
+        });
+    }
+
+    #[test]
+    fn reset_account_reseals_reclaims_and_survives_subsequent_non_all_snapshot() {
+        let server = TestServer::start(SignupMode::Open);
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let dir_c = tempfile::tempdir().unwrap();
+        let email = "reset-e2e@example.com";
+
+        let mut a = VaultProfile::open(dir_a.path().to_path_buf(), "Laptop A");
+        let mut b = VaultProfile::open(dir_b.path().to_path_buf(), "Laptop B");
+        sign_up_vault(&mut a, &server, email, "pw1");
+        sign_in_vault(&mut b, &server, email, "pw1");
+
+        let root_a = a.profile.commit_root("https://reset.test/a", "Tree A");
+        a.vault
+            .keep(login("https://reset.test", "alice", "epoch1-secret"))
+            .unwrap();
+        b.profile.commit_root("https://reset.test/b", "Tree B");
+
+        wait_vaults(&mut [&mut a, &mut b], Duration::from_secs(20), |ps| {
+            ps[0]
+                .profile
+                .forest()
+                .trees()
+                .iter()
+                .any(|t| t.title == "Tree B")
+                && ps[1]
+                    .profile
+                    .forest()
+                    .trees()
+                    .iter()
+                    .any(|t| t.title == "Tree A")
+                && ps[1].vault.entries("").unwrap().len() == 1
+        });
+
+        let code = server.store.create_reset_code(email).unwrap();
+        a.profile.sync.request(Request::ResetAccount {
+            server: server.url.clone(),
+            email: email.to_owned(),
+            code,
+            new_password: Secret::new("pw2".to_owned()),
+        });
+
+        wait_vaults(&mut [&mut a, &mut b], Duration::from_secs(20), |ps| {
+            let pass = super::super::Pass::for_test();
+            let a_synced = matches!(ps[0].profile.sync.status().state, State::UpToDate { .. })
+                && ps[0].profile.browser.ledger_pending_count(&pass).unwrap() == 0;
+            let a_epoch2 = ps[0]
+                .profile
+                .browser
+                .ledger_sealed(&pass)
+                .unwrap()
+                .iter()
+                .all(|r| r.value.tag().1 == 2)
+                && !ps[0]
+                    .profile
+                    .browser
+                    .ledger_sealed(&pass)
+                    .unwrap()
+                    .is_empty();
+            let b_reset = ps[1].profile.sync.status().state
+                == State::NeedsPassword {
+                    reason: PasswordReason::AccountReset,
+                };
+            a_synced && a_epoch2 && b_reset
+        });
+
+        assert_eq!(server.store.list_accounts().unwrap()[0].key_epoch, 2);
+        let new_dev_a = a.profile.sync.status().account.unwrap().this_device;
+        let tree_a_summary = a
+            .profile
+            .forest()
+            .trees()
+            .iter()
+            .find(|t| t.id == TreeId(root_a))
+            .cloned()
+            .unwrap();
+        assert!(
+            matches!(tree_a_summary.place, Place::Tab { .. }),
+            "wipe reset must immediately reclaim tabs for the new device id, got {:?}",
+            tree_a_summary.place
+        );
+
+        let snap2 = a
+            .profile
+            .browser
+            .ledger_take_snapshot(&super::super::Pass::for_test(), false)
+            .unwrap();
+        wait_vaults(&mut [&mut a], Duration::from_secs(20), |ps| {
+            server.stream_head(new_dev_a) >= snap2.seq
+                && ps[0]
+                    .profile
+                    .browser
+                    .ledger_pending_count(&super::super::Pass::for_test())
+                    .unwrap()
+                    == 0
+        });
+
+        let mut c = VaultProfile::open(dir_c.path().to_path_buf(), "Fresh C");
+        sign_in_vault(&mut c, &server, email, "pw2");
+        wait_vaults(&mut [&mut c], Duration::from_secs(20), |ps| {
+            let trees = ps[0].profile.forest().trees().to_vec();
+            let has_a = trees.iter().any(|t| t.title == "Tree A");
+            let has_b = trees.iter().any(|t| t.title == "Tree B");
+            let entries = ps[0].vault.entries("").unwrap();
+            has_a
+                && has_b
+                && entries.len() == 1
+                && ps[0].vault.secret(entries[0].id).unwrap().expose() == "epoch1-secret"
+        });
+    }
+
+    #[test]
+    fn retired_stream_absorption_and_transitive_chain() {
+        let server = TestServer::start(SignupMode::Open);
+        let dir_r1 = tempfile::tempdir().unwrap();
+        let dir_d1 = tempfile::tempdir().unwrap();
+        let dir_d2 = tempfile::tempdir().unwrap();
+        let dir_d3 = tempfile::tempdir().unwrap();
+        let email = "chain-e2e@example.com";
+
+        let mut r1 = Profile::open(dir_r1.path().to_path_buf(), "Retired R1");
+        let mut d1 = Profile::open(dir_d1.path().to_path_buf(), "Device D1");
+        let mut d2 = Profile::open(dir_d2.path().to_path_buf(), "Device D2");
+
+        r1.sync.request(Request::SignUp {
+            server: server.url.clone(),
+            email: email.to_owned(),
+            password: Secret::new("chain-pw".to_owned()),
+            invite: None,
+        });
+        wait_until(&mut [&mut r1], Duration::from_secs(20), |ps| {
+            matches!(ps[0].sync.status().state, State::UpToDate { .. })
+        });
+        let r1_id = r1.sync.status().account.unwrap().this_device;
+        for p in [&mut d1, &mut d2] {
+            p.sync.request(Request::SignIn {
+                server: server.url.clone(),
+                email: email.to_owned(),
+                password: Secret::new("chain-pw".to_owned()),
+            });
+        }
+        wait_until(&mut [&mut d1, &mut d2], Duration::from_secs(20), |ps| {
+            matches!(ps[0].sync.status().state, State::UpToDate { .. })
+                && matches!(ps[1].sync.status().state, State::UpToDate { .. })
+        });
+        let d1_id = d1.sync.status().account.unwrap().this_device;
+
+        let r1_root = r1.commit_root("https://chain.test/r1", "R1 Root");
+        r1.queue_child(r1_root, "https://chain.test/r1-child", "R1 Child");
+        for i in 0..8 {
+            r1.commit_root(
+                &format!("https://chain.test/r1-extra-{i}"),
+                &format!("R1 Extra {i}"),
+            );
+        }
+        wait_until(
+            &mut [&mut r1, &mut d1, &mut d2],
+            Duration::from_secs(20),
+            |ps| {
+                let d1_has = ps[1]
+                    .forest()
+                    .trees()
+                    .iter()
+                    .any(|t| t.title == "R1 Extra 7");
+                let d2_has = ps[2]
+                    .forest()
+                    .trees()
+                    .iter()
+                    .any(|t| t.title == "R1 Extra 7");
+                d1_has && d2_has
+            },
+        );
+        assert!(server.stream_head(r1_id) > 0);
+        let used_with_r1 = server.store.list_accounts().unwrap()[0].used_bytes;
+
+        r1.sync.request(Request::SignOut);
+        wait_until(&mut [&mut r1], Duration::from_secs(20), |ps| {
+            ps[0].sync.status().state == State::Off
+        });
+
+        wait_until(&mut [&mut d1, &mut d2], Duration::from_secs(20), |_| {
+            server.stream_head(r1_id) == 0
+        });
+
+        d1.commit_root("https://chain.test/d1", "D1 Root");
+        wait_until(&mut [&mut d1, &mut d2], Duration::from_secs(20), |ps| {
+            ps[1].forest().trees().iter().any(|t| t.title == "D1 Root")
+        });
+        assert!(server.stream_head(d1_id) > 0);
+        let used_with_d1 = server.store.list_accounts().unwrap()[0].used_bytes;
+
+        d1.sync.request(Request::SignOut);
+        wait_until(&mut [&mut d1], Duration::from_secs(20), |ps| {
+            ps[0].sync.status().state == State::Off
+        });
+
+        wait_until(&mut [&mut d2], Duration::from_secs(20), |_| {
+            server.stream_head(d1_id) == 0
+        });
+        let used_after_d1_pruned = server.store.list_accounts().unwrap()[0].used_bytes;
+        assert!(
+            used_after_d1_pruned < used_with_d1 && used_after_d1_pruned < used_with_r1 + 512,
+            "pruning retired streams must reclaim storage (with_r1={used_with_r1}, with_d1={used_with_d1}, after_d1_pruned={used_after_d1_pruned})"
+        );
+
+        let mut d3 = Profile::open(dir_d3.path().to_path_buf(), "Fresh D3");
+        d3.sync.request(Request::SignIn {
+            server: server.url.clone(),
+            email: email.to_owned(),
+            password: Secret::new("chain-pw".to_owned()),
+        });
+        wait_until(&mut [&mut d3], Duration::from_secs(20), |ps| {
+            let trees = ps[0].forest().trees().to_vec();
+            let has_r1 = trees.iter().any(|t| t.title == "R1 Root");
+            let has_d1 = trees.iter().any(|t| t.title == "D1 Root");
+            has_r1 && has_d1
+        });
+        let urls: Vec<String> = d3
+            .browser
+            .snapshot()
+            .unwrap()
+            .visits
+            .into_iter()
+            .map(|v| v.url.to_string())
+            .collect();
+        assert!(urls.iter().any(|u| u == "https://chain.test/r1"));
+        assert!(urls.iter().any(|u| u == "https://chain.test/r1-child"));
+        assert!(urls.iter().any(|u| u == "https://chain.test/d1"));
+    }
+
+    #[test]
+    fn lost_reply_probe_confirms_change_password_and_recover() {
+        let server = TestServer::start(SignupMode::Open);
+        let pw_proxy = DropReplyProxy::drop_once(server.addr(), b"POST /v1/password ");
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let email = "lost-reply@example.com";
+
+        let mut a = Profile::open(dir_a.path().to_path_buf(), "Laptop A");
+        a.sync.request(Request::SignUp {
+            server: pw_proxy.url.clone(),
+            email: email.to_owned(),
+            password: Secret::new("pw1".to_owned()),
+            invite: None,
+        });
+        wait_until(&mut [&mut a], Duration::from_secs(20), |ps| {
+            matches!(ps[0].sync.status().state, State::UpToDate { .. })
+        });
+        a.commit_root("https://lost-reply.test/root", "Lost Reply Root");
+        wait_until(&mut [&mut a], Duration::from_secs(20), |ps| {
+            ps[0]
+                .browser
+                .ledger_pending_count(&super::super::Pass::for_test())
+                .unwrap()
+                == 0
+        });
+
+        a.sync.request(Request::ChangePassword {
+            current: Secret::new("pw1".to_owned()),
+            new: Secret::new("pw2".to_owned()),
+        });
+        wait_until(&mut [&mut a], Duration::from_secs(20), |ps| {
+            ps[0].sync.status().notice == Some(Notice::PasswordChanged)
+        });
+        assert_eq!(pw_proxy.dropped(), 1);
+
+        a.sync.request(Request::MakeRecoveryKey {
+            password: Secret::new("pw2".to_owned()),
+        });
+        wait_until(&mut [&mut a], Duration::from_secs(20), |ps| {
+            matches!(ps[0].sync.status().notice, Some(Notice::RecoveryKey(_)))
+        });
+        let recovery_key = match a.sync.status().notice.unwrap() {
+            Notice::RecoveryKey(key) => key,
+            other => panic!("expected RecoveryKey notice, got {other:?}"),
+        };
+
+        let rec_proxy = DropReplyProxy::drop_once(server.addr(), b"POST /v1/recovery/reset ");
+        let mut b = Profile::open(dir_b.path().to_path_buf(), "Recovered B");
+        b.sync.request(Request::Recover {
+            server: rec_proxy.url.clone(),
+            email: email.to_owned(),
+            recovery_key,
+            new_password: Secret::new("pw3".to_owned()),
+        });
+        wait_until(&mut [&mut b], Duration::from_secs(20), |ps| {
+            matches!(ps[0].sync.status().state, State::UpToDate { .. })
+                && ps[0]
+                    .forest()
+                    .trees()
+                    .iter()
+                    .any(|t| t.title == "Lost Reply Root")
+        });
+        assert_eq!(rec_proxy.dropped(), 1);
+        let active_devices: i64 =
+            rusqlite::Connection::open(server._dir.path().join("sync.sqlite3"))
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM devices WHERE retired_at IS NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+        assert_eq!(
+            active_devices, 1,
+            "lost-reply recovery must resume its reserved device"
+        );
     }
 }
