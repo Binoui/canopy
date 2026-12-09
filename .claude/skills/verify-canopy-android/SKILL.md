@@ -25,7 +25,7 @@ Repeat the `A=` assignment in each tool call, since shell variables do not survi
 
 Serials follow boot order, so always address an emulator by its AVD name. `$A target AVD` finds the running emulator with that name, or takes a serial as is, and records it with a new evidence folder in `.cache/verify-android/`. Never drive an emulator that runs another AVD; another session owns it.
 
-The phone's `dev.canopy` is the owner's own browser with their trees. Install and read only `dev.canopy.debug` there, never clear or uninstall `dev.canopy`, and never change phone settings. The script refuses a release install on a phone.
+The phone's `dev.binoui.canopy` is the owner's own browser with their trees. Install and read only `dev.binoui.canopy.debug` there, never clear or uninstall `dev.binoui.canopy`, and never change phone settings. The script refuses a release install on a phone.
 
 ## Boot
 
@@ -43,8 +43,8 @@ An idle emulator burns CPU, and the owner's stuck-watch alert fires at 30 minute
 ```sh
 $A build                 # debug APK, prints its path
 $A build --release       # R8 release APK, for release-only changes
-$A install [--fresh]     # installs dev.canopy.debug on the target
-$A install --release     # dev.canopy, emulators only
+$A install [--fresh]     # installs dev.binoui.canopy.debug on the target
+$A install --release     # dev.binoui.canopy, emulators only
 $A doctor
 ```
 
@@ -59,7 +59,7 @@ $A doctor
 Every launch, tap, text entry, gesture, rotation, setting and screenshot goes through `$D`, so the owner can watch in the Device panel. Never send them with `adb shell input`. `adb` stays fine for install, logcat, `run-as`, `am kill`, `am force-stop` and `dumpsys`.
 
 ```sh
-$D open dev.canopy.debug --foreground          # starts the session and prints @refs
+$D open dev.binoui.canopy.debug --foreground          # starts the session and prints @refs
 $D snapshot -i                                 # fresh refs before each tap
 $D fill @e2 "$($A url Repotting)" --settle     # start screen address field
 $D keyboard enter
@@ -107,5 +107,5 @@ It stops the fixture server and its port reverse, saves the driver logcat into t
 - Emulator jank and frame numbers are noise from software rendering. Judge smoothness on the phone.
 - The emulator's WebView 134 has no navigation listener, so it exercises only the classic callback path. The phone uses the listener. A navigation change needs both.
 - Release builds have no driver log and no `run-as`. Verify behavior on the debug build and use release only for R8, signing and size.
-- Debug builds are signed with this machine's debug key, which changed on 2026-12-07. An older `dev.canopy.debug` copy needs `--fresh` once.
+- Debug builds are signed with this machine's debug key, which changed on 2026-12-07. An older `dev.binoui.canopy.debug` copy needs `--fresh` once.
 - Keyboard Enter goes through agent-device's input helper, not Gboard's Go key. Check the real Go key on the phone when it matters.

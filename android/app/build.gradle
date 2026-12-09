@@ -53,13 +53,13 @@ def buildCore = tasks.register('buildCanopyCore', BuildCanopyCore) {
 }
 
 android {
-    namespace 'dev.canopy'
+    namespace 'dev.binoui.canopy'
     compileSdk 36
     buildToolsVersion '36.1.0'
     ndkVersion '29.0.14206865'
 
     defaultConfig {
-        applicationId 'dev.canopy'
+        applicationId 'dev.binoui.canopy'
         minSdk 26
         targetSdk 36
         versionCode 2

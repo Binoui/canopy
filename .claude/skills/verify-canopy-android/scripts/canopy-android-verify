@@ -6,7 +6,7 @@ SKILL=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 REPO=$(git -C "$SKILL" rev-parse --show-toplevel)
 STATE="$REPO/.cache/verify-android"
 POINTER="$STATE/current"
-PKG=dev.canopy.debug
+PKG=dev.binoui.canopy.debug
 DEFAULT_AVD=Pixel_8_API_36
 MAX_MINUTES=25
 
@@ -79,11 +79,11 @@ cmd_install() {
   for a in "$@"; do
     case $a in
       --fresh) fresh=1 ;;
-      --release) variant=release; pkg=dev.canopy ;;
+      --release) variant=release; pkg=dev.binoui.canopy ;;
       *) die "install: unknown option $a" ;;
     esac
   done
-  [ "$variant" = release ] && [ "$PHYSICAL" = 1 ] && die "dev.canopy on $NAME holds the owner's own trees. Install the debug build there"
+  [ "$variant" = release ] && [ "$PHYSICAL" = 1 ] && die "dev.binoui.canopy on $NAME holds the owner's own trees. Install the debug build there"
   [ -f "$(apk "$variant")" ] || die "no $variant APK. Run: canopy-android-verify build$([ "$variant" = release ] && echo " --release")"
   [ "$fresh" = 1 ] && dev uninstall "$pkg" >/dev/null 2>&1 || true
   out=$(dev install -r "$(apk "$variant")" 2>&1) || {
