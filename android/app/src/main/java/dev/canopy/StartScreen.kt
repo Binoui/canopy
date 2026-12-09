@@ -47,6 +47,7 @@ import uniffi.canopy_android.BookmarkId
 import uniffi.canopy_android.BookmarkRow
 import uniffi.canopy_android.BookmarksList
 import uniffi.canopy_android.OmniboxPick
+import uniffi.canopy_android.PageId
 import uniffi.canopy_android.ShelfCard
 import uniffi.canopy_android.StartScreenData
 import uniffi.canopy_android.SuggestionCard
@@ -62,6 +63,8 @@ internal fun StartScreen(
     onPick: (OmniboxPick) -> Unit,
     onOpenShelfTree: (TreeId) -> Unit,
     onShelfTreeActions: (TreeId) -> Unit,
+    onContinueElsewhere: (TreeId) -> Unit,
+    onOpenElsewherePage: (TreeId, PageId) -> Unit,
     onRemoveBookmark: (BookmarkId) -> Unit,
     onKeepSuggestion: (SuggestionKeep) -> Unit,
     onDeclineSuggestion: (SuggestionKey) -> Unit,
@@ -120,6 +123,18 @@ internal fun StartScreen(
                     }
                 }
             }
+        }
+
+        val elsewhere = data?.elsewhere.orEmpty()
+        if (elsewhere.isNotEmpty()) {
+            elsewhereGroupItems(
+                groups = elsewhere,
+                pictures = pictures,
+                onContinue = onContinueElsewhere,
+                onOpenPage = onOpenElsewherePage,
+                onActions = onShelfTreeActions,
+                cardModifier = Modifier.widthIn(max = 520.dp),
+            )
         }
 
         val shelf = data?.shelf.orEmpty()
@@ -233,6 +248,9 @@ private fun ShelfCardItem(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                card.openOn?.takeIf { it.isNotBlank() }?.let { deviceName ->
+                    OpenOnDeviceBadge(deviceName)
+                }
             }
             Surface(
                 onClick = onActions,

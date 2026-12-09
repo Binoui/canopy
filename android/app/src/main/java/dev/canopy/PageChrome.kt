@@ -50,6 +50,7 @@ import uniffi.canopy_android.Failure
 import uniffi.canopy_android.ImageOffer
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
+import uniffi.canopy_android.SyncStatus
 import uniffi.canopy_android.ThemeMode
 import uniffi.canopy_android.ViewAct
 
@@ -271,9 +272,12 @@ private fun DesktopSiteRow(
 @Composable
 internal fun SettingsSheet(
     theme: ThemeMode,
+    syncStatus: SyncStatus,
     dismiss: () -> Unit,
     onTheme: (ThemeMode) -> Unit,
+    onSync: () -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
     val choices = listOf(
         ThemeMode.DARK to "Dark",
         ThemeMode.LIGHT to "Light",
@@ -293,7 +297,7 @@ internal fun SettingsSheet(
             Text(
                 "Theme",
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = colors.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -304,6 +308,37 @@ internal fun SettingsSheet(
                         shape = SegmentedButtonDefaults.itemShape(index = index, count = choices.size),
                         label = { Text(label, maxLines = 1, softWrap = false) },
                     )
+                }
+            }
+            Text(
+                "Account",
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp, start = 4.dp, end = 4.dp),
+            )
+            Surface(
+                onClick = onSync,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                color = colors.surfaceContainerLow,
+                contentColor = colors.onSurface,
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Sync", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            syncSummaryLine(syncStatus),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text("›", style = MaterialTheme.typography.titleLarge, color = colors.onSurfaceVariant)
                 }
             }
         }

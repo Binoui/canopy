@@ -252,6 +252,11 @@ private fun LibraryRowCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (place == LibraryPlace.SHELF) {
+                    row.openOn?.takeIf { it.isNotBlank() }?.let { deviceName ->
+                        OpenOnDeviceBadge(deviceName)
+                    }
+                }
                 row.hit?.let { hit ->
                     Text(
                         "Match: ${hit.name.ifBlank { hit.site }}",

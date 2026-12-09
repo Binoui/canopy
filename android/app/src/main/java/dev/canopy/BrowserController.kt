@@ -6,6 +6,7 @@ import android.util.Log
 import android.widget.FrameLayout
 import androidx.annotation.MainThread
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,6 +24,7 @@ import uniffi.canopy_android.BookmarksList
 import uniffi.canopy_android.BrowserException
 import uniffi.canopy_android.BrowserInput
 import uniffi.canopy_android.ChromeEffect
+import uniffi.canopy_android.ElsewhereGroup
 import uniffi.canopy_android.FlowMap
 import uniffi.canopy_android.Frame
 import uniffi.canopy_android.Islands
@@ -34,6 +36,10 @@ import uniffi.canopy_android.OmniboxPick
 import uniffi.canopy_android.OmniboxQuery
 import uniffi.canopy_android.PageId
 import uniffi.canopy_android.StartScreenData
+import uniffi.canopy_android.SyncRequest
+import uniffi.canopy_android.SyncState
+import uniffi.canopy_android.SyncStatus
+import uniffi.canopy_android.SyncWaker
 import uniffi.canopy_android.TreeCard
 import uniffi.canopy_android.TreeId
 import uniffi.canopy_android.Update
@@ -50,7 +56,12 @@ internal class OrderedMailbox<T> {
     }
 }
 
-internal data class BrowserMaps(val room: MapRoom, val flow: FlowMap?, val islands: Islands)
+internal data class BrowserMaps(
+    val room: MapRoom,
+    val flow: FlowMap?,
+    val islands: Islands,
+    val elsewhere: List<ElsewhereGroup> = emptyList(),
+)
 
 internal data class PublishedOmnibox(val generation: Long, val query: OmniboxQuery, val result: Omnibox)
 
@@ -92,7 +103,7 @@ internal sealed interface Panel {
 internal sealed interface PanelData {
     data class Start(val data: StartScreenData) : PanelData
     data class Bookmarks(val list: BookmarksList) : PanelData
-    data class Trees(val trees: List<TreeCard>) : PanelData
+    data class Trees(val trees: List<TreeCard>, val elsewhere: List<ElsewhereGroup> = emptyList()) : PanelData
     data class Library(val library: uniffi.canopy_android.LibraryList) : PanelData
     data class Queue(val queue: uniffi.canopy_android.Queue?) : PanelData
 }
@@ -102,6 +113,8 @@ internal class BrowserController(application: Application) {
     private sealed interface Message {
         data class Send(val attachment: Long, val input: BrowserInput) : Message
         data class SendGlobal(val input: BrowserInput) : Message
+        data class Sync(val request: SyncRequest) : Message
+        data object SyncPump : Message
         data class ReadPanel(val attachment: Long, val generation: Long, val panel: Panel) : Message
         data class ReadMaps(val attachment: Long, val room: MapRoom, val tree: TreeId?) : Message
         data class ReadOmnibox(val attachment: Long, val generation: Long, val query: OmniboxQuery) : Message
@@ -122,6 +135,8 @@ internal class BrowserController(application: Application) {
     private val currentMaps = MutableStateFlow<BrowserMaps?>(null)
     private val currentError = MutableStateFlow<String?>(null)
     private val currentEngine = MutableStateFlow(EngineChrome())
+    private val currentSyncStatus = MutableStateFlow(SyncStatus(SyncState.Off, null, null))
+    private val syncPumpScheduled = AtomicBoolean(false)
     private val omniboxTracker = OmniboxTracker()
     private var attachment = 0L
     private var panelGeneration = 0L
@@ -140,17 +155,34 @@ internal class BrowserController(application: Application) {
     val omnibox = omniboxTracker.state
     val error = currentError.asStateFlow()
     val engine = currentEngine.asStateFlow()
+    val syncStatus = currentSyncStatus.asStateFlow()
     val notices = noticesChannel.receiveAsFlow()
     val chrome = chromeEvents.receiveAsFlow().filter { it.attachment == attachment }.map { it.effect }
 
     init {
+        val waker = object : SyncWaker {
+            override fun wake() {
+                scheduleSyncPump()
+            }
+        }
         scope.launch {
             val store = try {
-                withContext(worker) { MobileBrowser.open(application.filesDir.absolutePath) }
+                withContext(worker) {
+                    val filesDir = application.filesDir
+                    MobileBrowser.openWithSync(
+                        dataDir = filesDir.absolutePath,
+                        deviceName = resolveAndroidDeviceName(),
+                        installationId = resolveAndroidInstallationId(application),
+                        secrets = AndroidSecretStore(filesDir),
+                        waker = waker,
+                    )
+                }
             } catch (error: BrowserException) {
                 currentError.value = error.message ?: "Could not open Canopy."
                 return@launch
             }
+            currentSyncStatus.value = withContext(worker) { store.syncStatus() }
+            scheduleSyncPump()
             mailbox.receiveAll { message ->
                 try {
                     when (message) {
@@ -175,12 +207,26 @@ internal class BrowserController(application: Application) {
                             }
                             if (host != null) publish(update)
                         }
+                        is Message.Sync -> {
+                            withContext(worker) { store.syncRequest(message.request) }
+                        }
+                        Message.SyncPump -> {
+                            syncPumpScheduled.set(false)
+                            val pumped = withContext(worker) { store.syncPump() }
+                            if (host != null) publish(pumped.update)
+                            pumped.status?.let { currentSyncStatus.value = it }
+                        }
                         is Message.ReadMaps -> {
                             val owner = message.attachment
                             if (owner == attachment) {
                                 val room = message.room
                                 val maps = withContext(worker) {
-                                    BrowserMaps(room, store.flow(room, message.tree), store.islands(room))
+                                    BrowserMaps(
+                                        room = room,
+                                        flow = store.flow(room, message.tree),
+                                        islands = store.islands(room),
+                                        elsewhere = store.elsewhere(),
+                                    )
                                 }
                                 if (owner == attachment) currentMaps.value = maps
                             }
@@ -192,7 +238,7 @@ internal class BrowserController(application: Application) {
                                     when (val request = message.panel) {
                                         Panel.Start -> PanelData.Start(store.start())
                                         is Panel.Bookmarks -> PanelData.Bookmarks(store.bookmarks(request.query))
-                                        Panel.Trees -> PanelData.Trees(store.trees())
+                                        Panel.Trees -> PanelData.Trees(store.trees(), store.elsewhere())
                                         is Panel.Library -> PanelData.Library(store.library(request.query))
                                         Panel.Queue -> PanelData.Queue(store.queue())
                                     }
@@ -235,7 +281,7 @@ internal class BrowserController(application: Application) {
                         is Message.ReadPanel -> message.attachment == attachment && message.generation == panelGeneration
                         is Message.ReadOmnibox -> message.attachment == attachment && omniboxTracker.shouldSurfaceError(message.generation)
                         is Message.SubmitOmnibox -> message.attachment == attachment
-                        is Message.SendGlobal -> host != null
+                        is Message.SendGlobal, is Message.Sync, Message.SyncPump -> host != null
                     }
                     if (shouldSurface) {
                         currentError.value = error.message ?: "Canopy could not complete that action."
@@ -277,7 +323,13 @@ internal class BrowserController(application: Application) {
     }
 
     fun setForeground(owner: Long, foreground: Boolean) {
-        if (owner == attachment) host?.setForeground(foreground)
+        if (owner == attachment) {
+            host?.setForeground(foreground)
+            sync(SyncRequest.Foreground(foreground))
+            if (!foreground) {
+                sync(SyncRequest.Background)
+            }
+        }
     }
 
     fun setPageAppearance(owner: Long, dark: Boolean) {
@@ -306,6 +358,16 @@ internal class BrowserController(application: Application) {
 
     fun sendGlobal(input: BrowserInput) {
         mailbox.send(Message.SendGlobal(input))
+    }
+
+    fun sync(request: SyncRequest) {
+        mailbox.send(Message.Sync(request))
+    }
+
+    private fun scheduleSyncPump() {
+        if (syncPumpScheduled.compareAndSet(false, true)) {
+            mailbox.send(Message.SyncPump)
+        }
     }
 
     fun answerPrompt(id: Long, allow: Boolean) {

@@ -20,7 +20,7 @@ class ActionSheetDispatchTest {
 
     @Test
     fun otherTreeChoicesEmitTreeActInputs() {
-        for (act in listOf(TreeAct.Tidy, TreeAct.Shelve, TreeAct.Settle, TreeAct.Delete)) {
+        for (act in listOf(TreeAct.ContinueHere, TreeAct.Tidy, TreeAct.Shelve, TreeAct.Settle, TreeAct.Delete)) {
             assertEquals(
                 TreeActionOutcome.Send(BrowserInput.TreeAct(treeId, act)),
                 dispatchTreeAction(treeId, act),

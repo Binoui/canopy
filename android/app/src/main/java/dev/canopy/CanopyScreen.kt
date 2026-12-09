@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,8 +27,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
@@ -122,6 +125,7 @@ private sealed interface ChromeSheet {
     data object Bookmarks : ChromeSheet
     data object PageMenu : ChromeSheet
     data object Settings : ChromeSheet
+    data object Sync : ChromeSheet
 }
 
 internal enum class PopupBack {
@@ -181,6 +185,7 @@ internal fun CanopyScreen(
     val error by browser.error.collectAsState()
     val panel by browser.panel.collectAsState()
     val engine by browser.engine.collectAsState()
+    val syncStatus by browser.syncStatus.collectAsState()
     val showing = frame?.showing
     val maps by browser.maps.collectAsState()
     var level by rememberSaveable { mutableStateOf(ZoomLevel.Page) }
@@ -192,6 +197,9 @@ internal fun CanopyScreen(
     var shelfLimit by rememberSaveable { mutableIntStateOf(LIBRARY_PAGE_SIZE) }
     var historyLimit by rememberSaveable { mutableIntStateOf(LIBRARY_PAGE_SIZE) }
     var libraryFromStart by rememberSaveable { mutableStateOf(false) }
+    var syncServer by rememberSaveable { mutableStateOf("") }
+    var syncEmail by rememberSaveable { mutableStateOf("") }
+    var syncSignUpMode by rememberSaveable { mutableStateOf(false) }
     var selection by remember { mutableStateOf<IslandSelection?>(null) }
     var openingPage by remember { mutableStateOf<OpeningPage?>(null) }
     var islandPan by remember { mutableStateOf(0f) }
@@ -437,7 +445,9 @@ internal fun CanopyScreen(
                 )
                 BackHandler(enabled = moving || backAction != BackAction.None) {
                     when (backAction) {
-                        BackAction.DismissSheet -> dismiss()
+                        BackAction.DismissSheet -> {
+                            if (sheet == ChromeSheet.Sync) sheet = ChromeSheet.Settings else dismiss()
+                        }
                         BackAction.PopupBack -> browser.popupBack()
                         BackAction.ClosePopup -> browser.closePopup()
                         BackAction.CloseFind -> browser.stopFind()
@@ -476,6 +486,18 @@ internal fun CanopyScreen(
                     if (!moving) {
                         selection = null
                         browser.send(BrowserInput.OpenTree(row.tree.id, row.hit?.id))
+                    }
+                }
+                val continueElsewhere: (TreeId) -> Unit = { tree ->
+                    if (!moving) {
+                        selection = null
+                        browser.send(BrowserInput.ContinueTree(tree))
+                    }
+                }
+                val openElsewherePage: (TreeId, PageId) -> Unit = { tree, page ->
+                    if (!moving) {
+                        selection = null
+                        browser.send(BrowserInput.OpenTree(tree, page))
                     }
                 }
                 val showTreeActions: (TreeId) -> Unit = { tree ->
@@ -552,24 +574,65 @@ internal fun CanopyScreen(
                                 scene == null && list -> Box(
                                     Modifier.fillMaxSize().padding(top = MapHeaderHeight),
                                 ) {
+                                    val treesPanel = panel as? PanelData.Trees
                                     TreesScreen(
-                                        trees = (panel as? PanelData.Trees)?.trees,
+                                        trees = treesPanel?.trees,
+                                        elsewhere = treesPanel?.elsewhere.orEmpty(),
                                         pictures = browser.pictures,
                                         open = openTree,
+                                        onContinueElsewhere = continueElsewhere,
+                                        onOpenElsewherePage = openElsewherePage,
                                         onActions = showTreeActions,
                                     )
                                 }
-                                forest != null -> IslandsBoard(
-                                    layout = forest,
-                                    room = room,
-                                    pan = scene?.islandPan ?: islandPan.coerceIn(-islandLimit, 0f),
-                                    pictures = browser.pictures,
-                                    onPan = { dy -> if (!moving) islandPan = (islandPan + dy).coerceIn(-islandLimit, 0f) },
-                                    open = openTree,
-                                    onTreeActions = showTreeActions,
-                                    modifier = if (scene == null) Modifier.padding(top = MapHeaderHeight).clipToBounds()
-                                    else Modifier.islandsZoom(motion, scene).clearAndSetSemantics {}.padding(top = MapHeaderHeight),
-                                )
+                                forest != null -> {
+                                    val mapElsewhere = if (scene == null) currentMaps?.elsewhere.orEmpty() else emptyList()
+                                    if (scene == null && forest.islands.isEmpty() && mapElsewhere.isNotEmpty()) {
+                                        LazyColumn(
+                                            Modifier.fillMaxSize().padding(top = MapHeaderHeight, start = 16.dp, end = 16.dp),
+                                            contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            elsewhereGroupItems(
+                                                groups = mapElsewhere,
+                                                pictures = browser.pictures,
+                                                onContinue = continueElsewhere,
+                                                onOpenPage = openElsewherePage,
+                                                onActions = showTreeActions,
+                                            )
+                                        }
+                                    } else {
+                                        Column(Modifier.fillMaxSize()) {
+                                            IslandsBoard(
+                                                layout = forest,
+                                                room = room,
+                                                pan = scene?.islandPan ?: islandPan.coerceIn(-islandLimit, 0f),
+                                                pictures = browser.pictures,
+                                                onPan = { dy -> if (!moving) islandPan = (islandPan + dy).coerceIn(-islandLimit, 0f) },
+                                                open = openTree,
+                                                onTreeActions = showTreeActions,
+                                                modifier = if (scene == null) Modifier.weight(1f).fillMaxWidth().padding(top = MapHeaderHeight).clipToBounds()
+                                                else Modifier.weight(1f).fillMaxWidth().islandsZoom(motion, scene).clearAndSetSemantics {}.padding(top = MapHeaderHeight),
+                                            )
+                                            if (mapElsewhere.isNotEmpty()) {
+                                                HorizontalDivider()
+                                                LazyColumn(
+                                                    Modifier.fillMaxWidth().heightIn(max = 260.dp).padding(horizontal = 16.dp),
+                                                    contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    elsewhereGroupItems(
+                                                        groups = mapElsewhere,
+                                                        pictures = browser.pictures,
+                                                        onContinue = continueElsewhere,
+                                                        onOpenPage = openElsewherePage,
+                                                        onActions = showTreeActions,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         val board = scene?.flow ?: placement
@@ -661,6 +724,8 @@ internal fun CanopyScreen(
                                         }
                                     },
                                     onShelfTreeActions = showTreeActions,
+                                    onContinueElsewhere = continueElsewhere,
+                                    onOpenElsewherePage = openElsewherePage,
                                     onRemoveBookmark = { browser.send(BrowserInput.RemoveBookmark(it)) },
                                     onKeepSuggestion = { browser.send(BrowserInput.KeepSuggestion(it)) },
                                     onDeclineSuggestion = { browser.send(BrowserInput.DeclineSuggestion(it)) },
@@ -864,8 +929,22 @@ internal fun CanopyScreen(
                     }
                     ChromeSheet.Settings -> SettingsSheet(
                         theme = themeMode,
+                        syncStatus = syncStatus,
                         dismiss = dismiss,
                         onTheme = { mode -> browser.send(BrowserInput.Theme(mode)) },
+                        onSync = { sheet = ChromeSheet.Sync },
+                    )
+                    ChromeSheet.Sync -> SyncSheet(
+                        status = syncStatus,
+                        server = syncServer,
+                        email = syncEmail,
+                        signUpMode = syncSignUpMode,
+                        onServerChange = { syncServer = it },
+                        onEmailChange = { syncEmail = it },
+                        onModeChange = { syncSignUpMode = it },
+                        onBack = { sheet = ChromeSheet.Settings },
+                        dismiss = dismiss,
+                        onRequest = browser::sync,
                     )
                     null -> Unit
                 }

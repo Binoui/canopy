@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import uniffi.canopy_android.ActionSheet
 import uniffi.canopy_android.BrowserInput
+import uniffi.canopy_android.ElsewhereGroup
 import uniffi.canopy_android.LinkChoice
 import uniffi.canopy_android.LinkOffer
 import uniffi.canopy_android.PageAct
@@ -75,7 +76,7 @@ internal sealed interface TreeActionOutcome {
 
 internal fun dispatchTreeAction(tree: TreeId, act: TreeAct): TreeActionOutcome = when (act) {
     is TreeAct.Rename -> TreeActionOutcome.OpenRename(tree, act.name)
-    TreeAct.Tidy, TreeAct.Shelve, TreeAct.Settle, TreeAct.Delete ->
+    TreeAct.ContinueHere, TreeAct.Tidy, TreeAct.Shelve, TreeAct.Settle, TreeAct.Delete ->
         TreeActionOutcome.Send(BrowserInput.TreeAct(tree, act))
 }
 
@@ -467,19 +468,23 @@ private fun SheetAction(
 @Composable
 internal fun TreesScreen(
     trees: List<TreeCard>?,
+    elsewhere: List<ElsewhereGroup>,
     pictures: MapPictures,
     open: (TreeId) -> Unit,
+    onContinueElsewhere: (TreeId) -> Unit,
+    onOpenElsewherePage: (TreeId, PageId) -> Unit,
     onActions: (TreeId) -> Unit,
 ) {
     when {
         trees == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
         }
-        trees.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        trees.isEmpty() && elsewhere.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("No open trees", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         else -> LazyColumn(
             Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(trees, key = { it.tree.id.rootUlid }) { card ->
@@ -488,6 +493,15 @@ internal fun TreesScreen(
                     pictures = pictures,
                     open = { open(card.tree.id) },
                     onActions = { onActions(card.tree.id) },
+                )
+            }
+            if (elsewhere.isNotEmpty()) {
+                elsewhereGroupItems(
+                    groups = elsewhere,
+                    pictures = pictures,
+                    onContinue = onContinueElsewhere,
+                    onOpenPage = onOpenElsewherePage,
+                    onActions = onActions,
                 )
             }
         }
