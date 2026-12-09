@@ -8,7 +8,11 @@ use std::{cell::RefCell, fs::OpenOptions, os::unix::fs::OpenOptionsExt, path::Pa
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::{address::WebOrigin, secret::Secret};
+use crate::{
+    address::WebOrigin,
+    secret::Secret,
+    secrets::{load_or_create, KeyNeed, KeyringSecret, Purpose, SecretError, SecretStore},
+};
 
 #[derive(Debug)]
 pub struct Login {
@@ -119,18 +123,19 @@ const SAVED: &str = "canopy";
 
 pub struct Logins {
     db: Connection,
-    namespace: String,
+    secrets: Box<dyn SecretStore>,
     key: RefCell<Option<Zeroizing<[u8; 32]>>>,
 }
 
 impl Logins {
     pub fn open(data_dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(data_dir).map_err(|_| LoginsError::Storage)?;
-        let canonical = data_dir.canonicalize().map_err(|_| LoginsError::Storage)?;
-        let namespace = Sha256::digest(canonical.as_os_str().as_encoded_bytes())[..16]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let secrets = Box::new(KeyringSecret::new(data_dir, Purpose::Logins));
+        Self::open_with(data_dir, secrets)
+    }
+
+    pub fn open_with(data_dir: &Path, secrets: Box<dyn SecretStore>) -> Result<Self> {
+        std::fs::create_dir_all(data_dir).map_err(|_| LoginsError::Storage)?;
         let path = data_dir.join("logins.sqlite3");
         OpenOptions::new()
             .write(true)
@@ -151,7 +156,7 @@ impl Logins {
             PRAGMA user_version=1;")?;
         Ok(Self {
             db,
-            namespace,
+            secrets,
             key: RefCell::new(None),
         })
     }
@@ -166,12 +171,20 @@ impl Logins {
         let key = if let Some(key) = self.key.borrow().as_ref() {
             Zeroizing::new(**key)
         } else {
-            let attributes = [
-                ("application", "canopy"),
-                ("canopy-vault", self.namespace.as_str()),
-            ];
-            let stored =
-                crate::key_store::read(&attributes).map_err(|_| LoginsError::KeyringUnavailable)?;
+            let need = if expected.is_some() {
+                KeyNeed::ExistingOnly
+            } else {
+                KeyNeed::CreateIfMissing
+            };
+            let stored = load_or_create(self.secrets.as_ref(), need, || {
+                let mut key = Zeroizing::new(vec![0; 32]);
+                OsRng.fill_bytes(&mut key);
+                key
+            })
+            .map_err(|err| match err {
+                SecretError::Unavailable(_) => LoginsError::KeyringUnavailable,
+                SecretError::Failed(_) => LoginsError::Storage,
+            })?;
             match stored {
                 Some(bytes) => Zeroizing::new(
                     bytes
@@ -179,14 +192,7 @@ impl Logins {
                         .try_into()
                         .map_err(|_| LoginsError::KeyLost)?,
                 ),
-                None if expected.is_some() => return Err(LoginsError::KeyLost),
-                None => {
-                    let mut key = Zeroizing::new([0; 32]);
-                    OsRng.fill_bytes(&mut *key);
-                    crate::key_store::write(&attributes, &*key)
-                        .map_err(|_| LoginsError::KeyringUnavailable)?;
-                    key
-                }
+                None => return Err(LoginsError::KeyLost),
             }
         };
         let mut hash = Sha256::new();
@@ -465,5 +471,86 @@ mod tests {
             .for_page(&Url::parse("https://example.test").unwrap())
             .unwrap();
         assert!(correct.password(&saved[0]).unwrap().expose() == "fake");
+    }
+
+    #[test]
+    fn file_secret_persists_key_and_missing_key_is_never_reminted() {
+        use crate::secrets::FileSecret;
+
+        let dir = tempfile::tempdir().unwrap();
+        let page = Url::parse("https://example.test/").unwrap();
+        let mut vault = Logins::open_with(
+            dir.path(),
+            Box::new(FileSecret::new(dir.path(), Purpose::Logins)),
+        )
+        .unwrap();
+        vault
+            .upsert_imported("chrome", &[login(page.as_str(), "persisted-fake")])
+            .unwrap();
+        drop(vault);
+
+        let reopened = Logins::open_with(
+            dir.path(),
+            Box::new(FileSecret::new(dir.path(), Purpose::Logins)),
+        )
+        .unwrap();
+        let saved = reopened.for_page(&page).unwrap();
+        assert_eq!(
+            reopened.password(&saved[0]).unwrap().expose(),
+            "persisted-fake"
+        );
+        drop(reopened);
+
+        let file = FileSecret::new(dir.path(), Purpose::Logins);
+        file.clear().unwrap();
+
+        let mut lost = Logins::open_with(
+            dir.path(),
+            Box::new(FileSecret::new(dir.path(), Purpose::Logins)),
+        )
+        .unwrap();
+        assert_eq!(
+            lost.upsert_imported("chrome", &[login(page.as_str(), "new-fake")]),
+            Err(LoginsError::KeyLost)
+        );
+        assert_eq!(file.load().unwrap(), None);
+    }
+
+    #[test]
+    fn unavailable_secret_store_never_overwrites_existing_vault() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        struct UnavailableStore(Arc<AtomicUsize>);
+        impl SecretStore for UnavailableStore {
+            fn load(&self) -> std::result::Result<Option<Zeroizing<Vec<u8>>>, SecretError> {
+                Err(SecretError::Unavailable("locked".into()))
+            }
+            fn save(&self, _: &[u8]) -> std::result::Result<(), SecretError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            fn clear(&self) -> std::result::Result<(), SecretError> {
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut seeded = Logins::with_key(dir.path(), [5; 32]);
+        seeded
+            .upsert_imported("chrome", &[login("https://example.test", "fake")])
+            .unwrap();
+        drop(seeded);
+
+        let saves = Arc::new(AtomicUsize::new(0));
+        let mut locked =
+            Logins::open_with(dir.path(), Box::new(UnavailableStore(saves.clone()))).unwrap();
+        assert_eq!(
+            locked.upsert_imported("chrome", &[login("https://example.test", "fake")]),
+            Err(LoginsError::KeyringUnavailable)
+        );
+        assert_eq!(saves.load(Ordering::SeqCst), 0);
     }
 }

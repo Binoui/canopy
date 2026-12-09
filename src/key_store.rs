@@ -18,11 +18,6 @@ pub(crate) fn read(attributes: &[(&str, &str)]) -> Result<Option<Zeroizing<Vec<u
     Ok(None)
 }
 
-pub(crate) fn write(attributes: &[(&str, &str)], key: &[u8]) -> Result<(), ()> {
-    write_labeled("Canopy Safe Storage", attributes, key)
-}
-
-#[cfg_attr(not(feature = "sync"), allow(dead_code))]
 pub(crate) fn write_labeled(
     label: &str,
     attributes: &[(&str, &str)],
@@ -38,7 +33,6 @@ pub(crate) fn write_labeled(
         .map_err(|_| ())
 }
 
-#[cfg_attr(not(feature = "sync"), allow(dead_code))]
 pub(crate) fn delete(attributes: &[(&str, &str)]) -> Result<(), ()> {
     let service = SecretService::connect(EncryptionType::Dh).map_err(|_| ())?;
     let found = service
