@@ -26,22 +26,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -65,25 +53,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -100,6 +81,8 @@ import uniffi.canopy_android.LibraryRow
 import uniffi.canopy_android.LinkChoice
 import uniffi.canopy_android.LinkOffer
 import uniffi.canopy_android.MapRoom
+import uniffi.canopy_android.OmniboxPick
+import uniffi.canopy_android.OmniboxQuery
 import uniffi.canopy_android.PageId
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
@@ -136,6 +119,7 @@ private sealed interface ChromeSheet {
     data class Actions(val sheet: ActionSheet) : ChromeSheet
     data class Rename(val tree: TreeId, val initialName: String) : ChromeSheet
     data object Queue : ChromeSheet
+    data object Bookmarks : ChromeSheet
     data object PageMenu : ChromeSheet
     data object Settings : ChromeSheet
 }
@@ -204,6 +188,7 @@ internal fun CanopyScreen(
     var list by rememberSaveable { mutableStateOf(false) }
     var shelfQuery by rememberSaveable { mutableStateOf("") }
     var historyQuery by rememberSaveable { mutableStateOf("") }
+    var bookmarksQuery by rememberSaveable { mutableStateOf("") }
     var shelfLimit by rememberSaveable { mutableIntStateOf(LIBRARY_PAGE_SIZE) }
     var historyLimit by rememberSaveable { mutableIntStateOf(LIBRARY_PAGE_SIZE) }
     var libraryFromStart by rememberSaveable { mutableStateOf(false) }
@@ -220,11 +205,13 @@ internal fun CanopyScreen(
 
     val activePanel: Panel? = when {
         sheet is ChromeSheet.Queue -> Panel.Queue
+        sheet is ChromeSheet.Bookmarks -> Panel.Bookmarks(bookmarksQuery)
         level == ZoomLevel.Islands && forestTab == ForestTab.Open && list -> Panel.Trees
         level == ZoomLevel.Islands && forestTab == ForestTab.Shelf ->
             Panel.Library(LibraryQuery(LibraryPlace.SHELF, shelfQuery, shelfLimit.toUInt()))
         level == ZoomLevel.Islands && forestTab == ForestTab.History ->
             Panel.Library(LibraryQuery(LibraryPlace.HISTORY, historyQuery, historyLimit.toUInt()))
+        scene == null && level == ZoomLevel.Page && showing == null && frame != null -> Panel.Start
         else -> null
     }
 
@@ -500,6 +487,22 @@ internal fun CanopyScreen(
                 val openQueue: () -> Unit = {
                     if (!moving) sheet = ChromeSheet.Queue
                 }
+                val openBookmarks: () -> Unit = {
+                    if (!moving) {
+                        bookmarksQuery = ""
+                        sheet = ChromeSheet.Bookmarks
+                    }
+                }
+                val pickOmnibox: (OmniboxPick) -> Unit = { pick ->
+                    selection = null
+                    sheet = null
+                    browser.send(BrowserInput.Pick(pick))
+                }
+                val submitOmnibox: (OmniboxQuery) -> Unit = { query ->
+                    selection = null
+                    sheet = null
+                    browser.submitOmnibox(query)
+                }
 
                 Column(Modifier.fillMaxSize()) {
                     Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
@@ -645,7 +648,22 @@ internal fun CanopyScreen(
                                 }
                                 frame == null -> Text(error.orEmpty(), Modifier.align(Alignment.Center).padding(24.dp))
                                 else -> StartScreen(
-                                    open = { browser.send(BrowserInput.Address(it, AddressScope.NEW_TREE)) },
+                                    data = (panel as? PanelData.Start)?.data,
+                                    pictures = browser.pictures,
+                                    onAddress = { text ->
+                                        submitOmnibox(OmniboxQuery(text, AddressScope.NEW_TREE))
+                                    },
+                                    onPick = pickOmnibox,
+                                    onOpenShelfTree = { tree ->
+                                        if (!moving) {
+                                            selection = null
+                                            browser.send(BrowserInput.OpenTree(tree, null))
+                                        }
+                                    },
+                                    onShelfTreeActions = showTreeActions,
+                                    onRemoveBookmark = { browser.send(BrowserInput.RemoveBookmark(it)) },
+                                    onKeepSuggestion = { browser.send(BrowserInput.KeepSuggestion(it)) },
+                                    onDeclineSuggestion = { browser.send(BrowserInput.DeclineSuggestion(it)) },
                                     onOpenShelf = {
                                         libraryFromStart = true
                                         forestTab = ForestTab.Shelf
@@ -711,6 +729,7 @@ internal fun CanopyScreen(
                                             }
                                         },
                                         openQueue = openQueue,
+                                        openBookmarks = openBookmarks,
                                         openPageMenu = { if (!moving) sheet = ChromeSheet.PageMenu },
                                         modifier = if (moving) Modifier.zoomChrome(motion, barLevel).clearAndSetSemantics {} else Modifier,
                                     )
@@ -728,10 +747,25 @@ internal fun CanopyScreen(
                     )
                 }
                 when (val openSheet = sheet) {
-                    is ChromeSheet.Address -> AddressSheet(openSheet.url, openSheet.newTreeOnly, dismiss) { text, scope ->
-                        dismiss()
-                        browser.send(BrowserInput.Address(text, scope))
-                    }
+                    is ChromeSheet.Address -> AddressSheet(
+                        browser = browser,
+                        url = openSheet.url,
+                        newTreeOnly = openSheet.newTreeOnly,
+                        frameRevision = frame?.revision?.toLong() ?: 0L,
+                        dismiss = dismiss,
+                        onOpenBookmarks = openBookmarks,
+                        onPick = pickOmnibox,
+                        onSubmit = submitOmnibox,
+                    )
+                    ChromeSheet.Bookmarks -> BookmarksSheet(
+                        bookmarks = (panel as? PanelData.Bookmarks)?.list,
+                        query = bookmarksQuery,
+                        pictures = browser.pictures,
+                        onQueryChange = { bookmarksQuery = it },
+                        dismiss = dismiss,
+                        onOpen = pickOmnibox,
+                        onRemove = { browser.send(BrowserInput.RemoveBookmark(it)) },
+                    )
                     is ChromeSheet.Link -> LinkSheet(openSheet.offer, browser.pictures, dismiss) {
                         browser.send(BrowserInput.ChooseLink(openSheet.offer.id, it))
                     }
@@ -847,63 +881,6 @@ internal fun CanopyScreen(
 }
 
 @Composable
-private fun StartScreen(
-    open: (String) -> Unit,
-    onOpenShelf: () -> Unit,
-    onOpenHistory: () -> Unit,
-    onOpenSettings: () -> Unit,
-) {
-    var address by rememberSaveable { mutableStateOf("") }
-    val keyboard = LocalSoftwareKeyboardController.current
-    val submit = {
-        if (address.isNotBlank()) {
-            keyboard?.hide()
-            open(address)
-        }
-    }
-
-    Box(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            Modifier.widthIn(max = 480.dp).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Text("Canopy", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
-            Text("Start a tree", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-            OutlinedTextField(
-                value = address,
-                onValueChange = { address = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Search or type a web address") },
-                singleLine = true,
-                keyboardOptions = addressKeyboard,
-                keyboardActions = KeyboardActions(onGo = { submit() }),
-                shape = RoundedCornerShape(18.dp),
-            )
-            Button(onClick = submit, enabled = address.isNotBlank(), modifier = Modifier.align(Alignment.End)) {
-                Text("Go")
-            }
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(onClick = onOpenShelf, modifier = Modifier.weight(1f)) {
-                    Text("Shelf")
-                }
-                OutlinedButton(onClick = onOpenHistory, modifier = Modifier.weight(1f)) {
-                    Text("History")
-                }
-                OutlinedButton(onClick = onOpenSettings, modifier = Modifier.weight(1f)) {
-                    Text("Settings")
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun MapHeader(
     title: String,
     waiting: Int = 0,
@@ -965,6 +942,7 @@ private fun BrowserBar(
     newTree: () -> Unit,
     openNext: (PageId) -> Unit,
     openQueue: () -> Unit,
+    openBookmarks: () -> Unit,
     openPageMenu: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1004,7 +982,9 @@ private fun BrowserBar(
                             drawCircle(colors.primary, radius, Offset(size.width * .5f, size.height * .73f))
                         }
                     }
-                    ZoomLevel.Islands -> Unit
+                    ZoomLevel.Islands -> BarChip("Bookmarks", openBookmarks) {
+                        Text("★", style = MaterialTheme.typography.titleLarge)
+                    }
                 }
                 Surface(
                     onClick = edit,
@@ -1097,66 +1077,3 @@ private fun BarChip(label: String, click: () -> Unit, content: @Composable () ->
         Box(contentAlignment = Alignment.Center) { content() }
     }
 }
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AddressSheet(url: String, newTreeOnly: Boolean, dismiss: () -> Unit, open: (String, AddressScope) -> Unit) {
-    var address by rememberSaveable(stateSaver = TextFieldValue.Saver) {
-        mutableStateOf(TextFieldValue(url, TextRange(0, url.length)))
-    }
-    var scope by rememberSaveable {
-        mutableStateOf(if (newTreeOnly) AddressScope.NEW_TREE else AddressScope.THIS_TREE)
-    }
-    val focus = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
-    val submit = {
-        if (address.text.isNotBlank()) {
-            keyboard?.hide()
-            open(address.text, scope)
-        }
-    }
-
-    ModalBottomSheet(onDismissRequest = dismiss) {
-        Column(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            OutlinedTextField(
-                value = address,
-                onValueChange = { address = it },
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                label = { Text("Search or type a web address") },
-                singleLine = true,
-                keyboardOptions = addressKeyboard,
-                keyboardActions = KeyboardActions(onGo = { submit() }),
-                shape = RoundedCornerShape(18.dp),
-            )
-            if (!newTreeOnly) {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    SegmentedButton(
-                        selected = scope == AddressScope.THIS_TREE,
-                        onClick = { scope = AddressScope.THIS_TREE },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                        label = { Text("In this tree") },
-                    )
-                    SegmentedButton(
-                        selected = scope == AddressScope.NEW_TREE,
-                        onClick = { scope = AddressScope.NEW_TREE },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                        label = { Text("New tree") },
-                    )
-                }
-            }
-            Button(onClick = submit, enabled = address.text.isNotBlank(), modifier = Modifier.align(Alignment.End)) {
-                Text("Go")
-            }
-        }
-        LaunchedEffect(Unit) { focus.requestFocus() }
-    }
-}
-
-private val addressKeyboard = KeyboardOptions(
-    autoCorrectEnabled = false,
-    keyboardType = KeyboardType.Uri,
-    imeAction = ImeAction.Go,
-)

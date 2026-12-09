@@ -12,12 +12,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.canopy_android.BookmarksList
 import uniffi.canopy_android.BrowserException
 import uniffi.canopy_android.BrowserInput
 import uniffi.canopy_android.ChromeEffect
@@ -27,7 +29,11 @@ import uniffi.canopy_android.Islands
 import uniffi.canopy_android.LibraryQuery
 import uniffi.canopy_android.MapRoom
 import uniffi.canopy_android.MobileBrowser
+import uniffi.canopy_android.Omnibox
+import uniffi.canopy_android.OmniboxPick
+import uniffi.canopy_android.OmniboxQuery
 import uniffi.canopy_android.PageId
+import uniffi.canopy_android.StartScreenData
 import uniffi.canopy_android.TreeCard
 import uniffi.canopy_android.TreeId
 import uniffi.canopy_android.Update
@@ -46,13 +52,46 @@ internal class OrderedMailbox<T> {
 
 internal data class BrowserMaps(val room: MapRoom, val flow: FlowMap?, val islands: Islands)
 
+internal data class PublishedOmnibox(val generation: Long, val query: OmniboxQuery, val result: Omnibox)
+
+internal class OmniboxTracker {
+    private val current = MutableStateFlow<PublishedOmnibox?>(null)
+    private var generation = 0L
+
+    val state: StateFlow<PublishedOmnibox?> = current.asStateFlow()
+
+    fun nextGeneration(): Long = ++generation
+
+    fun isCurrent(gen: Long): Boolean = gen == generation
+
+    fun publish(gen: Long, query: OmniboxQuery, result: Omnibox): Boolean {
+        if (gen != generation) return false
+        current.value = PublishedOmnibox(gen, query, result)
+        return true
+    }
+
+    fun shouldSurfaceError(gen: Long): Boolean = gen == generation
+
+    fun clear() {
+        generation++
+        current.value = null
+    }
+
+    fun resolveSubmit(query: OmniboxQuery): OmniboxPick? =
+        current.value?.takeIf { it.generation == generation && it.query == query }?.result?.defaultPick
+}
+
 internal sealed interface Panel {
+    data object Start : Panel
+    data class Bookmarks(val query: String) : Panel
     data object Trees : Panel
     data class Library(val query: LibraryQuery) : Panel
     data object Queue : Panel
 }
 
 internal sealed interface PanelData {
+    data class Start(val data: StartScreenData) : PanelData
+    data class Bookmarks(val list: BookmarksList) : PanelData
     data class Trees(val trees: List<TreeCard>) : PanelData
     data class Library(val library: uniffi.canopy_android.LibraryList) : PanelData
     data class Queue(val queue: uniffi.canopy_android.Queue?) : PanelData
@@ -65,6 +104,8 @@ internal class BrowserController(application: Application) {
         data class SendGlobal(val input: BrowserInput) : Message
         data class ReadPanel(val attachment: Long, val generation: Long, val panel: Panel) : Message
         data class ReadMaps(val attachment: Long, val room: MapRoom, val tree: TreeId?) : Message
+        data class ReadOmnibox(val attachment: Long, val generation: Long, val query: OmniboxQuery) : Message
+        data class SubmitOmnibox(val attachment: Long, val query: OmniboxQuery) : Message
     }
 
     private data class ChromeMessage(val attachment: Long, val effect: ChromeEffect)
@@ -81,6 +122,7 @@ internal class BrowserController(application: Application) {
     private val currentMaps = MutableStateFlow<BrowserMaps?>(null)
     private val currentError = MutableStateFlow<String?>(null)
     private val currentEngine = MutableStateFlow(EngineChrome())
+    private val omniboxTracker = OmniboxTracker()
     private var attachment = 0L
     private var panelGeneration = 0L
     private var host: WebViewHost? = null
@@ -95,6 +137,7 @@ internal class BrowserController(application: Application) {
     val maps = currentMaps.asStateFlow()
     val frame = currentFrame.asStateFlow()
     val panel = currentPanel.asStateFlow()
+    val omnibox = omniboxTracker.state
     val error = currentError.asStateFlow()
     val engine = currentEngine.asStateFlow()
     val notices = noticesChannel.receiveAsFlow()
@@ -147,6 +190,8 @@ internal class BrowserController(application: Application) {
                             if (owner == attachment && message.generation == panelGeneration) {
                                 val data = withContext(worker) {
                                     when (val request = message.panel) {
+                                        Panel.Start -> PanelData.Start(store.start())
+                                        is Panel.Bookmarks -> PanelData.Bookmarks(store.bookmarks(request.query))
                                         Panel.Trees -> PanelData.Trees(store.trees())
                                         is Panel.Library -> PanelData.Library(store.library(request.query))
                                         Panel.Queue -> PanelData.Queue(store.queue())
@@ -157,16 +202,42 @@ internal class BrowserController(application: Application) {
                                 }
                             }
                         }
+                        is Message.ReadOmnibox -> {
+                            val owner = message.attachment
+                            if (owner == attachment && omniboxTracker.isCurrent(message.generation)) {
+                                val result = withContext(worker) { store.omnibox(message.query) }
+                                if (owner == attachment) {
+                                    omniboxTracker.publish(message.generation, message.query, result)
+                                }
+                            }
+                        }
+                        is Message.SubmitOmnibox -> {
+                            val owner = message.attachment
+                            if (owner == attachment) {
+                                val update = withContext(worker) {
+                                    val pick = store.omnibox(message.query).defaultPick
+                                    val input = if (pick != null) BrowserInput.Pick(pick)
+                                    else BrowserInput.Address(message.query.text, message.query.scope)
+                                    if (BuildConfig.DEBUG) Log.d(DRIVER_TAG, "Input ${input.replayLine()}")
+                                    store.send(input).also {
+                                        if (BuildConfig.DEBUG) Log.d(DRIVER_TAG, "Update ${it.replayLine()}")
+                                    }
+                                }
+                                if (owner == attachment) publish(update)
+                            }
+                        }
                     }
                 } catch (error: BrowserException) {
                     if (BuildConfig.DEBUG) Log.d(DRIVER_TAG, "Error ${error.message}")
-                    val matchesAttachment = when (message) {
+                    val shouldSurface = when (message) {
                         is Message.Send -> message.attachment == attachment
                         is Message.ReadMaps -> message.attachment == attachment
-                        is Message.ReadPanel -> message.attachment == attachment
+                        is Message.ReadPanel -> message.attachment == attachment && message.generation == panelGeneration
+                        is Message.ReadOmnibox -> message.attachment == attachment && omniboxTracker.shouldSurfaceError(message.generation)
+                        is Message.SubmitOmnibox -> message.attachment == attachment
                         is Message.SendGlobal -> host != null
                     }
-                    if (matchesAttachment) {
+                    if (shouldSurface) {
                         currentError.value = error.message ?: "Canopy could not complete that action."
                     }
                 }
@@ -219,6 +290,7 @@ internal class BrowserController(application: Application) {
         detached.saveScroll()
         attachment++
         panelGeneration++
+        omniboxTracker.clear()
         detached.close()
         host = null
         currentFrame.value = null
@@ -303,6 +375,24 @@ internal class BrowserController(application: Application) {
     fun clearPanel() {
         panelGeneration++
         currentPanel.value = null
+    }
+
+    fun readOmnibox(query: OmniboxQuery) {
+        val generation = omniboxTracker.nextGeneration()
+        mailbox.send(Message.ReadOmnibox(attachment, generation, query))
+    }
+
+    fun clearOmnibox() {
+        omniboxTracker.clear()
+    }
+
+    fun submitOmnibox(query: OmniboxQuery) {
+        val pick = omniboxTracker.resolveSubmit(query)
+        if (pick != null) {
+            send(BrowserInput.Pick(pick))
+        } else {
+            mailbox.send(Message.SubmitOmnibox(attachment, query))
+        }
     }
 
     fun clearError() {
