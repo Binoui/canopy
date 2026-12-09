@@ -54,7 +54,7 @@
    sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libsqlite3-dev bubblewrap xdg-dbus-proxy
 
    # Arch Linux
-   sudo pacman -S --needed base-devel pkgconf gtk3 webkit2gtk sqlite bubblewrap xdg-dbus-proxy
+   sudo pacman -S --needed base-devel pkgconf gtk3 webkit2gtk-4.1 libsoup3 sqlite bubblewrap xdg-dbus-proxy
    ```
 
 2. **Run it** from the project folder:
@@ -255,6 +255,20 @@ These are the defaults. Change most of them in **Settings → Keyboard shortcuts
 | **Ctrl+Q** | Quit. |
 
 ## Install it
+
+### Arch Linux
+
+Install `canopy-browser` from the AUR to build from source, or install `canopy-browser-bin` for a prebuilt binary once published:
+
+```sh
+yay -S canopy-browser
+```
+
+### Prebuilt downloads
+
+Download prebuilt Linux `x86_64` archives and Android APKs from [GitHub Releases](https://github.com/Binoui/canopy/releases).
+
+### Build from source
 
 To build an optimized binary into `~/.local/bin` and add Canopy to rofi, wofi or your desktop menu:
 
