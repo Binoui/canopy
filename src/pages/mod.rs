@@ -4,6 +4,7 @@ mod context;
 pub(crate) use context::PopupLogins;
 mod engine;
 mod errand;
+pub mod external_uri;
 pub use blocking::BlockingView;
 pub use errand::{ErrandEnd, ErrandTicket};
 mod live;

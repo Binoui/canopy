@@ -391,3 +391,9 @@ name = "sync_ui_smoke"
 path = "tests/sync_ui_smoke.rs"
 harness = false
 required-features = ["gui-smoke"]
+
+[[test]]
+name = "external_uri_smoke"
+path = "tests/external_uri_smoke.rs"
+harness = false
+required-features = ["gui-smoke"]

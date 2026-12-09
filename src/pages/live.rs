@@ -49,7 +49,10 @@ window.addEventListener('contextmenu', event => {
 ";
 /// Script message the helper posts, debounced, when the page scrolls.
 const SCROLLED: &str = "canopyScrolled";
-use super::{ClickPoint, LoginEvent, PageEvent, Pages};
+use super::{
+    external_uri::{self, ExternalUriDecision},
+    ClickPoint, LoginEvent, PageEvent, Pages,
+};
 
 enum Back {
     Traverse {
@@ -2310,15 +2313,37 @@ impl NativeState {
         }
         let Ok(url) = web_url(&uri) else {
             // Frames load about:, blob: and data: documents all the time; only a link the
-            // user clicked deserves a refusal and a message.
+            // user clicked deserves a handoff or refusal.
             if action.navigation_type() != NavigationType::LinkClicked || !action.is_user_gesture()
             {
                 return false;
             }
             decision.ignore();
-            self.emit(PageEvent::Error(
-                "This kind of link is not supported.".into(),
-            ));
+            if self.is_background() || !is_selected(&self.pages, self.native.widget()) {
+                return true;
+            }
+            match external_uri::classify_non_web_uri(&uri) {
+                ExternalUriDecision::External { scheme } => {
+                    let weak = Rc::downgrade(self);
+                    external_uri::launch_external_uri(
+                        self.native.widget(),
+                        &uri,
+                        scheme,
+                        move |message| {
+                            if attached(&weak) {
+                                if let Some(state) = weak.upgrade() {
+                                    state.emit(PageEvent::Error(message));
+                                }
+                            }
+                        },
+                    );
+                }
+                ExternalUriDecision::Web | ExternalUriDecision::Refused => {
+                    self.emit(PageEvent::Error(
+                        "This kind of link is not supported.".into(),
+                    ));
+                }
+            }
             return true;
         };
         if action.navigation_type() == NavigationType::BackForward
