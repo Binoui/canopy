@@ -12,10 +12,21 @@ use super::{
     engine::{webkit::WebKitEngine, DownloadEvent, DownloadSink, Engine, Fetched},
     PageEvent,
 };
-use crate::{browser::VisitId, chrome::Favicons};
+use crate::{browser::VisitId, chrome::Favicons, logins::Login, ui::LoginSources};
 
 type Observer = RefCell<Option<Rc<dyn Fn(PageEvent)>>>;
 type RecordDownload = dyn Fn(VisitId, &Path, u64, Option<&Url>) -> Result<()>;
+
+pub(crate) type FillShortcutCheck = Rc<dyn Fn(&gtk::Window, &gdk::EventKey) -> bool>;
+
+pub(crate) struct PopupLogins {
+    pub sources: Rc<LoginSources>,
+    pub handoff_save: Rc<dyn Fn(Login)>,
+    pub notify_info: Rc<dyn Fn(String)>,
+    pub notify_error: Rc<dyn Fn(String)>,
+    pub on_never_saved: Rc<dyn Fn()>,
+    pub is_fill_shortcut: FillShortcutCheck,
+}
 
 /// What every page of one window shares: the engine's profile, content blocking, and where
 /// page-wide events go.
@@ -24,6 +35,7 @@ pub struct PageContext {
     pub(super) blocking: Rc<Blocking>,
     record: RefCell<Option<Rc<RecordDownload>>>,
     observer: Observer,
+    popup_logins: RefCell<Option<Rc<PopupLogins>>>,
 }
 
 impl PageContext {
@@ -34,6 +46,7 @@ impl PageContext {
             engine,
             record: RefCell::new(None),
             observer: RefCell::new(None),
+            popup_logins: RefCell::new(None),
         });
         let sink: Weak<dyn DownloadSink> = Rc::downgrade(&state) as Weak<Self>;
         state.engine.report_downloads(sink);
@@ -74,6 +87,14 @@ impl PageContext {
             .clone()
             .context("Download writer is unavailable.")?;
         record(page, path, size, source)
+    }
+
+    pub(crate) fn set_popup_logins(&self, logins: Rc<PopupLogins>) {
+        *self.popup_logins.borrow_mut() = Some(logins);
+    }
+
+    pub(super) fn popup_logins(&self) -> Option<Rc<PopupLogins>> {
+        self.popup_logins.borrow().clone()
     }
 
     pub(super) fn fetch_without_cookies(

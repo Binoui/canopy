@@ -215,6 +215,7 @@ impl Ui {
                 deleted_token: Cell::new(0),
             }
         });
+        ui.pages.set_popup_logins(ui.popup_logins());
         let mail = Rc::downgrade(&ui.mail);
         let weak_destroy = Rc::downgrade(&ui);
         ui.window.connect_destroy(move |_| {

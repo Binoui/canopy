@@ -17,18 +17,33 @@ use webkit2gtk::{
 };
 
 use super::{
-    events::{self, ObserverCell},
+    events::{self, MessageRouter, ObserverCell},
     rules::ContentRules,
 };
 use crate::pages::engine::{
-    EngineView, EntryId, Frames, History, HistoryItem, Observer, ScriptDone, ScriptTime,
-    ViewConfig, ViewRules, World,
+    EngineView, EntryId, Frames, History, HistoryItem, MessageHandler, Observer, ScriptDone,
+    ScriptTime, UserScript, ViewConfig, ViewRules, World,
 };
 
+thread_local! {
+    static NEXT_VIEW_ID: Cell<u64> = const { Cell::new(1) };
+}
+
+fn next_view_id() -> u64 {
+    NEXT_VIEW_ID.with(|next| {
+        let id = next.get();
+        next.set(id + 1);
+        id
+    })
+}
+
 pub(crate) struct WebKitView {
+    id: u64,
+    is_related: bool,
     native: webkit2gtk::WebView,
     widget: gtk::Widget,
     manager: webkit2gtk::UserContentManager,
+    router: Rc<RefCell<MessageRouter>>,
     /// The script message handlers the view registered, whose messages become events.
     message_names: Vec<&'static str>,
     observer: ObserverCell,
@@ -41,21 +56,7 @@ pub(crate) struct WebKitView {
 impl WebKitView {
     pub(super) fn new(context: &webkit2gtk::WebContext, config: ViewConfig) -> Result<Rc<Self>> {
         let manager = webkit2gtk::UserContentManager::new();
-        for script in &config.scripts {
-            let frames = match script.frames {
-                Frames::Top => UserContentInjectedFrames::TopFrame,
-                Frames::All => UserContentInjectedFrames::AllFrames,
-            };
-            let time = match script.time {
-                ScriptTime::DocumentStart => UserScriptInjectionTime::Start,
-            };
-            manager.add_script(&match world_name(script.world) {
-                Some(world) => {
-                    webkit2gtk::UserScript::for_world(script.source, frames, time, world, &[], &[])
-                }
-                None => webkit2gtk::UserScript::new(script.source, frames, time, &[], &[]),
-            });
-        }
+        install_scripts(&manager, &config.scripts);
         let mut builder = webkit2gtk::WebView::builder()
             .web_context(context)
             .user_content_manager(&manager)
@@ -81,21 +82,17 @@ impl WebKitView {
         settings.set_enable_developer_extras(config.developer_extras);
         // The zoom scales the whole page, as `EngineView::zoom` says.
         settings.set_zoom_text_only(false);
-        for handler in &config.message_handlers {
-            match world_name(handler.world) {
-                Some(world) => {
-                    manager.register_script_message_handler_in_world(handler.name, world);
-                }
-                None => {
-                    manager.register_script_message_handler(handler.name);
-                }
-            }
-        }
+        let message_names = install_handlers(&manager, &config.message_handlers);
+        let id = next_view_id();
+        let router = Rc::new(RefCell::new(MessageRouter::new(id)));
         Ok(Rc::new(Self {
+            id,
+            is_related: false,
             widget: native.clone().upcast(),
             native,
             manager,
-            message_names: config.message_handlers.iter().map(|h| h.name).collect(),
+            router,
+            message_names,
             observer: Rc::default(),
             signals: RefCell::default(),
             parent: None,
@@ -103,10 +100,16 @@ impl WebKitView {
     }
 
     /// A view related to `opener`, for a window its page asked for. It shares the opener's
-    /// process, session and settings, but not its content manager: Canopy's page scripts in
-    /// it would post their messages as the opener's.
-    pub(super) fn related(opener: &webkit2gtk::WebView) -> Rc<Self> {
+    /// process, session and settings. WebKitGTK routes script messages from related views
+    /// through the opener's content controller, so `router` isolates delivery per view.
+    pub(super) fn related(
+        opener: &webkit2gtk::WebView,
+        router: Rc<RefCell<MessageRouter>>,
+        config: &ViewConfig,
+    ) -> Rc<Self> {
         let manager = webkit2gtk::UserContentManager::new();
+        install_scripts(&manager, &config.scripts);
+        let message_names = install_handlers(&manager, &config.message_handlers);
         let mut builder = webkit2gtk::WebView::builder()
             .related_view(opener)
             .user_content_manager(&manager);
@@ -115,10 +118,13 @@ impl WebKitView {
         }
         let native = builder.build();
         Rc::new(Self {
+            id: next_view_id(),
+            is_related: true,
             widget: native.clone().upcast(),
             native,
             manager,
-            message_names: Vec::new(),
+            router,
+            message_names,
             observer: Rc::default(),
             signals: RefCell::default(),
             parent: opener
@@ -135,6 +141,41 @@ impl WebKitView {
     fn list(&self) -> Option<webkit2gtk::BackForwardList> {
         self.native.back_forward_list()
     }
+}
+
+fn install_scripts(manager: &webkit2gtk::UserContentManager, scripts: &[UserScript]) {
+    for script in scripts {
+        let frames = match script.frames {
+            Frames::Top => UserContentInjectedFrames::TopFrame,
+            Frames::All => UserContentInjectedFrames::AllFrames,
+        };
+        let time = match script.time {
+            ScriptTime::DocumentStart => UserScriptInjectionTime::Start,
+        };
+        manager.add_script(&match world_name(script.world) {
+            Some(world) => {
+                webkit2gtk::UserScript::for_world(script.source, frames, time, world, &[], &[])
+            }
+            None => webkit2gtk::UserScript::new(script.source, frames, time, &[], &[]),
+        });
+    }
+}
+
+fn install_handlers(
+    manager: &webkit2gtk::UserContentManager,
+    handlers: &[MessageHandler],
+) -> Vec<&'static str> {
+    for handler in handlers {
+        match world_name(handler.world) {
+            Some(world) => {
+                manager.register_script_message_handler_in_world(handler.name, world);
+            }
+            None => {
+                manager.register_script_message_handler(handler.name);
+            }
+        }
+    }
+    handlers.iter().map(|h| h.name).collect()
 }
 
 /// The name WebKit knows `world` by; the page's own world has none.
@@ -385,7 +426,18 @@ impl EngineView for WebKitView {
         let old = std::mem::replace(&mut *self.observer.borrow_mut(), observer);
         drop(old);
         if connect {
+            self.router.borrow_mut().register(
+                self.id,
+                self.is_related,
+                &self.message_names,
+                self.observer.clone(),
+            );
             *self.signals.borrow_mut() = events::connect(
+                events::Routing {
+                    view_id: self.id,
+                    is_related: self.is_related,
+                    router: &self.router,
+                },
                 &self.native,
                 &self.manager,
                 &self.message_names,
@@ -393,6 +445,7 @@ impl EngineView for WebKitView {
                 self.parent.clone(),
             );
         } else if self.observer.borrow().is_none() {
+            self.router.borrow_mut().unregister(self.id);
             for (object, id) in self.signals.take() {
                 // GTK can destroy the view before its owner lets the page go.
                 let connected = unsafe {

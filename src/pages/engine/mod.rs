@@ -328,10 +328,11 @@ pub trait NewWindow {
     /// The address the window is to load, when the engine knows it.
     fn uri(&self) -> Option<String>;
     /// Makes the window's view, related to the opener: it shares the opener's process and
-    /// session, so the page can reach it through `window.opener` and close it. The view runs
-    /// none of Canopy's page scripts. It reports `ViewEvent::ReadyToShow` once the page has
-    /// set it up; until then it is not placed anywhere. Only the first call makes a view.
-    fn open(&self) -> Result<Rc<dyn EngineView>>;
+    /// session, so the page can reach it through `window.opener` and close it. Installs the
+    /// scripts and message handlers in `config`, keeping script message delivery isolated per
+    /// view. It reports `ViewEvent::ReadyToShow` once the page has set it up; until then it is
+    /// not placed anywhere. Only the first call makes a view.
+    fn open(&self, config: &ViewConfig) -> Result<Rc<dyn EngineView>>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -541,6 +542,7 @@ pub enum World {
 }
 
 /// How a new view is set up.
+#[derive(Default)]
 pub struct ViewConfig {
     /// Scripts the view adds to every document, in this order.
     pub scripts: Vec<UserScript>,

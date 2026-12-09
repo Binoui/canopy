@@ -1480,6 +1480,43 @@ fn autofill_save_offer_expiry_never_and_script_closed_handoff() {
     assert_eq!(af.sweep(ask_time + OFFER_LIFE), vec![Step::AskSave(None)]);
     assert_eq!(af.deadline(), None);
 
+    let mut late_popup = Autofill::new(VAULT_NAME.into());
+    late_popup.seen(
+        Seen::Sent(login("https://sso.test", "bob", "late-pw")),
+        start,
+    );
+    let late_steps = late_popup.seen(
+        Seen::Fields {
+            page: Url::parse("https://sso.test/callback").unwrap(),
+            username: false,
+            password: false,
+            asks: false,
+        },
+        start + Duration::from_secs(1),
+    );
+    let [Step::LookUp {
+        ticket: late_ticket,
+        ..
+    }] = late_steps.as_slice()
+    else {
+        panic!("expected save lookup: {late_steps:?}");
+    };
+    let late_ask = late_popup.looked(
+        *late_ticket,
+        Looked {
+            accounts: Ok(Reply::Ready(vec![])),
+            saves_allowed: true,
+        },
+        &provider,
+        start + Duration::from_secs(2),
+    );
+    assert!(matches!(late_ask.as_slice(), [Step::AskSave(Some(_))]));
+    let late_handoff = late_popup
+        .script_closed(start + Duration::from_secs(3))
+        .expect("popup hands off unanswered save offer on script close");
+    assert_eq!(late_handoff.username, "bob");
+    assert_eq!(late_handoff.password.expose(), "late-pw");
+
     let steps = af.seen(
         Seen::Sent(login("https://never.test", "bob", "pw")),
         ask_time,

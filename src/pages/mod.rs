@@ -1,6 +1,7 @@
 pub use engine::Fetched;
 mod blocking;
 mod context;
+pub(crate) use context::PopupLogins;
 mod engine;
 mod errand;
 pub use blocking::BlockingView;
@@ -3656,6 +3657,10 @@ impl Pages {
 
     pub(crate) fn set_chrome(&self, chrome: &gtk::Widget) {
         *self.chrome.borrow_mut() = Some(chrome.downgrade());
+    }
+
+    pub(crate) fn set_popup_logins(&self, logins: Rc<PopupLogins>) {
+        self.context.set_popup_logins(logins);
     }
 
     #[cfg(feature = "gui-smoke")]

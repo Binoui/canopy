@@ -210,7 +210,14 @@ impl Autofill {
     pub fn script_closed(&mut self, now: Instant) -> Option<Login> {
         self.page = None;
         self.offer_lookup = None;
-        self.watch.script_closed(now)
+        self.watch
+            .script_closed(now)
+            .or_else(|| self.save_lookup.take().map(|(_, login)| login))
+            .or_else(|| {
+                self.asking
+                    .take()
+                    .and_then(|(_, login, until)| (now < until).then_some(login))
+            })
     }
 
     /// Begins a save-offer lookup for a login handed off from another surface (never auto-saves).
