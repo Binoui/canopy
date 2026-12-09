@@ -2,6 +2,7 @@ package dev.binoui.canopy
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.canopy_android.SyncAccount
@@ -9,6 +10,7 @@ import uniffi.canopy_android.SyncDevice
 import uniffi.canopy_android.SyncDeviceKind
 import uniffi.canopy_android.SyncNotice
 import uniffi.canopy_android.SyncPasswordReason
+import uniffi.canopy_android.SyncRequest
 import uniffi.canopy_android.SyncState
 import uniffi.canopy_android.SyncStatus
 
@@ -26,6 +28,53 @@ class SyncUiTest {
         usedBytes = 4096uL,
         quotaBytes = 10_485_760uL,
     )
+
+    private class FakeFlagSecureTarget(var secured: Boolean = false) : FlagSecureTarget {
+        var addCalls = 0
+        var clearCalls = 0
+
+        override fun hasFlagSecure(): Boolean = secured
+
+        override fun addFlagSecure() {
+            addCalls++
+            secured = true
+        }
+
+        override fun clearFlagSecure() {
+            clearCalls++
+            secured = false
+        }
+    }
+
+    private class FakeSyncClipboardPlatform : SecretClipboardPlatform {
+        var label: String? = null
+        var text: String? = null
+        var owner: String? = null
+        var clearCalls = 0
+        var lastDelayMs: Long? = null
+        var pendingAction: (() -> Unit)? = null
+
+        override fun setSensitiveText(label: String, text: String, ownerToken: String) {
+            this.label = label
+            this.text = text
+            this.owner = ownerToken
+        }
+
+        override fun currentOwnerToken(): String? = owner
+
+        override fun clear() {
+            clearCalls++
+            label = null
+            text = null
+            owner = null
+        }
+
+        override fun schedule(delayMs: Long, action: () -> Unit): () -> Unit {
+            lastDelayMs = delayMs
+            pendingAction = action
+            return { pendingAction = null }
+        }
+    }
 
     @Test
     fun summaryLineReflectsEachSyncState() {
@@ -63,9 +112,33 @@ class SyncUiTest {
         assertFalse(signedOut.dismissible)
         assertTrue(signedOut.text.contains("local trees are kept"))
 
+        val passwordChanged = describeSyncNotice(SyncNotice.PasswordChanged)
+        assertTrue(passwordChanged.dismissible)
+        assertTrue(passwordChanged.text.contains("password changed"))
+
+        val secretKey = "ABCD-EFGH-JKLM-NPQR-STVW-XYZ0-1234-5678"
+        val recovery = describeSyncNotice(SyncNotice.RecoveryKey(secretKey))
+        assertTrue(recovery.dismissible)
+        assertTrue(recovery.text.contains("not be shown again"))
+        assertFalse(recovery.text.contains(secretKey))
+
         val conflict = describeSyncNotice(SyncNotice.MoveUndone("Padman", 1u))
         assertFalse(conflict.dismissible)
         assertTrue(conflict.text.contains("Padman"))
+    }
+
+    @Test
+    fun passwordReasonMessagesExplainPasswordChangedAndAccountReset() {
+        val changed = describePasswordReason(SyncPasswordReason.PASSWORD_CHANGED)
+        assertTrue(changed.contains("changed"))
+        assertTrue(changed.contains("recovery key"))
+
+        val reset = describePasswordReason(SyncPasswordReason.ACCOUNT_RESET)
+        assertTrue(reset.contains("reset"))
+        assertTrue(reset.contains("recovery key"))
+
+        val keyring = describePasswordReason(SyncPasswordReason.KEYRING_UNAVAILABLE)
+        assertTrue(keyring.contains("Keystore"))
     }
 
     @Test
@@ -79,5 +152,142 @@ class SyncUiTest {
         assertEquals("5m ago", formatRelativeTime(now - 5 * 60_000L, now))
         assertEquals("2h ago", formatRelativeTime(now - 2 * 3_600_000L, now))
         assertEquals("3d ago", formatRelativeTime(now - 3 * 86_400_000L, now))
+    }
+
+    @Test
+    fun validatesRenameDeviceChangePasswordAndMakeRecoveryKeyForms() {
+        assertTrue(validateRenameDevice("   ") is SyncFormValidation.Invalid)
+        assertEquals(
+            SyncFormValidation.Valid(SyncRequest.RenameDevice("Work Pixel")),
+            validateRenameDevice("  Work Pixel  "),
+        )
+
+        assertTrue(validateChangePassword("", "next", "next") is SyncFormValidation.Invalid)
+        assertTrue(validateChangePassword("old", "", "") is SyncFormValidation.Invalid)
+        val mismatch = validateChangePassword("old", "next-1", "next-2")
+        assertTrue(mismatch is SyncFormValidation.Invalid)
+        assertTrue((mismatch as SyncFormValidation.Invalid).message.contains("do not match"))
+        assertEquals(
+            SyncFormValidation.Valid(SyncRequest.ChangePassword(current = "old", newPassword = "next")),
+            validateChangePassword("old", "next", "next"),
+        )
+
+        assertTrue(validateMakeRecoveryKey("") is SyncFormValidation.Invalid)
+        assertEquals(
+            SyncFormValidation.Valid(SyncRequest.MakeRecoveryKey(password = "secret")),
+            validateMakeRecoveryKey("secret"),
+        )
+    }
+
+    @Test
+    fun validatesRecoverAndResetAccountForms() {
+        assertTrue(validateRecover("", "a@b.c", "KEY", "pw", "pw") is SyncFormValidation.Invalid)
+        assertTrue(validateRecover("https://s", " ", "KEY", "pw", "pw") is SyncFormValidation.Invalid)
+        assertTrue(validateRecover("https://s", "a@b.c", "  ", "pw", "pw") is SyncFormValidation.Invalid)
+        assertTrue(validateRecover("https://s", "a@b.c", "KEY", "", "") is SyncFormValidation.Invalid)
+        assertTrue(validateRecover("https://s", "a@b.c", "KEY", "pw1", "pw2") is SyncFormValidation.Invalid)
+        assertEquals(
+            SyncFormValidation.Valid(
+                SyncRequest.Recover(
+                    server = "https://sync.canopy.test",
+                    email = "alice@canopy.test",
+                    recoveryKey = "ABCD-EFGH",
+                    newPassword = "new-password",
+                ),
+            ),
+            validateRecover(
+                server = " https://sync.canopy.test ",
+                email = " alice@canopy.test ",
+                recoveryKey = " ABCD-EFGH ",
+                newPassword = "new-password",
+                confirm = "new-password",
+            ),
+        )
+
+        assertTrue(validateResetAccount("https://s", "a@b.c", " ", "pw", "pw") is SyncFormValidation.Invalid)
+        assertTrue(validateResetAccount("https://s", "a@b.c", "CODE", "pw1", "pw2") is SyncFormValidation.Invalid)
+        assertEquals(
+            SyncFormValidation.Valid(
+                SyncRequest.ResetAccount(
+                    server = "https://sync.canopy.test",
+                    email = "alice@canopy.test",
+                    code = "ADMIN-CODE",
+                    newPassword = "fresh-password",
+                ),
+            ),
+            validateResetAccount(
+                server = " https://sync.canopy.test ",
+                email = " alice@canopy.test ",
+                code = " ADMIN-CODE ",
+                newPassword = "fresh-password",
+                confirm = "fresh-password",
+            ),
+        )
+    }
+
+    @Test
+    fun flagSecureActivatesOnlyWhileRecoveryKeyNoticeIsVisibleAndRestoresCleanly() {
+        val withKey = SyncStatus(
+            state = SyncState.UpToDate(1L),
+            account = sampleAccount.copy(hasRecoveryKey = true),
+            notice = SyncNotice.RecoveryKey("ABCD-EFGH-JKLM-NPQR-STVW-XYZ0-1234-5678"),
+        )
+        val dismissed = withKey.copy(notice = null)
+        val passwordNotice = withKey.copy(notice = SyncNotice.PasswordChanged)
+
+        assertTrue(syncWindowNeedsFlagSecure(withKey))
+        assertFalse(syncWindowNeedsFlagSecure(dismissed))
+        assertFalse(syncWindowNeedsFlagSecure(passwordNotice))
+
+        val sheetWindow = FakeFlagSecureTarget(secured = false)
+        val activityWindow = FakeFlagSecureTarget(secured = false)
+        val alreadySecuredWindow = FakeFlagSecureTarget(secured = true)
+
+        val release = acquireFlagSecure(listOf(sheetWindow, activityWindow, alreadySecuredWindow))
+
+        assertTrue(sheetWindow.secured)
+        assertTrue(activityWindow.secured)
+        assertTrue(alreadySecuredWindow.secured)
+        assertEquals(1, sheetWindow.addCalls)
+        assertEquals(1, activityWindow.addCalls)
+        assertEquals(0, alreadySecuredWindow.addCalls)
+
+        release()
+
+        assertFalse(sheetWindow.secured)
+        assertFalse(activityWindow.secured)
+        assertTrue(alreadySecuredWindow.secured)
+        assertEquals(1, sheetWindow.clearCalls)
+        assertEquals(1, activityWindow.clearCalls)
+        assertEquals(0, alreadySecuredWindow.clearCalls)
+    }
+
+    @Test
+    fun recoveryKeyCopiesThroughSecretClipboardWithAutoClear() {
+        val platform = FakeSyncClipboardPlatform()
+        var foreground = true
+        val clipboard = SecretClipboard(
+            platform = platform,
+            isForeground = { foreground },
+            nextToken = { "recovery-tok-1" },
+        )
+        val notice = SyncNotice.RecoveryKey("ABCD-EFGH-JKLM-NPQR-STVW-XYZ0-1234-5678")
+
+        clipboard.copy(notice.key)
+
+        assertEquals(SecretClipboard.CLIP_LABEL, platform.label)
+        assertEquals(notice.key, platform.text)
+        assertEquals("recovery-tok-1", platform.owner)
+        assertEquals(SecretClipboard.DEFAULT_CLEAR_DELAY_MS, platform.lastDelayMs)
+
+        foreground = false
+        platform.pendingAction?.invoke()
+        assertEquals(0, platform.clearCalls)
+        assertEquals(notice.key, platform.text)
+
+        foreground = true
+        clipboard.onForeground()
+        assertEquals(1, platform.clearCalls)
+        assertNull(platform.text)
     }
 }

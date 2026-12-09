@@ -217,7 +217,7 @@ internal fun CanopyScreen(
     var libraryFromStart by rememberSaveable { mutableStateOf(false) }
     var syncServer by rememberSaveable { mutableStateOf("") }
     var syncEmail by rememberSaveable { mutableStateOf("") }
-    var syncSignUpMode by rememberSaveable { mutableStateOf(false) }
+    var syncAuthMode by rememberSaveable { mutableStateOf(SyncAuthMode.SignIn) }
     var selection by remember { mutableStateOf<IslandSelection?>(null) }
     var openingPage by remember { mutableStateOf<OpeningPage?>(null) }
     var islandPan by remember { mutableStateOf(0f) }
@@ -1044,13 +1044,14 @@ internal fun CanopyScreen(
                         status = syncStatus,
                         server = syncServer,
                         email = syncEmail,
-                        signUpMode = syncSignUpMode,
+                        authMode = syncAuthMode,
                         onServerChange = { syncServer = it },
                         onEmailChange = { syncEmail = it },
-                        onModeChange = { syncSignUpMode = it },
+                        onModeChange = { syncAuthMode = it },
                         onBack = { sheet = ChromeSheet.Settings },
                         dismiss = dismiss,
                         onRequest = browser::sync,
+                        onCopySecret = browser.passwords::copySecret,
                     )
                     null -> Unit
                 }

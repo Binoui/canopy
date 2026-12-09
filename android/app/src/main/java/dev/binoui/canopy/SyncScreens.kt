@@ -20,7 +20,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -37,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,12 +51,14 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import uniffi.canopy_android.ElsewhereGroup
 import uniffi.canopy_android.ElsewhereTree
 import uniffi.canopy_android.PageId
@@ -102,6 +107,124 @@ internal fun syncSummaryLine(status: SyncStatus): String {
     }
 }
 
+internal enum class SyncAuthMode {
+    SignIn,
+    SignUp,
+    Recover,
+    ResetAccount,
+}
+
+internal sealed interface SyncDialog {
+    data class RenameDevice(val currentName: String) : SyncDialog
+    data class RemoveDevice(val device: SyncDevice) : SyncDialog
+    data object ChangePassword : SyncDialog
+    data object MakeRecoveryKey : SyncDialog
+}
+
+internal sealed interface SyncFormValidation<out T> {
+    data class Valid<T>(val request: T) : SyncFormValidation<T>
+    data class Invalid(val message: String) : SyncFormValidation<Nothing>
+}
+
+internal fun syncWindowNeedsFlagSecure(status: SyncStatus): Boolean =
+    status.notice is SyncNotice.RecoveryKey
+
+internal fun describePasswordReason(reason: SyncPasswordReason): String = when (reason) {
+    SyncPasswordReason.ACCOUNT_RESET ->
+        "This sync account was reset. Enter the new password to resume sync, or recover with a recovery key."
+    SyncPasswordReason.KEYRING_UNAVAILABLE ->
+        "Android Keystore is unavailable. Enter your password to unlock sync."
+    SyncPasswordReason.PASSWORD_CHANGED ->
+        "Your sync password was changed on another device. Enter the new password to unlock sync, or recover with a recovery key."
+    SyncPasswordReason.COPIED_PROFILE ->
+        "Enter your password to unlock sync."
+}
+
+internal fun validateRenameDevice(name: String): SyncFormValidation<SyncRequest.RenameDevice> {
+    val trimmed = name.trim()
+    if (trimmed.isEmpty()) {
+        return SyncFormValidation.Invalid("Enter a device name.")
+    }
+    return SyncFormValidation.Valid(SyncRequest.RenameDevice(trimmed))
+}
+
+internal fun validateChangePassword(
+    current: String,
+    newPassword: String,
+    confirm: String,
+): SyncFormValidation<SyncRequest.ChangePassword> = when {
+    current.isEmpty() -> SyncFormValidation.Invalid("Enter your current password.")
+    newPassword.isEmpty() -> SyncFormValidation.Invalid("Enter a new password.")
+    newPassword != confirm -> SyncFormValidation.Invalid("New passwords do not match.")
+    else -> SyncFormValidation.Valid(
+        SyncRequest.ChangePassword(
+            current = current,
+            newPassword = newPassword,
+        ),
+    )
+}
+
+internal fun validateMakeRecoveryKey(password: String): SyncFormValidation<SyncRequest.MakeRecoveryKey> =
+    if (password.isEmpty()) {
+        SyncFormValidation.Invalid("Enter your current password.")
+    } else {
+        SyncFormValidation.Valid(SyncRequest.MakeRecoveryKey(password = password))
+    }
+
+internal fun validateRecover(
+    server: String,
+    email: String,
+    recoveryKey: String,
+    newPassword: String,
+    confirm: String,
+): SyncFormValidation<SyncRequest.Recover> {
+    val trimmedServer = server.trim()
+    val trimmedEmail = email.trim()
+    val trimmedKey = recoveryKey.trim()
+    return when {
+        trimmedServer.isEmpty() -> SyncFormValidation.Invalid("Enter a server URL.")
+        trimmedEmail.isEmpty() -> SyncFormValidation.Invalid("Enter an email address.")
+        trimmedKey.isEmpty() -> SyncFormValidation.Invalid("Enter your recovery key.")
+        newPassword.isEmpty() -> SyncFormValidation.Invalid("Enter a new password.")
+        newPassword != confirm -> SyncFormValidation.Invalid("New passwords do not match.")
+        else -> SyncFormValidation.Valid(
+            SyncRequest.Recover(
+                server = trimmedServer,
+                email = trimmedEmail,
+                recoveryKey = trimmedKey,
+                newPassword = newPassword,
+            ),
+        )
+    }
+}
+
+internal fun validateResetAccount(
+    server: String,
+    email: String,
+    code: String,
+    newPassword: String,
+    confirm: String,
+): SyncFormValidation<SyncRequest.ResetAccount> {
+    val trimmedServer = server.trim()
+    val trimmedEmail = email.trim()
+    val trimmedCode = code.trim()
+    return when {
+        trimmedServer.isEmpty() -> SyncFormValidation.Invalid("Enter a server URL.")
+        trimmedEmail.isEmpty() -> SyncFormValidation.Invalid("Enter an email address.")
+        trimmedCode.isEmpty() -> SyncFormValidation.Invalid("Enter the reset code.")
+        newPassword.isEmpty() -> SyncFormValidation.Invalid("Enter a new password.")
+        newPassword != confirm -> SyncFormValidation.Invalid("New passwords do not match.")
+        else -> SyncFormValidation.Valid(
+            SyncRequest.ResetAccount(
+                server = trimmedServer,
+                email = trimmedEmail,
+                code = trimmedCode,
+                newPassword = newPassword,
+            ),
+        )
+    }
+}
+
 internal data class SyncNoticeDisplay(
     val text: String,
     val dismissible: Boolean,
@@ -126,11 +249,11 @@ internal fun describeSyncNotice(notice: SyncNotice): SyncNoticeDisplay = when (n
     )
     SyncNotice.PasswordChanged -> SyncNoticeDisplay(
         text = "Sync password changed.",
-        dismissible = false,
+        dismissible = true,
     )
-    SyncNotice.RecoveryKey -> SyncNoticeDisplay(
-        text = "Recovery key created.",
-        dismissible = false,
+    is SyncNotice.RecoveryKey -> SyncNoticeDisplay(
+        text = "Save your recovery key now. It will not be shown again.",
+        dismissible = true,
     )
     is SyncNotice.ClockSkew -> SyncNoticeDisplay(
         text = "${notice.deviceName}’s clock is ahead of this device.",
@@ -173,18 +296,26 @@ internal fun SyncSheet(
     status: SyncStatus,
     server: String,
     email: String,
-    signUpMode: Boolean,
+    authMode: SyncAuthMode,
     onServerChange: (String) -> Unit,
     onEmailChange: (String) -> Unit,
-    onModeChange: (Boolean) -> Unit,
+    onModeChange: (SyncAuthMode) -> Unit,
     onBack: () -> Unit,
     dismiss: () -> Unit,
     onRequest: (SyncRequest) -> Unit,
+    onCopySecret: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
     var invite by remember { mutableStateOf("") }
+    var recoveryKey by remember { mutableStateOf("") }
+    var resetCode by remember { mutableStateOf("") }
+    var formError by remember { mutableStateOf<String?>(null) }
+    var activeDialog by remember { mutableStateOf<SyncDialog?>(null) }
+    var recoverFromUnlock by remember { mutableStateOf(false) }
+
     val state = status.state
     val account = status.account
     val signedInAccount = account?.takeIf {
@@ -192,8 +323,24 @@ internal fun SyncSheet(
             state !is SyncState.Removed &&
             state !is SyncState.NeedsPassword
     }
+    val working = state is SyncState.Working
+
+    LaunchedEffect(signedInAccount != null) {
+        if (signedInAccount != null) {
+            recoverFromUnlock = false
+            formError = null
+        } else {
+            activeDialog = null
+        }
+    }
+
+    LaunchedEffect(authMode) {
+        formError = null
+    }
 
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheetState) {
+        ScopedFlagSecure(active = syncWindowNeedsFlagSecure(status))
+
         Column(
             Modifier
                 .fillMaxWidth()
@@ -223,29 +370,38 @@ internal fun SyncSheet(
             }
 
             status.notice?.let { notice ->
-                val display = describeSyncNotice(notice)
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = colors.primaryContainer,
-                    contentColor = colors.onPrimaryContainer,
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            display.text,
-                            Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        if (display.dismissible) {
-                            TextButton(
-                                onClick = { onRequest(SyncRequest.DismissNotice) },
-                                modifier = Modifier.heightIn(min = 48.dp),
+                when (notice) {
+                    is SyncNotice.RecoveryKey -> RecoveryKeyNoticeCard(
+                        recoveryKey = notice.key,
+                        onCopy = { onCopySecret(notice.key) },
+                        onDismiss = { onRequest(SyncRequest.DismissNotice) },
+                    )
+                    else -> {
+                        val display = describeSyncNotice(notice)
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = colors.primaryContainer,
+                            contentColor = colors.onPrimaryContainer,
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("Dismiss")
+                                Text(
+                                    display.text,
+                                    Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                if (display.dismissible) {
+                                    TextButton(
+                                        onClick = { onRequest(SyncRequest.DismissNotice) },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Text("Dismiss")
+                                    }
+                                }
                             }
                         }
                     }
@@ -291,6 +447,11 @@ internal fun SyncSheet(
                                     )
                                 }
                             }
+                            Text(
+                                if (signedInAccount.hasRecoveryKey) "Recovery key set" else "No recovery key set",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (signedInAccount.hasRecoveryKey) colors.primary else colors.onSurfaceVariant,
+                            )
                         }
                     }
 
@@ -304,16 +465,47 @@ internal fun SyncSheet(
                     ) {
                         OutlinedButton(
                             onClick = { onRequest(SyncRequest.SyncNow) },
-                            enabled = state !is SyncState.Working,
+                            enabled = !working,
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         ) {
                             Text("Sync now")
                         }
                         OutlinedButton(
                             onClick = { onRequest(SyncRequest.SignOut) },
+                            enabled = !working,
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         ) {
                             Text("Sign out")
+                        }
+                    }
+
+                    HorizontalDivider(Modifier.padding(vertical = 2.dp))
+                    Text(
+                        "Account security",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { activeDialog = SyncDialog.ChangePassword },
+                            enabled = !working,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) {
+                            Text("Change password")
+                        }
+                        OutlinedButton(
+                            onClick = { activeDialog = SyncDialog.MakeRecoveryKey },
+                            enabled = !working,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                if (signedInAccount.hasRecoveryKey) {
+                                    "Regenerate recovery key"
+                                } else {
+                                    "Create recovery key"
+                                },
+                            )
                         }
                     }
 
@@ -327,31 +519,40 @@ internal fun SyncSheet(
                     val activeDevices = signedInAccount.devices.filter { !it.retired }
                     val retiredDevices = signedInAccount.devices.filter { it.retired }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        activeDevices.forEach { device -> SyncDeviceRow(device) }
-                        retiredDevices.forEach { device -> SyncDeviceRow(device) }
+                        activeDevices.forEach { device ->
+                            SyncDeviceRow(
+                                device = device,
+                                enabled = !working,
+                                onRename = if (device.current) {
+                                    { activeDialog = SyncDialog.RenameDevice(device.name) }
+                                } else null,
+                                onRemove = if (!device.current) {
+                                    { activeDialog = SyncDialog.RemoveDevice(device) }
+                                } else null,
+                            )
+                        }
+                        retiredDevices.forEach { device ->
+                            SyncDeviceRow(
+                                device = device,
+                                enabled = false,
+                                onRename = null,
+                                onRemove = null,
+                            )
+                        }
                     }
                 }
 
                 state is SyncState.NeedsPassword &&
                     account != null &&
-                    state.reason != SyncPasswordReason.COPIED_PROFILE -> {
-                    val reasonText = when (state.reason) {
-                        SyncPasswordReason.ACCOUNT_RESET ->
-                            "The account was reset. Enter the new password to resume sync."
-                        SyncPasswordReason.KEYRING_UNAVAILABLE ->
-                            "Android Keystore is unavailable. Enter your password to unlock sync."
-                        SyncPasswordReason.PASSWORD_CHANGED ->
-                            "Your sync password changed. Enter your new password to unlock sync."
-                        SyncPasswordReason.COPIED_PROFILE ->
-                            "Enter your password to unlock sync."
-                    }
+                    state.reason != SyncPasswordReason.COPIED_PROFILE &&
+                    !recoverFromUnlock -> {
                     Text(
                         "${account.email} · ${account.host}",
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                     Text(
-                        reasonText,
+                        describePasswordReason(state.reason),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp),
@@ -370,6 +571,7 @@ internal fun SyncSheet(
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
                             keyboardType = KeyboardType.Password,
                             imeAction = ImeAction.Done,
                         ),
@@ -394,10 +596,36 @@ internal fun SyncSheet(
                             Text("Sign out")
                         }
                     }
+                    TextButton(
+                        onClick = {
+                            onServerChange(account.server)
+                            onEmailChange(account.email)
+                            onModeChange(SyncAuthMode.Recover)
+                            password = ""
+                            confirmPassword = ""
+                            recoveryKey = ""
+                            formError = null
+                            recoverFromUnlock = true
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) {
+                        Text("Recover with recovery key")
+                    }
                 }
 
                 else -> {
-                    if (state is SyncState.NeedsPassword && state.reason == SyncPasswordReason.COPIED_PROFILE) {
+                    if (recoverFromUnlock && state is SyncState.NeedsPassword && account != null) {
+                        TextButton(
+                            onClick = {
+                                recoverFromUnlock = false
+                                formError = null
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp),
+                        ) {
+                            Text("← Back to unlock")
+                        }
+                    } else if (state is SyncState.NeedsPassword && state.reason == SyncPasswordReason.COPIED_PROFILE) {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             color = colors.primaryContainer,
@@ -414,7 +642,7 @@ internal fun SyncSheet(
                         SyncErrorBanner("This device was removed from sync. Your local trees are kept.")
                     } else if (state is SyncState.Failed && state.message.isNotBlank()) {
                         SyncErrorBanner(state.message)
-                    } else if (state is SyncState.Working) {
+                    } else if (working) {
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -425,62 +653,136 @@ internal fun SyncSheet(
                         }
                     }
 
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        SegmentedButton(
-                            selected = !signUpMode,
-                            onClick = { onModeChange(false) },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                            label = { Text("Sign in", maxLines = 1, softWrap = false) },
+                    if (authMode != SyncAuthMode.ResetAccount && !recoverFromUnlock) {
+                        val tabs = listOf(
+                            SyncAuthMode.SignIn to "Sign in",
+                            SyncAuthMode.SignUp to "Sign up",
+                            SyncAuthMode.Recover to "Recover",
                         )
-                        SegmentedButton(
-                            selected = signUpMode,
-                            onClick = { onModeChange(true) },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                            label = { Text("Sign up", maxLines = 1, softWrap = false) },
-                        )
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            tabs.forEachIndexed { index, (mode, label) ->
+                                SegmentedButton(
+                                    selected = authMode == mode,
+                                    onClick = { onModeChange(mode) },
+                                    shape = SegmentedButtonDefaults.itemShape(index = index, count = tabs.size),
+                                    label = { Text(label, maxLines = 1, softWrap = false) },
+                                )
+                            }
+                        }
+                    } else if (authMode == SyncAuthMode.ResetAccount) {
+                        TextButton(
+                            onClick = { onModeChange(SyncAuthMode.Recover) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp),
+                        ) {
+                            Text("← Back to recovery")
+                        }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = colors.errorContainer,
+                            contentColor = colors.onErrorContainer,
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Text(
+                                "Account reset erases synced server data and starts fresh with a new password. Use an administrator reset code.",
+                                Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                     }
 
-                    val canSubmit = server.isNotBlank() &&
-                        email.isNotBlank() &&
-                        password.isNotEmpty() &&
-                        state !is SyncState.Working
                     val submitAuth = {
-                        if (canSubmit) {
-                            val trimmedServer = server.trim()
-                            val trimmedEmail = email.trim()
-                            val trimmedInvite = invite.trim().ifEmpty { null }
-                            val secret = password
-                            password = ""
-                            invite = ""
-                            if (signUpMode) {
-                                onRequest(
-                                    SyncRequest.SignUp(
-                                        server = trimmedServer,
-                                        email = trimmedEmail,
-                                        password = secret,
-                                        invite = trimmedInvite,
-                                    ),
-                                )
-                            } else {
-                                onRequest(
-                                    SyncRequest.SignIn(
-                                        server = trimmedServer,
-                                        email = trimmedEmail,
-                                        password = secret,
-                                    ),
-                                )
+                        when (authMode) {
+                            SyncAuthMode.SignIn -> {
+                                if (server.isNotBlank() && email.isNotBlank() && password.isNotEmpty() && !working) {
+                                    val secret = password
+                                    password = ""
+                                    formError = null
+                                    onRequest(
+                                        SyncRequest.SignIn(
+                                            server = server.trim(),
+                                            email = email.trim(),
+                                            password = secret,
+                                        ),
+                                    )
+                                }
+                            }
+                            SyncAuthMode.SignUp -> {
+                                if (server.isNotBlank() && email.isNotBlank() && password.isNotEmpty() && !working) {
+                                    val secret = password
+                                    val trimmedInvite = invite.trim().ifEmpty { null }
+                                    password = ""
+                                    invite = ""
+                                    formError = null
+                                    onRequest(
+                                        SyncRequest.SignUp(
+                                            server = server.trim(),
+                                            email = email.trim(),
+                                            password = secret,
+                                            invite = trimmedInvite,
+                                        ),
+                                    )
+                                }
+                            }
+                            SyncAuthMode.Recover -> {
+                                if (!working) {
+                                    when (
+                                        val result = validateRecover(
+                                            server = server,
+                                            email = email,
+                                            recoveryKey = recoveryKey,
+                                            newPassword = password,
+                                            confirm = confirmPassword,
+                                        )
+                                    ) {
+                                        is SyncFormValidation.Invalid -> formError = result.message
+                                        is SyncFormValidation.Valid -> {
+                                            password = ""
+                                            confirmPassword = ""
+                                            recoveryKey = ""
+                                            formError = null
+                                            onRequest(result.request)
+                                        }
+                                    }
+                                }
+                            }
+                            SyncAuthMode.ResetAccount -> {
+                                if (!working) {
+                                    when (
+                                        val result = validateResetAccount(
+                                            server = server,
+                                            email = email,
+                                            code = resetCode,
+                                            newPassword = password,
+                                            confirm = confirmPassword,
+                                        )
+                                    ) {
+                                        is SyncFormValidation.Invalid -> formError = result.message
+                                        is SyncFormValidation.Valid -> {
+                                            password = ""
+                                            confirmPassword = ""
+                                            resetCode = ""
+                                            formError = null
+                                            onRequest(result.request)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
                     OutlinedTextField(
                         value = server,
-                        onValueChange = onServerChange,
+                        onValueChange = {
+                            onServerChange(it)
+                            formError = null
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("Server URL") },
                         placeholder = { Text("https://…") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
                             keyboardType = KeyboardType.Uri,
                             imeAction = ImeAction.Next,
                         ),
@@ -488,53 +790,500 @@ internal fun SyncSheet(
                     )
                     OutlinedTextField(
                         value = email,
-                        onValueChange = onEmailChange,
+                        onValueChange = {
+                            onEmailChange(it)
+                            formError = null
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("Email") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
                             keyboardType = KeyboardType.Email,
                             imeAction = ImeAction.Next,
                         ),
                         shape = RoundedCornerShape(14.dp),
                     )
+
+                    if (authMode == SyncAuthMode.Recover) {
+                        OutlinedTextField(
+                            value = recoveryKey,
+                            onValueChange = {
+                                recoveryKey = it
+                                formError = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Recovery key") },
+                            placeholder = { Text("XXXX-XXXX-…") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Next,
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                    } else if (authMode == SyncAuthMode.ResetAccount) {
+                        OutlinedTextField(
+                            value = resetCode,
+                            onValueChange = {
+                                resetCode = it
+                                formError = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Reset code") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Next,
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                    }
+
+                    val isNewPasswordFlow = authMode == SyncAuthMode.Recover || authMode == SyncAuthMode.ResetAccount
                     OutlinedTextField(
                         value = password,
-                        onValueChange = { password = it },
+                        onValueChange = {
+                            password = it
+                            formError = null
+                        },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Password") },
+                        label = { Text(if (isNewPasswordFlow) "New password" else "Password") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
                             keyboardType = KeyboardType.Password,
-                            imeAction = if (signUpMode) ImeAction.Next else ImeAction.Done,
+                            imeAction = if (authMode == SyncAuthMode.SignIn) ImeAction.Done else ImeAction.Next,
                         ),
                         keyboardActions = KeyboardActions(onDone = { submitAuth() }),
                         shape = RoundedCornerShape(14.dp),
                     )
-                    if (signUpMode) {
+
+                    if (isNewPasswordFlow) {
+                        OutlinedTextField(
+                            value = confirmPassword,
+                            onValueChange = {
+                                confirmPassword = it
+                                formError = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Confirm new password") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { submitAuth() }),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                    } else if (authMode == SyncAuthMode.SignUp) {
                         OutlinedTextField(
                             value = invite,
                             onValueChange = { invite = it },
                             modifier = Modifier.fillMaxWidth(),
                             label = { Text("Invite code (optional)") },
                             singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardOptions = KeyboardOptions(
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Done,
+                            ),
                             keyboardActions = KeyboardActions(onDone = { submitAuth() }),
                             shape = RoundedCornerShape(14.dp),
                         )
+                    }
+
+                    formError?.let { message ->
+                        SyncErrorBanner(message)
+                    }
+
+                    val canSubmit = !working && when (authMode) {
+                        SyncAuthMode.SignIn, SyncAuthMode.SignUp ->
+                            server.isNotBlank() && email.isNotBlank() && password.isNotEmpty()
+                        SyncAuthMode.Recover ->
+                            server.isNotBlank() && email.isNotBlank() && recoveryKey.isNotBlank() &&
+                                password.isNotEmpty() && confirmPassword.isNotEmpty()
+                        SyncAuthMode.ResetAccount ->
+                            server.isNotBlank() && email.isNotBlank() && resetCode.isNotBlank() &&
+                                password.isNotEmpty() && confirmPassword.isNotEmpty()
+                    }
+                    val submitLabel = when (authMode) {
+                        SyncAuthMode.SignIn -> "Sign in"
+                        SyncAuthMode.SignUp -> "Sign up"
+                        SyncAuthMode.Recover -> "Recover account"
+                        SyncAuthMode.ResetAccount -> "Reset account"
                     }
                     Button(
                         onClick = submitAuth,
                         enabled = canSubmit,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) {
-                        Text(if (signUpMode) "Sign up" else "Sign in")
+                        Text(submitLabel)
+                    }
+
+                    if (authMode == SyncAuthMode.Recover) {
+                        TextButton(
+                            onClick = { onModeChange(SyncAuthMode.ResetAccount) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) {
+                            Text("Reset account with admin code")
+                        }
                     }
                 }
             }
         }
     }
+
+    if (signedInAccount != null) {
+        when (val dialog = activeDialog) {
+            is SyncDialog.RenameDevice -> RenameDeviceDialog(
+                initialName = dialog.currentName,
+                onDismiss = { activeDialog = null },
+                onSubmit = { request ->
+                    activeDialog = null
+                    onRequest(request)
+                },
+            )
+            is SyncDialog.RemoveDevice -> RemoveDeviceDialog(
+                device = dialog.device,
+                onDismiss = { activeDialog = null },
+                onConfirm = {
+                    activeDialog = null
+                    onRequest(SyncRequest.RemoveDevice(dialog.device.id))
+                },
+            )
+            SyncDialog.ChangePassword -> ChangePasswordDialog(
+                onDismiss = { activeDialog = null },
+                onSubmit = { request ->
+                    activeDialog = null
+                    onRequest(request)
+                },
+            )
+            SyncDialog.MakeRecoveryKey -> MakeRecoveryKeyDialog(
+                hasExistingKey = signedInAccount.hasRecoveryKey,
+                onDismiss = { activeDialog = null },
+                onSubmit = { request ->
+                    activeDialog = null
+                    onRequest(request)
+                },
+            )
+            null -> Unit
+        }
+    }
+}
+
+@Composable
+private fun RecoveryKeyNoticeCard(
+    recoveryKey: String,
+    onCopy: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    var copied by remember(recoveryKey) { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(3_000L)
+            copied = false
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = colors.primaryContainer,
+        contentColor = colors.onPrimaryContainer,
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                "Save your recovery key",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                "Store this key somewhere safe. It will not be shown again after you dismiss it.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = colors.surface,
+                contentColor = colors.onSurface,
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text(
+                    recoveryKey,
+                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                )
+            }
+            if (copied) {
+                Text(
+                    "Copied to clipboard · clears in 30s",
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        onCopy()
+                        copied = true
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) {
+                    Text(if (copied) "Copied" else "Copy key")
+                }
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) {
+                    Text("I saved it")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenameDeviceDialog(
+    initialName: String,
+    onDismiss: () -> Unit,
+    onSubmit: (SyncRequest.RenameDevice) -> Unit,
+) {
+    var name by remember(initialName) { mutableStateOf(initialName) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val submit = {
+        when (val result = validateRenameDevice(name)) {
+            is SyncFormValidation.Invalid -> error = result.message
+            is SyncFormValidation.Valid -> onSubmit(result.request)
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rename device") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = {
+                        name = it
+                        error = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Device name") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                )
+                error?.let { message ->
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            Button(onClick = submit, enabled = name.isNotBlank()) { Text("Save") }
+        },
+    )
+}
+
+@Composable
+private fun RemoveDeviceDialog(
+    device: SyncDevice,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Remove ${device.name}?") },
+        text = {
+            Text("This device will be signed out of sync. Its local trees are kept.")
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.error,
+                    contentColor = colors.onError,
+                ),
+            ) {
+                Text("Remove")
+            }
+        },
+    )
+}
+
+@Composable
+private fun ChangePasswordDialog(
+    onDismiss: () -> Unit,
+    onSubmit: (SyncRequest.ChangePassword) -> Unit,
+) {
+    var current by remember { mutableStateOf("") }
+    var next by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val submit = {
+        when (val result = validateChangePassword(current, next, confirm)) {
+            is SyncFormValidation.Invalid -> error = result.message
+            is SyncFormValidation.Valid -> onSubmit(result.request)
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Change sync password") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = current,
+                    onValueChange = {
+                        current = it
+                        error = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Current password") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Next,
+                    ),
+                )
+                OutlinedTextField(
+                    value = next,
+                    onValueChange = {
+                        next = it
+                        error = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("New password") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Next,
+                    ),
+                )
+                OutlinedTextField(
+                    value = confirm,
+                    onValueChange = {
+                        confirm = it
+                        error = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Confirm new password") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                )
+                error?.let { message ->
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            Button(
+                onClick = submit,
+                enabled = current.isNotEmpty() && next.isNotEmpty() && confirm.isNotEmpty(),
+            ) {
+                Text("Change password")
+            }
+        },
+    )
+}
+
+@Composable
+private fun MakeRecoveryKeyDialog(
+    hasExistingKey: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: (SyncRequest.MakeRecoveryKey) -> Unit,
+) {
+    var password by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val submit = {
+        when (val result = validateMakeRecoveryKey(password)) {
+            is SyncFormValidation.Invalid -> error = result.message
+            is SyncFormValidation.Valid -> onSubmit(result.request)
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (hasExistingKey) "Regenerate recovery key" else "Create recovery key") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    if (hasExistingKey) {
+                        "This replaces your existing recovery key. Enter your current password to continue."
+                    } else {
+                        "A recovery key lets you reset your sync password if you forget it. Enter your current password to continue."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = {
+                        password = it
+                        error = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Current password") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                )
+                error?.let { message ->
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            Button(onClick = submit, enabled = password.isNotEmpty()) {
+                Text(if (hasExistingKey) "Regenerate" else "Create")
+            }
+        },
+    )
 }
 
 @Composable
@@ -555,7 +1304,12 @@ private fun SyncErrorBanner(message: String) {
 }
 
 @Composable
-private fun SyncDeviceRow(device: SyncDevice) {
+private fun SyncDeviceRow(
+    device: SyncDevice,
+    enabled: Boolean,
+    onRename: (() -> Unit)?,
+    onRemove: (() -> Unit)?,
+) {
     val colors = MaterialTheme.colorScheme
     val detail = buildList {
         when {
@@ -575,23 +1329,43 @@ private fun SyncDeviceRow(device: SyncDevice) {
         shape = RoundedCornerShape(12.dp),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                device.name,
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                detail,
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.onSurfaceVariant,
-                maxLines = 1,
-            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    device.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (onRename != null) {
+                TextButton(
+                    onClick = onRename,
+                    enabled = enabled,
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) {
+                    Text("Rename")
+                }
+            }
+            if (onRemove != null) {
+                TextButton(
+                    onClick = onRemove,
+                    enabled = enabled,
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) {
+                    Text("Remove", color = colors.error)
+                }
+            }
         }
     }
 }
