@@ -889,7 +889,7 @@ impl HtmlChrome {
         let script = zeroize::Zeroizing::new(format!(
             "canopy.passwordsRevealed({}, {})",
             id.value(),
-            &*encoded
+            *encoded
         ));
         let _ = self.inner.view.evaluate_script(&script);
     }
