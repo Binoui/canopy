@@ -231,8 +231,8 @@ body[data-find] #search-pill :is(span, kbd) { display: none; }
 .sync-recovery-title { font-size: 12px; font-weight: 600; color: var(--green-ink); }
 .sync-recovery-warn { font-size: 11px; line-height: 1.4; color: var(--text); margin: 4px 0 8px; }
 .sync-recovery-code {
-  padding: 7px 8px; border-radius: 7px; background: var(--bg); border: 1px solid var(--border);
-  font: 600 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .03em;
+  padding: 8px 6px; border-radius: 7px; background: var(--bg); border: 1px solid var(--border);
+  font: 600 10.5px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0;
   color: var(--text); text-align: center; user-select: text; overflow-wrap: anywhere;
 }
 .sync-recovery-card .sync-actions { padding: 8px 0 0; }
