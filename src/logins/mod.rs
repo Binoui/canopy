@@ -1,5 +1,7 @@
 pub mod autofill;
 mod csv;
+#[cfg(feature = "sync")]
+pub(crate) mod exchange;
 mod rank;
 mod seal;
 mod store;
@@ -201,5 +203,27 @@ impl LoginProvider for Logins {
                 .map(|_| Reply::Ready(()))
                 .map_err(Into::into),
         );
+    }
+}
+
+impl LoginProvider for Arc<Logins> {
+    fn name(&self) -> String {
+        LoginProvider::name(&**self)
+    }
+
+    fn for_page(&self, page: &Url, done: Done<Vec<SavedLogin>>) {
+        LoginProvider::for_page(&**self, page, done);
+    }
+
+    fn password(&self, login: &SavedLogin) -> anyhow::Result<Secret> {
+        LoginProvider::password(&**self, login)
+    }
+
+    fn save(&self, login: Login, done: Done<()>) {
+        LoginProvider::save(&**self, login, done);
+    }
+
+    fn unlock(&self, done: Box<dyn FnOnce(anyhow::Result<bool>)>) {
+        LoginProvider::unlock(&**self, done);
     }
 }

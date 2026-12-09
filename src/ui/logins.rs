@@ -4,6 +4,7 @@
 use std::{
     path::Path,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -20,9 +21,42 @@ use crate::{
 
 const BITWARDEN: &str = "bitwarden";
 
+pub(super) fn open_vault(
+    data_dir: &Path,
+    #[cfg(feature = "sync")] sync_config: &crate::pages::SyncConfig,
+) -> Option<Arc<Logins>> {
+    #[cfg(all(feature = "sync", any(test, debug_assertions, feature = "gui-smoke")))]
+    let opened = match sync_config.secret_store {
+        crate::pages::SecretStoreKind::File => Logins::open_with(
+            data_dir,
+            Box::new(crate::secrets::FileSecret::new(
+                data_dir,
+                crate::secrets::Purpose::Logins,
+            )),
+        ),
+        crate::pages::SecretStoreKind::Keyring => Logins::open(data_dir),
+    };
+    #[cfg(not(all(feature = "sync", any(test, debug_assertions, feature = "gui-smoke"))))]
+    let opened = {
+        #[cfg(feature = "sync")]
+        let _ = sync_config;
+        Logins::open(data_dir)
+    };
+    match opened {
+        Ok(vault) => Some(Arc::new(vault)),
+        Err(error) => {
+            eprintln!("Canopy: saved logins are unavailable. {error}");
+            None
+        }
+    }
+}
+
 /// The provider the user chose: the helper named in the data folder, or the vault on this
 /// computer. A helper that cannot be found falls back to the vault, with the reason.
-pub(super) fn provider(data_dir: &Path) -> (Option<Rc<dyn LoginProvider>>, Option<String>) {
+pub(super) fn provider(
+    data_dir: &Path,
+    vault: Option<Arc<Logins>>,
+) -> (Option<Rc<dyn LoginProvider>>, Option<String>) {
     let mut problem = None;
     if let Some(name) = login_helper::configured(data_dir) {
         match LoginHelper::find(&name) {
@@ -34,22 +68,27 @@ pub(super) fn provider(data_dir: &Path) -> (Option<Rc<dyn LoginProvider>>, Optio
             }
         }
     }
-    // Opening the vault reads no secret; the keyring is only asked when a login is filled.
-    match Logins::open(data_dir) {
-        Ok(vault) => (Some(Rc::new(vault)), problem),
-        Err(error) => {
-            eprintln!("Canopy: saved logins are unavailable. {error}");
-            (None, problem)
-        }
-    }
+    (vault.map(|v| Rc::new(v) as Rc<dyn LoginProvider>), problem)
 }
 
 impl Ui {
+    pub fn vault(&self) -> Option<&Arc<Logins>> {
+        self.vault.as_ref()
+    }
+
     /// Reads saved logins from `provider` from now on.
     pub fn set_login_provider(&self, provider: Rc<dyn LoginProvider>) {
         *self.logins.borrow_mut() = Some(provider);
         self.offer_logins(None);
         self.show_password_settings();
+    }
+
+    #[cfg(feature = "sync")]
+    pub(super) fn synced_logins_changed(&self) {
+        let page = self.login_page.borrow().clone();
+        if page.is_some() {
+            self.offer_logins(page.as_ref());
+        }
     }
 
     pub(super) fn show_password_settings(&self) {

@@ -14,13 +14,14 @@ pub use crate::browser::ledger::{Applied, DeviceKind, StreamHold, SyncDeviceInfo
 use crate::browser::ledger::{Binding, Disconnect, OwnStream, VaultBinding};
 pub use crate::browser::DeviceId;
 use crate::browser::{Browser, TreeId};
+use crate::logins::{exchange::LoginsKey, Logins, LoginsError};
 use crate::secret::Secret;
-pub use zeroize::Zeroizing;
 #[cfg(any(test, debug_assertions, feature = "gui-smoke"))]
 pub use crate::secrets::FileSecret;
 #[cfg(feature = "desktop-profile")]
 pub use crate::secrets::KeyringSecret;
 pub use crate::secrets::{SecretError, SecretStore};
+pub use zeroize::Zeroizing;
 
 const SNAPSHOT_BATCH_THRESHOLD: usize = 256;
 const SNAPSHOT_MIN_BYTES: usize = 1024 * 1024;
@@ -142,6 +143,7 @@ pub enum Request {
 pub struct Pump {
     pub applied: Option<Applied>,
     pub status: Option<Status>,
+    pub logins_changed: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -285,6 +287,9 @@ struct PumpState {
     held: std::collections::HashMap<DeviceId, StreamHold>,
     paused: Vec<(DeviceId, String)>,
     apply_error: Option<String>,
+    logins_key: Option<LoginsKey>,
+    logins_due: bool,
+    logins_epoch_reset_due: bool,
 }
 
 impl Default for PumpState {
@@ -319,6 +324,9 @@ impl Default for PumpState {
             held: std::collections::HashMap::new(),
             paused: Vec::new(),
             apply_error: None,
+            logins_key: None,
+            logins_due: false,
+            logins_epoch_reset_due: false,
         }
     }
 }
@@ -359,11 +367,24 @@ impl Sync {
         let _ = self.to_worker.send(worker::Command::Poke);
     }
 
+    pub fn poker(&self) -> Waker {
+        let tx = std::sync::Mutex::new(self.to_worker.clone());
+        Arc::new(move || {
+            if let Ok(tx) = tx.lock() {
+                let _ = tx.send(worker::Command::Poke);
+            }
+        })
+    }
+
     pub fn status(&self) -> Status {
         self.state.borrow().last_status.clone().unwrap_or_default()
     }
 
     pub fn pump(&self, browser: &mut Browser) -> Pump {
+        self.pump_with(browser, None)
+    }
+
+    pub fn pump_with(&self, browser: &mut Browser, logins: Option<&Logins>) -> Pump {
         let pass = Pass::new();
         let mut st = self.state.borrow_mut();
         let installation = st.installation.clone();
@@ -374,6 +395,7 @@ impl Sync {
         let mut notice_override: Option<Notice> = None;
         let mut total_applied = Applied::default();
         let mut any_applied = false;
+        let mut logins_changed = false;
 
         while let Ok(event) = self.from_worker.try_recv() {
             match event {
@@ -474,6 +496,9 @@ impl Sync {
                     st.cursors_dirty = false;
                     st.held.clear();
                     st.paused.clear();
+                    st.logins_key = None;
+                    st.logins_due = false;
+                    st.logins_epoch_reset_due = false;
                     st.apply_error = browser
                         .ledger_unbind(&pass, why)
                         .and_then(|()| browser.ledger_revoke_pending(&pass))
@@ -539,6 +564,22 @@ impl Sync {
                 worker::Event::Flush => {
                     st.flushing = true;
                 }
+                worker::Event::LoginsKey(key) => match key {
+                    Some(new_key) => {
+                        let slot_changed = st.logins_key.as_ref().map(|k| (k.account(), k.epoch()))
+                            != Some((new_key.account(), new_key.epoch()));
+                        st.logins_key = Some(new_key);
+                        st.logins_due = true;
+                        if slot_changed {
+                            st.logins_epoch_reset_due = true;
+                        }
+                    }
+                    None => {
+                        st.logins_key = None;
+                        st.logins_due = false;
+                        st.logins_epoch_reset_due = false;
+                    }
+                },
                 worker::Event::Paused(paused) => {
                     st.paused = paused;
                 }
@@ -595,6 +636,9 @@ impl Sync {
                 Ok(applied) => {
                     st.apply_error = None;
                     st.held = applied.held.clone();
+                    if applied.sealed {
+                        st.logins_due = true;
+                    }
                     // The cut comes from rows merged in this apply: their sender is certain only
                     // when one device sent them all.
                     if !applied.cut.is_empty() && notice_override.is_none() {
@@ -708,6 +752,51 @@ impl Sync {
                             }
                         }
                     } else if !st.reenrolling {
+                        if !st.awaiting_own_check {
+                            if let Some(vault) = logins {
+                                if st.logins_key.is_some() && vault.take_changed() {
+                                    st.logins_due = true;
+                                }
+                                if st.logins_due {
+                                    let reconciled = st.logins_key.as_ref().map(|key| {
+                                        browser
+                                            .ledger_sealed(&pass)
+                                            .map(|rows| vault.reconcile(key, &rows))
+                                    });
+                                    match reconciled {
+                                        Some(Ok(Ok(exchange))) => {
+                                            let applied = browser
+                                                .ledger_put_sealed(&pass, &exchange.put)
+                                                .and_then(|()| {
+                                                    browser.ledger_forget_sealed(
+                                                        &pass,
+                                                        &exchange.forget,
+                                                    )
+                                                });
+                                            match applied {
+                                                Ok(()) => {
+                                                    st.logins_due = false;
+                                                    st.logins_epoch_reset_due = false;
+                                                    if !exchange.put.is_empty() {
+                                                        st.batch_ready = true;
+                                                    }
+                                                    if exchange.absorbed {
+                                                        logins_changed = true;
+                                                    }
+                                                }
+                                                Err(err) => st.apply_error = Some(err.to_string()),
+                                            }
+                                        }
+                                        Some(Ok(Err(
+                                            LoginsError::KeyringUnavailable | LoginsError::KeyLost,
+                                        )))
+                                        | Some(Ok(Err(_)))
+                                        | None => {}
+                                        Some(Err(err)) => st.apply_error = Some(err.to_string()),
+                                    }
+                                }
+                            }
+                        }
                         if !st.awaiting_own_check && st.in_flight.is_none() {
                             match browser.ledger_unacked(&pass) {
                                 Ok(unacked) if !unacked.is_empty() => {
@@ -720,7 +809,17 @@ impl Sync {
                                         || st.batches_since_snapshot >= SNAPSHOT_BATCH_THRESHOLD
                                         || st.bytes_since_snapshot
                                             >= st.last_snapshot_bytes.max(SNAPSHOT_MIN_BYTES);
-                                    if should_snapshot {
+                                    let defer_snapshot = should_snapshot
+                                        && st.logins_epoch_reset_due
+                                        && (logins.is_some()
+                                            || st.logins_key.as_ref().is_some_and(|key| {
+                                                let tag = key.tag();
+                                                let want = (tag.account_tag, tag.epoch);
+                                                browser.ledger_sealed(&pass).map_or(true, |rows| {
+                                                    rows.iter().any(|r| r.value.tag() != want)
+                                                })
+                                            }));
+                                    if should_snapshot && !defer_snapshot {
                                         match browser
                                             .ledger_take_snapshot(&pass, st.snapshot_all_rows)
                                         {
@@ -834,6 +933,7 @@ impl Sync {
         Pump {
             applied: any_applied.then_some(total_applied),
             status: status_out,
+            logins_changed,
         }
     }
 }
@@ -896,6 +996,7 @@ fn merge_applied(dst: &mut Applied, src: Applied) -> bool {
     dst.left_here.extend(src.left_here);
     dst.cut.extend(src.cut);
     dst.forest_changed |= src.forest_changed;
+    dst.sealed |= src.sealed;
     dst.held.extend(src.held);
     changed
 }

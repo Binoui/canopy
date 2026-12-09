@@ -38,6 +38,7 @@ const INFO_WRAP: &[u8] = b"canopy-sync/v1/wrap";
 const INFO_STREAMS: &[u8] = b"canopy-sync/v1/streams";
 const INFO_DIGEST: &[u8] = b"canopy-sync/v1/digest";
 const INFO_DEVICES: &[u8] = b"canopy-sync/v1/devices";
+const INFO_LOGINS: &[u8] = b"canopy-sync/v1/logins";
 const INFO_RECOVERY_AUTH: &[u8] = b"canopy-sync/v1/recovery-auth";
 const INFO_RECOVERY_WRAP: &[u8] = b"canopy-sync/v1/recovery-wrap";
 
@@ -503,6 +504,18 @@ impl AccountKey {
 
     pub(crate) fn device_key(&self) -> DeviceKey {
         DeviceKey(hkdf_expand_32(&*self.0, INFO_DEVICES))
+    }
+
+    pub(crate) fn logins_key(
+        &self,
+        account: AccountId,
+        epoch: u32,
+    ) -> crate::logins::exchange::LoginsKey {
+        crate::logins::exchange::LoginsKey::new(
+            *account.as_bytes(),
+            epoch,
+            hkdf_expand_32(&*self.0, INFO_LOGINS),
+        )
     }
 }
 
@@ -1076,13 +1089,26 @@ mod tests {
         assert_ne!(wrap.0.as_slice(), stretched.0.as_slice());
 
         let account_key = AccountKey::generate().unwrap();
+        let account = AccountId([0x11; 16]);
         let stream = account_key.stream_key();
         let dig = account_key.digest_key();
         let dev = account_key.device_key();
+        let logins = account_key.logins_key(account, 1);
         assert_ne!(stream.0.as_slice(), dig.0.as_slice());
         assert_ne!(stream.0.as_slice(), dev.0.as_slice());
         assert_ne!(dig.0.as_slice(), dev.0.as_slice());
         assert_ne!(stream.0.as_slice(), account_key.0.as_slice());
+        assert_ne!(logins.key_bytes(), stream.0.as_slice());
+        assert_ne!(logins.key_bytes(), dig.0.as_slice());
+        assert_ne!(logins.key_bytes(), dev.0.as_slice());
+        assert_ne!(logins.key_bytes(), account_key.0.as_slice());
+
+        let kat_account_key = AccountKey::from_bytes(&[0x42; 32]);
+        let kat_logins = kat_account_key.logins_key(AccountId([0x24; 16]), 3);
+        let expected_logins = hkdf_expand_32(&[0x42; 32], b"canopy-sync/v1/logins");
+        assert_eq!(kat_logins.key_bytes(), expected_logins.as_slice());
+        assert_eq!(kat_logins.epoch(), 3);
+        assert_eq!(kat_logins.account(), [0x24; 16]);
 
         let recovery = RecoverySecret::generate().unwrap();
         let (rec_auth, rec_wrap) = recovery.split();
