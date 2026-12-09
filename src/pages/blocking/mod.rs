@@ -10,11 +10,17 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use serde_json::{json, Value};
 use url::Url;
 
 use crate::{
     address::{web_url, WebOrigin},
+    blocking::{
+        lists::{
+            self as shared_lists, prune_orphan_sources, round_message, Manifest, Record, Source,
+            MAX_LIST_BYTES,
+        },
+        wanted, Settings, Site, Top, TopSite, LISTS_FOLDER, SETTINGS_FILE,
+    },
     browser::Document,
 };
 
@@ -23,11 +29,9 @@ use super::{
     engine::{Engine, EngineView, LoadEvent, RuleSet, RuleStore, ViewRules},
     PageEvent,
 };
-use lists::{Manifest, Record, Source};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const START_WAIT: Duration = Duration::from_secs(1);
-const MAX_LIST_BYTES: usize = 16 * 1024 * 1024;
 
 pub(super) struct Blocking {
     context: Weak<PageContext>,
@@ -42,42 +46,6 @@ pub(super) struct Blocking {
     compiled: RefCell<BTreeMap<String, Installed>>,
     pages: RefCell<Vec<Followed>>,
     daily: RefCell<Option<glib::SourceId>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Settings {
-    on: bool,
-    unblocked: BTreeSet<WebOrigin>,
-}
-
-impl Settings {
-    fn load(file: &Path) -> Self {
-        let value: Value = fs::read(file)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        let unblocked = value["unblocked"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|site| {
-                let raw = site.as_str()?;
-                let origin = WebOrigin::of(&web_url(raw).ok()?)?;
-                (origin.as_str() == raw).then_some(origin)
-            })
-            .collect();
-        Self {
-            on: value["on"].as_bool().unwrap_or(true),
-            unblocked,
-        }
-    }
-
-    fn save(&self, file: &Path) -> Result<()> {
-        let unblocked: Vec<_> = self.unblocked.iter().map(WebOrigin::as_str).collect();
-        let bytes = serde_json::to_vec(&json!({"on": self.on, "unblocked": unblocked}))?;
-        crate::atomic_file::write(file, bytes)
-            .context("Could not save content blocking preferences.")
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -122,58 +90,16 @@ struct Followed {
     holds: Vec<String>,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-enum Site {
-    Web(WebOrigin),
-    #[default]
-    Other,
-}
-
-impl Site {
-    fn of(url: Option<&Url>) -> Self {
-        url.and_then(WebOrigin::of).map_or(Self::Other, Self::Web)
-    }
-}
-
-#[derive(Default)]
-struct TopSite {
-    committed: Site,
-    loading: Option<Site>,
-}
-
-enum Top {
-    Loading(Site),
-    Committed(Site),
-    Ended,
-}
-
-impl TopSite {
-    fn report(&mut self, top: Top) {
-        match top {
-            Top::Loading(site) => self.loading = Some(site),
-            Top::Committed(site) => {
-                self.committed = site;
-                self.loading = None;
-            }
-            Top::Ended => self.loading = None,
-        }
-    }
-
-    fn effective(&self) -> &Site {
-        self.loading.as_ref().unwrap_or(&self.committed)
-    }
-}
-
 impl Blocking {
     pub(super) fn new(data_dir: &Path, context: Weak<PageContext>, engine: Rc<dyn Engine>) -> Self {
-        let settings_file = data_dir.join("content-blocking");
+        let settings_file = data_dir.join(SETTINGS_FILE);
         Self {
             context,
             engine,
-            folder: data_dir.join("blocklists"),
+            folder: data_dir.join(LISTS_FOLDER),
             settings: RefCell::new(Settings::load(&settings_file)),
             settings_file,
-            sources: lists::configured(),
+            sources: shared_lists::configured(),
             store: OnceCell::new(),
             activity: RefCell::new(Activity::Dormant),
             start_gate: RefCell::default(),
@@ -220,7 +146,7 @@ impl Blocking {
             }));
         }
         let weak = Rc::downgrade(self);
-        let sources_dir = self.folder.join("sources");
+        let folder = self.folder.clone();
         glib::MainContext::default().spawn_local(async move {
             let started = Instant::now();
             let mut loaded = BTreeMap::new();
@@ -259,17 +185,7 @@ impl Blocking {
                 }
             }
             let _ = gio::spawn_blocking(move || {
-                for entry in fs::read_dir(sources_dir).into_iter().flatten().flatten() {
-                    let path = entry.path();
-                    if path.extension().is_some_and(|ext| ext == "txt")
-                        && path
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .is_some_and(|id| !named.contains(id))
-                    {
-                        let _ = fs::remove_file(path);
-                    }
-                }
+                prune_orphan_sources(&folder, &named);
             })
             .await;
 
@@ -463,7 +379,7 @@ impl Blocking {
                             .get(&source.id)
                             .is_some_and(|installed| &installed.record == *record)
                     });
-                    lists::due(current, now)
+                    shared_lists::due(current, now)
                 })
                 .cloned()
                 .collect()
@@ -592,12 +508,6 @@ impl Drop for Blocking {
     }
 }
 
-fn wanted(settings: &Settings, available: bool, site: &Site) -> bool {
-    settings.on
-        && available
-        && !matches!(site, Site::Web(origin) if settings.unblocked.contains(origin))
-}
-
 fn refit_page(compiled: Option<&BTreeMap<String, Installed>>, page: &mut Followed) {
     let filters = compiled.into_iter().flat_map(BTreeMap::values);
     let wanted = filters.clone().map(|item| &item.record.identifier);
@@ -653,7 +563,7 @@ async fn refresh(
             .context("The window closed.")?
             .fetch_without_cookies(&url, MAX_LIST_BYTES);
         let answer = fetch.await.context("Could not fetch the list")?;
-        match lists::next_hop(&url, answer.status, answer.location.as_deref(), redirects)
+        match shared_lists::next_hop(&url, answer.status, answer.location.as_deref(), redirects)
             .context("Could not fetch the list")?
         {
             Some(next) => {
@@ -715,18 +625,6 @@ async fn refresh(
             total: started.elapsed(),
         },
     })
-}
-
-fn round_message(failures: &[String], has_filters: bool) -> String {
-    let status = if has_filters {
-        "Available lists stay in use."
-    } else {
-        "Pages load without blocking."
-    };
-    format!(
-        "Could not update blocklists. {status} {}",
-        failures.join(" · ")
-    )
 }
 
 fn peak_rss() -> String {
@@ -795,108 +693,5 @@ impl Drop for PauseMeter {
         if let Some(timer) = self.timer.take() {
             timer.remove();
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn settings_missing_or_unreadable_mean_on() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let file = dir.path().join("content-blocking");
-        assert!(Settings::load(&file).on);
-        fs::create_dir(&file)?;
-        assert!(Settings::load(&file).on);
-        fs::remove_dir(&file)?;
-        for text in ["false", "not JSON", r#"{"on":"invalid"}"#] {
-            fs::write(&file, text)?;
-            assert!(Settings::load(&file).on);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn settings_round_trip_and_failed_save() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let file = dir.path().join("content-blocking");
-        let origin = WebOrigin::of(&web_url("https://example.org:8080")?).unwrap();
-        let off = Settings {
-            on: false,
-            unblocked: BTreeSet::from([origin]),
-        };
-        off.save(&file)?;
-        assert_eq!(Settings::load(&file), off);
-        fs::create_dir(file.with_extension("tmp"))?;
-        assert!(Settings {
-            on: true,
-            unblocked: BTreeSet::new()
-        }
-        .save(&file)
-        .is_err());
-        assert_eq!(Settings::load(&file), off);
-        Ok(())
-    }
-
-    #[test]
-    fn settings_drop_non_canonical_sites() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let file = dir.path().join("content-blocking");
-        fs::write(
-            &file,
-            r#"{"on":true,"unblocked":["https://example.org","https://example.org:443","https://example.org/path","file:///tmp",7]}"#,
-        )?;
-        let settings = Settings::load(&file);
-        assert_eq!(settings.unblocked.len(), 1);
-        assert_eq!(
-            settings.unblocked.first().unwrap().as_str(),
-            "https://example.org"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn top_site_falls_back_to_the_committed_site() -> Result<()> {
-        let a = web_url("http://a.test/page")?;
-        let b = web_url("http://b.test/elsewhere")?;
-        let mut top = TopSite::default();
-        top.report(Top::Loading(Site::of(Some(&a))));
-        top.report(Top::Committed(Site::of(Some(&a))));
-        top.report(Top::Loading(Site::of(Some(&b))));
-        assert_eq!(top.effective(), &Site::of(Some(&b)));
-        top.report(Top::Ended);
-        assert_eq!(top.effective(), &Site::of(Some(&a)));
-        Ok(())
-    }
-
-    #[test]
-    fn only_an_exact_top_origin_is_excepted() -> Result<()> {
-        let excepted = web_url("https://example.org")?;
-        let mut settings = Settings {
-            on: true,
-            unblocked: BTreeSet::from([WebOrigin::of(&excepted).unwrap()]),
-        };
-        assert!(!wanted(&settings, true, &Site::of(Some(&excepted))));
-        for address in [
-            "http://example.org",
-            "https://www.example.org",
-            "https://example.org:8080",
-        ] {
-            assert!(wanted(&settings, true, &Site::of(Some(&web_url(address)?))));
-        }
-        assert!(!wanted(&settings, false, &Site::Other));
-        settings.on = false;
-        assert!(!wanted(&settings, true, &Site::Other));
-        Ok(())
-    }
-
-    #[test]
-    fn one_line_per_round() {
-        let errors = [
-            "easylist: HTTP 500".to_owned(),
-            "easyprivacy: HTTP 503".to_owned(),
-        ];
-        assert_eq!(round_message(&errors, true), "Could not update blocklists. Available lists stay in use. easylist: HTTP 500 · easyprivacy: HTTP 503");
     }
 }

@@ -13,8 +13,10 @@ pub mod session;
 pub mod suggest;
 pub mod views;
 
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "content-blocking"))]
 mod atomic_file;
+#[cfg(feature = "content-blocking")]
+pub mod blocking;
 #[cfg(feature = "desktop")]
 pub mod chrome;
 #[cfg(feature = "desktop")]

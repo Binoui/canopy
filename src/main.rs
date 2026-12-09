@@ -3,17 +3,12 @@ use std::{ffi::OsString, os::fd::AsRawFd, path::PathBuf};
 use anyhow::{bail, Context, Result};
 use canopy::{
     agent::{self, Call},
+    blocking::DEFAULT_BLOCKLISTS,
     instance::{self, Launch, Request},
     shortcuts::default_help_shortcuts,
 };
 use gtk::prelude::*;
 use url::Url;
-
-const DEFAULT_BLOCKLISTS: [&str; 3] = [
-    "https://easylist.to/easylist/easylist.txt",
-    "https://easylist.to/easylist/easyprivacy.txt",
-    "https://easylist-downloads.adblockplus.org/liste_fr.txt",
-];
 
 const HELP_INTRO: &str = "Canopy
 

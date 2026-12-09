@@ -14,7 +14,8 @@ default-members = ["."]
 
 [features]
 default = ["desktop"]
-desktop = ["desktop-profile", "sync", "dep:adblock", "dep:async-channel", "dep:gtk", "dep:gdk", "dep:glib", "dep:gio", "dep:webkit2gtk", "dep:wry", "dep:javascriptcore", "dep:soup3"]
+desktop = ["desktop-profile", "sync", "content-blocking", "dep:async-channel", "dep:gtk", "dep:gdk", "dep:glib", "dep:gio", "dep:webkit2gtk", "dep:wry", "dep:javascriptcore", "dep:soup3"]
+content-blocking = ["dep:adblock", "dep:sha2", "dep:rustls", "dep:ureq"]
 vault = ["dep:aes-gcm", "dep:sha2", "dep:zeroize"]
 desktop-profile = ["vault", "dep:aes", "dep:cbc", "dep:pbkdf2", "dep:sha1", "dep:secret-service"]
 sync = ["vault", "dep:argon2", "dep:canopy-sync-wire", "dep:chacha20poly1305", "dep:data-encoding", "dep:getrandom", "dep:hkdf", "dep:hmac", "dep:miniz_oxide", "dep:rustls", "dep:unicode-normalization", "dep:ureq"]
@@ -22,7 +23,7 @@ gui-smoke = ["desktop"]
 
 [dependencies]
 anyhow = "1"
-adblock = { version = "=0.13.6", default-features = false, features = ["content-blocking", "full-regex-handling"], optional = true }
+adblock = { version = "=0.13.6", default-features = false, features = ["content-blocking", "embedded-domain-resolver", "full-regex-handling"], optional = true }
 async-channel = { version = "2", optional = true }
 rusqlite = "0.37"
 ulid = "1"
