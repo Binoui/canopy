@@ -1,4 +1,7 @@
-use super::{items::Item, Level, Room};
+use super::{
+    items::{Chip, Folded, Item},
+    Level, Room,
+};
 use serde_json::{json, Value};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -45,11 +48,24 @@ impl Level {
 }
 impl Metrics {
     pub fn css(self) -> Value {
-        json!({"--label-w":124,"--card-w":236,"--card-h":46})
+        json!({"--label-w":124,"--card-w":236,"--card-h":46,"--chip-w":116,"--chip-h":54})
     }
+}
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct RailStop {
+    pub at: Point,
+    pub via: Vec<Point>,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Bounds {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
 }
 struct Shape {
     at: Vec<Point>,
+    rail: Vec<RailStop>,
     width: f64,
     height: f64,
 }
@@ -57,7 +73,15 @@ pub(super) struct Placed {
     layout: Layout,
     pub trees: Vec<Point>,
     pub items: Vec<Vec<Point>>,
+    pub rails: Vec<Vec<RailStop>>,
     bounds: Vec<(f64, f64)>,
+    boxes: Vec<Bounds>,
+}
+impl Placed {
+    pub fn fit(&self, home: Option<(usize, usize)>) -> Option<Bounds> {
+        let index = home.map(|(t, _)| t).unwrap_or(0);
+        self.boxes.get(index).copied()
+    }
 }
 impl Layout {
     pub fn parse(s: &str) -> Option<Self> {
@@ -89,13 +113,13 @@ impl Layout {
             Self::Islands => "line",
         }
     }
-    pub(super) fn place(self, level: Level, trees: &[Vec<Item>], room: Room) -> Placed {
+    pub(super) fn place(self, level: Level, trees: &[Folded], room: Room) -> Placed {
         let m = level.metrics();
         let shapes: Vec<_> = trees
             .iter()
-            .map(|items| match self {
-                Self::Flow => flow(items, m, level),
-                Self::Islands => islands(items, m, level),
+            .map(|folded| match self {
+                Self::Flow => flow(folded, m, level),
+                Self::Islands => islands(folded, m, level),
             })
             .collect();
         let limit = room.width - 48.;
@@ -104,7 +128,9 @@ impl Layout {
             layout: self,
             trees: vec![],
             items: vec![],
+            rails: vec![],
             bounds: vec![],
+            boxes: vec![],
         };
         for shape in shapes {
             placed.bounds.push((shape.width, shape.height));
@@ -140,6 +166,12 @@ impl Layout {
                     .unwrap()
             };
             occupied.push((x, y, shape.width, shape.height));
+            placed.boxes.push(Bounds {
+                x0: x,
+                y0: y - 12.,
+                x1: x + shape.width,
+                y1: y + shape.height,
+            });
             placed.trees.push(Point { x: x + 90., y });
             placed.items.push(
                 shape
@@ -151,11 +183,67 @@ impl Layout {
                     })
                     .collect(),
             );
+            placed.rails.push(
+                shape
+                    .rail
+                    .into_iter()
+                    .map(|stop| RailStop {
+                        at: Point {
+                            x: stop.at.x + x,
+                            y: stop.at.y + y,
+                        },
+                        via: stop
+                            .via
+                            .into_iter()
+                            .map(|p| Point {
+                                x: p.x + x,
+                                y: p.y + y,
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            );
         }
         placed
     }
 }
-fn flow(items: &[Item], m: Metrics, level: Level) -> Shape {
+fn rail_points(
+    chips: &[Chip],
+    level: Level,
+    left: f64,
+    top: f64,
+    max_width: f64,
+    clearance: f64,
+) -> (Vec<(Point, f64)>, f64, f64) {
+    let gap_x = 10. * clearance;
+    let row_gap = 28. * clearance;
+    let mut x = left;
+    let mut row_top = top;
+    let mut row_h = 0_f64;
+    let mut max_right = left;
+    let mut out = Vec::with_capacity(chips.len());
+    for chip in chips {
+        let w = chip.width(level) * clearance;
+        let h = chip.height(level) * clearance;
+        if x > left && (x - left) + w > max_width {
+            x = left;
+            row_top += row_h + row_gap;
+            row_h = 0.;
+        }
+        let center = Point {
+            x: x + w / 2.,
+            y: row_top + h / 2.,
+        };
+        let rail_y = row_top - row_gap / 2.;
+        out.push((center, rail_y));
+        max_right = max_right.max(x + w);
+        row_h = row_h.max(h);
+        x += w + gap_x;
+    }
+    (out, max_right, row_top + row_h)
+}
+fn flow(folded: &Folded, m: Metrics, level: Level) -> Shape {
+    let items = &folded.items;
     let clearance = level.band().rest / level.band().min;
     let gap = if level == Level::Far { 4. } else { 8. };
     let mut children = vec![Vec::new(); items.len()];
@@ -183,7 +271,9 @@ fn flow(items: &[Item], m: Metrics, level: Level) -> Shape {
     }
     let mut at = vec![Point::default(); items.len()];
     let mut contours: Vec<Vec<(f64, f64)>> = vec![vec![]; items.len()];
+    let mut has_current = vec![false; items.len()];
     for i in (0..items.len()).rev() {
+        has_current[i] = items[i].appearance.current || children[i].iter().any(|&c| has_current[c]);
         let mut contour: Vec<(f64, f64)> = vec![];
         for &child in &children[i] {
             let shift = contours[child]
@@ -205,9 +295,29 @@ fn flow(items: &[Item], m: Metrics, level: Level) -> Shape {
                 }
             }
         }
-        let y = children[i].first().map_or(0., |&first| {
-            (at[first].y + at[*children[i].last().unwrap()].y) / 2.
-        });
+        let y = if i == 0 {
+            let active_count = folded.active_children.min(children[0].len());
+            let span = if active_count > 0 {
+                &children[0][..active_count]
+            } else {
+                &children[0][..]
+            };
+            if span.is_empty() {
+                0.
+            } else if span.len() > 8 {
+                if let Some(&curr) = span.iter().find(|&&c| has_current[c]) {
+                    at[curr].y
+                } else {
+                    (at[span[0]].y + at[*span.last().unwrap()].y) / 2.
+                }
+            } else {
+                (at[span[0]].y + at[*span.last().unwrap()].y) / 2.
+            }
+        } else {
+            children[i].first().map_or(0., |&first| {
+                (at[first].y + at[*children[i].last().unwrap()].y) / 2.
+            })
+        };
         at[i] = Point { x: xs[depth[i]], y };
         let (above, below) = items[i].extent(level);
         contour.insert(0, (y - above * clearance, y + below * clearance));
@@ -226,14 +336,54 @@ fn flow(items: &[Item], m: Metrics, level: Level) -> Shape {
     for p in &mut at {
         p.y += m.label + 16. - top;
     }
+    let mut width = xs
+        .last()
+        .zip(widths.last())
+        .map_or(180., |(x, w)| x + w / 2.)
+        .max(180. * clearance);
+    let mut height = bottom - top + m.label + 16.;
+    let mut rail = Vec::new();
+    if !folded.rail.is_empty() && !at.is_empty() {
+        let tree_bottom = at
+            .iter()
+            .zip(items)
+            .map(|(p, i)| p.y + i.extent(level).1 * clearance)
+            .fold(0_f64, f64::max);
+        let row_top = tree_bottom + 28. * clearance;
+        let root = at[0];
+        let rail_left = root.x + (items[0].width(level) / 2. + 16.) * clearance;
+        let chip_w = folded.rail[0].width(level);
+        let pitch_x = (chip_w + 10.) * clearance;
+        let max_width = (width - rail_left).max(5. * pitch_x - 10. * clearance);
+        let (stops, rail_right, rail_bottom) = rail_points(
+            &folded.rail,
+            level,
+            rail_left,
+            row_top,
+            max_width,
+            clearance,
+        );
+        rail = stops
+            .into_iter()
+            .map(|(at, rail_y)| RailStop {
+                at,
+                via: vec![
+                    Point {
+                        x: root.x,
+                        y: rail_y,
+                    },
+                    Point { x: at.x, y: rail_y },
+                ],
+            })
+            .collect();
+        width = width.max(rail_right);
+        height = rail_bottom;
+    }
     Shape {
-        width: xs
-            .last()
-            .zip(widths.last())
-            .map_or(180., |(x, w)| x + w / 2.)
-            .max(180. * clearance),
-        height: bottom - top + m.label + 16.,
+        width,
+        height,
         at,
+        rail,
     }
 }
 #[derive(Clone, Copy)]
@@ -583,6 +733,9 @@ pub(super) fn island_points(items: &[Item], level: Level) -> (Vec<Point>, Vec<Se
             scale = scale.max(x.min(y));
         }
     }
+    if scale > 1. {
+        scale *= 1.001;
+    }
     for p in &mut at {
         p.x *= scale;
         p.y *= scale;
@@ -602,7 +755,8 @@ pub(super) fn island_points(items: &[Item], level: Level) -> (Vec<Point>, Vec<Se
     }
     (at, sectors)
 }
-fn islands(items: &[Item], m: Metrics, level: Level) -> Shape {
+fn islands(folded: &Folded, m: Metrics, level: Level) -> Shape {
+    let items = &folded.items;
     let clearance = level.band().rest / level.band().min;
     let (mut at, _) = island_points(items, level);
     let left = at
@@ -629,10 +783,31 @@ fn islands(items: &[Item], m: Metrics, level: Level) -> Shape {
         p.x -= left;
         p.y += m.label + 16. - top;
     }
+    let mut width = right - left;
+    let mut height = bottom - top + m.label + 16.;
+    let mut rail = Vec::new();
+    if !folded.rail.is_empty() {
+        let row_top = height + 28. * clearance;
+        let chip_w = folded.rail[0].width(level);
+        let pitch_x = (chip_w + 10.) * clearance;
+        let max_width = width.max(5. * pitch_x - 10. * clearance);
+        let (stops, rail_right, rail_bottom) =
+            rail_points(&folded.rail, level, 0., row_top, max_width, clearance);
+        rail = stops
+            .into_iter()
+            .map(|(at, _)| RailStop {
+                at,
+                via: Vec::new(),
+            })
+            .collect();
+        width = width.max(rail_right);
+        height = rail_bottom;
+    }
     Shape {
         at,
-        width: right - left,
-        height: bottom - top + m.label + 16.,
+        rail,
+        width,
+        height,
     }
 }
 pub(super) fn neighbours(points: &[Point]) -> Vec<[Option<usize>; 4]> {
