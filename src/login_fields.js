@@ -89,8 +89,15 @@
     return passwordTarget ? 'filled' : 'username';
   }
 
-  // Tells Canopy when sign-in fields appear or go away. The message carries nothing:
-  // Canopy asks for the state itself, against the document it knows.
+  function routeMeta() {
+    return {
+      view: typeof globalThis.__canopyViewId === 'number' ? globalThis.__canopyViewId : null,
+      popup: !!window.opener,
+    };
+  }
+
+  // Tells Canopy when sign-in fields appear or go away. The message carries only routing
+  // metadata: Canopy asks for the state itself, against the document it knows.
   let reported = 'false/false/false';
   let timer = 0;
   function check() {
@@ -98,7 +105,7 @@
     const key = `${now.username}/${now.password}/${now.asks}`;
     if (key === reported) return;
     reported = key;
-    try { webkit.messageHandlers.canopyLoginFields.postMessage(''); } catch (_) {}
+    try { webkit.messageHandlers.canopyLoginFields.postMessage(JSON.stringify(routeMeta())); } catch (_) {}
   }
   // At most one look every 300 ms, however busy the page is.
   function soon() {
@@ -140,17 +147,31 @@
     return '';
   }
 
+  // Non-secret digest for deduplicating submit/click/keydown in one gesture without
+  // retaining the password string in memory.
+  function digest(text) {
+    let a = 0x811c9dc5;
+    let b = 0x9e3779b9;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text.charCodeAt(i);
+      a = Math.imul(a ^ ch, 0x01000193) >>> 0;
+      b = Math.imul(b ^ ch, 0x85ebca6b) >>> 0;
+    }
+    return `${text.length}:${a.toString(16)}:${b.toString(16)}`;
+  }
+
   // Tells Canopy the user name and password as the user sends them, since the page may be
   // gone a moment later. Canopy offers to save them only once the page stops asking.
-  let sent = '';
+  let sentDigest = '';
   function send() {
     const all = inputs();
     const password = sentPassword(all);
     if (!password) return;
     const username = usernameField(all, password)?.value || keptUsername(password);
-    const message = JSON.stringify({ origin: location.origin, username, password: password.value });
-    if (message === sent) return;
-    sent = message;
+    const message = JSON.stringify({ ...routeMeta(), origin: location.origin, username, password: password.value });
+    const nextDigest = digest(message);
+    if (nextDigest === sentDigest) return;
+    sentDigest = nextDigest;
     try { webkit.messageHandlers.canopyLoginSent.postMessage(message); } catch (_) {}
   }
   const source = event => event.composedPath()[0];

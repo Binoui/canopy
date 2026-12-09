@@ -29,6 +29,78 @@ use crate::pages::engine::{
 
 pub(super) type ObserverCell = Rc<RefCell<Option<Observer>>>;
 
+#[derive(serde::Deserialize)]
+struct RouteMeta {
+    view: Option<u64>,
+    popup: Option<bool>,
+}
+
+struct RouteTarget {
+    id: u64,
+    is_related: bool,
+    message_names: Vec<&'static str>,
+    observer: ObserverCell,
+}
+
+/// Routes script messages received on a shared WebKit `UserContentManager` to the exact
+/// `WebKitView` that posted them (opener vs related popups).
+pub(super) struct MessageRouter {
+    owner_id: u64,
+    targets: Vec<RouteTarget>,
+}
+
+impl MessageRouter {
+    pub(super) fn new(owner_id: u64) -> Self {
+        Self {
+            owner_id,
+            targets: Vec::new(),
+        }
+    }
+
+    pub(super) fn register(
+        &mut self,
+        id: u64,
+        is_related: bool,
+        message_names: &[&'static str],
+        observer: ObserverCell,
+    ) {
+        self.targets.retain(|target| target.id != id);
+        self.targets.push(RouteTarget {
+            id,
+            is_related,
+            message_names: message_names.to_vec(),
+            observer,
+        });
+    }
+
+    pub(super) fn unregister(&mut self, id: u64) {
+        self.targets.retain(|target| target.id != id);
+    }
+
+    fn resolve(&self, name: &str, body: Option<&str>) -> Option<ObserverCell> {
+        let meta = body.and_then(|text| serde_json::from_str::<RouteMeta>(text).ok());
+        if let Some(view_id) = meta.as_ref().and_then(|m| m.view) {
+            return self
+                .targets
+                .iter()
+                .find(|t| t.id == view_id && t.message_names.contains(&name))
+                .map(|t| t.observer.clone());
+        }
+        if meta.as_ref().and_then(|m| m.popup) == Some(true) {
+            let mut related = self
+                .targets
+                .iter()
+                .filter(|t| t.is_related && t.message_names.contains(&name));
+            let first = related.next()?;
+            return related.next().is_none().then(|| first.observer.clone());
+        }
+        self.targets
+            .iter()
+            .find(|t| t.id == self.owner_id && t.message_names.contains(&name))
+            .map(|t| t.observer.clone())
+    }
+}
+
 /// Hands `event` to the observer. Without one, the event is unhandled.
 fn emit(observer: &ObserverCell, event: ViewEvent) -> bool {
     // The observer may replace or drop itself while it runs.
@@ -36,15 +108,27 @@ fn emit(observer: &ObserverCell, event: ViewEvent) -> bool {
     current.is_some_and(|observer| observer(event))
 }
 
+pub(super) struct Routing<'a> {
+    pub(super) view_id: u64,
+    pub(super) is_related: bool,
+    pub(super) router: &'a Rc<RefCell<MessageRouter>>,
+}
+
 /// Connects every signal Canopy hears on `native`, in the order Canopy connected them before
 /// the engine layer.
 pub(super) fn connect(
+    routing: Routing<'_>,
     native: &WebView,
     manager: &UserContentManager,
     message_names: &[&'static str],
     observer: &ObserverCell,
     parent: Option<glib::WeakRef<gtk::Window>>,
 ) -> Vec<(glib::Object, SignalHandlerId)> {
+    let Routing {
+        view_id,
+        is_related,
+        router,
+    } = routing;
     let view_object: glib::Object = native.clone().upcast();
     let mut signals = Vec::new();
     let mut on_view = |id: SignalHandlerId| signals.push((view_object.clone(), id));
@@ -54,9 +138,11 @@ pub(super) fn connect(
         emit(&cell, ViewEvent::Close);
     }));
     let cell = observer.clone();
+    let router_for_create = router.clone();
     on_view(native.connect_create(move |opener, action| {
         let request = Rc::new(WindowRequest {
             opener: opener.clone(),
+            router: router_for_create.clone(),
             uri: action
                 .request()
                 .and_then(|request| request.uri())
@@ -119,21 +205,28 @@ pub(super) fn connect(
     }));
     let manager_object: glib::Object = manager.clone().upcast();
     let mut messages = Vec::new();
-    for &name in message_names {
-        let cell = observer.clone();
-        let id = manager.connect_script_message_received(Some(name), move |_, message| {
-            let body = message
-                .js_value()
-                .map(|value| zeroize::Zeroizing::new(value.to_str().to_string()));
-            emit(
-                &cell,
-                ViewEvent::ScriptMessage {
-                    name: name.to_owned(),
-                    body,
-                },
-            );
-        });
-        messages.push((manager_object.clone(), id));
+    if !is_related {
+        for &name in message_names {
+            let router = router.clone();
+            let id = manager.connect_script_message_received(Some(name), move |_, message| {
+                let body = message
+                    .js_value()
+                    .map(|value| zeroize::Zeroizing::new(value.to_str().to_string()));
+                let target = router
+                    .borrow()
+                    .resolve(name, body.as_deref().map(String::as_str));
+                if let Some(target) = target {
+                    emit(
+                        &target,
+                        ViewEvent::ScriptMessage {
+                            name: name.to_owned(),
+                            body,
+                        },
+                    );
+                }
+            });
+            messages.push((manager_object.clone(), id));
+        }
     }
     let cell = observer.clone();
     on_view(native.connect_estimated_load_progress_notify(move |_| {
@@ -154,11 +247,21 @@ pub(super) fn connect(
         find.push((object, failed));
     }
     let cell = observer.clone();
-    on_view(native.connect_load_changed(move |_, event| {
+    on_view(native.connect_load_changed(move |view, event| {
         let event = match event {
             webkit2gtk::LoadEvent::Started => LoadEvent::Started,
             webkit2gtk::LoadEvent::Redirected => LoadEvent::Redirected,
-            webkit2gtk::LoadEvent::Committed => LoadEvent::Committed,
+            webkit2gtk::LoadEvent::Committed => {
+                let stamp = format!("globalThis.__canopyViewId = {view_id};");
+                view.evaluate_javascript(
+                    &stamp,
+                    Some("canopy-reading-memory"),
+                    None,
+                    None::<&gio::Cancellable>,
+                    |_| {},
+                );
+                LoadEvent::Committed
+            }
             webkit2gtk::LoadEvent::Finished => LoadEvent::Finished,
             _ => return,
         };
@@ -300,6 +403,7 @@ fn requested_size(view: &WebView, parent: Option<&gtk::Window>) -> Option<(i32, 
 
 struct WindowRequest {
     opener: WebView,
+    router: Rc<RefCell<MessageRouter>>,
     uri: Option<String>,
     /// The view `open` made, handed to WebKit once the observer returns.
     made: RefCell<Option<Rc<WebKitView>>>,
@@ -310,11 +414,11 @@ impl NewWindow for Rc<WindowRequest> {
         self.uri.clone()
     }
 
-    fn open(&self) -> Result<Rc<dyn EngineView>> {
+    fn open(&self, config: &crate::pages::engine::ViewConfig) -> Result<Rc<dyn EngineView>> {
         if self.made.borrow().is_some() {
             anyhow::bail!("This window already has a view.");
         }
-        let view = WebKitView::related(&self.opener);
+        let view = WebKitView::related(&self.opener, self.router.clone(), config);
         *self.made.borrow_mut() = Some(view.clone());
         Ok(view)
     }

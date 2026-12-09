@@ -13,16 +13,16 @@ use crate::{
     address::WebOrigin,
     logins::{Login, FIELDS_SCRIPT},
     pages::{
-        engine::{Frames, MessageHandler, ScriptTime, UserScript, ViewConfig},
+        engine::{EngineView, Frames, MessageHandler, ScriptTime, UserScript, ViewConfig},
         LoginEvent, PageEvent, Pages,
     },
     secret::Secret,
 };
 
 /// Script message the helper posts when sign-in fields appear or go away.
-const CHANGED: &str = "canopyLoginFields";
+pub(super) const CHANGED: &str = "canopyLoginFields";
 /// Script message carrying the user name and password the user sends to the page.
-const SENT: &str = "canopyLoginSent";
+pub(super) const SENT: &str = "canopyLoginSent";
 
 /// Adds the helper to the page's isolated world. Only the top frame gets it: a login is
 /// never offered to, or filled into, an embedded frame.
@@ -38,6 +38,66 @@ pub(super) fn configure(config: &mut ViewConfig) {
             .message_handlers
             .push(MessageHandler { name, world: WORLD });
     }
+}
+
+/// Asks `view` what sign-in fields it currently shows for `page`, delivering a `LoginEvent`
+/// only if the document's origin matches `page`'s origin.
+pub(super) fn look(
+    view: &dyn EngineView,
+    page: Url,
+    done: impl FnOnce(Option<LoginEvent>) + 'static,
+) {
+    view.evaluate(
+        "JSON.stringify(globalThis.__canopyLogins?.state() ?? null)",
+        WORLD,
+        None,
+        Some(Box::new(move |result| {
+            let value = result
+                .ok()
+                .and_then(|value| serde_json::from_str::<Value>(value.as_str()).ok());
+            done(value.and_then(|value| fields(&value, &page)));
+        })),
+    );
+}
+
+/// Types a saved login into `view`'s sign-in fields. `current_url` must still be on `origin`,
+/// and the helper checks `location.origin` again synchronously as it fills.
+pub(super) fn fill(
+    view: &dyn EngineView,
+    current_url: Option<&Url>,
+    origin: &WebOrigin,
+    username: &str,
+    password: &Secret,
+    done: impl FnOnce(Result<()>) + 'static,
+) {
+    let on_origin = current_url.and_then(WebOrigin::of).as_ref() == Some(origin);
+    if !on_origin {
+        return done(Err(moved()));
+    }
+    let quoted = |text: &str| {
+        Zeroizing::new(serde_json::to_string(text).expect("a string serializes as JSON"))
+    };
+    let script = Zeroizing::new(format!(
+        "JSON.stringify(globalThis.__canopyLogins?.fill({},{},{}) ?? null)",
+        *quoted(origin.as_str()),
+        *quoted(username),
+        *quoted(password.expose()),
+    ));
+    view.evaluate(
+        &script,
+        WORLD,
+        None,
+        Some(Box::new(move |result| {
+            let value = result
+                .ok()
+                .and_then(|value| serde_json::from_str::<Value>(value.as_str()).ok());
+            done(match value.as_ref().and_then(Value::as_str) {
+                Some("filled" | "username") => Ok(()),
+                Some("origin") => Err(moved()),
+                _ => Err(anyhow!("This page has no sign-in fields to fill.")),
+            });
+        })),
+    );
 }
 
 /// Hears the helper's messages. Messages to other names are not the helper's.
@@ -62,17 +122,18 @@ impl NativeState {
     /// that document is still the one on screen.
     pub(super) fn look_for_login_fields(self: &Rc<Self>) {
         let Some(ticket) = self.ticket() else { return };
-        self.evaluate(
-            "JSON.stringify(globalThis.__canopyLogins?.state() ?? null)",
-            move |state, value| {
-                if !state.valid(&ticket) {
-                    return;
-                }
-                if let Some(event) = value.and_then(|value| fields(&value, &ticket.page_url)) {
-                    state.emit(PageEvent::Login(event));
-                }
-            },
-        );
+        let weak = Rc::downgrade(self);
+        look(&*self.native, ticket.page_url.clone(), move |event| {
+            let Some(state) = Pages::enter_native(&weak) else {
+                return;
+            };
+            if !state.valid(&ticket) {
+                return;
+            }
+            if let Some(event) = event {
+                state.emit(PageEvent::Login(event));
+            }
+        });
     }
 
     /// The helper heard the user send a login. It counts for the committed document's
@@ -100,29 +161,15 @@ impl LivePage {
         password: &Secret,
         done: impl FnOnce(Result<()>) + 'static,
     ) {
-        let on_origin = self
-            .state
-            .ticket()
-            .is_some_and(|ticket| WebOrigin::of(&ticket.page_url).as_ref() == Some(origin));
-        if !on_origin {
-            return done(Err(moved()));
-        }
-        let quoted = |text: &str| {
-            Zeroizing::new(serde_json::to_string(text).expect("a string serializes as JSON"))
-        };
-        let script = Zeroizing::new(format!(
-            "JSON.stringify(globalThis.__canopyLogins?.fill({},{},{}) ?? null)",
-            *quoted(origin.as_str()),
-            *quoted(username),
-            *quoted(password.expose()),
-        ));
-        self.state.evaluate(&script, move |_, value| {
-            done(match value.as_ref().and_then(Value::as_str) {
-                Some("filled" | "username") => Ok(()),
-                Some("origin") => Err(moved()),
-                _ => Err(anyhow!("This page has no sign-in fields to fill.")),
-            });
-        });
+        let ticket = self.state.ticket();
+        fill(
+            &*self.state.native,
+            ticket.as_ref().map(|ticket| &ticket.page_url),
+            origin,
+            username,
+            password,
+            done,
+        );
     }
 }
 
@@ -142,7 +189,7 @@ fn fields(value: &Value, page: &Url) -> Option<LoginEvent> {
 }
 
 /// The login in the helper's message, when it was sent from a document of `origin`.
-fn sent(message: &str, origin: WebOrigin) -> Option<Login> {
+pub(super) fn sent(message: &str, origin: WebOrigin) -> Option<Login> {
     const LIMIT: usize = 4096;
     let mut value: Value = serde_json::from_str(message).ok()?;
     let login = (|| {

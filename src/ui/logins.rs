@@ -465,11 +465,15 @@ impl Ui {
         }
     }
 
-    #[cfg(feature = "sync")]
-    pub(super) fn synced_logins_changed(&self) {
+    fn refresh_active_vault(&self) {
         if self.login_sources.provider_is_vault() {
             self.login_driver.refresh();
         }
+    }
+
+    #[cfg(feature = "sync")]
+    pub(super) fn synced_logins_changed(&self) {
+        self.refresh_active_vault();
         self.refresh_passwords_modal();
     }
 
@@ -495,6 +499,54 @@ impl Ui {
         };
         self.show_password_settings();
         result
+    }
+
+    pub(super) fn popup_logins(&self) -> Rc<crate::pages::PopupLogins> {
+        let weak = self.me.clone();
+        let handoff_save = Rc::new(move |login| {
+            if let Some(ui) = weak.upgrade() {
+                ui.login_driver.consider_save(login);
+            }
+        });
+        let weak = self.me.clone();
+        let notify_info = Rc::new(move |message| {
+            if let Some(ui) = weak.upgrade() {
+                ui.chrome.toast(Toast::Info(message));
+            }
+        });
+        let weak = self.me.clone();
+        let notify_error = Rc::new(move |message: String| {
+            if let Some(ui) = weak.upgrade() {
+                Ui::report_error(&ui, &message);
+            }
+        });
+        let weak = self.me.clone();
+        let on_never_saved = Rc::new(move || {
+            if let Some(ui) = weak.upgrade() {
+                if ui.passwords_open.get() {
+                    let _ = ui.send_passwords_state();
+                }
+            }
+        });
+        let weak = self.me.clone();
+        let is_fill_shortcut = Rc::new(move |window: &gtk::Window, event: &gdk::EventKey| {
+            let Some(ui) = weak.upgrade() else {
+                return false;
+            };
+            let keymap = gdk::Keymap::for_display(&window.display());
+            let combo = crate::shortcuts::KeyCombo::from_event(event, keymap.as_ref());
+            let matches = ui.shortcuts.borrow().bindings().resolve(combo)
+                == Some(crate::shortcuts::Shortcut::FillLogin);
+            matches
+        });
+        Rc::new(crate::pages::PopupLogins {
+            sources: self.login_sources.clone(),
+            handoff_save,
+            notify_info,
+            notify_error,
+            on_never_saved,
+            is_fill_shortcut,
+        })
     }
 
     pub(super) fn login_event(&self, event: LoginEvent) {
@@ -594,6 +646,7 @@ impl Ui {
                 match vault.add(login) {
                     Ok(_) => {
                         self.chrome.passwords_form_reply(true, None, None);
+                        self.refresh_active_vault();
                         self.send_passwords_state()?;
                         self.chrome.toast(Toast::Info("Login added".into()));
                     }
@@ -641,6 +694,7 @@ impl Ui {
                 match vault.change(id, change) {
                     Ok(()) => {
                         self.chrome.passwords_form_reply(true, None, None);
+                        self.refresh_active_vault();
                         self.send_passwords_state()?;
                         self.chrome.toast(Toast::Info("Login updated".into()));
                     }
@@ -672,6 +726,7 @@ impl Ui {
                             .take_if(|(held, _)| *held == token);
                     }
                 });
+                self.refresh_active_vault();
                 self.send_passwords_state()?;
                 self.chrome.login_removed(token, "Login removed".into());
                 Ok(())
@@ -686,6 +741,7 @@ impl Ui {
                 };
                 let vault = self.require_vault()?;
                 vault.restore(deleted)?;
+                self.refresh_active_vault();
                 if self.passwords_open.get() {
                     self.send_passwords_state()?;
                 }
