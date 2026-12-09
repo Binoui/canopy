@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 use super::{LivePage, NativeState, WORLD};
 use crate::{
     address::WebOrigin,
-    logins::Login,
+    logins::{Login, FIELDS_SCRIPT},
     pages::{
         engine::{Frames, MessageHandler, ScriptTime, UserScript, ViewConfig},
         LoginEvent, PageEvent, Pages,
@@ -19,7 +19,6 @@ use crate::{
     secret::Secret,
 };
 
-const HELPER: &str = include_str!("../login_fields.js");
 /// Script message the helper posts when sign-in fields appear or go away.
 const CHANGED: &str = "canopyLoginFields";
 /// Script message carrying the user name and password the user sends to the page.
@@ -29,7 +28,7 @@ const SENT: &str = "canopyLoginSent";
 /// never offered to, or filled into, an embedded frame.
 pub(super) fn configure(config: &mut ViewConfig) {
     config.scripts.push(UserScript {
-        source: HELPER,
+        source: FIELDS_SCRIPT,
         world: WORLD,
         frames: Frames::Top,
         time: ScriptTime::DocumentStart,
