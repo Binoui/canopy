@@ -48,7 +48,7 @@ impl Level {
 }
 impl Metrics {
     pub fn css(self) -> Value {
-        json!({"--label-w":124,"--card-w":236,"--card-h":46,"--chip-w":116,"--chip-h":54})
+        json!({"--label-w":124,"--card-w":236,"--card-h":46,"--chip-w":142,"--chip-h":54})
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -363,6 +363,8 @@ fn flow(folded: &Folded, m: Metrics, level: Level) -> Shape {
             max_width,
             clearance,
         );
+        let root_bottom = root.y + items[0].extent(level).1 + 4.;
+        let chip_half_h = folded.rail[0].height(level) / 2.;
         rail = stops
             .into_iter()
             .map(|(at, rail_y)| RailStop {
@@ -370,9 +372,17 @@ fn flow(folded: &Folded, m: Metrics, level: Level) -> Shape {
                 via: vec![
                     Point {
                         x: root.x,
+                        y: root_bottom.min(rail_y),
+                    },
+                    Point {
+                        x: root.x,
                         y: rail_y,
                     },
                     Point { x: at.x, y: rail_y },
+                    Point {
+                        x: at.x,
+                        y: (at.y - chip_half_h).max(rail_y),
+                    },
                 ],
             })
             .collect();

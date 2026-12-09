@@ -14,7 +14,9 @@
 .canopy-item:focus-visible .mk { outline:2px solid var(--text); outline-offset:7px; }
 .canopy-item[data-kind=tree]:focus-visible,
 .canopy-item[data-kind=day]:focus-visible,
+#forest-canopy[data-level=middle] .canopy-item:has(.lb):focus-visible,
 #forest-canopy[data-level=near] .canopy-item:focus-visible { outline:2px solid var(--text); outline-offset:3px; }
+#forest-canopy[data-level=middle] .canopy-item:has(.lb):focus-visible .mk,
 #forest-canopy[data-level=near] .canopy-item:focus-visible .mk { outline:none; }
 .canopy-item .fav { box-shadow:0 0 0 2px var(--bg),0 0 0 3px var(--line); }
 .canopy-item[data-st=visited] .fav { opacity:.5; filter:saturate(.3); box-shadow:0 0 0 2px var(--bg); }

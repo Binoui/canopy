@@ -129,8 +129,8 @@ impl Chip {
     pub fn width(&self, level: Level) -> f64 {
         match level {
             Level::Far => 72.,
-            Level::Middle => 116.,
-            Level::Near => 148.,
+            Level::Middle => 142.,
+            Level::Near => 158.,
         }
     }
 

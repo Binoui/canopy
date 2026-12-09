@@ -1286,7 +1286,7 @@ fn rail_non_overlap_edge_clearance_and_fit_bounds_in_flow_and_islands() {
                         assert!(stop.via.is_empty());
                         assert!(stop.at.y - hh > item_bottom);
                     } else {
-                        assert_eq!(stop.via.len(), 2);
+                        assert_eq!(stop.via.len(), 4);
                     }
                     boxes.push((stop.at, hw, hh, hh));
                 }
@@ -1304,11 +1304,9 @@ fn rail_non_overlap_edge_clearance_and_fit_bounds_in_flow_and_islands() {
                         }
                     }
                     if layout == Layout::Flow {
-                        let root = placed.items[0][0];
                         for (c_idx, stop) in placed.rails[0].iter().enumerate() {
                             let chip_box_idx = item_count + c_idx;
-                            let pts = [root, stop.via[0], stop.via[1], stop.at];
-                            for seg in pts.windows(2) {
+                            for seg in stop.via.windows(2) {
                                 let a = Point {
                                     x: seg[0].x * scale,
                                     y: seg[0].y * scale,

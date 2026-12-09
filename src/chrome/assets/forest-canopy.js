@@ -46,7 +46,7 @@ function holdAt(key) {
 }
 
 function edgePath(a, b, style, via) {
-  if (via?.length) return `M${a[0]} ${a[1]}` + via.map(p => `L${p[0]} ${p[1]}`).join('') + `L${b[0]} ${b[1]}`;
+  if (via?.length) return `M${via[0][0]} ${via[0][1]}` + via.slice(1).map(p => `L${p[0]} ${p[1]}`).join('');
   if (style === 'line') return `M${a[0]} ${a[1]}L${b[0]} ${b[1]}`;
   const mx = (a[0] + b[0]) / 2;
   return `M${a[0]} ${a[1]}C${mx} ${a[1]} ${mx} ${b[1]} ${b[0]} ${b[1]}`;
