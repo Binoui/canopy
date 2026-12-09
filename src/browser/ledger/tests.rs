@@ -193,6 +193,50 @@ fn batch_take_ack_reedit_and_cap() {
 }
 
 #[test]
+fn a_tree_stowed_by_a_command_is_recorded_as_the_owners_own_move_is() {
+    use crate::browser::Stow;
+    let mut b = browser();
+    let pass = Pass::for_test();
+    let roots: Vec<TreeId> = (0..4)
+        .map(|i| url(&format!("https://{i}.test/")))
+        .map(|address| TreeId(b.add_roots(&[address]).unwrap()[0]))
+        .collect();
+    let recorded = |b: &mut Browser| {
+        let batch = b.ledger_take_batch(&pass).unwrap().unwrap();
+        b.ledger_acked(&pass, batch.seq).unwrap();
+        let (.., rows) = decode_outgoing(&batch).unwrap();
+        let mut rows: Vec<(bool, Option<Field>, &str)> = rows
+            .into_iter()
+            .map(|row| {
+                // Times, stamps and the shelf key differ from one move to the next.
+                let value = match row.value {
+                    Value::Library(LibraryValue::Settled { .. }) => "settled",
+                    Value::Library(LibraryValue::Saved { .. }) => "saved",
+                    _ => "",
+                };
+                (matches!(row.entity, Entity::Tree(_)), row.field, value)
+            })
+            .collect();
+        rows.sort_by_key(|row| format!("{row:?}"));
+        rows
+    };
+    recorded(&mut b);
+    b.place_tree(roots[0], Move::History).unwrap();
+    let closed = recorded(&mut b);
+    assert!(closed.iter().all(|(tree, ..)| *tree) && closed.len() >= 2);
+    b.stow_tree(roots[1], Stow::History, &[]).unwrap().unwrap();
+    assert_eq!(recorded(&mut b), closed);
+    b.place_tree(roots[2], Move::Shelf(Slot::First)).unwrap();
+    let saved = recorded(&mut b);
+    assert_ne!(saved, closed);
+    b.stow_tree(roots[3], Stow::Saved, &[]).unwrap().unwrap();
+    assert_eq!(recorded(&mut b), saved);
+    assert!(b.stow_tree(roots[3], Stow::Saved, &[]).unwrap().is_none());
+    assert!(b.ledger_take_batch(&pass).unwrap().is_none());
+    b.ledger_check().unwrap();
+}
+
+#[test]
 fn snapshot_filters_gone_pages_and_respects_authors_and_repairs() {
     let mut b = browser();
     let pass = Pass::for_test();

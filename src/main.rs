@@ -26,6 +26,8 @@ Usage: canopy [--data-dir PATH] [ADDRESS...]
        canopy [--data-dir PATH] session tree PAGE [--json]
        canopy [--data-dir PATH] session open ADDRESS... [--under PAGE] [--json]
        canopy [--data-dir PATH] session name TREE NAME... [--json]
+       canopy [--data-dir PATH] session close TREE [--json]
+       canopy [--data-dir PATH] session save TREE [--json]
 
 Each ADDRESS opens as a new tree, and the last one is shown. When Canopy is already
 open on the same data directory, the addresses open in that window instead.
@@ -46,14 +48,16 @@ session tree lists every page of the tree PAGE is in, whether that tree is open,
 for later or in History. PAGE is a page id, as session --json prints them. None of
 them loads, opens or changes anything.
 
-session open and session name change trees. They work only while Settings → Let agents
-change trees is on. session open makes each ADDRESS a new tree at the end of the tabs,
-kept for later and not loaded until you select it. With --under, each ADDRESS waits
-under PAGE instead, as a middle-clicked link does, and loads in the background. It
-prints the id of each page and never changes the page on screen. session name gives the
-tree TREE the name NAME, and \"\" goes back to the automatic name. TREE is the id of a
-tree's first page. NAME cannot hold the words --json, -h, --help, --data-dir,
---secret-store or --device-name, which stay options wherever they stand.
+session open, name, close and save change trees. They work only while Settings → Let
+agents change trees is on. session open makes each ADDRESS a new tree at the end of
+the tabs, kept for later and not loaded until you select it. With --under, each
+ADDRESS waits under PAGE instead, as a middle-clicked link does, and loads in the
+background. It prints the id of each page. session name gives the tree TREE the name
+NAME, and \"\" goes back to the automatic name. session close moves TREE to History, and
+session save puts it in saved for later. TREE is the id of a tree's first page. None
+of them changes the page on screen, so close and save refuse the tree you are in. NAME
+cannot hold the words --json, -h, --help, --data-dir, --secret-store or --device-name,
+which stay options wherever they stand.
 
 --login-helper chooses where saved logins are kept, from the next start of Canopy.
 NAME is a password manager's helper, a program called canopy-login-NAME next to

@@ -374,8 +374,13 @@ impl LivePage {
     }
 
     pub(super) fn has_form_return(&self) -> bool {
-        self.state.form_return.borrow().is_some()
-            || (self.state.form_return_cancelled.get() && !self.form_return_cursor_restored())
+        self.state.form_return.borrow().is_some() || self.form_return_settling()
+    }
+
+    /// The form question was answered no and the history cursor is not back yet. A
+    /// navigation may be waiting for that.
+    pub(super) fn form_return_settling(&self) -> bool {
+        self.state.form_return_cancelled.get() && !self.form_return_cursor_restored()
     }
 
     pub(super) fn answer_form_return(&self, proceed: bool) {

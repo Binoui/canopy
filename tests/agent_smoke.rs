@@ -23,7 +23,7 @@ use canopy::{
 };
 use gtk::prelude::*;
 use serde_json::{json, Value};
-use webkit2gtk::WebViewExt;
+use webkit2gtk::{SettingsExt, WebViewExt};
 
 const OFF: &str = "Changing trees from the command line is off. Turn it on in Canopy: \
                    Settings → Let agents change trees.";
@@ -57,9 +57,19 @@ impl Fixture {
                     if path.starts_with("/slow") {
                         thread::sleep(Duration::from_secs(2));
                     }
-                    let body = format!(
+                    let mut body = format!(
                         "<!doctype html><title>Page {path}</title><input id=field><p>Words of {path}.</p>"
                     );
+                    if path == "/form" {
+                        body.push_str(
+                            "<form method=post action=/result><button id=send>Send</button></form>",
+                        );
+                    }
+                    if path == "/sound" {
+                        body.push_str(
+                            "<button id=tone onclick='const audio = new AudioContext(), tone = audio.createOscillator(), gain = audio.createGain(); gain.gain.value = 0.001; tone.connect(gain).connect(audio.destination); tone.start(); audio.resume()'>Play</button>",
+                        );
+                    }
                     let _ = write!(
                         stream,
                         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -134,6 +144,52 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.ui.window.close();
+        common::pump(100);
+    }
+}
+
+/// Another app's window, which lies over Canopy's and has the focus.
+struct OtherApp(gtk::Window);
+
+impl OtherApp {
+    fn cover(ui: &Ui) -> Result<Self> {
+        let other = Self(gtk::Window::new(gtk::WindowType::Toplevel));
+        other.0.set_title("Another app");
+        other.0.set_default_size(300, 200);
+        let magenta = gtk::CssProvider::new();
+        magenta.load_from_data(b"window { background: #ff00ff; }")?;
+        other
+            .0
+            .style_context()
+            .add_provider(&magenta, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        other.0.show_all();
+        common::wait("another window takes the focus", || {
+            let id = std::process::Command::new("xdotool")
+                .args(["search", "--onlyvisible", "--name", "Another app"])
+                .output()
+                .ok()
+                .and_then(|found| String::from_utf8(found.stdout).ok())
+                .and_then(|ids| ids.lines().last().map(str::to_owned));
+            id.is_some_and(|id| common::xdo(&["windowfocus", &id]).is_ok()) && other.is_in_front(ui)
+        })?;
+        Ok(other)
+    }
+
+    /// It has the focus, and the colour on screen inside it is its own, so it is on top.
+    fn is_in_front(&self, ui: &Ui) -> bool {
+        let (_, x, y) = self.0.window().unwrap().origin();
+        let pixel = gtk::gdk::Window::default_root_window()
+            .pixbuf(x + 150, y + 100, 1, 1)
+            .unwrap();
+        self.0.is_active()
+            && !ui.window.is_active()
+            && pixel.read_pixel_bytes()[..3] == [255, 0, 255]
+    }
+}
+
+impl Drop for OtherApp {
+    fn drop(&mut self) {
+        self.0.close();
         common::pump(100);
     }
 }
@@ -289,45 +345,15 @@ fn a_change_leaves_the_screen_the_pending_load_the_focus_and_the_window_alone() 
     assert_eq!(f.screen()?, before);
     assert!(f.ui.pages.selected_page().native.is_focus());
 
-    let other = gtk::Window::new(gtk::WindowType::Toplevel);
-    other.set_title("Another app");
-    other.set_default_size(300, 200);
-    let magenta = gtk::CssProvider::new();
-    magenta.load_from_data(b"window { background: #ff00ff; }")?;
-    other
-        .style_context()
-        .add_provider(&magenta, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-    other.show_all();
-    // The colour on screen inside the other window, which lies over Canopy's.
-    let on_top = || {
-        let (_, x, y) = other.window().unwrap().origin();
-        let pixel = gtk::gdk::Window::default_root_window()
-            .pixbuf(x + 150, y + 100, 1, 1)
-            .unwrap();
-        pixel.read_pixel_bytes()[..3].to_vec()
-    };
-    common::wait("another window takes the focus", || {
-        let id = std::process::Command::new("xdotool")
-            .args(["search", "--onlyvisible", "--name", "Another app"])
-            .output()
-            .ok()
-            .and_then(|found| String::from_utf8(found.stdout).ok())
-            .and_then(|ids| ids.lines().last().map(str::to_owned));
-        id.is_some_and(|id| common::xdo(&["windowfocus", &id]).is_ok())
-            && other.is_active()
-            && !f.ui.window.is_active()
-            && on_top() == [255, 0, 255]
-    })?;
+    let other = OtherApp::cover(&f.ui)?;
     let before = f.screen()?;
     change_everything("behind")?;
     assert_eq!(f.screen()?, before);
     assert!(
-        other.is_active() && !f.ui.window.is_active(),
-        "the other window keeps the focus"
+        other.is_in_front(&f.ui),
+        "the other window keeps the focus and stays on top"
     );
-    assert_eq!(on_top(), [255, 0, 255], "the other window stays on top");
-    other.close();
-    common::pump(100);
+    drop(other);
 
     f.ui.pages.go(Go::Address {
         url: f.url("/slow").parse()?,
@@ -492,6 +518,273 @@ fn a_page_opened_under_the_shown_page_loads_in_the_background_and_can_be_read() 
     Ok(())
 }
 
+/// The ids of the open trees, in the order of their tabs in the strip.
+fn tabs(ui: &Ui) -> Vec<String> {
+    common::chrome(ui, "S.frame.tabs.map((tab) => tab.id)")
+        .ok()
+        .and_then(|tabs| serde_json::from_value(tabs).ok())
+        .unwrap_or_default()
+}
+
+fn shown_refusal(tree: VisitId) -> String {
+    format!(
+        "The Canopy window rests on the tree {tree} now, and a command never changes where it \
+         rests."
+    )
+}
+
+fn putting_a_background_tree_away_leaves_the_screen_and_releases_its_pages() -> Result<()> {
+    let f = Fixture::new()?;
+    let first = f.root("/first")?;
+    f.click_switch(true)?;
+    let under = session(
+        &f.ui,
+        &[
+            "open",
+            &f.url("/first-source"),
+            "--under",
+            &first.to_string(),
+        ],
+    )?;
+    let source = page(&ids(&under)[0]);
+    common::wait("the source loads in the background", || {
+        f.ui.pages.loaded_visits().contains(&source)
+    })?;
+    let second = f.root("/second")?;
+    let third = f.root("/third")?;
+    let shown = f.root("/shown")?;
+    let all = [first, second, third, shown].map(|tree| tree.to_string());
+    common::wait("four tabs, and the earlier pages still in memory", || {
+        let hidden = f.ui.pages.hidden_visits();
+        tabs(&f.ui) == all
+            && [first, second, third]
+                .iter()
+                .all(|page| hidden.contains(page))
+    })?;
+    assert!(f.ui.pages.loaded_visits().contains(&source));
+    common::focus_window()?;
+    f.ui.pages.selected_page().native.grab_focus();
+    common::wait("the page has the focus", || {
+        f.ui.window.is_active() && f.ui.pages.selected_page().native.is_focus()
+    })?;
+
+    let before = f.screen()?;
+    let closed = session(&f.ui, &["close", &first.to_string()])?;
+    assert_eq!(
+        closed,
+        json!({
+            "id": first.to_string(),
+            "name": "Page /first",
+            "place": "history",
+            "page_count": 2,
+            "waiting": 1,
+        })
+    );
+    common::wait(
+        "the tab leaves the strip and its pages leave memory",
+        || {
+            tabs(&f.ui) == all[1..]
+                && !f.ui.pages.hidden_visits().contains(&first)
+                && !f.ui.pages.loaded_visits().contains(&source)
+        },
+    )?;
+    common::pump(300);
+    assert_eq!(f.screen()?, before);
+    assert!(f.ui.pages.selected_page().native.is_focus());
+    assert_eq!(common::toast_text(&f.ui), None, "no Undo is offered");
+    assert_eq!(session(&f.ui, &["close", &first.to_string()])?, closed);
+    assert_eq!(
+        session(&f.ui, &["tree", &source.to_string()])?["place"],
+        "history"
+    );
+
+    let other = OtherApp::cover(&f.ui)?;
+    let before = f.screen()?;
+    let saved = session(&f.ui, &["save", &second.to_string()])?;
+    assert_eq!(
+        (&saved["id"], &saved["place"]),
+        (&json!(second.to_string()), &json!("saved"))
+    );
+    common::wait("the saved tree's tab and page are gone too", || {
+        tabs(&f.ui) == all[2..] && !f.ui.pages.hidden_visits().contains(&second)
+    })?;
+    common::pump(300);
+    assert_eq!(f.screen()?, before);
+    assert!(
+        other.is_in_front(&f.ui),
+        "the other window keeps the focus and stays on top"
+    );
+    drop(other);
+    assert_eq!(
+        common::toast_text(&f.ui),
+        None,
+        "no toast says it was saved"
+    );
+    assert_eq!(
+        session(&f.ui, &[])?["saved"][0]["id"],
+        second.to_string(),
+        "first in saved for later"
+    );
+
+    let before = f.screen()?;
+    for word in ["close", "save"] {
+        assert_eq!(
+            refusal(&f.ui, &[word, &shown.to_string()]),
+            shown_refusal(shown)
+        );
+    }
+    common::pump(300);
+    assert_eq!(tabs(&f.ui), all[2..], "the shown tree stays");
+    assert_eq!(f.screen()?, before);
+
+    let planted = session(&f.ui, &["open", &f.url("/slow-tree")])?;
+    let slow = page(&ids(&planted)[0]);
+    f.ui.pages.go(Go::Visit(slow))?;
+    common::wait("a load is heading to the new tree", || {
+        f.ui.pages.pending_target() == Some(PendingTarget::Visit(slow))
+    })?;
+    // Starting a load moves the focus to the chrome by itself, a few milliseconds in.
+    common::pump(300);
+    let before = f.screen()?;
+    assert_eq!(
+        refusal(&f.ui, &["close", &slow.to_string()]),
+        format!(
+            "Canopy is opening a page of the tree {slow} now, and a command never changes \
+             where the screen is heading."
+        )
+    );
+    assert_eq!(
+        session(&f.ui, &["close", &third.to_string()])?["place"],
+        "history"
+    );
+    assert!(!f.ui.pages.hidden_visits().contains(&third));
+    assert_eq!(f.screen()?, before, "the pending load is still the same");
+    f.shows("/slow-tree")?;
+    assert_eq!(f.hits("/slow-tree"), 1);
+    assert_eq!(tabs(&f.ui), [shown.to_string(), slow.to_string()]);
+    Ok(())
+}
+
+fn the_tree_under_the_new_tree_tab_is_not_put_away() -> Result<()> {
+    let f = Fixture::new()?;
+    let tree = f.root("/first")?;
+    f.click_switch(true)?;
+    common::key("ctrl+t")?;
+    common::wait("the New tree tab covers the page", || {
+        common::visible(&f.ui, "#new-tree-tab[aria-selected=true]")
+    })?;
+    for word in ["close", "save"] {
+        assert_eq!(
+            refusal(&f.ui, &[word, &tree.to_string()]),
+            shown_refusal(tree)
+        );
+    }
+    assert_eq!(tabs(&f.ui), [tree.to_string()]);
+    Ok(())
+}
+
+fn a_tree_with_a_page_playing_sound_is_not_put_away() -> Result<()> {
+    let f = Fixture::new()?;
+    let sound = f.root("/sound")?;
+    let (x, y) = common::element_point(&f.ui, "tone")?;
+    common::click_at(x, y)?;
+    common::wait("WebKit reports the sound", || {
+        f.ui.pages.playing_visits().contains(&sound)
+    })?;
+    f.click_switch(true)?;
+    let shown = f.root("/shown")?;
+    common::wait("the page plays on while it is hidden", || {
+        f.ui.pages.hidden_visits().contains(&sound) && f.ui.pages.playing_visits().contains(&sound)
+    })?;
+    let all = [sound, shown].map(|tree| tree.to_string());
+    common::wait("two tabs", || tabs(&f.ui) == all)?;
+
+    let before = f.screen()?;
+    for word in ["close", "save"] {
+        assert_eq!(
+            refusal(&f.ui, &[word, &sound.to_string()]),
+            format!(
+                "A page of the tree {sound} is playing sound, and a command never stops what \
+                 the user is listening to."
+            )
+        );
+    }
+    common::pump(300);
+    assert_eq!(tabs(&f.ui), all, "the playing tree stays");
+    assert!(
+        f.ui.pages.playing_visits().contains(&sound),
+        "the sound goes on"
+    );
+    assert_eq!(f.screen()?, before);
+    Ok(())
+}
+
+fn a_form_question_stays_open_while_another_tree_is_put_away() -> Result<()> {
+    let f = Fixture::new()?;
+    let first = f.root("/first")?;
+    let second = f.root("/second")?;
+    f.click_switch(true)?;
+    let form = f.root("/form")?;
+    WebViewExt::settings(&f.ui.pages.selected_page().native)
+        .context("page settings")?
+        .set_enable_page_cache(false);
+    let (x, y) = common::element_point(&f.ui, "send")?;
+    common::click_at(x, y)?;
+    f.shows("/result")?;
+    let result = f.ui.snapshot()?.current.unwrap();
+    f.ui.pages.go(Go::Address {
+        url: f.url("/after").parse()?,
+        target: NavigationTarget::ChildOf(result),
+    })?;
+    f.shows("/after")?;
+    common::key("alt+Left")?;
+    let open = || common::visible(&f.ui, "#form-return") && f.ui.pages.has_form_return();
+    common::wait("Back asks before it sends the form again", open)?;
+    common::pump(300);
+
+    let before = f.screen()?;
+    let unanswered = |after: &str| -> Result<()> {
+        common::pump(300);
+        assert!(open(), "the question is still open after {after}");
+        assert_eq!(f.hits("/result"), 1, "the form was not sent again");
+        assert_eq!(f.screen()?, before);
+        assert_eq!(
+            f.ui.snapshot()?.current_visit().unwrap().url.path(),
+            "/after"
+        );
+        Ok(())
+    };
+    let closed = session(&f.ui, &["close", &first.to_string()])?;
+    assert_eq!(closed["place"], "history");
+    common::wait("the closed tree's page leaves memory", || {
+        !f.ui.pages.hidden_visits().contains(&first)
+    })?;
+    unanswered("another tree was closed")?;
+    assert_eq!(
+        refusal(&f.ui, &["close", &form.to_string()]),
+        shown_refusal(form)
+    );
+    unanswered("its own tree was refused")?;
+
+    // Answering no leaves the page where it was, once the history cursor is back. Until
+    // then a navigation may be waiting, so a put-away is refused instead of guessing.
+    f.ui.pages.answer_form_return(false);
+    assert_eq!(
+        refusal(&f.ui, &["save", &second.to_string()]),
+        "Canopy is switching pages, so try again in a moment."
+    );
+    common::wait("the question is gone", || !f.ui.pages.has_form_return())?;
+    assert_eq!(
+        session(&f.ui, &["save", &second.to_string()])?["place"],
+        "saved"
+    );
+    assert_eq!(
+        f.ui.snapshot()?.current_visit().unwrap().url.path(),
+        "/after"
+    );
+    Ok(())
+}
+
 fn over_budget_a_page_opened_under_the_shown_page_waits_unloaded() -> Result<()> {
     let f = Fixture::new()?;
     let shown = f.root("/shown")?.to_string();
@@ -531,6 +824,22 @@ fn main() -> Result<()> {
         (
             "a_page_opened_under_the_shown_page_loads_in_the_background_and_can_be_read",
             a_page_opened_under_the_shown_page_loads_in_the_background_and_can_be_read,
+        ),
+        (
+            "putting_a_background_tree_away_leaves_the_screen_and_releases_its_pages",
+            putting_a_background_tree_away_leaves_the_screen_and_releases_its_pages,
+        ),
+        (
+            "the_tree_under_the_new_tree_tab_is_not_put_away",
+            the_tree_under_the_new_tree_tab_is_not_put_away,
+        ),
+        (
+            "a_tree_with_a_page_playing_sound_is_not_put_away",
+            a_tree_with_a_page_playing_sound_is_not_put_away,
+        ),
+        (
+            "a_form_question_stays_open_while_another_tree_is_put_away",
+            a_form_question_stays_open_while_another_tree_is_put_away,
         ),
     ];
     for (name, case) in cases {

@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::Ui;
 use crate::{
     agent::{self, Ask, Host, TEXT_LIMIT},
-    browser::{Browser, Planted, TreeId, VisitId},
+    browser::{Browser, Planted, Stow, TreeId, VisitId},
     forest::ForestProjection,
     session::Seen,
 };
@@ -95,6 +95,10 @@ impl Host for Ui {
         self.pages.rename_tree(tree, name)?;
         self.schedule_refresh();
         Ok(())
+    }
+
+    fn stow(&self, tree: TreeId, to: Stow) -> Result<()> {
+        self.pages.stow_tree(tree, to)
     }
 }
 

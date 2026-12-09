@@ -4,7 +4,7 @@ pub use ledger::{Applied, StreamHold};
 #[cfg(test)]
 pub(crate) use places::ShelfKey;
 pub(crate) use places::Spot;
-pub use places::{DeleteId, Deleted, DeviceId, Move, Place, Slot};
+pub use places::{DeleteId, Deleted, DeviceId, Held, Move, Place, Slot, Stow};
 mod bookmarks;
 mod history;
 pub(crate) mod ledger;

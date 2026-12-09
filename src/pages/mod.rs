@@ -2343,6 +2343,71 @@ impl Pages {
         self.land(landing)
     }
 
+    /// Puts `tree` away for a command. Unlike `place_tree` it never lands, offers no Undo
+    /// and answers no form question. The page on screen, a pending load, a switch between
+    /// pages and a page playing sound stay as they are, and a tree one of them touches is
+    /// refused instead.
+    pub fn stow_tree(&self, tree: TreeId, to: crate::browser::Stow) -> Result<()> {
+        let held = self.held()?;
+        let moved = self.browser.borrow_mut().stow_tree(tree, to, &held)?;
+        let Some(forest) = moved else {
+            return Ok(());
+        };
+        let contains = |id| forest.tree_of(id) == Some(tree);
+        self.drop_background_work(contains);
+        self.release_settled_views(contains);
+        self.receive(PageEvent::Changed);
+        Ok(())
+    }
+
+    /// The pages the foreground holds at this moment, for a command that must leave them
+    /// alone.
+    fn held(&self) -> Result<Vec<(crate::browser::Held, VisitId)>> {
+        use crate::browser::Held;
+        let live = self.branches.live.borrow().clone();
+        let candidate = self.branches.candidate.borrow().clone();
+        // A queued command, or a navigation waiting for a form question answered no to
+        // clear, will move the screen to a page nothing here can name yet.
+        anyhow::ensure!(
+            self.commands.borrow().is_empty()
+                && !live
+                    .as_ref()
+                    .is_some_and(|page| page.form_return_settling()),
+            "Canopy is switching pages, so try again in a moment."
+        );
+        let outgoing = self
+            .hold
+            .borrow()
+            .as_ref()
+            .map(|hold| hold.outgoing.clone());
+        let start = match self.start.get() {
+            Some(StartPage::Show(visit)) => Some(visit),
+            _ => None,
+        };
+        let shown = live.as_ref().and_then(|page| page.current_visit());
+        let loading = live
+            .iter()
+            .chain(&candidate)
+            .filter_map(|page| page.pending_anchor())
+            .chain(start);
+        let switching = candidate
+            .iter()
+            .flat_map(|page| [page.current_visit(), page.background_visit()])
+            .chain([outgoing.and_then(|page| page.current_visit())])
+            .flatten();
+        Ok(shown
+            .map(|visit| (Held::Shown, visit))
+            .into_iter()
+            .chain(loading.map(|visit| (Held::Loading, visit)))
+            .chain(switching.map(|visit| (Held::Switching, visit)))
+            .chain(
+                self.playing_visits()
+                    .into_iter()
+                    .map(|visit| (Held::Playing, visit)),
+            )
+            .collect())
+    }
+
     pub fn delete_trees(&self, trees: &[TreeId]) -> Result<()> {
         let forest =
             self.read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))?;
@@ -2954,6 +3019,17 @@ impl Pages {
                 page.cancel();
             }
         }
+        self.drop_background_work(&contains);
+        let selected = self.branches.live.borrow().clone();
+        if let Some(page) = selected.filter(|page| page.current_visit().is_some_and(&contains)) {
+            page.retire();
+            self.receive(PageEvent::Login(LoginEvent::NewDocument));
+        }
+    }
+
+    /// Forgets the waiting pages `contains` holds: those queued to load, and those loading or
+    /// loaded in the background. Nothing in the foreground is touched.
+    fn drop_background_work(&self, contains: impl Fn(VisitId) -> bool) {
         self.branches
             .queued
             .borrow_mut()
@@ -2968,11 +3044,6 @@ impl Pages {
             .collect();
         for view in removed {
             self.drop_background(view);
-        }
-        let selected = self.branches.live.borrow().clone();
-        if let Some(page) = selected.filter(|page| page.current_visit().is_some_and(&contains)) {
-            page.retire();
-            self.receive(PageEvent::Login(LoginEvent::NewDocument));
         }
     }
 
