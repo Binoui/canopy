@@ -663,7 +663,9 @@ impl Device {
         self.tick();
         let marks = self.b.bookmarks().unwrap();
         if let Some(mark) = rng.pick(&marks) {
-            self.b.remove_bookmark(mark.id).unwrap();
+            self.b
+                .remove_bookmarks(&crate::browser::BookmarkSelection::One(mark.id))
+                .unwrap();
         }
     }
 

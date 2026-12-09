@@ -756,53 +756,30 @@ fn page_move_picker() -> Result<()> {
 }
 
 fn drag_branch(f: &Fixture, source: &str, end: (i32, i32), cue: &str, escape: bool) -> Result<()> {
-    common::wait("Later drag source", || common::visible(&f.ui, source))?;
-    common::focus_window()?;
-    let start = common::chrome_point(&f.ui, source)?;
-    common::move_to(start.0, start.1)?;
-    common::pump(80);
-    common::xdo(&["mousedown", "1"])?;
-    common::pump(180);
-    common::move_to(start.0 + 18, start.1)?;
-    common::pump(180);
-    for step in 1..=25 {
-        common::move_to(
-            start.0 + (end.0 - start.0) * step / 25,
-            start.1 + (end.1 - start.1) * step / 25,
-        )?;
-        common::pump(50);
-    }
-    common::pump(150);
-    assert_eq!(common::chrome(&f.ui, "nativeDrag?.kind")?, "page");
-    assert_eq!(common::chrome(&f.ui, cue)?, true);
-    assert_eq!(
-        common::chrome(
-            &f.ui,
-            "Number(getComputedStyle(document.querySelector('.dragging')).opacity) < 1"
-        )?,
-        true
-    );
-    // Neither blur nor a zero-button event can release the native drag latch.
-    assert_eq!(common::chrome(&f.ui, "(window.dispatchEvent(new Event('blur')), window.dispatchEvent(new MouseEvent('mousemove', {buttons:0})), true)")?, true);
-    common::pump(80);
-    assert_eq!(
-        common::chrome(
-            &f.ui,
-            "!!nativeDrag && !!document.querySelector('.dragging')"
-        )?,
-        true
-    );
-    if escape {
-        common::xdo(&["key", "Escape"])?;
-    }
-    common::xdo(&["mouseup", "1"])?;
-    common::wait("native page drag cleaned up", || {
-        common::chrome(&f.ui, "!nativeDrag && !document.querySelector('.dragging, .page-drop-allowed, .page-drop-refused') && !document.getElementById('tab-row').classList.contains('drop-target')")
-            .is_ok_and(|value| value == true)
-    })?;
-    // After Escape, the drag cue can clear before chrome receives another button press.
-    common::pump(if escape { 1250 } else { 250 });
-    Ok(())
+    common::native_drag(&f.ui, source, end, escape, |ui| {
+        assert_eq!(common::chrome(ui, "nativeDrag?.kind")?, "page");
+        assert_eq!(common::chrome(ui, cue)?, true);
+        assert_eq!(
+            common::chrome(
+                ui,
+                "Number(getComputedStyle(document.querySelector('.dragging')).opacity) < 1"
+            )?,
+            true
+        );
+        assert_eq!(
+            common::chrome(
+                ui,
+                "(window.dispatchEvent(new Event('blur')), window.dispatchEvent(new MouseEvent('mousemove', {buttons:0})), true)"
+            )?,
+            true
+        );
+        common::pump(80);
+        assert_eq!(
+            common::chrome(ui, "!!nativeDrag && !!document.querySelector('.dragging')")?,
+            true
+        );
+        Ok(())
+    })
 }
 
 fn drag_store(f: &Fixture) -> Result<serde_json::Value> {

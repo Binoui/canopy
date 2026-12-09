@@ -736,6 +736,10 @@ impl Ui {
     ) -> Result<()> {
         use crate::browser::{BookmarkAction, BookmarkError, BookmarkOutcome};
         let is_toggle = matches!(action, BookmarkAction::ToggleCurrent);
+        let undo_retry = match &action {
+            BookmarkAction::UndoRemove(id) => Some(*id),
+            _ => None,
+        };
         let outcome = match self.pages.bookmark_action(action) {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -746,6 +750,11 @@ impl Ui {
                         "field": "form",
                         "error": error.to_string(),
                     }));
+                } else if let Some(undo_id) = undo_retry {
+                    if let Some(label) = self.pages.pending_bookmark_undo_label(undo_id) {
+                        self.chrome
+                            .bookmark_removed(undo_id, format!("Could not restore {label}"));
+                    }
                 }
                 return Err(error);
             }
@@ -798,6 +807,30 @@ impl Ui {
                         .toast(Toast::Info(BookmarkError::ChangedElsewhere.to_string()));
                 }
             }
+            BookmarkOutcome::Placed(placement) => {
+                if let Some(token) = editor_token {
+                    self.chrome.bookmark_reply(serde_json::json!({
+                        "token": token,
+                        "ok": true,
+                        "folder": placement.folder.as_ref().map(crate::browser::FolderName::as_str),
+                    }));
+                }
+                if let Some(text) = placement.notice() {
+                    self.chrome.toast(Toast::Info(text));
+                }
+            }
+            BookmarkOutcome::Refused(err) => {
+                if let Some(token) = editor_token {
+                    self.chrome.bookmark_reply(serde_json::json!({
+                        "token": token,
+                        "ok": false,
+                        "field": err.field(),
+                        "error": err.to_string(),
+                    }));
+                } else {
+                    self.chrome.toast(Toast::Info(err.to_string()));
+                }
+            }
             BookmarkOutcome::Removed { undo, label } => {
                 if let Some(token) = editor_token {
                     self.chrome.bookmark_reply(serde_json::json!({
@@ -812,8 +845,13 @@ impl Ui {
                 };
                 self.chrome.bookmark_removed(undo, text);
             }
-            BookmarkOutcome::Restored(_) => {
-                self.chrome.toast(Toast::Info("Bookmark restored".into()));
+            BookmarkOutcome::Restored(restored) => {
+                let text = match (restored.restored, restored.skipped) {
+                    (1, 0) => "Bookmark restored".to_owned(),
+                    (n, 0) => format!("Restored {n} bookmarks"),
+                    (n, s) => format!("Restored {n} of {} bookmarks; {s} saved again since", n + s),
+                };
+                self.chrome.toast(Toast::Info(text));
             }
             BookmarkOutcome::NoPage => {
                 self.chrome.toast(Toast::Info("No page to bookmark".into()));

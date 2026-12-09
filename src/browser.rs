@@ -14,8 +14,9 @@ pub mod policy;
 mod settle;
 pub use bookmarks::{
     AddBookmarkResult, Bookmark, BookmarkAction, BookmarkDraft, BookmarkError, BookmarkId,
-    BookmarkOutcome, BookmarkToggle, BookmarkUndoId, BookmarkUrl, FolderName, ImportedBookmark,
-    RemovedBookmark, UpdateBookmarkResult,
+    BookmarkOutcome, BookmarkSelection, BookmarkSlot, BookmarkToggle, BookmarkUndoId, BookmarkUrl,
+    FolderName, ImportedBookmark, PlaceResult, Placed, Placement, RemovedBookmarks, Restored,
+    UpdateBookmarkResult,
 };
 pub use history::{Arrival, ArrivalKind, LogOrder, Showings};
 pub(crate) use moves::OwnTreeMove;
@@ -2487,7 +2488,9 @@ mod tests {
             .connection
             .prepare("SELECT folder FROM imported_pages")
             .is_err());
-        browser.remove_bookmark(bookmarks[0].id).unwrap();
+        browser
+            .remove_bookmarks(&BookmarkSelection::One(bookmarks[0].id))
+            .unwrap();
         let reopened = Browser::with_connection(browser.connection).unwrap();
         assert_eq!(reopened.bookmarks().unwrap().len(), 5);
         assert!(!reopened
@@ -2566,7 +2569,8 @@ mod tests {
         )
         .unwrap();
         let original = b.bookmarks().unwrap();
-        b.remove_bookmark(original[1].id).unwrap();
+        b.remove_bookmarks(&BookmarkSelection::One(original[1].id))
+            .unwrap();
         b.import_pages(
             "chrome",
             &[],

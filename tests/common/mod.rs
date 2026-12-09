@@ -258,6 +258,47 @@ pub fn hover_chrome(ui: &Ui, selector: &str) -> Result<()> {
     move_to(x, y)
 }
 
+pub fn native_drag(
+    ui: &Ui,
+    source: &str,
+    end: (i32, i32),
+    escape: bool,
+    during: impl FnOnce(&Ui) -> Result<()>,
+) -> Result<()> {
+    wait("drag source", || visible(ui, source))?;
+    focus_window()?;
+    let start = chrome_point(ui, source)?;
+    move_to(start.0, start.1)?;
+    pump(80);
+    xdo(&["mousedown", "1"])?;
+    pump(180);
+    move_to(start.0 + 18, start.1)?;
+    pump(180);
+    for step in 1..=25 {
+        move_to(
+            start.0 + (end.0 - start.0) * step / 25,
+            start.1 + (end.1 - start.1) * step / 25,
+        )?;
+        pump(50);
+    }
+    pump(150);
+    during(ui)?;
+    if escape {
+        xdo(&["key", "Escape"])?;
+    }
+    xdo(&["mouseup", "1"])?;
+    wait("native drag cleaned up", || {
+        chrome(
+            ui,
+            "!nativeDrag && !document.querySelector('.dragging, .page-drop-allowed, .page-drop-refused, [data-drop]') && !document.getElementById('tab-row').classList.contains('drop-target')",
+        )
+        .is_ok_and(|value| value == true)
+    })?;
+    // After Escape, the drag cue can clear before chrome receives another button press.
+    pump(if escape { 1250 } else { 250 });
+    Ok(())
+}
+
 /// Whether the chrome view has the keyboard and `selector` is its focused element.
 pub fn chrome_focused(ui: &Ui, selector: &str) -> bool {
     ui.chrome.native().has_focus()

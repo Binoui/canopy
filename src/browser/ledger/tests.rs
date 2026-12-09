@@ -458,7 +458,8 @@ fn property_10000_random_browser_operations_pass_ledger_check() {
                         }
                         _ => {
                             if let Some(bm) = rng.pick(&bms) {
-                                b.remove_bookmark(bm.id).unwrap();
+                                b.remove_bookmarks(&crate::browser::BookmarkSelection::One(bm.id))
+                                    .unwrap();
                             }
                         }
                     }
@@ -1132,7 +1133,7 @@ fn bookmark_url_edit_syncs_tombstone_and_live_entry_and_rolls_back_on_error() {
 
 #[test]
 fn bookmark_restore_supersedes_tombstone_in_sync_ledger() {
-    use crate::browser::{AddBookmarkResult, BookmarkDraft};
+    use crate::browser::{AddBookmarkResult, BookmarkDraft, BookmarkSelection, Restored};
     let dir = tempfile::tempdir().unwrap();
     let mut b = Browser::open(&dir.path().join("db")).unwrap();
     let AddBookmarkResult::Added(bm) = b
@@ -1143,7 +1144,10 @@ fn bookmark_restore_supersedes_tombstone_in_sync_ledger() {
     else {
         panic!("expected Added");
     };
-    let removed = b.remove_bookmark(bm.id).unwrap().unwrap();
+    let removed = b
+        .remove_bookmarks(&BookmarkSelection::One(bm.id))
+        .unwrap()
+        .unwrap();
     let value_after_remove: String = b
         .connection
         .query_row(
@@ -1154,8 +1158,15 @@ fn bookmark_restore_supersedes_tombstone_in_sync_ledger() {
         .unwrap();
     assert_eq!(value_after_remove, "null");
 
-    let restored = b.restore_bookmark(&removed).unwrap().unwrap();
-    assert_eq!(restored, bm);
+    let restored = b.restore_bookmarks(&removed).unwrap();
+    assert_eq!(
+        restored,
+        Restored {
+            restored: 1,
+            skipped: 0
+        }
+    );
+    assert_eq!(b.bookmarks().unwrap(), vec![bm]);
     let value_after_restore: String = b
         .connection
         .query_row(
@@ -1167,4 +1178,222 @@ fn bookmark_restore_supersedes_tombstone_in_sync_ledger() {
     assert_ne!(value_after_restore, "null");
     assert!(value_after_restore.contains("\"Undo\""));
     b.ledger_check().unwrap();
+}
+
+#[test]
+fn bookmark_placement_and_folder_ops_emit_exact_ledger_writes() {
+    use crate::browser::{
+        AddBookmarkResult, BookmarkDraft, BookmarkSelection, BookmarkSlot, FolderName, PlaceResult,
+        Restored,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = Browser::open(&dir.path().join("db")).unwrap();
+    let add = |b: &mut Browser, url: &str, title: &str, folder: Option<&str>| {
+        let AddBookmarkResult::Added(bm) = b
+            .add_bookmark(BookmarkDraft::from_input(url, title, folder).unwrap())
+            .unwrap()
+        else {
+            panic!("expected Added");
+        };
+        bm
+    };
+
+    let a1 = add(&mut b, "https://a1.test/", "A1", Some("Alpha"));
+    let a2 = add(&mut b, "https://a2.test/", "A2", Some("Alpha"));
+    let a3 = add(&mut b, "https://a3.test/", "A3", Some("Alpha"));
+    let b1 = add(&mut b, "https://b1.test/", "B1", Some("Beta"));
+
+    b.connection
+        .execute_batch(
+            "CREATE TEMP TABLE ledger_writes(entity TEXT);
+             CREATE TEMP TRIGGER track_ledger_ins AFTER INSERT ON main.sync_ledger
+             BEGIN INSERT INTO ledger_writes(entity) VALUES (NEW.entity); END;
+             CREATE TEMP TRIGGER track_ledger_upd AFTER UPDATE ON main.sync_ledger
+             BEGIN INSERT INTO ledger_writes(entity) VALUES (NEW.entity); END;",
+        )
+        .unwrap();
+
+    let take_writes = |b: &Browser| -> Vec<String> {
+        let mut stmt = b
+            .connection
+            .prepare("SELECT entity FROM ledger_writes ORDER BY rowid")
+            .unwrap();
+        let rows: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        b.connection
+            .execute("DELETE FROM ledger_writes", [])
+            .unwrap();
+        rows
+    };
+
+    assert!(matches!(
+        b.place_bookmarks(&BookmarkSelection::One(a3.id), &BookmarkSlot::Before(a1.id))
+            .unwrap(),
+        PlaceResult::Placed(_)
+    ));
+    assert_eq!(take_writes(&b).len(), 0);
+
+    assert_eq!(
+        b.place_bookmarks(&BookmarkSelection::One(a3.id), &BookmarkSlot::Before(a1.id))
+            .unwrap(),
+        PlaceResult::Unchanged
+    );
+    assert_eq!(take_writes(&b).len(), 0);
+
+    assert!(matches!(
+        b.place_bookmarks(&BookmarkSelection::One(a2.id), &BookmarkSlot::Before(b1.id))
+            .unwrap(),
+        PlaceResult::Placed(_)
+    ));
+    assert_eq!(take_writes(&b), vec!["b:https://a2.test/"]);
+
+    assert!(matches!(
+        b.place_bookmarks(
+            &BookmarkSelection::Folder(FolderName::from_existing("Alpha").unwrap()),
+            &BookmarkSlot::End(FolderName::parse("Gamma")),
+        )
+        .unwrap(),
+        PlaceResult::Placed(_)
+    ));
+    assert_eq!(take_writes(&b).len(), 2);
+
+    assert!(matches!(
+        b.place_bookmarks(
+            &BookmarkSelection::Folder(FolderName::from_existing("Gamma").unwrap()),
+            &BookmarkSlot::End(FolderName::parse("Beta")),
+        )
+        .unwrap(),
+        PlaceResult::Placed(_)
+    ));
+    assert_eq!(take_writes(&b).len(), 2);
+
+    assert!(matches!(
+        b.place_bookmarks(
+            &BookmarkSelection::Folder(FolderName::from_existing("Beta").unwrap()),
+            &BookmarkSlot::End(None),
+        )
+        .unwrap(),
+        PlaceResult::Placed(_)
+    ));
+    assert_eq!(take_writes(&b).len(), 4);
+
+    b.place_bookmarks(
+        &BookmarkSelection::One(a1.id),
+        &BookmarkSlot::End(FolderName::parse("Keep")),
+    )
+    .unwrap();
+    b.place_bookmarks(
+        &BookmarkSelection::One(a3.id),
+        &BookmarkSlot::End(FolderName::parse("Keep")),
+    )
+    .unwrap();
+    let _ = take_writes(&b);
+
+    let removed = b
+        .remove_bookmarks(&BookmarkSelection::Folder(
+            FolderName::from_existing("Keep").unwrap(),
+        ))
+        .unwrap()
+        .unwrap();
+    assert_eq!(take_writes(&b).len(), 2);
+
+    let restored = b.restore_bookmarks(&removed).unwrap();
+    assert_eq!(
+        restored,
+        Restored {
+            restored: 2,
+            skipped: 0
+        }
+    );
+    assert_eq!(take_writes(&b).len(), 2);
+    b.ledger_check().unwrap();
+}
+
+#[test]
+fn bookmark_folder_placement_rolls_back_on_mid_transaction_abort() {
+    use crate::browser::{BookmarkDraft, BookmarkSelection, BookmarkSlot, FolderName};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = Browser::open(&dir.path().join("db")).unwrap();
+    b.add_bookmark(BookmarkDraft::from_input("https://b1.test/", "B1", Some("Src")).unwrap())
+        .unwrap();
+    b.add_bookmark(BookmarkDraft::from_input("https://b2.test/", "B2", Some("Src")).unwrap())
+        .unwrap();
+    let before_bookmarks = b.bookmarks().unwrap();
+
+    b.connection
+        .execute_batch(
+            "CREATE TRIGGER abort_second_folder_row BEFORE UPDATE ON bookmarks
+             WHEN NEW.url = 'https://b2.test/' AND NEW.folder = 'Dst'
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+
+    assert!(b
+        .place_bookmarks(
+            &BookmarkSelection::Folder(FolderName::from_existing("Src").unwrap()),
+            &BookmarkSlot::End(FolderName::parse("Dst")),
+        )
+        .is_err());
+    assert_eq!(b.bookmarks().unwrap(), before_bookmarks);
+    b.ledger_check().unwrap();
+}
+
+#[test]
+fn bookmark_folder_ops_converge_across_two_devices() {
+    use super::exchange::{synced_view, Sim};
+    use crate::browser::{BookmarkDraft, BookmarkSelection, BookmarkSlot, FolderName};
+
+    let sim = Sim::new();
+    let mut a = sim.device("a", 0);
+    let mut b = sim.device("b", 0);
+
+    a.b.add_bookmark(BookmarkDraft::from_input("https://one.test/", "One", Some("Work")).unwrap())
+        .unwrap();
+    a.b.add_bookmark(BookmarkDraft::from_input("https://two.test/", "Two", Some("Work")).unwrap())
+        .unwrap();
+    a.push();
+    b.pull();
+    assert_eq!(synced_view(&a), synced_view(&b));
+
+    sim.advance(10);
+    a.b.place_bookmarks(
+        &BookmarkSelection::Folder(FolderName::from_existing("Work").unwrap()),
+        &BookmarkSlot::End(FolderName::parse("Team")),
+    )
+    .unwrap();
+    a.push();
+    b.pull();
+    assert_eq!(synced_view(&a), synced_view(&b));
+    assert!(b
+        .b
+        .bookmarks()
+        .unwrap()
+        .iter()
+        .all(|bm| bm.folder.as_deref() == Some("Team")));
+
+    sim.advance(10);
+    let removed =
+        b.b.remove_bookmarks(&BookmarkSelection::Folder(
+            FolderName::from_existing("Team").unwrap(),
+        ))
+        .unwrap()
+        .unwrap();
+    b.push();
+    a.pull();
+    assert!(a.b.bookmarks().unwrap().is_empty());
+    assert_eq!(synced_view(&a), synced_view(&b));
+
+    sim.advance(10);
+    b.b.restore_bookmarks(&removed).unwrap();
+    b.push();
+    a.pull();
+    assert_eq!(a.b.bookmarks().unwrap().len(), 2);
+    assert_eq!(synced_view(&a), synced_view(&b));
+    a.b.ledger_check().unwrap();
+    b.b.ledger_check().unwrap();
 }

@@ -475,7 +475,7 @@ pub struct Pages {
     removed_bookmark: RefCell<
         Option<(
             crate::browser::BookmarkUndoId,
-            crate::browser::RemovedBookmark,
+            crate::browser::RemovedBookmarks,
         )>,
     >,
     next_bookmark_undo: Cell<u64>,
@@ -3181,7 +3181,7 @@ impl Pages {
     ) -> Result<crate::browser::BookmarkOutcome> {
         use crate::browser::{
             AddBookmarkResult, BookmarkAction, BookmarkOutcome, BookmarkToggle, BookmarkUndoId,
-            UpdateBookmarkResult,
+            PlaceResult, UpdateBookmarkResult,
         };
         let next_undo = || {
             let seq = self.next_bookmark_undo.get().wrapping_add(1).max(1);
@@ -3225,33 +3225,39 @@ impl Pages {
                 UpdateBookmarkResult::AlreadySaved(bm) => Ok(BookmarkOutcome::AlreadySaved(bm)),
                 UpdateBookmarkResult::ChangedElsewhere => Ok(BookmarkOutcome::ChangedElsewhere),
             },
-            BookmarkAction::Remove(id) => match self.browser.borrow_mut().remove_bookmark(id)? {
-                Some(removed) => {
-                    let undo = next_undo();
-                    let label = removed.label().to_owned();
-                    *self.removed_bookmark.borrow_mut() = Some((undo, removed));
-                    Ok(BookmarkOutcome::Removed { undo, label })
+            BookmarkAction::Place { what, to } => {
+                match self.browser.borrow_mut().place_bookmarks(&what, &to)? {
+                    PlaceResult::Placed(placement) => Ok(BookmarkOutcome::Placed(placement)),
+                    PlaceResult::Unchanged => Ok(BookmarkOutcome::NoOp),
+                    PlaceResult::Refused(err) => Ok(BookmarkOutcome::Refused(err)),
                 }
-                None => Ok(BookmarkOutcome::NoOp),
-            },
-            BookmarkAction::UndoRemove(id) => {
-                let removed = {
-                    let mut slot = self.removed_bookmark.borrow_mut();
-                    if slot.as_ref().is_some_and(|(stored, _)| *stored == id) {
-                        slot.take().map(|(_, removed)| removed)
-                    } else {
-                        None
+            }
+            BookmarkAction::Remove(what) => {
+                match self.browser.borrow_mut().remove_bookmarks(&what)? {
+                    Some(removed) => {
+                        let undo = next_undo();
+                        let label = removed.label();
+                        *self.removed_bookmark.borrow_mut() = Some((undo, removed));
+                        Ok(BookmarkOutcome::Removed { undo, label })
                     }
-                };
-                let Some(removed) = removed else {
-                    return Ok(BookmarkOutcome::NoOp);
-                };
-                match self.browser.borrow_mut().restore_bookmark(&removed)? {
-                    Some(bm) => Ok(BookmarkOutcome::Restored(bm)),
                     None => Ok(BookmarkOutcome::NoOp),
                 }
             }
+            BookmarkAction::UndoRemove(id) => {
+                restore_bookmark_undo(&self.removed_bookmark, id, |removed| {
+                    self.browser.borrow_mut().restore_bookmarks(removed)
+                })
+            }
         }
+    }
+    pub fn pending_bookmark_undo_label(
+        &self,
+        id: crate::browser::BookmarkUndoId,
+    ) -> Option<String> {
+        self.removed_bookmark
+            .borrow()
+            .as_ref()
+            .and_then(|(stored, removed)| (*stored == id).then(|| removed.label()))
     }
     pub fn decline(&self, key: &crate::suggest::SuggestionKey) -> Result<()> {
         self.browser.borrow_mut().decline(key)
@@ -3917,6 +3923,79 @@ mod continuation_tests {
                 ready
             );
         }
+    }
+}
+
+fn restore_bookmark_undo(
+    slot: &RefCell<
+        Option<(
+            crate::browser::BookmarkUndoId,
+            crate::browser::RemovedBookmarks,
+        )>,
+    >,
+    id: crate::browser::BookmarkUndoId,
+    restore: impl FnOnce(&crate::browser::RemovedBookmarks) -> Result<crate::browser::Restored>,
+) -> Result<crate::browser::BookmarkOutcome> {
+    let restored = {
+        let guard = slot.borrow();
+        let Some((stored, removed)) = guard.as_ref() else {
+            return Ok(crate::browser::BookmarkOutcome::NoOp);
+        };
+        if *stored != id {
+            return Ok(crate::browser::BookmarkOutcome::NoOp);
+        }
+        restore(removed)?
+    };
+    *slot.borrow_mut() = None;
+    if restored.restored == 0 {
+        Ok(crate::browser::BookmarkOutcome::NoOp)
+    } else {
+        Ok(crate::browser::BookmarkOutcome::Restored(restored))
+    }
+}
+
+#[cfg(test)]
+mod bookmark_undo_tests {
+    use super::*;
+    use crate::browser::{
+        AddBookmarkResult, BookmarkDraft, BookmarkOutcome, BookmarkSelection, BookmarkUndoId,
+        Restored,
+    };
+
+    #[test]
+    fn failed_restore_retains_undo_slot_for_retry() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut browser = Browser::open(&dir.path().join("forest.sqlite3"))?;
+        let AddBookmarkResult::Added(bm) = browser.add_bookmark(
+            BookmarkDraft::from_input("https://retry.test/", "Retry", Some("Docs")).unwrap(),
+        )?
+        else {
+            panic!("expected Added");
+        };
+        let removed = browser
+            .remove_bookmarks(&BookmarkSelection::One(bm.id))?
+            .unwrap();
+        let undo_id = BookmarkUndoId::new(1);
+        let slot = RefCell::new(Some((undo_id, removed)));
+
+        let err = restore_bookmark_undo(&slot, undo_id, |_| anyhow::bail!("injected db failure"));
+        assert!(err.is_err());
+        assert!(
+            slot.borrow().is_some(),
+            "failed restore must keep undo slot"
+        );
+
+        let outcome = restore_bookmark_undo(&slot, undo_id, |r| browser.restore_bookmarks(r))?;
+        assert_eq!(
+            outcome,
+            BookmarkOutcome::Restored(Restored {
+                restored: 1,
+                skipped: 0
+            })
+        );
+        assert!(slot.borrow().is_none(), "successful restore consumes slot");
+        assert_eq!(browser.bookmarks()?, vec![bm]);
+        Ok(())
     }
 }
 

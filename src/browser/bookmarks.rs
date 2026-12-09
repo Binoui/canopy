@@ -1,7 +1,10 @@
+mod order;
+
 use super::{now_ms, Browser, ImportedPage, VisitId};
 use crate::address::{destination, web_url, Destination};
 use anyhow::Result;
-use rusqlite::{params, OptionalExtension, Transaction};
+use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use url::Url;
 
@@ -70,6 +73,10 @@ impl FolderName {
         (!trimmed.is_empty()).then(|| Self(trimmed.to_owned()))
     }
 
+    pub fn from_existing(raw: &str) -> Option<Self> {
+        (!raw.trim().is_empty()).then(|| Self(raw.to_owned()))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -112,6 +119,17 @@ pub enum BookmarkError {
     DuplicateUrl,
     NotFound,
     ChangedElsewhere,
+    FolderGone,
+    Stale,
+}
+
+impl BookmarkError {
+    pub fn field(self) -> &'static str {
+        match self {
+            Self::InvalidUrl | Self::DuplicateUrl => "url",
+            Self::NotFound | Self::ChangedElsewhere | Self::FolderGone | Self::Stale => "form",
+        }
+    }
 }
 
 impl fmt::Display for BookmarkError {
@@ -123,6 +141,8 @@ impl fmt::Display for BookmarkError {
             Self::ChangedElsewhere => {
                 write!(f, "This bookmark changed elsewhere. Reopen to edit.")
             }
+            Self::FolderGone => write!(f, "This folder no longer exists."),
+            Self::Stale => write!(f, "Bookmarks changed while you were dragging. Try again."),
         }
     }
 }
@@ -149,7 +169,66 @@ impl Bookmark {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RemovedBookmark {
+pub enum BookmarkSelection {
+    One(BookmarkId),
+    Folder(FolderName),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BookmarkSlot {
+    Before(BookmarkId),
+    After(BookmarkId),
+    End(Option<FolderName>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Placed {
+    One(Bookmark),
+    Folder { from: FolderName, count: usize },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Placement {
+    pub what: Placed,
+    pub folder: Option<FolderName>,
+    pub joined: bool,
+    pub refiled: usize,
+}
+
+impl Placement {
+    pub fn notice(&self) -> Option<String> {
+        match &self.what {
+            Placed::One(bm) if self.refiled > 0 => {
+                let dest = self.folder.as_ref().map_or("Unfiled", FolderName::as_str);
+                Some(format!("Moved {} to {dest}", bm.label()))
+            }
+            Placed::Folder { count, .. } if self.folder.is_none() => {
+                Some(format!("Moved {} to Unfiled", bookmark_count(*count)))
+            }
+            Placed::Folder { count, .. } if self.joined => {
+                let target = self.folder.as_ref().map_or("Unfiled", FolderName::as_str);
+                Some(format!("Moved {} into {target}", bookmark_count(*count)))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PlaceResult {
+    Placed(Placement),
+    Unchanged,
+    Refused(BookmarkError),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum RemovalScope {
+    One,
+    Folder(FolderName),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct RemovedRow {
     id: i64,
     url: Url,
     title: String,
@@ -158,14 +237,60 @@ pub struct RemovedBookmark {
     added_at: i64,
 }
 
-impl RemovedBookmark {
-    pub fn label(&self) -> &str {
+impl RemovedRow {
+    fn label(&self) -> &str {
         let title = self.title.trim();
         if title.is_empty() {
             self.url.host_str().unwrap_or(self.url.as_str())
         } else {
             title
         }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RemovedBookmarks {
+    scope: RemovalScope,
+    rows: Vec<RemovedRow>,
+}
+
+impl RemovedBookmarks {
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub fn label(&self) -> String {
+        match &self.scope {
+            RemovalScope::One => self
+                .rows
+                .first()
+                .map_or_else(String::new, |row| row.label().to_owned()),
+            RemovalScope::Folder(name) => {
+                format!(
+                    "folder {} ({})",
+                    name.as_str(),
+                    bookmark_count(self.rows.len())
+                )
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Restored {
+    pub restored: usize,
+    pub skipped: usize,
+}
+
+fn bookmark_count(count: usize) -> String {
+    if count == 1 {
+        "1 bookmark".to_owned()
+    } else {
+        format!("{count} bookmarks")
     }
 }
 
@@ -186,7 +311,7 @@ pub enum UpdateBookmarkResult {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BookmarkToggle {
     Added(Bookmark),
-    Removed(RemovedBookmark),
+    Removed(RemovedBookmarks),
     NoPage,
 }
 
@@ -200,7 +325,11 @@ pub enum BookmarkAction {
         expected: Option<Bookmark>,
         draft: BookmarkDraft,
     },
-    Remove(BookmarkId),
+    Place {
+        what: BookmarkSelection,
+        to: BookmarkSlot,
+    },
+    Remove(BookmarkSelection),
     UndoRemove(BookmarkUndoId),
 }
 
@@ -212,8 +341,10 @@ pub enum BookmarkOutcome {
     Unchanged(Bookmark),
     AlreadySaved(Bookmark),
     ChangedElsewhere,
+    Placed(Placement),
+    Refused(BookmarkError),
     Removed { undo: BookmarkUndoId, label: String },
-    Restored(Bookmark),
+    Restored(Restored),
     NoPage,
     NoOp,
 }
@@ -376,7 +507,10 @@ impl Browser {
         if let Some(removed) = load_full_by_url(&tx, &raw_url)? {
             tx.execute("DELETE FROM bookmarks WHERE id=?1", [removed.id])?;
             tx.commit()?;
-            return Ok(BookmarkToggle::Removed(removed));
+            return Ok(BookmarkToggle::Removed(RemovedBookmarks {
+                scope: RemovalScope::One,
+                rows: vec![removed],
+            }));
         }
         let Ok(parsed) = Url::parse(&raw_url)
             .ok()
@@ -396,71 +530,138 @@ impl Browser {
         Ok(BookmarkToggle::Added(bookmark))
     }
 
-    pub fn remove_bookmark(&mut self, id: BookmarkId) -> Result<Option<RemovedBookmark>> {
-        let tx = self.connection.transaction()?;
-        let Some(removed) = load_full_by_id(&tx, id)? else {
-            return Ok(None);
+    pub fn place_bookmarks(
+        &mut self,
+        what: &BookmarkSelection,
+        to: &BookmarkSlot,
+    ) -> Result<PlaceResult> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let order = order::Order::load(&tx)?;
+        let write_plan = match order::plan(&order, what, to) {
+            order::Plan::Unchanged => return Ok(PlaceResult::Unchanged),
+            order::Plan::Refused(err) => return Ok(PlaceResult::Refused(err)),
+            order::Plan::Write(write_plan) => write_plan,
         };
-        tx.execute("DELETE FROM bookmarks WHERE id=?1", [id.0])?;
+        order::write(&tx, &order, &write_plan)?;
+        let placed = match what {
+            BookmarkSelection::One(id) => {
+                let Some(bm) = load_by_id(&tx, *id)? else {
+                    return Ok(PlaceResult::Refused(BookmarkError::NotFound));
+                };
+                Placed::One(bm)
+            }
+            BookmarkSelection::Folder(from) => Placed::Folder {
+                from: from.clone(),
+                count: write_plan.moving_count,
+            },
+        };
+        let folder = write_plan
+            .target
+            .as_deref()
+            .and_then(FolderName::from_existing);
+        tx.commit()?;
+        Ok(PlaceResult::Placed(Placement {
+            what: placed,
+            folder,
+            joined: write_plan.joined,
+            refiled: write_plan.refiled,
+        }))
+    }
+
+    pub fn remove_bookmarks(
+        &mut self,
+        what: &BookmarkSelection,
+    ) -> Result<Option<RemovedBookmarks>> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let removed = match what {
+            BookmarkSelection::One(id) => {
+                let Some(row) = load_full_by_id(&tx, *id)? else {
+                    return Ok(None);
+                };
+                tx.execute("DELETE FROM bookmarks WHERE id=?1", [id.0])?;
+                RemovedBookmarks {
+                    scope: RemovalScope::One,
+                    rows: vec![row],
+                }
+            }
+            BookmarkSelection::Folder(name) => {
+                let rows = load_full_by_folder(&tx, name.as_str())?;
+                if rows.is_empty() {
+                    return Ok(None);
+                }
+                tx.execute("DELETE FROM bookmarks WHERE folder=?1", [name.as_str()])?;
+                RemovedBookmarks {
+                    scope: RemovalScope::Folder(name.clone()),
+                    rows,
+                }
+            }
+        };
         tx.commit()?;
         Ok(Some(removed))
     }
 
-    pub fn restore_bookmark(&mut self, removed: &RemovedBookmark) -> Result<Option<Bookmark>> {
-        let tx = self.connection.transaction()?;
-        if load_by_url(&tx, removed.url.as_str())?.is_some() {
-            return Ok(None);
+    pub fn restore_bookmarks(&mut self, removed: &RemovedBookmarks) -> Result<Restored> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut eligible = Vec::new();
+        let mut skipped = 0usize;
+        for row in &removed.rows {
+            if load_by_url(&tx, row.url.as_str())?.is_some() {
+                skipped += 1;
+            } else {
+                eligible.push(row);
+            }
         }
-        let pos_taken: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM bookmarks WHERE folder IS ?1 AND position=?2)",
-            params![removed.folder.as_deref(), removed.position],
-            |r| r.get(0),
-        )?;
-        let position = if pos_taken {
-            next_position(&tx, removed.folder.as_deref())?
-        } else {
-            removed.position
-        };
-        let id_taken: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM bookmarks WHERE id=?1)",
-            [removed.id],
-            |r| r.get(0),
-        )?;
-        let id = if id_taken {
-            tx.execute(
-                "INSERT INTO bookmarks(url,title,folder,position,added_at)
-                 VALUES(?1,?2,?3,?4,?5)",
-                params![
-                    removed.url.as_str(),
-                    &removed.title,
-                    removed.folder.as_deref(),
-                    position,
-                    removed.added_at
-                ],
-            )?;
-            BookmarkId(tx.last_insert_rowid())
-        } else {
-            tx.execute(
-                "INSERT INTO bookmarks(id,url,title,folder,position,added_at)
-                 VALUES(?1,?2,?3,?4,?5,?6)",
-                params![
-                    removed.id,
-                    removed.url.as_str(),
-                    &removed.title,
-                    removed.folder.as_deref(),
-                    position,
-                    removed.added_at
-                ],
-            )?;
-            BookmarkId(removed.id)
-        };
+        if eligible.is_empty() {
+            return Ok(Restored {
+                restored: 0,
+                skipped,
+            });
+        }
+
+        let planned = plan_restore_slots(&tx, &eligible)?;
+        for entry in &planned {
+            if entry.reclaim_id {
+                tx.execute(
+                    "INSERT INTO bookmarks(id,url,title,folder,position,added_at)
+                     VALUES(?1,?2,?3,?4,?5,?6)",
+                    params![
+                        entry.row.id,
+                        entry.row.url.as_str(),
+                        &entry.row.title,
+                        entry.row.folder.as_deref(),
+                        entry.position,
+                        entry.row.added_at
+                    ],
+                )?;
+            }
+        }
+        for entry in &planned {
+            if !entry.reclaim_id {
+                tx.execute(
+                    "INSERT INTO bookmarks(url,title,folder,position,added_at)
+                     VALUES(?1,?2,?3,?4,?5)",
+                    params![
+                        entry.row.url.as_str(),
+                        &entry.row.title,
+                        entry.row.folder.as_deref(),
+                        entry.position,
+                        entry.row.added_at
+                    ],
+                )?;
+            }
+        }
+
         tx.commit()?;
-        Ok(Some(Bookmark {
-            id,
-            url: removed.url.clone(),
-            title: removed.title.clone(),
-            folder: removed.folder.clone(),
-        }))
+        Ok(Restored {
+            restored: planned.len(),
+            skipped,
+        })
     }
 
     pub fn import_pages(
@@ -506,6 +707,85 @@ fn rekey_bookmark_url(
         params![id.0, url.as_str(), title, folder, position, added_at],
     )?;
     Ok(())
+}
+
+struct PlannedRestore<'a> {
+    row: &'a RemovedRow,
+    reclaim_id: bool,
+    position: i64,
+}
+
+fn plan_restore_slots<'a>(
+    tx: &Transaction<'_>,
+    eligible: &[&'a RemovedRow],
+) -> Result<Vec<PlannedRestore<'a>>> {
+    let mut reserved_ids = HashSet::new();
+    let mut reserved_positions: HashMap<Option<String>, HashSet<i64>> = HashMap::new();
+    let mut reserved_max: HashMap<Option<String>, i64> = HashMap::new();
+    let mut staged: Vec<(&'a RemovedRow, bool, Option<i64>)> = Vec::with_capacity(eligible.len());
+
+    for &row in eligible {
+        let id_taken: bool = reserved_ids.contains(&row.id)
+            || tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM bookmarks WHERE id=?1)",
+                [row.id],
+                |r| r.get(0),
+            )?;
+        let reclaim_id = !id_taken;
+        if reclaim_id {
+            reserved_ids.insert(row.id);
+        }
+
+        let folder_reserved = reserved_positions.entry(row.folder.clone()).or_default();
+        let pos_taken: bool = folder_reserved.contains(&row.position)
+            || tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM bookmarks WHERE folder IS ?1 AND position=?2)",
+                params![row.folder.as_deref(), row.position],
+                |r| r.get(0),
+            )?;
+        let claimed = if pos_taken {
+            None
+        } else {
+            folder_reserved.insert(row.position);
+            reserved_max
+                .entry(row.folder.clone())
+                .and_modify(|max| *max = (*max).max(row.position))
+                .or_insert(row.position);
+            Some(row.position)
+        };
+        staged.push((row, reclaim_id, claimed));
+    }
+
+    let mut live_max_cache: HashMap<Option<String>, i64> = HashMap::new();
+    let mut planned = Vec::with_capacity(staged.len());
+    for (row, reclaim_id, claimed) in staged {
+        let position = match claimed {
+            Some(pos) => pos,
+            None => {
+                let live_max = match live_max_cache.get(&row.folder) {
+                    Some(&val) => val,
+                    None => {
+                        let val: i64 = tx.query_row(
+                            "SELECT COALESCE(MAX(position), -1) FROM bookmarks WHERE folder IS ?1",
+                            params![row.folder.as_deref()],
+                            |r| r.get(0),
+                        )?;
+                        live_max_cache.insert(row.folder.clone(), val);
+                        val
+                    }
+                };
+                let pos = live_max.max(reserved_max.get(&row.folder).copied().unwrap_or(-1)) + 1;
+                reserved_max.insert(row.folder.clone(), pos);
+                pos
+            }
+        };
+        planned.push(PlannedRestore {
+            row,
+            reclaim_id,
+            position,
+        });
+    }
+    Ok(planned)
 }
 
 fn next_position(tx: &Transaction<'_>, folder: Option<&str>) -> Result<i64> {
@@ -563,7 +843,33 @@ fn load_by_url(tx: &Transaction<'_>, url: &str) -> Result<Option<Bookmark>> {
     .transpose()
 }
 
-fn load_full_by_id(tx: &Transaction<'_>, id: BookmarkId) -> Result<Option<RemovedBookmark>> {
+fn load_by_id(tx: &Transaction<'_>, id: BookmarkId) -> Result<Option<Bookmark>> {
+    let row = tx
+        .query_row(
+            "SELECT id,url,title,folder FROM bookmarks WHERE id=?1",
+            [id.0],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    row.map(|(id, url, title, folder)| {
+        Ok(Bookmark {
+            id: BookmarkId(id),
+            url: Url::parse(&url)?,
+            title,
+            folder,
+        })
+    })
+    .transpose()
+}
+
+fn load_full_by_id(tx: &Transaction<'_>, id: BookmarkId) -> Result<Option<RemovedRow>> {
     let row = tx
         .query_row(
             "SELECT id,url,title,folder,position,added_at FROM bookmarks WHERE id=?1",
@@ -581,7 +887,7 @@ fn load_full_by_id(tx: &Transaction<'_>, id: BookmarkId) -> Result<Option<Remove
         )
         .optional()?;
     row.map(|(id, url, title, folder, position, added_at)| {
-        Ok(RemovedBookmark {
+        Ok(RemovedRow {
             id,
             url: Url::parse(&url)?,
             title,
@@ -593,7 +899,36 @@ fn load_full_by_id(tx: &Transaction<'_>, id: BookmarkId) -> Result<Option<Remove
     .transpose()
 }
 
-fn load_full_by_url(tx: &Transaction<'_>, url: &str) -> Result<Option<RemovedBookmark>> {
+fn load_full_by_folder(tx: &Transaction<'_>, folder: &str) -> Result<Vec<RemovedRow>> {
+    let mut stmt = tx.prepare(
+        "SELECT id,url,title,folder,position,added_at FROM bookmarks
+         WHERE folder=?1 ORDER BY position,id",
+    )?;
+    let rows = stmt.query_map([folder], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (id, url, title, folder, position, added_at) = row?;
+        Ok(RemovedRow {
+            id,
+            url: Url::parse(&url)?,
+            title,
+            folder,
+            position,
+            added_at,
+        })
+    })
+    .collect()
+}
+
+fn load_full_by_url(tx: &Transaction<'_>, url: &str) -> Result<Option<RemovedRow>> {
     let row = tx
         .query_row(
             "SELECT id,url,title,folder,position,added_at FROM bookmarks WHERE url=?1",
@@ -611,7 +946,7 @@ fn load_full_by_url(tx: &Transaction<'_>, url: &str) -> Result<Option<RemovedBoo
         )
         .optional()?;
     row.map(|(id, url, title, folder, position, added_at)| {
-        Ok(RemovedBookmark {
+        Ok(RemovedRow {
             id,
             url: Url::parse(&url)?,
             title,
@@ -952,7 +1287,8 @@ mod tests {
             .unwrap();
         assert_eq!(stale, UpdateBookmarkResult::ChangedElsewhere);
 
-        b.remove_bookmark(orig.id).unwrap();
+        b.remove_bookmarks(&BookmarkSelection::One(orig.id))
+            .unwrap();
         let missing = b
             .update_bookmark(orig.id, None, draft("https://race.test/", "Gone", None))
             .unwrap();
@@ -974,12 +1310,248 @@ mod tests {
         else {
             panic!("expected Added");
         };
-        let removed = b.remove_bookmark(first.id).unwrap().unwrap();
+        let removed = b
+            .remove_bookmarks(&BookmarkSelection::One(first.id))
+            .unwrap()
+            .unwrap();
         assert_eq!(removed.label(), "First");
-        let restored = b.restore_bookmark(&removed).unwrap().unwrap();
-        assert_eq!(restored, first);
+        let restored = b.restore_bookmarks(&removed).unwrap();
+        assert_eq!(
+            restored,
+            Restored {
+                restored: 1,
+                skipped: 0
+            }
+        );
         assert_eq!(b.bookmarks().unwrap(), vec![first, second]);
-        assert_eq!(b.restore_bookmark(&removed).unwrap(), None);
+        assert_eq!(
+            b.restore_bookmarks(&removed).unwrap(),
+            Restored {
+                restored: 0,
+                skipped: 1
+            }
+        );
+        b.ledger_check().unwrap();
+    }
+
+    #[test]
+    fn place_bookmarks_avoids_unique_hazard_and_preserves_order() {
+        let mut b = memory();
+        let AddBookmarkResult::Added(b0) = b
+            .add_bookmark(draft("https://b0.test/", "B0", Some("B")))
+            .unwrap()
+        else {
+            panic!("expected Added");
+        };
+        let AddBookmarkResult::Added(_b1) = b
+            .add_bookmark(draft("https://b1.test/", "B1", Some("B")))
+            .unwrap()
+        else {
+            panic!("expected Added");
+        };
+        let AddBookmarkResult::Added(_b2) = b
+            .add_bookmark(draft("https://b2.test/", "B2", Some("B")))
+            .unwrap()
+        else {
+            panic!("expected Added");
+        };
+        let AddBookmarkResult::Added(a0) = b
+            .add_bookmark(draft("https://a0.test/", "A0", Some("A")))
+            .unwrap()
+        else {
+            panic!("expected Added");
+        };
+
+        let PlaceResult::Placed(placed) = b
+            .place_bookmarks(&BookmarkSelection::One(a0.id), &BookmarkSlot::Before(b0.id))
+            .unwrap()
+        else {
+            panic!("expected Placed");
+        };
+        assert_eq!(placed.refiled, 1);
+        assert_eq!(placed.notice().as_deref(), Some("Moved A0 to B"));
+        let urls: Vec<_> = b
+            .bookmarks()
+            .unwrap()
+            .into_iter()
+            .map(|bm| (bm.url.to_string(), bm.folder))
+            .collect();
+        assert_eq!(
+            urls,
+            vec![
+                ("https://a0.test/".into(), Some("B".into())),
+                ("https://b0.test/".into(), Some("B".into())),
+                ("https://b1.test/".into(), Some("B".into())),
+                ("https://b2.test/".into(), Some("B".into())),
+            ]
+        );
+        assert_eq!(
+            b.place_bookmarks(&BookmarkSelection::One(a0.id), &BookmarkSlot::Before(b0.id))
+                .unwrap(),
+            PlaceResult::Unchanged
+        );
+        b.ledger_check().unwrap();
+    }
+
+    #[test]
+    fn folder_rename_merge_unfile_and_padded_imported_folder() {
+        let mut b = memory();
+        b.connection
+            .execute(
+                "INSERT INTO bookmarks(url,title,folder,position,added_at)
+                 VALUES('https://pad.test/','Pad',' Work ',0,1)",
+                [],
+            )
+            .unwrap();
+        let AddBookmarkResult::Added(existing) = b
+            .add_bookmark(draft("https://docs.test/", "Docs", Some("Docs")))
+            .unwrap()
+        else {
+            panic!("expected Added");
+        };
+
+        let padded = FolderName::from_existing(" Work ").unwrap();
+        assert_eq!(padded.as_str(), " Work ");
+        let PlaceResult::Placed(renamed) = b
+            .place_bookmarks(
+                &BookmarkSelection::Folder(padded),
+                &BookmarkSlot::End(FolderName::parse("Team")),
+            )
+            .unwrap()
+        else {
+            panic!("expected Placed");
+        };
+        assert!(!renamed.joined);
+        assert_eq!(renamed.notice(), None);
+        assert_eq!(
+            renamed.folder.as_ref().map(FolderName::as_str),
+            Some("Team")
+        );
+
+        let PlaceResult::Placed(merged) = b
+            .place_bookmarks(
+                &BookmarkSelection::Folder(FolderName::from_existing("Team").unwrap()),
+                &BookmarkSlot::End(FolderName::parse("Docs")),
+            )
+            .unwrap()
+        else {
+            panic!("expected Placed");
+        };
+        assert!(merged.joined);
+        assert_eq!(
+            merged.notice().as_deref(),
+            Some("Moved 1 bookmark into Docs")
+        );
+        let docs_urls: Vec<_> = b
+            .bookmarks()
+            .unwrap()
+            .into_iter()
+            .map(|bm| (bm.url.to_string(), bm.folder))
+            .collect();
+        assert_eq!(
+            docs_urls,
+            vec![
+                (existing.url.to_string(), Some("Docs".into())),
+                ("https://pad.test/".into(), Some("Docs".into())),
+            ]
+        );
+
+        let PlaceResult::Placed(unfiled) = b
+            .place_bookmarks(
+                &BookmarkSelection::Folder(FolderName::from_existing("Docs").unwrap()),
+                &BookmarkSlot::End(None),
+            )
+            .unwrap()
+        else {
+            panic!("expected Placed");
+        };
+        assert_eq!(
+            unfiled.notice().as_deref(),
+            Some("Moved 2 bookmarks to Unfiled")
+        );
+        assert!(b.bookmarks().unwrap().iter().all(|bm| bm.folder.is_none()));
+        assert_eq!(
+            b.place_bookmarks(
+                &BookmarkSelection::Folder(FolderName::from_existing("Docs").unwrap()),
+                &BookmarkSlot::End(None),
+            )
+            .unwrap(),
+            PlaceResult::Refused(BookmarkError::FolderGone)
+        );
+        b.ledger_check().unwrap();
+    }
+
+    #[test]
+    fn folder_remove_and_restore_handles_contested_ids_and_positions() {
+        let mut b = memory();
+        let AddBookmarkResult::Added(first) = b
+            .add_bookmark(draft("https://f1.test/", "F1", Some("Read")))
+            .unwrap()
+        else {
+            panic!("expected Added");
+        };
+        let AddBookmarkResult::Added(second) = b
+            .add_bookmark(draft("https://f2.test/", "F2", Some("Read")))
+            .unwrap()
+        else {
+            panic!("expected Added");
+        };
+        let AddBookmarkResult::Added(third) = b
+            .add_bookmark(draft("https://f3.test/", "F3", Some("Read")))
+            .unwrap()
+        else {
+            panic!("expected Added");
+        };
+
+        let removed = b
+            .remove_bookmarks(&BookmarkSelection::Folder(
+                FolderName::from_existing("Read").unwrap(),
+            ))
+            .unwrap()
+            .unwrap();
+        assert_eq!(removed.len(), 3);
+        assert_eq!(removed.label(), "folder Read (3 bookmarks)");
+        assert!(b.bookmarks().unwrap().is_empty());
+
+        b.connection
+            .execute(
+                "INSERT INTO bookmarks(id,url,title,folder,position,added_at)
+                 VALUES(?1,'https://contest.test/','Contest','Read',0,1)",
+                [first.id.get()],
+            )
+            .unwrap();
+        b.add_bookmark(draft("https://f3.test/", "F3 New", Some("Other")))
+            .unwrap();
+
+        let res = b.restore_bookmarks(&removed).unwrap();
+        assert_eq!(
+            res,
+            Restored {
+                restored: 2,
+                skipped: 1
+            }
+        );
+
+        let read_rows: Vec<(BookmarkId, String, i64)> = b
+            .connection
+            .prepare(
+                "SELECT id, url, position FROM bookmarks WHERE folder='Read' ORDER BY position",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((BookmarkId::from_raw(r.get(0)?), r.get(1)?, r.get(2)?))
+            })
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(read_rows[0].1, "https://contest.test/");
+        assert_eq!(read_rows[0].2, 0);
+        assert_eq!(read_rows[1], (second.id, "https://f2.test/".into(), 1));
+        assert_eq!(read_rows[2].1, "https://f1.test/");
+        assert_eq!(read_rows[2].2, 2);
+        assert_ne!(read_rows[2].0, first.id);
+        assert_ne!(read_rows[2].0, second.id);
+        assert_eq!(third.url.as_str(), "https://f3.test/");
         b.ledger_check().unwrap();
     }
 

@@ -237,7 +237,8 @@ mod bookmark_tests {
         assert_eq!(band["folders"][1], json!({"name": "Work", "count": 1}));
         assert_eq!(bookmarks(&[])["empty"], true);
         assert_eq!(bookmarks(&[])["total"], 0);
-        b.remove_bookmark(rows[16].id).unwrap();
+        b.remove_bookmarks(&crate::browser::BookmarkSelection::One(rows[16].id))
+            .unwrap();
         let band = bookmarks(&b.bookmarks().unwrap());
         assert_eq!(band["unfiledCount"], 16);
         assert_eq!(band["total"], 20);

@@ -365,3 +365,9 @@ name = "motion_smoke"
 path = "tests/motion_smoke.rs"
 harness = false
 required-features = ["gui-smoke"]
+
+[[test]]
+name = "bookmark_manage_smoke"
+path = "tests/bookmark_manage_smoke.rs"
+harness = false
+required-features = ["gui-smoke"]
