@@ -17,12 +17,14 @@ mod blocking;
 mod discovery;
 mod lifecycle;
 mod maps;
+mod memory;
 mod sync;
 mod vault;
 
 pub use blocking::*;
 pub use discovery::*;
 pub use lifecycle::*;
+pub use memory::*;
 pub use sync::*;
 pub use vault::*;
 
@@ -347,6 +349,20 @@ pub enum BrowserInput {
         on: bool,
     },
     BlockingUpdated,
+    SetCaptureEnabled {
+        enabled: bool,
+    },
+    Captured {
+        ticket: CaptureTicket,
+        raw_json: String,
+    },
+    RememberSelection {
+        document: DocumentKey,
+        raw_json: String,
+    },
+    OpenSavedLive {
+        capture: CaptureId,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
@@ -454,6 +470,10 @@ pub enum EngineEffect {
         view: ViewKey,
         desktop: bool,
     },
+    Capture {
+        ticket: CaptureTicket,
+        kind: CaptureKind,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
@@ -465,14 +485,31 @@ pub enum Operation {
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
 pub enum ChromeEffect {
-    LinkSheet { offer: LinkOffer },
-    ImageSheet { offer: ImageOffer },
-    Undoable { undo: Undo },
-    Actions { sheet: ActionSheet },
-    Reading { page: PageId },
+    LinkSheet {
+        offer: LinkOffer,
+    },
+    ImageSheet {
+        offer: ImageOffer,
+    },
+    Undoable {
+        undo: Undo,
+    },
+    Actions {
+        sheet: ActionSheet,
+    },
+    Reading {
+        page: PageId,
+    },
     EnterPage,
     LaterRefused,
     ShowIslands,
+    SavedText {
+        page: PageId,
+        capture: Option<CaptureId>,
+    },
+    Notice {
+        message: String,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
@@ -501,6 +538,7 @@ pub struct Frame {
     pub revision: u64,
     pub theme: ThemeMode,
     pub blocking: BlockingState,
+    pub capture_enabled: bool,
     pub showing: Option<Showing>,
 }
 
@@ -517,6 +555,7 @@ pub struct Showing {
     pub forward: Option<PageBadge>,
     pub desktop: bool,
     pub site_blocking: Option<bool>,
+    pub has_saved_text: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
@@ -769,6 +808,18 @@ impl BrowserInput {
                 on,
             },
             Self::BlockingUpdated => views::Input::BlockingUpdated,
+            Self::SetCaptureEnabled { enabled } => views::Input::SetCaptureEnabled(enabled),
+            Self::Captured { ticket, raw_json } => {
+                let Some(ticket) = ticket.parse()? else {
+                    return Ok(None);
+                };
+                views::Input::Captured { ticket, raw_json }
+            }
+            Self::RememberSelection { document, raw_json } => views::Input::RememberSelection {
+                document: document.parse()?,
+                raw_json,
+            },
+            Self::OpenSavedLive { capture } => views::Input::OpenSavedLive(capture.parse()?),
         }))
     }
 }
@@ -884,16 +935,16 @@ impl Observation {
                     end: match (event.committed, event.error_page) {
                         (true, false) => views::NavigationEnd::Committed { page: event.page },
                         (true, true) => {
-                            let reason = match (event.error_code, event.error_description.as_deref())
-                            {
-                                (Some(code), description) => {
-                                    Some(parse_request_error(code, description.unwrap_or("")))
-                                }
-                                (None, Some(description)) if !description.trim().is_empty() => {
-                                    Some(parse_request_error(0, description))
-                                }
-                                (None, _) => None,
-                            };
+                            let reason =
+                                match (event.error_code, event.error_description.as_deref()) {
+                                    (Some(code), description) => {
+                                        Some(parse_request_error(code, description.unwrap_or("")))
+                                    }
+                                    (None, Some(description)) if !description.trim().is_empty() => {
+                                        Some(parse_request_error(0, description))
+                                    }
+                                    (None, _) => None,
+                                };
                             views::NavigationEnd::ErrorPage {
                                 page: event.page,
                                 reason,
@@ -1107,6 +1158,10 @@ impl From<views::EngineEffect> for EngineEffect {
                 view: view.into(),
                 desktop,
             },
+            views::EngineEffect::Capture { ticket, kind } => Self::Capture {
+                ticket: ticket.into(),
+                kind: kind.into(),
+            },
         }
     }
 }
@@ -1153,6 +1208,11 @@ impl From<views::ChromeEffect> for ChromeEffect {
             views::ChromeEffect::EnterPage => Self::EnterPage,
             views::ChromeEffect::LaterRefused => Self::LaterRefused,
             views::ChromeEffect::ShowIslands => Self::ShowIslands,
+            views::ChromeEffect::SavedText { page, capture } => Self::SavedText {
+                page: page.into(),
+                capture: capture.map(Into::into),
+            },
+            views::ChromeEffect::Notice(message) => Self::Notice { message },
         }
     }
 }
@@ -1163,6 +1223,7 @@ impl From<views::Frame> for Frame {
             revision,
             theme,
             blocking,
+            capture_enabled,
             showing,
         }: views::Frame,
     ) -> Self {
@@ -1170,6 +1231,7 @@ impl From<views::Frame> for Frame {
             revision,
             theme: theme.into(),
             blocking: blocking.into(),
+            capture_enabled,
             showing: showing.map(Into::into),
         }
     }
@@ -1189,6 +1251,7 @@ impl From<views::Showing> for Showing {
             forward,
             desktop,
             site_blocking,
+            has_saved_text,
         }: views::Showing,
     ) -> Self {
         Self {
@@ -1203,6 +1266,7 @@ impl From<views::Showing> for Showing {
             forward: forward.map(Into::into),
             desktop,
             site_blocking,
+            has_saved_text,
         }
     }
 }

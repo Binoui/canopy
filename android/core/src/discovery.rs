@@ -2,8 +2,8 @@ use canopy::views;
 use url::Url;
 
 use super::{
-    input_error, AddressScope, BrowserError, ElsewhereGroup, MobileBrowser, PageId, TreeBadge,
-    TreeId,
+    input_error, AddressScope, BrowserError, CaptureId, ElsewhereGroup, MobileBrowser, PageId,
+    TreeBadge, TreeId,
 };
 
 #[uniffi::export]
@@ -42,6 +42,7 @@ pub enum OmniboxPick {
     Bookmark { id: BookmarkId },
     Tree { tree: TreeId },
     Path { first: String, second: String },
+    SavedText { page: PageId, capture: CaptureId },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
@@ -50,6 +51,7 @@ pub enum OmniboxIcon {
     Path { first: String, second: String },
     Web,
     Search,
+    Saved,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
@@ -65,6 +67,7 @@ pub enum OmniboxGroup {
     Web,
     Bookmarks,
     Forest,
+    SavedText,
     Elsewhere,
 }
 
@@ -178,8 +181,7 @@ impl BookmarkId {
 impl SuggestionKey {
     pub(super) fn parse(self) -> Result<views::SuggestionKey, BrowserError> {
         let Self { key } = self;
-        key.parse()
-            .map_err(|_| input_error("suggestion key", &key))
+        key.parse().map_err(|_| input_error("suggestion key", &key))
     }
 }
 
@@ -197,6 +199,10 @@ impl OmniboxPick {
             Self::Path { first, second } => views::OmniboxPick::Path {
                 first: parse_web_url(&first)?,
                 second: parse_web_url(&second)?,
+            },
+            Self::SavedText { page, capture } => views::OmniboxPick::SavedText {
+                page: page.parse()?,
+                capture: capture.parse()?,
             },
         })
     }
@@ -245,6 +251,10 @@ impl From<views::OmniboxPick> for OmniboxPick {
                 first: first.into(),
                 second: second.into(),
             },
+            views::OmniboxPick::SavedText { page, capture } => Self::SavedText {
+                page: page.into(),
+                capture: capture.into(),
+            },
         }
     }
 }
@@ -256,6 +266,7 @@ impl From<views::OmniboxIcon> for OmniboxIcon {
             views::OmniboxIcon::Path { first, second } => Self::Path { first, second },
             views::OmniboxIcon::Web => Self::Web,
             views::OmniboxIcon::Search => Self::Search,
+            views::OmniboxIcon::Saved => Self::Saved,
         }
     }
 }
@@ -286,6 +297,7 @@ impl From<views::OmniboxGroup> for OmniboxGroup {
             views::OmniboxGroup::Web => Self::Web,
             views::OmniboxGroup::Bookmarks => Self::Bookmarks,
             views::OmniboxGroup::Forest => Self::Forest,
+            views::OmniboxGroup::SavedText => Self::SavedText,
             views::OmniboxGroup::Elsewhere => Self::Elsewhere,
         }
     }
@@ -851,9 +863,7 @@ mod tests {
         assert_eq!(list.total, 1);
         let id = list.sections[0].rows[0].id;
 
-        let removed = browser
-            .send(BrowserInput::RemoveBookmark { id })
-            .unwrap();
+        let removed = browser.send(BrowserInput::RemoveBookmark { id }).unwrap();
         let undo = removed
             .chrome
             .into_iter()
