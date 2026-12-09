@@ -736,6 +736,10 @@ impl Ui {
     ) -> Result<()> {
         use crate::browser::{BookmarkAction, BookmarkError, BookmarkOutcome};
         let is_toggle = matches!(action, BookmarkAction::ToggleCurrent);
+        let undo_retry = match &action {
+            BookmarkAction::UndoRemove(id) => Some(*id),
+            _ => None,
+        };
         let outcome = match self.pages.bookmark_action(action) {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -746,6 +750,11 @@ impl Ui {
                         "field": "form",
                         "error": error.to_string(),
                     }));
+                } else if let Some(undo_id) = undo_retry {
+                    if let Some(label) = self.pages.pending_bookmark_undo_label(undo_id) {
+                        self.chrome
+                            .bookmark_removed(undo_id, format!("Could not restore {label}"));
+                    }
                 }
                 return Err(error);
             }

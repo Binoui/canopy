@@ -444,6 +444,29 @@ fn main() -> Result<()> {
         "outside drop must leave DB unchanged"
     );
 
-    println!("PASS folder rename/merge/unfile, bulk-delete+Undo, Delete confirm menu, stepped native drag reorder/folder/unfiled, cancel, and mid-drag deferral.");
+    click_chrome(&ui, "[data-start='delete-folder']")?;
+    wait("Projects deleted before locked Undo retry", || {
+        db_bookmarks(&db_path)
+            .is_ok_and(|rows| !rows.iter().any(|r| r.2.as_deref() == Some("Projects")))
+            && toast_text(&ui)
+                .is_some_and(|t| t.contains("Removed folder Projects") && t.contains("Undo"))
+    })?;
+    let lock_conn = rusqlite::Connection::open(&db_path)?;
+    lock_conn.execute_batch("BEGIN IMMEDIATE")?;
+    click_chrome(&ui, "#toast button")?;
+    wait("retry Undo toast re-offered after SQLite lock", || {
+        visible(&ui, "#toast button")
+            && toast_text(&ui).is_some_and(|t| {
+                t.contains("Could not restore folder Projects") && t.contains("Undo")
+            })
+    })?;
+    lock_conn.execute_batch("ROLLBACK")?;
+    drop(lock_conn);
+    click_chrome(&ui, "#toast button")?;
+    wait("Projects restored after retry Undo", || {
+        db_bookmarks(&db_path).is_ok_and(|rows| rows == before_cancel)
+    })?;
+
+    println!("PASS folder rename/merge/unfile, bulk-delete+Undo, Undo retry after lock, Delete confirm menu, stepped native drag reorder/folder/unfiled, cancel, and mid-drag deferral.");
     Ok(())
 }

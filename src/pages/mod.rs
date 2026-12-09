@@ -3250,6 +3250,15 @@ impl Pages {
             }
         }
     }
+    pub fn pending_bookmark_undo_label(
+        &self,
+        id: crate::browser::BookmarkUndoId,
+    ) -> Option<String> {
+        self.removed_bookmark
+            .borrow()
+            .as_ref()
+            .and_then(|(stored, removed)| (*stored == id).then(|| removed.label()))
+    }
     pub fn decline(&self, key: &crate::suggest::SuggestionKey) -> Result<()> {
         self.browser.borrow_mut().decline(key)
     }
