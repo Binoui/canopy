@@ -214,8 +214,8 @@ pub(crate) fn codec_expr_for(field: Field, alias: &str, arrival_device_expr: &st
              'key', '', 'title', {alias}.title)"
         ),
         Field::Declined => "'true'".to_owned(),
-        Field::Device | Field::Retired => {
-            unreachable!("device metadata and retirement are written from Rust, not SQL triggers")
+        Field::Device | Field::Retired | Field::Sealed => {
+            unreachable!("device metadata, retirement, and sealed rows are written from Rust, not SQL triggers")
         }
     }
 }
