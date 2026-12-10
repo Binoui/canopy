@@ -15,7 +15,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -50,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import uniffi.canopy_android.BookmarkAction
 import uniffi.canopy_android.BookmarkDraft
+import uniffi.canopy_android.BookmarkFolder
 import uniffi.canopy_android.BookmarkId
 import uniffi.canopy_android.BookmarkRow
 import uniffi.canopy_android.BookmarkSection
@@ -75,18 +78,55 @@ internal sealed interface BookmarkDialogState {
     data class RenameFolder(val folder: String) : BookmarkDialogState
 }
 
+internal data class BookmarksSheetFeedback(
+    val undo: Undo? = null,
+    val notice: String? = null,
+) {
+    fun withUndoable(undo: Undo): BookmarksSheetFeedback =
+        BookmarksSheetFeedback(undo = undo, notice = null)
+
+    fun withNotice(message: String): BookmarksSheetFeedback =
+        BookmarksSheetFeedback(undo = null, notice = message)
+
+    fun afterMutation(
+        prior: BookmarksSheetFeedback,
+        result: Result<Unit>,
+    ): BookmarksSheetFeedback =
+        if (result.isFailure) this
+        else if (this == prior) BookmarksSheetFeedback()
+        else this
+
+    fun takeForClose(): Pair<BookmarksSheetFeedback, Undo?> =
+        BookmarksSheetFeedback() to undo
+}
+
 internal fun normalizeOptionalFolder(raw: String): String? =
     raw.trim().takeIf { it.isNotEmpty() }
+
+internal fun resolveBookmarkFolder(
+    raw: String,
+    existingFolders: List<String> = emptyList(),
+    currentFolder: String? = null,
+): BookmarkFolder? {
+    if (currentFolder != null && raw == currentFolder && raw.isNotBlank()) {
+        return BookmarkFolder.Existing(currentFolder)
+    }
+    if (raw in existingFolders && raw.isNotBlank()) {
+        return BookmarkFolder.Existing(raw)
+    }
+    return normalizeOptionalFolder(raw)?.let { BookmarkFolder.Named(it) }
+}
 
 internal fun buildAddBookmarkAction(
     url: String,
     title: String,
     folder: String,
+    existingFolders: List<String> = emptyList(),
 ): BookmarkAction = BookmarkAction.Add(
     draft = BookmarkDraft(
         url = url,
         title = title,
-        folder = normalizeOptionalFolder(folder),
+        folder = resolveBookmarkFolder(folder, existingFolders),
     ),
 )
 
@@ -95,6 +135,7 @@ internal fun buildUpdateBookmarkAction(
     url: String,
     title: String,
     folder: String,
+    existingFolders: List<String> = emptyList(),
 ): BookmarkAction = BookmarkAction.Update(
     id = row.id,
     expected = BookmarkSnapshot(
@@ -106,17 +147,31 @@ internal fun buildUpdateBookmarkAction(
     draft = BookmarkDraft(
         url = url,
         title = title,
-        folder = normalizeOptionalFolder(folder),
+        folder = resolveBookmarkFolder(folder, existingFolders, currentFolder = row.folder),
     ),
 )
 
 internal fun buildMoveBookmarkAction(
-    id: BookmarkId,
+    row: BookmarkRow,
     targetFolder: String,
-): BookmarkAction = BookmarkAction.Place(
-    what = BookmarkSelection.One(id),
-    to = BookmarkSlot.End(normalizeOptionalFolder(targetFolder)),
-)
+    existingFolders: List<String> = emptyList(),
+): BookmarkAction? {
+    val destination = resolveBookmarkFolder(
+        raw = targetFolder,
+        existingFolders = existingFolders,
+        currentFolder = row.folder,
+    )
+    val destinationName = when (destination) {
+        null -> null
+        is BookmarkFolder.Existing -> destination.name
+        is BookmarkFolder.Named -> destination.name
+    }
+    if (destinationName == row.folder) return null
+    return BookmarkAction.Place(
+        what = BookmarkSelection.One(row.id),
+        to = BookmarkSlot.End(destination),
+    )
+}
 
 internal fun buildReorderBookmarkAction(
     rows: List<BookmarkRow>,
@@ -137,9 +192,10 @@ internal fun buildReorderBookmarkAction(
 internal fun buildRenameFolderAction(
     from: String,
     to: String,
+    existingFolders: List<String> = emptyList(),
 ): BookmarkAction = BookmarkAction.Place(
     what = BookmarkSelection.Folder(from),
-    to = BookmarkSlot.End(normalizeOptionalFolder(to)),
+    to = BookmarkSlot.End(resolveBookmarkFolder(to, existingFolders)),
 )
 
 internal fun buildDeleteBookmarkAction(id: BookmarkId): BookmarkAction =
@@ -151,11 +207,16 @@ internal fun buildDeleteFolderAction(folder: String): BookmarkAction =
 internal fun resolveFolderFilter(
     filter: BookmarkFolderFilter,
     list: BookmarksList,
+    query: String = "",
 ): BookmarkFolderFilter = when (filter) {
     BookmarkFolderFilter.All -> BookmarkFolderFilter.All
     BookmarkFolderFilter.Unfiled -> {
-        val hasUnfiled = list.sections.any { it.folder == null && it.rows.isNotEmpty() }
-        if (hasUnfiled) filter else BookmarkFolderFilter.All
+        if (query.isNotBlank() || (list.total > 0u && list.sections.isEmpty())) {
+            filter
+        } else {
+            val hasUnfiled = list.sections.any { it.folder == null && it.rows.isNotEmpty() }
+            if (hasUnfiled) filter else BookmarkFolderFilter.All
+        }
     }
     is BookmarkFolderFilter.Named -> {
         if (filter.name in list.folders) filter else BookmarkFolderFilter.All
@@ -194,9 +255,9 @@ internal fun BookmarksSheet(
     var dialog by remember { mutableStateOf<BookmarkDialogState>(BookmarkDialogState.None) }
     var inlineError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(bookmarks) {
+    LaunchedEffect(bookmarks, query) {
         if (bookmarks != null) {
-            filter = resolveFolderFilter(filter, bookmarks)
+            filter = resolveFolderFilter(filter, bookmarks, query)
         }
     }
 
@@ -432,7 +493,7 @@ internal fun BookmarksSheet(
             existingFolders = existingFolders,
             onDismiss = { dialog = BookmarkDialogState.None },
             onSubmit = { url, title, folder ->
-                onBookmarkAction(buildAddBookmarkAction(url, title, folder))
+                onBookmarkAction(buildAddBookmarkAction(url, title, folder, existingFolders))
             },
         )
         is BookmarkDialogState.Edit -> BookmarkEditorDialog(
@@ -444,7 +505,9 @@ internal fun BookmarksSheet(
             existingFolders = existingFolders,
             onDismiss = { dialog = BookmarkDialogState.None },
             onSubmit = { url, title, folder ->
-                onBookmarkAction(buildUpdateBookmarkAction(activeDialog.row, url, title, folder))
+                onBookmarkAction(
+                    buildUpdateBookmarkAction(activeDialog.row, url, title, folder, existingFolders),
+                )
             },
         )
         is BookmarkDialogState.MoveBookmark -> MoveBookmarkDialog(
@@ -452,14 +515,18 @@ internal fun BookmarksSheet(
             existingFolders = existingFolders,
             onDismiss = { dialog = BookmarkDialogState.None },
             onSubmit = { targetFolder ->
-                onBookmarkAction(buildMoveBookmarkAction(activeDialog.row.id, targetFolder))
+                val action = buildMoveBookmarkAction(activeDialog.row, targetFolder, existingFolders)
+                if (action == null) Result.success(Unit)
+                else onBookmarkAction(action)
             },
         )
         is BookmarkDialogState.RenameFolder -> RenameFolderDialog(
             folder = activeDialog.folder,
             onDismiss = { dialog = BookmarkDialogState.None },
             onSubmit = { targetFolder ->
-                onBookmarkAction(buildRenameFolderAction(activeDialog.folder, targetFolder))
+                onBookmarkAction(
+                    buildRenameFolderAction(activeDialog.folder, targetFolder, existingFolders),
+                )
             },
         )
     }
@@ -682,6 +749,7 @@ private fun FolderPickChips(
 ) {
     if (existingFolders.isEmpty()) return
     val normalized = selectedFolder.trim()
+    val exactMatch = selectedFolder in existingFolders
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -694,7 +762,7 @@ private fun FolderPickChips(
         )
         existingFolders.forEach { folder ->
             FilterChip(
-                selected = normalized == folder,
+                selected = if (exactMatch) selectedFolder == folder else normalized == folder,
                 onClick = { onPick(folder) },
                 label = { Text(folder) },
             )
@@ -725,7 +793,10 @@ private fun BookmarkEditorDialog(
         onDismissRequest = { if (!submitting) onDismiss() },
         title = { Text(titleText) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -809,11 +880,16 @@ private fun MoveBookmarkDialog(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var submitting by remember { mutableStateOf(false) }
 
+    val pendingMove = buildMoveBookmarkAction(row, folder, existingFolders)
+
     AlertDialog(
         onDismissRequest = { if (!submitting) onDismiss() },
         title = { Text("Move bookmark") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
                     row.label,
                     style = MaterialTheme.typography.bodyMedium,
@@ -848,7 +924,7 @@ private fun MoveBookmarkDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = !submitting,
+                enabled = !submitting && pendingMove != null,
                 onClick = {
                     submitting = true
                     errorMessage = null
@@ -891,7 +967,10 @@ private fun RenameFolderDialog(
         onDismissRequest = { if (!submitting) onDismiss() },
         title = { Text("Rename folder") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = {

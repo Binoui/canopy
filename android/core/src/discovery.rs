@@ -134,11 +134,17 @@ pub struct BookmarksList {
     pub empty: Option<String>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum BookmarkFolder {
+    Existing { name: String },
+    Named { name: String },
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
 pub struct BookmarkDraft {
     pub url: String,
     pub title: String,
-    pub folder: Option<String>,
+    pub folder: Option<BookmarkFolder>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
@@ -159,7 +165,7 @@ pub enum BookmarkSelection {
 pub enum BookmarkSlot {
     Before { id: BookmarkId },
     After { id: BookmarkId },
-    End { folder: Option<String> },
+    End { folder: Option<BookmarkFolder> },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
@@ -433,10 +439,29 @@ impl From<views::ShelfCard> for ShelfCard {
     }
 }
 
+impl BookmarkFolder {
+    pub(super) fn parse(self) -> Result<Option<views::FolderName>, BrowserError> {
+        match self {
+            Self::Existing { name } => {
+                let folder = views::FolderName::from_existing(&name)
+                    .ok_or_else(|| input_error("bookmark folder", &name))?;
+                Ok(Some(folder))
+            }
+            Self::Named { name } => Ok(views::FolderName::parse(&name)),
+        }
+    }
+}
+
 impl BookmarkDraft {
     pub(super) fn parse(self) -> Result<views::BookmarkDraft, BrowserError> {
-        views::BookmarkDraft::from_input(&self.url, &self.title, self.folder.as_deref())
-            .map_err(|err| BrowserError::Input(err.to_string()))
+        let url = views::BookmarkUrl::parse(&self.url)
+            .map_err(|err| BrowserError::Input(err.to_string()))?;
+        let folder = self
+            .folder
+            .map(BookmarkFolder::parse)
+            .transpose()?
+            .flatten();
+        Ok(views::BookmarkDraft::new(url, &self.title, folder))
     }
 }
 
@@ -476,7 +501,7 @@ impl BookmarkSlot {
             Self::Before { id } => views::BookmarkSlot::Before(id.parse()?),
             Self::After { id } => views::BookmarkSlot::After(id.parse()?),
             Self::End { folder } => {
-                views::BookmarkSlot::End(folder.as_deref().and_then(views::FolderName::parse))
+                views::BookmarkSlot::End(folder.map(BookmarkFolder::parse).transpose()?.flatten())
             }
         })
     }
@@ -1079,7 +1104,9 @@ mod tests {
                     draft: BookmarkDraft {
                         url: "alpha.example".into(),
                         title: "Alpha".into(),
-                        folder: Some("Work".into()),
+                        folder: Some(BookmarkFolder::Named {
+                            name: " Work ".into(),
+                        }),
                     },
                 },
             })
@@ -1090,7 +1117,9 @@ mod tests {
                     draft: BookmarkDraft {
                         url: "https://beta.example/".into(),
                         title: "Beta".into(),
-                        folder: Some("Work".into()),
+                        folder: Some(BookmarkFolder::Existing {
+                            name: "Work".into(),
+                        }),
                     },
                 },
             })
@@ -1117,7 +1146,9 @@ mod tests {
                     draft: BookmarkDraft {
                         url: "https://alpha.example/guide".into(),
                         title: "Alpha Guide".into(),
-                        folder: Some("Work".into()),
+                        folder: Some(BookmarkFolder::Existing {
+                            name: "Work".into(),
+                        }),
                     },
                 },
             })
@@ -1144,7 +1175,9 @@ mod tests {
                         name: "Work".into(),
                     },
                     to: BookmarkSlot::End {
-                        folder: Some("Reading".into()),
+                        folder: Some(BookmarkFolder::Named {
+                            name: "Reading".into(),
+                        }),
                     },
                 },
             })
@@ -1180,5 +1213,120 @@ mod tests {
         assert_eq!(restored.folders, vec!["Reading".to_owned()]);
         assert_eq!(restored.sections[0].rows[0].id, beta.id);
         assert_eq!(restored.sections[0].rows[1].id, alpha.id);
+    }
+
+    #[test]
+    fn padded_existing_folder_preserved_on_edit_and_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let browser = MobileBrowser::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        browser.send(BrowserInput::Resume).unwrap();
+
+        assert!(matches!(
+            browser.send(BrowserInput::Bookmark {
+                action: BookmarkAction::Add {
+                    draft: BookmarkDraft {
+                        url: "https://invalid.example/".into(),
+                        title: "Blank Existing".into(),
+                        folder: Some(BookmarkFolder::Existing { name: "   ".into() }),
+                    },
+                },
+            }),
+            Err(BrowserError::Input(_))
+        ));
+
+        browser
+            .send(BrowserInput::Bookmark {
+                action: BookmarkAction::Add {
+                    draft: BookmarkDraft {
+                        url: "https://alpha.example/".into(),
+                        title: "Alpha".into(),
+                        folder: Some(BookmarkFolder::Existing {
+                            name: " Work ".into(),
+                        }),
+                    },
+                },
+            })
+            .unwrap();
+        browser
+            .send(BrowserInput::Bookmark {
+                action: BookmarkAction::Add {
+                    draft: BookmarkDraft {
+                        url: "https://beta.example/".into(),
+                        title: "Beta".into(),
+                        folder: None,
+                    },
+                },
+            })
+            .unwrap();
+
+        let initial = browser.bookmarks(String::new()).unwrap();
+        assert_eq!(initial.folders, vec![" Work ".to_owned()]);
+        let alpha = initial
+            .sections
+            .iter()
+            .flat_map(|section| &section.rows)
+            .find(|row| row.url == "https://alpha.example/")
+            .unwrap()
+            .clone();
+        let beta = initial
+            .sections
+            .iter()
+            .flat_map(|section| &section.rows)
+            .find(|row| row.url == "https://beta.example/")
+            .unwrap()
+            .clone();
+        assert_eq!(alpha.folder.as_deref(), Some(" Work "));
+
+        browser
+            .send(BrowserInput::Bookmark {
+                action: BookmarkAction::Update {
+                    id: alpha.id,
+                    expected: Some(BookmarkSnapshot {
+                        id: alpha.id,
+                        url: alpha.url.clone(),
+                        title: alpha.title.clone(),
+                        folder: alpha.folder.clone(),
+                    }),
+                    draft: BookmarkDraft {
+                        url: alpha.url.clone(),
+                        title: "Alpha Renamed".into(),
+                        folder: Some(BookmarkFolder::Existing {
+                            name: " Work ".into(),
+                        }),
+                    },
+                },
+            })
+            .unwrap();
+
+        let after_edit = browser.bookmarks(String::new()).unwrap();
+        assert_eq!(after_edit.folders, vec![" Work ".to_owned()]);
+        let edited_alpha = after_edit
+            .sections
+            .iter()
+            .flat_map(|section| &section.rows)
+            .find(|row| row.id == alpha.id)
+            .unwrap();
+        assert_eq!(edited_alpha.title, "Alpha Renamed");
+        assert_eq!(edited_alpha.folder.as_deref(), Some(" Work "));
+
+        browser
+            .send(BrowserInput::Bookmark {
+                action: BookmarkAction::Place {
+                    what: BookmarkSelection::One { id: beta.id },
+                    to: BookmarkSlot::End {
+                        folder: Some(BookmarkFolder::Existing {
+                            name: " Work ".into(),
+                        }),
+                    },
+                },
+            })
+            .unwrap();
+
+        let after_move = browser.bookmarks(String::new()).unwrap();
+        assert_eq!(after_move.folders, vec![" Work ".to_owned()]);
+        assert_eq!(after_move.sections.len(), 1);
+        assert_eq!(after_move.sections[0].folder.as_deref(), Some(" Work "));
+        assert_eq!(after_move.sections[0].rows.len(), 2);
+        assert_eq!(after_move.sections[0].rows[1].id, beta.id);
     }
 }

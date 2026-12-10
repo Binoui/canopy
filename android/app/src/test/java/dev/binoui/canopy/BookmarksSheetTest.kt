@@ -5,6 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import uniffi.canopy_android.BookmarkAction
 import uniffi.canopy_android.BookmarkDraft
+import uniffi.canopy_android.BookmarkFolder
 import uniffi.canopy_android.BookmarkId
 import uniffi.canopy_android.BookmarkRow
 import uniffi.canopy_android.BookmarkSection
@@ -13,6 +14,8 @@ import uniffi.canopy_android.BookmarkSlot
 import uniffi.canopy_android.BookmarkSnapshot
 import uniffi.canopy_android.BookmarksList
 import uniffi.canopy_android.OmniboxPick
+import uniffi.canopy_android.Undo
+import uniffi.canopy_android.UndoToken
 
 class BookmarksSheetTest {
     private fun sampleRow(
@@ -45,7 +48,7 @@ class BookmarksSheetTest {
                 draft = BookmarkDraft(
                     url = "https://alpha.example/",
                     title = "Alpha",
-                    folder = "Work",
+                    folder = BookmarkFolder.Named("Work"),
                 ),
             ),
             added,
@@ -86,10 +89,72 @@ class BookmarksSheetTest {
                 draft = BookmarkDraft(
                     url = "https://alpha.example/docs",
                     title = "Alpha Docs",
-                    folder = "Projects",
+                    folder = BookmarkFolder.Named("Projects"),
                 ),
             ),
             updated,
+        )
+    }
+
+    @Test
+    fun paddedExistingFolderPreservedOnTitleEditAndMove() {
+        val existingFolders = listOf(" Work ", "Reading")
+        val paddedRow = sampleRow(10L, "Alpha", "https://alpha.example/", " Work ")
+
+        val titleOnlyEdit = buildUpdateBookmarkAction(
+            row = paddedRow,
+            url = paddedRow.url,
+            title = "Alpha Renamed",
+            folder = " Work ",
+            existingFolders = existingFolders,
+        )
+        assertEquals(
+            BookmarkAction.Update(
+                id = BookmarkId(10L),
+                expected = BookmarkSnapshot(
+                    id = BookmarkId(10L),
+                    url = "https://alpha.example/",
+                    title = "Alpha",
+                    folder = " Work ",
+                ),
+                draft = BookmarkDraft(
+                    url = "https://alpha.example/",
+                    title = "Alpha Renamed",
+                    folder = BookmarkFolder.Existing(" Work "),
+                ),
+            ),
+            titleOnlyEdit,
+        )
+
+        val unfiledRow = sampleRow(11L, "Beta", "https://beta.example/", null)
+        val moveToPaddedExisting = buildMoveBookmarkAction(
+            row = unfiledRow,
+            targetFolder = " Work ",
+            existingFolders = existingFolders,
+        )
+        assertEquals(
+            BookmarkAction.Place(
+                what = BookmarkSelection.One(BookmarkId(11L)),
+                to = BookmarkSlot.End(BookmarkFolder.Existing(" Work ")),
+            ),
+            moveToPaddedExisting,
+        )
+
+        val addToPaddedExisting = buildAddBookmarkAction(
+            url = "https://gamma.example/",
+            title = "Gamma",
+            folder = " Work ",
+            existingFolders = existingFolders,
+        )
+        assertEquals(
+            BookmarkAction.Add(
+                draft = BookmarkDraft(
+                    url = "https://gamma.example/",
+                    title = "Gamma",
+                    folder = BookmarkFolder.Existing(" Work "),
+                ),
+            ),
+            addToPaddedExisting,
         )
     }
 
@@ -121,22 +186,22 @@ class BookmarksSheetTest {
         assertEquals(
             BookmarkAction.Place(
                 what = BookmarkSelection.One(BookmarkId(1L)),
-                to = BookmarkSlot.End("Reading"),
+                to = BookmarkSlot.End(BookmarkFolder.Named("Reading")),
             ),
-            buildMoveBookmarkAction(BookmarkId(1L), " Reading "),
+            buildMoveBookmarkAction(rows[0], " Reading "),
         )
         assertEquals(
             BookmarkAction.Place(
                 what = BookmarkSelection.One(BookmarkId(1L)),
                 to = BookmarkSlot.End(null),
             ),
-            buildMoveBookmarkAction(BookmarkId(1L), ""),
+            buildMoveBookmarkAction(rows[0], ""),
         )
 
         assertEquals(
             BookmarkAction.Place(
                 what = BookmarkSelection.Folder("Work"),
-                to = BookmarkSlot.End("Projects"),
+                to = BookmarkSlot.End(BookmarkFolder.Named("Projects")),
             ),
             buildRenameFolderAction("Work", " Projects "),
         )
@@ -156,6 +221,52 @@ class BookmarksSheetTest {
             BookmarkAction.Remove(BookmarkSelection.Folder("Work")),
             buildDeleteFolderAction("Work"),
         )
+    }
+
+    @Test
+    fun confirmingCurrentFolderEmitsNoMoveAction() {
+        val workRow = sampleRow(1L, "First", "https://first.example/", "Work")
+        assertNull(buildMoveBookmarkAction(workRow, "Work", listOf("Work")))
+        assertNull(buildMoveBookmarkAction(workRow, " Work ", listOf("Work")))
+
+        val paddedRow = sampleRow(2L, "Padded", "https://padded.example/", " Work ")
+        assertNull(buildMoveBookmarkAction(paddedRow, " Work ", listOf(" Work ")))
+
+        val unfiledRow = sampleRow(3L, "Loose", "https://loose.example/", null)
+        assertNull(buildMoveBookmarkAction(unfiledRow, "", listOf("Work")))
+        assertNull(buildMoveBookmarkAction(unfiledRow, "   ", listOf("Work")))
+    }
+
+    @Test
+    fun sheetFeedbackPreservesUndoOnRejectedEditAndHandsOffOnOpen() {
+        val folderUndo = Undo(token = UndoToken(42u), message = "Deleted folder Work")
+        val initial = BookmarksSheetFeedback().withUndoable(folderUndo)
+
+        val afterRejectedEdit = initial.afterMutation(
+            prior = initial,
+            result = Result.failure(IllegalArgumentException("Enter a valid HTTP or HTTPS address.")),
+        )
+        assertEquals(folderUndo, afterRejectedEdit.undo)
+
+        val (afterOpen, handedOff) = afterRejectedEdit.takeForClose()
+        assertEquals(folderUndo, handedOff)
+        assertNull(afterOpen.undo)
+        assertNull(afterOpen.notice)
+
+        val replacementUndo = Undo(token = UndoToken(43u), message = "Deleted bookmark Alpha")
+        val replacedDuringSend = initial.withUndoable(replacementUndo)
+        val afterReplacement = replacedDuringSend.afterMutation(
+            prior = initial,
+            result = Result.success(Unit),
+        )
+        assertEquals(replacementUndo, afterReplacement.undo)
+
+        val afterUnrelatedSuccess = initial.afterMutation(
+            prior = initial,
+            result = Result.success(Unit),
+        )
+        assertNull(afterUnrelatedSuccess.undo)
+        assertNull(afterUnrelatedSuccess.notice)
     }
 
     @Test
@@ -190,6 +301,21 @@ class BookmarksSheetTest {
         assertEquals(
             BookmarkFolderFilter.All,
             resolveFolderFilter(BookmarkFolderFilter.Named("Deleted"), list),
+        )
+
+        val zeroMatchSearch = BookmarksList(
+            sections = emptyList(),
+            folders = listOf("Work"),
+            total = 2u,
+            empty = "No matching bookmarks.",
+        )
+        assertEquals(
+            BookmarkFolderFilter.Unfiled,
+            resolveFolderFilter(BookmarkFolderFilter.Unfiled, zeroMatchSearch, query = "zzzz"),
+        )
+        assertEquals(
+            BookmarkFolderFilter.Unfiled,
+            resolveFolderFilter(BookmarkFolderFilter.Unfiled, zeroMatchSearch),
         )
 
         val onlyWorkList = list.copy(sections = listOf(work), total = 1u)
