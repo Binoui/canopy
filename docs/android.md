@@ -51,17 +51,18 @@ If several devices are connected, put `-s SERIAL` before `install`. Open
 Canopy for Android (`dev.binoui.canopy`) shares the desktop's Rust core through UniFFI and renders pages with Android's system WebView.
 
 - **Trees and maps.** Browse with the Flow map, Islands map, Open list, Shelf, and History. Long-press a page or tree, or tap the tree menu, for actions including **Delete page**, **Delete branch**, and **Delete tree**.
-- **Sync and Elsewhere.** Optional end-to-end encrypted sync connects to a self-hosted `canopy-sync-server`. Trees open on your other devices appear under **Elsewhere** so you can continue a tree or open a waiting page on your phone.
+- **Sync and Elsewhere.** Optional end-to-end encrypted sync connects to a self-hosted `canopy-sync-server`. Trees open on your other devices appear under **Elsewhere** so you can continue a tree or open a waiting page on your phone. **Settings → Sync** also manages signed-in devices, password changes, and account recovery.
 - **Bookmarks.** View and search bookmarks from the start screen, address search, and the Bookmarks sheet, toggle the current page's bookmark from the page menu, and remove bookmarks from the list.
-- **Passwords and autofill.** Saved logins live in an encrypted vault whose key stays in the Android Keystore. Canopy offers autofill and save prompts in both pages and sign-in popups, and **Settings → Passwords** lets you search, add, edit, reveal, copy, or delete logins, manage the never-save list, and export CSV.
+- **Passwords, biometric gate, and CSV import and export.** Saved logins live in an encrypted vault whose key stays in the Android Keystore. Canopy offers autofill and save prompts in both pages and sign-in popups. Biometric or device credential verification gates revealing, copying, exporting, and origin edits. **Settings → Passwords** supports searching, adding, editing, deleting, managing the never-save list, importing RFC 4180 password CSV files with conflict handling (keep existing or overwrite), and exporting CSV.
+- **Downloads and sharing.** View, open, share, or remove downloaded files in the in-app **Downloads** sheet. Share links from other Android apps directly into Canopy through the system share sheet (`ACTION_SEND`).
+- **Search engine and browsing data.** Choose DuckDuckGo, Google, Kagi, Brave, Startpage, or a custom `%s` URL template in **Settings**. Clear cookies, WebView cache, site storage, and browsing data from **Settings → Clear browsing data**.
 - **Ad and tracker blocking.** The shared Rust core blocks ads and trackers by default, with a global toggle in Settings and a per-site toggle in the page menu.
 - **Reading memory.** Saved page text is searchable with FTS5 in the omnibox and readable offline in the **Saved text** sheet.
 - **Navigation.** Canopy uses AndroidX `NavigationListener` when the installed system WebView supports it, and falls back to classic `WebViewClient` navigation callbacks on older WebView builds.
 
 ## Current limits
 
-- There is no bookmarks editor or folder management UI on Android yet. Folders created on Linux sync and display in the list, and you can open, search, toggle, or remove bookmarks.
-- There is no in-app list of all downloads yet. Downloads go through Android's system download manager into your Downloads folder.
+- There is no bookmarks folder editor on Android yet. Folders created on Linux sync and display in the list, and you can open, search, toggle, or remove bookmarks.
 - Page behavior depends on the Android System WebView version installed on the device.
 - Installing `dev.binoui.canopy` installs side by side with any older `dev.canopy` build instead of upgrading it in place.
 

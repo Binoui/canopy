@@ -69,7 +69,7 @@ Good to know:
 
 - Close Canopy and start it again: the trees and the page you were on are kept.
 - Your data lives in `~/.local/share/canopy`. To try Canopy without touching it, run `cargo run --locked -- --data-dir .data`.
-- `canopy --import-chrome` brings your Chrome history, bookmarks, cookies and saved passwords ([how it works](docs/guide.md#bring-your-chrome-history)).
+- Open **Settings → Import & export…** (or run `canopy --import-chrome`, `--import-chromium`, `--import-brave`, `--import-firefox`, `--import-bookmarks`, or `--export-bookmarks`) to bring history, bookmarks, cookies, and passwords from another browser or Netscape HTML ([how it works](docs/guide.md#import-and-export)).
 - `canopy session` prints the open trees and the page on screen, so coding agents can see what you are reading. `canopy session search`, `read` and `tree` let them search past pages and read any page's text ([details](docs/guide.md#let-agents-see-what-is-open)). With **Settings → Let agents change trees** on, `canopy session open`, `name`, `close` and `save` let them leave their sources as a named tree and put it away, without changing the page you are on.
 - If the window does not start, or video plays green on an NVIDIA card, see [Sandbox and video](docs/guide.md#sandbox-and-video).
 
@@ -82,7 +82,7 @@ The strip under the tree tabs shows Previous, Current, Next, and pages marked fo
 A tree is also a place to keep things. Links you open with a middle click wait in the tree until you read them. Files you download hang as leaves on the page they came from. The text of the pages you read is saved, so a few remembered words find the page again, along with the comment that linked to it.
 
 > [!NOTE]
-> **Prototype.** Canopy is a personal browser in active development for Linux, with an [Android companion](docs/android.md) and optional self-hosted [sync](docs/guide.md#sync-across-devices). It has no extensions, no list of all downloads, and restarting does not restore open forms. The [guide](docs/guide.md) says plainly what each feature does not do yet.
+> **Prototype.** Canopy is a personal browser in active development for Linux, with an [Android companion](docs/android.md) and optional self-hosted [sync](docs/guide.md#sync-across-devices). It has no extensions, no global downloads list on Linux, and restarting does not restore open forms. The [guide](docs/guide.md) states what each feature does not do yet.
 
 ## A look inside
 
@@ -164,8 +164,8 @@ Each heading links to its part of the [guide](docs/guide.md).
 - One tab per tree, named after what you searched for or after its first page. Right-click to rename it.
 - Hover over a strip tab for its title, site, and any saved excerpt.
 - **New branch here** starts from a page in the strip or column. Right-click a page, or press **Shift+F10** to open its page and branch actions.
-- **Ctrl+Shift+E** shows the tree column and focuses the current row. Choose Rail, Hidden or Open in Settings.
-- **Ctrl+E** opens Canopy, a map of every open tree. Choose Flow or Islands, and zoom from whole trees to single pages.
+- **Ctrl+Shift+E** shows the tree column and focuses the current row. Choose Left or Top layout in **Settings → Layout**, and Rail, Hidden, or Open for the sidebar.
+- **Ctrl+E** opens Canopy, a map of every open tree. Choose Flow or Islands, fold dormant branches onto a dated timeline rail, and zoom from whole trees to single pages.
 - **Ctrl+W** settles the current tree. It leaves the tabs for History and keeps every page. **Ctrl+H** opens History to find and reopen it. On the **New tree** tab, **Ctrl+W** closes that tab and returns to your page. **Undo** or **Ctrl+Shift+T** reopens it.
 - **Delete page**, **Delete branch** or **Delete tree** in a page menu or in History removes visits and their saved text for good. **Undo** brings back the last deletion.
 
@@ -189,11 +189,14 @@ Each heading links to its part of the [guide](docs/guide.md).
 - It shows as a green leaf on the page it came from. Click the leaf to open the file or its folder.
 - Move or delete the file and the leaf turns hollow.
 
-### [Fewer ads, your keys, your page size](docs/guide.md#ads-and-trackers)
+### [Fewer ads, your search engine, your privacy](docs/guide.md#ads-and-trackers)
 
-- Ads and trackers are blocked by default with EasyList, EasyPrivacy and Liste FR, refreshed about once a week. Turn blocking off for one site from the gear menu.
+- Ads and trackers are blocked by default with EasyList, EasyPrivacy, and Liste FR, refreshed about once a week. Turn blocking off for one site from the gear menu.
+- Choose DuckDuckGo, Google, Kagi, Brave, Startpage, or a custom `%s` URL template in **Settings → Search engine**.
+- Manage camera, microphone, location, notification, and other per-site grants in **Settings → Site permissions**.
+- Clear cookies, cache, site storage, or browsing data globally in **Settings → Clear browsing data…**, or for the current site with **Clear site data…**.
 - **Settings → Keyboard shortcuts** rebinds commands. Search by name or key, and move a key that is already taken.
-- Page size is remembered per site, from 25% to 500%.
+- Page size is remembered per site, from 25% to 500%. The page menu also offers **Inspect page**, **Print**, and per-page or per-tree audio muting.
 
 ### [Unread mail at a glance](docs/guide.md#read-unread-mail)
 
@@ -205,20 +208,21 @@ Each heading links to its part of the [guide](docs/guide.md).
 - By default, saved logins live in an encrypted Canopy vault whose key stays in your system keyring.
 - Nothing is filled until you ask, with the key button or **Ctrl+Shift+L**, and only on the exact site the login was saved for. Sign-in popups support filling and saving too.
 - Once a site lets you in, Canopy offers to save the login and names the vault that will receive it, or lets you pick **Never for this site**.
-- Open **Settings → Passwords → Manage passwords…** to search, add, edit, reveal, copy, or delete saved logins, manage the never-save list, or export the vault as CSV.
+- Open **Settings → Passwords → Manage passwords…** to search, add, edit, reveal, copy, or delete saved logins, manage the never-save list, import RFC 4180 password CSV files with conflict handling, or export the vault as CSV.
 - Open **Settings → Passwords** to see the active vault or choose Bitwarden for your next session. Bitwarden uses its `bw` tool. A [helper for another manager](docs/guide.md#write-a-helper) is a small program that answers three questions in JSON.
 
 ### [Sync across devices](docs/guide.md#sync-across-devices)
 
 - Optional end-to-end encrypted sync connects Linux and Android through a self-hosted `canopy-sync-server`.
 - Trees, bookmarks, and Canopy vault logins sync while the server stores only encrypted items. Saved page text stays on the device where you read it.
+- Manage storage quota, signed-in devices, password changes, and recovery keys directly in **Settings → Sync**.
 - Trees open on your other devices appear in Canopy so you can continue reading from any device.
 
-### [Coming from Chrome](docs/guide.md#bring-your-chrome-history)
+### [Coming from another browser](docs/guide.md#import-and-export)
 
-- `canopy --import-chrome` reads history, bookmarks, cookies and saved passwords while Chrome stays open.
-- Sites whose sessions still work stay signed in.
-- Imported history is searchable and fills suggestions, and plants no trees of its own.
+- Open **Settings → Import & export…** or run `canopy --import-chrome`, `--import-chromium`, `--import-brave`, or `--import-firefox` to import history and bookmarks (plus cookies and passwords for Chromium-family profiles) while your other browser stays open.
+- Import and export Netscape Bookmarks HTML files (`NETSCAPE-Bookmark-file-1`) with folder hierarchies and add dates preserved.
+- Imported history is searchable and fills suggestions without planting trees of its own.
 
 ### [A good desktop citizen](docs/guide.md#open-links-from-other-apps)
 

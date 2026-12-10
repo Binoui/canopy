@@ -212,7 +212,9 @@ Open **Settings → Passwords → Manage passwords…** to view and edit logins 
 
 Each row lets you reveal the password, copy it to the clipboard, edit it, or delete it. Copied passwords clear from the clipboard automatically after 30 seconds. Deleting a login offers **Undo** in the toast.
 
-Origins where you chose **Never for this site** appear under **Never saved**, where you can remove any origin to re-enable save offers. Click **Export CSV…** and confirm to save all Canopy vault passwords as an unencrypted plaintext CSV file.
+Origins where you chose **Never for this site** appear under **Never saved**, where you can remove any origin to re-enable save offers.
+
+Click **Import CSV…** to import standard RFC 4180 password exports from Chrome, Brave, Firefox, Bitwarden, or 1Password (`url`, `username`, and `password` columns). Canopy previews how many logins are new, already exist, or invalid before writing anything, and lets you choose whether to keep existing passwords or overwrite them. Click **Export CSV…** and confirm to save all Canopy vault passwords as an unencrypted plaintext CSV file.
 
 ### Keep logins in your password manager
 
@@ -261,25 +263,43 @@ Buttons such as **Continue with Google** open a small window above Canopy. The s
 
 A site that opens a window without giving it a size gets a waiting page instead, after the current page, like a link opened with a middle click.
 
-## Bring your Chrome history
+## Import and export
 
-To bring your Chrome history, bookmarks, cookies, and saved passwords into Canopy, run:
+Open **Settings → Import & export…** to import or export bookmarks and read local browser profiles from Chrome, Chromium, Brave, or Firefox.
+
+### Import and export bookmarks as HTML
+
+Canopy reads and writes standard Netscape Bookmarks HTML (`NETSCAPE-Bookmark-file-1`), preserving folder hierarchies, titles, URLs, and add dates. Use **Import bookmarks from HTML…** and **Export bookmarks as HTML…** in **Settings → Import & export…**, or run the CLI commands:
 
 ```sh
-canopy --import-chrome
+canopy --import-bookmarks bookmarks.html
+canopy --export-bookmarks canopy-bookmarks.html
 ```
 
-It reads `~/.config/google-chrome/Default`. Pass another profile folder after the flag to read that one instead, and add `--data-dir PATH` to import into a separate data folder. Chrome can stay open.
+### Import from Chrome, Chromium, Brave, or Firefox
 
-`--import-chrome` replaces the history for that profile and adds missing bookmarks to Canopy. Existing bookmarks keep their title, folder, and order. The upgrade copies previously imported bookmarks once. A bookmark removed in Canopy can return on re-import.
+To import from another browser on the command line, run one of:
 
-**Ctrl+K** then shows **Bookmarks** and **From Chrome** results next to your forest. A bookmark always plants a new tree. Imported history opens like a typed address. Until Canopy has habits of its own, the new-tree page offers your busiest Chrome sites. Imported pages plant no trees and add no tabs.
+```sh
+canopy --import-chrome [PROFILE]
+canopy --import-chromium [PROFILE]
+canopy --import-brave [PROFILE]
+canopy --import-firefox [PROFILE]
+```
 
-Cookies reach Canopy while it runs, or at its next start before it reloads your page or opens the addresses it was given. This keeps sites signed in when their sessions still work. Chrome's cookies replace matching Canopy cookies. Session cookies last until Canopy quits. Partitioned and expired cookies are skipped.
+When you omit `PROFILE`, Canopy selects the browser's default profile on this computer. Add `--data-dir PATH` to import into a separate data folder. Canopy copies each SQLite database to a temporary snapshot before reading, so your other browser can stay open.
 
-Passwords go into an encrypted vault. Its key stays in your system keyring. The import may ask you to unlock the keyring. [Sign in with a saved login](#sign-in-with-a-saved-login) explains how Canopy fills them.
+Imports replace previously imported history for that profile and add missing bookmarks while keeping existing Canopy bookmarks intact. **Ctrl+K** shows **Bookmarks** and imported history alongside your forest. Until Canopy has history of its own, the new-tree page offers your most visited imported sites. Imported pages plant no trees and add no tabs.
 
-Running the command again refreshes imported pages and updates matching passwords without removing other saved accounts. Canopy loads none of the imported pages. If Chrome is writing a database, or the keyring is locked, resolve the reported error and run the import again. Cookies accepted just before a crash may need another import.
+For Chrome, Chromium, and Brave profiles, Canopy also imports cookies and saved passwords. Cookies reach Canopy immediately if it is running, or at next start, keeping active sessions signed in. Partitioned and expired cookies are skipped. Passwords go into the encrypted Canopy vault protected by your system keyring.
+
+For Firefox profiles, Canopy reads `places.sqlite` (including active WAL files) for history and bookmarks with nested folders. To bring Firefox passwords over as well, export them as CSV from Firefox and import the CSV in **Settings → Passwords → Manage passwords…**.
+
+## Search engine, site permissions, and browsing data
+
+- **Search engine.** Open **Settings → Search engine** to pick DuckDuckGo, Google, Kagi, Brave, or Startpage, or enter a custom URL template containing `%s` for the query.
+- **Site permissions.** When a site requests permissions such as camera, microphone, location, or notifications, Canopy prompts you and remembers your choice. Review or revoke grants in **Settings → Site permissions**.
+- **Clear browsing data.** Open **Settings → Clear browsing data…** to remove cookies, cache, site storage, or browsing data across all sites, or choose **Clear site data…** in the page menu to clear data for the current site only.
 
 ## Open links from other apps
 
@@ -309,7 +329,7 @@ Sync is off by default and connects Linux and Android through a self-hosted `can
 2. Choose **Sign up** to create an account or **Sign in** to connect an existing one.
 3. Enter your sync server URL, email, password, and invite code if your server requires one.
 
-If your system keyring is unavailable or the account password was reset, **Settings → Sync** asks for your password to unlock sync. While signed in, use **Sync now** to run a sync immediately, view active and signed-out devices under **Devices**, or click **Sign out** to disconnect this device while keeping your local trees.
+If your system keyring is unavailable or the account password was reset, **Settings → Sync** asks for your password to unlock sync. While signed in, use **Sync now** to run a sync immediately, check storage quota, view or revoke devices under **Devices**, change your sync password, view your recovery key, or click **Sign out** to disconnect this device while keeping your local trees.
 
 Trees open on your other devices appear in Canopy under their device name. Click **Continue here** to move a tree to this device, or open a waiting page from that tree directly.
 
