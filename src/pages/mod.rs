@@ -8,6 +8,7 @@ pub mod external_uri;
 pub use blocking::BlockingView;
 pub use errand::{ErrandEnd, ErrandTicket};
 mod live;
+mod mute;
 mod page_area;
 mod permissions;
 mod resting_pictures;
@@ -466,6 +467,7 @@ pub struct Pages {
     layout: Cell<WindowLayout>,
     views: RefCell<Vec<glib::WeakRef<gtk::Widget>>>,
     scale_views: live::page_scale::Views,
+    mute: RefCell<mute::MutePolicy>,
     hold: RefCell<Option<Hold>>,
     resting_pictures: RefCell<resting_pictures::RestingPictures>,
     chrome: RefCell<Option<glib::WeakRef<gtk::Widget>>>,
@@ -658,6 +660,7 @@ impl Pages {
             layout: Cell::new(layout),
             views: RefCell::new(Vec::new()),
             scale_views: live::page_scale::Views::default(),
+            mute: RefCell::new(mute::MutePolicy::default()),
             hold: RefCell::new(None),
             resting_pictures: RefCell::default(),
             chrome: RefCell::new(None),
@@ -1530,6 +1533,87 @@ impl Pages {
             .filter(|page| audible(page))
             .filter_map(LivePage::current_visit)
             .collect()
+    }
+
+    pub fn muted_visits(&self) -> std::collections::HashSet<VisitId> {
+        self.mute.borrow().muted_visits()
+    }
+
+    pub fn muted_trees(&self) -> std::collections::HashSet<TreeId> {
+        self.mute.borrow().muted_trees()
+    }
+
+    pub(super) fn is_visit_user_muted(&self, visit: VisitId) -> bool {
+        let tree = self
+            .read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))
+            .ok()
+            .and_then(|forest| forest.tree_of(visit));
+        self.mute.borrow().is_visit_muted(visit, tree)
+    }
+
+    pub fn set_page_muted(&self, visit: VisitId, muted: bool) -> Result<()> {
+        let forest =
+            self.read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))?;
+        self.mute
+            .borrow_mut()
+            .set_visit_muted(visit, forest.tree_of(visit), muted);
+        self.sync_user_mutes(&forest);
+        self.receive(PageEvent::Changed);
+        Ok(())
+    }
+
+    pub fn set_tree_muted(&self, tree: TreeId, muted: bool) -> Result<()> {
+        let forest =
+            self.read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))?;
+        self.mute.borrow_mut().set_tree_muted(tree, &forest, muted);
+        self.sync_user_mutes(&forest);
+        self.receive(PageEvent::Changed);
+        Ok(())
+    }
+
+    fn sync_user_mutes(&self, forest: &ForestProjection) {
+        let policy = self.mute.borrow();
+        let sync_page = |page: &LivePage| {
+            let visit = page.current_visit().or_else(|| page.background_visit());
+            let muted = visit.is_some_and(|id| policy.is_visit_muted(id, forest.tree_of(id)));
+            page.set_user_muted(muted);
+        };
+        if let Some(page) = self.branches.live.borrow().as_ref() {
+            sync_page(page);
+        }
+        for hidden in self.branches.hidden.borrow().iter() {
+            sync_page(&hidden.page);
+        }
+        if let Some(page) = self.branches.candidate.borrow().as_ref() {
+            sync_page(page);
+        }
+        for bg in self.branches.background.borrow().iter() {
+            sync_page(&bg.page);
+        }
+    }
+
+    fn shown_live_view(&self) -> Option<Rc<dyn EngineView>> {
+        let page = self.branches.live.borrow();
+        let page = page.as_ref()?;
+        (page.current_visit().is_some() && !page.retired()).then(|| page.native.clone())
+    }
+
+    pub fn show_inspector(&self) {
+        if let Some(view) = self.shown_live_view() {
+            view.show_inspector();
+        }
+    }
+
+    pub fn toggle_inspector(&self) {
+        if let Some(view) = self.shown_live_view() {
+            view.toggle_inspector();
+        }
+    }
+
+    pub fn print(&self) {
+        if let Some(view) = self.shown_live_view() {
+            glib::idle_add_local_once(move || view.print());
+        }
     }
 
     /// The page Back would open from the selected page, for the chrome to name.
@@ -2743,6 +2827,7 @@ impl Pages {
             return Ok(());
         };
         let contains = |id| forest.tree_of(id) == Some(tree);
+        self.mute.borrow_mut().clear_tree(tree, &forest);
         self.drop_background_work(contains);
         self.release_settled_views(contains);
         self.receive(PageEvent::Changed);
@@ -3003,6 +3088,7 @@ impl Pages {
             )?);
             self.promote(page);
         }
+        self.mute.borrow_mut().clear_matching(&holds);
         for page in removed {
             page.discard_deleted();
         }
@@ -3387,6 +3473,7 @@ impl Pages {
         let forest =
             self.read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))?;
         let contains = |id| forest.tree_of(id) == Some(tree);
+        self.mute.borrow_mut().clear_tree(tree, &forest);
         self.clear_settled_work(contains);
         if self.busy() {
             self.commands

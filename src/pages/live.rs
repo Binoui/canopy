@@ -183,6 +183,7 @@ struct NativeState {
     /// The page was taken out of use (closed, deleted or replaced) and must not act on
     /// input or policy any more. Its widget is also insensitive.
     retired: Cell<bool>,
+    mute: Cell<super::mute::MuteState>,
     pages: Weak<Pages>,
     navigation: RefCell<Navigation>,
     never_seen: Cell<Option<VisitId>>,
@@ -278,19 +279,22 @@ impl LivePage {
     }
     pub(super) fn adopt(&self) {
         self.state.adopted.set(true);
-        self.native.set_muted(false);
+        self.state.set_system_muted(false);
     }
     /// Undoes [`Self::adopt`] when the page goes back to the background list unseen: muted again,
     /// counted in a load slot and subject to the background time limit.
     pub(super) fn unadopt(&self) {
         self.state.adopted.set(false);
-        self.native.set_muted(true);
+        self.state.set_system_muted(true);
     }
     pub(super) fn background(&self, visit: VisitId) -> Result<()> {
         self.state.never_seen.set(Some(visit));
-        self.native.set_muted(true);
+        self.state.set_system_muted(true);
         self.native.widget().set_child_visible(false);
         self.restore(visit)
+    }
+    pub(super) fn set_user_muted(&self, muted: bool) {
+        self.state.set_user_muted(muted);
     }
     pub(super) fn pending_ticket(&self) -> Option<LoadTicket> {
         self.state.navigation.borrow().pending_ticket()
@@ -310,7 +314,7 @@ impl LivePage {
         ticket.belongs_to(&self.state.navigation.borrow())
     }
     pub(super) fn discard_deleted(&self) {
-        self.native.set_muted(true);
+        self.state.set_system_muted(true);
         self.mark_retired();
         self.cancel();
         self.detach();
@@ -465,7 +469,7 @@ impl LivePage {
     }
     pub(super) fn retire(&self) {
         self.mark_retired();
-        self.native.set_muted(true);
+        self.state.set_system_muted(true);
         self.cancel_foreground();
         self.state.lifecycle.set(Lifecycle::CapturingScroll);
     }
@@ -485,7 +489,7 @@ impl LivePage {
     }
     pub(super) fn show(&self) {
         if self.state.never_seen.take().is_some() {
-            self.native.set_muted(false);
+            self.state.set_system_muted(false);
         }
         let widget = self.native.widget();
         if let Some(window) = widget.window() {
@@ -614,7 +618,7 @@ impl LivePage {
             media_elements: true,
             autoplay: true,
             page_cache: true,
-            developer_extras: cfg!(debug_assertions),
+            developer_extras: false,
         };
         login_fields::configure(&mut config);
         let view = context.engine().create_view(config)?;
@@ -643,6 +647,7 @@ impl LivePage {
             native: view.clone(),
             lifecycle: Cell::new(Lifecycle::Live),
             retired: Cell::new(false),
+            mute: Cell::new(super::mute::MuteState::default()),
             pages: pages.clone(),
             never_seen: Cell::new(None),
             adopted: Cell::new(false),
@@ -1096,7 +1101,7 @@ impl LivePage {
             let weak = Rc::downgrade(&state);
             move || {
                 if let Some(state) = Pages::enter_native(&weak) {
-                    if !state.native.is_muted() {
+                    if !state.mute.get().system_muted() {
                         state.emit(PageEvent::Changed);
                     }
                 }
@@ -1922,10 +1927,26 @@ impl NativeState {
         }
     }
 
+    fn set_system_muted(&self, muted: bool) {
+        let mut mute = self.mute.get();
+        let effective = mute.set_system(muted);
+        self.mute.set(mute);
+        self.native.set_muted(effective);
+    }
+
+    fn set_user_muted(&self, muted: bool) {
+        let mut mute = self.mute.get();
+        let effective = mute.set_user(muted);
+        self.mute.set(mute);
+        self.native.set_muted(effective);
+    }
+
     fn bind_document(&self) {
         let document = self.navigation.borrow().current.clone();
         if let Some(document) = document {
             self.remember_entry(document.visit);
+            let muted = self.owner().is_visit_user_muted(document.visit);
+            self.set_user_muted(muted);
             self.native.evaluate(
                 &format!("globalThis.__canopyDocumentEpoch = {}", document.epoch),
                 WORLD,

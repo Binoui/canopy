@@ -204,6 +204,13 @@ pub trait EngineView {
     fn is_muted(&self) -> bool;
     fn set_muted(&self, muted: bool);
 
+    /// Opens the web inspector for this view, enabling developer extras on demand.
+    fn show_inspector(&self);
+    /// Opens the web inspector if closed, or closes it if open.
+    fn toggle_inspector(&self);
+    /// Opens the print dialog for this view.
+    fn print(&self);
+
     /// A picture of the visible part of the page.
     fn snapshot(
         &self,

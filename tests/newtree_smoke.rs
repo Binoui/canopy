@@ -344,7 +344,7 @@ fn main() -> Result<()> {
         menu(&ui, &tab)?;
         assert_eq!(
             text(&ui, "#popover"),
-            "Pin tab\nSave for later\nRename\nSettle tree\nDelete tree"
+            "Pin tab\nSave for later\nRename\nMute tab\nSettle tree\nDelete tree"
         );
         key("Escape")?;
     }
@@ -377,8 +377,8 @@ fn main() -> Result<()> {
     );
     key("Escape")?;
     click_chrome(&ui, &card)?;
+    wait("reopened on bar", || visible(&ui, &tab))?;
     settle(&ui)?;
-    assert!(visible(&ui, &tab));
     for root in &roots {
         ui.dispatch(ChromeIntent::PlaceTree {
             tree: tree(&ui, *root),

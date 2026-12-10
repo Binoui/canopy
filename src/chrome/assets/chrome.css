@@ -83,8 +83,8 @@ svg.icon { width: 14px; height: 14px; flex: none; fill: none; stroke: currentCol
 /* The icon is 2 px wider than the gap was sized for; the name starts where it always did. */
 :where(#tabs) .tab:not(.icon-only) .mk { margin-right: -2px; }
 .tab-rest-icon { position: absolute; right: -3px; bottom: -5px; display: grid; border-radius: 3px; box-shadow: 0 0 0 1.5px var(--chrome); }
-/* The playing mark owns that corner while sound plays. */
-:where(#tabs) .tab.playing .tab-rest-icon { display: none; }
+/* The playing or muted mark owns that corner. */
+:where(#tabs) .tab:is(.playing, .muted) .tab-rest-icon { display: none; }
 .tab:hover .tab-rest-icon { box-shadow: 0 0 0 1.5px var(--hover), 0 0 0 1.5px var(--chrome); }
 .tab[aria-selected="true"] .tab-rest-icon { box-shadow: 0 0 0 1.5px var(--bg); }
 .count { font-size: 10.5px; font-weight: 600; color: var(--green-ink); background: var(--green-soft); border-radius: 5px; padding: 0 5px; line-height: 16px; }
@@ -289,9 +289,14 @@ body[data-find] #search-pill :is(span, kbd) { display: none; }
 }
 .sync-confirm .sync-actions { padding: 7px 0 0; }
 #popover.sync, #popover.clear-data { width: 320px; }
-#popover[data-kind="settings"] .menu-row { padding: 4px 8px; }
-#popover[data-kind="settings"] .menu-heading { padding: 4px 8px 2px; }
-#popover[data-kind="settings"] .menu-separator { margin: 3px 4px; }
+#popover[data-kind="settings"] { padding: 4px 6px; }
+#popover[data-kind="settings"] .menu-row { padding: 2.5px 8px; line-height: 1.25; }
+#popover[data-kind="settings"] .menu-choice { padding-block: 1px; }
+#popover[data-kind="settings"] .menu-choice .segmented button { padding: 2px 0; }
+#popover[data-kind="settings"] .menu-zoom { padding-block: 1px; }
+#popover[data-kind="settings"] .zoom-steps button { height: 22px; }
+#popover[data-kind="settings"] .menu-heading { padding: 3px 8px 1px; }
+#popover[data-kind="settings"] .menu-separator { margin: 2px 4px; }
 .clear-data-list { display: flex; flex-direction: column; gap: 2px; padding: 2px 2px 4px; }
 .clear-data-option {
   display: flex; align-items: flex-start; gap: 9px; padding: 7px 8px; border-radius: 8px; cursor: pointer;
@@ -727,11 +732,14 @@ body[data-find] #search-pill :is(span, kbd) { display: none; }
 .form-return-box > div { display: flex; justify-content: flex-end; gap: 12px; }
 .form-return-box button { padding: 8px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--tile); }
 
-/* Violet means the page is playing sound: a speaker on its icon, wherever the icon is drawn. */
+/* Violet means the page is playing sound; grey crossed speaker means muted by the user. */
 .playing-mark { position: absolute; right: -5px; bottom: -5px; width: 13px; height: 13px; display: grid; place-items: center; border-radius: 50%; background: var(--playing); color: #fff; box-shadow: 0 0 0 1.5px var(--chrome); pointer-events: none; }
+.playing-mark.muted { background: var(--muted); color: var(--bg); }
+.playing-mark[data-mute-tree], .playing-mark[data-mute-page] { pointer-events: auto; cursor: pointer; }
+.playing-mark[data-mute-tree]::before, .playing-mark[data-mute-page]::before { content: ""; position: absolute; inset: -4px; }
 .playing-mark svg.icon { width: 9px; height: 9px; }
-:where(#tabs) .tab.playing .mk .playing-mark { right: -4px; bottom: -4px; width: 11px; height: 11px; }
-:where(#tabs) .tab.playing .mk .playing-mark svg.icon { width: 8px; height: 8px; }
+:where(#tabs) .tab:is(.playing, .muted) .mk .playing-mark { right: -4px; bottom: -4px; width: 11px; height: 11px; }
+:where(#tabs) .tab:is(.playing, .muted) .mk .playing-mark svg.icon { width: 8px; height: 8px; }
 :where(#tabs) .tab[aria-selected="true"] .playing-mark { box-shadow: 0 0 0 1.5px var(--bg); }
 
 /* Grey means the page is still open. Green stays for pages not read yet. */

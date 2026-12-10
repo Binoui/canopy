@@ -131,6 +131,8 @@ fn main() -> Result<()> {
             loaded: Default::default(),
             live: Default::default(),
             playing: Default::default(),
+            muted: Default::default(),
+            muted_trees: Default::default(),
             files: vec![],
             reading: None,
             pending: None,

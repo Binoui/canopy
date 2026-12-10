@@ -409,3 +409,9 @@ name = "site_data_smoke"
 path = "tests/site_data_smoke.rs"
 harness = false
 required-features = ["gui-smoke"]
+
+[[test]]
+name = "dev_window_smoke"
+path = "tests/dev_window_smoke.rs"
+harness = false
+required-features = ["gui-smoke"]

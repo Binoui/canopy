@@ -9,6 +9,7 @@ const ICONS = {
   bookmark: '<path d="M6 3h12v18l-6-4-6 4z" stroke-width="1.7"/>',
   pencil: '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4z" stroke-width="1.7"/>',
   sound: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" stroke-width="1.6"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18.3 6.5a8 8 0 0 1 0 11" stroke-width="1.9"/>',
+  muted: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" stroke-width="1.6"/><path d="M15.5 9.5l5 5M20.5 9.5l-5 5" stroke-width="2"/>',
   pinned: '<path d="M9 3h6l-1 7 4 4v2H6v-2l4-4zM12 16v6" stroke-width="1.6"/>',
   plus: '<path d="M12 5v14M5 12h14" stroke-width="1.9"/>',
   search: '<circle cx="11" cy="11" r="6.5" stroke-width="1.9"/><path d="M20 20l-4.2-4.2" stroke-width="1.9"/>',
@@ -28,7 +29,7 @@ const ICONS = {
 const $ = (id) => document.getElementById(id);
 const post = (message) => window.ipc.postMessage(JSON.stringify(message));
 /// The old GTK buttons did not take focus from the page.
-const NAVIGATES = new Set(['reload', 'back', 'forward', 'stop', 'restore', 'restore-tab-row', 'settle-current', 'open-suggestion', 'open-bookmark', 'open-mail', 'open-inbox', 'open-citation', 'open-saved', 'branch-queued', 'fill-login', 'save-login', 'answer-permission']);
+const NAVIGATES = new Set(['reload', 'back', 'forward', 'stop', 'restore', 'restore-tab-row', 'settle-current', 'open-suggestion', 'open-bookmark', 'open-mail', 'open-inbox', 'open-citation', 'open-saved', 'branch-queued', 'fill-login', 'save-login', 'answer-permission', 'set-page-mute', 'set-tree-mute']);
 const intent = (kind, extra = {}, { keepFocus = false } = {}) => {
   post({ t: 'intent', kind, ...extra });
   if (!keepFocus && NAVIGATES.has(kind) && S.surface === 'reading' && !veiled()) post({ t: 'focus', target: 'page' });
@@ -153,12 +154,22 @@ function fav(url, opened, size) {
 }
 const waitState = (v) => v.dot === 'queued' ? (v.loaded ? 'loaded' : 'unloaded') : null;
 const visitFav = (v, size) => fav(v.url, waitState(v) !== 'unloaded', size);
-/// A page playing sound wears a speaker on its icon wherever the icon is drawn.
-const playingMark = (on) => on ? `<i class="playing-mark" aria-hidden="true">${icon('sound')}</i>` : '';
+/// A page playing sound wears a speaker on its icon wherever the icon is drawn; a muted one wears a crossed speaker.
+const playingMark = (on, muted = false, interactive = null) => {
+  if (!on && !muted) return '';
+  const isMuted = !on && muted;
+  const glyph = icon(isMuted ? 'muted' : 'sound');
+  if (!interactive) return `<i class="playing-mark${isMuted ? ' muted' : ''}" aria-hidden="true">${glyph}</i>`;
+  const attr = interactive.kind === 'tree' ? 'data-mute-tree' : 'data-mute-page';
+  const label = isMuted
+    ? (interactive.kind === 'tree' ? 'Unmute tab' : 'Unmute page')
+    : (interactive.kind === 'tree' ? 'Mute tab' : 'Mute page');
+  return `<span class="playing-mark${isMuted ? ' muted' : ''}" ${attr}="${interactive.id}" data-muted="${isMuted}" title="${label}" aria-label="${label}">${glyph}</span>`;
+};
 const playingFav = (html, on) => on ? `<span class="mk">${html}${playingMark(true)}</span>` : html;
-const markedFav = (v, size, live = v.live, files = '') => {
+const markedFav = (v, size, live = v.live, files = '', interactiveAudio = null) => {
   return `<span class="mk">${visitFav(v, size)}`
-    + (live ? '<i class="live-dot"></i>' : '') + playingMark(v.playing)
+    + (live ? '<i class="live-dot"></i>' : '') + playingMark(v.playing, v.muted, interactiveAudio)
     + (v.dot ? `<i class="pending-dot${v.loaded ? ' loaded' : ''}"></i>` : '') + files + '</span>';
 };
 
@@ -285,10 +296,11 @@ function renderTabs() {
       const pages = `${tree.pages} page${tree.pages === 1 ? '' : 's'}`;
       const pending = tree.pending ? `, ${tree.pending} waiting` : '';
       const pinned = tree.pinned ? ', pinned' : '';
-      const playing = tree.playing ? ', playing sound' : '';
+      const tabMuted = !tree.playing && !!tree.muted;
+      const playing = tree.playing ? ', playing sound' : tabMuted ? ', muted' : '';
       const key = S.keyboard?.digitLabels[index];
-      const html = `<button class="tab${tree.pinned ? ' pinned' : ''}${tree.playing ? ' playing' : ''}" draggable="true" role="tab" tabindex="${active ? 0 : -1}" aria-selected="${active}" data-id="${tree.id}" title="${esc(keyTitle(`${tree.title}${sub ? ` · ${sub}` : ''} · ${pages}${pending}${pinned}${playing}`, key))}" aria-label="${esc(tree.name + playing)}">`
-        + (site ? `<span class="mk">${visitFav(site, 16)}${otherSite ? `<span class="tab-rest-icon" aria-hidden="true">${visitFav(otherSite, 11)}</span>` : ''}${playingMark(tree.playing)}</span>` : '')
+      const html = `<button class="tab${tree.pinned ? ' pinned' : ''}${tree.playing ? ' playing' : ''}${tabMuted ? ' muted' : ''}" draggable="true" role="tab" tabindex="${active ? 0 : -1}" aria-selected="${active}" data-id="${tree.id}" title="${esc(keyTitle(`${tree.title}${sub ? ` · ${sub}` : ''} · ${pages}${pending}${pinned}${playing}`, key))}" aria-label="${esc(tree.name + playing)}">`
+        + (site ? `<span class="mk">${visitFav(site, 16)}${otherSite ? `<span class="tab-rest-icon" aria-hidden="true">${visitFav(otherSite, 11)}</span>` : ''}${playingMark(tree.playing, tabMuted, { kind: 'tree', id: tree.id })}</span>` : '')
         + `<span class="tab-title two-line"><span class="tab-name">${esc(tree.title)}</span><span class="tab-sub">${esc(tree.line)}</span></span>`
         + (tree.pinned ? `<span class="tab-pinned-mark" aria-hidden="true">${icon('pinned')}</span>` : '')
         + (tree.pending ? '<i class="unread-dot" aria-hidden="true"></i>' : '')
@@ -301,6 +313,7 @@ function renderTabs() {
       if (tab !== fresh) {
         tab.classList.toggle('pinned', tree.pinned);
         tab.classList.toggle('playing', !!tree.playing);
+        tab.classList.toggle('muted', tabMuted);
         tab.setAttribute('aria-selected', String(active));
         tab.setAttribute('aria-label', fresh.getAttribute('aria-label'));
         const settle = tab.querySelector('[data-settle]');
@@ -385,7 +398,7 @@ function activate(id, options) {
 const strip = CanopyStrip.mount($('strip-track'), $('strip-preview'), {
   esc, icon, patchChildren, intent, activate, syncLayer,
   focusPage: () => post({ t: 'focus', target: 'page' }),
-  pageIcon: (page) => markedFav({ ...page, dot: page.state === 'read' ? null : page.state }, 16, false),
+  pageIcon: (page, id) => markedFav({ ...page, dot: page.state === 'read' ? null : page.state }, 16, false, '', id ? { kind: 'page', id } : null),
   // Arming ignores a tab card: it starts leaving on this same move and is gone before the strip card's delay ends.
   canPreview: (arming = false) => !nativeDrag && (arming || !tabPreview.busy()) && S.layer === 'none' && pageShows(),
   requestPreview: (id, seq) => post({ t: 'preview', id, seq }),
@@ -1417,6 +1430,8 @@ function renderPopover() {
     const site = pageShows() ? blocking?.site : null;
     const siteOrigin = pageShows() ? S.frame?.siteOrigin : null;
     const onPage = !!(page && visit(page));
+    const livePage = onPage && pageShows();
+    const pageMuted = !!(onPage && (visit(page)?.muted || S.strip?.pages?.[page]?.muted));
     const bookmarked = !!S.frame?.bookmark?.current;
     const canBookmark = !!S.frame?.bookmark?.canBookmark;
     const percent = S.pageScale?.page === page ? S.pageScale.percent : 100;
@@ -1434,6 +1449,9 @@ function renderPopover() {
       + item('menu-copy', 'Copy address', '', onPage)
       + item('menu-reload', 'Reload', 'reload', onPage)
       + (currentLoading() ? item('menu-stop', 'Stop loading', 'stop') : '')
+      + item('menu-mute', pageMuted ? 'Unmute page' : 'Mute page', '', livePage)
+      + item('menu-print', 'Print', 'print', livePage)
+      + item('menu-inspect', 'Inspect page', 'inspect', livePage)
       + `<div class="menu-row menu-zoom" data-key="zoom"><span class="grow">Page size</span><span class="zoom-steps">${zoomButton('menu-zoom-out', '−', 'Smaller', 'page-size-decrease')}${zoomButton('menu-zoom-reset', `${percent}%`, 'Reset page size', 'page-size-reset')}${zoomButton('menu-zoom-in', '+', 'Larger', 'page-size-increase')}</span></div>`
       + switchRow('site-blocking', site)
       + `<button class="menu-row" role="menuitem" id="menu-clear-site-data" data-key="clear-site-data" aria-haspopup="dialog"${siteOrigin ? '' : ' disabled'}><span class="grow">Clear site data…</span>${siteOrigin ? `<span class="menu-detail">${esc(siteOrigin.host)}</span>` : ''}</button>`
@@ -1476,6 +1494,9 @@ function renderPopover() {
     act('menu-bookmark', () => { closePopover(false); intent('bookmark', { action: 'toggle' }); });
     act('menu-copy', () => { const url = visit(page)?.url; closePopover(false); if (url) post({ t: 'copy', text: url }); });
     act('menu-reload', () => { closePopover(false); uncover(); intent('reload'); });
+    act('menu-mute', () => { closePopover(false); if (page) intent('set-page-mute', { id: page, muted: !pageMuted }); });
+    act('menu-print', () => { closePopover(false); intent('print'); });
+    act('menu-inspect', () => { closePopover(false); intent('inspect'); });
     act('menu-zoom-out', () => intent('page-scale', { action: 'decrease' }));
     act('menu-zoom-reset', () => intent('page-scale', { action: 'reset' }));
     act('menu-zoom-in', () => intent('page-scale', { action: 'increase' }));
@@ -4388,6 +4409,11 @@ window.addEventListener('mousedown', (event) => {
 $('tab-row').addEventListener('click', (event) => {
   const pressed = crossPress;
   crossPress = null;
+  const mute = event.target.closest('[data-mute-tree]');
+  if (mute) {
+    intent('set-tree-mute', { id: mute.dataset.muteTree, muted: mute.dataset.muted !== 'true' });
+    return;
+  }
   const close = event.target.closest('[data-settle]');
   if (close) {
     if (close === pressed && event.detail <= 1) treeAct(close.dataset.settle, 'settle');

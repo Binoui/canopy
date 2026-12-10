@@ -633,8 +633,14 @@ impl Row {
         let Some(visit) = forest.visit(self.id) else {
             return Value::Null;
         };
-        let mut value =
-            view::visit_value(forest, visit, &frame.loaded, &frame.live, &frame.playing);
+        let mut value = view::visit_value(
+            forest,
+            visit,
+            &frame.loaded,
+            &frame.live,
+            &frame.playing,
+            view::visit_muted(frame, visit.id),
+        );
         let caption = match self.kind {
             Kind::Here => "You are here".to_owned(),
             Kind::Waiting if matches!(forest.dot(self.id), Some(Dot::Kept { .. })) => {
