@@ -912,6 +912,59 @@ fn saved_download_records_once_and_ignores_deleted_visit() {
 }
 
 #[test]
+fn views_downloads_lists_newest_first_checks_disk_and_removes_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let existing = dir.path().join("notes.pdf");
+    std::fs::write(&existing, b"hello").unwrap();
+    let missing = dir.path().join("gone.txt");
+
+    let mut phone = Phone::new();
+    open_first_page(&mut phone, A);
+    let page_a = phone.id(A);
+
+    let first_rev = phone.frame.as_ref().unwrap().revision;
+    phone.send(Input::Saved {
+        page: page_a,
+        file: SavedFile {
+            path: missing.clone(),
+            size: 12,
+            source: Some(url("https://example.org/gone.txt")),
+        },
+    });
+    let after_first_rev = phone.frame.as_ref().unwrap().revision;
+    assert!(after_first_rev > first_rev);
+
+    phone.send(Input::Saved {
+        page: page_a,
+        file: SavedFile {
+            path: existing.clone(),
+            size: 5,
+            source: Some(url("https://example.org/notes.pdf")),
+        },
+    });
+
+    let listed = phone.views.downloads().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].filename, "notes.pdf");
+    assert_eq!(listed[0].path, existing);
+    assert_eq!(listed[0].size, 5);
+    assert!(listed[0].file_exists);
+    assert_eq!(listed[1].filename, "gone.txt");
+    assert_eq!(listed[1].path, missing);
+    assert!(!listed[1].file_exists);
+
+    let before_remove_rev = phone.frame.as_ref().unwrap().revision;
+    phone.send(Input::RemoveDownload(listed[1].id));
+    let after_remove_rev = phone.frame.as_ref().unwrap().revision;
+    assert!(after_remove_rev > before_remove_rev);
+
+    let remaining = phone.views.downloads().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, listed[0].id);
+    assert!(existing.is_file());
+}
+
+#[test]
 fn offer_image_opens_child_or_new_tree_ignores_later_and_gates_on_active_document() {
     const IMG: &str = "https://example.org/image.png";
     const IMG2: &str = "https://example.org/image2.png";

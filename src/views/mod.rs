@@ -258,6 +258,8 @@ pub enum Input {
         page: VisitId,
         file: SavedFile,
     },
+    /// Removes one saved download record by its row id without touching disk files.
+    RemoveDownload(i64),
     /// A callback of one web view, stamped with the host's monotonic clock when it fired.
     Observe {
         view: ViewKey,
@@ -472,6 +474,18 @@ pub struct SavedFile {
     pub path: PathBuf,
     pub size: u64,
     pub source: Option<Url>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DownloadEntry {
+    pub id: i64,
+    pub visit: VisitId,
+    pub filename: String,
+    pub path: PathBuf,
+    pub size: u64,
+    pub source: Option<Url>,
+    pub saved_at: i64,
+    pub file_exists: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -802,6 +816,29 @@ impl Views {
             .collect())
     }
 
+    /// Recorded downloads, newest first, with a live check for whether each file is still on disk.
+    pub fn downloads(&self) -> Result<Vec<DownloadEntry>, Error> {
+        let mut rows = self.browser.downloads()?;
+        rows.sort_by(|a, b| b.saved_at.cmp(&a.saved_at).then_with(|| b.id.cmp(&a.id)));
+        Ok(rows
+            .into_iter()
+            .map(|download| {
+                let filename = download.name();
+                let file_exists = download.path.is_file();
+                DownloadEntry {
+                    id: download.id,
+                    visit: download.visit,
+                    filename,
+                    path: download.path,
+                    size: download.size,
+                    source: download.source,
+                    saved_at: download.saved_at,
+                    file_exists,
+                }
+            })
+            .collect())
+    }
+
     /// Applies one input. Each store write in it is one short transaction.
     pub fn send(&mut self, input: Input) -> Result<Update, Error> {
         let mut update = Update::default();
@@ -820,6 +857,8 @@ impl Views {
                 | Input::SetSearchEngine(_)
                 | Input::Captured { .. }
                 | Input::RememberSelection { .. }
+                | Input::Saved { .. }
+                | Input::RemoveDownload(_)
         );
         match input {
             Input::Resume => self.resume(&mut update)?,
@@ -869,6 +908,7 @@ impl Views {
             Input::OfferImage { from, src } => self.offer_image(from, src, &mut update),
             Input::ChooseLink { offer, choice } => self.choose_link(offer, choice, &mut update)?,
             Input::Saved { page, file } => self.saved(page, file)?,
+            Input::RemoveDownload(id) => self.remove_download(id)?,
             Input::Observe {
                 view,
                 at_ms,
@@ -1254,6 +1294,14 @@ impl Views {
         }
         self.browser
             .record_download(page, &file.path, file.size, file.source.as_ref())?;
+        self.touch();
+        Ok(())
+    }
+
+    fn remove_download(&mut self, id: i64) -> Result<(), Error> {
+        if self.browser.remove_download(id)? {
+            self.touch();
+        }
         Ok(())
     }
 

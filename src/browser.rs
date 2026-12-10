@@ -1880,6 +1880,14 @@ impl Browser {
         Ok(downloads)
     }
 
+    /// Removes one download record without touching the file on disk or its page.
+    pub fn remove_download(&mut self, id: i64) -> Result<bool> {
+        let removed = self
+            .connection
+            .execute("DELETE FROM downloads WHERE id=?1", [id])?;
+        Ok(removed > 0)
+    }
+
     pub fn set_theme_mode(&mut self, mode: ThemeMode) -> Result<()> {
         let value = match mode {
             ThemeMode::System => "system",
@@ -5865,6 +5873,28 @@ mod tests {
         b.record_download(page, Path::new("/tmp/report.pdf"), 1, None)
             .unwrap();
         assert_eq!(b.downloads().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn remove_download_deletes_only_the_target_record() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut b = TestBrowser::open(&directory.path().join("forest.sqlite3")).unwrap();
+        let page = follow(&mut b, "a", NavigationTarget::Root);
+        let first = b
+            .record_download(page, Path::new("/tmp/first.pdf"), 10, None)
+            .unwrap();
+        let second = b
+            .record_download(page, Path::new("/tmp/second.pdf"), 20, None)
+            .unwrap();
+
+        assert!(b.remove_download(first).unwrap());
+        assert!(!b.remove_download(first).unwrap());
+        assert!(!b.remove_download(second + 99).unwrap());
+
+        let remaining = b.downloads().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, second);
+        assert!(b.contains_visit(page).unwrap());
     }
     #[test]
     fn schema_twelve_upgrades_a_copy_of_seeded_eleven_without_data_loss() {
