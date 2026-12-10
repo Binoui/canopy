@@ -294,6 +294,24 @@ internal class WebViewHost(
 
     fun activeUserAgent(): String? = visible?.let { views[it]?.webView?.settings?.userAgentString }
 
+    fun clearCache(): Boolean {
+        val live = views.values.firstOrNull()?.webView
+        if (live != null) {
+            live.clearCache(true)
+            return true
+        }
+        if (popups.clearCache()) {
+            return true
+        }
+        val temporary = WebView(container.context)
+        try {
+            temporary.clearCache(true)
+        } finally {
+            temporary.destroy()
+        }
+        return true
+    }
+
     fun close() {
         popups.close()
         popupChrome = null

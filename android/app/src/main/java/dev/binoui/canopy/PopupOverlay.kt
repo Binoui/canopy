@@ -220,6 +220,12 @@ internal class PopupOverlay(
         if (current?.owner == owner) close()
     }
 
+    fun clearCache(): Boolean {
+        val active = current ?: return false
+        active.webView.clearCache(true)
+        return true
+    }
+
     fun close(scriptClosed: Boolean = false) {
         cancelTimeout()
         val active = current ?: return

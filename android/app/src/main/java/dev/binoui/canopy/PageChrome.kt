@@ -350,6 +350,7 @@ internal fun SettingsSheet(
     onSearchEngine: (SearchEngine) -> Unit,
     onSync: () -> Unit,
     onPasswords: () -> Unit,
+    onClearBrowsingData: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val choices = listOf(
@@ -402,6 +403,11 @@ internal fun SettingsSheet(
                 checked = blocking.on,
                 subtitle = blocking.detail,
                 onToggle = { onBlocking(!blocking.on) },
+            )
+            PageMenuRow(
+                title = "Clear browsing data",
+                enabled = true,
+                onClick = onClearBrowsingData,
             )
             Text(
                 "Reading memory",

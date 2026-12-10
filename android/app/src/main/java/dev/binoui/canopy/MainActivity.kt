@@ -11,16 +11,16 @@ import android.os.Build
 import android.os.Bundle
 import android.view.MotionEvent
 import android.widget.FrameLayout
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
+import androidx.fragment.app.FragmentActivity
 import uniffi.canopy_android.BrowserInput
 import uniffi.canopy_android.ThemeMode
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private val browser get() = (application as CanopyApplication).browser
     private val fullscreen = FullscreenVideo(this)
     private val activityPort = ActivityPortImpl(this)
