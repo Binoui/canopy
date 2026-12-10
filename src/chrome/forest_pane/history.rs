@@ -31,7 +31,6 @@ impl Input {
             Ok(m[key].as_str().context("Missing History input")?.to_owned())
         };
         Ok(Some(match m["do"].as_str() {
-            Some("find") => Self::Find(text("query")?),
             Some("site") => Self::Site(text("site")?),
             Some("jump") => Self::Jump(text("bucket")?),
             Some("delete-day") => Self::DeleteDay(text("day")?),

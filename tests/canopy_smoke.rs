@@ -200,7 +200,11 @@ fn main() -> Result<()> {
     );
     pump(600);
     assert!(!visible(&ui, "#canopy-tip"));
-    key("Left")?;
+    let step = chrome(
+        &ui,
+        "(['Left','Right','Up','Down'])[canopyValue().items[+document.activeElement.dataset.index].nav.findIndex(n=>n!==null)]",
+    )?;
+    key(step.as_str().unwrap())?;
     pump(600);
     assert!(visible(&ui, "#canopy-tip"));
     println!("PASS initial focus has no tooltip; keyboard movement shows it.");
@@ -339,7 +343,7 @@ fn main() -> Result<()> {
     // Start from the point farthest from every item, so it stays empty through the wheel.
     chrome(
         &ui,
-        r#"(()=>{const v=$('forest-canopy').getBoundingClientRect(),c=[...mapView.nodes.values()].map(n=>screenOf(n));let best=null;for(let x=120;x<v.width-120;x+=10)for(let y=120;y<v.height-120;y+=10){if(document.elementFromPoint(v.left+x,v.top+y)?.closest('.canopy-item'))continue;const d=Math.min(...c.map(p=>Math.hypot(p[0]-x,p[1]-y)));if(!best||d>best.d)best={d,x,y};}globalThis.empty=[best.x,best.y];return true;})()"#,
+        r#"(()=>{const v=$('forest-canopy').getBoundingClientRect(),c=[...mapView.nodes.values()].map(n=>screenOf(n));let best=null;for(let x=40;x<v.width-40;x+=10)for(let y=40;y<v.height-40;y+=10){if(document.elementFromPoint(v.left+x,v.top+y)?.closest('.canopy-item'))continue;const d=Math.min(...c.map(p=>Math.hypot(p[0]-x,p[1]-y)));if(!best||d>best.d)best={d,x,y};}globalThis.empty=[best.x,best.y];return true;})()"#,
     )?;
     let viewport = rect(&ui, "#forest-canopy")?;
     let at = chrome(&ui, "empty")?;
@@ -409,10 +413,11 @@ fn main() -> Result<()> {
             "document.activeElement.closest('#forest-canopy')!==null"
         )? == true
     );
-    for _ in 0..10 {
+    for _ in 0..14 {
         key("Tab")?;
         assert!(chrome(&ui, "document.activeElement.closest('#forest')!==null")? == true);
     }
+    page(&ui, ids[6])?;
     key("plus")?;
     key("minus")?;
     let target = page(&ui, roots[0])?;
@@ -562,5 +567,234 @@ fn main() -> Result<()> {
     assert_eq!(chrome(&restarted, "mapView.drawn")?, "middle");
     println!("PASS restarted app restores the chosen layout at Middle.");
     restarted.window.close();
+    drop(restarted);
+    pump(200);
+    dormant_rail_journey(&layout, port)?;
+    Ok(())
+}
+
+fn dormant_rail_journey(layout: &str, port: u16) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("canopy-layout"), layout)?;
+    let path = dir.path().join("forest.sqlite3");
+    let mut b = Browser::open(&path)?;
+    let root = b.add_roots(&[url::Url::parse(&format!(
+        "http://hub.localhost:{port}/root"
+    ))?])?[0];
+    let db = rusqlite::Connection::open(&path)?;
+    let day_ms = 86_400_000_i64;
+    let base = 1_765_000_000_000_i64;
+    db.execute(
+        "UPDATE visits SET title='Daily Hub', created_at=?1, opened_at=?1 WHERE id=?2",
+        rusqlite::params![base - 6 * day_ms, root.to_string()],
+    )?;
+    db.execute(
+        "UPDATE visit_events SET at=?1 WHERE visit_id=?2",
+        rusqlite::params![base - 6 * day_ms, root.to_string()],
+    )?;
+    let old_specs = [
+        ("Archive Alpha", base - 5 * day_ms),
+        ("Archive Beta", base - 5 * day_ms + 60_000),
+        ("Archive Gamma", base - 5 * day_ms + 120_000),
+    ];
+    let mut old_ids = Vec::new();
+    for (idx, (title, at)) in old_specs.iter().enumerate() {
+        let id: VisitId = ulid::Ulid::new().to_string().parse()?;
+        db.execute(
+            "INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,?3,?4,?5,?5)",
+            rusqlite::params![
+                id.to_string(),
+                root.to_string(),
+                format!("http://archive{idx}.localhost:{port}/{idx}"),
+                title,
+                at,
+            ],
+        )?;
+        db.execute(
+            "INSERT INTO visit_events(visit_id,kind,at) VALUES(?1,'new',?2)",
+            rusqlite::params![id.to_string(), at],
+        )?;
+        old_ids.push(id);
+    }
+    db.execute(
+        "INSERT INTO visit_events(visit_id,kind,at) VALUES(?1,'return',?2)",
+        rusqlite::params![root.to_string(), base - 1_800_000],
+    )?;
+    let recent: VisitId = ulid::Ulid::new().to_string().parse()?;
+    db.execute(
+        "INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,?3,?4,?5,?5)",
+        rusqlite::params![
+            recent.to_string(),
+            root.to_string(),
+            format!("http://recent.localhost:{port}/now"),
+            "Current Topic",
+            base,
+        ],
+    )?;
+    db.execute(
+        "INSERT INTO visit_events(visit_id,kind,at) VALUES(?1,'new',?2)",
+        rusqlite::params![recent.to_string(), base],
+    )?;
+    db.execute("UPDATE session SET current_id=?1", [recent.to_string()])?;
+    db.execute(
+        "UPDATE tree_state SET last_visit_id=?1",
+        [recent.to_string()],
+    )?;
+    drop(db);
+    drop(b);
+
+    start(dir.path())?;
+    let ui = Ui::new(dir.path())?;
+    ui.window.resize(1240, 800);
+    ui.window.show_all();
+    ready(&ui)?;
+    open(&ui)?;
+
+    assert_eq!(
+        chrome(
+            &ui,
+            "document.querySelectorAll('#forest-canopy .canopy-item[data-kind=day]').length"
+        )?
+        .as_u64(),
+        Some(1)
+    );
+    assert_eq!(
+        chrome(
+            &ui,
+            "document.querySelector('#forest-canopy .canopy-item[data-kind=day]').hasAttribute('data-page')"
+        )?,
+        false
+    );
+    assert_eq!(
+        chrome(
+            &ui,
+            "canopyValue().items.filter(i=>i.pages?.includes(S.frame.current)).length"
+        )?
+        .as_u64(),
+        Some(1)
+    );
+
+    let before = chrome(
+        &ui,
+        r#"(()=>{const el=document.querySelector('#forest-canopy .canopy-item[data-kind=day]'),r=el.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2];})()"#,
+    )?;
+    click_chrome(&ui, "#forest-canopy .canopy-item[data-kind=day]")?;
+    wait("day chip unfolds", || {
+        chrome(
+            &ui,
+            "document.querySelector('#forest-canopy .canopy-item[data-kind=day]')?.dataset.open === 'true' && mapView.motion === null",
+        )
+        .is_ok_and(|v| v == true)
+    })?;
+    assert!(
+        chrome(
+            &ui,
+            "document.querySelectorAll('#forest-canopy .canopy-item[data-dormant=true]').length >= 3"
+        )? == true
+    );
+    let after = chrome(
+        &ui,
+        r#"(()=>{const el=document.querySelector('#forest-canopy .canopy-item[data-kind=day]'),r=el.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2];})()"#,
+    )?;
+    let drift = (after[0].as_f64().unwrap() - before[0].as_f64().unwrap())
+        .hypot(after[1].as_f64().unwrap() - before[1].as_f64().unwrap());
+    assert!(drift <= 1.5, "day chip drifted {drift} CSS px on unfold");
+
+    click_chrome(&ui, "#forest-canopy .canopy-item[data-kind=day]")?;
+    wait("day chip folds", || {
+        chrome(
+            &ui,
+            "document.querySelector('#forest-canopy .canopy-item[data-kind=day]')?.dataset.open === 'false' && mapView.motion === null",
+        )
+        .is_ok_and(|v| v == true)
+    })?;
+    assert_eq!(
+        chrome(
+            &ui,
+            "document.querySelectorAll('#forest-canopy .canopy-item[data-dormant=true]').length"
+        )?
+        .as_u64(),
+        Some(0)
+    );
+    println!("PASS day chip toggles unfold/fold cleanly while staying anchored under the pointer.");
+
+    key("slash")?;
+    type_text("archive alpha")?;
+    wait("find highlights closed chip", || {
+        chrome(
+            &ui,
+            "document.querySelector('#forest-canopy[data-finding] .canopy-item[data-kind=day][data-hits=\"1\"] .hits') !== null",
+        )
+        .is_ok_and(|v| v == true)
+    })?;
+    key("Return")?;
+    wait("reveal unfolds and focuses hit", || {
+        chrome(
+            &ui,
+            &format!(
+                "mapView.motion === null && document.activeElement?.dataset.hit === 'true' && canopyValue().items[+document.activeElement.dataset.index]?.pages?.includes('{}')",
+                old_ids[0]
+            ),
+        )
+        .is_ok_and(|v| v == true)
+    })?;
+    key("Escape")?;
+    wait("first escape clears find", || {
+        chrome(
+            &ui,
+            "$('forest-find').value === '' && !('finding' in $('forest-canopy').dataset)",
+        )
+        .is_ok_and(|v| v == true)
+    })?;
+    assert!(visible(&ui, "#forest"));
+    println!("PASS Find highlights closed chip, Enter unfolds and focuses hit, and Escape clears query first.");
+
+    key("0")?;
+    wait("fit settles", || {
+        chrome(&ui, "mapView.motion === null && mapView.asked === null").is_ok_and(|v| v == true)
+    })?;
+    assert!(
+        chrome(
+            &ui,
+            r#"(()=>{const v=$('forest-canopy').getBoundingClientRect();return [...mapView.nodes.values()].every(n=>{const r=n.el.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2;return cx>=v.left&&cx<=v.right&&cy>=v.top&&cy<=v.bottom;});})()"#
+        )? == true
+    );
+    println!("PASS 0 fits the tree inside the viewport.");
+
+    chrome(
+        &ui,
+        "(focusItem(document.querySelector('#forest-canopy .canopy-item[data-kind=day]').dataset.key),true)",
+    )?;
+    key("Menu")?;
+    wait("chip menu", || {
+        visible(&ui, "#popover [data-tab-action=put-away]")
+    })?;
+    click_chrome(&ui, "#popover [data-tab-action=put-away]")?;
+    wait("day put away shows undo", || {
+        chrome(
+            &ui,
+            "document.querySelectorAll('#forest-canopy .canopy-item[data-kind=day]').length === 0",
+        )
+        .is_ok_and(|v| v == true)
+            && visible(&ui, "#toast button")
+    })?;
+    assert!(visible(&ui, "#forest"));
+    println!("PASS chip context menu Put away settles the day, shows Undo, and keeps Canopy open.");
+
+    key("ctrl+h")?;
+    wait("switch to history rehomes find", || {
+        chrome(&ui, "$('forest-find').parentElement?.id === 'history-top'").is_ok_and(|v| v == true)
+    })?;
+    key("ctrl+e")?;
+    wait("switch back to canopy rehomes find", || {
+        chrome(
+            &ui,
+            "$('forest-find').parentElement?.classList.contains('forest-toolbar')",
+        )
+        .is_ok_and(|v| v == true)
+    })?;
+    println!("PASS switching between History and Canopy re-homes #forest-find cleanly.");
+
+    ui.window.close();
     Ok(())
 }

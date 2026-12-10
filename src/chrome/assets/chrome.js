@@ -1012,6 +1012,12 @@ function renderPopover() {
       if (row.act === 'rename') {
         openPopover('rename', anchor, { ...data, name: row.name });
         S.popover.field.focus(); S.popover.field.select();
+      } else if (row.forest) {
+        if (S.forest?.view === 'canopy' && mapView) {
+          if (row.act !== 'put-away' && anchor?.dataset?.key) holdAt(anchor.dataset.key);
+          mapView.glide = true;
+        }
+        post({ t: 'forest', ...row.forest });
       } else treeAct(data.id, row.act);
     }; });
   } else if (kind === 'bookmark') {

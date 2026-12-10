@@ -1,16 +1,20 @@
+mod focus;
 mod items;
 mod place;
 
 use super::{Reply, Room};
 use crate::{
-    browser::VisitId,
-    chrome::{tree_card, view, ChromeFrame, ChromeIntent},
+    browser::{DormantBatch, TreeId, Visit, VisitId},
+    chrome::{days::Calendar, tree_card, view, ChromeFrame, ChromeIntent},
+    forest::{ForestProjection, TreeSummary},
 };
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
+use focus::{DayKey, Focus};
 use items::Facts;
 pub use place::Layout;
 use place::Point;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::chrome) enum Level {
@@ -18,11 +22,13 @@ pub(in crate::chrome) enum Level {
     Middle,
     Near,
 }
+
 struct Band {
     min: f64,
     max: f64,
     rest: f64,
 }
+
 impl Level {
     const ALL: [Self; 3] = [Self::Far, Self::Middle, Self::Near];
     fn name(self) -> &'static str {
@@ -69,6 +75,14 @@ impl Level {
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::chrome) enum DayAct {
+    Open,
+    Close,
+    PutAway,
+}
+
 #[derive(Debug)]
 pub(in crate::chrome) enum Input {
     Zoom {
@@ -78,7 +92,14 @@ pub(in crate::chrome) enum Input {
     },
     Go(VisitId),
     Layout(Layout),
+    Day {
+        tree: TreeId,
+        day: DayKey,
+        act: DayAct,
+    },
+    Reveal,
 }
+
 impl Input {
     pub fn parse(m: &Value) -> Result<Option<Self>> {
         Ok(match m["do"].as_str() {
@@ -93,26 +114,160 @@ impl Input {
                 request: m["request"].as_u64().context("Missing zoom request")?,
                 anchor: m["anchor"].as_str().map(str::parse).transpose()?,
             }),
+            Some("day") => Some(Self::Day {
+                tree: TreeId(m["tree"].as_str().context("Missing tree")?.parse()?),
+                day: DayKey::parse(m["day"].as_str().unwrap_or_default())
+                    .context("Invalid day key")?,
+                act: match m["act"].as_str() {
+                    Some("open") => DayAct::Open,
+                    Some("close") => DayAct::Close,
+                    Some("put-away") => DayAct::PutAway,
+                    _ => bail!("Unknown day action"),
+                },
+            }),
+            Some("reveal") => Some(Self::Reveal),
             _ => None,
         })
     }
 }
+
+#[derive(Default)]
+pub(super) struct Unfolded(HashSet<(TreeId, DayKey)>);
+
+impl Unfolded {
+    pub fn is_open(&self, tree: TreeId, key: &DayKey) -> bool {
+        self.0.contains(&(tree, key.clone()))
+    }
+
+    pub fn set(&mut self, tree: TreeId, key: DayKey, open: bool) {
+        if open {
+            self.0.insert((tree, key));
+        } else {
+            self.0.remove(&(tree, key));
+        }
+    }
+}
+
+#[derive(Default)]
+struct Find {
+    raw: String,
+    key: String,
+    last: Option<VisitId>,
+    seq: u64,
+}
+
 pub(super) struct State {
     level: Level,
     request: u64,
     anchor: Option<VisitId>,
+    unfolded: Unfolded,
+    find: Find,
 }
+
 impl Default for State {
     fn default() -> Self {
         Self {
             level: Level::Middle,
             request: 0,
             anchor: None,
+            unfolded: Unfolded::default(),
+            find: Find::default(),
         }
     }
 }
+
+fn ordered_trees(forest: &ForestProjection) -> Vec<&TreeSummary> {
+    let current = forest.current().and_then(|id| forest.tree_of(id));
+    let mut trees: Vec<_> = forest.tabs().iter().collect();
+    trees.sort_by_key(|t| Some(t.id) != current);
+    trees
+}
+
+fn page_matches(visit: &Visit, key: &str) -> bool {
+    !key.is_empty()
+        && (visit.title.to_lowercase().contains(key)
+            || visit.url.as_str().to_lowercase().contains(key))
+}
+
+fn tree_pages_in_paint_order(facts: &Facts<'_>, tree: &TreeSummary, focus: &Focus) -> Vec<VisitId> {
+    let mut pages = Vec::new();
+    let root = tree.id.root();
+    if focus.has_rail() {
+        pages.push(root);
+        for &head in facts.forest.children(root) {
+            if !facts.forest.is_settled(head) && focus.is_active(head) {
+                collect_drawn(facts.forest, head, &mut pages);
+            }
+        }
+        for group in &focus.days {
+            for branch in &group.branches {
+                pages.extend(&branch.pages);
+            }
+        }
+    } else {
+        collect_drawn(facts.forest, root, &mut pages);
+    }
+    pages
+}
+
+fn collect_drawn(forest: &ForestProjection, start: VisitId, out: &mut Vec<VisitId>) {
+    let mut stack = vec![start];
+    while let Some(id) = stack.pop() {
+        if forest.is_settled(id) {
+            continue;
+        }
+        stack.extend(forest.children(id).iter().rev());
+        if forest.is_drawn(id) {
+            out.push(id);
+        }
+    }
+}
+
 impl State {
-    pub fn input(&mut self, input: Input, frame: &ChromeFrame) -> Reply {
+    pub fn query(&self) -> &str {
+        &self.find.raw
+    }
+
+    pub fn find(&mut self, query: String) -> bool {
+        if query == self.find.raw {
+            return false;
+        }
+        let key = query.trim().to_lowercase();
+        if key != self.find.key {
+            self.find.last = None;
+        }
+        self.find.raw = query;
+        self.find.key = key;
+        true
+    }
+
+    pub fn escape(&mut self) -> bool {
+        if self.find.raw.is_empty() {
+            return false;
+        }
+        self.find.raw.clear();
+        self.find.key.clear();
+        self.find.last = None;
+        true
+    }
+
+    fn unfold_around(&mut self, anchor: Option<VisitId>, facts: &Facts<'_>) {
+        let Some(page) = anchor else { return };
+        let Some(tree) = facts
+            .forest
+            .tree_of(page)
+            .and_then(|id| facts.forest.tree(id))
+            .filter(|t| t.place.is_tab())
+        else {
+            return;
+        };
+        let focus = Focus::of(facts, tree);
+        if let Some(group) = focus.day_of(page) {
+            self.unfolded.set(tree.id, group.key.clone(), true);
+        }
+    }
+
+    pub fn input(&mut self, input: Input, frame: &ChromeFrame, calendar: &dyn Calendar) -> Reply {
         match input {
             Input::Layout(layout) => return Reply::Act(ChromeIntent::SetCanopyLayout(layout)),
             Input::Zoom {
@@ -121,6 +276,9 @@ impl State {
                 anchor,
             } => {
                 if request > self.request {
+                    if level == Level::Near && self.level != Level::Near {
+                        self.unfold_around(anchor, &Facts::new(frame, calendar));
+                    }
                     self.level = level;
                     self.request = request;
                     self.anchor = anchor;
@@ -141,26 +299,99 @@ impl State {
                     };
                 }
             }
+            Input::Day { tree, day, act } => {
+                let facts = Facts::new(frame, calendar);
+                let Some(summary) = frame.forest.tree(tree).filter(|t| t.place.is_tab()) else {
+                    return Reply::Unchanged;
+                };
+                let focus = Focus::of(&facts, summary);
+                let Some(group) = focus.day(&day) else {
+                    return Reply::Unchanged;
+                };
+                match act {
+                    DayAct::Open => self.unfolded.set(tree, day, true),
+                    DayAct::Close => self.unfolded.set(tree, day, false),
+                    DayAct::PutAway => {
+                        return Reply::Act(ChromeIntent::PutAwayDormant(DormantBatch {
+                            tree,
+                            heads: group.heads(),
+                            label: group.put_away_label(),
+                        }));
+                    }
+                }
+            }
+            Input::Reveal => {
+                if self.find.key.is_empty() {
+                    return Reply::Unchanged;
+                }
+                let facts = Facts::new(frame, calendar);
+                let trees = ordered_trees(&frame.forest);
+                let mut matches: Vec<(TreeId, VisitId, Option<DayKey>)> = Vec::new();
+                for tree in &trees {
+                    let focus = Focus::of(&facts, tree);
+                    for id in tree_pages_in_paint_order(&facts, tree, &focus) {
+                        if frame
+                            .forest
+                            .visit(id)
+                            .is_some_and(|v| page_matches(v, &self.find.key))
+                        {
+                            let day = focus.day_of(id).map(|g| g.key.clone());
+                            matches.push((tree.id, id, day));
+                        }
+                    }
+                }
+                if matches.is_empty() {
+                    return Reply::Unchanged;
+                }
+                let next_index = self
+                    .find
+                    .last
+                    .and_then(|last| matches.iter().position(|&(_, id, _)| id == last))
+                    .map_or(0, |i| (i + 1) % matches.len());
+                let (tree_id, page_id, day) = &matches[next_index];
+                if let Some(day) = day {
+                    self.unfolded.set(*tree_id, day.clone(), true);
+                }
+                self.find.last = Some(*page_id);
+                self.find.seq += 1;
+            }
         }
         Reply::Unchanged
     }
-    pub fn value(&self, frame: &ChromeFrame, room: Room) -> Value {
+
+    pub fn value(&self, frame: &ChromeFrame, room: Room, calendar: &dyn Calendar) -> Value {
         let forest = &frame.forest;
-        let facts = Facts {
-            forest,
-            previous: frame.shown.previous(forest),
-            live: &frame.live,
-            playing: &frame.playing,
-            shown: &frame.shown,
-        };
+        let facts = Facts::new(frame, calendar);
         let current = forest.current().and_then(|id| forest.tree_of(id));
-        let mut trees: Vec<_> = forest.tabs().iter().collect();
-        trees.sort_by_key(|t| Some(t.id) != current);
+        let trees = ordered_trees(forest);
         let folded: Vec<_> = trees
             .iter()
-            .map(|t| items::fold(&facts, t, self.level))
+            .map(|t| {
+                let focus = Focus::of(&facts, t);
+                items::fold(&facts, t, &focus, &self.unfolded, self.level)
+            })
             .collect();
         let placed = frame.canopy_layout.place(self.level, &folded, room);
+
+        let hits: HashSet<VisitId> = if self.find.key.is_empty() {
+            HashSet::new()
+        } else {
+            folded
+                .iter()
+                .flat_map(|f| {
+                    f.items
+                        .iter()
+                        .flat_map(|i| i.pages.iter().copied())
+                        .chain(f.rail.iter().flat_map(|c| c.pages.iter().copied()))
+                })
+                .filter(|&id| {
+                    forest
+                        .visit(id)
+                        .is_some_and(|v| page_matches(v, &self.find.key))
+                })
+                .collect()
+        };
+
         let mut values = Vec::new();
         let mut points = Vec::new();
         let mut home = None;
@@ -168,10 +399,22 @@ impl State {
         let mut visits = serde_json::Map::new();
         for (t, tree) in trees.iter().enumerate() {
             let p = placed.trees[t];
-            values.push(json!({"k":format!("t:{}",tree.id.root()),"kind":"tree","id":tree.id.root().to_string(),"t":tree.title,"sub":view::plural(tree.page_count,"page"),"current":Some(tree.id)==current,"menu":tree_card::menu(tree),"x":p.x,"y":p.y,"w":180,"h":24}));
+            values.push(json!({
+                "k": format!("t:{}", tree.id.root()),
+                "kind": "tree",
+                "id": tree.id.root().to_string(),
+                "t": tree.title,
+                "sub": view::plural(tree.page_count, "page"),
+                "current": Some(tree.id) == current,
+                "menu": tree_card::menu(tree),
+                "x": p.x,
+                "y": p.y,
+                "w": 180,
+                "h": 24,
+            }));
             points.push(p);
             let offset = values.len();
-            for (i, item) in folded[t].iter().enumerate() {
+            for (i, item) in folded[t].items.iter().enumerate() {
                 let p = placed.items[t][i];
                 let index = values.len();
                 if item.appearance.current {
@@ -181,6 +424,9 @@ impl State {
                     anchor = Some(index);
                 }
                 let mut value = item.paint(&facts, self.level);
+                if item.pages.iter().any(|id| hits.contains(id)) {
+                    value["hit"] = json!(true);
+                }
                 value["x"] = json!(p.x);
                 value["y"] = json!(p.y);
                 value["w"] = json!(item.width(self.level));
@@ -203,6 +449,24 @@ impl State {
                 points.push(Point { x: p.x, y: p.y });
                 values.push(value);
             }
+            for (c, chip) in folded[t].rail.iter().enumerate() {
+                let stop = &placed.rails[t][c];
+                let index = values.len();
+                if self.anchor.is_some_and(|id| chip.pages.contains(&id)) {
+                    anchor = Some(index);
+                }
+                let chip_hits = chip.pages.iter().filter(|id| hits.contains(id)).count();
+                let mut value = chip.paint(tree.id, self.level, chip_hits);
+                value["x"] = json!(stop.at.x);
+                value["y"] = json!(stop.at.y);
+                value["w"] = json!(chip.width(self.level));
+                value["h"] = json!(chip.height(self.level));
+                value["up"] = json!((!folded[t].items.is_empty()).then_some(offset));
+                value["e"] = json!(if stop.via.is_empty() { "none" } else { "rail" });
+                value["via"] = json!(stop.via.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>());
+                points.push(stop.at);
+                values.push(value);
+            }
         }
         for (value, nav) in values.iter_mut().zip(place::neighbours(&points)) {
             value["nav"] = json!(nav);
@@ -211,13 +475,55 @@ impl State {
         let back = facts
             .previous
             .and_then(|id| forest.visit(id))
-            .map(|v| json!({"id":v.id.to_string(),"label":"Back to","title":v.label()}));
-        json!({"level":self.level.name(),"layout":frame.canopy_layout.name(),"hint":self.level.hint(),"items":values,"visits":visits,"back":back,"edge":frame.canopy_layout.edge(),
-            "css":self.level.metrics().css(),"levels":Level::ALL.map(|l|{let b=l.band();json!({"level":l.name(),"label":l.label(),"min":b.min,"max":b.max,"rest":b.rest})}),
-            "legend":[["current","you are here"],["previous","where you were"],["open","still open"],["visited","visited"],["waiting","waiting"],["playing","playing sound"]],
-            "layouts":Layout::choices(),
-            "help":"wheel zooms · drag moves · a click goes to the page",
-            "place":{"request":self.request,"anchor":anchor,"page":self.anchor.map(|id|id.to_string()),"pan":place::camera(&placed,home,room,1.),"k":b.rest}})
+            .map(|v| json!({"id": v.id.to_string(), "label": "Back to", "title": v.label()}));
+        let find_value = (!self.find.key.is_empty()).then(|| {
+            let count = hits.len();
+            json!({
+                "query": self.find.raw,
+                "count": if count == 1 { "1 match".into() } else { format!("{count} matches") },
+            })
+        });
+        let fit = placed.fit(home).map(|b| [b.x0, b.y0, b.x1, b.y1]);
+        let reveal = self
+            .find
+            .last
+            .map(|id| json!({"seq": self.find.seq, "page": id.to_string()}));
+        json!({
+            "level": self.level.name(),
+            "layout": frame.canopy_layout.name(),
+            "hint": self.level.hint(),
+            "field": {"label": "Find in Canopy", "placeholder": "Find a page in open trees"},
+            "find": find_value,
+            "items": values,
+            "visits": visits,
+            "back": back,
+            "edge": frame.canopy_layout.edge(),
+            "css": self.level.metrics().css(),
+            "levels": Level::ALL.map(|l| {
+                let b = l.band();
+                json!({"level": l.name(), "label": l.label(), "min": b.min, "max": b.max, "rest": b.rest})
+            }),
+            "legend": [
+                ["current", "you are here"],
+                ["previous", "where you were"],
+                ["open", "still open"],
+                ["visited", "visited"],
+                ["waiting", "waiting"],
+                ["playing", "playing sound"],
+                ["dormant", "older days"],
+            ],
+            "layouts": Layout::choices(),
+            "help": "wheel zooms · drag moves · a click goes to the page · 0 fits",
+            "place": {
+                "request": self.request,
+                "anchor": anchor,
+                "page": self.anchor.map(|id| id.to_string()),
+                "pan": place::camera(&placed, home, room, 1.),
+                "k": b.rest,
+                "fit": fit,
+                "reveal": reveal,
+            }
+        })
     }
 }
 

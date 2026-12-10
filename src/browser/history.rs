@@ -164,6 +164,7 @@ pub struct LogOrder(i64);
 struct Shown {
     times: u32,
     last: LogOrder,
+    at: i64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -177,6 +178,9 @@ impl Showings {
     }
     pub fn last_shown(&self, id: VisitId) -> Option<LogOrder> {
         self.pages.get(&id).map(|s| s.last)
+    }
+    pub fn last_at(&self, id: VisitId) -> Option<i64> {
+        self.pages.get(&id).map(|s| s.at)
     }
     fn eligible(&self, forest: &ForestProjection, id: VisitId) -> bool {
         forest.current().is_some_and(|current| {
@@ -205,34 +209,40 @@ impl Showings {
             .map(|(id, _)| *id)
     }
 }
+pub(super) fn showings_on(connection: &rusqlite::Connection) -> Result<Showings> {
+    let mut stmt = connection.prepare(
+        "WITH RECURSIVE open(id) AS (
+        SELECT root_id FROM tree_state WHERE place='tab'
+        UNION ALL SELECT v.id FROM visits v JOIN open o ON v.parent_id=o.id)
+        SELECT e.visit_id, SUM(e.kind<>'reload'), MAX(e.id), MAX(e.at)
+        FROM open o JOIN visit_events e ON e.visit_id=o.id
+        WHERE e.device IS NULL GROUP BY e.visit_id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, u32>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, i64>(3)?,
+        ))
+    })?;
+    let mut pages = std::collections::HashMap::new();
+    for row in rows {
+        let (id, times, last, at) = row?;
+        pages.insert(
+            id.parse()?,
+            Shown {
+                times,
+                last: LogOrder(last),
+                at,
+            },
+        );
+    }
+    Ok(Showings { pages })
+}
+
 impl Browser {
     pub fn showings(&self) -> Result<Showings> {
-        let mut stmt = self.connection.prepare(
-            "WITH RECURSIVE open(id) AS (
-            SELECT root_id FROM tree_state WHERE place='tab'
-            UNION ALL SELECT v.id FROM visits v JOIN open o ON v.parent_id=o.id)
-            SELECT e.visit_id, SUM(e.kind<>'reload'), MAX(e.id)
-            FROM open o JOIN visit_events e ON e.visit_id=o.id
-            WHERE e.device IS NULL GROUP BY e.visit_id",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, u32>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        })?;
-        let mut pages = std::collections::HashMap::new();
-        for row in rows {
-            let (id, times, last) = row?;
-            pages.insert(
-                id.parse()?,
-                Shown {
-                    times,
-                    last: LogOrder(last),
-                },
-            );
-        }
-        Ok(Showings { pages })
+        showings_on(&self.connection)
     }
 }

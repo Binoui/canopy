@@ -22,7 +22,7 @@ pub use history::{Arrival, ArrivalKind, LogOrder, Showings};
 pub(crate) use moves::OwnTreeMove;
 pub use moves::{MoveOutcome, MoveTo, TabPlacement};
 pub use page_scale::PageScale;
-pub use settle::{tidy_page_count, BranchBatch, PutAway, TidyScope};
+pub use settle::{tidy_page_count, BranchBatch, DormantBatch, PutAway, TidyScope};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -2252,6 +2252,15 @@ mod tests {
         assert_eq!(shown.times(root), 2);
         assert_eq!(shown.times(child), 1);
         assert!(shown.last_shown(root) > shown.last_shown(child));
+        b.connection
+            .execute(
+                "UPDATE visit_events SET at = CASE WHEN visit_id = ?1 THEN 9000 ELSE 4000 END",
+                [root.to_string()],
+            )
+            .unwrap();
+        let shown = b.showings().unwrap();
+        assert_eq!(shown.last_at(root), Some(9000));
+        assert_eq!(shown.last_at(child), Some(4000));
     }
     #[test]
     fn previous_follows_the_recent_pages_rule_also_while_loading() {
@@ -5376,6 +5385,84 @@ mod tests {
             Some(newer.batch.mark())
         );
         assert_eq!(b.visit(left_alone).unwrap().branch_settled_at, None);
+    }
+
+    #[test]
+    fn put_away_dormant_branches_rechecks_protection_atomically_and_undoes() {
+        let mut b = memory();
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let eligible_a = follow(&mut b, "a", NavigationTarget::ChildOf(root));
+        let eligible_a_child = follow(&mut b, "a-child", NavigationTarget::ChildOf(eligible_a));
+        let eligible_b = follow(&mut b, "b", NavigationTarget::ChildOf(root));
+        let with_playing = follow(&mut b, "playing", NavigationTarget::ChildOf(root));
+        let playing_leaf = follow(
+            &mut b,
+            "playing-leaf",
+            NavigationTarget::ChildOf(with_playing),
+        );
+        let with_dot = follow(&mut b, "dot", NavigationTarget::ChildOf(root));
+        b.set_later(with_dot, true).unwrap();
+        let with_waiting = follow(&mut b, "waiting", NavigationTarget::ChildOf(root));
+        b.queue_link(with_waiting, url("queued"), source("queued"))
+            .unwrap();
+        let prev_branch = follow(&mut b, "prev", NavigationTarget::ChildOf(root));
+        let curr_branch = follow(&mut b, "curr", NavigationTarget::ChildOf(root));
+        let other_root = follow(&mut b, "other", NavigationTarget::Root);
+        let other_child = follow(&mut b, "other-child", NavigationTarget::ChildOf(other_root));
+        let load = b.restore(prev_branch).unwrap();
+        b.started(load.clone()).unwrap();
+        b.committed(load).unwrap();
+        let load = b.restore(curr_branch).unwrap();
+        b.started(load.clone()).unwrap();
+        b.committed(load).unwrap();
+
+        let playing = HashSet::from([playing_leaf]);
+        let batch = DormantBatch {
+            tree: TreeId(root),
+            heads: vec![
+                eligible_a,
+                eligible_b,
+                eligible_a_child,
+                with_playing,
+                with_dot,
+                with_waiting,
+                prev_branch,
+                curr_branch,
+                other_child,
+            ],
+            label: "Put away 2 Dec (2 branches)".into(),
+        };
+        let put = b
+            .put_away_dormant_branches(&batch, &playing)
+            .unwrap()
+            .unwrap();
+        assert_eq!(put.batch.heads(), &[eligible_a, eligible_b]);
+        assert_eq!(put.pages, 3);
+        assert_eq!(put.landing, Landing::Unchanged);
+        for protected in [
+            with_playing,
+            with_dot,
+            with_waiting,
+            prev_branch,
+            curr_branch,
+            other_child,
+        ] {
+            assert_eq!(b.visit(protected).unwrap().branch_settled_at, None);
+        }
+        assert!(b.visit(eligible_a).unwrap().branch_settled_at.is_some());
+        assert!(b.visit(eligible_b).unwrap().branch_settled_at.is_some());
+        assert_eq!(
+            b.undo_put_away(&put.batch).unwrap(),
+            vec![eligible_a, eligible_b]
+        );
+        assert_eq!(b.visit(eligible_a).unwrap().branch_settled_at, None);
+        assert_eq!(b.visit(eligible_b).unwrap().branch_settled_at, None);
+
+        b.place_tree(TreeId(root), Move::History).unwrap();
+        assert!(b
+            .put_away_dormant_branches(&batch, &playing)
+            .unwrap()
+            .is_none());
     }
 
     #[test]

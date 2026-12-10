@@ -51,6 +51,7 @@ pub(super) enum Input {
     Room(Room),
     Close,
     Show(View),
+    Find(String),
     Canopy(canopy::Input),
     History(history::Input),
     Escape,
@@ -103,6 +104,12 @@ impl Input {
             Some("show") => Self::Show(view()?),
             Some("toggle") => Self::Toggle(view()?),
             Some("escape") => Self::Escape,
+            Some("find") => Self::Find(
+                m["query"]
+                    .as_str()
+                    .context("Missing find query")?
+                    .to_owned(),
+            ),
             _ => {
                 if let Some(i) = canopy::Input::parse(m)? {
                     Self::Canopy(i)
@@ -138,19 +145,19 @@ struct Open {
     undo: Option<(crate::browser::DeleteId, String)>,
 }
 enum Shown {
-    Canopy(canopy::State),
+    Canopy(Box<canopy::State>),
     History(Box<history::State>),
 }
 impl Shown {
     fn new(view: View) -> Self {
         match view {
-            View::Canopy => Self::Canopy(canopy::State::default()),
+            View::Canopy => Self::Canopy(Box::default()),
             View::History => Self::History(Box::default()),
         }
     }
     fn query(&self) -> &str {
         match self {
-            Self::Canopy(_) => "",
+            Self::Canopy(t) => t.query(),
             Self::History(h) => h.query(),
         }
     }
@@ -238,9 +245,26 @@ impl ForestPane {
                             }
                             open.shown = Shown::new(view);
                         }
+                        Input::Find(query) => match &mut open.shown {
+                            Shown::Canopy(t) => {
+                                t.find(query);
+                            }
+                            Shown::History(h) => {
+                                let index = Index::build(&frame.forest, &*self.calendar);
+                                let reply = h.input(
+                                    history::Input::Find(query),
+                                    &index,
+                                    &frame.forest,
+                                    &*self.calendar,
+                                );
+                                if !matches!(reply, Reply::Unchanged) {
+                                    return reply;
+                                }
+                            }
+                        },
                         Input::Escape => {
                             if !match &mut open.shown {
-                                Shown::Canopy(_) => false,
+                                Shown::Canopy(t) => t.escape(),
                                 Shown::History(h) => h.escape(),
                             } {
                                 return Reply::Close;
@@ -248,7 +272,7 @@ impl ForestPane {
                         }
                         Input::Canopy(i) => {
                             if let Shown::Canopy(t) = &mut open.shown {
-                                let reply = t.input(i, frame);
+                                let reply = t.input(i, frame, &*self.calendar);
                                 if !matches!(reply, Reply::Unchanged) {
                                     return reply;
                                 }
@@ -303,7 +327,7 @@ impl ForestPane {
             "undo":open.undo.as_ref().map(|(id,text)|json!({"id":id.to_string(),"text":text,"label":"Undo"})),
             "count": count,
             "elsewhere": elsewhere,
-            "canopy": match &open.shown {Shown::Canopy(t)=>Some(t.value(frame,open.room)),_=>None},
+            "canopy": match &open.shown {Shown::Canopy(t)=>Some(t.value(frame,open.room,&*self.calendar)),_=>None},
             "history": match &mut open.shown { Shown::History(c) => Some(c.value(&frame.forest, index.as_ref().unwrap(), &*self.calendar)), _ => None } });
         if open.sent.as_ref() == Some(&value) {
             return Reply::Unchanged;

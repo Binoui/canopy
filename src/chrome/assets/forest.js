@@ -23,12 +23,21 @@ function renderForest() {
   const within = $('forest').contains(document.activeElement);
   $('forest-undo').hidden = !f.undo;
   patchChildren($('forest-undo'), f.undo ? `<span data-key="text">${esc(f.undo.text)}</span><button data-key="undo" data-delete-id="${f.undo.id}">${esc(f.undo.label)}</button>` : '');
-  $('forest-count').textContent = f.canopy?.hint ?? f.count;
+  $('forest-count').textContent = f.canopy?.find?.count ?? f.canopy?.hint ?? f.count;
   for (const b of $('forest-views').children) b.setAttribute('aria-pressed', String(b.dataset.view === f.view));
   $('forest-canopy').hidden = f.view !== 'canopy';
-  for (const id of ['canopy-layout','canopy-zoom','canopy-legend']) $(id).hidden = f.view !== 'canopy';
+  for (const id of ['canopy-layout','canopy-zoom','canopy-fit','canopy-legend']) $(id).hidden = f.view !== 'canopy';
   $('canopy-back').hidden = f.view !== 'canopy' || !f.canopy?.back;
-  $('forest-find').hidden = f.view !== 'history';
+  const find = $('forest-find');
+  find.hidden = false;
+  if (f.view === 'canopy') {
+    const toolbar = $('forest').querySelector('.forest-toolbar');
+    if (find.parentElement !== toolbar) toolbar.insertBefore(find, $('forest-close'));
+    if (f.canopy?.field) {
+      find.placeholder = f.canopy.field.placeholder;
+      find.setAttribute('aria-label', f.canopy.field.label);
+    }
+  }
   $('forest-history').hidden = f.view !== 'history';
   const elsewhere = $('forest-elsewhere');
   const groups = f.view === 'canopy' ? (f.elsewhere ?? []) : [];

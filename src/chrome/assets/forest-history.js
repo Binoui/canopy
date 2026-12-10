@@ -22,7 +22,12 @@ function renderHistory(h) {
     $('forest-list').addEventListener('scroll', historyLoadEdge);
     new ResizeObserver(historyLoadEdge).observe($('forest-list'));
   }
-  $('forest-find').hidden = false;
+  const find = $('forest-find');
+  const top = $('history-top');
+  if (find.parentElement !== top) top.prepend(find);
+  find.placeholder = h.field.placeholder;
+  find.setAttribute('aria-label', h.field.label);
+  find.hidden = false;
   $('history-count').textContent = h.count;
   patchChildren($('history-chips'), historySites(h.rail.sites));
   patchChildren($('history-rail'), `<h4 data-key="when">${esc(h.rail.whenLabel)}</h4>` + h.rail.when.map(b => `<button data-key="${b.key}" data-forest="jump" data-bucket="${b.key}" ${b.disabled ? 'disabled' : ''}><span>${esc(b.label)}</span><em>${b.count}</em></button>`).join('') + `<h4 data-key="sites">${esc(h.rail.sitesLabel)}</h4>` + historySites(h.rail.sites));
