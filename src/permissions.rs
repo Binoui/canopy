@@ -24,7 +24,6 @@ pub enum PermissionKind {
     DeviceInfo,
     PointerLock,
     MediaKeySystem,
-    WebsiteDataAccess,
 }
 
 impl PermissionKind {
@@ -38,7 +37,6 @@ impl PermissionKind {
             Self::DeviceInfo => "device-info",
             Self::PointerLock => "pointer-lock",
             Self::MediaKeySystem => "media-key-system",
-            Self::WebsiteDataAccess => "website-data-access",
         }
     }
 
@@ -52,7 +50,6 @@ impl PermissionKind {
             "device-info" => Some(Self::DeviceInfo),
             "pointer-lock" => Some(Self::PointerLock),
             "media-key-system" => Some(Self::MediaKeySystem),
-            "website-data-access" => Some(Self::WebsiteDataAccess),
             _ => None,
         }
     }
@@ -67,12 +64,11 @@ impl PermissionKind {
             Self::DeviceInfo => "Media devices",
             Self::PointerLock => "Pointer lock",
             Self::MediaKeySystem => "Protected media",
-            Self::WebsiteDataAccess => "Cross-site cookies",
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum PermissionRequestKind {
     Camera,
     Microphone,
@@ -83,12 +79,15 @@ pub enum PermissionRequestKind {
     DeviceInfo,
     PointerLock,
     MediaKeySystem,
-    WebsiteDataAccess,
+    WebsiteDataAccess {
+        requesting_domain: String,
+        current_domain: Option<String>,
+    },
     Unknown,
 }
 
 impl PermissionRequestKind {
-    pub fn kinds(self) -> &'static [PermissionKind] {
+    pub fn kinds(&self) -> &'static [PermissionKind] {
         match self {
             Self::Camera => &[PermissionKind::Camera],
             Self::Microphone => &[PermissionKind::Microphone],
@@ -99,12 +98,15 @@ impl PermissionRequestKind {
             Self::DeviceInfo => &[PermissionKind::DeviceInfo],
             Self::PointerLock => &[PermissionKind::PointerLock],
             Self::MediaKeySystem => &[PermissionKind::MediaKeySystem],
-            Self::WebsiteDataAccess => &[PermissionKind::WebsiteDataAccess],
-            Self::Unknown => &[],
+            Self::WebsiteDataAccess { .. } | Self::Unknown => &[],
         }
     }
 
-    pub fn as_str(self) -> &'static str {
+    pub fn can_remember(&self) -> bool {
+        !self.kinds().is_empty()
+    }
+
+    pub fn as_str(&self) -> &'static str {
         match self {
             Self::Camera => "camera",
             Self::Microphone => "microphone",
@@ -115,12 +117,12 @@ impl PermissionRequestKind {
             Self::DeviceInfo => "device-info",
             Self::PointerLock => "pointer-lock",
             Self::MediaKeySystem => "media-key-system",
-            Self::WebsiteDataAccess => "website-data-access",
+            Self::WebsiteDataAccess { .. } => "website-data-access",
             Self::Unknown => "unknown",
         }
     }
 
-    pub fn prompt_action(self) -> &'static str {
+    pub fn prompt_action(&self) -> &'static str {
         match self {
             Self::Camera => "use your camera",
             Self::Microphone => "use your microphone",
@@ -131,7 +133,7 @@ impl PermissionRequestKind {
             Self::DeviceInfo => "list your camera and microphone devices",
             Self::PointerLock => "lock your mouse pointer",
             Self::MediaKeySystem => "play protected media",
-            Self::WebsiteDataAccess => "access cross-site cookies",
+            Self::WebsiteDataAccess { .. } => "access its cookies",
             Self::Unknown => "use a site permission",
         }
     }
@@ -173,6 +175,33 @@ pub struct PermissionPrompt {
     pub id: u64,
     pub origin: WebOrigin,
     pub kind: PermissionRequestKind,
+}
+
+impl PermissionPrompt {
+    pub fn prompt_subject(&self) -> &str {
+        match &self.kind {
+            PermissionRequestKind::WebsiteDataAccess {
+                requesting_domain, ..
+            } => requesting_domain.as_str(),
+            _ => display_origin(&self.origin),
+        }
+    }
+
+    pub fn prompt_action(&self) -> String {
+        match &self.kind {
+            PermissionRequestKind::WebsiteDataAccess { current_domain, .. } => {
+                let host = current_domain
+                    .as_deref()
+                    .unwrap_or_else(|| display_origin(&self.origin));
+                format!("access its cookies on {host}")
+            }
+            _ => self.kind.prompt_action().to_owned(),
+        }
+    }
+
+    pub fn can_remember(&self) -> bool {
+        self.kind.can_remember()
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -228,12 +257,14 @@ impl PermissionStore {
     pub fn decide_request(
         &self,
         origin: &WebOrigin,
-        request: PermissionRequestKind,
+        request: &PermissionRequestKind,
     ) -> Option<PermissionDecision> {
-        let kinds = request.kinds();
-        if kinds.is_empty() {
-            return Some(PermissionDecision::Deny);
+        match request {
+            PermissionRequestKind::Unknown => return Some(PermissionDecision::Deny),
+            PermissionRequestKind::WebsiteDataAccess { .. } => return None,
+            _ => {}
         }
+        let kinds = request.kinds();
         let site = self.entries.get(origin)?;
         let mut all_allowed = true;
         for kind in kinds {
@@ -431,20 +462,30 @@ mod tests {
 
         let reloaded = PermissionStore::load(dir.path());
         assert_eq!(
-            reloaded.decide_request(&meet, PermissionRequestKind::CameraAndMicrophone),
+            reloaded.decide_request(&meet, &PermissionRequestKind::CameraAndMicrophone),
             Some(PermissionDecision::Allow)
         );
         assert_eq!(
-            reloaded.decide_request(&meet, PermissionRequestKind::Notifications),
+            reloaded.decide_request(&meet, &PermissionRequestKind::Notifications),
             Some(PermissionDecision::Deny)
         );
         assert_eq!(
-            reloaded.decide_request(&meet, PermissionRequestKind::Geolocation),
+            reloaded.decide_request(&meet, &PermissionRequestKind::Geolocation),
             None
         );
         assert_eq!(
-            reloaded.decide_request(&meet, PermissionRequestKind::Unknown),
+            reloaded.decide_request(&meet, &PermissionRequestKind::Unknown),
             Some(PermissionDecision::Deny)
+        );
+        assert_eq!(
+            reloaded.decide_request(
+                &meet,
+                &PermissionRequestKind::WebsiteDataAccess {
+                    requesting_domain: "embed.example".into(),
+                    current_domain: Some("meet.example.com".into()),
+                }
+            ),
+            None
         );
         assert_eq!(
             reloaded.notification_origins(),
@@ -455,11 +496,11 @@ mod tests {
         let mut store = reloaded;
         assert!(store.revoke(&meet, PermissionKind::Camera).unwrap());
         assert_eq!(
-            store.decide_request(&meet, PermissionRequestKind::CameraAndMicrophone),
+            store.decide_request(&meet, &PermissionRequestKind::CameraAndMicrophone),
             None
         );
         assert_eq!(
-            store.decide_request(&meet, PermissionRequestKind::Microphone),
+            store.decide_request(&meet, &PermissionRequestKind::Microphone),
             Some(PermissionDecision::Allow)
         );
         assert!(!store.revoke(&meet, PermissionKind::Camera).unwrap());
@@ -484,7 +525,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            store.decide_request(&site, PermissionRequestKind::CameraAndMicrophone),
+            store.decide_request(&site, &PermissionRequestKind::CameraAndMicrophone),
             None
         );
         store
@@ -495,7 +536,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            store.decide_request(&site, PermissionRequestKind::CameraAndMicrophone),
+            store.decide_request(&site, &PermissionRequestKind::CameraAndMicrophone),
             Some(PermissionDecision::Deny)
         );
     }

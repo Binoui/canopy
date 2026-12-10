@@ -816,12 +816,21 @@ impl HtmlChrome {
 
     pub fn permission_prompt(&self, prompt: Option<&crate::permissions::PermissionPrompt>) {
         let value = prompt.map_or(Value::Null, |prompt| {
+            let requesting_domain = match &prompt.kind {
+                crate::permissions::PermissionRequestKind::WebsiteDataAccess {
+                    requesting_domain,
+                    ..
+                } => Some(requesting_domain.as_str()),
+                _ => None,
+            };
             json!({
                 "id": prompt.id,
                 "origin": prompt.origin.as_str(),
-                "site": crate::permissions::display_origin(&prompt.origin),
+                "site": prompt.prompt_subject(),
                 "kind": prompt.kind.as_str(),
-                "action": prompt.kind.prompt_action(),
+                "action": prompt.prompt_action(),
+                "canRemember": prompt.can_remember(),
+                "requestingDomain": requesting_domain,
             })
         });
         self.inner.call("permissionPrompt", &[value]);

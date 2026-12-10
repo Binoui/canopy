@@ -2318,17 +2318,17 @@ impl Pages {
         decision: crate::permissions::PermissionDecision,
         remember: bool,
     ) -> Result<()> {
-        let (store_changed, prompt_update) = self
-            .permissions
-            .borrow_mut()
-            .answer(id, decision, remember)?;
-        if let permissions::PromptChange::Show(prompt) = prompt_update {
+        let outcome = self.permissions.borrow_mut().answer(id, decision, remember);
+        if let permissions::PromptChange::Show(prompt) = outcome.prompt {
             self.receive(PageEvent::PermissionPrompt(prompt));
         }
-        if store_changed {
+        if outcome.store_changed {
             self.receive(PageEvent::Changed);
         }
-        Ok(())
+        match outcome.save_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     pub fn revoke_permission(
@@ -2366,6 +2366,21 @@ impl Pages {
             .permissions
             .borrow_mut()
             .handle_request(view, origin, request);
+        if let permissions::PromptChange::Show(prompt) = update {
+            self.receive(PageEvent::PermissionPrompt(prompt));
+        }
+    }
+
+    pub(super) fn handle_geolocation_activity(
+        &self,
+        view: crate::browser::ViewId,
+        frame: String,
+        active: bool,
+    ) {
+        let update = self
+            .permissions
+            .borrow_mut()
+            .set_geolocation_active(view, frame, active);
         if let permissions::PromptChange::Show(prompt) = update {
             self.receive(PageEvent::PermissionPrompt(prompt));
         }

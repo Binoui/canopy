@@ -358,8 +358,8 @@ impl PermissionRequest {
         }
     }
 
-    pub fn kind(&self) -> PermissionRequestKind {
-        self.kind
+    pub fn kind(&self) -> &PermissionRequestKind {
+        &self.kind
     }
 
     pub fn origin_uri(&self) -> Option<&str> {

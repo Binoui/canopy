@@ -4295,19 +4295,24 @@ function renderPermissionPrompt(resetRemember = false) {
     banner.hidden = true;
     return;
   }
+  const canRemember = prompt.canRemember !== false;
   banner.querySelector('.permission-prompt-icon').innerHTML = icon('shield');
   $('permission-prompt-text').innerHTML = `<strong>${esc(prompt.site)}</strong> wants to ${esc(prompt.action)}`;
-  if (resetRemember) $('permission-remember').checked = true;
+  const rememberLabel = banner.querySelector('.permission-remember');
+  if (rememberLabel) rememberLabel.hidden = !canRemember;
+  if (!canRemember) $('permission-remember').checked = false;
+  else if (resetRemember) $('permission-remember').checked = true;
   banner.hidden = false;
 }
 
 function answerPermission(decision, remember = $('permission-remember').checked) {
   const prompt = S.permissionPrompt;
   if (!prompt) return;
+  const shouldRemember = prompt.canRemember !== false && !!remember;
   S.permissionPrompt = null;
   renderPermissionPrompt();
   syncLayer();
-  intent('answer-permission', { id: prompt.id, decision, remember });
+  intent('answer-permission', { id: prompt.id, decision, remember: shouldRemember });
 }
 
 $('permission-allow').addEventListener('click', () => answerPermission('allow'));

@@ -20,7 +20,7 @@ use webkit2gtk::{
     ResponsePolicyDecision, ResponsePolicyDecisionExt, URIRequestExt, URIResponseExt,
     UserContentManager, UserContentManagerExt, UserMediaPermissionRequest,
     UserMediaPermissionRequestExt, WebView, WebViewExt, WebsiteDataAccessPermissionRequest,
-    WindowPropertiesExt,
+    WebsiteDataAccessPermissionRequestExt, WindowPropertiesExt,
 };
 
 use super::view::{entry_id, entry_id_of_raw, history_item, WebKitView};
@@ -544,8 +544,22 @@ fn permission_kind(request: &PermissionRequest) -> PermissionRequestKind {
     if request.is::<MediaKeySystemPermissionRequest>() {
         return PermissionRequestKind::MediaKeySystem;
     }
-    if request.is::<WebsiteDataAccessPermissionRequest>() {
-        return PermissionRequestKind::WebsiteDataAccess;
+    if let Some(data_access) = request.downcast_ref::<WebsiteDataAccessPermissionRequest>() {
+        let Some(requesting_domain) = data_access
+            .requesting_domain()
+            .map(|domain| domain.trim().to_ascii_lowercase())
+            .filter(|domain| !domain.is_empty())
+        else {
+            return PermissionRequestKind::Unknown;
+        };
+        let current_domain = data_access
+            .current_domain()
+            .map(|domain| domain.trim().to_ascii_lowercase())
+            .filter(|domain| !domain.is_empty());
+        return PermissionRequestKind::WebsiteDataAccess {
+            requesting_domain,
+            current_domain,
+        };
     }
     if request.type_().name() == "WebKitClipboardPermissionRequest" {
         return PermissionRequestKind::Clipboard;

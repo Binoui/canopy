@@ -617,6 +617,7 @@ impl LivePage {
             developer_extras: cfg!(debug_assertions),
         };
         login_fields::configure(&mut config);
+        super::permissions::configure_geolocation(&mut config, WORLD);
         let view = context.engine().create_view(config)?;
         let widget = view.widget();
         let mut signals = Vec::new();
@@ -1330,6 +1331,20 @@ impl LivePage {
                     ViewEvent::ScriptMessage { name, body } => {
                         if name == SCROLLED {
                             on_scrolled(body);
+                        } else if name == super::permissions::GEO_STATE {
+                            if let Some(state) = Pages::enter_native(&weak) {
+                                if !state.retired.get() && !state.is_background() {
+                                    if let Some(msg) = body.as_deref().and_then(|raw| {
+                                        serde_json::from_str::<super::permissions::GeoMessage>(raw)
+                                            .ok()
+                                    }) {
+                                        let view_id = state.navigation.borrow().view_id();
+                                        state.owner().handle_geolocation_activity(
+                                            view_id, msg.frame, msg.active,
+                                        );
+                                    }
+                                }
+                            }
                         } else {
                             login_fields::message(&weak, &name, body);
                         }
