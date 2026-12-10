@@ -31,6 +31,43 @@ const CanopySession = (() => {
     let archiveTracker = { tree: null, count: 0 };
     let pulseTimer = null;
     let pulsingArchive = false;
+    const renderErrors = [];
+
+    function isOpenTree(el) {
+      const openTree = session?.open?.tree;
+      return !!openTree && el?.dataset?.tree === openTree;
+    }
+
+    function fallbackElement() {
+      const box = document.createElement('div');
+      box.className = 'session-render-error';
+      box.setAttribute('role', 'status');
+      box.appendChild(document.createTextNode("Couldn't show this tree's pages."));
+      const tree = session?.open?.tree;
+      if (tree) {
+        box.appendChild(document.createTextNode(' '));
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'session-render-error-action';
+        btn.dataset.openArchive = tree;
+        btn.textContent = 'Whole tree';
+        box.appendChild(btn);
+      }
+      return box;
+    }
+
+    function guarded(surfaceName, hostEl, rowsEl, draw) {
+      try {
+        draw();
+        hostEl.removeAttribute('data-render-error');
+      } catch (error) {
+        renderErrors.push({ surface: surfaceName, message: String(error?.message ?? error) });
+        if (renderErrors.length > 20) renderErrors.shift();
+        console.error(`Canopy ${surfaceName} failed to draw`, error);
+        hostEl.setAttribute('data-render-error', '');
+        rowsEl.replaceChildren(fallbackElement());
+      }
+    }
 
     function sessionFav(url, opened, size, playing) {
       return `<span class="session-fav-wrap${playing ? ' playing' : ''}">${fav(url, opened, size)}${playingMark(playing)}</span>`;
@@ -164,7 +201,7 @@ const CanopySession = (() => {
       let html = archiveButtonHtml(open, true);
       html += visible.map((page) => {
         const pinned = page.standing === 'pinned';
-        const pinBadge = pinned ? `<span class="chip-pin-badge" aria-hidden="true">${pinIconSvg(true)}</span>` : '';
+        const pinBadge = pinned ? `<span class="chip-pin-badge" aria-hidden="true">${pinSvg(true)}</span>` : '';
         return `<div class="top-page-chip" draggable="true" data-drag-source="${page.id}" data-drop-page="${page.id}" data-key="chip-${page.id}" data-session-page="${page.id}" data-tree="${open.tree}" data-standing="${page.standing}" data-pinned="${pinned}" data-current="${page.current}" data-page-menu="${page.id}" role="button" tabindex="0" aria-current="${page.current ? 'page' : 'false'}" title="${esc(page.title)}">`
           + sessionFav(page.url, !page.unread || page.loaded, 15, page.playing)
           + pinBadge
@@ -209,8 +246,8 @@ const CanopySession = (() => {
     }
 
     function render() {
-      renderSidebar();
-      renderTopRow();
+      guarded('sidebar', sidebar, scroll, renderSidebar);
+      guarded('top', topRow, topRow, renderTopRow);
     }
 
     // Rail hover presence for Left sidebar
@@ -249,6 +286,7 @@ const CanopySession = (() => {
       const pinBtn = event.target.closest('[data-session-pin]');
       if (pinBtn) {
         event.stopPropagation();
+        if (!isOpenTree(pinBtn)) return;
         const pinned = pinBtn.dataset.pinned === 'true';
         intent('session-pin', {
           tree: pinBtn.dataset.tree,
@@ -260,6 +298,7 @@ const CanopySession = (() => {
       const archiveBtn = event.target.closest('[data-session-archive]');
       if (archiveBtn) {
         event.stopPropagation();
+        if (!isOpenTree(archiveBtn)) return;
         intent('session-archive', {
           tree: archiveBtn.dataset.tree,
           page: archiveBtn.dataset.sessionArchive,
@@ -286,6 +325,7 @@ const CanopySession = (() => {
       }
       const pageEl = event.target.closest('[data-session-page]');
       if (pageEl) {
+        if (!isOpenTree(pageEl)) return;
         const keepFocus = inSidebar && layout?.column?.placement === 'docked'
           && event.detail === 0 && document.activeElement === pageEl;
         if (inSidebar && !keepFocus) intent('column-row-activated');
@@ -308,6 +348,7 @@ const CanopySession = (() => {
       const pageEl = event.target.closest('[data-session-page]');
       if (!pageEl) return;
       event.preventDefault();
+      if (!isOpenTree(pageEl)) return;
       intent('session-archive', { tree: pageEl.dataset.tree, page: pageEl.dataset.sessionPage });
     }
     scroll.addEventListener('auxclick', handleAuxClick);
@@ -334,6 +375,7 @@ const CanopySession = (() => {
         }
         if (event.key === 'Delete' && !event.repeat) {
           event.preventDefault();
+          if (!isOpenTree(pageEl)) return;
           intent('session-archive', { tree: pageEl.dataset.tree, page: pageEl.dataset.sessionPage });
           return;
         }
@@ -362,6 +404,7 @@ const CanopySession = (() => {
         }
         if (event.key === 'Delete' && !event.repeat) {
           event.preventDefault();
+          if (!isOpenTree(pageEl)) return;
           intent('session-archive', { tree: pageEl.dataset.tree, page: pageEl.dataset.sessionPage });
           return;
         }
@@ -393,7 +436,7 @@ const CanopySession = (() => {
         + items.map(({ tree, page }) => {
           const pinned = page.standing === 'pinned';
           return `<div class="session-overflow-row" data-current="${page.current}" data-page-menu="${page.id}">`
-            + `<button class="session-overflow-main" type="button" data-overflow-open="${page.id}">`
+            + `<button class="session-overflow-main" type="button" data-overflow-open="${page.id}" data-tree="${tree}">`
             + sessionFav(page.url, !page.unread || page.loaded, 15, page.playing)
             + waitingDot(page)
             + `<span class="active-title">${esc(page.title)}</span>`
@@ -404,6 +447,7 @@ const CanopySession = (() => {
         }).join('');
       for (const btn of popover.querySelectorAll('[data-overflow-open]')) {
         btn.onclick = () => {
+          if (!isOpenTree(btn)) return;
           host.closePopover(false);
           activate(btn.dataset.overflowOpen);
         };
@@ -411,6 +455,7 @@ const CanopySession = (() => {
       for (const btn of popover.querySelectorAll('[data-session-pin]')) {
         btn.onclick = (event) => {
           event.stopPropagation();
+          if (!isOpenTree(btn)) return;
           intent('session-pin', {
             tree: btn.dataset.tree,
             page: btn.dataset.sessionPin,
@@ -421,6 +466,7 @@ const CanopySession = (() => {
       for (const btn of popover.querySelectorAll('[data-session-archive]')) {
         btn.onclick = (event) => {
           event.stopPropagation();
+          if (!isOpenTree(btn)) return;
           intent('session-archive', {
             tree: btn.dataset.tree,
             page: btn.dataset.sessionArchive,
@@ -481,6 +527,7 @@ const CanopySession = (() => {
       },
       renderOverflowPopover,
       hasOverflow: () => overflowItems().length > 0,
+      renderErrors: () => renderErrors.slice(),
     };
   }
 

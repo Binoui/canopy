@@ -3599,6 +3599,15 @@ function renderPageScale() {
   if (changed) fitTabs();
 }
 
+function safeRender(where, fn) {
+  try {
+    return fn();
+  } catch (error) {
+    console.error(`Canopy ${where} failed`, error);
+    return undefined;
+  }
+}
+
 let nextMoveRequest = 0;
 
 window.canopy = {
@@ -3627,34 +3636,37 @@ window.canopy = {
   pageScale(value) { S.pageScale = value; renderPageScale(); if (S.popover?.kind === 'settings') refreshPopover(); },
   layout(layout) {
     motion.frame({ tree: null }, () => {
-      if (S.layout?.column.session !== layout.column.session) {
-        cancelRailDwell?.();
-        cancelRailDwell = null;
+      try {
+        if (S.layout?.column.session !== layout.column.session) {
+          cancelRailDwell?.();
+          cancelRailDwell = null;
+        }
+        const restChanged = S.layout?.column.rest !== layout.column.rest;
+        const modeChanged = S.layout?.mode !== layout.mode;
+        S.layout = layout;
+        S.windowHeight = layout.window[3];
+        const root = document.documentElement;
+        root.dataset.chromeMode = layout.mode;
+        const style = root.style;
+        style.setProperty('--window-height', `${S.windowHeight}px`);
+        style.setProperty('--band-x', `${layout.band[0]}px`);
+        style.setProperty('--band-y', `${layout.band[1]}px`);
+        style.setProperty('--band-width', `${layout.band[2]}px`);
+        style.setProperty('--band-height', `${layout.band[3]}px`);
+        style.setProperty('--row1-height', `${layout.rows?.[0]?.[3] ?? layout.band[3]}px`);
+        style.setProperty('--row2-height', `${layout.rows?.[1]?.[3] ?? 0}px`);
+        for (const [i, key] of ['x', 'y', 'width', 'height'].entries()) {
+          style.setProperty(`--page-${key}`, `${layout.content[i]}px`);
+        }
+        safeRender('session', () => sessionUi.present(S.frame?.session, layout));
+        safeRender('top-controls', renderTopControls);
+        if (modeChanged && S.popover?.kind === 'session-overflow') safeRender('popover-close', () => closePopover(false));
+        if ((restChanged || modeChanged) && S.popover?.kind === 'settings') safeRender('popover', refreshPopover);
+        if (layout.mode === 'top') safeRender('tabs-fit', fitTabs);
+        safeRender('tab-preview', () => tabPreview.position());
+      } finally {
+        syncLayer();
       }
-      const restChanged = S.layout?.column.rest !== layout.column.rest;
-      const modeChanged = S.layout?.mode !== layout.mode;
-      S.layout = layout;
-      S.windowHeight = layout.window[3];
-      const root = document.documentElement;
-      root.dataset.chromeMode = layout.mode;
-      const style = root.style;
-      style.setProperty('--window-height', `${S.windowHeight}px`);
-      style.setProperty('--band-x', `${layout.band[0]}px`);
-      style.setProperty('--band-y', `${layout.band[1]}px`);
-      style.setProperty('--band-width', `${layout.band[2]}px`);
-      style.setProperty('--band-height', `${layout.band[3]}px`);
-      style.setProperty('--row1-height', `${layout.rows?.[0]?.[3] ?? layout.band[3]}px`);
-      style.setProperty('--row2-height', `${layout.rows?.[1]?.[3] ?? 0}px`);
-      for (const [i, key] of ['x', 'y', 'width', 'height'].entries()) {
-        style.setProperty(`--page-${key}`, `${layout.content[i]}px`);
-      }
-      sessionUi.present(S.frame?.session, layout);
-      renderTopControls();
-      if (modeChanged && S.popover?.kind === 'session-overflow') closePopover(false);
-      if ((restChanged || modeChanged) && S.popover?.kind === 'settings') refreshPopover();
-      if (layout.mode === 'top') fitTabs();
-      tabPreview.position();
-      syncLayer();
     });
   },
   start(value, initial = false) {
@@ -3714,50 +3726,53 @@ window.canopy = {
     const willBeVeiled = !!frame.pageArea && nextSurface === 'reading';
     const treeMotion = willBeVeiled && !wasVeiled ? null : CanopyMotionPlan.treeChange(S.frame, frame, S.surface);
     motion.frame({ tree: treeMotion }, () => {
-      const previous = current();
-      const previousTree = S.frame?.tabs.find((tab) => tab.active)?.id;
-      const previousNewTree = S.frame?.newTree?.url ?? null;
-      S.frame = { ...frame, start: frame.start ?? S.frame?.start };
-      visibleMailAccounts(S.frame.mail);
-      applyStrip(frame.strip);
-      paintLoading();
-      applyTheme();
-      if (frame.current !== previous) {
-        strip.dismissPreview();
-        const sameTree = previousTree && previousTree === frame.tabs.find((tab) => tab.active)?.id;
-        if (!sameTree) tabPreview.close();
-        if (S.surface !== 'reading' && !(S.surface === 'start' && sameTree)) setSurface('reading');
+      try {
+        const previous = current();
+        const previousTree = S.frame?.tabs.find((tab) => tab.active)?.id;
+        const previousNewTree = S.frame?.newTree?.url ?? null;
+        S.frame = { ...frame, start: frame.start ?? S.frame?.start };
+        safeRender('mail', () => visibleMailAccounts(S.frame.mail));
+        safeRender('strip', () => applyStrip(frame.strip));
+        safeRender('loading', paintLoading);
+        safeRender('theme', applyTheme);
+        if (frame.current !== previous) {
+          strip.dismissPreview();
+          const sameTree = previousTree && previousTree === frame.tabs.find((tab) => tab.active)?.id;
+          if (!sameTree) tabPreview.close();
+          if (S.surface !== 'reading' && !(S.surface === 'start' && sameTree)) setSurface('reading');
+        }
+        if (S.leaveStartSeq && (frame.navSeq ?? 0) >= S.leaveStartSeq) {
+          S.leaveStartSeq = 0;
+          if (!frame.newTree && S.surface === 'start') setSurface('reading');
+        }
+        // A new tree is shown from the moment it is asked for, on the new tree page. If the
+        // reader came from a page, a load that ends without a page takes them back to it.
+        if (frame.newTree && frame.newTree.url !== previousNewTree && S.surface !== 'start') {
+          setSurface('start');
+          S.startForNewTree = true;
+        }
+        if (!frame.newTree && S.startForNewTree) {
+          S.startForNewTree = false;
+          if (S.surface === 'start' && current()) setSurface('reading');
+        }
+        if (!frame.tabs.length && S.surface === 'reading') setSurface('start');
+        if (S.popover?.kind === 'rename' && !TREE_MENUS[S.popover.data.source](S.popover.data.id)) closePopover();
+        document.documentElement.dataset.chromeMode = S.layout?.mode ?? frame.chromeMode ?? 'left';
+        safeRender('tabs', renderTabs);
+        safeRender('bookmark', renderBookmarkButton);
+        safeRender('page-scale', renderPageScale);
+        safeRender('start', renderStart);
+        safeRender('placeholder', renderPlaceholder);
+        safeRender('veil', renderVeil);
+        safeRender('forest', renderForest);
+        safeRender('session', () => sessionUi.present(frame.session, S.layout));
+        safeRender('top-controls', renderTopControls);
+        if (S.popover) safeRender('popover', refreshPopover);
+        safeRender('palette', renderPaletteContext);
+        if (frame.tabPreview) safeRender('tab-preview', () => tabPreview.receive(frame.tabPreview));
+      } finally {
+        syncLayer();
       }
-      if (S.leaveStartSeq && (frame.navSeq ?? 0) >= S.leaveStartSeq) {
-        S.leaveStartSeq = 0;
-        if (!frame.newTree && S.surface === 'start') setSurface('reading');
-      }
-      // A new tree is shown from the moment it is asked for, on the new tree page. If the
-      // reader came from a page, a load that ends without a page takes them back to it.
-      if (frame.newTree && frame.newTree.url !== previousNewTree && S.surface !== 'start') {
-        setSurface('start');
-        S.startForNewTree = true;
-      }
-      if (!frame.newTree && S.startForNewTree) {
-        S.startForNewTree = false;
-        if (S.surface === 'start' && current()) setSurface('reading');
-      }
-      if (!frame.tabs.length && S.surface === 'reading') setSurface('start');
-      if (S.popover?.kind === 'rename' && !TREE_MENUS[S.popover.data.source](S.popover.data.id)) closePopover();
-      document.documentElement.dataset.chromeMode = S.layout?.mode ?? frame.chromeMode ?? 'left';
-      renderTabs();
-      renderBookmarkButton();
-      renderPageScale();
-      renderStart();
-      renderPlaceholder();
-      renderVeil();
-      renderForest();
-      sessionUi.present(frame.session, S.layout);
-      renderTopControls();
-      if (S.popover) refreshPopover();
-      renderPaletteContext();
-      if (frame.tabPreview) tabPreview.receive(frame.tabPreview);
-      syncLayer();
     });
     flushQueuedPulses();
   },
@@ -3785,17 +3800,30 @@ window.canopy = {
     });
   },
   strip(value) {
-    motion.frame({ tree: null }, () => { applyStrip(value); paintLoading(); fitTabs(); });
+    motion.frame({ tree: null }, () => {
+      try {
+        safeRender('strip', () => applyStrip(value));
+        safeRender('loading', paintLoading);
+        safeRender('tabs-fit', fitTabs);
+      } finally {
+        syncLayer();
+      }
+    });
     flushQueuedPulses();
   },
   session(value) {
-    if (S.frame) S.frame.session = value;
-    sessionUi.present(value, S.layout);
-    if (S.popover?.kind === 'session-overflow') {
-      if (sessionUi.hasOverflow()) refreshPopover();
-      else closePopover(false);
+    try {
+      if (S.frame) S.frame.session = value;
+      safeRender('session', () => sessionUi.present(value, S.layout));
+      if (S.popover?.kind === 'session-overflow') {
+        safeRender('session-overflow', () => {
+          if (sessionUi.hasOverflow()) refreshPopover();
+          else closePopover(false);
+        });
+      }
+    } finally {
+      syncLayer();
     }
-    syncLayer();
   },
   icons(url, revision, mailSites) {
     if (mailSites) {
@@ -3918,8 +3946,13 @@ window.canopy = {
   openErrors() { openPopover('errors', $('settings-button')); },
   showTreesHelp() { closeReader(false); closePopover(false); strip.dismissPreview(); this.newTree(); renderHelp(); },
   newTree() {
-    clearTimeout(timers.toast);
-    $('toast').hidden = true;
+    const toast = $('toast');
+    const keepUndo = !toast.hidden && !toast.classList.contains('leaving')
+      && ['settled', 'deleted', 'bookmark-removed', 'login-removed'].some((k) => toast.classList.contains(k));
+    if (!keepUndo) {
+      clearTimeout(timers.toast);
+      toast.hidden = true;
+    }
     intent('cancel');
     closePalette(false);
     setOverlay(null);
