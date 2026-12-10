@@ -809,12 +809,32 @@ impl SiteDataScope {
         let Self::Origin(origin) = self else {
             return None;
         };
-        let url = Url::parse(origin.as_str()).ok()?;
-        let host = url.host_str()?;
-        Some(match url.port() {
-            Some(port) => format!("{host}:{port}"),
-            None => host.to_owned(),
-        })
+        Url::parse(origin.as_str())
+            .ok()?
+            .host_str()
+            .map(str::to_owned)
+    }
+
+    pub fn includes_domain(&self) -> bool {
+        let Self::Origin(origin) = self else {
+            return false;
+        };
+        let Ok(url) = Url::parse(origin.as_str()) else {
+            return false;
+        };
+        matches!(
+            url.host(),
+            Some(url::Host::Domain(domain)) if domain.trim_end_matches('.').contains('.')
+        )
+    }
+
+    pub fn display_target(&self) -> Option<String> {
+        let host = self.host_label()?;
+        if self.includes_domain() {
+            Some(format!("{host} and its domain"))
+        } else {
+            Some(host)
+        }
     }
 }
 
@@ -956,21 +976,51 @@ mod tests {
     #[test]
     fn site_data_scope_host_label() {
         assert_eq!(SiteDataScope::All.host_label(), None);
+        assert!(!SiteDataScope::All.includes_domain());
+        assert_eq!(SiteDataScope::All.display_target(), None);
 
         let origin =
-            crate::address::WebOrigin::of(&Url::parse("https://example.com/a").unwrap()).unwrap();
+            crate::address::WebOrigin::of(&Url::parse("https://mail.google.com:8443/a").unwrap())
+                .unwrap();
+        let scope = SiteDataScope::Origin(origin);
+        assert_eq!(scope.host_label(), Some("mail.google.com".to_owned()));
+        assert!(scope.includes_domain());
         assert_eq!(
-            SiteDataScope::Origin(origin).host_label(),
-            Some("example.com".to_owned())
+            scope.display_target(),
+            Some("mail.google.com and its domain".to_owned())
         );
 
         let local =
             crate::address::WebOrigin::of(&Url::parse("http://a.localhost:8080/x").unwrap())
                 .unwrap();
+        let local_scope = SiteDataScope::Origin(local);
+        assert_eq!(local_scope.host_label(), Some("a.localhost".to_owned()));
+        assert!(local_scope.includes_domain());
         assert_eq!(
-            SiteDataScope::Origin(local).host_label(),
-            Some("a.localhost:8080".to_owned())
+            local_scope.display_target(),
+            Some("a.localhost and its domain".to_owned())
         );
+
+        let bare_local =
+            crate::address::WebOrigin::of(&Url::parse("http://localhost:3000/").unwrap()).unwrap();
+        let bare_scope = SiteDataScope::Origin(bare_local);
+        assert_eq!(bare_scope.host_label(), Some("localhost".to_owned()));
+        assert!(!bare_scope.includes_domain());
+        assert_eq!(bare_scope.display_target(), Some("localhost".to_owned()));
+
+        let ipv4 =
+            crate::address::WebOrigin::of(&Url::parse("http://127.0.0.1:8080/").unwrap()).unwrap();
+        let ipv4_scope = SiteDataScope::Origin(ipv4);
+        assert_eq!(ipv4_scope.host_label(), Some("127.0.0.1".to_owned()));
+        assert!(!ipv4_scope.includes_domain());
+        assert_eq!(ipv4_scope.display_target(), Some("127.0.0.1".to_owned()));
+
+        let ipv6 =
+            crate::address::WebOrigin::of(&Url::parse("http://[::1]:8080/").unwrap()).unwrap();
+        let ipv6_scope = SiteDataScope::Origin(ipv6);
+        assert_eq!(ipv6_scope.host_label(), Some("[::1]".to_owned()));
+        assert!(!ipv6_scope.includes_domain());
+        assert_eq!(ipv6_scope.display_target(), Some("[::1]".to_owned()));
     }
 
     #[test]

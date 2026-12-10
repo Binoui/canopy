@@ -1494,7 +1494,12 @@ function renderPopover() {
     }));
     act('menu-clear-site-data', () => {
       if (!siteOrigin) return;
-      openClearDataPopover({ scope: 'site', origin: siteOrigin.origin, host: siteOrigin.host });
+      openClearDataPopover({
+        scope: 'site',
+        origin: siteOrigin.origin,
+        host: siteOrigin.host,
+        includesDomain: !!siteOrigin.includesDomain,
+      });
     });
     act('menu-clear-data', () => openClearDataPopover({ scope: 'all' }));
     for (const button of popover.querySelectorAll('[data-column-rest]')) {
@@ -1509,16 +1514,20 @@ function renderPopover() {
   }
 }
 
+let clearDataRequestToken = 0;
+
 function openClearDataPopover(target) {
   S.clearData = {
     scope: target.scope,
     origin: target.origin ?? null,
     host: target.host ?? null,
+    includesDomain: !!target.includesDomain,
     cookies: true,
     cache: true,
     storage: true,
     confirming: false,
     busy: false,
+    token: null,
     error: null,
   };
   closePopover(false);
@@ -1553,11 +1562,13 @@ function renderClearDataPopover(popover, data) {
     scope: data?.scope ?? 'all',
     origin: data?.origin ?? null,
     host: data?.host ?? null,
+    includesDomain: !!data?.includesDomain,
     cookies: true,
     cache: true,
     storage: true,
     confirming: false,
     busy: false,
+    token: null,
     error: null,
   };
   const isSite = state.scope === 'site';
@@ -1570,12 +1581,16 @@ function renderClearDataPopover(popover, data) {
     + `<span class="clear-data-text"><span class="clear-data-label">${esc(label)}</span>`
     + `<span class="clear-data-detail">${esc(detail)}</span></span></label>`;
 
+  const siteHint = isSite && state.host
+    ? (state.includesDomain
+      ? `<div class="menu-hint" id="clear-data-site-host">Data for <strong>${esc(state.host)}</strong> and other sites on the same domain will be removed.</div>`
+      : `<div class="menu-hint" id="clear-data-site-host">Data for <strong>${esc(state.host)}</strong> will be removed.</div>`)
+    : '<div class="menu-hint">Remove stored data for all sites. Open pages and trees stay open.</div>';
+
   let html = '<div class="sync-subhead">'
     + `<button class="sync-back" id="clear-data-back" aria-label="Back to Settings"${state.busy ? ' disabled' : ''}>← Back</button>`
     + `<div class="menu-heading">${heading}</div></div>`
-    + (isSite && state.host
-      ? `<div class="menu-hint" id="clear-data-site-host">Only data for <strong>${esc(state.host)}</strong> will be removed.</div>`
-      : '<div class="menu-hint">Remove stored data for all sites. Open pages and trees stay open.</div>')
+    + siteHint
     + (state.error ? `<div class="sync-error" id="clear-data-error" role="alert">${esc(state.error)}</div>` : '')
     + '<div class="clear-data-list">'
     + checkRow('clear-data-cookies', 'cookies', 'Cookies', 'Sign-ins and site preferences')
@@ -1584,9 +1599,13 @@ function renderClearDataPopover(popover, data) {
     + '</div>';
 
   if (state.confirming) {
-    const targetText = isSite && state.host ? `for ${state.host}` : 'for all sites';
+    const confirmCopy = isSite && state.host
+      ? (state.includesDomain
+        ? `Remove ${esc(summary)} for <strong>${esc(state.host)}</strong> and its domain? Open pages stay open.`
+        : `Remove ${esc(summary)} for <strong>${esc(state.host)}</strong>? Open pages stay open.`)
+      : `Clear ${esc(summary)} for all sites? This cannot be undone.`;
     html += '<div class="sync-confirm" id="clear-data-confirm" role="alert">'
-      + `<div>Clear ${esc(summary)} ${esc(targetText)}? This cannot be undone.</div>`
+      + `<div>${confirmCopy}</div>`
       + '<div class="sync-actions">'
       + `<button class="sync-secondary" id="clear-data-confirm-cancel"${state.busy ? ' disabled' : ''}>Cancel</button>`
       + `<button class="sync-danger" id="clear-data-confirm-btn"${state.busy ? ' disabled' : ''}>${state.busy ? 'Clearing…' : isSite ? 'Clear site data' : 'Clear data'}</button>`
@@ -1647,10 +1666,13 @@ function renderClearDataPopover(popover, data) {
   if (confirmBtn) {
     confirmBtn.onclick = () => {
       if (noneSelected || state.busy) return;
+      const token = ++clearDataRequestToken;
+      state.token = token;
       state.busy = true;
       state.error = null;
       renderClearDataPopover(popover, data);
       const payload = {
+        token,
         scope: state.scope,
         cookies: state.cookies,
         cache: state.cache,
@@ -3648,8 +3670,9 @@ window.canopy = {
     if (S.popover?.kind === 'errors' && value.unread) post({ t: 'errors', action: 'read' });
   },
   siteDataResult(result) {
-    if (!S.clearData) return;
+    if (!S.clearData || !S.clearData.busy || S.clearData.token !== result?.token) return;
     S.clearData.busy = false;
+    S.clearData.token = null;
     if (result?.ok) {
       S.clearData = null;
       if (S.popover?.kind === 'clear-data') closePopover();

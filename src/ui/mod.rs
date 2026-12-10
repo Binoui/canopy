@@ -1288,9 +1288,13 @@ impl ChromeHost for Ui {
                 self.schedule_refresh();
                 result
             }
-            ChromeIntent::ClearSiteData { categories, scope } => {
+            ChromeIntent::ClearSiteData {
+                categories,
+                scope,
+                token,
+            } => {
                 let summary = categories.summary();
-                let host = scope.host_label();
+                let target = scope.display_target();
                 let weak = Rc::downgrade(&ui);
                 self.pages
                     .clear_site_data(categories, scope, move |result| {
@@ -1299,16 +1303,16 @@ impl ChromeHost for Ui {
                         };
                         match result {
                             Ok(()) => {
-                                let message = match host {
-                                    Some(host) => format!("Cleared {summary} for {host}."),
+                                let message = match target {
+                                    Some(target) => format!("Cleared {summary} for {target}."),
                                     None => format!("Cleared {summary}."),
                                 };
-                                ui.chrome.site_data_result(true, &message);
+                                ui.chrome.site_data_result(token, true, &message);
                                 ui.chrome.toast(Toast::Info(message));
                             }
                             Err(error) => {
                                 let message = format!("Could not clear site data: {error}");
-                                ui.chrome.site_data_result(false, &message);
+                                ui.chrome.site_data_result(token, false, &message);
                                 ui.chrome.toast(Toast::Error(message));
                             }
                         }

@@ -179,13 +179,14 @@ pub(crate) fn frame(
     let current_site_origin = current
         .and_then(|id| frame.forest.visit(id))
         .and_then(|visit| crate::address::WebOrigin::of(&visit.url))
-        .map(|origin| {
-            let text = origin.as_str();
-            let host = text.split_once("://").map_or(text, |(_, host)| host);
-            json!({
-                "origin": text,
+        .and_then(|origin| {
+            let scope = crate::pages::SiteDataScope::Origin(origin.clone());
+            let host = scope.host_label()?;
+            Some(json!({
+                "origin": origin.as_str(),
                 "host": host,
-            })
+                "includesDomain": scope.includes_domain(),
+            }))
         });
     json!({
         "current": current.map(|id| id.to_string()),

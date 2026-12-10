@@ -244,6 +244,7 @@ pub enum ChromeIntent {
     ClearSiteData {
         categories: crate::pages::SiteDataCategories,
         scope: crate::pages::SiteDataScope,
+        token: u64,
     },
     RememberSelection,
     /// Open a downloaded file with the app the desktop uses for it.
@@ -1096,9 +1097,11 @@ impl HtmlChrome {
         }
     }
 
-    pub fn site_data_result(&self, ok: bool, message: &str) {
-        self.inner
-            .call("siteDataResult", &[json!({ "ok": ok, "message": message })]);
+    pub fn site_data_result(&self, token: u64, ok: bool, message: &str) {
+        self.inner.call(
+            "siteDataResult",
+            &[json!({ "token": token, "ok": ok, "message": message })],
+        );
     }
 
     pub fn show_trees_help(&self) {
@@ -2297,7 +2300,12 @@ fn parse_clear_site_data_intent(message: &Value) -> Option<ChromeIntent> {
         }
         _ => return None,
     };
-    Some(ChromeIntent::ClearSiteData { categories, scope })
+    let token = message["token"].as_u64().unwrap_or(0);
+    Some(ChromeIntent::ClearSiteData {
+        categories,
+        scope,
+        token,
+    })
 }
 
 fn parse_passwords_intent(message: &mut Value) -> Result<PasswordsIntent> {
@@ -3081,6 +3089,7 @@ mod forest_asset_tests {
 
         let all = parse_clear_site_data_intent(&json!({
             "scope": "all",
+            "token": 7,
             "cookies": true,
             "cache": true,
             "storage": false,
@@ -3094,6 +3103,7 @@ mod forest_asset_tests {
                     storage: false,
                 },
                 scope: SiteDataScope::All,
+                token: 7,
             })
         );
 
@@ -3115,6 +3125,7 @@ mod forest_asset_tests {
                 scope: SiteDataScope::Origin(
                     WebOrigin::of(&Url::parse("http://a.localhost:8080").unwrap()).unwrap()
                 ),
+                token: 0,
             })
         );
 

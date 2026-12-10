@@ -343,11 +343,12 @@ impl WebKitEngine {
             }
             SiteDataScope::Origin(origin) => {
                 let manager_for_remove = manager.clone();
+                let done = glib::thread_guard::ThreadGuard::new(done);
                 manager.fetch(types, None::<&gio::Cancellable>, move |result| {
                     let entries = match result {
                         Ok(entries) => entries,
                         Err(error) => {
-                            done(Err(error.into()));
+                            (done.into_inner())(Err(error.into()));
                             return;
                         }
                     };
@@ -360,10 +361,9 @@ impl WebKitEngine {
                         })
                         .collect();
                     if matching.is_empty() {
-                        done(Ok(()));
+                        (done.into_inner())(Ok(()));
                         return;
                     }
-                    let done = glib::thread_guard::ThreadGuard::new(done);
                     manager_for_remove.remove(
                         types,
                         &matching,

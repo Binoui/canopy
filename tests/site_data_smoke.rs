@@ -196,6 +196,19 @@ fn main() -> Result<()> {
     wait("clear site data popover opens", || {
         visible(&ui, "#clear-data-start")
     })?;
+    let port_suffix = format!(":{port}");
+    let site_hint = chrome(
+        &ui,
+        "document.getElementById('clear-data-site-host')?.textContent ?? ''",
+    )?;
+    let site_hint = site_hint.as_str().context("site hint text")?;
+    assert!(
+        site_hint.contains("a.localhost")
+            && site_hint.contains("same domain")
+            && !site_hint.contains("Only data for")
+            && !site_hint.contains(&port_suffix),
+        "unexpected per-site hint: {site_hint:?}"
+    );
 
     for id in [
         "#clear-data-cookies",
@@ -228,11 +241,23 @@ fn main() -> Result<()> {
     wait("inline confirmation appears", || {
         visible(&ui, "#clear-data-confirm-btn")
     })?;
+    let confirm_text = chrome(
+        &ui,
+        "document.getElementById('clear-data-confirm')?.textContent ?? ''",
+    )?;
+    let confirm_text = confirm_text.as_str().context("confirm text")?;
+    assert!(
+        confirm_text.contains("a.localhost and its domain") && !confirm_text.contains(&port_suffix),
+        "unexpected per-site confirmation: {confirm_text:?}"
+    );
     click_chrome(&ui, "#clear-data-confirm-btn")?;
     wait("clear site data finishes and popover closes", || {
         !visible(&ui, "#popover")
-            && chrome(&ui, "document.getElementById('toast')?.textContent ?? ''")
-                .is_ok_and(|v| v.as_str().is_some_and(|t| t.contains("a.localhost")))
+            && chrome(&ui, "document.getElementById('toast')?.textContent ?? ''").is_ok_and(|v| {
+                v.as_str().is_some_and(|t| {
+                    t.contains("a.localhost and its domain") && !t.contains(&port_suffix)
+                })
+            })
     })?;
     println!("PASS per-site clear completed with toast feedback");
 
@@ -284,6 +309,14 @@ fn main() -> Result<()> {
     wait("global clear popover opens", || {
         visible(&ui, "#clear-data-start")
     })?;
+    chrome(
+        &ui,
+        "(window.canopy.siteDataResult({ token: 1, ok: true, message: 'stale' }), true)",
+    )?;
+    assert!(
+        visible(&ui, "#clear-data-start"),
+        "stale siteDataResult must not close a newly opened Clear dialog"
+    );
     click_chrome(&ui, "#clear-data-start")?;
     wait("global clear confirmation appears", || {
         visible(&ui, "#clear-data-confirm-btn")
