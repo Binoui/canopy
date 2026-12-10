@@ -19,6 +19,9 @@ import kotlinx.coroutines.withContext
 import uniffi.canopy_android.FillPayload
 import uniffi.canopy_android.MobileVault
 import uniffi.canopy_android.SurfaceLoginState
+import uniffi.canopy_android.VaultCsvConflictPolicy
+import uniffi.canopy_android.VaultCsvImportOutcome
+import uniffi.canopy_android.VaultCsvImportPreview
 import uniffi.canopy_android.VaultLoginEntry
 import uniffi.canopy_android.VaultSaveDecision
 import uniffi.canopy_android.VaultSaveOffer
@@ -49,6 +52,8 @@ internal interface VaultBackend {
     fun neverSaves(): List<String>
     fun allowSave(origin: String)
     fun exportCsvFd(fd: Int): UInt
+    fun previewCsvImport(csvBytes: ByteArray): VaultCsvImportPreview
+    fun importCsv(csvBytes: ByteArray, policy: VaultCsvConflictPolicy): VaultCsvImportOutcome
     fun onNewDocument(surfaceId: ULong): SurfaceLoginState
     fun onFields(
         surfaceId: ULong,
@@ -86,6 +91,12 @@ private class MobileVaultBackend(private val vault: MobileVault) : VaultBackend 
     override fun neverSaves(): List<String> = vault.neverSaves()
     override fun allowSave(origin: String) = vault.allowSave(origin)
     override fun exportCsvFd(fd: Int): UInt = vault.exportCsvFd(fd)
+    override fun previewCsvImport(csvBytes: ByteArray): VaultCsvImportPreview =
+        vault.previewCsvImport(csvBytes)
+    override fun importCsv(
+        csvBytes: ByteArray,
+        policy: VaultCsvConflictPolicy,
+    ): VaultCsvImportOutcome = vault.importCsv(csvBytes, policy)
     override fun onNewDocument(surfaceId: ULong): SurfaceLoginState = vault.onNewDocument(surfaceId)
     override fun onFields(
         surfaceId: ULong,
@@ -531,6 +542,32 @@ internal class PasswordsController internal constructor(
                 backend.exportCsvFd(fd)
             }
             Result.success(count)
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    suspend fun previewCsvImport(csvBytes: ByteArray): Result<VaultCsvImportPreview> {
+        val backend = ready.await()
+            ?: return Result.failure(IllegalStateException(currentState.value.unavailable ?: "Passwords vault is unavailable."))
+        return try {
+            val preview = withContext(worker) { backend.previewCsvImport(csvBytes) }
+            Result.success(preview)
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
+    suspend fun importCsv(
+        csvBytes: ByteArray,
+        policy: VaultCsvConflictPolicy,
+    ): Result<VaultCsvImportOutcome> {
+        val backend = ready.await()
+            ?: return Result.failure(IllegalStateException(currentState.value.unavailable ?: "Passwords vault is unavailable."))
+        return try {
+            val outcome = withContext(worker) { backend.importCsv(csvBytes, policy) }
+            reloadList(backend, currentState.value.query)
+            Result.success(outcome)
         } catch (error: Exception) {
             Result.failure(error)
         }

@@ -1,4 +1,5 @@
 use std::{
+    collections::{HashMap, HashSet},
     fs::OpenOptions,
     io::Write,
     path::Path,
@@ -23,7 +24,7 @@ use crate::{
 };
 
 use super::{
-    csv,
+    csv::{self, CsvConflictPolicy, CsvImportError, CsvImportOutcome, CsvImportPreview},
     rank::{self, ItemUid, Row},
     seal, Change, DeletedLogin, Entry, Login, LoginId, LoginsError, Result, SavedLogin, Source,
     Summary, Wake,
@@ -692,7 +693,7 @@ impl Logins {
         Ok(origins)
     }
 
-    /// Imports logins under a local-only external `source` (such as `"chrome:Default"`).
+    /// Imports logins under a local-only external `source` (such as `"chrome:Default"` or `"chrome:Default#<hash>"`).
     /// Tombstoned imported rows stay deleted and are not resurrected by re-import.
     pub fn upsert_imported(&self, source: &str, logins: &[Login]) -> Result<usize> {
         if source == SAVED {
@@ -797,6 +798,158 @@ impl Logins {
             },
             out,
         )
+    }
+
+    pub fn preview_csv_import(
+        &self,
+        input: &[u8],
+    ) -> std::result::Result<CsvImportPreview, CsvImportError> {
+        let parsed = csv::parse(input)?;
+        let inner = self.lock();
+        let rows = inner.load_login_rows(None)?;
+        let mut existing: HashSet<(WebOrigin, String)> = rank::visible(rows)
+            .into_iter()
+            .map(|row| (row.origin, row.username))
+            .collect();
+        let mut new_count = 0usize;
+        let mut conflict_count = 0usize;
+        for row in &parsed.rows {
+            if existing.insert((row.origin.clone(), row.username.clone())) {
+                new_count += 1;
+            } else {
+                conflict_count += 1;
+            }
+        }
+        Ok(CsvImportPreview {
+            total_rows: parsed.rows.len(),
+            new_count,
+            conflict_count,
+            skipped_invalid: parsed.skipped_invalid,
+        })
+    }
+
+    pub fn import_csv(
+        &self,
+        input: &[u8],
+        policy: CsvConflictPolicy,
+    ) -> std::result::Result<CsvImportOutcome, CsvImportError> {
+        let parsed = csv::parse(input)?;
+        if parsed.rows.is_empty() {
+            return Ok(CsvImportOutcome {
+                added: 0,
+                updated: 0,
+                skipped_conflicts: 0,
+                skipped_invalid: parsed.skipped_invalid,
+            });
+        }
+        let outcome = self.commit_write(true, |inner, clock| {
+            let visible = rank::visible(inner.load_login_rows(None)?);
+            let mut existing: HashMap<(WebOrigin, String), LoginId> = visible
+                .into_iter()
+                .map(|row| ((row.origin, row.username), row.id))
+                .collect();
+            let mut key = None;
+            let now = now_ms();
+            let mut added = 0usize;
+            let mut updated = 0usize;
+            let mut skipped_conflicts = 0usize;
+
+            for row in parsed.rows {
+                if let Some(&existing_id) =
+                    existing.get(&(row.origin.clone(), row.username.clone()))
+                {
+                    match policy {
+                        CsvConflictPolicy::Skip => {
+                            skipped_conflicts += 1;
+                            continue;
+                        }
+                        CsvConflictPolicy::Overwrite => {
+                            let vault_key = match key.as_ref() {
+                                Some(k) => k,
+                                None => key.insert(inner.vault_key()?),
+                            };
+                            let sealed = seal::seal_local(
+                                vault_key,
+                                &row.origin,
+                                &row.username,
+                                &row.password,
+                            )?;
+                            let current_uid: Option<Vec<u8>> = inner
+                                .db
+                                .query_row(
+                                    "SELECT uid FROM items WHERE id=?1 AND kind='login' AND gone_ms IS NULL",
+                                    [existing_id.value()],
+                                    |r| r.get(0),
+                                )
+                                .optional()?
+                                .flatten();
+                            let uid = match current_uid {
+                                Some(bytes) if bytes.len() == 16 => bytes,
+                                _ => seal::random_uid().0.to_vec(),
+                            };
+                            let stamp = clock.issue(now);
+                            inner.db.execute(
+                                "UPDATE items
+                                 SET uid=?1, source=?2, sealed=?3,
+                                     stamp_ms=?4, stamp_n=?5, stamp_dev=?6
+                                 WHERE id=?7",
+                                params![
+                                    uid,
+                                    SAVED,
+                                    sealed,
+                                    stamp.ms,
+                                    stamp.n,
+                                    stamp.device.to_string(),
+                                    existing_id.value()
+                                ],
+                            )?;
+                            updated += 1;
+                        }
+                    }
+                } else {
+                    let vault_key = match key.as_ref() {
+                        Some(k) => k,
+                        None => key.insert(inner.vault_key()?),
+                    };
+                    let sealed =
+                        seal::seal_local(vault_key, &row.origin, &row.username, &row.password)?;
+                    let uid = seal::random_uid();
+                    let stamp = clock.issue(now);
+                    inner.db.execute(
+                        "INSERT INTO items(
+                            uid, kind, source, origin, username, sealed, made_ms, gone_ms,
+                            last_used, stamp_ms, stamp_n, stamp_dev
+                         ) VALUES(?1, 'login', ?2, ?3, ?4, ?5, ?6, NULL, 0, ?7, ?8, ?9)",
+                        params![
+                            uid.0.as_slice(),
+                            SAVED,
+                            row.origin.as_str(),
+                            row.username,
+                            sealed,
+                            stamp.ms,
+                            stamp.ms,
+                            stamp.n,
+                            stamp.device.to_string()
+                        ],
+                    )?;
+                    let inserted_id = LoginId::new(inner.db.last_insert_rowid());
+                    existing.insert((row.origin, row.username), inserted_id);
+                    added += 1;
+                }
+            }
+
+            let wrote = added > 0 || updated > 0;
+            Ok((
+                CsvImportOutcome {
+                    added,
+                    updated,
+                    skipped_conflicts,
+                    skipped_invalid: parsed.skipped_invalid,
+                },
+                wrote,
+            ))
+        })?;
+        Ok(outcome)
     }
 
     pub fn summary(&self) -> Result<Summary> {

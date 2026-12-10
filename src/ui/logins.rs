@@ -4,6 +4,7 @@
 use std::{
     cell::{Cell, RefCell},
     fs::OpenOptions,
+    io::Read,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
@@ -15,6 +16,7 @@ use anyhow::{Context, Result};
 use gtk::prelude::*;
 use serde_json::json;
 use url::Url;
+use zeroize::Zeroizing;
 
 use super::Ui;
 use crate::{
@@ -23,11 +25,18 @@ use crate::{
     login_helper::{self, LoginHelper},
     logins::{
         autofill::{self, Autofill, Looked, Seen, Settled, Step},
-        Change, Login, LoginProvider, Logins, LoginsError, Reply, Source, VAULT_NAME,
+        Change, CsvImportOutcome, CsvImportPreview, Login, LoginProvider, Logins, LoginsError,
+        Reply, Source, MAX_CSV_IMPORT_BYTES, VAULT_NAME,
     },
     pages::LoginEvent,
     secret::Secret,
 };
+
+pub(super) struct PendingCsvImport {
+    file_name: String,
+    bytes: Zeroizing<Vec<u8>>,
+    preview: CsvImportPreview,
+}
 
 const BITWARDEN: &str = "bitwarden";
 const UNDO_TTL: Duration = Duration::from_secs(10);
@@ -575,6 +584,7 @@ impl Ui {
             PasswordsIntent::Close => {
                 self.passwords_open.set(false);
                 self.deleted_login.borrow_mut().take();
+                self.pending_csv_import.borrow_mut().take();
                 Ok(())
             }
             PasswordsIntent::Search(query) => {
@@ -782,6 +792,68 @@ impl Ui {
                 }
                 Ok(())
             }
+            PasswordsIntent::ImportCsv => {
+                let vault = self.require_vault()?;
+                let dialog = gtk::FileChooserNative::new(
+                    Some("Import passwords from CSV"),
+                    Some(&self.window),
+                    gtk::FileChooserAction::Open,
+                    Some("Import"),
+                    Some("Cancel"),
+                );
+                let filter = gtk::FileFilter::new();
+                filter.set_name(Some("CSV files"));
+                filter.add_pattern("*.csv");
+                dialog.add_filter(filter);
+                if dialog.run() == gtk::ResponseType::Accept {
+                    if let Some(path) = dialog.filename() {
+                        match read_csv_bounded(&path) {
+                            Ok(bytes) => match vault.preview_csv_import(&bytes) {
+                                Ok(preview) => {
+                                    let file_name = path
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_else(|| "passwords.csv".to_owned());
+                                    *self.pending_csv_import.borrow_mut() =
+                                        Some(PendingCsvImport {
+                                            file_name,
+                                            bytes,
+                                            preview,
+                                        });
+                                    self.send_passwords_state()?;
+                                }
+                                Err(error) => {
+                                    self.chrome.toast(Toast::Error(error.to_string()));
+                                }
+                            },
+                            Err(error) => {
+                                self.chrome.toast(Toast::Error(error.to_string()));
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            }
+            PasswordsIntent::ConfirmImportCsv(policy) => {
+                let vault = self.require_vault()?;
+                let outcome = {
+                    let pending_ref = self.pending_csv_import.borrow();
+                    let Some(pending) = pending_ref.as_ref() else {
+                        return Ok(());
+                    };
+                    vault.import_csv(&pending.bytes, policy)?
+                };
+                self.pending_csv_import.borrow_mut().take();
+                self.refresh_active_vault();
+                self.send_passwords_state()?;
+                self.chrome
+                    .toast(Toast::Info(format_csv_import_outcome(outcome)));
+                Ok(())
+            }
+            PasswordsIntent::CancelImportCsv => {
+                self.pending_csv_import.borrow_mut().take();
+                self.send_passwords_state()
+            }
         }
     }
 
@@ -836,6 +908,15 @@ impl Ui {
                 })
             })
             .collect();
+        let import_preview = self.pending_csv_import.borrow().as_ref().map(|pending| {
+            json!({
+                "fileName": pending.file_name,
+                "totalRows": pending.preview.total_rows,
+                "newCount": pending.preview.new_count,
+                "conflictCount": pending.preview.conflict_count,
+                "skippedInvalid": pending.preview.skipped_invalid,
+            })
+        });
         self.chrome.passwords_state(json!({
             "query": query,
             "entries": rows,
@@ -844,6 +925,7 @@ impl Ui {
             "providerIsVault": provider_is_vault,
             "held": summary.held,
             "available": true,
+            "importPreview": import_preview,
         }));
         Ok(())
     }
@@ -897,6 +979,47 @@ fn temp_export_path(dir: &Path) -> PathBuf {
         ".canopy-passwords-export-{}-{nanos}.tmp",
         std::process::id()
     ))
+}
+
+fn read_csv_bounded(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
+    let file = std::fs::File::open(path).context("Could not open the CSV file.")?;
+    let mut bytes = Zeroizing::new(Vec::new());
+    file.take((MAX_CSV_IMPORT_BYTES as u64) + 1)
+        .read_to_end(&mut bytes)
+        .context("Could not read the CSV file.")?;
+    if bytes.len() > MAX_CSV_IMPORT_BYTES {
+        anyhow::bail!("The CSV file exceeds the 16 MB import limit.");
+    }
+    Ok(bytes)
+}
+
+fn format_csv_import_outcome(outcome: CsvImportOutcome) -> String {
+    let mut parts = Vec::new();
+    if outcome.added > 0 {
+        parts.push(if outcome.added == 1 {
+            "1 added".to_owned()
+        } else {
+            format!("{} added", outcome.added)
+        });
+    }
+    if outcome.updated > 0 {
+        parts.push(if outcome.updated == 1 {
+            "1 updated".to_owned()
+        } else {
+            format!("{} updated", outcome.updated)
+        });
+    }
+    if outcome.skipped_conflicts > 0 {
+        parts.push(format!("{} existing skipped", outcome.skipped_conflicts));
+    }
+    if outcome.skipped_invalid > 0 {
+        parts.push(format!("{} invalid skipped", outcome.skipped_invalid));
+    }
+    if parts.is_empty() {
+        "No logins imported.".to_owned()
+    } else {
+        format!("Password import complete: {}.", parts.join(", "))
+    }
 }
 
 fn origin_host(origin: &WebOrigin) -> String {

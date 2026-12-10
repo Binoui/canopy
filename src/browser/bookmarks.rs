@@ -1,4 +1,7 @@
+mod netscape;
 mod order;
+
+pub use netscape::{export_netscape_html, parse_netscape_html, NetscapeBookmark};
 
 use super::{now_ms, places, Browser, ImportedPage, VisitId};
 use crate::address::{destination, web_url, Destination};
@@ -752,6 +755,56 @@ impl Browser {
             tx.execute("INSERT INTO imported_pages(source,url,title,visits,typed,last_visit) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(source,url) DO UPDATE SET title=excluded.title,visits=excluded.visits,typed=excluded.typed,last_visit=excluded.last_visit", params![source,page.url.as_str(),page.title,page.visits as i64,page.typed as i64,page.last_visit])?;
         }
         let added = append_imported(&tx, bookmarks, now_ms()?)?;
+        tx.commit()?;
+        Ok(added)
+    }
+
+    pub fn export_bookmarks_html(&self) -> Result<String> {
+        let mut statement = self.connection.prepare(
+            "SELECT url, title, folder, added_at FROM bookmarks
+             ORDER BY folder IS NOT NULL, folder, position, id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let (raw_url, title, folder, added_at) = row?;
+            let Ok(url) = Url::parse(&raw_url) else {
+                continue;
+            };
+            entries.push(NetscapeBookmark {
+                url,
+                title,
+                folder,
+                added_at: (added_at > 0).then_some(added_at),
+            });
+        }
+        Ok(export_netscape_html(&entries))
+    }
+
+    pub fn import_bookmarks_html(&mut self, html: &str) -> Result<usize> {
+        let entries = parse_netscape_html(html);
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        let fallback_now = now_ms()?;
+        let tx = self.connection.transaction()?;
+        let mut added = 0usize;
+        for entry in &entries {
+            let folder = entry
+                .folder
+                .as_deref()
+                .map(str::trim)
+                .filter(|f| !f.is_empty());
+            let added_at = entry.added_at.unwrap_or(fallback_now);
+            added += usize::from(append(&tx, &entry.url, &entry.title, folder, added_at)?);
+        }
         tx.commit()?;
         Ok(added)
     }
@@ -1814,5 +1867,56 @@ mod tests {
             .unwrap();
         assert_eq!(b.bookmark(saved.id).unwrap(), None);
         assert_eq!(b.bookmark(BookmarkId::from_raw(999_999)).unwrap(), None);
+    }
+
+    #[test]
+    fn netscape_html_db_import_preserves_nested_folders_and_decodes_entities() {
+        let html = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<DL><p>
+  <DT><A HREF="https://root.example/" ADD_DATE="1700000000">Root &copy; 2026 &mdash; Guide</A>
+  <DT><H3>Bookmarks bar</H3>
+  <DL><p>
+    <DT><A HREF="https://bar.example/">Bar &nbsp; Link</A>
+    <DT><H3>R&amp;D</H3>
+    <DL><p>
+      <DT><A HREF="https://rd.example/" ADD_DATE="1700000010">Notes &#x2013; &#169; Lab&trade;</A>
+    </DL><p>
+  </DL><p>
+</DL><p>"#;
+
+        let mut db = memory();
+        assert_eq!(db.import_bookmarks_html(html).unwrap(), 3);
+
+        let all = db.bookmarks().unwrap();
+        assert_eq!(all.len(), 3);
+
+        let by_url = |url: &str| {
+            all.iter()
+                .find(|bm| bm.url.as_str() == url)
+                .unwrap_or_else(|| panic!("missing {url}"))
+        };
+        assert_eq!(by_url("https://root.example/").folder, None);
+        assert_eq!(by_url("https://root.example/").title, "Root © 2026 — Guide");
+        assert_eq!(
+            by_url("https://bar.example/").folder.as_deref(),
+            Some("Bookmarks bar")
+        );
+        assert_eq!(by_url("https://bar.example/").title, "Bar \u{00a0} Link");
+        assert_eq!(
+            by_url("https://rd.example/").folder.as_deref(),
+            Some("Bookmarks bar › R&D")
+        );
+        assert_eq!(by_url("https://rd.example/").title, "Notes – © Lab™");
+
+        let exported = db.export_bookmarks_html().unwrap();
+        let mut round_trip = memory();
+        assert_eq!(round_trip.import_bookmarks_html(&exported).unwrap(), 3);
+        let rt_all = round_trip.bookmarks().unwrap();
+        let rt_rd = rt_all
+            .iter()
+            .find(|bm| bm.url.as_str() == "https://rd.example/")
+            .unwrap();
+        assert_eq!(rt_rd.folder.as_deref(), Some("Bookmarks bar › R&D"));
+        assert_eq!(rt_rd.title, "Notes – © Lab™");
     }
 }

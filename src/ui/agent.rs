@@ -126,10 +126,12 @@ mod tests {
         switch.set(true).unwrap();
         assert!(switch.on());
         assert!(Switch::load(dir.path()).on());
-        std::fs::create_dir(dir.path().join("agent-writes.tmp")).unwrap();
-        assert!(switch.set(false).is_err());
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let err = switch.set(false);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.is_err());
         assert!(switch.on());
-        std::fs::remove_dir(dir.path().join("agent-writes.tmp")).unwrap();
         switch.set(false).unwrap();
         assert!(!switch.on());
         assert!(!Switch::load(dir.path()).on());

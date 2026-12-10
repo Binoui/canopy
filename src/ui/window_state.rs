@@ -247,10 +247,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut tracker = WindowStateTracker::load(dir.path());
         assert!(tracker.record_size(900, 600));
-        fs::create_dir(dir.path().join(FILE).with_extension("tmp")).unwrap();
+        fs::create_dir(dir.path().join(FILE)).unwrap();
         assert!(tracker.save_if_changed().is_err());
 
-        fs::remove_dir(dir.path().join(FILE).with_extension("tmp")).unwrap();
+        fs::remove_dir(dir.path().join(FILE)).unwrap();
         tracker.save_if_changed().unwrap();
         assert_eq!(
             WindowStateTracker::load(dir.path()).geometry(),

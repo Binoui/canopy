@@ -31,6 +31,65 @@ pub(crate) enum PaletteItem {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ImportedSource {
+    Chrome,
+    Chromium,
+    Brave,
+    Firefox,
+    Other,
+}
+
+impl ImportedSource {
+    pub(crate) fn from_source(source: Option<&str>) -> Self {
+        let prefix = source
+            .and_then(|value| value.split(':').next())
+            .unwrap_or_default();
+        match prefix {
+            "chrome" => Self::Chrome,
+            "chromium" => Self::Chromium,
+            "brave" => Self::Brave,
+            "firefox" => Self::Firefox,
+            _ => Self::Other,
+        }
+    }
+
+    pub(crate) fn common(pages: &[ImportedPage]) -> Self {
+        let mut iter = pages
+            .iter()
+            .take(GROUP_LIMIT)
+            .map(|page| Self::from_source(page.source.as_deref()));
+        let Some(first) = iter.next() else {
+            return Self::Other;
+        };
+        if iter.all(|source| source == first) {
+            first
+        } else {
+            Self::Other
+        }
+    }
+
+    pub(crate) fn group_title(self) -> &'static str {
+        match self {
+            Self::Chrome => "From Chrome",
+            Self::Chromium => "From Chromium",
+            Self::Brave => "From Brave",
+            Self::Firefox => "From Firefox",
+            Self::Other => "Imported",
+        }
+    }
+
+    pub(crate) fn browser_name(self) -> Option<&'static str> {
+        match self {
+            Self::Chrome => Some("Chrome"),
+            Self::Chromium => Some("Chromium"),
+            Self::Brave => Some("Brave"),
+            Self::Firefox => Some("Firefox"),
+            Self::Other => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Group {
     Suggested,
     Pending,
@@ -38,7 +97,7 @@ pub(crate) enum Group {
     Forest,
     Bookmarks,
     Saved,
-    Imported,
+    Imported(ImportedSource),
     Elsewhere,
 }
 
@@ -51,7 +110,7 @@ impl Group {
             Group::Forest => "In your forest",
             Group::Bookmarks => "Bookmarks",
             Group::Saved => "Saved text",
-            Group::Imported => "From Chrome",
+            Group::Imported(source) => source.group_title(),
             Group::Elsewhere => "Elsewhere",
         }
     }
@@ -124,11 +183,12 @@ pub(crate) fn results(
             },
         )
     }));
+    let imported_group = Group::Imported(ImportedSource::common(&history));
     items.extend(
         history
             .into_iter()
             .take(GROUP_LIMIT)
-            .map(|page| (Group::Imported, PaletteItem::Imported(page))),
+            .map(|page| (imported_group, PaletteItem::Imported(page))),
     );
     let (order, typed) = match scope {
         PaletteScope::NewTree => (
@@ -137,7 +197,7 @@ pub(crate) fn results(
                 Group::Bookmarks,
                 Group::Forest,
                 Group::Saved,
-                Group::Imported,
+                imported_group,
             ],
             Group::Web,
         ),
@@ -146,7 +206,7 @@ pub(crate) fn results(
                 Group::Forest,
                 Group::Bookmarks,
                 Group::Saved,
-                Group::Imported,
+                imported_group,
                 Group::Elsewhere,
             ],
             Group::Elsewhere,
@@ -290,12 +350,17 @@ mod tests {
     }
 
     fn imported(url: &str) -> ImportedPage {
+        imported_from(url, Some("chrome:Default"))
+    }
+
+    fn imported_from(url: &str, source: Option<&str>) -> ImportedPage {
         ImportedPage {
             url: Url::parse(url).unwrap(),
             title: "Imported".into(),
             visits: 3,
             typed: 0,
             last_visit: None,
+            source: source.map(str::to_owned),
         }
     }
 
@@ -340,7 +405,7 @@ mod tests {
                 Group::Forest,
                 Group::Bookmarks,
                 Group::Saved,
-                Group::Imported,
+                Group::Imported(ImportedSource::Chrome),
                 Group::Elsewhere,
                 Group::Elsewhere
             ],
@@ -416,7 +481,7 @@ mod tests {
                 Group::Bookmarks,
                 Group::Forest,
                 Group::Saved,
-                Group::Imported
+                Group::Imported(ImportedSource::Chrome)
             ]
         );
         assert!(
@@ -597,5 +662,56 @@ mod tests {
             intent(&PaletteItem::Page(root), PaletteScope::NewTree, false, &forest),
             Some(ChromeIntent::Restore(id)) if id == root
         ));
+    }
+
+    #[test]
+    fn imported_history_group_labels_match_browser_source() {
+        let (forest, root, _) = forest();
+        let engine = SearchEngine::default();
+        let label_for = |pages: Vec<ImportedPage>| -> &'static str {
+            let (items, _) = results(
+                "docs",
+                vec![],
+                pages,
+                &[],
+                &forest,
+                PaletteScope::From(root),
+                &engine,
+            );
+            items
+                .into_iter()
+                .find_map(|(group, item)| matches!(item, PaletteItem::Imported(_)).then_some(group))
+                .expect("imported item")
+                .title()
+        };
+
+        assert_eq!(
+            label_for(vec![imported_from(
+                "https://mozilla.org/",
+                Some("firefox:default#abcd")
+            )]),
+            "From Firefox"
+        );
+        assert_eq!(
+            label_for(vec![imported_from(
+                "https://brave.com/",
+                Some("brave:Default#abcd")
+            )]),
+            "From Brave"
+        );
+        assert_eq!(
+            label_for(vec![imported_from(
+                "https://chromium.org/",
+                Some("chromium:Default#abcd")
+            )]),
+            "From Chromium"
+        );
+        assert_eq!(
+            label_for(vec![
+                imported_from("https://mozilla.org/", Some("firefox:default#abcd")),
+                imported_from("https://brave.com/", Some("brave:Default#abcd")),
+            ]),
+            "Imported"
+        );
     }
 }

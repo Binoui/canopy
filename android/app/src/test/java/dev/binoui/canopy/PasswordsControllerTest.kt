@@ -15,6 +15,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.canopy_android.FillPayload
 import uniffi.canopy_android.SurfaceLoginState
+import uniffi.canopy_android.VaultCsvConflictPolicy
+import uniffi.canopy_android.VaultCsvImportOutcome
+import uniffi.canopy_android.VaultCsvImportPreview
 import uniffi.canopy_android.VaultLoginEntry
 import uniffi.canopy_android.VaultSaveDecision
 import uniffi.canopy_android.VaultSaveOffer
@@ -117,6 +120,27 @@ class PasswordsControllerTest {
         }
 
         override fun exportCsvFd(fd: Int): UInt = items.size.toUInt()
+
+        override fun previewCsvImport(csvBytes: ByteArray): VaultCsvImportPreview =
+            VaultCsvImportPreview(
+                totalRows = 1u,
+                newCount = 1u,
+                conflictCount = 0u,
+                skippedInvalid = 0u,
+            )
+
+        override fun importCsv(
+            csvBytes: ByteArray,
+            policy: VaultCsvConflictPolicy,
+        ): VaultCsvImportOutcome {
+            add("https://imported.example", "csv-user", "csv-pass")
+            return VaultCsvImportOutcome(
+                added = 1u,
+                updated = 0u,
+                skippedConflicts = 0u,
+                skippedInvalid = 0u,
+            )
+        }
 
         override fun onNewDocument(surfaceId: ULong): SurfaceLoginState {
             surfaceUrls.remove(surfaceId)
@@ -375,6 +399,134 @@ class PasswordsControllerTest {
 
             controller.searchPasswords("")
             awaitUntil { controller.state.value.entries.map { it.username } == listOf("other-user") }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun csvImportPreviewAndImportReloadsVaultList() = runBlocking {
+        val backend = FakeVaultBackend()
+        val clipboard = TestClipboardPlatform()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val controller = PasswordsController(
+                scope = scope,
+                worker = Dispatchers.Unconfined,
+                openBackend = { backend },
+                clipboardPlatform = clipboard,
+            )
+            awaitUntil { !controller.state.value.loading }
+
+            val csv = "url,username,password\nhttps://imported.example,csv-user,csv-pass\n".toByteArray()
+            val preview = controller.previewCsvImport(csv).getOrThrow()
+            assertEquals(1u, preview.newCount)
+            assertEquals(0u, preview.conflictCount)
+
+            val outcome = controller.importCsv(csv, VaultCsvConflictPolicy.SKIP).getOrThrow()
+            assertEquals(1u, outcome.added)
+            assertEquals(listOf("csv-user"), controller.state.value.entries.map { it.username })
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun csvImportRequiresVaultAuthAndRelocksAfterBackground() = runBlocking {
+        val backend = FakeVaultBackend()
+        val clipboard = TestClipboardPlatform()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var elapsedMs = 1_000L
+        val authRequests = mutableListOf<VaultAuthAction>()
+        var nextAuthOutcome: VaultAuthOutcome = VaultAuthOutcome.Cancelled
+        val gate = VaultAuthGate(
+            authenticator = object : VaultAuthenticator {
+                override fun authenticate(
+                    action: VaultAuthAction,
+                    onOutcome: (VaultAuthOutcome) -> Unit,
+                ) {
+                    authRequests.add(action)
+                    onOutcome(nextAuthOutcome)
+                }
+            },
+            clockMs = { elapsedMs },
+            unlockWindowMs = 30_000L,
+        )
+        try {
+            val controller = PasswordsController(
+                scope = scope,
+                worker = Dispatchers.Unconfined,
+                openBackend = { backend },
+                clipboardPlatform = clipboard,
+            )
+            awaitUntil { !controller.state.value.loading }
+
+            val csv = "url,username,password\nhttps://imported.example,csv-user,csv-pass\n".toByteArray()
+            var deniedOutcome: VaultAuthOutcome? = null
+            var authorizedGen: Long? = null
+
+            authorizeCsvImport(
+                gate = gate,
+                policy = VaultCsvConflictPolicy.OVERWRITE,
+                onDenied = { deniedOutcome = it },
+                onAuthorized = { authorizedGen = it },
+            )
+            assertEquals(VaultAuthOutcome.Cancelled, deniedOutcome)
+            assertNull(authorizedGen)
+            assertTrue(controller.state.value.entries.isEmpty())
+            assertEquals(listOf(VaultAuthAction.ImportCsv), authRequests)
+
+            nextAuthOutcome = VaultAuthOutcome.Authenticated
+            gate.authorize(VaultAuthAction.RevealPassword) {}
+            assertTrue(gate.isUnlocked())
+
+            gate.onBackground()
+            assertFalse(gate.isUnlocked())
+
+            nextAuthOutcome = VaultAuthOutcome.NoDeviceSecurity
+            deniedOutcome = null
+            authorizeCsvImport(
+                gate = gate,
+                policy = VaultCsvConflictPolicy.SKIP,
+                onDenied = { deniedOutcome = it },
+                onAuthorized = { authorizedGen = it },
+            )
+            assertEquals(VaultAuthOutcome.NoDeviceSecurity, deniedOutcome)
+            assertNull(authorizedGen)
+            assertTrue(controller.state.value.entries.isEmpty())
+
+            nextAuthOutcome = VaultAuthOutcome.Authenticated
+            gate.authorize(VaultAuthAction.RevealPassword) {}
+            elapsedMs += 1_000L
+            assertTrue(gate.isUnlocked())
+            val requestsBeforeOverwrite = authRequests.size
+
+            nextAuthOutcome = VaultAuthOutcome.Cancelled
+            deniedOutcome = null
+            authorizeCsvImport(
+                gate = gate,
+                policy = VaultCsvConflictPolicy.OVERWRITE,
+                onDenied = { deniedOutcome = it },
+                onAuthorized = { authorizedGen = it },
+            )
+            assertEquals(requestsBeforeOverwrite + 1, authRequests.size)
+            assertEquals(VaultAuthAction.ImportCsv, authRequests.last())
+            assertEquals(VaultAuthOutcome.Cancelled, deniedOutcome)
+            assertNull(authorizedGen)
+            assertTrue(controller.state.value.entries.isEmpty())
+
+            nextAuthOutcome = VaultAuthOutcome.Authenticated
+            authorizeCsvImport(
+                gate = gate,
+                policy = VaultCsvConflictPolicy.OVERWRITE,
+                onDenied = { error("unexpected denial: $it") },
+                onAuthorized = { authorizedGen = it },
+            )
+            val gen = requireNotNull(authorizedGen)
+            assertTrue(gate.isAuthorized(gen))
+            val outcome = controller.importCsv(csv, VaultCsvConflictPolicy.OVERWRITE).getOrThrow()
+            assertEquals(1u, outcome.added)
+            assertEquals(listOf("csv-user"), controller.state.value.entries.map { it.username })
         } finally {
             scope.cancel()
         }

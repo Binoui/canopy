@@ -14,6 +14,9 @@ use url::Url;
 
 use crate::{address::WebOrigin, secret::Secret};
 
+pub use csv::{
+    CsvConflictPolicy, CsvImportError, CsvImportOutcome, CsvImportPreview, MAX_CSV_IMPORT_BYTES,
+};
 pub use store::Logins;
 
 /// Script that discovers sign-in fields, fills them, and reports submitted credentials.

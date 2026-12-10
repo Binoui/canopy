@@ -14,6 +14,11 @@ const HELP_INTRO: &str = "Canopy
 
 Usage: canopy [--data-dir PATH] [ADDRESS...]
        canopy [--data-dir PATH] --import-chrome [PROFILE]
+       canopy [--data-dir PATH] --import-chromium [PROFILE]
+       canopy [--data-dir PATH] --import-brave [PROFILE]
+       canopy [--data-dir PATH] --import-firefox [PROFILE]
+       canopy [--data-dir PATH] --import-bookmarks PATH
+       canopy [--data-dir PATH] --export-bookmarks PATH
        canopy [--data-dir PATH] --login-helper NAME
        canopy [--data-dir PATH] session [--json] [--text]
        canopy [--data-dir PATH] session search WORDS... [--json]
@@ -27,10 +32,14 @@ Usage: canopy [--data-dir PATH] [ADDRESS...]
 Each ADDRESS opens as a new tree, and the last one is shown. When Canopy is already
 open on the same data directory, the addresses open in that window instead.
 
---import-chrome reads a Chrome profile's history, bookmarks, cookies and passwords,
-then exits. PROFILE defaults to ~/.config/google-chrome/Default. Running it again
-refreshes pages and adds cookies and encrypted passwords. Pages are not loaded.
-The system keyring protects the password vault.
+--import-chrome, --import-chromium, --import-brave, and --import-firefox read
+another browser profile's history and bookmarks (plus cookies and passwords for
+Chromium-family browsers), then exit. When PROFILE is omitted, Canopy picks the
+browser's default profile on this computer. Running an import again refreshes
+pages without duplicating existing bookmarks.
+
+--import-bookmarks imports a Netscape Bookmarks HTML file into Canopy.
+--export-bookmarks writes Canopy's bookmarks as Netscape Bookmarks HTML.
 
 session prints what the running Canopy shows: the shown page, each open tree with its
 pages, and the trees saved for later. --json prints it as JSON. --text adds the shown
@@ -86,8 +95,12 @@ struct Invocation {
 #[derive(Debug, PartialEq)]
 enum Command {
     Help,
-    /// `None` means the default Chrome profile.
-    ImportChrome(Option<PathBuf>),
+    ImportBrowser {
+        browser: canopy::import::BrowserKind,
+        profile: Option<PathBuf>,
+    },
+    ImportBookmarks(PathBuf),
+    ExportBookmarks(PathBuf),
     /// `None` means the vault on this computer.
     LoginHelper(Option<String>),
     /// A `session` line, answered by the running Canopy.
@@ -160,17 +173,48 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation> {
 }
 
 fn launch_command(args: Vec<OsString>) -> Result<Command> {
-    let mut import = None;
-    let mut helper = None;
+    use canopy::import::BrowserKind;
+    let mut action: Option<Command> = None;
     let mut urls = Vec::new();
     let mut args = args.into_iter().peekable();
+    let mut set_action = |cmd: Command| -> Result<()> {
+        if action.is_some() {
+            bail!("Use one import, export, or --login-helper option at a time.");
+        }
+        action = Some(cmd);
+        Ok(())
+    };
     while let Some(arg) = args.next() {
         match arg.to_str() {
-            Some("--import-chrome") => {
-                import = Some(match args.peek().and_then(|next| next.to_str()) {
+            Some(
+                flag @ ("--import-chrome" | "--import-chromium" | "--import-brave"
+                | "--import-firefox"),
+            ) => {
+                let browser = match flag {
+                    "--import-chrome" => BrowserKind::Chrome,
+                    "--import-chromium" => BrowserKind::Chromium,
+                    "--import-brave" => BrowserKind::Brave,
+                    _ => BrowserKind::Firefox,
+                };
+                let profile = match args.peek().and_then(|next| next.to_str()) {
                     Some(next) if !next.starts_with("--") => args.next().map(PathBuf::from),
                     _ => None,
-                });
+                };
+                set_action(Command::ImportBrowser { browser, profile })?;
+            }
+            Some("--import-bookmarks") => {
+                let path = args
+                    .next()
+                    .map(PathBuf::from)
+                    .context("--import-bookmarks expects a file path.")?;
+                set_action(Command::ImportBookmarks(path))?;
+            }
+            Some("--export-bookmarks") => {
+                let path = args
+                    .next()
+                    .map(PathBuf::from)
+                    .context("--export-bookmarks expects a file path.")?;
+                set_action(Command::ExportBookmarks(path))?;
             }
             Some("--login-helper") => {
                 let name = args
@@ -178,7 +222,7 @@ fn launch_command(args: Vec<OsString>) -> Result<Command> {
                     .and_then(|name| name.into_string().ok())
                     .filter(|name| !name.is_empty() && !name.starts_with("--"))
                     .context("--login-helper expects a helper's name, or vault.")?;
-                helper = Some((name != "vault").then_some(name));
+                set_action(Command::LoginHelper((name != "vault").then_some(name)))?;
             }
             Some(option) if option.starts_with('-') => {
                 bail!("Unknown option: {option}. Use --help.")
@@ -190,14 +234,13 @@ fn launch_command(args: Vec<OsString>) -> Result<Command> {
             ),
         }
     }
-    Ok(match (import, helper) {
-        (Some(_), Some(_)) => bail!("Use --import-chrome and --login-helper one at a time."),
-        (Some(_), _) if !urls.is_empty() => bail!("--import-chrome does not open addresses."),
-        (_, Some(_)) if !urls.is_empty() => bail!("--login-helper does not open addresses."),
-        (Some(profile), None) => Command::ImportChrome(profile),
-        (None, Some(helper)) => Command::LoginHelper(helper),
-        (None, None) => Command::Browse(urls),
-    })
+    match action {
+        Some(_) if !urls.is_empty() => {
+            bail!("Import, export, and --login-helper do not open addresses.")
+        }
+        Some(cmd) => Ok(cmd),
+        None => Ok(Command::Browse(urls)),
+    }
 }
 
 fn run() -> Result<()> {
@@ -214,15 +257,30 @@ fn run() -> Result<()> {
             println!("{}", help());
             return Ok(());
         }
-        Command::ImportChrome(profile) => {
+        Command::ImportBrowser { browser, profile } => {
             let profile = match profile {
                 Some(profile) => profile,
-                None => PathBuf::from(
-                    std::env::var_os("HOME").context("Set HOME or pass a profile path.")?,
-                )
-                .join(".config/google-chrome/Default"),
+                None => default_browser_profile(browser)?,
             };
-            return import_chrome(&prepare_data_dir(data_dir)?, &profile);
+            return import_browser(&prepare_data_dir(data_dir)?, browser, &profile);
+        }
+        Command::ImportBookmarks(path) => {
+            let html = std::fs::read_to_string(&path)
+                .with_context(|| format!("Could not read {}.", path.display()))?;
+            let data_dir = prepare_data_dir(data_dir)?;
+            let added = canopy::browser::Browser::open(&data_dir.join("forest.sqlite3"))?
+                .import_bookmarks_html(&html)?;
+            println!("Imported {added} new bookmarks from {}.", path.display());
+            return Ok(());
+        }
+        Command::ExportBookmarks(path) => {
+            let data_dir = prepare_data_dir(data_dir)?;
+            let html = canopy::browser::Browser::open(&data_dir.join("forest.sqlite3"))?
+                .export_bookmarks_html()?;
+            canopy::atomic_file::write(&path, html.as_bytes())
+                .with_context(|| format!("Could not write {}.", path.display()))?;
+            println!("Exported bookmarks to {}.", path.display());
+            return Ok(());
         }
         Command::LoginHelper(name) => {
             return choose_login_helper(&prepare_data_dir(data_dir)?, name.as_deref())
@@ -332,16 +390,52 @@ fn prepare_data_dir(chosen: Option<PathBuf>) -> Result<PathBuf> {
     Ok(data_dir)
 }
 
-fn import_chrome(data_dir: &std::path::Path, profile: &std::path::Path) -> Result<()> {
-    let chrome = canopy::import::chrome_profile(profile)?;
+fn default_browser_profile(browser: canopy::import::BrowserKind) -> Result<PathBuf> {
+    if let Some(found) = canopy::import::discover_profiles()
+        .into_iter()
+        .find(|p| p.browser == browser)
+    {
+        return Ok(found.path);
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").context("Set HOME or pass a profile path.")?);
+    match browser {
+        canopy::import::BrowserKind::Chrome => Ok(home.join(".config/google-chrome/Default")),
+        canopy::import::BrowserKind::Chromium => Ok(home.join(".config/chromium/Default")),
+        canopy::import::BrowserKind::Brave => {
+            Ok(home.join(".config/BraveSoftware/Brave-Browser/Default"))
+        }
+        canopy::import::BrowserKind::Firefox => {
+            bail!("No Firefox profile found under ~/.mozilla/firefox. Pass a profile path.")
+        }
+    }
+}
+
+fn import_browser(
+    data_dir: &std::path::Path,
+    browser: canopy::import::BrowserKind,
+    profile: &std::path::Path,
+) -> Result<()> {
+    if browser == canopy::import::BrowserKind::Firefox {
+        let ff = canopy::import::firefox_profile(profile)?;
+        let added = canopy::browser::Browser::open(&data_dir.join("forest.sqlite3"))?
+            .import_pages(&ff.source, &ff.pages, &ff.bookmarks)?;
+        println!(
+            "Imported {} history pages from Firefox profile {}, {added} new bookmarks.",
+            ff.pages.len(),
+            ff.name
+        );
+        return Ok(());
+    }
+    let chrome = canopy::import::chromium_profile(browser, profile)?;
     let added = canopy::browser::Browser::open(&data_dir.join("forest.sqlite3"))?.import_pages(
         &chrome.source,
         &chrome.pages,
         &chrome.bookmarks,
     )?;
     println!(
-        "Imported {} history pages from Chrome profile {}, {added} new bookmarks.",
+        "Imported {} history pages from {} profile {}, {added} new bookmarks.",
         chrome.pages.len(),
+        browser.label(),
         chrome.name
     );
     let mut failed = false;
@@ -604,7 +698,39 @@ mod tests {
         assert_eq!(parse(&["--help"]).unwrap().command, Command::Help);
         assert_eq!(
             parse(&["--import-chrome"]).unwrap().command,
-            Command::ImportChrome(None)
+            Command::ImportBrowser {
+                browser: canopy::import::BrowserKind::Chrome,
+                profile: None,
+            }
+        );
+        assert_eq!(
+            parse(&["--import-firefox", "/ff"]).unwrap().command,
+            Command::ImportBrowser {
+                browser: canopy::import::BrowserKind::Firefox,
+                profile: Some("/ff".into()),
+            }
+        );
+        assert_eq!(
+            parse(&["--import-brave"]).unwrap().command,
+            Command::ImportBrowser {
+                browser: canopy::import::BrowserKind::Brave,
+                profile: None,
+            }
+        );
+        assert_eq!(
+            parse(&["--import-chromium"]).unwrap().command,
+            Command::ImportBrowser {
+                browser: canopy::import::BrowserKind::Chromium,
+                profile: None,
+            }
+        );
+        assert_eq!(
+            parse(&["--import-bookmarks", "/bm.html"]).unwrap().command,
+            Command::ImportBookmarks("/bm.html".into())
+        );
+        assert_eq!(
+            parse(&["--export-bookmarks", "/out.html"]).unwrap().command,
+            Command::ExportBookmarks("/out.html".into())
         );
         assert_eq!(
             parse(&["--import-chrome", "/p", "--data-dir", "/d"]).unwrap(),
@@ -614,7 +740,10 @@ mod tests {
                 secret_store: None,
                 #[cfg(feature = "sync")]
                 device_name: None,
-                command: Command::ImportChrome(Some("/p".into())),
+                command: Command::ImportBrowser {
+                    browser: canopy::import::BrowserKind::Chrome,
+                    profile: Some("/p".into()),
+                },
             }
         );
     }

@@ -182,8 +182,11 @@ mod tests {
         assert_eq!(restored.get().look.new_after(), Some(100_000));
         assert!(!restored.get().look.open(180_000));
 
-        fs::create_dir(directory.path().join(FILE).with_extension("tmp")).unwrap();
-        assert!(restored.set_grouping(Grouping::Day).is_err());
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let err = restored.set_grouping(Grouping::Day);
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.is_err());
         assert_eq!(restored.get().grouping, Grouping::Sender);
         assert_eq!(
             Setting::load(directory.path()).get().grouping,

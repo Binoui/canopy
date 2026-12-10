@@ -62,8 +62,11 @@ mod tests {
             assert_eq!(setting.get(), mode);
             assert_eq!(Setting::load(dir.path()).get(), mode);
         }
-        std::fs::create_dir(dir.path().join("chrome-mode.tmp")).unwrap();
-        assert!(setting.save(ChromeMode::Top).is_err());
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let err = setting.save(ChromeMode::Top);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.is_err());
         assert_eq!(setting.get(), ChromeMode::Left);
         assert_eq!(Setting::load(dir.path()).get(), ChromeMode::Left);
     }

@@ -198,27 +198,29 @@
           <h3>Linux desktop</h3>
           <p>One Rust program on GTK 3 and WebKitGTK 4.1. It runs on X11 and Wayland, with one live web view per branch you keep open and SQLite holding the forest.</p>
           <ul>
-            <li>Trees, the strip, the column, the Canopy map and History.</li>
-            <li>Saved text search, Later pages, and downloads attached to their page.</li>
-            <li>Ad and tracker blocking, a local login vault, and a Bitwarden helper.</li>
-            <li><code>canopy --import-chrome</code> brings your Chrome history, bookmarks, cookies and saved passwords.</li>
-            <li><code>canopy session</code> lets coding agents see your open trees, search past pages and read their text.</li>
+            <li>Trees, the strip, the column, Left and Top layouts, the Canopy map, and History.</li>
+            <li>Saved text search, Later pages, downloads attached to their page, Web Inspector, Print, and tab muting.</li>
+            <li>Ad and tracker blocking, configurable search engines, site permissions, and global or per-site data clearing.</li>
+            <li>Encrypted local login vault with CSV import and export, plus a Bitwarden helper.</li>
+            <li>Import from Chrome, Chromium, Brave, Firefox, and Netscape Bookmarks HTML in Settings or the CLI.</li>
+            <li><code>canopy session</code> lets coding agents see your open trees, search past pages, and read their text.</li>
           </ul>
         </div>
         <div class="platform">
           <h3>Android</h3>
           <p>Canopy for Android (<code>dev.binoui.canopy</code>) shares the desktop's Rust core through UniFFI and shows pages in the system WebView. It runs on Android 8.0 and later, on arm64 and x86_64.</p>
           <ul>
-            <li>The same trees and reading memory, with saved text in the address search.</li>
+            <li>The same trees and reading memory, with saved text in the address search and share-to-Canopy support.</li>
+            <li>In-app Downloads sheet, configurable search engine, and Clear browsing data sheet.</li>
             <li>Ad and tracker blocking from the shared core.</li>
-            <li>An encrypted login vault, with its key in the Android Keystore.</li>
-            <li>Optional sync with end-to-end encryption, to a server you can host yourself.</li>
+            <li>Encrypted login vault protected by the Android Keystore and biometric verification, with CSV import and export.</li>
+            <li>Optional end-to-end encrypted sync with device management, password change, and recovery UI.</li>
           </ul>
         </div>
       </div>
       <div class="status" role="note">
         <h3>Canopy is a prototype</h3>
-        <p>It is a personal browser in active development. It has no extensions, no list of all downloads, and restarting does not restore open forms. A macOS version is planned. The <a href="https://github.com/Binoui/canopy/blob/main/docs/guide.md">guide</a> says what each feature does not do yet.</p>
+        <p>It is a personal browser in active development. It has no extensions, no global downloads list on Linux, and restarting does not restore open forms. A macOS version is planned. The <a href="https://github.com/Binoui/canopy/blob/main/docs/guide.md">guide</a> states what each feature does not do yet.</p>
       </div>
     </div>
   </section>

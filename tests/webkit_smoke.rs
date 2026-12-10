@@ -614,6 +614,7 @@ fn main() -> Result<()> {
             visits: 4,
             typed: 1,
             last_visit: Some(1),
+            source: None,
         };
         other.import_pages(
             "chrome:Default",

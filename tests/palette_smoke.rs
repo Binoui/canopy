@@ -161,6 +161,7 @@ fn main() -> Result<()> {
             visits: 100 - i,
             typed: 1,
             last_visit: None,
+            source: None,
         })
         .collect();
     browser.import_pages("palette", &imported, &[])?;

@@ -550,13 +550,15 @@ mod tests {
         };
         off.save(&file)?;
         assert_eq!(Settings::load(&file), off);
-        fs::create_dir(file.with_extension("tmp"))?;
-        assert!(Settings {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500))?;
+        let save_result = Settings {
             on: true,
             unblocked: BTreeSet::new(),
         }
-        .save(&file)
-        .is_err());
+        .save(&file);
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+        assert!(save_result.is_err());
         assert_eq!(Settings::load(&file), off);
         Ok(())
     }

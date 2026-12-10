@@ -10,7 +10,8 @@ use canopy::{
     address::{destination, web_url, Destination, WebOrigin},
     logins::{
         autofill::{Answer, Autofill, Looked, SaveOffer, Seen, Settled, Step},
-        Change, DeletedLogin, Entry, Login, LoginId, Logins, LoginsError, Reply, Source, Summary,
+        Change, CsvConflictPolicy, CsvImportError, CsvImportOutcome, CsvImportPreview,
+        DeletedLogin, Entry, Login, LoginId, Logins, LoginsError, Reply, Source, Summary,
         FIELDS_SCRIPT, VAULT_NAME,
     },
     secret::Secret,
@@ -92,6 +93,68 @@ fn map_secret_failure(error: SecretFailure) -> SecretError {
     match error {
         SecretFailure::Unavailable(msg) => SecretError::Unavailable(msg),
         SecretFailure::Failed(msg) => SecretError::Failed(msg),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
+pub enum VaultCsvConflictPolicy {
+    Skip,
+    Overwrite,
+}
+
+impl From<VaultCsvConflictPolicy> for CsvConflictPolicy {
+    fn from(value: VaultCsvConflictPolicy) -> Self {
+        match value {
+            VaultCsvConflictPolicy::Skip => Self::Skip,
+            VaultCsvConflictPolicy::Overwrite => Self::Overwrite,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct VaultCsvImportPreview {
+    pub total_rows: u32,
+    pub new_count: u32,
+    pub conflict_count: u32,
+    pub skipped_invalid: u32,
+}
+
+impl From<CsvImportPreview> for VaultCsvImportPreview {
+    fn from(value: CsvImportPreview) -> Self {
+        Self {
+            total_rows: u32::try_from(value.total_rows).unwrap_or(u32::MAX),
+            new_count: u32::try_from(value.new_count).unwrap_or(u32::MAX),
+            conflict_count: u32::try_from(value.conflict_count).unwrap_or(u32::MAX),
+            skipped_invalid: u32::try_from(value.skipped_invalid).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct VaultCsvImportOutcome {
+    pub added: u32,
+    pub updated: u32,
+    pub skipped_conflicts: u32,
+    pub skipped_invalid: u32,
+}
+
+impl From<CsvImportOutcome> for VaultCsvImportOutcome {
+    fn from(value: CsvImportOutcome) -> Self {
+        Self {
+            added: u32::try_from(value.added).unwrap_or(u32::MAX),
+            updated: u32::try_from(value.updated).unwrap_or(u32::MAX),
+            skipped_conflicts: u32::try_from(value.skipped_conflicts).unwrap_or(u32::MAX),
+            skipped_invalid: u32::try_from(value.skipped_invalid).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+impl From<CsvImportError> for VaultError {
+    fn from(value: CsvImportError) -> Self {
+        match value {
+            CsvImportError::Vault(err) => err.into(),
+            other => Self::InvalidInput(other.to_string()),
+        }
     }
 }
 
@@ -539,6 +602,33 @@ impl MobileVault {
                 "File descriptor CSV export is only supported on Unix platforms.".into(),
             ))
         }
+    }
+
+    pub fn preview_csv_import(
+        &self,
+        mut csv_bytes: Vec<u8>,
+    ) -> Result<VaultCsvImportPreview, VaultError> {
+        let result = self
+            .logins
+            .preview_csv_import(&csv_bytes)
+            .map(VaultCsvImportPreview::from)
+            .map_err(VaultError::from);
+        csv_bytes.zeroize();
+        result
+    }
+
+    pub fn import_csv(
+        &self,
+        mut csv_bytes: Vec<u8>,
+        policy: VaultCsvConflictPolicy,
+    ) -> Result<VaultCsvImportOutcome, VaultError> {
+        let result = self
+            .logins
+            .import_csv(&csv_bytes, policy.into())
+            .map(VaultCsvImportOutcome::from)
+            .map_err(VaultError::from);
+        csv_bytes.zeroize();
+        result
     }
 
     pub fn on_new_document(&self, surface_id: u64) -> SurfaceLoginState {
@@ -1137,6 +1227,53 @@ mod tests {
             vault.export_csv_fd(-1),
             Err(VaultError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn csv_import_preview_and_conflict_policies_work_through_mobile_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = MemorySecrets::new();
+        let vault = open_vault(dir.path(), &secrets);
+        vault
+            .add(
+                "https://alpha.example.test".into(),
+                "alice".into(),
+                "old-pass".into(),
+            )
+            .unwrap();
+
+        let csv = concat!(
+            "name,url,username,password,note\r\n",
+            "Alpha,https://alpha.example.test/login,alice,new-pass,\r\n",
+            "Beta,https://beta.example.test,bob,\"p,a\"\"ss\",\r\n",
+        )
+        .as_bytes()
+        .to_vec();
+
+        let preview = vault.preview_csv_import(csv.clone()).unwrap();
+        assert_eq!(preview.total_rows, 2);
+        assert_eq!(preview.new_count, 1);
+        assert_eq!(preview.conflict_count, 1);
+
+        let skipped = vault
+            .import_csv(csv.clone(), VaultCsvConflictPolicy::Skip)
+            .unwrap();
+        assert_eq!(skipped.added, 1);
+        assert_eq!(skipped.updated, 0);
+        assert_eq!(skipped.skipped_conflicts, 1);
+
+        let overwritten = vault
+            .import_csv(csv, VaultCsvConflictPolicy::Overwrite)
+            .unwrap();
+        assert_eq!(overwritten.added, 0);
+        assert_eq!(overwritten.updated, 2);
+        let alpha = vault
+            .entries("alice".into())
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        assert_eq!(vault.reveal_password(alpha.id).unwrap(), "new-pass");
     }
 
     #[test]

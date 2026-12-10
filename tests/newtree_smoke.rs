@@ -1175,6 +1175,7 @@ fn chrome_fill(ui: &Ui, data: &std::path::Path) -> Result<()> {
             visits: 100 - i,
             typed: 0,
             last_visit: None,
+            source: None,
         })
         .collect();
     browser.replace_imported("test", &pages)?;

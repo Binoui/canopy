@@ -281,8 +281,11 @@ mod tests {
             assert_eq!(WindowColumn::load(dir.path(), 1240).rest(), rest);
         }
         column.set_rest(ColumnRest::Rail).unwrap();
-        std::fs::create_dir(dir.path().join("column.tmp")).unwrap();
-        assert!(column.set_rest(ColumnRest::Open).is_err());
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let err = column.set_rest(ColumnRest::Open);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.is_err());
         assert_eq!(column.rest(), ColumnRest::Rail);
         assert_eq!(
             WindowColumn::load(dir.path(), 1240).rest(),

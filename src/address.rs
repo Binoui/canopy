@@ -666,12 +666,12 @@ mod tests {
         store.set(custom.clone()).unwrap();
         assert_eq!(*SearchEngineStore::load(dir.path()).get(), custom);
 
-        std::fs::create_dir(dir.path().join("search_engine.tmp")).unwrap();
-        assert!(store
-            .set(SearchEngine::Preset(SearchPreset::Brave))
-            .is_err());
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let err = store.set(SearchEngine::Preset(SearchPreset::Brave));
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.is_err());
         assert_eq!(*store.get(), custom);
-        std::fs::remove_dir(dir.path().join("search_engine.tmp")).unwrap();
 
         let path = dir.path().join(SEARCH_ENGINE_FILE);
         for corrupt in [

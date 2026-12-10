@@ -389,6 +389,7 @@ mod tests {
                 visits: 100,
                 typed: 10,
                 last_visit: None,
+                source: None,
             })
             .collect();
         let declined = chrome[..8]

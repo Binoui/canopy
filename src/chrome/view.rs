@@ -733,9 +733,31 @@ pub(crate) fn palette_rows(
                 }
                 PaletteItem::Imported(page) => {
                     let host = short_host(&page.url).to_owned();
-                    let title = if page.title.trim().is_empty() { host.clone() } else { page.title.clone() };
-                    let detail = if page.visits > 0 { format!("{host} · {}", plural(page.visits, "visit")) } else { host };
-                    ("imported", title, detail, json!({ "url": page.url.as_str(), "opened": true }))
+                    let title = if page.title.trim().is_empty() {
+                        host.clone()
+                    } else {
+                        page.title.clone()
+                    };
+                    let mut detail_parts = vec![host];
+                    if *group
+                        == super::palette::Group::Imported(super::palette::ImportedSource::Other)
+                    {
+                        if let Some(browser) =
+                            super::palette::ImportedSource::from_source(page.source.as_deref())
+                                .browser_name()
+                        {
+                            detail_parts.push(browser.to_owned());
+                        }
+                    }
+                    if page.visits > 0 {
+                        detail_parts.push(plural(page.visits, "visit"));
+                    }
+                    (
+                        "imported",
+                        title,
+                        detail_parts.join(" · "),
+                        json!({ "url": page.url.as_str(), "opened": true }),
+                    )
                 }
                 PaletteItem::Bookmark(b) => ("bookmark", super::start::bookmark_label(b).to_owned(), b.folder.clone().unwrap_or_else(|| "Bookmarks".into()), json!({"url": b.url.as_str(), "opened":true})),
                 PaletteItem::Go(url) => ("go", format!("Go to {url}"), String::new(), json!("globe")),

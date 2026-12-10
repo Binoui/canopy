@@ -2,6 +2,11 @@ Canopy
 
 Usage: canopy [--data-dir PATH] [ADDRESS...]
        canopy [--data-dir PATH] --import-chrome [PROFILE]
+       canopy [--data-dir PATH] --import-chromium [PROFILE]
+       canopy [--data-dir PATH] --import-brave [PROFILE]
+       canopy [--data-dir PATH] --import-firefox [PROFILE]
+       canopy [--data-dir PATH] --import-bookmarks PATH
+       canopy [--data-dir PATH] --export-bookmarks PATH
        canopy [--data-dir PATH] --login-helper NAME
        canopy [--data-dir PATH] session [--json] [--text]
        canopy [--data-dir PATH] session search WORDS... [--json]
@@ -15,10 +20,14 @@ Usage: canopy [--data-dir PATH] [ADDRESS...]
 Each ADDRESS opens as a new tree, and the last one is shown. When Canopy is already
 open on the same data directory, the addresses open in that window instead.
 
---import-chrome reads a Chrome profile's history, bookmarks, cookies and passwords,
-then exits. PROFILE defaults to ~/.config/google-chrome/Default. Running it again
-refreshes pages and adds cookies and encrypted passwords. Pages are not loaded.
-The system keyring protects the password vault.
+--import-chrome, --import-chromium, --import-brave, and --import-firefox read
+another browser profile's history and bookmarks (plus cookies and passwords for
+Chromium-family browsers), then exit. When PROFILE is omitted, Canopy picks the
+browser's default profile on this computer. Running an import again refreshes
+pages without duplicating existing bookmarks.
+
+--import-bookmarks imports a Netscape Bookmarks HTML file into Canopy.
+--export-bookmarks writes Canopy's bookmarks as Netscape Bookmarks HTML.
 
 session prints what the running Canopy shows: the shown page, each open tree with its
 pages, and the trees saved for later. --json prints it as JSON. --text adds the shown

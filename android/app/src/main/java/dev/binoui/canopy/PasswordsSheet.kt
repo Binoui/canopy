@@ -72,9 +72,22 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.canopy_android.VaultCsvConflictPolicy
+import uniffi.canopy_android.VaultCsvImportOutcome
+import uniffi.canopy_android.VaultCsvImportPreview
 import uniffi.canopy_android.VaultLoginEntry
 
 private const val REVEAL_TIMEOUT_MS = 30_000L
+private const val MAX_CSV_IMPORT_BYTES = 16 * 1024 * 1024
+
+private class PendingAndroidCsvImport(
+    val bytes: ByteArray,
+    val preview: VaultCsvImportPreview,
+) {
+    fun wipe() {
+        bytes.fill(0)
+    }
+}
 
 private class RevealedSecret(val id: Long, val secret: String)
 
@@ -101,6 +114,8 @@ internal fun PasswordsSheet(
     var editorSaving by remember { mutableStateOf(false) }
     var editorError by remember { mutableStateOf<String?>(null) }
     var showExportWarning by remember { mutableStateOf(false) }
+    var pendingCsvImport by remember { mutableStateOf<PendingAndroidCsvImport?>(null) }
+    var csvImporting by remember { mutableStateOf(false) }
     var authNotice by remember { mutableStateOf<String?>(null) }
     var pendingExportUri by remember { mutableStateOf<Uri?>(null) }
     var activeSecretJob by remember { mutableStateOf<Job?>(null) }
@@ -144,6 +159,30 @@ internal fun PasswordsSheet(
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         pendingExportUri = uri
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                readBoundedBytes(context, uri, MAX_CSV_IMPORT_BYTES)
+            }
+            if (bytes == null) {
+                onNotice("Could not read CSV file or file exceeds 16 MB.")
+                return@launch
+            }
+            passwords.previewCsvImport(bytes)
+                .onSuccess { preview ->
+                    pendingCsvImport?.wipe()
+                    pendingCsvImport = PendingAndroidCsvImport(bytes, preview)
+                }
+                .onFailure { error ->
+                    bytes.fill(0)
+                    onNotice(error.message ?: "Could not parse CSV file.")
+                }
+        }
     }
 
     LaunchedEffect(pendingExportUri) {
@@ -246,12 +285,14 @@ internal fun PasswordsSheet(
             editor = null
             editorSaving = false
             editorError = null
+            pendingCsvImport?.wipe()
+            pendingCsvImport = null
         }
     }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheetState) {
-        ScopedFlagSecure(active = revealed != null || editor != null)
+        ScopedFlagSecure(active = revealed != null || editor != null || pendingCsvImport != null)
 
         Column(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 20.dp),
@@ -274,15 +315,23 @@ internal fun PasswordsSheet(
                 )
                 if (state.unavailable == null) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        TextButton(
+                            onClick = {
+                                importLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*"))
+                            },
+                            modifier = Modifier.heightIn(min = 44.dp),
+                        ) {
+                            Text("Import")
+                        }
                         TextButton(
                             onClick = { showExportWarning = true },
                             enabled = state.entries.isNotEmpty(),
                             modifier = Modifier.heightIn(min = 44.dp),
                         ) {
-                            Text("Export CSV")
+                            Text("Export")
                         }
                         Button(
                             onClick = {
@@ -555,6 +604,123 @@ internal fun PasswordsSheet(
                                 } finally {
                                     editorSaving = false
                                 }
+                            }
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    val importPending = pendingCsvImport
+    if (importPending != null) {
+        val preview = importPending.preview
+        fun runImport(policy: VaultCsvConflictPolicy) {
+            if (csvImporting) return
+            csvImporting = true
+            authorizeCsvImport(
+                gate = vaultGate,
+                policy = policy,
+                onDenied = { outcome ->
+                    csvImporting = false
+                    val message = vaultAuthNotice(outcome)
+                    authNotice = message
+                    when {
+                        message != null -> onNotice(message)
+                        outcome is VaultAuthOutcome.Cancelled -> onNotice("Import cancelled.")
+                    }
+                },
+                onAuthorized = { authorizedGeneration ->
+                    authNotice = null
+                    cancelSecretWork()
+                    activeSecretJob = scope.launch {
+                        try {
+                            if (!isActive ||
+                                !vaultGate.isAuthorized(authorizedGeneration) ||
+                                pendingCsvImport !== importPending
+                            ) {
+                                return@launch
+                            }
+                            val result = passwords.importCsv(importPending.bytes, policy)
+                            if (!isActive) return@launch
+                            result.onSuccess { outcome ->
+                                importPending.wipe()
+                                if (pendingCsvImport === importPending) {
+                                    pendingCsvImport = null
+                                }
+                                onNotice(formatAndroidCsvImportOutcome(outcome))
+                            }.onFailure { error ->
+                                onNotice(error.message ?: "Could not import passwords.")
+                            }
+                        } finally {
+                            csvImporting = false
+                        }
+                    }
+                },
+            )
+        }
+        AlertDialog(
+            onDismissRequest = {
+                if (!csvImporting) {
+                    importPending.wipe()
+                    pendingCsvImport = null
+                }
+            },
+            title = { Text("Import passwords from CSV") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (preview.totalRows == 0u) {
+                        Text(
+                            if (preview.skippedInvalid > 0u) {
+                                "No importable logins found (${preview.skippedInvalid} invalid skipped)."
+                            } else {
+                                "No importable logins found in this CSV file."
+                            },
+                        )
+                    } else {
+                        val parts = buildList {
+                            if (preview.newCount > 0u) add("${preview.newCount} new")
+                            if (preview.conflictCount > 0u) add("${preview.conflictCount} already exist")
+                            if (preview.skippedInvalid > 0u) add("${preview.skippedInvalid} invalid skipped")
+                        }
+                        Text("Found ${parts.joinToString(", ")}.")
+                        if (preview.conflictCount > 0u) {
+                            Text(
+                                "Choose whether to keep your existing passwords or overwrite them with the CSV values.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !csvImporting,
+                    onClick = {
+                        importPending.wipe()
+                        pendingCsvImport = null
+                    },
+                ) {
+                    Text(if (preview.totalRows == 0u) "Close" else "Cancel")
+                }
+            },
+            confirmButton = {
+                if (preview.totalRows > 0u) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (preview.conflictCount > 0u) {
+                            OutlinedButton(
+                                enabled = !csvImporting,
+                                onClick = { runImport(VaultCsvConflictPolicy.OVERWRITE) },
+                            ) {
+                                Text("Overwrite")
+                            }
+                        }
+                        if (preview.newCount > 0u || preview.conflictCount == 0u) {
+                            Button(
+                                enabled = !csvImporting,
+                                onClick = { runImport(VaultCsvConflictPolicy.SKIP) },
+                            ) {
+                                Text(if (preview.conflictCount > 0u) "Keep existing" else "Import")
                             }
                         }
                     }
@@ -921,4 +1087,56 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+private fun readBoundedBytes(context: Context, uri: Uri, maxBytes: Int): ByteArray? =
+    runCatching {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) return@use null
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
+    }.getOrNull()
+
+internal fun authorizeCsvImport(
+    gate: VaultAuthGate,
+    policy: VaultCsvConflictPolicy,
+    onDenied: (VaultAuthOutcome) -> Unit,
+    onAuthorized: (Long) -> Unit,
+) {
+    val requireFreshAuth = policy == VaultCsvConflictPolicy.OVERWRITE
+    gate.authorize(VaultAuthAction.ImportCsv, requireFreshAuth = requireFreshAuth) { outcome ->
+        if (outcome is VaultAuthOutcome.Authenticated) {
+            val authorizedGeneration = gate.generation()
+            if (gate.isAuthorized(authorizedGeneration)) {
+                onAuthorized(authorizedGeneration)
+            } else {
+                onDenied(VaultAuthOutcome.Cancelled)
+            }
+        } else {
+            onDenied(outcome)
+        }
+    }
+}
+
+internal fun formatAndroidCsvImportOutcome(outcome: VaultCsvImportOutcome): String {
+    val parts = buildList {
+        if (outcome.added > 0u) add("${outcome.added} added")
+        if (outcome.updated > 0u) add("${outcome.updated} updated")
+        if (outcome.skippedConflicts > 0u) add("${outcome.skippedConflicts} existing skipped")
+        if (outcome.skippedInvalid > 0u) add("${outcome.skippedInvalid} invalid skipped")
+    }
+    return if (parts.isEmpty()) {
+        "No logins imported."
+    } else {
+        "Imported passwords: ${parts.joinToString(", ")}."
+    }
 }

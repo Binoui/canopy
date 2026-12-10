@@ -142,6 +142,7 @@ pub struct ImportedPage {
     pub typed: usize,
     /// Milliseconds since the Unix epoch.
     pub last_visit: Option<i64>,
+    pub source: Option<String>,
 }
 
 /// Where the window goes after a tree is settled.
@@ -669,7 +670,14 @@ impl Browser {
             .replace('%', "\\%")
             .replace('_', "\\_");
         let mut statement = self.connection.prepare(
-            r"SELECT url, MAX(title), SUM(visits), SUM(typed), MAX(last_visit)
+            r"SELECT url, MAX(title), SUM(visits), SUM(typed), MAX(last_visit),
+                     CASE
+                         WHEN COUNT(DISTINCT CASE
+                             WHEN instr(source, ':') > 0 THEN substr(source, 1, instr(source, ':') - 1)
+                             ELSE source
+                         END) = 1 THEN MAX(source)
+                         ELSE NULL
+                     END
               FROM imported_pages
               WHERE title LIKE ?1 ESCAPE '\' OR url LIKE ?1 ESCAPE '\'
               GROUP BY url
@@ -688,7 +696,14 @@ impl Browser {
     /// The most visited imported page of each of the busiest hosts.
     pub fn chrome_favorites(&self, limit: usize) -> Result<Vec<ImportedPage>> {
         let mut statement = self.connection.prepare(
-            "SELECT url, MAX(title), SUM(visits), SUM(typed), MAX(last_visit)
+            "SELECT url, MAX(title), SUM(visits), SUM(typed), MAX(last_visit),
+                    CASE
+                        WHEN COUNT(DISTINCT CASE
+                            WHEN instr(source, ':') > 0 THEN substr(source, 1, instr(source, ':') - 1)
+                            ELSE source
+                        END) = 1 THEN MAX(source)
+                        ELSE NULL
+                    END
              FROM imported_pages WHERE visits > 0 GROUP BY url
              ORDER BY SUM(typed) DESC, SUM(visits) DESC, url",
         )?;
@@ -2219,6 +2234,7 @@ fn imported_row(row: &Row) -> rusqlite::Result<Option<ImportedPage>> {
         visits: row.get::<_, i64>(2)?.max(0) as usize,
         typed: row.get::<_, i64>(3)?.max(0) as usize,
         last_visit: row.get(4)?,
+        source: row.get(5)?,
     }))
 }
 
@@ -2850,6 +2866,7 @@ mod tests {
                 visits: 100 - i,
                 typed: 0,
                 last_visit: None,
+                source: None,
             })
             .collect();
         b.replace_imported("chrome", &pages).unwrap();
@@ -3259,6 +3276,7 @@ mod tests {
             visits: 1,
             typed: 0,
             last_visit: None,
+            source: Some("chrome".into()),
         };
         b.import_pages("chrome", std::slice::from_ref(&history), &[])
             .unwrap();
@@ -5974,6 +5992,7 @@ mod tests {
             visits,
             typed: 0,
             last_visit: Some(1),
+            source: None,
         };
         browser
             .replace_imported(
@@ -6011,6 +6030,85 @@ mod tests {
         assert!(
             browser.search_imported("docs", 10).unwrap().is_empty(),
             "a re-import replaces its source"
+        );
+    }
+
+    #[test]
+    fn chrome_standard_and_custom_same_basename_profiles_stay_isolated() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut browser = TestBrowser::open(&dir.path().join("forest.sqlite3")).unwrap();
+        let page = |url: &str, title: &str, visits| ImportedPage {
+            url: Url::parse(url).unwrap(),
+            title: title.into(),
+            visits,
+            typed: 0,
+            last_visit: Some(1),
+            source: None,
+        };
+
+        let standard_a = "chrome:Default";
+        let custom_b = "chrome:Default#1111111111111111";
+        let custom_c = "chrome:Default#2222222222222222";
+
+        browser
+            .import_pages(
+                standard_a,
+                &[
+                    page("https://kept.example/", "Kept page", 5),
+                    page("https://deleted.example/", "Deleted page", 8),
+                ],
+                &[],
+            )
+            .unwrap();
+
+        browser.import_pages(custom_b, &[], &[]).unwrap();
+        assert_eq!(browser.search_imported("kept", 10).unwrap().len(), 1);
+        assert_eq!(browser.search_imported("deleted", 10).unwrap().len(), 1);
+
+        browser
+            .import_pages(
+                standard_a,
+                &[page("https://kept.example/", "Kept page", 5)],
+                &[],
+            )
+            .unwrap();
+        let kept = browser.search_imported("kept", 10).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].visits, 5);
+        assert!(browser.search_imported("deleted", 10).unwrap().is_empty());
+
+        browser
+            .import_pages(
+                custom_b,
+                &[page("https://second.example/", "Second profile", 4)],
+                &[],
+            )
+            .unwrap();
+        browser
+            .import_pages(
+                custom_c,
+                &[page("https://third.example/", "Third profile", 3)],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(browser.search_imported("kept", 10).unwrap().len(), 1);
+        assert_eq!(browser.search_imported("second", 10).unwrap().len(), 1);
+        assert_eq!(browser.search_imported("third", 10).unwrap().len(), 1);
+
+        browser
+            .import_pages(
+                custom_b,
+                &[page("https://second-updated.example/", "Second updated", 6)],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(browser.search_imported("kept", 10).unwrap().len(), 1);
+        assert_eq!(browser.search_imported("third", 10).unwrap().len(), 1);
+        let second_rows = browser.search_imported("second", 10).unwrap();
+        assert_eq!(second_rows.len(), 1);
+        assert_eq!(
+            second_rows[0].url.as_str(),
+            "https://second-updated.example/"
         );
     }
 

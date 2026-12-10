@@ -35,6 +35,10 @@ internal enum class VaultAuthAction(
         title = "Verify your identity",
         subtitle = "Unlock to change this login's site",
     ),
+    ImportCsv(
+        title = "Verify your identity",
+        subtitle = "Unlock to import saved passwords",
+    ),
 }
 
 internal sealed interface VaultAuthOutcome {
@@ -122,7 +126,7 @@ internal fun vaultAuthNotice(outcome: VaultAuthOutcome): String? = when (outcome
     VaultAuthOutcome.Cancelled,
     -> null
     VaultAuthOutcome.NoDeviceSecurity ->
-        "Set up a screen lock in Android Settings to view, copy, or export passwords."
+        "Set up a screen lock in Android Settings to view, copy, import, or export passwords."
     is VaultAuthOutcome.Error ->
         outcome.message.ifBlank { "Authentication failed." }
 }
