@@ -9,7 +9,7 @@
 :root {
   --bg: #ffffff; --chrome: #fbfbfa; --border: #ebebea; --text: #37352f; --muted: #6b6a67;
   --faint: #b3b2ad; --hover: rgba(55, 53, 47, .06); --tile: #ffffff; --tile-border: #e3e3e0;
-  --line: #d2d2ce; --memory: #8a8985; --green: #2f9e5f; --green-soft: rgba(47, 158, 95, .13); --green-ink: #1f7a47;
+  --line: #d2d2ce; --memory: #8a8985; --green: #2f9e5f; --green-soft: rgba(47, 158, 95, .13); --green-ink: #1d7443;
   --scrim: rgba(15, 15, 15, .16); --shadow: rgba(15, 15, 15, .10); --danger: #c63d38;
   --playing: #6a4fd1; --playing-soft: rgba(106, 79, 209, .14);
   --header: 42px; --rest: 52px; --plate: #ffffff;

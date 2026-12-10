@@ -263,7 +263,130 @@ fn main() -> Result<()> {
         "Node context menu header must show the full page label"
     );
     key("Escape")?;
+    wait("Node context menu closed", || !visible(&ui, "#popover"))?;
     println!("PASS tree and node context menus show full headers and unified removal labels.");
+
+    assert_eq!(
+        chrome(
+            &ui,
+            "document.querySelectorAll('#session-sidebar [role=\"button\"], #session-top-row [role=\"button\"]').length"
+        )?,
+        json!(0),
+        "Session page rows must use native sibling <button> triggers, never [role=button] wrappers"
+    );
+    assert_eq!(
+        chrome(
+            &ui,
+            "document.querySelectorAll('#session-sidebar .session-sidebar-scroll [tabindex=\"0\"]').length"
+        )?,
+        json!(1),
+        "Left sidebar must expose exactly one roving tab stop at rest"
+    );
+    assert_eq!(
+        chrome(
+            &ui,
+            &format!(
+                "(() => {{ const exp = document.querySelector('#session-sidebar [data-session-tree=\"{tree_a_id}\"]'); const col = document.querySelector('#session-sidebar [data-session-tree=\"{tree_b_id}\"]'); const controls = exp?.getAttribute('aria-controls'); return exp?.getAttribute('aria-expanded') === 'true' && !!controls && !!document.getElementById(controls) && col?.getAttribute('aria-expanded') === 'false' && !col?.hasAttribute('aria-controls'); }})()"
+            ),
+        )?,
+        json!(true),
+        "Expanded tree header must set aria-controls to a live panel and collapsed header must omit it"
+    );
+
+    let a_child2 = open_child(
+        &ui,
+        a_root,
+        &format!("http://{address}/alpha-child-2"),
+        "Page alpha-child-2",
+    )?;
+    let a_child3 = open_child(
+        &ui,
+        a_root,
+        &format!("http://{address}/alpha-child-3"),
+        "Page alpha-child-3",
+    )?;
+    ui.pages.session(SessionVerb::Pin(PageInTree {
+        tree: tree_a,
+        page: a_child2,
+    }))?;
+    wait("Two pinned cards visible in 2-col grid", || {
+        chrome(
+            &ui,
+            "document.querySelectorAll('#session-sidebar .pinned-grid .grid-card .page-main').length === 2",
+        )
+        .is_ok_and(|v| v == true)
+    })?;
+
+    assert_eq!(
+        chrome(
+            &ui,
+            "(() => { const cards = [...document.querySelectorAll('#session-sidebar .pinned-grid .grid-card .page-main')]; cards[0].focus(); const actionsEnabled = [...cards[0].closest('.grid-card').querySelectorAll('.row-action')].every((b) => b.tabIndex === 0); const otherDisabled = [...cards[1].closest('.grid-card').querySelectorAll('.row-action')].every((b) => b.tabIndex === -1); const rects = [...cards[0].closest('.grid-card').querySelectorAll('.row-action')].map((b) => b.getBoundingClientRect()); const hitOk = rects.length === 2 && rects.every((r) => r.width >= 24 && r.height >= 24); cards[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })); const movedRight = document.activeElement === cards[1]; cards[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true })); const movedLeft = document.activeElement === cards[0]; cards[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); const movedDown = !!document.activeElement?.closest('.active-row'); document.activeElement?.blur(); const restStops = document.querySelectorAll('#session-sidebar .session-sidebar-scroll [tabindex=\"0\"]').length; return actionsEnabled && otherDisabled && hitOk && movedRight && movedLeft && movedDown && restStops === 1; })()"
+        )?,
+        json!(true),
+        "2-col pinned grid arrow navigation, sibling action reachability, 24x24px hit targets, and roving stop must hold"
+    );
+    println!("PASS Left sidebar sibling buttons, 2-col pinned grid arrows, 24px targets, and aria-controls.");
+
+    chrome(&ui, "intent('set-chrome-mode', {mode: 'top'})")?;
+    ui.window.resize(520, 800);
+    wait("Top mode overflow button visible at 520px", || {
+        visible(&ui, "#session-top-overflow")
+    })?;
+    assert_eq!(
+        chrome(
+            &ui,
+            "document.querySelectorAll('#session-top-row [role=\"button\"]').length === 0 && document.querySelectorAll('#session-top-row [tabindex=\"0\"]').length === 1"
+        )?,
+        json!(true),
+        "Top row must have zero [role=button] elements and one roving tab stop"
+    );
+    assert_eq!(
+        chrome(
+            &ui,
+            "document.getElementById('session-top-overflow')?.getAttribute('aria-expanded')"
+        )?,
+        json!("false")
+    );
+    click_chrome(&ui, "#session-top-overflow")?;
+    wait("Top overflow popover open with aria-expanded=true", || {
+        visible(&ui, "#popover .session-overflow-row .page-main")
+            && chrome(
+                &ui,
+                "document.getElementById('session-top-overflow')?.getAttribute('aria-expanded')",
+            )
+            .is_ok_and(|v| v == "true")
+    })?;
+    key("Escape")?;
+    wait(
+        "Top overflow popover closed with aria-expanded=false",
+        || {
+            !visible(&ui, "#popover")
+            && chrome(
+                &ui,
+                "document.getElementById('session-top-overflow')?.getAttribute('aria-expanded')",
+            )
+            .is_ok_and(|v| v == "false")
+        },
+    )?;
+    println!("PASS Top mode roving focus and #session-top-overflow aria-expanded.");
+
+    let _ = a_child3;
+    ui.window.resize(1200, 800);
+    wait("Top mode resized back to 1200px", || {
+        chrome(&ui, "window.innerWidth >= 1100").is_ok_and(|v| v == true)
+    })?;
+    chrome(&ui, "canopy.newTree()")?;
+    wait("Start surface visible", || visible(&ui, "#start"))?;
+    key("Escape")?;
+    wait(
+        "Escape from Start restores reading surface and page focus",
+        || {
+            !visible(&ui, "#start")
+                && ui.pages.selected_page().native.has_focus()
+                && chrome(&ui, "document.activeElement === document.body").is_ok_and(|v| v == true)
+        },
+    )?;
+    println!("PASS Escape from Start returns focus cleanly to the page.");
 
     ui.window.close();
     Ok(())

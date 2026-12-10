@@ -225,6 +225,8 @@ function syncLayer() {
     input = { kind: 'floating', rects, paintBottom };
   }
   const focus = document.activeElement?.closest('#session-sidebar, #tree-column') ? 'column' : 'other';
+  const sessionOverflow = $('session-top-overflow');
+  if (sessionOverflow) sessionOverflow.setAttribute('aria-expanded', String(S.popover?.kind === 'session-overflow'));
   const report = JSON.stringify({ t: 'layer', layoutId: S.layout.id, input, escape, focus, previewGeometry: preview?.geometry?.serial });
   if (report !== lastLayerReport) {
     lastLayerReport = report;
@@ -464,6 +466,7 @@ const sessionUi = CanopySession.mount($('session-sidebar'), $('session-top-row')
     if (S.popover?.kind === 'session-overflow') closePopover();
     else openPopover('session-overflow', anchor, {});
   },
+  isOverflowOpen: () => S.popover?.kind === 'session-overflow',
   closePopover,
   newTree: () => window.canopy.newTree(),
   toggleForest: () => window.canopy.toggleForest(),
@@ -4156,10 +4159,19 @@ window.canopy = {
       case 'permissionPrompt': answerPermission('deny', false); break;
       case 'tabPreview': tabPreview.close(true); break;
       case 'start':
+        if (document.activeElement && document.activeElement !== document.body) {
+          document.activeElement.blur();
+        }
         // Leaving a new tree that is still loading gives it up.
-        if (S.frame?.newTree) intent('stop');
-        setSurface('reading');
-        post({ t: 'focus', target: 'page' });
+        if (S.frame?.newTree) {
+          S.veilFocus = true;
+          intent('stop');
+        }
+        if (S.surface === 'start') {
+          setSurface('reading');
+        } else if (!veiled() && !modalOpen()) {
+          post({ t: 'focus', target: 'page' });
+        }
         break;
     }
   },
@@ -4468,7 +4480,7 @@ let nativeDrag = null;
 
 function pageElement(target, selector) {
   if (S.overlay || S.popover || S.palette || S.reader || S.formReturn
-      || target.closest('button:not([data-strip-tab], [data-column-page]), input, textarea, [contenteditable]')) return null;
+      || target.closest('button:not([data-strip-tab], [data-column-page], .page-main), input, textarea, [contenteditable]')) return null;
   const el = target.closest(selector);
   return el?.getClientRects().length ? el : null;
 }
