@@ -1664,6 +1664,7 @@ function renderPopover() {
 }
 
 let searchEngineRevision = 0;
+let searchEngineSubmittedRevision = 0;
 
 function renderSearchEnginePopover(popover) {
   const current = S.frame?.searchEngine ?? {
@@ -1678,7 +1679,7 @@ function renderSearchEnginePopover(popover) {
     error: null,
     dirty: false,
     draftRevision: 0,
-    submittedRevision: null,
+    submittedRevision: 0,
   };
   if (!form.dirty && current.kind === 'custom') {
     form.template = current.template;
@@ -1713,6 +1714,7 @@ function renderSearchEnginePopover(popover) {
       form.dirty = false;
       form.draftRevision = ++searchEngineRevision;
       form.submittedRevision = form.draftRevision;
+      searchEngineSubmittedRevision = form.submittedRevision;
       intent('search-engine', {
         mode: 'preset',
         preset: button.dataset.searchPreset,
@@ -1726,6 +1728,7 @@ function renderSearchEnginePopover(popover) {
     form.dirty = true;
     form.draftRevision = ++searchEngineRevision;
     form.submittedRevision = form.draftRevision;
+    searchEngineSubmittedRevision = form.submittedRevision;
     intent('search-engine', {
       mode: 'custom',
       template: input.value,
@@ -3948,13 +3951,11 @@ window.canopy = {
   searchEngineResult(result) {
     const revision = typeof result?.revision === 'number' ? result.revision : 0;
     const form = S.searchEngineForm;
-    if (form?.submittedRevision != null && revision !== form.submittedRevision) {
+    const latestSubmitted = form?.submittedRevision || searchEngineSubmittedRevision;
+    if (latestSubmitted > 0 && revision !== latestSubmitted) {
       return;
     }
-    const editedSinceSubmit =
-      form != null
-      && form.submittedRevision != null
-      && form.draftRevision !== revision;
+    const editedSinceSubmit = form != null && form.draftRevision > revision;
     if (result?.ok) {
       if (result.engine && S.frame) {
         S.frame.searchEngine = result.engine;
@@ -3966,12 +3967,8 @@ window.canopy = {
           form.template = result.engine.template;
         }
       }
-      if (form) form.submittedRevision = null;
-    } else if (form) {
-      if (!editedSinceSubmit) {
-        form.error = result?.error || 'Could not save search engine.';
-      }
-      form.submittedRevision = null;
+    } else if (form && !editedSinceSubmit) {
+      form.error = result?.error || 'Could not save search engine.';
     }
     if (S.popover?.kind === 'search-engine') {
       refreshPopover();

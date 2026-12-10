@@ -182,33 +182,35 @@ impl SearchEngine {
 
 fn substitute_search_template(template: &str, trimmed_query: &str) -> String {
     let encoded = percent_encode_query(trimmed_query);
-    let is_dot_query = matches!(trimmed_query, "." | "..");
     let path_end = template.find(['?', '#']).unwrap_or(template.len());
+    let (before_query, query_and_fragment) = template.split_at(path_end);
     let mut out = String::with_capacity(template.len() + encoded.len());
-    let mut cursor = 0;
 
-    while let Some(rel) = template[cursor..].find("%s") {
-        let start = cursor + rel;
-        let end = start + 2;
-        out.push_str(&template[cursor..start]);
-        out.push_str(&encoded);
-        if is_dot_query && is_standalone_path_segment(template, start, end, path_end) {
-            out.push_str("%20");
+    for (index, segment) in before_query.split('/').enumerate() {
+        if index > 0 {
+            out.push('/');
         }
-        cursor = end;
+        if segment.contains("%s") {
+            let expanded = segment.replace("%s", &encoded);
+            out.push_str(&expanded);
+            if is_dot_segment(&expanded) {
+                out.push_str("%20");
+            }
+        } else {
+            out.push_str(segment);
+        }
     }
-    out.push_str(&template[cursor..]);
+    out.push_str(&query_and_fragment.replace("%s", &encoded));
     out
 }
 
-fn is_standalone_path_segment(template: &str, start: usize, end: usize, path_end: usize) -> bool {
-    if end > path_end {
-        return false;
-    }
-    let bytes = template.as_bytes();
-    let preceded_by_slash = start > 0 && bytes[start - 1] == b'/';
-    let followed_by_boundary = end == template.len() || matches!(bytes[end], b'/' | b'?' | b'#');
-    preceded_by_slash && followed_by_boundary
+fn is_dot_segment(segment: &str) -> bool {
+    segment.eq_ignore_ascii_case(".")
+        || segment.eq_ignore_ascii_case("..")
+        || segment.eq_ignore_ascii_case("%2e")
+        || segment.eq_ignore_ascii_case("%2e%2e")
+        || segment.eq_ignore_ascii_case(".%2e")
+        || segment.eq_ignore_ascii_case("%2e.")
 }
 
 fn percent_encode_query(input: &str) -> String {
@@ -571,6 +573,16 @@ mod tests {
             prefixed_engine.search_url("..").as_str(),
             "https://example.org/find-%2E%2E"
         );
+
+        let dot_prefixed_segment =
+            CustomSearchTemplate::parse("https://example.org/search/.%s").unwrap();
+        let dot_prefixed_engine = SearchEngine::Custom(dot_prefixed_segment);
+        let dot_prefixed_url = dot_prefixed_engine.search_url(".");
+        assert_eq!(
+            dot_prefixed_url.as_str(),
+            "https://example.org/search/.%2E%20"
+        );
+        assert!(dot_prefixed_url.path().starts_with("/search/"));
 
         let mixed_template = CustomSearchTemplate::parse("https://example.org/s/%s?q=%s").unwrap();
         let mixed_engine = SearchEngine::Custom(mixed_template);
