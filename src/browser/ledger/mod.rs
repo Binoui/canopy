@@ -187,13 +187,10 @@ pub(crate) const MAX_AHEAD_MS: i64 = 24 * 60 * 60 * 1000;
 #[allow(dead_code)]
 pub(crate) const BATCH_CAP: usize = 2000;
 
-#[allow(dead_code)]
 pub(crate) const BATCH_MAX_BYTES: usize = 1024 * 1024;
 
-#[allow(dead_code)]
 pub(crate) const MAX_SYNC_CAPTURE_BYTES: usize = 32 * 1024;
 
-#[allow(dead_code)]
 pub(crate) const MAX_SYNC_CAPTURES_TOTAL_BYTES: usize = 2 * 1024 * 1024;
 
 #[allow(dead_code)]

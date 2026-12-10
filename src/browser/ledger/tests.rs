@@ -2932,6 +2932,131 @@ fn migration_21_backfills_bookmark_order_and_seeds_capped_captures() {
 }
 
 #[test]
+fn enrolled_v20_upgrade_preserves_manual_bookmark_order_across_remerge_and_converges_after_reorder()
+{
+    use super::exchange::{assert_converged, full_exchange, Sim};
+    use crate::browser::{AddBookmarkResult, BookmarkDraft, BookmarkSelection, BookmarkSlot};
+
+    let sim = Sim::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("enrolled-v20.sqlite3");
+
+    let mut dev = sim.open_file("upgraded", path.clone());
+    dev.enroll();
+
+    let add = |d: &mut super::exchange::Device, raw: &str, title: &str| {
+        let AddBookmarkResult::Added(bm) =
+            d.b.add_bookmark(BookmarkDraft::from_input(raw, title, Some("Docs")).unwrap())
+                .unwrap()
+        else {
+            panic!("expected Added");
+        };
+        bm
+    };
+
+    let a = add(&mut dev, "https://a.test/", "A");
+    sim.advance(10);
+    let _b = add(&mut dev, "https://b.test/", "B");
+    sim.advance(10);
+    let c = add(&mut dev, "https://c.test/", "C");
+    sim.advance(10);
+
+    dev.b
+        .place_bookmarks(&BookmarkSelection::One(c.id), &BookmarkSlot::Before(a.id))
+        .unwrap();
+
+    let urls = |d: &super::exchange::Device| -> Vec<String> {
+        d.b.bookmarks()
+            .unwrap()
+            .into_iter()
+            .filter(|bm| bm.folder.as_deref() == Some("Docs"))
+            .map(|bm| bm.url.into())
+            .collect()
+    };
+    assert_eq!(
+        urls(&dev),
+        vec!["https://c.test/", "https://a.test/", "https://b.test/"]
+    );
+
+    crate::browser::places::legacy_20(&dev.b.connection);
+    drop(dev);
+
+    let mut upgraded = sim.open_file("upgraded", path);
+    assert_eq!(
+        urls(&upgraded),
+        vec!["https://c.test/", "https://a.test/", "https://b.test/"]
+    );
+
+    upgraded.b.ledger_remerge(&[]).unwrap();
+    assert_eq!(
+        urls(&upgraded),
+        vec!["https://c.test/", "https://a.test/", "https://b.test/"],
+        "first remerge after enrolled v20 upgrade must preserve manual bookmark order"
+    );
+    upgraded.b.ledger_remerge(&[]).unwrap();
+    assert_eq!(
+        urls(&upgraded),
+        vec!["https://c.test/", "https://a.test/", "https://b.test/"],
+        "repeated remerge must remain idempotent"
+    );
+    upgraded.check();
+
+    let mut peer = sim.device("peer", 0);
+    sim.advance(10);
+    add(&mut peer, "https://d.test/", "D");
+    peer.push();
+    upgraded.pull();
+    assert_eq!(
+        urls(&upgraded),
+        vec![
+            "https://c.test/",
+            "https://a.test/",
+            "https://b.test/",
+            "https://d.test/",
+        ],
+        "incoming keyed bookmark must land after preserved local unkeyed order"
+    );
+    upgraded.check();
+
+    sim.advance(10);
+    let bms: Vec<_> = upgraded
+        .b
+        .bookmarks()
+        .unwrap()
+        .into_iter()
+        .filter(|bm| bm.folder.as_deref() == Some("Docs"))
+        .collect();
+    upgraded
+        .b
+        .place_bookmarks(
+            &BookmarkSelection::One(bms[2].id),
+            &BookmarkSlot::Before(bms[0].id),
+        )
+        .unwrap();
+    assert_eq!(
+        urls(&upgraded),
+        vec![
+            "https://b.test/",
+            "https://c.test/",
+            "https://a.test/",
+            "https://d.test/",
+        ]
+    );
+
+    full_exchange(&mut [&mut upgraded, &mut peer]);
+    assert_converged(&[&upgraded, &peer]);
+    assert_eq!(
+        urls(&peer),
+        vec![
+            "https://b.test/",
+            "https://c.test/",
+            "https://a.test/",
+            "https://d.test/",
+        ]
+    );
+}
+
+#[test]
 fn reading_memory_capture_sync_converges_and_indexes_fts_across_devices() {
     use super::exchange::{assert_converged, full_exchange, pair};
     use crate::browser::{CaptureKind, CapturePayload};

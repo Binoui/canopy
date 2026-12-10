@@ -1049,7 +1049,6 @@ fn write_captures(tx: &Transaction<'_>, st: &Structure, snap: &LedgerSnapshot) -
     Ok(changed)
 }
 
-/// Bookmarks by URL, ordered deterministically per folder by `(order_key, added_at, url)`.
 fn write_bookmarks(tx: &Transaction<'_>, snap: &LedgerSnapshot) -> Result<bool> {
     struct HaveBookmark {
         title: String,
@@ -1057,6 +1056,23 @@ fn write_bookmarks(tx: &Transaction<'_>, snap: &LedgerSnapshot) -> Result<bool> 
         order_key: String,
         added_at: i64,
         position: i64,
+    }
+    #[derive(Eq, Ord, PartialEq, PartialOrd)]
+    enum BookmarkOrder<'a> {
+        ExistingUnkeyed {
+            position: i64,
+            added_at: i64,
+            url: &'a str,
+        },
+        NewUnkeyed {
+            added_at: i64,
+            url: &'a str,
+        },
+        Keyed {
+            key: &'a str,
+            added_at: i64,
+            url: &'a str,
+        },
     }
     let mut have: HashMap<String, HaveBookmark> = HashMap::new();
     let mut max_pos = 0i64;
@@ -1093,13 +1109,26 @@ fn write_bookmarks(tx: &Transaction<'_>, snap: &LedgerSnapshot) -> Result<bool> 
         }
     }
     let mut ordered: Vec<(&str, &BookmarkValue)> = want.into_iter().collect();
-    ordered.sort_by(|(ua, a), (ub, b)| {
-        (&a.folder, a.key.as_str(), a.added_at, *ua).cmp(&(
-            &b.folder,
-            b.key.as_str(),
-            b.added_at,
-            *ub,
-        ))
+    ordered.sort_by_cached_key(|&(url, bm)| {
+        let rank = if !bm.key.is_empty() {
+            BookmarkOrder::Keyed {
+                key: bm.key.as_str(),
+                added_at: bm.added_at,
+                url,
+            }
+        } else if let Some(cur) = have.get(url).filter(|cur| cur.folder == bm.folder) {
+            BookmarkOrder::ExistingUnkeyed {
+                position: cur.position,
+                added_at: bm.added_at,
+                url,
+            }
+        } else {
+            BookmarkOrder::NewUnkeyed {
+                added_at: bm.added_at,
+                url,
+            }
+        };
+        (&bm.folder, rank)
     });
 
     let mut folder_pos: HashMap<Option<&str>, i64> = HashMap::new();
