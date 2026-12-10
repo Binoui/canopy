@@ -448,6 +448,37 @@ internal class WebViewHost(
                 return super.dispatchTouchEvent(event)
             }
 
+            override fun overScrollBy(
+                deltaX: Int,
+                deltaY: Int,
+                scrollX: Int,
+                scrollY: Int,
+                scrollRangeX: Int,
+                scrollRangeY: Int,
+                maxOverScrollX: Int,
+                maxOverScrollY: Int,
+                isTouchEvent: Boolean,
+            ): Boolean {
+                if (key == visible) {
+                    (container as? PullToRefreshFrameLayout)?.onWebViewOverscroll(
+                        deltaX = deltaX,
+                        deltaY = deltaY,
+                        scrollY = scrollY,
+                    )
+                }
+                return super.overScrollBy(
+                    deltaX,
+                    deltaY,
+                    scrollX,
+                    scrollY,
+                    scrollRangeX,
+                    scrollRangeY,
+                    maxOverScrollX,
+                    maxOverScrollY,
+                    isTouchEvent,
+                )
+            }
+
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 if (event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN &&
                     event.repeatCount == 0
@@ -807,6 +838,7 @@ internal class WebViewHost(
                 return when (decide(url, request.isForMainFrame)) {
                     Decision.PROCEED -> {
                         if (request.isForMainFrame) {
+                            blocking.mainFrameRequest(url)
                             if (key == visible && !request.isRedirect) capture()
                             if (!listening) observe(Observation.Requested(url, request.isRedirect))
                         }
@@ -901,33 +933,45 @@ internal class WebViewHost(
 
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
                 val url = error.url.orEmpty()
-                if (!slot.alive || !isLocalOrPrivateUrl(url)) {
+                if (!slot.alive) {
                     handler.cancel()
-                    if (!slot.alive) return
-                    advanceNavEpoch()
-                    blocking.pageEnded()
-                    updateProgress(100)
-                    observe(Observation.Failed(url, EngineFailure.Certificate(error.primaryError)))
                     return
                 }
-                val host = extractHostFromUrl(url).orEmpty()
-                dialogs.showLocalSslWarning(
-                    owner = DialogOwner.Page(key),
-                    origin = formatPopupOrigin(url),
-                    url = url,
-                    host = host,
-                    primaryError = error.primaryError,
-                    proceed = { handler.proceed() },
-                    cancel = { reportFailure ->
+                val mainFrameUrl = blocking.effectiveTopUrl() ?: startedUrl ?: committedUrl ?: view.url
+                when (classifySslError(url, mainFrameUrl)) {
+                    SslErrorAction.SILENT_CANCEL -> {
                         handler.cancel()
-                        if (reportFailure && slot.alive) {
-                            advanceNavEpoch()
-                            blocking.pageEnded()
-                            updateProgress(100)
-                            observe(Observation.Failed(url, EngineFailure.Certificate(error.primaryError)))
-                        }
-                    },
-                )
+                        return
+                    }
+                    SslErrorAction.FAIL_PAGE -> {
+                        handler.cancel()
+                        advanceNavEpoch()
+                        blocking.pageEnded()
+                        updateProgress(100)
+                        observe(Observation.Failed(url, EngineFailure.Certificate(error.primaryError)))
+                        return
+                    }
+                    SslErrorAction.PROMPT_LOCAL_BYPASS -> {
+                        val host = extractHostFromUrl(url).orEmpty()
+                        dialogs.showLocalSslWarning(
+                            owner = DialogOwner.Page(key),
+                            origin = formatPopupOrigin(url),
+                            url = url,
+                            host = host,
+                            primaryError = error.primaryError,
+                            proceed = { handler.proceed() },
+                            cancel = { reportFailure ->
+                                handler.cancel()
+                                if (reportFailure && slot.alive) {
+                                    advanceNavEpoch()
+                                    blocking.pageEnded()
+                                    updateProgress(100)
+                                    observe(Observation.Failed(url, EngineFailure.Certificate(error.primaryError)))
+                                }
+                            },
+                        )
+                    }
+                }
             }
 
             override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) {

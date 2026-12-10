@@ -4,6 +4,48 @@ import java.net.URI
 import java.net.URISyntaxException
 import java.util.Locale
 
+internal enum class SslErrorAction {
+    SILENT_CANCEL,
+    FAIL_PAGE,
+    PROMPT_LOCAL_BYPASS,
+}
+
+internal fun isSameHttpsOrigin(firstUrl: String?, secondUrl: String?): Boolean {
+    val first = parseHttpsOrigin(firstUrl) ?: return false
+    val second = parseHttpsOrigin(secondUrl) ?: return false
+    return first == second
+}
+
+internal fun classifySslError(errorUrl: String?, mainFrameUrl: String?): SslErrorAction {
+    if (!isSameHttpsOrigin(errorUrl, mainFrameUrl)) {
+        return SslErrorAction.SILENT_CANCEL
+    }
+    return if (isLocalOrPrivateUrl(errorUrl)) {
+        SslErrorAction.PROMPT_LOCAL_BYPASS
+    } else {
+        SslErrorAction.FAIL_PAGE
+    }
+}
+
+private data class HttpsOrigin(
+    val host: String,
+    val port: Int,
+)
+
+private fun parseHttpsOrigin(url: String?): HttpsOrigin? {
+    val raw = url?.trim()
+    if (raw.isNullOrEmpty()) return null
+    val uri = try {
+        URI(raw)
+    } catch (_: URISyntaxException) {
+        return null
+    }
+    if (!uri.scheme.equals("https", ignoreCase = true)) return null
+    val host = uri.host?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
+    val port = if (uri.port > 0) uri.port else 443
+    return HttpsOrigin(host, port)
+}
+
 internal fun extractHostFromUrl(url: String?): String? {
     val raw = url?.trim()
     if (raw.isNullOrEmpty()) return null

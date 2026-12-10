@@ -346,10 +346,15 @@ internal class PopupOverlay(
                 return decide(url, false) != Decision.PROCEED
             }
             if (!active.shown) {
-                return handleUnshownAddress(active, url)
+                val handled = handleUnshownAddress(active, url)
+                if (!handled) active.blocking.mainFrameRequest(url)
+                return handled
             }
             return when (decide(url, true)) {
-                Decision.PROCEED -> false
+                Decision.PROCEED -> {
+                    active.blocking.mainFrameRequest(url)
+                    false
+                }
                 Decision.OUTSIDE -> {
                     launchOutside(layer.context, url) { fallback ->
                         if (current === active) active.webView.loadUrl(fallback)
@@ -445,33 +450,45 @@ internal class PopupOverlay(
 
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
             val url = error.url.orEmpty()
-            if (current !== active || !isLocalOrPrivateUrl(url)) {
+            if (current !== active) {
                 handler.cancel()
-                if (current !== active) return
-                active.blocking.pageEnded()
-                active.progress = 100
-                active.failure = popupCertificateFailure(url, error.primaryError)
-                publishActive(active)
                 return
             }
-            val host = extractHostFromUrl(url).orEmpty()
-            dialogs.showLocalSslWarning(
-                owner = DialogOwner.Popup(active.id),
-                origin = formatPopupOrigin(url),
-                url = url,
-                host = host,
-                primaryError = error.primaryError,
-                proceed = { handler.proceed() },
-                cancel = { reportFailure ->
+            val mainFrameUrl = active.blocking.effectiveTopUrl() ?: active.committedUrl ?: view.url
+            when (classifySslError(url, mainFrameUrl)) {
+                SslErrorAction.SILENT_CANCEL -> {
                     handler.cancel()
-                    if (reportFailure && current === active) {
-                        active.blocking.pageEnded()
-                        active.progress = 100
-                        active.failure = popupCertificateFailure(url, error.primaryError)
-                        publishActive(active)
-                    }
-                },
-            )
+                    return
+                }
+                SslErrorAction.FAIL_PAGE -> {
+                    handler.cancel()
+                    active.blocking.pageEnded()
+                    active.progress = 100
+                    active.failure = popupCertificateFailure(url, error.primaryError)
+                    publishActive(active)
+                    return
+                }
+                SslErrorAction.PROMPT_LOCAL_BYPASS -> {
+                    val host = extractHostFromUrl(url).orEmpty()
+                    dialogs.showLocalSslWarning(
+                        owner = DialogOwner.Popup(active.id),
+                        origin = formatPopupOrigin(url),
+                        url = url,
+                        host = host,
+                        primaryError = error.primaryError,
+                        proceed = { handler.proceed() },
+                        cancel = { reportFailure ->
+                            handler.cancel()
+                            if (reportFailure && current === active) {
+                                active.blocking.pageEnded()
+                                active.progress = 100
+                                active.failure = popupCertificateFailure(url, error.primaryError)
+                                publishActive(active)
+                            }
+                        },
+                    )
+                }
+            }
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {

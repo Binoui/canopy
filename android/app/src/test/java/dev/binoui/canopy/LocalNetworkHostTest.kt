@@ -1,5 +1,6 @@
 package dev.binoui.canopy
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -70,5 +71,51 @@ class LocalNetworkHostTest {
         for (url in rejectedUrls) {
             assertFalse("Expected public/invalid URL to be rejected: $url", isLocalOrPrivateUrl(url))
         }
+    }
+
+    @Test
+    fun classifiesMainFrameVsSubresourceSslErrors() {
+        assertEquals(
+            SslErrorAction.PROMPT_LOCAL_BYPASS,
+            classifySslError("https://192.168.1.1:8443/login", "https://192.168.1.1:8443/"),
+        )
+        assertEquals(
+            SslErrorAction.PROMPT_LOCAL_BYPASS,
+            classifySslError("https://localhost/", "https://LOCALHOST:443/app#section"),
+        )
+        assertEquals(
+            SslErrorAction.PROMPT_LOCAL_BYPASS,
+            classifySslError("https://[::1]:8443/", "https://[::1]:8443/dashboard"),
+        )
+
+        assertEquals(
+            SslErrorAction.SILENT_CANCEL,
+            classifySslError("https://192.168.1.1/pixel.png", "https://example.com/"),
+        )
+        assertEquals(
+            SslErrorAction.SILENT_CANCEL,
+            classifySslError("https://192.168.1.2/api", "https://192.168.1.1/"),
+        )
+        assertEquals(
+            SslErrorAction.SILENT_CANCEL,
+            classifySslError("https://192.168.1.1:9443/api", "https://192.168.1.1:8443/"),
+        )
+        assertEquals(
+            SslErrorAction.SILENT_CANCEL,
+            classifySslError("https://192.168.1.1/secret.png", "http://192.168.1.1/"),
+        )
+        assertEquals(
+            SslErrorAction.SILENT_CANCEL,
+            classifySslError("https://expired.badssl.com/a.png", "https://example.com/"),
+        )
+        assertEquals(
+            SslErrorAction.SILENT_CANCEL,
+            classifySslError("https://192.168.1.1/", null),
+        )
+
+        assertEquals(
+            SslErrorAction.FAIL_PAGE,
+            classifySslError("https://expired.badssl.com/", "https://expired.badssl.com/"),
+        )
     }
 }

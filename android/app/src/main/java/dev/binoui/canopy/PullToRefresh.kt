@@ -16,32 +16,67 @@ internal class PullToRefreshGesture(
     private val triggerDistance: Float,
     private val maxPullDistance: Float = triggerDistance * 1.6f,
 ) {
-    private var tracking = false
-    private var pulling = false
+    private enum class Phase {
+        IDLE,
+        TRACKING,
+        PULLING,
+    }
+
+    private var phase = Phase.IDLE
+    private var intercepted = false
     private var startX = 0f
     private var startY = 0f
+    private var lastY = 0f
+    private var anchorY = 0f
+    private var overscrollOffset = 0f
     private var currentDistance = 0f
 
-    val isPulling: Boolean get() = pulling
+    val isPulling: Boolean get() = phase == Phase.PULLING
 
     fun onDown(x: Float, y: Float, canPull: Boolean) {
-        tracking = canPull
-        pulling = false
+        phase = if (canPull) Phase.TRACKING else Phase.IDLE
+        intercepted = false
         startX = x
         startY = y
+        lastY = y
+        anchorY = y
+        overscrollOffset = 0f
         currentDistance = 0f
     }
 
+    fun onTopOverscroll(
+        deltaX: Int,
+        deltaY: Int,
+        scrollY: Int,
+        canPull: Boolean,
+    ): Float? {
+        if (!canPull || scrollY != 0 || deltaY >= 0) return null
+        if (phase == Phase.IDLE) return null
+        if (phase == Phase.TRACKING) {
+            if (abs(deltaY) < abs(deltaX)) return null
+            phase = Phase.PULLING
+            intercepted = false
+            anchorY = lastY
+            overscrollOffset = (-deltaY).toFloat()
+        } else if (!intercepted) {
+            overscrollOffset += (-deltaY).toFloat()
+        } else {
+            return null
+        }
+        return updateProgress(overscrollOffset)
+    }
+
     fun onMove(x: Float, y: Float, pointerCount: Int, stillAtTop: Boolean): PullMoveResult {
-        if (!tracking) return PullMoveResult(intercepted = false, progress = 0f)
+        lastY = y
+        if (phase == Phase.IDLE) return PullMoveResult(intercepted = false, progress = 0f)
         if (pointerCount > 1 || !stillAtTop) {
             reset()
             return PullMoveResult(intercepted = false, progress = 0f)
         }
-        val dx = x - startX
-        val dy = y - startY
-        if (!pulling) {
-            if (dy < 0f) {
+        if (phase == Phase.TRACKING) {
+            val dx = x - startX
+            val dy = y - startY
+            if (dy < -touchSlop) {
                 reset()
                 return PullMoveResult(intercepted = false, progress = 0f)
             }
@@ -49,23 +84,16 @@ internal class PullToRefreshGesture(
                 reset()
                 return PullMoveResult(intercepted = false, progress = 0f)
             }
-            if (dy > touchSlop && dy > abs(dx) * 1.5f) {
-                pulling = true
-                startY = y
-                currentDistance = 0f
-                return PullMoveResult(intercepted = true, progress = 0f)
-            }
             return PullMoveResult(intercepted = false, progress = 0f)
         }
-        val raw = (y - startY).coerceAtLeast(0f)
-        val damped = (raw * 0.5f).coerceAtMost(maxPullDistance)
-        currentDistance = damped
-        val progress = (damped / triggerDistance).coerceIn(0f, 1.5f)
+        intercepted = true
+        val raw = (overscrollOffset + (y - anchorY)).coerceAtLeast(0f)
+        val progress = updateProgress(raw)
         return PullMoveResult(intercepted = true, progress = progress)
     }
 
     fun onUp(): Boolean {
-        val triggered = pulling && currentDistance >= triggerDistance
+        val triggered = phase == Phase.PULLING && currentDistance >= triggerDistance
         reset()
         return triggered
     }
@@ -74,9 +102,16 @@ internal class PullToRefreshGesture(
         reset()
     }
 
+    private fun updateProgress(rawDistance: Float): Float {
+        val damped = (rawDistance * 0.5f).coerceAtMost(maxPullDistance)
+        currentDistance = damped
+        return (damped / triggerDistance).coerceIn(0f, 1.5f)
+    }
+
     private fun reset() {
-        tracking = false
-        pulling = false
+        phase = Phase.IDLE
+        intercepted = false
+        overscrollOffset = 0f
         currentDistance = 0f
     }
 }
@@ -93,6 +128,11 @@ internal class PullToRefreshFrameLayout(context: Context) : FrameLayout(context)
     var onPullProgress: (Float) -> Unit = {}
     var onRefresh: () -> Unit = {}
 
+    fun onWebViewOverscroll(deltaX: Int, deltaY: Int, scrollY: Int) {
+        val progress = gesture.onTopOverscroll(deltaX, deltaY, scrollY, canStartPull()) ?: return
+        onPullProgress(progress)
+    }
+
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -105,14 +145,23 @@ internal class PullToRefreshFrameLayout(context: Context) : FrameLayout(context)
                 return false
             }
             MotionEvent.ACTION_MOVE -> {
+                val wasPulling = gesture.isPulling
                 val result = gesture.onMove(ev.x, ev.y, ev.pointerCount, canStartPull())
                 if (result.intercepted) {
                     onPullProgress(result.progress)
                     return true
                 }
+                if (wasPulling) onPullProgress(0f)
                 return false
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP -> {
+                val wasPulling = gesture.isPulling
+                val triggered = gesture.onUp()
+                if (wasPulling) onPullProgress(0f)
+                if (triggered) onRefresh()
+                return false
+            }
+            MotionEvent.ACTION_CANCEL -> {
                 if (gesture.isPulling) onPullProgress(0f)
                 gesture.onCancel()
                 return false
