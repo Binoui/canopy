@@ -201,10 +201,18 @@ pub enum CaptureKind {
 }
 
 impl CaptureKind {
-    fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Page => "page",
             Self::Selection => "selection",
+        }
+    }
+
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "page" => Ok(Self::Page),
+            "selection" => Ok(Self::Selection),
+            other => bail!("Unknown capture kind: {other}"),
         }
     }
 }
@@ -388,7 +396,7 @@ impl Browser {
              INSERT OR IGNORE INTO session(singleton, current_id) VALUES(1, NULL);",
         )?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 20 {
+        if version > 21 {
             bail!("This database comes from a newer version of Canopy.");
         }
         if version == 0 {
@@ -626,6 +634,11 @@ impl Browser {
         if version < 20 {
             let tx = connection.transaction()?;
             places::migrate_20(&tx)?;
+            tx.commit()?;
+        }
+        if version < 21 {
+            let tx = connection.transaction()?;
+            places::migrate_21(&tx)?;
             tx.commit()?;
         }
         Ok(Self {
@@ -1719,8 +1732,10 @@ impl Browser {
                 }
             }
         }
+        let tx = self.connection.transaction()?;
+        let captured_at = now_ms()?;
         let source = visit.source.as_ref();
-        self.connection.execute(
+        tx.execute(
             "INSERT INTO captures(visit_id,document_url,citation_url,title,body,captured_at,kind,
                 source_page_url,source_citation_url,source_link_text,source_excerpt)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
@@ -1730,7 +1745,7 @@ impl Browser {
                 payload.citation_url.as_ref().map(Url::as_str),
                 payload.title,
                 payload.text,
-                now_ms()?,
+                captured_at,
                 payload.kind.as_str(),
                 source.map(|s| s.page_url.as_str()),
                 source.and_then(|s| s.citation_url.as_ref().map(Url::as_str)),
@@ -1738,7 +1753,10 @@ impl Browser {
                 source.map(|s| s.excerpt.as_str())
             ],
         )?;
-        Ok(Some(self.connection.last_insert_rowid()))
+        let id = tx.last_insert_rowid();
+        ledger::prune_captures_in_tx(&tx, captured_at)?;
+        tx.commit()?;
+        Ok(Some(id))
     }
 
     pub(crate) fn capture_optional(&self, id: i64) -> Result<Option<Capture>> {
@@ -3233,7 +3251,7 @@ mod tests {
             b.connection
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            20
+            21
         );
     }
 
@@ -4811,7 +4829,7 @@ mod tests {
             browser
                 .connection
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-            20
+            21
         );
         browser.set_later(root, true)?;
         assert_eq!(
@@ -5125,7 +5143,7 @@ mod tests {
         assert_eq!(fts_ids(&db)?, stored);
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-            20
+            21
         );
         Ok(())
     }

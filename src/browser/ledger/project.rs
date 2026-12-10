@@ -12,8 +12,9 @@ use url::Url;
 use super::columns::{Class, COLUMNS};
 use super::merge::{self, PageGraph, Structure};
 use super::{
-    places, Arrival, ArrivalKind, BookmarkValue, DeviceId, DeviceMeta, Entity, EventUid, Field,
-    LibraryValue, Origin, ParentValue, SeatMark, Stamp, TreeId, Value, VisitId,
+    places, Arrival, ArrivalKind, BookmarkValue, CaptureUid, CaptureValue, DeviceId, DeviceMeta,
+    Entity, EventUid, Field, LibraryValue, Origin, ParentValue, SeatMark, Stamp, SyncCapture,
+    TreeId, Value, VisitId,
 };
 
 /// Every winning row of `sync_ledger`, parsed: the structure's input plus the page columns the
@@ -30,6 +31,7 @@ pub(crate) struct LedgerSnapshot {
     pub settled: HashMap<VisitId, Option<i64>>,
     pub origins: HashMap<VisitId, Origin>,
     pub arrivals: HashMap<EventUid, (Arrival, Stamp)>,
+    pub captures: HashMap<CaptureUid, CaptureValue>,
     pub bookmarks: HashMap<Url, BookmarkValue>,
     pub declined: HashSet<String>,
     pub devices: HashMap<DeviceId, DeviceMeta>,
@@ -135,6 +137,9 @@ pub(crate) fn load_snapshot(conn: &Connection) -> Result<LedgerSnapshot> {
             (Entity::Event(uid), Field::Arrival, Value::Arrival(arr)) => {
                 snap.arrivals.insert(uid, (arr, stamp));
             }
+            (Entity::Capture(uid), Field::Capture, Value::Capture(cap)) => {
+                snap.captures.insert(uid, cap);
+            }
             (Entity::Bookmark(u), Field::Bookmark, Value::Bookmark(Some(b))) => {
                 snap.bookmarks.insert(u, b);
             }
@@ -239,6 +244,7 @@ pub(crate) fn project(
     let removed = remove_visits(tx, &before, &st)?;
     changed |= !removed.is_empty();
     changed |= write_origins(tx, &st, &snap)?;
+    changed |= write_captures(tx, &st, &snap)?;
     changed |= write_bookmarks(tx, &snap)?;
     changed |= write_declined(tx, &snap)?;
     write_devices(tx, &snap)?;
@@ -994,15 +1000,83 @@ fn write_origins(tx: &Transaction<'_>, st: &Structure, snap: &LedgerSnapshot) ->
     Ok(changed)
 }
 
-/// Bookmarks by URL. A bookmark new here or moved to another folder goes to that folder's end;
-/// the shared order key comes later (delivery.md, PR 11).
+fn write_captures(tx: &Transaction<'_>, st: &Structure, snap: &LedgerSnapshot) -> Result<bool> {
+    let have: HashSet<String> = {
+        let mut stmt = tx.prepare("SELECT uid FROM captures")?;
+        let out = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        out
+    };
+    let mut want: Vec<(&str, &SyncCapture)> = snap
+        .captures
+        .iter()
+        .filter_map(|(uid, val)| match val {
+            CaptureValue::Live(cap) if st.materialized.contains(&cap.visit) => {
+                Some((uid.0.as_str(), cap.as_ref()))
+            }
+            _ => None,
+        })
+        .collect();
+    want.sort_by(|(ua, a), (ub, b)| (a.captured_at, *ua).cmp(&(b.captured_at, *ub)));
+    let mut insert = tx.prepare(
+        "INSERT INTO captures(uid, visit_id, document_url, citation_url, title, body, captured_at,
+                              kind, source_page_url, source_citation_url, source_link_text,
+                              source_excerpt)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+    )?;
+    let mut changed = false;
+    for (uid, cap) in want {
+        if have.contains(uid) {
+            continue;
+        }
+        insert.execute(params![
+            uid,
+            cap.visit.to_string(),
+            cap.document_url,
+            cap.citation_url,
+            cap.title,
+            cap.body,
+            cap.captured_at,
+            cap.kind.as_str(),
+            cap.source_page_url,
+            cap.source_citation_url,
+            cap.source_link_text,
+            cap.source_excerpt,
+        ])?;
+        changed = true;
+    }
+    Ok(changed)
+}
+
+/// Bookmarks by URL, ordered deterministically per folder by `(order_key, added_at, url)`.
 fn write_bookmarks(tx: &Transaction<'_>, snap: &LedgerSnapshot) -> Result<bool> {
-    let mut have: HashMap<String, (String, Option<String>, i64)> = HashMap::new();
+    struct HaveBookmark {
+        title: String,
+        folder: Option<String>,
+        order_key: String,
+        added_at: i64,
+        position: i64,
+    }
+    let mut have: HashMap<String, HaveBookmark> = HashMap::new();
+    let mut max_pos = 0i64;
     {
-        let mut stmt = tx.prepare("SELECT url, title, folder, added_at FROM bookmarks")?;
+        let mut stmt =
+            tx.prepare("SELECT url, title, folder, order_key, added_at, position FROM bookmarks")?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
-            have.insert(row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?));
+            let position: i64 = row.get(5)?;
+            max_pos = max_pos.max(position);
+            have.insert(
+                row.get(0)?,
+                HaveBookmark {
+                    title: row.get(1)?,
+                    folder: row.get(2)?,
+                    order_key: row.get(3)?,
+                    added_at: row.get(4)?,
+                    position,
+                },
+            );
         }
     }
     let want: HashMap<&str, &BookmarkValue> = snap
@@ -1020,39 +1094,81 @@ fn write_bookmarks(tx: &Transaction<'_>, snap: &LedgerSnapshot) -> Result<bool> 
     }
     let mut ordered: Vec<(&str, &BookmarkValue)> = want.into_iter().collect();
     ordered.sort_by(|(ua, a), (ub, b)| {
-        (&a.folder, a.added_at, *ua).cmp(&(&b.folder, b.added_at, *ub))
+        (&a.folder, a.key.as_str(), a.added_at, *ua).cmp(&(
+            &b.folder,
+            b.key.as_str(),
+            b.added_at,
+            *ub,
+        ))
     });
+
+    let mut folder_pos: HashMap<Option<&str>, i64> = HashMap::new();
+    let mut to_update: Vec<(&str, &BookmarkValue, i64, bool)> = Vec::new();
+    let mut to_insert: Vec<(&str, &BookmarkValue, i64)> = Vec::new();
     for (url, bm) in ordered {
+        let next_pos = folder_pos.entry(bm.folder.as_deref()).or_insert(0);
+        let target_pos = *next_pos;
+        *next_pos += 1;
         match have.get(url) {
-            Some((title, folder, at))
-                if *title == bm.title && *folder == bm.folder && *at == bm.added_at => {}
-            Some((_, folder, _)) if *folder == bm.folder => {
-                tx.execute(
-                    "UPDATE bookmarks SET title = ?2, added_at = ?3 WHERE url = ?1",
-                    params![url, bm.title, bm.added_at],
-                )?;
-                changed = true;
-            }
-            Some(_) => {
-                tx.execute(
-                    "UPDATE bookmarks
-                     SET title = ?2, folder = ?3, added_at = ?4,
-                         position = (SELECT COALESCE(MAX(position) + 1, 0) FROM bookmarks
-                                     WHERE folder IS ?3)
-                     WHERE url = ?1",
-                    params![url, bm.title, bm.folder, bm.added_at],
-                )?;
-                changed = true;
+            Some(cur)
+                if cur.title == bm.title
+                    && cur.folder == bm.folder
+                    && cur.order_key == bm.key
+                    && cur.added_at == bm.added_at
+                    && cur.position == target_pos => {}
+            Some(cur) => {
+                let slot_changed = cur.folder != bm.folder || cur.position != target_pos;
+                to_update.push((url, bm, target_pos, slot_changed));
             }
             None => {
-                tx.execute(
-                    "INSERT INTO bookmarks(url, title, folder, position, added_at)
-                     SELECT ?1, ?2, ?3, COALESCE(MAX(position) + 1, 0), ?4
-                     FROM bookmarks WHERE folder IS ?3",
-                    params![url, bm.title, bm.folder, bm.added_at],
-                )?;
-                changed = true;
+                to_insert.push((url, bm, target_pos));
             }
+        }
+    }
+
+    if !to_update.is_empty() || !to_insert.is_empty() {
+        let base = max_pos
+            .max(have.len() as i64)
+            .max(snap.bookmarks.len() as i64)
+            + 1;
+        let mut shift = tx.prepare("UPDATE bookmarks SET position = ?2 WHERE url = ?1")?;
+        let mut offset = 0i64;
+        for &(url, _, _, slot_changed) in &to_update {
+            if slot_changed {
+                shift.execute(params![url, base + offset])?;
+                offset += 1;
+            }
+        }
+        let mut update = tx.prepare(
+            "UPDATE bookmarks
+             SET title = ?2, folder = ?3, order_key = ?4, added_at = ?5, position = ?6
+             WHERE url = ?1",
+        )?;
+        for (url, bm, target_pos, _) in to_update {
+            update.execute(params![
+                url,
+                bm.title,
+                bm.folder,
+                bm.key,
+                bm.added_at,
+                target_pos
+            ])?;
+            changed = true;
+        }
+        let mut insert = tx.prepare(
+            "INSERT INTO bookmarks(url, title, folder, position, order_key, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        for (url, bm, target_pos) in to_insert {
+            insert.execute(params![
+                url,
+                bm.title,
+                bm.folder,
+                target_pos,
+                bm.key,
+                bm.added_at
+            ])?;
+            changed = true;
         }
     }
     Ok(changed)

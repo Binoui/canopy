@@ -65,6 +65,8 @@ const OPS: &[(&str, u32)] = &[
     ("put_away", 2),
     ("undo_put_away", 1),
     ("bookmark", 2),
+    ("reorder_bookmark", 2),
+    ("capture", 2),
     ("decline", 1),
 ];
 
@@ -423,6 +425,17 @@ impl Case {
                     let mut rng = self.rng.clone();
                     self.devices[i].unbookmark_any(&mut rng);
                     self.rng = rng;
+                }
+            }
+            "reorder_bookmark" => {
+                let mut rng = self.rng.clone();
+                self.devices[i].reorder_bookmark_any(&mut rng);
+                self.rng = rng;
+            }
+            "capture" => {
+                if let Some(p) = self.opened(i) {
+                    let note = format!("note-{}", self.rng.below(16));
+                    self.devices[i].capture_page(p, &note);
                 }
             }
             "decline" => {
