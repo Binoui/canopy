@@ -142,6 +142,7 @@ fn main() -> Result<()> {
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),
+            search_engine: Default::default(),
             trees_help: true,
             theme: ThemeMode::Light,
             sync_devices: Default::default(),

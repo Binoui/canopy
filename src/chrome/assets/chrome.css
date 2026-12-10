@@ -288,7 +288,7 @@ body[data-find] #search-pill :is(span, kbd) { display: none; }
   border: 1px solid color-mix(in srgb, var(--danger) 30%, var(--border));
 }
 .sync-confirm .sync-actions { padding: 7px 0 0; }
-#popover.sync, #popover.clear-data { width: 320px; }
+#popover.sync, #popover.clear-data, #popover.search-engine { width: 320px; }
 #popover[data-kind="settings"] { padding: 4px 6px; }
 #popover[data-kind="settings"] .menu-row { padding: 2.5px 8px; line-height: 1.25; }
 #popover[data-kind="settings"] .menu-choice { padding-block: 1px; }

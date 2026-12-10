@@ -523,6 +523,7 @@ mod tests {
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),
+            search_engine: Default::default(),
             trees_help: true,
             theme: crate::browser::ThemeMode::Dark,
             declined: Default::default(),

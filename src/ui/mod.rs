@@ -49,6 +49,7 @@ pub struct Ui {
     canopy_layout: canopy_layout::Setting,
     chrome_mode: chrome_mode::Setting,
     agent_writes: agent::Switch,
+    search_engine: RefCell<crate::address::SearchEngineStore>,
     mail_popup: mail_popup::Setting,
     column: RefCell<WindowColumn>,
     window_state: RefCell<window_state::WindowStateTracker>,
@@ -200,6 +201,7 @@ impl Ui {
                 canopy_layout: canopy_layout::Setting::load(data_dir),
                 chrome_mode,
                 agent_writes: agent::Switch::load(data_dir),
+                search_engine: RefCell::new(crate::address::SearchEngineStore::load(data_dir)),
                 mail_popup: mail_popup::Setting::load(data_dir),
                 window,
                 pages,
@@ -711,6 +713,7 @@ impl Ui {
                 agent_writes: self.agent_writes.on(),
                 blocking: self.pages.blocking_view(),
                 permissions: self.pages.permission_entries(),
+                search_engine: self.search_engine.borrow().get().clone(),
                 trees_help: browser.trees_help()?,
                 theme: browser.theme_mode()?,
                 declined: browser.declined()?,
@@ -1323,6 +1326,17 @@ impl ChromeHost for Ui {
             }
             ChromeIntent::SetTheme(mode) => {
                 let result = self.pages.set_theme(mode);
+                self.schedule_refresh();
+                result
+            }
+            ChromeIntent::SetSearchEngine(engine) => {
+                let result = self.search_engine.borrow_mut().set(engine);
+                match &result {
+                    Ok(()) => self.chrome.search_engine_result(true, None),
+                    Err(error) => self
+                        .chrome
+                        .search_engine_result(false, Some(&error.to_string())),
+                }
                 self.schedule_refresh();
                 result
             }

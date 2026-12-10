@@ -263,6 +263,7 @@ pub(crate) fn frame(
             ThemeMode::Light => "light",
             ThemeMode::Dark => "dark",
         },
+        "searchEngine": search_engine_value(&frame.search_engine),
         "start": start,
     })
 }
@@ -682,7 +683,11 @@ pub(crate) fn delete_label(forest: &ForestProjection, id: VisitId) -> &'static s
 }
 
 /// The palette's rows, in order. `item` indexes the results Rust keeps for running.
-pub(crate) fn palette_rows(items: &[(Group, PaletteItem)], forest: &ForestProjection) -> Value {
+pub(crate) fn palette_rows(
+    items: &[(Group, PaletteItem)],
+    forest: &ForestProjection,
+    search_engine: &crate::address::SearchEngine,
+) -> Value {
     let rows: Vec<Value> = items
         .iter()
         .enumerate()
@@ -727,7 +732,7 @@ pub(crate) fn palette_rows(items: &[(Group, PaletteItem)], forest: &ForestProjec
                 PaletteItem::WebSearch { query, .. } => (
                     "search",
                     format!("Search the web for “{query}”"),
-                    "DuckDuckGo".to_owned(),
+                    search_engine.label(),
                     json!("search"),
                 ),
             };
@@ -832,6 +837,35 @@ pub(crate) fn ago(timestamp_ms: i64) -> String {
     }
 }
 
+fn search_engine_value(engine: &crate::address::SearchEngine) -> Value {
+    let presets: Vec<Value> = crate::address::SearchPreset::ALL
+        .into_iter()
+        .map(|preset| {
+            json!({
+                "id": preset.id(),
+                "label": preset.label(),
+                "template": preset.template(),
+            })
+        })
+        .collect();
+    match engine {
+        crate::address::SearchEngine::Preset(preset) => json!({
+            "kind": "preset",
+            "preset": preset.id(),
+            "template": preset.template(),
+            "label": preset.label(),
+            "presets": presets,
+        }),
+        crate::address::SearchEngine::Custom(custom) => json!({
+            "kind": "custom",
+            "preset": Value::Null,
+            "template": custom.as_str(),
+            "label": custom.host(),
+            "presets": presets,
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     fn strip_at(frame: &ChromeFrame, width: f64) -> Value {
@@ -868,6 +902,7 @@ mod tests {
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),
+            search_engine: Default::default(),
             trees_help: true,
             theme: ThemeMode::Dark,
             declined: Default::default(),
@@ -1109,6 +1144,7 @@ mod tests {
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),
+            search_engine: Default::default(),
             trees_help: true,
             theme: ThemeMode::Light,
             declined: Default::default(),
@@ -1170,6 +1206,7 @@ mod tests {
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),
+            search_engine: Default::default(),
             trees_help: true,
             theme: ThemeMode::Dark,
             declined: Default::default(),
@@ -1432,6 +1469,7 @@ mod tests {
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),
+            search_engine: Default::default(),
             trees_help: true,
             theme: ThemeMode::Dark,
             declined: Default::default(),
@@ -1476,6 +1514,7 @@ mod tests {
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),
+            search_engine: Default::default(),
             trees_help: true,
             theme: ThemeMode::Dark,
             declined: Default::default(),
@@ -1567,6 +1606,7 @@ mod tests {
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),
+            search_engine: Default::default(),
             trees_help: true,
             theme: ThemeMode::Dark,
             declined: Default::default(),
@@ -1681,6 +1721,7 @@ mod tests {
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),
+            search_engine: Default::default(),
             trees_help: true,
             theme: ThemeMode::Dark,
             declined: Default::default(),
@@ -1705,11 +1746,53 @@ mod tests {
         assert_eq!(value["strip"]["later"]["below"], json!([]));
         assert_eq!(value["strip"]["later"]["elsewhere"], json!([]));
         let scope = super::super::PaletteScope::NewTree;
-        assert!(
-            super::super::palette::results("", vec![], vec![], &[], &frame.forest, scope)
-                .0
-                .is_empty()
+        assert!(super::super::palette::results(
+            "",
+            vec![],
+            vec![],
+            &[],
+            &frame.forest,
+            scope,
+            &frame.search_engine,
+        )
+        .0
+        .is_empty());
+    }
+
+    #[test]
+    fn frame_and_palette_rows_reflect_configured_search_engine() {
+        let (forest, _) = chain();
+        let mut frame = frame_of(forest);
+        frame.search_engine = crate::address::SearchEngine::Custom(
+            crate::address::CustomSearchTemplate::parse("https://search.example.org/q?s=%s")
+                .unwrap(),
         );
+        let value = super::frame(
+            &frame,
+            &[],
+            crate::ui::standalone_layout(1240, 800),
+            Surfaces::default(),
+        );
+        assert_eq!(value["searchEngine"]["kind"], "custom");
+        assert_eq!(value["searchEngine"]["label"], "search.example.org");
+        assert_eq!(
+            value["searchEngine"]["template"],
+            "https://search.example.org/q?s=%s"
+        );
+        assert_eq!(
+            value["searchEngine"]["presets"].as_array().unwrap().len(),
+            5
+        );
+
+        let items = vec![(
+            Group::Web,
+            PaletteItem::WebSearch {
+                url: frame.search_engine.search_url("canopy"),
+                query: "canopy".to_owned(),
+            },
+        )];
+        let rows = super::palette_rows(&items, &frame.forest, &frame.search_engine);
+        assert_eq!(rows[0]["detail"], "search.example.org");
     }
 
     #[test]

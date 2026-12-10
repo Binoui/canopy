@@ -100,6 +100,7 @@ pub struct ChromeFrame {
     pub agent_writes: bool,
     pub blocking: crate::pages::BlockingView,
     pub permissions: Vec<crate::permissions::SitePermissions>,
+    pub search_engine: crate::address::SearchEngine,
     pub trees_help: bool,
     pub theme: ThemeMode,
     pub declined: std::collections::HashSet<crate::suggest::SuggestionKey>,
@@ -218,6 +219,7 @@ pub enum ChromeIntent {
     },
     Decline(crate::suggest::SuggestionKey),
     SetTheme(ThemeMode),
+    SetSearchEngine(crate::address::SearchEngine),
     SetCanopyLayout(CanopyLayout),
     ShowTreesHelp(bool),
     Shortcuts(crate::shortcuts::EditorIntent),
@@ -1158,6 +1160,11 @@ impl HtmlChrome {
         );
     }
 
+    pub fn search_engine_result(&self, ok: bool, error: Option<&str>) {
+        self.inner
+            .call("searchEngineResult", &[json!({ "ok": ok, "error": error })]);
+    }
+
     pub fn show_trees_help(&self) {
         self.inner.call("showTreesHelp", &[]);
     }
@@ -1717,6 +1724,14 @@ impl Inner {
                     }
                     return Ok(());
                 }
+                if message["kind"].as_str() == Some("search-engine") {
+                    if let Some(intent) = self.search_engine_intent(&message) {
+                        if let Some(host) = self.host() {
+                            host.dispatch(intent);
+                        }
+                    }
+                    return Ok(());
+                }
                 let intent = self.intent(&message);
                 if intent.is_none()
                     && matches!(message["kind"].as_str(), Some("open-mail" | "open-inbox"))
@@ -1750,12 +1765,11 @@ impl Inner {
                 let rows = {
                     let (items, first) = self.palette_items(query, scope);
                     let frame = self.frame.borrow();
-                    let forest = &frame
-                        .as_ref()
-                        .context("The chrome has no forest yet.")?
-                        .forest;
-                    let rows =
-                        json!({ "rows": view::palette_rows(&items, forest), "first": first });
+                    let frame = frame.as_ref().context("The chrome has no forest yet.")?;
+                    let rows = json!({
+                        "rows": view::palette_rows(&items, &frame.forest, &frame.search_engine),
+                        "first": first,
+                    });
                     *self.palette.borrow_mut() = Some((query.to_owned(), items, first));
                     rows
                 };
@@ -1853,6 +1867,7 @@ impl Inner {
             &frame.bookmarks,
             &frame.forest,
             scope,
+            &frame.search_engine,
         );
         if query.trim().is_empty() {
             let suggestions = if self.start.get() {
@@ -1905,6 +1920,20 @@ impl Inner {
             .iter()
             .find(|s| s.key() == key)
             .cloned()
+    }
+
+    fn search_engine_intent(&self, message: &Value) -> Option<ChromeIntent> {
+        match parse_search_engine_intent(message) {
+            SearchEngineIntentParse::Intent(engine) => Some(ChromeIntent::SetSearchEngine(engine)),
+            SearchEngineIntentParse::Error(error) => {
+                self.call(
+                    "searchEngineResult",
+                    &[json!({ "ok": false, "error": error })],
+                );
+                None
+            }
+            SearchEngineIntentParse::Ignore => None,
+        }
     }
 
     fn bookmark_intent(&self, message: &Value) -> Option<ChromeIntent> {
@@ -2660,6 +2689,35 @@ fn sync_status_value(status: &crate::sync::Status) -> Value {
     })
 }
 
+enum SearchEngineIntentParse {
+    Intent(crate::address::SearchEngine),
+    Error(String),
+    Ignore,
+}
+
+fn parse_search_engine_intent(message: &Value) -> SearchEngineIntentParse {
+    match message["mode"].as_str() {
+        Some("preset") => message["preset"]
+            .as_str()
+            .and_then(crate::address::SearchPreset::parse)
+            .map(crate::address::SearchEngine::Preset)
+            .map_or(
+                SearchEngineIntentParse::Ignore,
+                SearchEngineIntentParse::Intent,
+            ),
+        Some("custom") => match message["template"].as_str() {
+            Some(raw) => match crate::address::CustomSearchTemplate::parse(raw) {
+                Ok(custom) => {
+                    SearchEngineIntentParse::Intent(crate::address::SearchEngine::Custom(custom))
+                }
+                Err(error) => SearchEngineIntentParse::Error(error.to_string()),
+            },
+            None => SearchEngineIntentParse::Ignore,
+        },
+        _ => SearchEngineIntentParse::Ignore,
+    }
+}
+
 enum BookmarkIntentParse {
     Intent {
         action: Box<crate::browser::BookmarkAction>,
@@ -2904,6 +2962,41 @@ mod forest_asset_tests {
             SCRIPT.find("  forest(value").unwrap()
                 < SCRIPT.find("for (const kind of ['present'").unwrap()
         );
+    }
+
+    #[test]
+    fn search_engine_intent_validates_presets_and_custom_templates() {
+        let SearchEngineIntentParse::Intent(engine) = parse_search_engine_intent(&json!({
+            "mode": "preset",
+            "preset": "kagi",
+        })) else {
+            panic!("expected preset intent");
+        };
+        assert_eq!(
+            engine,
+            crate::address::SearchEngine::Preset(crate::address::SearchPreset::Kagi)
+        );
+
+        let SearchEngineIntentParse::Intent(custom) = parse_search_engine_intent(&json!({
+            "mode": "custom",
+            "template": "https://search.example.org/?q=%s",
+        })) else {
+            panic!("expected custom intent");
+        };
+        assert_eq!(custom.label(), "search.example.org");
+
+        let SearchEngineIntentParse::Error(err) = parse_search_engine_intent(&json!({
+            "mode": "custom",
+            "template": "http://insecure.example/?q=%s",
+        })) else {
+            panic!("expected validation error");
+        };
+        assert!(err.contains("https://"));
+
+        assert!(matches!(
+            parse_search_engine_intent(&json!({ "mode": "preset", "preset": "unknown" })),
+            SearchEngineIntentParse::Ignore
+        ));
     }
 
     #[test]

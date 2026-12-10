@@ -830,6 +830,7 @@ function closePopover(restoreFocus = true) {
   const { kind, anchor, title, parent } = S.popover;
   if (kind === 'sync') resetSyncPopoverState();
   if (kind === 'clear-data') S.clearData = null;
+  if (kind === 'search-engine') S.searchEngineForm = null;
   anchor.setAttribute('aria-expanded', 'false');
   S.popover = null;
   setTooltip(anchor, title);
@@ -1027,7 +1028,7 @@ function refreshPopover() {
     syncLayer();
     return;
   }
-  if (S.popover.kind === 'sync') {
+  if (['sync', 'search-engine'].includes(S.popover.kind)) {
     const active = document.activeElement;
     const activeId = active && popover.contains(active) ? active.id : null;
     const selStart = active && 'selectionStart' in active ? active.selectionStart : null;
@@ -1055,14 +1056,15 @@ function refreshPopover() {
 function renderPopover() {
   const popover = $('popover');
   const { kind, data } = S.popover;
-  if (['errors', 'settings', 'tree', 'permissions'].includes(kind) && popover.dataset.kind !== kind) popover.replaceChildren();
+  if (['errors', 'settings', 'tree', 'permissions', 'search-engine'].includes(kind) && popover.dataset.kind !== kind) popover.replaceChildren();
   popover.dataset.kind = kind;
   popover.setAttribute('role', ['node', 'tree', 'bookmark', 'move-tree', 'session-overflow'].includes(kind) ? 'menu' : 'dialog');
-  popover.setAttribute('aria-label', kind === 'node' ? 'Page actions' : kind === 'tree' ? 'Tree actions' : kind === 'memory' ? 'Saved text' : kind === 'errors' ? 'Recent errors' : kind === 'permissions' ? 'Site permissions' : kind === 'session-overflow' ? 'More pages' : kind.replaceAll('-', ' '));
+  popover.setAttribute('aria-label', kind === 'node' ? 'Page actions' : kind === 'tree' ? 'Tree actions' : kind === 'memory' ? 'Saved text' : kind === 'errors' ? 'Recent errors' : kind === 'permissions' ? 'Site permissions' : kind === 'session-overflow' ? 'More pages' : kind === 'search-engine' ? 'Search engine' : kind.replaceAll('-', ' '));
   popover.classList.toggle('mail', kind === 'mail');
   popover.classList.toggle('sync', kind === 'sync');
   popover.classList.toggle('permissions', kind === 'permissions');
   popover.classList.toggle('clear-data', kind === 'clear-data');
+  popover.classList.toggle('search-engine', kind === 'search-engine');
   if (kind !== 'node') delete popover.dataset.nodeHtml;
   if (kind === 'node') {
     const v = visit(data);
@@ -1527,9 +1529,12 @@ function renderPopover() {
     }
   } else if (kind === 'clear-data') {
     renderClearDataPopover(popover, data);
+  } else if (kind === 'search-engine') {
+    renderSearchEnginePopover(popover);
   } else if (kind === 'settings') {
     const theme = S.frame?.theme ?? 'dark';
     const chromeMode = S.layout?.mode ?? S.frame?.chromeMode ?? 'left';
+    const searchEngine = S.frame?.searchEngine;
     const rest = S.layout?.column.rest ?? 'open';
     const page = current();
     const blocking = S.frame?.blocking;
@@ -1582,6 +1587,7 @@ function renderPopover() {
         : '')
       + '<div class="menu-separator" data-key="capture-separator"></div>'
       + '<button class="menu-row" role="menuitem" id="menu-shortcuts" data-key="shortcuts" aria-haspopup="dialog"><span class="grow">Keyboard shortcuts</span></button>'
+      + `<button class="menu-row" role="menuitem" id="menu-search-engine" data-key="search-engine" aria-haspopup="dialog"><span class="grow">Search engine</span><span class="menu-detail">${esc(searchEngine?.label ?? 'DuckDuckGo')}</span></button>`
       + `<button class="menu-row" role="menuitem" id="menu-passwords" data-key="passwords" aria-haspopup="dialog"${S.passwordSettings ? '' : ' disabled'}><span class="grow">Passwords</span><span class="menu-detail">${esc(S.passwordSettings?.active ?? 'Unavailable')}</span></button>`
       + `<button class="menu-row" role="menuitem" id="menu-permissions" data-key="permissions" aria-haspopup="dialog"><span class="grow">Site permissions</span><span class="menu-detail">${esc(permissionsSummary())}</span></button>`
       + (S.sync ? `<button class="menu-row" role="menuitem" id="menu-sync" data-key="sync" aria-haspopup="dialog"><span class="grow">Sync</span><span class="menu-detail">${esc(syncSummary(S.sync))}</span></button>` : '')
@@ -1594,6 +1600,11 @@ function renderPopover() {
       + item('menu-quit', 'Quit', 'quit'));
     const act = (id, fn) => { $(id).onclick = fn; };
     act('menu-shortcuts', () => shortcutEditorAct('open'));
+    act('menu-search-engine', () => {
+      S.searchEngineForm = null;
+      closePopover(false);
+      openPopover('search-engine', $('settings-button'));
+    });
     act('menu-passwords', () => openPopover('passwords', $('menu-passwords')));
     act('menu-permissions', () => {
       closePopover(false);
@@ -1650,6 +1661,78 @@ function renderPopover() {
       refreshPopover();
     });
   }
+}
+
+function renderSearchEnginePopover(popover) {
+  const current = S.frame?.searchEngine ?? {
+    kind: 'preset',
+    preset: 'duckduckgo',
+    template: 'https://duckduckgo.com/?q=%s',
+    label: 'DuckDuckGo',
+    presets: [],
+  };
+  const form = S.searchEngineForm ??= {
+    template: current.kind === 'custom' ? current.template : '',
+    error: null,
+    dirty: false,
+  };
+  if (!form.dirty && current.kind === 'custom') {
+    form.template = current.template;
+  }
+  const presets = current.presets ?? [];
+  const customActive = current.kind === 'custom';
+  popover.innerHTML = '<div class="sync-subhead">'
+    + '<button class="sync-back" id="search-engine-back" aria-label="Back to Settings">← Settings</button>'
+    + '<div class="menu-heading">Search engine</div>'
+    + '</div>'
+    + presets.map((preset) => {
+      const selected = current.kind === 'preset' && current.preset === preset.id;
+      return `<button class="menu-row" id="search-preset-${esc(preset.id)}" data-search-preset="${esc(preset.id)}" aria-pressed="${selected}"><span class="grow">${esc(preset.label)}</span>${selected ? '<span aria-hidden="true">✓</span>' : ''}</button>`;
+    }).join('')
+    + '<div class="menu-separator"></div>'
+    + `<div class="menu-heading">Custom URL template${customActive ? ' · Active' : ''}</div>`
+    + `<input type="url" class="menu-input" id="search-engine-custom-input" placeholder="https://example.com/search?q=%s" value="${esc(form.template)}" spellcheck="false" autocomplete="off" aria-label="Custom search URL template">`
+    + '<div class="menu-hint">Use https:// and %s where the search query goes.</div>'
+    + (form.error ? `<div class="sync-error" id="search-engine-error" role="alert">${esc(form.error)}</div>` : '')
+    + '<div class="sync-actions">'
+    + '<button class="sync-primary" id="search-engine-save">Save custom engine</button>'
+    + '</div>';
+
+  $('search-engine-back').onclick = () => {
+    S.searchEngineForm = null;
+    closePopover(false);
+    openPopover('settings', $('settings-button'));
+  };
+  for (const button of popover.querySelectorAll('[data-search-preset]')) {
+    button.onclick = () => {
+      form.error = null;
+      form.dirty = false;
+      intent('search-engine', { mode: 'preset', preset: button.dataset.searchPreset });
+    };
+  }
+  const input = $('search-engine-custom-input');
+  const submitCustom = () => {
+    form.template = input.value;
+    form.dirty = true;
+    intent('search-engine', { mode: 'custom', template: input.value });
+  };
+  input.oninput = () => {
+    form.template = input.value;
+    form.dirty = true;
+    if (form.error) {
+      form.error = null;
+      $('search-engine-error')?.remove();
+      keepPopoverInside();
+      syncLayer();
+    }
+  };
+  input.onkeydown = (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      submitCustom();
+    }
+  };
+  $('search-engine-save').onclick = submitCustom;
 }
 
 let clearDataRequestToken = 0;
@@ -3843,6 +3926,19 @@ window.canopy = {
     } else {
       S.clearData.error = result?.message || 'Could not clear site data.';
       if (S.popover?.kind === 'clear-data') renderClearDataPopover($('popover'), S.popover.data);
+    }
+  },
+  searchEngineResult(result) {
+    if (!S.searchEngineForm) S.searchEngineForm = { template: '', error: null, dirty: false };
+    if (result?.ok) {
+      S.searchEngineForm.error = null;
+      S.searchEngineForm.dirty = false;
+    } else {
+      S.searchEngineForm.error = result?.error || 'Could not save search engine.';
+    }
+    if (S.popover?.kind === 'search-engine') {
+      refreshPopover();
+      if (!result?.ok) $('search-engine-custom-input')?.focus();
     }
   },
   queued({ id, from }) {

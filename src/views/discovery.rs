@@ -224,7 +224,8 @@ impl Views {
         };
         let mut web_rows = Vec::new();
         let mut input_hint = None;
-        let enter_group = match address::destination(trimmed) {
+        let engine = self.search_engine().clone();
+        let enter_group = match address::destination_with(trimmed, &engine) {
             Ok(Destination::Address(url)) => {
                 let site = naming::site_key(&url).to_owned();
                 web_rows.push(OmniboxRow {
@@ -240,13 +241,14 @@ impl Views {
                 });
                 web_rows.push(web_search_row(
                     trimmed,
-                    address::web_search(trimmed),
+                    engine.search_url(trimmed),
+                    &engine,
                     effective_scope,
                 ));
                 Some(typed_group)
             }
             Ok(Destination::Search(url)) => {
-                web_rows.push(web_search_row(trimmed, url, effective_scope));
+                web_rows.push(web_search_row(trimmed, url, &engine, effective_scope));
                 (matched.opens_first_in_new_tree && effective_scope == AddressScope::NewTree)
                     .then_some(OmniboxGroup::Bookmarks)
             }
@@ -706,11 +708,16 @@ impl Views {
     }
 }
 
-fn web_search_row(trimmed: &str, url: Url, scope: AddressScope) -> OmniboxRow {
+fn web_search_row(
+    trimmed: &str,
+    url: Url,
+    engine: &address::SearchEngine,
+    scope: AddressScope,
+) -> OmniboxRow {
     OmniboxRow {
         key: format!("search:{trimmed}"),
         title: format!("Search the web for “{trimmed}”"),
-        subtitle: None,
+        subtitle: Some(engine.label()),
         icon: OmniboxIcon::Search,
         pick: OmniboxPick::Navigate { url, scope },
         is_default: false,

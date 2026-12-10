@@ -367,6 +367,7 @@ mod tests {
             agent_writes: false,
             blocking: Default::default(),
             permissions: vec![],
+            search_engine: Default::default(),
             trees_help: false,
             theme: ThemeMode::Dark,
             declined: Default::default(),
