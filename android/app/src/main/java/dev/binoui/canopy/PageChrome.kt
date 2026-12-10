@@ -35,7 +35,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -45,6 +48,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -785,5 +790,180 @@ internal fun describePromptCapabilities(prompt: SitePrompt): String = when (prom
             2 -> "${parts[0]} and ${parts[1].lowercase()}"
             else -> parts.dropLast(1).joinToString(", ") + ", and " + parts.last().lowercase()
         }
+    }
+}
+
+internal fun describeSslPrimaryError(primaryError: Int): String = when (primaryError) {
+    0 -> "not yet valid"
+    1 -> "expired"
+    2 -> "issued for a different host"
+    3 -> "not trusted by this device"
+    else -> "invalid"
+}
+
+@Composable
+internal fun WebDialogModal(
+    dialog: WebDialog,
+    onAnswer: (WebDialogAnswer) -> Unit,
+) {
+    when (dialog) {
+        is WebDialog.Alert -> AlertDialog(
+            onDismissRequest = { onAnswer(WebDialogAnswer.Dismiss) },
+            title = { Text(dialog.origin, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = { Text(dialog.message) },
+            confirmButton = {
+                Button(onClick = { onAnswer(WebDialogAnswer.Confirm) }) {
+                    Text("OK")
+                }
+            },
+        )
+        is WebDialog.Confirm -> AlertDialog(
+            onDismissRequest = { onAnswer(WebDialogAnswer.Dismiss) },
+            title = { Text(dialog.origin, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = { Text(dialog.message) },
+            dismissButton = {
+                TextButton(onClick = { onAnswer(WebDialogAnswer.Dismiss) }) {
+                    Text("Cancel")
+                }
+            },
+            confirmButton = {
+                Button(onClick = { onAnswer(WebDialogAnswer.Confirm) }) {
+                    Text("OK")
+                }
+            },
+        )
+        is WebDialog.Prompt -> {
+            var value by remember(dialog.id) { mutableStateOf(dialog.defaultValue) }
+            AlertDialog(
+                onDismissRequest = { onAnswer(WebDialogAnswer.Dismiss) },
+                title = { Text(dialog.origin, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (dialog.message.isNotBlank()) {
+                            Text(dialog.message)
+                        }
+                        OutlinedTextField(
+                            value = value,
+                            onValueChange = { value = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(
+                                onDone = { onAnswer(WebDialogAnswer.Prompt(value)) },
+                            ),
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { onAnswer(WebDialogAnswer.Dismiss) }) {
+                        Text("Cancel")
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { onAnswer(WebDialogAnswer.Prompt(value)) }) {
+                        Text("OK")
+                    }
+                },
+            )
+        }
+        is WebDialog.BeforeUnload -> AlertDialog(
+            onDismissRequest = { onAnswer(WebDialogAnswer.Dismiss) },
+            title = { Text("Leave page?") },
+            text = { Text(dialog.message.ifBlank { "Changes you made may not be saved." }) },
+            dismissButton = {
+                TextButton(onClick = { onAnswer(WebDialogAnswer.Dismiss) }) {
+                    Text("Stay")
+                }
+            },
+            confirmButton = {
+                Button(onClick = { onAnswer(WebDialogAnswer.Confirm) }) {
+                    Text("Leave")
+                }
+            },
+        )
+        is WebDialog.HttpAuth -> {
+            var username by remember(dialog.id) { mutableStateOf("") }
+            var password by remember(dialog.id) { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { onAnswer(WebDialogAnswer.Dismiss) },
+                title = {
+                    Text(
+                        "Sign in to ${dialog.host.ifBlank { dialog.origin }}",
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (dialog.realm.isNotBlank()) {
+                            Text(
+                                dialog.realm,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        OutlinedTextField(
+                            value = username,
+                            onValueChange = { username = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Username") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        )
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Password") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = { onAnswer(WebDialogAnswer.HttpAuth(username, password)) },
+                            ),
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { onAnswer(WebDialogAnswer.Dismiss) }) {
+                        Text("Cancel")
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { onAnswer(WebDialogAnswer.HttpAuth(username, password)) }) {
+                        Text("Sign in")
+                    }
+                },
+            )
+        }
+        is WebDialog.LocalSslWarning -> AlertDialog(
+            onDismissRequest = { onAnswer(WebDialogAnswer.Dismiss) },
+            title = { Text("Untrusted local certificate") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "${dialog.host.ifBlank { dialog.origin }} presented a certificate that is ${describeSslPrimaryError(dialog.primaryError)}.",
+                    )
+                    Text(
+                        "Only continue if you trust this local or private network server.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            dismissButton = {
+                Button(onClick = { onAnswer(WebDialogAnswer.Dismiss) }) {
+                    Text("Go back")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { onAnswer(WebDialogAnswer.ProceedSsl) }) {
+                    Text("Continue anyway")
+                }
+            },
+        )
     }
 }
