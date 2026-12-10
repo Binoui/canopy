@@ -2371,21 +2371,6 @@ impl Pages {
         }
     }
 
-    pub(super) fn handle_geolocation_activity(
-        &self,
-        view: crate::browser::ViewId,
-        frame: String,
-        active: bool,
-    ) {
-        let update = self
-            .permissions
-            .borrow_mut()
-            .set_geolocation_active(view, frame, active);
-        if let permissions::PromptChange::Show(prompt) = update {
-            self.receive(PageEvent::PermissionPrompt(prompt));
-        }
-    }
-
     pub(super) fn handle_web_notification(
         &self,
         view: crate::browser::ViewId,

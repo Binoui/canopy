@@ -46,7 +46,6 @@ impl Server {
                             <script>
                             window.notifResult = null;
                             window.geoResult = null;
-                            window.watchEvents = [];
                             function requestNotif() {
                               window.notifResult = 'pending';
                               Notification.requestPermission().then(r => { window.notifResult = r; });
@@ -57,12 +56,6 @@ impl Server {
                                 () => { window.geoResult = 'granted'; },
                                 (err) => { window.geoResult = 'error:' + err.code; },
                                 { timeout: 2000 }
-                              );
-                            }
-                            function startWatch(label) {
-                              return navigator.geolocation.watchPosition(
-                                () => { window.watchEvents.push(label + ':granted'); },
-                                (err) => { window.watchEvents.push(label + ':error:' + err.code); }
                               );
                             }
                             function sendNotif() {
@@ -351,81 +344,6 @@ fn failed_permissions_save_still_resolves_and_does_not_wedge_queue() -> Result<(
     Ok(())
 }
 
-fn cancelled_geolocation_watch_dismisses_prompt_without_persisting_decision() -> Result<()> {
-    let server = Server::start()?;
-    let dir = tempfile::tempdir()?;
-    let ui = open_ui(dir.path())?;
-    load_root(&ui, server.url("localhost", "/clear-watch"))?;
-
-    common::eval(
-        &ui,
-        "window.w1 = startWatch('w1'); JSON.stringify(window.w1)",
-    )?;
-    common::wait("geolocation prompt opens for watchPosition", || {
-        common::chrome(&ui, "!$('permission-prompt').hidden").is_ok_and(|v| v == true)
-    })?;
-    assert_eq!(
-        common::chrome(&ui, "canopy.state().permissionPrompt.kind")?,
-        "geolocation"
-    );
-
-    common::eval(
-        &ui,
-        "navigator.geolocation.clearWatch(window.w1); JSON.stringify(true)",
-    )?;
-    common::wait("clearWatch dismisses geolocation prompt", || {
-        ui.pages.current_permission_prompt().is_none()
-            && common::chrome(&ui, "$('permission-prompt').hidden").is_ok_and(|v| v == true)
-    })?;
-    assert!(ui.pages.permission_entries().is_empty());
-
-    common::eval(
-        &ui,
-        "window.w2 = startWatch('w2'); window.w3 = startWatch('w3'); JSON.stringify(true)",
-    )?;
-    common::wait("new watch resumes geolocation prompt", || {
-        common::chrome(&ui, "!$('permission-prompt').hidden").is_ok_and(|v| v == true)
-    })?;
-
-    common::eval(
-        &ui,
-        "navigator.geolocation.clearWatch(window.w2); JSON.stringify(true)",
-    )?;
-    common::pump(200);
-    assert!(ui.pages.current_permission_prompt().is_some());
-    assert_eq!(common::chrome(&ui, "$('permission-prompt').hidden")?, false);
-
-    common::eval(
-        &ui,
-        "navigator.geolocation.clearWatch(window.w3); JSON.stringify(true)",
-    )?;
-    common::wait("clearing last watch hides geolocation prompt again", || {
-        ui.pages.current_permission_prompt().is_none()
-            && common::chrome(&ui, "$('permission-prompt').hidden").is_ok_and(|v| v == true)
-    })?;
-    assert!(ui.pages.permission_entries().is_empty());
-
-    common::eval(
-        &ui,
-        "window.w4 = startWatch('w4'); JSON.stringify(window.w4)",
-    )?;
-    common::wait("prompt opens for final live watch", || {
-        common::chrome(&ui, "!$('permission-prompt').hidden").is_ok_and(|v| v == true)
-    })?;
-    common::click_chrome(&ui, "#permission-block")?;
-    common::wait("live watch receives permission denied", || {
-        common::eval(&ui, "JSON.stringify(window.watchEvents)")
-            .is_ok_and(|v| v == serde_json::json!(["w4:error:1"]))
-    })?;
-    let stored = ui.pages.permission_entries();
-    assert_eq!(stored.len(), 1);
-    assert_eq!(stored[0].permissions[0].kind, PermissionKind::Geolocation);
-    assert_eq!(stored[0].permissions[0].decision, PermissionDecision::Deny);
-
-    close_ui(&ui);
-    Ok(())
-}
-
 fn main() -> Result<()> {
     let _runtime = common::private_runtime()?;
     let directory = tempfile::tempdir()?;
@@ -447,10 +365,6 @@ fn main() -> Result<()> {
         (
             "failed_permissions_save_still_resolves_and_does_not_wedge_queue",
             failed_permissions_save_still_resolves_and_does_not_wedge_queue,
-        ),
-        (
-            "cancelled_geolocation_watch_dismisses_prompt_without_persisting_decision",
-            cancelled_geolocation_watch_dismisses_prompt_without_persisting_decision,
         ),
     ];
     for (name, case) in cases {

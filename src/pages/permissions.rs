@@ -9,10 +9,7 @@ use std::{
 use anyhow::Result;
 use glib::ToVariant;
 
-use super::engine::{
-    Engine, Frames, MessageHandler, PermissionRequest, ScriptTime, UserScript, ViewConfig,
-    WebNotification, World,
-};
+use super::engine::{Engine, PermissionRequest, WebNotification};
 use crate::{
     address::WebOrigin,
     browser::ViewId,
@@ -21,196 +18,6 @@ use crate::{
         PermissionRequestKind, PermissionStore, SitePermissions,
     },
 };
-
-pub(super) const GEO_STATE: &str = "canopyGeolocation";
-
-const GEO_PAGE_SCRIPT: &str = r#"(() => {
-  const proto = typeof Geolocation !== 'undefined' ? Geolocation.prototype : null;
-  if (!proto) return;
-  const origWatch = proto.watchPosition;
-  const origClear = proto.clearWatch;
-  const origGet = proto.getCurrentPosition;
-  if (typeof origWatch !== 'function' || typeof origClear !== 'function' || typeof origGet !== 'function') return;
-
-  const EventCtor = Event;
-  const dispatch = EventTarget.prototype.dispatchEvent;
-  const SetAdd = Set.prototype.add;
-  const SetDelete = Set.prototype.delete;
-  const SetHas = Set.prototype.has;
-  const watches = new Set();
-  let startingWatches = 0;
-  let pendingGets = 0;
-  let wasActive = false;
-
-  const notify = () => {
-    const active = watches.size > 0 || startingWatches > 0 || pendingGets > 0;
-    if (active === wasActive) return;
-    wasActive = active;
-    try {
-      dispatch.call(document, new EventCtor(active ? 'canopy:geo-active' : 'canopy:geo-idle'));
-    } catch (_) {}
-  };
-
-  const invokeCallback = (cb, thisArg, args) => {
-    if (typeof cb === 'function') return cb.apply(thisArg, args);
-    if (cb && typeof cb === 'object' && typeof cb.handleEvent === 'function') {
-      return cb.handleEvent.apply(cb, args);
-    }
-    return undefined;
-  };
-
-  const isCallableCallback = (cb) =>
-    typeof cb === 'function' || (cb && typeof cb === 'object' && typeof cb.handleEvent === 'function');
-
-  Object.defineProperty(proto, 'watchPosition', {
-    configurable: true,
-    writable: true,
-    enumerable: true,
-    value: function watchPosition(success, ...rest) {
-      const error = rest[0];
-      const options = rest[1];
-      if (!isCallableCallback(success)) {
-        return origWatch.apply(this, [success, ...rest]);
-      }
-      let watchId;
-      const wrappedError = (err) => {
-        if (err && err.code === 1 && watchId !== undefined) {
-          SetDelete.call(watches, watchId);
-          notify();
-        }
-        return invokeCallback(error, this, [err]);
-      };
-      startingWatches += 1;
-      notify();
-      try {
-        watchId = origWatch.call(
-          this,
-          success,
-          error == null || isCallableCallback(error) ? wrappedError : error,
-          options,
-        );
-        if (typeof watchId === 'number') {
-          SetAdd.call(watches, watchId | 0);
-        }
-        startingWatches -= 1;
-        notify();
-        return watchId;
-      } catch (err) {
-        startingWatches -= 1;
-        notify();
-        throw err;
-      }
-    },
-  });
-
-  Object.defineProperty(proto, 'clearWatch', {
-    configurable: true,
-    writable: true,
-    enumerable: true,
-    value: function clearWatch(id) {
-      const key = id | 0;
-      const had = SetHas.call(watches, key);
-      const result = origClear.call(this, id);
-      if (had) {
-        SetDelete.call(watches, key);
-        notify();
-      }
-      return result;
-    },
-  });
-
-  Object.defineProperty(proto, 'getCurrentPosition', {
-    configurable: true,
-    writable: true,
-    enumerable: true,
-    value: function getCurrentPosition(success, ...rest) {
-      const error = rest[0];
-      const options = rest[1];
-      if (!isCallableCallback(success)) {
-        return origGet.apply(this, [success, ...rest]);
-      }
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        if (pendingGets > 0) pendingGets -= 1;
-        notify();
-      };
-      const wrappedSuccess = (...args) => {
-        finish();
-        return invokeCallback(success, this, args);
-      };
-      const wrappedError = (...args) => {
-        finish();
-        return invokeCallback(error, this, args);
-      };
-      pendingGets += 1;
-      notify();
-      try {
-        return origGet.call(
-          this,
-          wrappedSuccess,
-          error == null || isCallableCallback(error) ? wrappedError : error,
-          options,
-        );
-      } catch (err) {
-        finish();
-        throw err;
-      }
-    },
-  });
-})();"#;
-
-const GEO_BRIDGE_SCRIPT: &str = r#"(() => {
-  const stringify = JSON.stringify;
-  const frameId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-  let active = false;
-  const routeMeta = () => {
-    const meta = {};
-    if (typeof globalThis.__canopyViewId === 'number') meta.view = globalThis.__canopyViewId;
-    if (window.opener) meta.popup = true;
-    return meta;
-  };
-  const send = (next) => {
-    if (next === active) return;
-    active = next;
-    try {
-      webkit.messageHandlers.canopyGeolocation.postMessage(
-        stringify({ ...routeMeta(), frame: frameId, active }),
-      );
-    } catch (_) {}
-  };
-  document.addEventListener('canopy:geo-active', () => send(true));
-  document.addEventListener('canopy:geo-idle', () => send(false));
-  window.addEventListener('pagehide', () => send(false));
-})();"#;
-
-/// Tracks active geolocation watches and requests so cancelled watches dismiss their prompt
-/// even when WebKit emits no cancellation signal for `clearWatch()`.
-pub(super) fn configure_geolocation(config: &mut ViewConfig, isolated_world: World) {
-    config.scripts.push(UserScript {
-        source: GEO_BRIDGE_SCRIPT,
-        world: isolated_world,
-        frames: Frames::All,
-        time: ScriptTime::DocumentStart,
-    });
-    config.scripts.push(UserScript {
-        source: GEO_PAGE_SCRIPT,
-        world: World::Page,
-        frames: Frames::All,
-        time: ScriptTime::DocumentStart,
-    });
-    config.message_handlers.push(MessageHandler {
-        name: GEO_STATE,
-        world: isolated_world,
-    });
-}
-
-#[derive(serde::Deserialize)]
-pub(super) struct GeoMessage {
-    pub(super) frame: String,
-    pub(super) active: bool,
-}
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 enum SessionGrant {
@@ -232,12 +39,6 @@ impl SessionGrant {
             Self::Site { view, .. } | Self::WebsiteDataAccess { view, .. } => *view,
         }
     }
-}
-
-#[derive(Default)]
-struct GeoActivity {
-    active_frames: HashSet<String>,
-    idle: bool,
 }
 
 struct PendingPermission {
@@ -272,8 +73,6 @@ pub(super) struct Manager {
     engine: Rc<dyn Engine>,
     next_id: u64,
     pending: VecDeque<PendingPermission>,
-    parked_geolocation: Vec<PendingPermission>,
-    geo_activity: HashMap<ViewId, GeoActivity>,
     session_grants: HashSet<SessionGrant>,
     #[cfg(any(test, feature = "gui-smoke"))]
     notifications_delivered: Cell<usize>,
@@ -291,8 +90,6 @@ impl Manager {
             engine,
             next_id: 0,
             pending: VecDeque::new(),
-            parked_geolocation: Vec::new(),
-            geo_activity: HashMap::new(),
             session_grants: HashSet::new(),
             #[cfg(any(test, feature = "gui-smoke"))]
             notifications_delivered: Cell::new(0),
@@ -327,20 +124,6 @@ impl Manager {
             request.refuse();
             return PromptChange::Unchanged;
         }
-        if *request.kind() == PermissionRequestKind::Geolocation
-            && self
-                .geo_activity
-                .get(&view)
-                .is_some_and(|activity| activity.idle)
-        {
-            self.parked_geolocation.push(PendingPermission {
-                id: 0,
-                view,
-                origin,
-                request,
-            });
-            return PromptChange::Unchanged;
-        }
         if let Some(decision) = self.decide_now(view, &origin, request.kind()) {
             apply_decision(&request, decision);
             return PromptChange::Unchanged;
@@ -354,63 +137,6 @@ impl Manager {
             request,
         });
         if was_empty {
-            PromptChange::Show(self.current_prompt())
-        } else {
-            PromptChange::Unchanged
-        }
-    }
-
-    pub(super) fn set_geolocation_active(
-        &mut self,
-        view: ViewId,
-        frame: String,
-        active: bool,
-    ) -> PromptChange {
-        let before = self.pending.front().map(|item| item.id);
-        if active {
-            let activity = self.geo_activity.entry(view).or_default();
-            activity.active_frames.insert(frame);
-            activity.idle = false;
-            let mut resumed = Vec::new();
-            let mut remaining = Vec::with_capacity(self.parked_geolocation.len());
-            for item in self.parked_geolocation.drain(..) {
-                if item.view == view {
-                    resumed.push(item);
-                } else {
-                    remaining.push(item);
-                }
-            }
-            self.parked_geolocation = remaining;
-            for mut item in resumed {
-                if let Some(decision) =
-                    self.decide_now(item.view, &item.origin, item.request.kind())
-                {
-                    apply_decision(&item.request, decision);
-                } else {
-                    item.id = self.allocate_id();
-                    self.pending.push_back(item);
-                }
-            }
-        } else {
-            let Some(activity) = self.geo_activity.get_mut(&view) else {
-                return PromptChange::Unchanged;
-            };
-            if !activity.active_frames.remove(&frame) || !activity.active_frames.is_empty() {
-                return PromptChange::Unchanged;
-            }
-            activity.idle = true;
-            let mut kept = VecDeque::with_capacity(self.pending.len());
-            while let Some(item) = self.pending.pop_front() {
-                if item.view == view && *item.request.kind() == PermissionRequestKind::Geolocation {
-                    self.parked_geolocation.push(item);
-                } else {
-                    kept.push_back(item);
-                }
-            }
-            self.pending = kept;
-        }
-        let after = self.pending.front().map(|item| item.id);
-        if before != after {
             PromptChange::Show(self.current_prompt())
         } else {
             PromptChange::Unchanged
@@ -503,8 +229,6 @@ impl Manager {
     pub(super) fn clear_pending(&mut self) -> PromptChange {
         let had_pending = !self.pending.is_empty();
         self.pending.clear();
-        self.parked_geolocation.clear();
-        self.geo_activity.clear();
         if had_pending {
             PromptChange::Show(None)
         } else {
@@ -515,8 +239,6 @@ impl Manager {
     pub(super) fn clear_pending_for_view(&mut self, view: ViewId) -> PromptChange {
         let before = self.pending.front().map(|item| item.id);
         self.pending.retain(|item| item.view != view);
-        self.parked_geolocation.retain(|item| item.view != view);
-        self.geo_activity.remove(&view);
         let after = self.pending.front().map(|item| item.id);
         if before != after {
             PromptChange::Show(self.current_prompt())
@@ -1156,99 +878,5 @@ mod tests {
         assert_eq!(*log2.borrow(), vec!["allow"]);
         assert!(manager.entries().is_empty());
         assert!(manager.is_notification_allowed(view, &site));
-    }
-
-    #[test]
-    fn cancelled_geolocation_watch_parks_prompt_and_resumes_on_new_watch() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = FakeEngine::new();
-        let mut manager = Manager::new(dir.path(), engine);
-        let view = crate::browser::Navigation::default().view_id();
-        let site = origin("https://maps.example");
-
-        assert_eq!(
-            manager.set_geolocation_active(view, "frame-1".into(), true),
-            PromptChange::Unchanged
-        );
-        let (geo_req, geo_log) =
-            fake_request(PermissionRequestKind::Geolocation, "https://maps.example");
-        let (notif_req, notif_log) =
-            fake_request(PermissionRequestKind::Notifications, "https://maps.example");
-
-        let PromptChange::Show(Some(geo_prompt)) =
-            manager.handle_request(view, site.clone(), geo_req)
-        else {
-            panic!("geo prompt shown");
-        };
-        assert_eq!(
-            manager.handle_request(view, site.clone(), notif_req),
-            PromptChange::Unchanged
-        );
-
-        let PromptChange::Show(Some(next)) =
-            manager.set_geolocation_active(view, "frame-1".into(), false)
-        else {
-            panic!("cancelling watch hides geo prompt and advances to notifications");
-        };
-        assert_eq!(next.kind, PermissionRequestKind::Notifications);
-        assert!(geo_log.borrow().is_empty());
-
-        let stale = manager.answer(geo_prompt.id, PermissionDecision::Deny, true);
-        assert!(!stale.store_changed);
-        assert!(manager.entries().is_empty());
-        assert!(geo_log.borrow().is_empty());
-
-        let notif_outcome = manager.answer(next.id, PermissionDecision::Deny, false);
-        assert_eq!(notif_outcome.prompt, PromptChange::Show(None));
-        assert_eq!(*notif_log.borrow(), vec!["refuse"]);
-
-        let PromptChange::Show(Some(resumed)) =
-            manager.set_geolocation_active(view, "frame-1".into(), true)
-        else {
-            panic!("new watch re-shows parked geolocation request");
-        };
-        assert_eq!(resumed.kind, PermissionRequestKind::Geolocation);
-        assert_ne!(resumed.id, geo_prompt.id);
-
-        assert_eq!(
-            manager.set_geolocation_active(view, "frame-1".into(), false),
-            PromptChange::Show(None)
-        );
-        assert_eq!(manager.clear_view(view), PromptChange::Unchanged);
-        assert_eq!(*geo_log.borrow(), vec!["refuse"]);
-    }
-
-    #[test]
-    fn geolocation_idle_before_request_arrival_parks_until_reactivated() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = FakeEngine::new();
-        let mut manager = Manager::new(dir.path(), engine);
-        let view = crate::browser::Navigation::default().view_id();
-        let site = origin("https://maps.example");
-
-        assert_eq!(
-            manager.set_geolocation_active(view, "frame-1".into(), true),
-            PromptChange::Unchanged
-        );
-        assert_eq!(
-            manager.set_geolocation_active(view, "frame-1".into(), false),
-            PromptChange::Unchanged
-        );
-
-        let (geo_req, geo_log) =
-            fake_request(PermissionRequestKind::Geolocation, "https://maps.example");
-        assert_eq!(
-            manager.handle_request(view, site, geo_req),
-            PromptChange::Unchanged
-        );
-        assert!(manager.current_prompt().is_none());
-        assert!(geo_log.borrow().is_empty());
-
-        let PromptChange::Show(Some(prompt)) =
-            manager.set_geolocation_active(view, "frame-1".into(), true)
-        else {
-            panic!("reactivating shows parked request");
-        };
-        assert_eq!(prompt.kind, PermissionRequestKind::Geolocation);
     }
 }
