@@ -18,6 +18,9 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.webkit.GeolocationPermissions
+import android.webkit.HttpAuthHandler
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -75,6 +78,7 @@ internal data class EngineChrome(
     val find: FindState? = null,
     val popup: PopupChrome? = null,
     val prompt: SitePrompt? = null,
+    val dialog: WebDialog? = null,
     val activeSurfaceId: Long? = null,
 )
 
@@ -95,6 +99,7 @@ internal class WebViewHost(
     private val views = mutableMapOf<ViewKey, MountedView>()
     private var popupChrome: PopupChrome? = null
     private var promptChrome: SitePrompt? = null
+    private var dialogChrome: WebDialog? = null
     private val requests = PageRequests(
         port = port,
         isVisible = { it == visible },
@@ -103,10 +108,23 @@ internal class WebViewHost(
             publishChrome()
         },
     )
-    private val popups = PopupOverlay(
+    private val dialogs: WebDialogs = WebDialogs(
+        isOwnerActive = { owner ->
+            when (owner) {
+                is DialogOwner.Page -> owner.view == visible && views[owner.view]?.slot?.alive == true
+                is DialogOwner.Popup -> popups.isActive(owner.id)
+            }
+        },
+        publish = { dialog ->
+            dialogChrome = dialog
+            publishChrome()
+        },
+    )
+    private val popups: PopupOverlay = PopupOverlay(
         layer = popupsLayer,
         main = main,
         requests = requests,
+        dialogs = dialogs,
         downloads = downloads,
         logins = logins,
         blocksSubresource = blocksSubresource,
@@ -164,15 +182,16 @@ internal class WebViewHost(
                     fullscreen.hide(previous)
                     popups.closeFor(previous)
                     requests.retire(previous)
-                    views[previous]?.webView?.apply {
-                        if (activityVisible) onPause()
-                        visibility = View.INVISIBLE
+                    dialogs.cancelOwner(DialogOwner.Page(previous))
+                    views[previous]?.let { prev ->
+                        prev.setVisible(false)
+                        prev.webView.visibility = View.INVISIBLE
                     }
                 }
                 visible = effect.view
                 views[effect.view]?.let { mounted ->
                     mounted.webView.visibility = View.VISIBLE
-                    if (activityVisible) mounted.webView.onResume()
+                    mounted.setVisible(true)
                     mounted.sampleProgress()
                 }
                 publishChrome()
@@ -255,7 +274,7 @@ internal class WebViewHost(
 
     fun setForeground(foreground: Boolean) {
         activityVisible = foreground
-        visible?.let { views[it]?.webView }?.let { if (foreground) it.onResume() else it.onPause() }
+        views.values.forEach { it.setForeground(foreground) }
         popups.setForeground(foreground)
     }
 
@@ -274,6 +293,10 @@ internal class WebViewHost(
     @Suppress("DEPRECATION")
     fun pageAtMinimumScale(): Boolean = visible?.let { views[it]?.webView?.canZoomOut() } == false
 
+    fun pageAtScrollTop(): Boolean = visible?.let { key ->
+        views[key]?.webView?.let { view -> view.scrollY == 0 && !view.canScrollVertically(-1) }
+    } == true
+
     fun back() {
         visible?.let { views[it]?.slot?.back() }
     }
@@ -290,6 +313,10 @@ internal class WebViewHost(
 
     fun answerPrompt(id: Long, allow: Boolean) {
         requests.answer(id, allow)
+    }
+
+    fun answerDialog(id: Long, answer: WebDialogAnswer) {
+        dialogs.answer(id, answer)
     }
 
     fun activeUserAgent(): String? = visible?.let { views[it]?.webView?.settings?.userAgentString }
@@ -317,6 +344,8 @@ internal class WebViewHost(
         popupChrome = null
         requests.close()
         promptChrome = null
+        dialogs.close()
+        dialogChrome = null
         if (find.open) find.close()
         views.keys.toList().forEach(::retire)
         onChrome(EngineChrome())
@@ -340,6 +369,7 @@ internal class WebViewHost(
                 find = find.state(),
                 popup = popupChrome,
                 prompt = promptChrome,
+                dialog = dialogChrome,
                 activeSurfaceId = active?.surfaceId,
             ),
         )
@@ -350,6 +380,8 @@ internal class WebViewHost(
         fullscreen.hide(key)
         popups.closeFor(key)
         requests.retire(key)
+        dialogs.cancelOwner(DialogOwner.Page(key))
+        mounted.detachMedia()
         logins.unregisterSurface(mounted.surfaceId, mounted.webView)
         mounted.advanceNavEpoch()
         mounted.slot.retire()
@@ -430,6 +462,12 @@ internal class WebViewHost(
         private val defaultUserAgent = webView.settings.userAgentString.orEmpty()
         val slot = WebViewSlot(key, webView, send)
         val blocking = RequestBlocking(blocksSubresource)
+        private val pauseTracker = WebViewPauseTracker(
+            initialVisible = false,
+            initialForeground = activityVisible,
+            initialPaused = true,
+        )
+        private var mediaBridge: MediaPlaybackBridge.Handle? = null
         private val navigations = ObjectIds<Navigation>()
         private val pages = ObjectIds<Page>()
         private val listening: Boolean
@@ -451,6 +489,9 @@ internal class WebViewHost(
             webView.updateAppearance(darkPages)
             webView.webViewClient = client()
             webView.webChromeClient = chromeClient()
+            mediaBridge = MediaPlaybackBridge.attach(webView) { playing ->
+                if (slot.alive) applyPauseAction(pauseTracker.setMediaPlaying(playing))
+            }
             webView.setFindListener { activeOrdinal, numberOfMatches, isDoneCounting ->
                 if (slot.alive && key == visible) {
                     applyFind(find.onResult(activeOrdinal, numberOfMatches, isDoneCounting), webView)
@@ -483,6 +524,31 @@ internal class WebViewHost(
                 webView,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
             )
+        }
+
+        fun setVisible(isVisible: Boolean) {
+            applyPauseAction(pauseTracker.setVisible(isVisible))
+        }
+
+        fun setForeground(isForeground: Boolean) {
+            applyPauseAction(pauseTracker.setForeground(isForeground))
+        }
+
+        fun onNewDocument() {
+            applyPauseAction(pauseTracker.onNewDocument())
+        }
+
+        fun detachMedia() {
+            mediaBridge?.detach(webView)
+            mediaBridge = null
+        }
+
+        private fun applyPauseAction(action: WebViewPauseAction) {
+            when (action) {
+                WebViewPauseAction.PAUSE -> webView.onPause()
+                WebViewPauseAction.RESUME -> webView.onResume()
+                WebViewPauseAction.NONE -> Unit
+            }
         }
 
         fun sampleProgress() {
@@ -772,6 +838,8 @@ internal class WebViewHost(
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 startedUrl = url
                 committedUrl = url
+                dialogs.cancelOwner(DialogOwner.Page(key))
+                onNewDocument()
                 logins.onNewDocument(surfaceId)
                 advanceNavEpoch()
                 blocking.pageStarted(url)
@@ -810,12 +878,56 @@ internal class WebViewHost(
                 }
             }
 
+            override fun onReceivedHttpAuthRequest(
+                view: WebView,
+                handler: HttpAuthHandler,
+                host: String,
+                realm: String,
+            ) {
+                if (!slot.alive) {
+                    handler.cancel()
+                    return
+                }
+                val origin = (committedUrl ?: startedUrl ?: view.url)?.let(::formatPopupOrigin) ?: host
+                dialogs.showHttpAuth(
+                    owner = DialogOwner.Page(key),
+                    origin = origin,
+                    host = host,
+                    realm = realm,
+                    proceed = { user, pass -> handler.proceed(user, pass) },
+                    cancel = { handler.cancel() },
+                )
+            }
+
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
-                handler.cancel()
-                advanceNavEpoch()
-                blocking.pageEnded()
-                updateProgress(100)
-                observe(Observation.Failed(error.url, EngineFailure.Certificate(error.primaryError)))
+                val url = error.url.orEmpty()
+                if (!slot.alive || !isLocalOrPrivateUrl(url)) {
+                    handler.cancel()
+                    if (!slot.alive) return
+                    advanceNavEpoch()
+                    blocking.pageEnded()
+                    updateProgress(100)
+                    observe(Observation.Failed(url, EngineFailure.Certificate(error.primaryError)))
+                    return
+                }
+                val host = extractHostFromUrl(url).orEmpty()
+                dialogs.showLocalSslWarning(
+                    owner = DialogOwner.Page(key),
+                    origin = formatPopupOrigin(url),
+                    url = url,
+                    host = host,
+                    primaryError = error.primaryError,
+                    proceed = { handler.proceed() },
+                    cancel = { reportFailure ->
+                        handler.cancel()
+                        if (reportFailure && slot.alive) {
+                            advanceNavEpoch()
+                            blocking.pageEnded()
+                            updateProgress(100)
+                            observe(Observation.Failed(url, EngineFailure.Certificate(error.primaryError)))
+                        }
+                    },
+                )
             }
 
             override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) {
@@ -920,6 +1032,73 @@ internal class WebViewHost(
 
             override fun onGeolocationPermissionsHidePrompt() {
                 requests.cancelLocation()
+            }
+
+            override fun onJsAlert(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+                if (!slot.alive) {
+                    result.cancel()
+                    return true
+                }
+                dialogs.showAlert(
+                    owner = DialogOwner.Page(key),
+                    origin = formatPopupOrigin(url ?: committedUrl ?: view.url),
+                    message = message.orEmpty(),
+                    confirm = { result.confirm() },
+                    cancel = { result.cancel() },
+                )
+                return true
+            }
+
+            override fun onJsConfirm(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+                if (!slot.alive) {
+                    result.cancel()
+                    return true
+                }
+                dialogs.showConfirm(
+                    owner = DialogOwner.Page(key),
+                    origin = formatPopupOrigin(url ?: committedUrl ?: view.url),
+                    message = message.orEmpty(),
+                    confirm = { result.confirm() },
+                    cancel = { result.cancel() },
+                )
+                return true
+            }
+
+            override fun onJsPrompt(
+                view: WebView,
+                url: String?,
+                message: String?,
+                defaultValue: String?,
+                result: JsPromptResult,
+            ): Boolean {
+                if (!slot.alive) {
+                    result.cancel()
+                    return true
+                }
+                dialogs.showPrompt(
+                    owner = DialogOwner.Page(key),
+                    origin = formatPopupOrigin(url ?: committedUrl ?: view.url),
+                    message = message.orEmpty(),
+                    defaultValue = defaultValue.orEmpty(),
+                    confirm = { result.confirm(it) },
+                    cancel = { result.cancel() },
+                )
+                return true
+            }
+
+            override fun onJsBeforeUnload(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+                if (!slot.alive) {
+                    result.cancel()
+                    return true
+                }
+                dialogs.showBeforeUnload(
+                    owner = DialogOwner.Page(key),
+                    origin = formatPopupOrigin(url ?: committedUrl ?: view.url),
+                    message = message.orEmpty(),
+                    confirm = { result.confirm() },
+                    cancel = { result.cancel() },
+                )
+                return true
             }
         }
     }

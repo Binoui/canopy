@@ -6,6 +6,9 @@ import android.net.http.SslError
 import android.os.Handler
 import android.os.Message
 import android.webkit.GeolocationPermissions
+import android.webkit.HttpAuthHandler
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -83,6 +86,7 @@ internal class PopupOverlay(
     private val layer: FrameLayout,
     private val main: Handler,
     private val requests: PageRequests,
+    private val dialogs: WebDialogs,
     private val downloads: Downloads,
     private val logins: LoginSurfaceRegistry,
     private val blocksSubresource: SubresourceBlocker = { _, _, _, _, _ -> false },
@@ -97,17 +101,30 @@ internal class PopupOverlay(
         val webView: WebView,
         val classifier: PopupClassifier,
         val blocking: RequestBlocking,
+        val pauseTracker: WebViewPauseTracker,
+        var mediaBridge: MediaPlaybackBridge.Handle? = null,
         var shown: Boolean = false,
         var origin: String = NEW_WINDOW_LABEL,
         var committedUrl: String? = null,
         var title: String = "",
         var progress: Int = 0,
         var failure: Failure? = null,
-    )
+    ) {
+        fun applyPauseAction(action: WebViewPauseAction) {
+            when (action) {
+                WebViewPauseAction.PAUSE -> webView.onPause()
+                WebViewPauseAction.RESUME -> webView.onResume()
+                WebViewPauseAction.NONE -> Unit
+            }
+        }
+    }
 
     private var current: ActivePopup? = null
     private var nextId = 0L
     private var pendingTimeout: Runnable? = null
+    private var activityVisible = false
+
+    fun isActive(id: Long): Boolean = current?.id == id
 
     fun open(
         opener: ViewKey,
@@ -139,8 +156,19 @@ internal class PopupOverlay(
             webView = child,
             classifier = PopupClassifier(kind),
             blocking = RequestBlocking(blocksSubresource),
+            pauseTracker = WebViewPauseTracker(
+                initialVisible = true,
+                initialForeground = activityVisible,
+                initialPaused = !activityVisible,
+            ),
         )
+        if (!activityVisible) child.onPause()
         current = active
+        active.mediaBridge = MediaPlaybackBridge.attach(child) { playing ->
+            if (current === active) {
+                active.applyPauseAction(active.pauseTracker.setMediaPlaying(playing))
+            }
+        }
         logins.registerSurface(active.surfaceId, child) { active.committedUrl ?: child.url }
         child.webViewClient = popupClient(active)
         child.webChromeClient = popupChromeClient(active)
@@ -213,7 +241,10 @@ internal class PopupOverlay(
     }
 
     fun setForeground(foreground: Boolean) {
-        current?.webView?.let { if (foreground) it.onResume() else it.onPause() }
+        activityVisible = foreground
+        current?.let { active ->
+            active.applyPauseAction(active.pauseTracker.setForeground(foreground))
+        }
     }
 
     fun closeFor(owner: ViewKey) {
@@ -230,6 +261,9 @@ internal class PopupOverlay(
         cancelTimeout()
         val active = current ?: return
         current = null
+        dialogs.cancelOwner(DialogOwner.Popup(active.id))
+        active.mediaBridge?.detach(active.webView)
+        active.mediaBridge = null
         logins.unregisterSurface(active.surfaceId, active.webView, scriptClosed = scriptClosed)
         requests.retire(active.owner)
         layer.removeView(active.webView)
@@ -336,6 +370,8 @@ internal class PopupOverlay(
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
             if (current !== active) return
+            dialogs.cancelOwner(DialogOwner.Popup(active.id))
+            active.applyPauseAction(active.pauseTracker.onNewDocument())
             active.blocking.pageStarted(url)
             if (!active.shown) {
                 if (handleUnshownAddress(active, url)) return
@@ -386,13 +422,56 @@ internal class PopupOverlay(
             publishActive(active)
         }
 
+        override fun onReceivedHttpAuthRequest(
+            view: WebView,
+            handler: HttpAuthHandler,
+            host: String,
+            realm: String,
+        ) {
+            if (current !== active) {
+                handler.cancel()
+                return
+            }
+            val origin = active.committedUrl?.let(::formatPopupOrigin) ?: host
+            dialogs.showHttpAuth(
+                owner = DialogOwner.Popup(active.id),
+                origin = origin,
+                host = host,
+                realm = realm,
+                proceed = { user, pass -> handler.proceed(user, pass) },
+                cancel = { handler.cancel() },
+            )
+        }
+
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
-            handler.cancel()
-            if (current !== active) return
-            active.blocking.pageEnded()
-            active.progress = 100
-            active.failure = popupCertificateFailure(error.url.orEmpty(), error.primaryError)
-            publishActive(active)
+            val url = error.url.orEmpty()
+            if (current !== active || !isLocalOrPrivateUrl(url)) {
+                handler.cancel()
+                if (current !== active) return
+                active.blocking.pageEnded()
+                active.progress = 100
+                active.failure = popupCertificateFailure(url, error.primaryError)
+                publishActive(active)
+                return
+            }
+            val host = extractHostFromUrl(url).orEmpty()
+            dialogs.showLocalSslWarning(
+                owner = DialogOwner.Popup(active.id),
+                origin = formatPopupOrigin(url),
+                url = url,
+                host = host,
+                primaryError = error.primaryError,
+                proceed = { handler.proceed() },
+                cancel = { reportFailure ->
+                    handler.cancel()
+                    if (reportFailure && current === active) {
+                        active.blocking.pageEnded()
+                        active.progress = 100
+                        active.failure = popupCertificateFailure(url, error.primaryError)
+                        publishActive(active)
+                    }
+                },
+            )
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -416,6 +495,73 @@ internal class PopupOverlay(
 
         override fun onCloseWindow(window: WebView?) {
             closeIf(active, scriptClosed = true)
+        }
+
+        override fun onJsAlert(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+            if (current !== active) {
+                result.cancel()
+                return true
+            }
+            dialogs.showAlert(
+                owner = DialogOwner.Popup(active.id),
+                origin = formatPopupOrigin(url ?: active.committedUrl),
+                message = message.orEmpty(),
+                confirm = { result.confirm() },
+                cancel = { result.cancel() },
+            )
+            return true
+        }
+
+        override fun onJsConfirm(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+            if (current !== active) {
+                result.cancel()
+                return true
+            }
+            dialogs.showConfirm(
+                owner = DialogOwner.Popup(active.id),
+                origin = formatPopupOrigin(url ?: active.committedUrl),
+                message = message.orEmpty(),
+                confirm = { result.confirm() },
+                cancel = { result.cancel() },
+            )
+            return true
+        }
+
+        override fun onJsPrompt(
+            view: WebView,
+            url: String?,
+            message: String?,
+            defaultValue: String?,
+            result: JsPromptResult,
+        ): Boolean {
+            if (current !== active) {
+                result.cancel()
+                return true
+            }
+            dialogs.showPrompt(
+                owner = DialogOwner.Popup(active.id),
+                origin = formatPopupOrigin(url ?: active.committedUrl),
+                message = message.orEmpty(),
+                defaultValue = defaultValue.orEmpty(),
+                confirm = { result.confirm(it) },
+                cancel = { result.cancel() },
+            )
+            return true
+        }
+
+        override fun onJsBeforeUnload(view: WebView, url: String?, message: String?, result: JsResult): Boolean {
+            if (current !== active) {
+                result.cancel()
+                return true
+            }
+            dialogs.showBeforeUnload(
+                owner = DialogOwner.Popup(active.id),
+                origin = formatPopupOrigin(url ?: active.committedUrl),
+                message = message.orEmpty(),
+                confirm = { result.confirm() },
+                cancel = { result.cancel() },
+            )
+            return true
         }
 
         override fun onShowFileChooser(
