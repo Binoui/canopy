@@ -1,0 +1,28 @@
+{
+  "id": "forest-schema",
+  "title": "Forest schema",
+  "extractor": {
+    "sources": [
+      ".github/projections/forest-schema/extract.py"
+    ],
+    "access": "files",
+    "command": [
+      "python3",
+      ".github/projections/forest-schema/extract.py"
+    ]
+  },
+  "execution": {
+    "determinism": "pure",
+    "scope": [
+      "src/browser.rs",
+      "src/browser",
+      "server/src/schema.sql"
+    ]
+  },
+  "relevance": [
+    "src/browser.rs",
+    "src/browser/**",
+    "server/src/schema.sql"
+  ],
+  "renderer": "database"
+}

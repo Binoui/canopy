@@ -1,0 +1,2035 @@
+{
+  "format": "projections.scenarios",
+  "version": 0,
+  "title": "Android UniFFI bridge",
+  "renderer": "android-uniffi-bridge",
+  "scenarios": [
+    {
+      "id": "pr-169-reading-memory",
+      "title": "PR #169: Reading memory capture and FTS5 omnibox hits",
+      "description": "Real extraction slice from fd611ec5..fdd1e29a adding Reading Memory and extending Browser Core and Discovery types.",
+      "before": {
+        "protocolVersion": 0,
+        "schema": "graph/v0",
+        "entities": [
+          {
+            "data": {
+              "domain": "core",
+              "domainTitle": "Bridged Canopy Core"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/discovery.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/lifecycle.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/sync.rs"
+              }
+            ],
+            "id": "core-module:canopy::views",
+            "kind": "core-module",
+            "label": "canopy::views"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "variants": {
+                "Address": "{ text: String, scope: AddressScope }",
+                "Back": "{ view: ViewKey, history: EngineHistory }",
+                "BlockingUpdated": "unit",
+                "ChooseLink": "{ offer: u64, choice: LinkChoice }",
+                "ContinueTree": "{ tree: TreeId }",
+                "DeclineSuggestion": "{ key: SuggestionKey }",
+                "DetachHost": "unit",
+                "ForgetUndo": "{ token: UndoToken }",
+                "Incoming": "{ url: String }",
+                "Issued": "{ view: ViewKey, issue: u64, accepted: bool }",
+                "KeepSuggestion": "{ keep: SuggestionKeep }",
+                "LiveLimit": "{ limit: u32 }",
+                "LocalZone": "{ zone: LocalZone }",
+                "Next": "{ expected: PageId }",
+                "Observe": "{ view: ViewKey, at_ms: u64, observation: Observation }",
+                "OfferImage": "{ from: DocumentKey, src: String }",
+                "OfferLink": "{ from: DocumentKey, url: String, text: String }",
+                "OpenPage": "{ page: PageId }",
+                "OpenTree": "{ tree: TreeId, page: Option<PageId> }",
+                "PageAct": "{ page: PageId, act: PageAct }",
+                "PageAsked": "{ from: DocumentKey, url: String }",
+                "Pick": "{ pick: OmniboxPick }",
+                "RemoveBookmark": "{ id: BookmarkId }",
+                "Resume": "unit",
+                "Retry": "{ view: ViewKey, url: String }",
+                "Saved": "{ page: PageId, file: SavedFile }",
+                "SetBlocking": "{ on: bool }",
+                "SetSiteBlocking": "{ document: DocumentKey, on: bool }",
+                "ShowActions": "{ subject: Subject }",
+                "Theme": "{ mode: ThemeMode }",
+                "TreeAct": "{ tree: TreeId, act: TreeAct }",
+                "Undo": "{ token: UndoToken }",
+                "ViewAct": "{ view: ViewKey, act: ViewAct }",
+                "ViewLost": "{ view: ViewKey }"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "enum:BrowserInput",
+            "kind": "enum",
+            "label": "BrowserInput"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "variants": {
+                "Actions": "{ sheet: ActionSheet }",
+                "EnterPage": "unit",
+                "ImageSheet": "{ offer: ImageOffer }",
+                "LaterRefused": "unit",
+                "LinkSheet": "{ offer: LinkOffer }",
+                "Reading": "{ page: PageId }",
+                "ShowIslands": "unit",
+                "Undoable": "{ undo: Undo }"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "enum:ChromeEffect",
+            "kind": "enum",
+            "label": "ChromeEffect"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "variants": {
+                "Configure": "{ view: ViewKey, desktop: bool }",
+                "ForgetPages": "{ pages: Vec<PageId> }",
+                "Issue": "{ view: ViewKey, id: u64, operation: Operation }",
+                "Mount": "{ view: ViewKey }",
+                "Retire": "{ view: ViewKey }",
+                "ScrollTo": "{ view: ViewKey, y: i64 }",
+                "Show": "{ view: ViewKey }",
+                "Stop": "{ view: ViewKey }"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "enum:EngineEffect",
+            "kind": "enum",
+            "label": "EngineEffect"
+          },
+          {
+            "data": {
+              "domain": "discovery",
+              "domainTitle": "Discovery & Omnibox",
+              "variants": {
+                "Bookmarks": "unit",
+                "Elsewhere": "unit",
+                "Forest": "unit",
+                "Suggested": "unit",
+                "Waiting": "unit",
+                "Web": "unit"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/discovery.rs"
+              }
+            ],
+            "id": "enum:OmniboxGroup",
+            "kind": "enum",
+            "label": "OmniboxGroup"
+          },
+          {
+            "data": {
+              "domain": "discovery",
+              "domainTitle": "Discovery & Omnibox",
+              "variants": {
+                "Path": "{ first: String, second: String }",
+                "Search": "unit",
+                "Site": "{ site: String, waiting: bool }",
+                "Web": "unit"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/discovery.rs"
+              }
+            ],
+            "id": "enum:OmniboxIcon",
+            "kind": "enum",
+            "label": "OmniboxIcon"
+          },
+          {
+            "data": {
+              "domain": "discovery",
+              "domainTitle": "Discovery & Omnibox",
+              "variants": {
+                "Bookmark": "{ id: BookmarkId }",
+                "Navigate": "{ url: String, scope: AddressScope }",
+                "Path": "{ first: String, second: String }",
+                "Tree": "{ tree: TreeId }",
+                "Visit": "{ page: PageId }",
+                "Waiting": "{ page: PageId }"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/discovery.rs"
+              }
+            ],
+            "id": "enum:OmniboxPick",
+            "kind": "enum",
+            "label": "OmniboxPick"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "owner": "MobileBrowser",
+              "role": "constructor",
+              "signature": "(data_dir: String) -> Result<Arc<Self>, BrowserError>"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "method:MobileBrowser.open",
+            "kind": "method",
+            "label": "MobileBrowser.open"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "moduleFile": "android/core/src/lib.rs"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "object:MobileBrowser",
+            "kind": "object",
+            "label": "MobileBrowser"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "fields": {
+                "blocking": "BlockingState",
+                "revision": "u64",
+                "showing": "Option<Showing>",
+                "theme": "ThemeMode"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "record:Frame",
+            "kind": "record",
+            "label": "Frame"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "fields": {
+                "address": "Option<String>",
+                "bookmarked": "bool",
+                "desktop": "bool",
+                "document": "Option<DocumentKey>",
+                "forward": "Option<PageBadge>",
+                "next": "Option<NextUp>",
+                "page": "Option<PageBadge>",
+                "site_blocking": "Option<bool>",
+                "status": "Status",
+                "tree": "Option<TreeBadge>",
+                "view": "ViewKey"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "record:Showing",
+            "kind": "record",
+            "label": "Showing"
+          }
+        ],
+        "relationships": [
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              }
+            ],
+            "from": "object:MobileBrowser",
+            "id": "bridges:MobileBrowser->canopy::views",
+            "kind": "bridges",
+            "to": "core-module:canopy::views"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "from": "object:MobileBrowser",
+            "id": "exposes:MobileBrowser->MobileBrowser.open",
+            "kind": "exposes",
+            "to": "method:MobileBrowser.open"
+          }
+        ]
+      },
+      "after": {
+        "protocolVersion": 0,
+        "schema": "graph/v0",
+        "entities": [
+          {
+            "data": {
+              "domain": "core",
+              "domainTitle": "Bridged Canopy Core"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              }
+            ],
+            "id": "core-module:canopy::capture",
+            "kind": "core-module",
+            "label": "canopy::capture"
+          },
+          {
+            "data": {
+              "domain": "core",
+              "domainTitle": "Bridged Canopy Core"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/discovery.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/lifecycle.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/sync.rs"
+              }
+            ],
+            "id": "core-module:canopy::views",
+            "kind": "core-module",
+            "label": "canopy::views"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "variants": {
+                "Address": "{ text: String, scope: AddressScope }",
+                "Back": "{ view: ViewKey, history: EngineHistory }",
+                "BlockingUpdated": "unit",
+                "Captured": "{ ticket: CaptureTicket, raw_json: String }",
+                "ChooseLink": "{ offer: u64, choice: LinkChoice }",
+                "ContinueTree": "{ tree: TreeId }",
+                "DeclineSuggestion": "{ key: SuggestionKey }",
+                "DetachHost": "unit",
+                "ForgetUndo": "{ token: UndoToken }",
+                "Incoming": "{ url: String }",
+                "Issued": "{ view: ViewKey, issue: u64, accepted: bool }",
+                "KeepSuggestion": "{ keep: SuggestionKeep }",
+                "LiveLimit": "{ limit: u32 }",
+                "LocalZone": "{ zone: LocalZone }",
+                "Next": "{ expected: PageId }",
+                "Observe": "{ view: ViewKey, at_ms: u64, observation: Observation }",
+                "OfferImage": "{ from: DocumentKey, src: String }",
+                "OfferLink": "{ from: DocumentKey, url: String, text: String }",
+                "OpenPage": "{ page: PageId }",
+                "OpenSavedLive": "{ capture: CaptureId }",
+                "OpenTree": "{ tree: TreeId, page: Option<PageId> }",
+                "PageAct": "{ page: PageId, act: PageAct }",
+                "PageAsked": "{ from: DocumentKey, url: String }",
+                "Pick": "{ pick: OmniboxPick }",
+                "RememberSelection": "{ document: DocumentKey, raw_json: String }",
+                "RemoveBookmark": "{ id: BookmarkId }",
+                "Resume": "unit",
+                "Retry": "{ view: ViewKey, url: String }",
+                "Saved": "{ page: PageId, file: SavedFile }",
+                "SetBlocking": "{ on: bool }",
+                "SetCaptureEnabled": "{ enabled: bool }",
+                "SetSiteBlocking": "{ document: DocumentKey, on: bool }",
+                "ShowActions": "{ subject: Subject }",
+                "Theme": "{ mode: ThemeMode }",
+                "TreeAct": "{ tree: TreeId, act: TreeAct }",
+                "Undo": "{ token: UndoToken }",
+                "ViewAct": "{ view: ViewKey, act: ViewAct }",
+                "ViewLost": "{ view: ViewKey }"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "enum:BrowserInput",
+            "kind": "enum",
+            "label": "BrowserInput"
+          },
+          {
+            "data": {
+              "domain": "memory",
+              "domainTitle": "Reading Memory",
+              "variants": {
+                "Page": "unit",
+                "Selection": "unit"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              }
+            ],
+            "id": "enum:CaptureKind",
+            "kind": "enum",
+            "label": "CaptureKind"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "variants": {
+                "Actions": "{ sheet: ActionSheet }",
+                "EnterPage": "unit",
+                "ImageSheet": "{ offer: ImageOffer }",
+                "LaterRefused": "unit",
+                "LinkSheet": "{ offer: LinkOffer }",
+                "Notice": "{ message: String }",
+                "Reading": "{ page: PageId }",
+                "SavedText": "{ page: PageId, capture: Option<CaptureId> }",
+                "ShowIslands": "unit",
+                "Undoable": "{ undo: Undo }"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "enum:ChromeEffect",
+            "kind": "enum",
+            "label": "ChromeEffect"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "variants": {
+                "Capture": "{ ticket: CaptureTicket, kind: CaptureKind }",
+                "Configure": "{ view: ViewKey, desktop: bool }",
+                "ForgetPages": "{ pages: Vec<PageId> }",
+                "Issue": "{ view: ViewKey, id: u64, operation: Operation }",
+                "Mount": "{ view: ViewKey }",
+                "Retire": "{ view: ViewKey }",
+                "ScrollTo": "{ view: ViewKey, y: i64 }",
+                "Show": "{ view: ViewKey }",
+                "Stop": "{ view: ViewKey }"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "enum:EngineEffect",
+            "kind": "enum",
+            "label": "EngineEffect"
+          },
+          {
+            "data": {
+              "domain": "discovery",
+              "domainTitle": "Discovery & Omnibox",
+              "variants": {
+                "Bookmarks": "unit",
+                "Elsewhere": "unit",
+                "Forest": "unit",
+                "SavedText": "unit",
+                "Suggested": "unit",
+                "Waiting": "unit",
+                "Web": "unit"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/discovery.rs"
+              }
+            ],
+            "id": "enum:OmniboxGroup",
+            "kind": "enum",
+            "label": "OmniboxGroup"
+          },
+          {
+            "data": {
+              "domain": "discovery",
+              "domainTitle": "Discovery & Omnibox",
+              "variants": {
+                "Path": "{ first: String, second: String }",
+                "Saved": "unit",
+                "Search": "unit",
+                "Site": "{ site: String, waiting: bool }",
+                "Web": "unit"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/discovery.rs"
+              }
+            ],
+            "id": "enum:OmniboxIcon",
+            "kind": "enum",
+            "label": "OmniboxIcon"
+          },
+          {
+            "data": {
+              "domain": "discovery",
+              "domainTitle": "Discovery & Omnibox",
+              "variants": {
+                "Bookmark": "{ id: BookmarkId }",
+                "Navigate": "{ url: String, scope: AddressScope }",
+                "Path": "{ first: String, second: String }",
+                "SavedText": "{ page: PageId, capture: CaptureId }",
+                "Tree": "{ tree: TreeId }",
+                "Visit": "{ page: PageId }",
+                "Waiting": "{ page: PageId }"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/discovery.rs"
+              }
+            ],
+            "id": "enum:OmniboxPick",
+            "kind": "enum",
+            "label": "OmniboxPick"
+          },
+          {
+            "data": {
+              "domain": "memory",
+              "domainTitle": "Reading Memory",
+              "signature": "(kind: CaptureKind) -> String"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              }
+            ],
+            "id": "function:capture_script",
+            "kind": "function",
+            "label": "capture_script"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "owner": "MobileBrowser",
+              "role": "constructor",
+              "signature": "(data_dir: String) -> Result<Arc<Self>, BrowserError>"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "method:MobileBrowser.open",
+            "kind": "method",
+            "label": "MobileBrowser.open"
+          },
+          {
+            "data": {
+              "domain": "memory",
+              "domainTitle": "Reading Memory",
+              "owner": "MobileBrowser",
+              "role": "method",
+              "signature": "(&self, page: PageId, selected: Option<CaptureId>) -> Result<Option<SavedTextView>, BrowserError>"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              }
+            ],
+            "id": "method:MobileBrowser.saved_text",
+            "kind": "method",
+            "label": "MobileBrowser.saved_text"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "moduleFile": "android/core/src/lib.rs"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "object:MobileBrowser",
+            "kind": "object",
+            "label": "MobileBrowser"
+          },
+          {
+            "data": {
+              "domain": "memory",
+              "domainTitle": "Reading Memory",
+              "fields": {
+                "value": "i64"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              }
+            ],
+            "id": "record:CaptureId",
+            "kind": "record",
+            "label": "CaptureId"
+          },
+          {
+            "data": {
+              "domain": "memory",
+              "domainTitle": "Reading Memory",
+              "fields": {
+                "document": "DocumentKey",
+                "expected_url": "String",
+                "serial": "u64"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              }
+            ],
+            "id": "record:CaptureTicket",
+            "kind": "record",
+            "label": "CaptureTicket"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "fields": {
+                "blocking": "BlockingState",
+                "capture_enabled": "bool",
+                "revision": "u64",
+                "showing": "Option<Showing>",
+                "theme": "ThemeMode"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "record:Frame",
+            "kind": "record",
+            "label": "Frame"
+          },
+          {
+            "data": {
+              "domain": "memory",
+              "domainTitle": "Reading Memory",
+              "fields": {
+                "captured_at_ms": "i64",
+                "citation_url": "Option<String>",
+                "document_url": "String",
+                "id": "CaptureId",
+                "kind": "CaptureKind",
+                "text": "String",
+                "title": "String",
+                "when": "String"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              }
+            ],
+            "id": "record:SavedCapture",
+            "kind": "record",
+            "label": "SavedCapture"
+          },
+          {
+            "data": {
+              "domain": "memory",
+              "domainTitle": "Reading Memory",
+              "fields": {
+                "captured_at_ms": "i64",
+                "id": "CaptureId",
+                "kind": "CaptureKind",
+                "when": "String"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              }
+            ],
+            "id": "record:SavedCaptureSummary",
+            "kind": "record",
+            "label": "SavedCaptureSummary"
+          },
+          {
+            "data": {
+              "domain": "memory",
+              "domainTitle": "Reading Memory",
+              "fields": {
+                "items": "Vec<SavedCaptureSummary>",
+                "page": "PageId",
+                "page_title": "String",
+                "page_url": "String",
+                "selected": "SavedCapture",
+                "site": "String"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              }
+            ],
+            "id": "record:SavedTextView",
+            "kind": "record",
+            "label": "SavedTextView"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "fields": {
+                "address": "Option<String>",
+                "bookmarked": "bool",
+                "desktop": "bool",
+                "document": "Option<DocumentKey>",
+                "forward": "Option<PageBadge>",
+                "has_saved_text": "bool",
+                "next": "Option<NextUp>",
+                "page": "Option<PageBadge>",
+                "site_blocking": "Option<bool>",
+                "status": "Status",
+                "tree": "Option<TreeBadge>",
+                "view": "ViewKey"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "record:Showing",
+            "kind": "record",
+            "label": "Showing"
+          }
+        ],
+        "relationships": [
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              }
+            ],
+            "from": "object:MobileBrowser",
+            "id": "bridges:MobileBrowser->canopy::views",
+            "kind": "bridges",
+            "to": "core-module:canopy::views"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              }
+            ],
+            "from": "function:capture_script",
+            "id": "bridges:capture_script->canopy::capture",
+            "kind": "bridges",
+            "to": "core-module:canopy::capture"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "from": "object:MobileBrowser",
+            "id": "exposes:MobileBrowser->MobileBrowser.open",
+            "kind": "exposes",
+            "to": "method:MobileBrowser.open"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              }
+            ],
+            "from": "object:MobileBrowser",
+            "id": "exposes:MobileBrowser->MobileBrowser.saved_text",
+            "kind": "exposes",
+            "to": "method:MobileBrowser.saved_text"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pr-168-content-blocking",
+      "title": "PR #168: Content blocking with shared core",
+      "description": "Real extraction slice from ecc98729..fd611ec5 adding Content Blocking hooks and bridging canopy::blocking.",
+      "before": {
+        "protocolVersion": 0,
+        "schema": "graph/v0",
+        "entities": [
+          {
+            "data": {
+              "domain": "core",
+              "domainTitle": "Bridged Canopy Core"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/discovery.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/lifecycle.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/sync.rs"
+              }
+            ],
+            "id": "core-module:canopy::views",
+            "kind": "core-module",
+            "label": "canopy::views"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "variants": {
+                "Address": "{ text: String, scope: AddressScope }",
+                "Back": "{ view: ViewKey, history: EngineHistory }",
+                "ChooseLink": "{ offer: u64, choice: LinkChoice }",
+                "ContinueTree": "{ tree: TreeId }",
+                "DeclineSuggestion": "{ key: SuggestionKey }",
+                "DetachHost": "unit",
+                "ForgetUndo": "{ token: UndoToken }",
+                "Incoming": "{ url: String }",
+                "Issued": "{ view: ViewKey, issue: u64, accepted: bool }",
+                "KeepSuggestion": "{ keep: SuggestionKeep }",
+                "LiveLimit": "{ limit: u32 }",
+                "LocalZone": "{ zone: LocalZone }",
+                "Next": "{ expected: PageId }",
+                "Observe": "{ view: ViewKey, at_ms: u64, observation: Observation }",
+                "OfferImage": "{ from: DocumentKey, src: String }",
+                "OfferLink": "{ from: DocumentKey, url: String, text: String }",
+                "OpenPage": "{ page: PageId }",
+                "OpenTree": "{ tree: TreeId, page: Option<PageId> }",
+                "PageAct": "{ page: PageId, act: PageAct }",
+                "PageAsked": "{ from: DocumentKey, url: String }",
+                "Pick": "{ pick: OmniboxPick }",
+                "RemoveBookmark": "{ id: BookmarkId }",
+                "Resume": "unit",
+                "Retry": "{ view: ViewKey, url: String }",
+                "Saved": "{ page: PageId, file: SavedFile }",
+                "ShowActions": "{ subject: Subject }",
+                "Theme": "{ mode: ThemeMode }",
+                "TreeAct": "{ tree: TreeId, act: TreeAct }",
+                "Undo": "{ token: UndoToken }",
+                "ViewAct": "{ view: ViewKey, act: ViewAct }",
+                "ViewLost": "{ view: ViewKey }"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "enum:BrowserInput",
+            "kind": "enum",
+            "label": "BrowserInput"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "owner": "MobileBrowser",
+              "role": "constructor",
+              "signature": "(data_dir: String) -> Result<Arc<Self>, BrowserError>"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "method:MobileBrowser.open",
+            "kind": "method",
+            "label": "MobileBrowser.open"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "moduleFile": "android/core/src/lib.rs"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "object:MobileBrowser",
+            "kind": "object",
+            "label": "MobileBrowser"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "fields": {
+                "revision": "u64",
+                "showing": "Option<Showing>",
+                "theme": "ThemeMode"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "record:Frame",
+            "kind": "record",
+            "label": "Frame"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "fields": {
+                "address": "Option<String>",
+                "bookmarked": "bool",
+                "desktop": "bool",
+                "document": "Option<DocumentKey>",
+                "forward": "Option<PageBadge>",
+                "next": "Option<NextUp>",
+                "page": "Option<PageBadge>",
+                "status": "Status",
+                "tree": "Option<TreeBadge>",
+                "view": "ViewKey"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "record:Showing",
+            "kind": "record",
+            "label": "Showing"
+          }
+        ],
+        "relationships": [
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/discovery.rs"
+              }
+            ],
+            "from": "object:MobileBrowser",
+            "id": "bridges:MobileBrowser->canopy::views",
+            "kind": "bridges",
+            "to": "core-module:canopy::views"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "from": "object:MobileBrowser",
+            "id": "exposes:MobileBrowser->MobileBrowser.open",
+            "kind": "exposes",
+            "to": "method:MobileBrowser.open"
+          }
+        ]
+      },
+      "after": {
+        "protocolVersion": 0,
+        "schema": "graph/v0",
+        "entities": [
+          {
+            "data": {
+              "domain": "core",
+              "domainTitle": "Bridged Canopy Core"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "core-module:canopy::blocking",
+            "kind": "core-module",
+            "label": "canopy::blocking"
+          },
+          {
+            "data": {
+              "domain": "core",
+              "domainTitle": "Bridged Canopy Core"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/discovery.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/lifecycle.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/sync.rs"
+              }
+            ],
+            "id": "core-module:canopy::views",
+            "kind": "core-module",
+            "label": "canopy::views"
+          },
+          {
+            "data": {
+              "domain": "blocking",
+              "domainTitle": "Content Blocking",
+              "variants": {
+                "AlreadyRunning": "unit",
+                "Disabled": "unit",
+                "Failed": "{ message: String, has_filters: bool }",
+                "NotDue": "unit",
+                "Updated": "{ lists: u32 }"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              }
+            ],
+            "id": "enum:BlocklistRefresh",
+            "kind": "enum",
+            "label": "BlocklistRefresh"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "variants": {
+                "Address": "{ text: String, scope: AddressScope }",
+                "Back": "{ view: ViewKey, history: EngineHistory }",
+                "BlockingUpdated": "unit",
+                "ChooseLink": "{ offer: u64, choice: LinkChoice }",
+                "ContinueTree": "{ tree: TreeId }",
+                "DeclineSuggestion": "{ key: SuggestionKey }",
+                "DetachHost": "unit",
+                "ForgetUndo": "{ token: UndoToken }",
+                "Incoming": "{ url: String }",
+                "Issued": "{ view: ViewKey, issue: u64, accepted: bool }",
+                "KeepSuggestion": "{ keep: SuggestionKeep }",
+                "LiveLimit": "{ limit: u32 }",
+                "LocalZone": "{ zone: LocalZone }",
+                "Next": "{ expected: PageId }",
+                "Observe": "{ view: ViewKey, at_ms: u64, observation: Observation }",
+                "OfferImage": "{ from: DocumentKey, src: String }",
+                "OfferLink": "{ from: DocumentKey, url: String, text: String }",
+                "OpenPage": "{ page: PageId }",
+                "OpenTree": "{ tree: TreeId, page: Option<PageId> }",
+                "PageAct": "{ page: PageId, act: PageAct }",
+                "PageAsked": "{ from: DocumentKey, url: String }",
+                "Pick": "{ pick: OmniboxPick }",
+                "RemoveBookmark": "{ id: BookmarkId }",
+                "Resume": "unit",
+                "Retry": "{ view: ViewKey, url: String }",
+                "Saved": "{ page: PageId, file: SavedFile }",
+                "SetBlocking": "{ on: bool }",
+                "SetSiteBlocking": "{ document: DocumentKey, on: bool }",
+                "ShowActions": "{ subject: Subject }",
+                "Theme": "{ mode: ThemeMode }",
+                "TreeAct": "{ tree: TreeId, act: TreeAct }",
+                "Undo": "{ token: UndoToken }",
+                "ViewAct": "{ view: ViewKey, act: ViewAct }",
+                "ViewLost": "{ view: ViewKey }"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "enum:BrowserInput",
+            "kind": "enum",
+            "label": "BrowserInput"
+          },
+          {
+            "data": {
+              "domain": "blocking",
+              "domainTitle": "Content Blocking",
+              "owner": "MobileBrowser",
+              "role": "method",
+              "signature": "(&self, top_url: String, url: String, method: String, sec_fetch_dest: Option<String>, accept: Option<String>) -> bool"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              }
+            ],
+            "id": "method:MobileBrowser.blocks_subresource",
+            "kind": "method",
+            "label": "MobileBrowser.blocks_subresource"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "owner": "MobileBrowser",
+              "role": "constructor",
+              "signature": "(data_dir: String) -> Result<Arc<Self>, BrowserError>"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "method:MobileBrowser.open",
+            "kind": "method",
+            "label": "MobileBrowser.open"
+          },
+          {
+            "data": {
+              "domain": "blocking",
+              "domainTitle": "Content Blocking",
+              "owner": "MobileBrowser",
+              "role": "method",
+              "signature": "(&self) -> BlocklistRefresh"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              }
+            ],
+            "id": "method:MobileBrowser.refresh_blocklists",
+            "kind": "method",
+            "label": "MobileBrowser.refresh_blocklists"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "moduleFile": "android/core/src/lib.rs"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "object:MobileBrowser",
+            "kind": "object",
+            "label": "MobileBrowser"
+          },
+          {
+            "data": {
+              "domain": "blocking",
+              "domainTitle": "Content Blocking",
+              "fields": {
+                "detail": "Option<String>",
+                "on": "bool"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              }
+            ],
+            "id": "record:BlockingState",
+            "kind": "record",
+            "label": "BlockingState"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "fields": {
+                "blocking": "BlockingState",
+                "revision": "u64",
+                "showing": "Option<Showing>",
+                "theme": "ThemeMode"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "record:Frame",
+            "kind": "record",
+            "label": "Frame"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "fields": {
+                "address": "Option<String>",
+                "bookmarked": "bool",
+                "desktop": "bool",
+                "document": "Option<DocumentKey>",
+                "forward": "Option<PageBadge>",
+                "next": "Option<NextUp>",
+                "page": "Option<PageBadge>",
+                "site_blocking": "Option<bool>",
+                "status": "Status",
+                "tree": "Option<TreeBadge>",
+                "view": "ViewKey"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "record:Showing",
+            "kind": "record",
+            "label": "Showing"
+          }
+        ],
+        "relationships": [
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              }
+            ],
+            "from": "object:MobileBrowser",
+            "id": "bridges:MobileBrowser->canopy::blocking",
+            "kind": "bridges",
+            "to": "core-module:canopy::blocking"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              }
+            ],
+            "from": "object:MobileBrowser",
+            "id": "bridges:MobileBrowser->canopy::views",
+            "kind": "bridges",
+            "to": "core-module:canopy::views"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              }
+            ],
+            "from": "object:MobileBrowser",
+            "id": "exposes:MobileBrowser->MobileBrowser.blocks_subresource",
+            "kind": "exposes",
+            "to": "method:MobileBrowser.blocks_subresource"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "from": "object:MobileBrowser",
+            "id": "exposes:MobileBrowser->MobileBrowser.open",
+            "kind": "exposes",
+            "to": "method:MobileBrowser.open"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              }
+            ],
+            "from": "object:MobileBrowser",
+            "id": "exposes:MobileBrowser->MobileBrowser.refresh_blocklists",
+            "kind": "exposes",
+            "to": "method:MobileBrowser.refresh_blocklists"
+          }
+        ]
+      }
+    },
+    {
+      "id": "head-snapshot",
+      "title": "Android UniFFI bridge overview (HEAD)",
+      "description": "Representative multi-domain extraction from HEAD covering objects, constructors, methods, functions, records, enums, errors, and core modules.",
+      "extraction": {
+        "protocolVersion": 0,
+        "schema": "graph/v0",
+        "entities": [
+          {
+            "data": {
+              "domain": "core",
+              "domainTitle": "Bridged Canopy Core"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "core-module:canopy::blocking",
+            "kind": "core-module",
+            "label": "canopy::blocking"
+          },
+          {
+            "data": {
+              "domain": "core",
+              "domainTitle": "Bridged Canopy Core"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              }
+            ],
+            "id": "core-module:canopy::capture",
+            "kind": "core-module",
+            "label": "canopy::capture"
+          },
+          {
+            "data": {
+              "domain": "core",
+              "domainTitle": "Bridged Canopy Core"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/vault.rs"
+              }
+            ],
+            "id": "core-module:canopy::logins",
+            "kind": "core-module",
+            "label": "canopy::logins"
+          },
+          {
+            "data": {
+              "domain": "core",
+              "domainTitle": "Bridged Canopy Core"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/discovery.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/lifecycle.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              },
+              {
+                "kind": "file",
+                "source": "android/core/src/sync.rs"
+              }
+            ],
+            "id": "core-module:canopy::views",
+            "kind": "core-module",
+            "label": "canopy::views"
+          },
+          {
+            "data": {
+              "domain": "blocking",
+              "domainTitle": "Content Blocking",
+              "variants": {
+                "AlreadyRunning": "unit",
+                "Disabled": "unit",
+                "Failed": "{ message: String, has_filters: bool }",
+                "NotDue": "unit",
+                "Updated": "{ lists: u32 }"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              }
+            ],
+            "id": "enum:BlocklistRefresh",
+            "kind": "enum",
+            "label": "BlocklistRefresh"
+          },
+          {
+            "data": {
+              "domain": "memory",
+              "domainTitle": "Reading Memory",
+              "variants": {
+                "Page": "unit",
+                "Selection": "unit"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              }
+            ],
+            "id": "enum:CaptureKind",
+            "kind": "enum",
+            "label": "CaptureKind"
+          },
+          {
+            "data": {
+              "domain": "vault",
+              "domainTitle": "Mobile Vault",
+              "variants": {
+                "Never": "unit",
+                "NotNow": "unit",
+                "Save": "unit"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/vault.rs"
+              }
+            ],
+            "id": "enum:VaultSaveDecision",
+            "kind": "enum",
+            "label": "VaultSaveDecision"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "flat": true,
+              "variants": {
+                "Gone": "(String)",
+                "Input": "(String)",
+                "Store": "(String)"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "error:BrowserError",
+            "kind": "error",
+            "label": "BrowserError"
+          },
+          {
+            "data": {
+              "domain": "vault",
+              "domainTitle": "Mobile Vault",
+              "flat": true,
+              "variants": {
+                "Corrupt": "(String)",
+                "Duplicate": "(String)",
+                "InvalidInput": "(String)",
+                "KeyLost": "(String)",
+                "KeyringUnavailable": "(String)",
+                "NotFound": "(String)",
+                "Storage": "(String)"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/vault.rs"
+              }
+            ],
+            "id": "error:VaultError",
+            "kind": "error",
+            "label": "VaultError"
+          },
+          {
+            "data": {
+              "domain": "blocking",
+              "domainTitle": "Content Blocking",
+              "signature": "() -> String"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              }
+            ],
+            "id": "function:adblock_wall_script",
+            "kind": "function",
+            "label": "adblock_wall_script"
+          },
+          {
+            "data": {
+              "domain": "memory",
+              "domainTitle": "Reading Memory",
+              "signature": "(kind: CaptureKind) -> String"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              }
+            ],
+            "id": "function:capture_script",
+            "kind": "function",
+            "label": "capture_script"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "signature": "(url: String, main_frame: bool) -> Decision"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "function:decide",
+            "kind": "function",
+            "label": "decide"
+          },
+          {
+            "data": {
+              "domain": "blocking",
+              "domainTitle": "Content Blocking",
+              "owner": "MobileBrowser",
+              "role": "method",
+              "signature": "(&self, top_url: String, url: String, method: String, sec_fetch_dest: Option<String>, accept: Option<String>) -> bool"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              }
+            ],
+            "id": "method:MobileBrowser.blocks_subresource",
+            "kind": "method",
+            "label": "MobileBrowser.blocks_subresource"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "owner": "MobileBrowser",
+              "role": "constructor",
+              "signature": "(data_dir: String) -> Result<Arc<Self>, BrowserError>"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "method:MobileBrowser.open",
+            "kind": "method",
+            "label": "MobileBrowser.open"
+          },
+          {
+            "data": {
+              "domain": "memory",
+              "domainTitle": "Reading Memory",
+              "owner": "MobileBrowser",
+              "role": "method",
+              "signature": "(&self, page: PageId, selected: Option<CaptureId>) -> Result<Option<SavedTextView>, BrowserError>"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              }
+            ],
+            "id": "method:MobileBrowser.saved_text",
+            "kind": "method",
+            "label": "MobileBrowser.saved_text"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "owner": "MobileBrowser",
+              "role": "method",
+              "signature": "(&self, input: BrowserInput) -> Result<Update, BrowserError>"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "method:MobileBrowser.send",
+            "kind": "method",
+            "label": "MobileBrowser.send"
+          },
+          {
+            "data": {
+              "domain": "vault",
+              "domainTitle": "Mobile Vault",
+              "owner": "MobileVault",
+              "role": "method",
+              "signature": "(&self, query: String) -> Result<Vec<VaultLoginEntry>, VaultError>"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/vault.rs"
+              }
+            ],
+            "id": "method:MobileVault.entries",
+            "kind": "method",
+            "label": "MobileVault.entries"
+          },
+          {
+            "data": {
+              "domain": "vault",
+              "domainTitle": "Mobile Vault",
+              "owner": "MobileVault",
+              "role": "constructor",
+              "signature": "(data_dir: String, secrets: Box<dyn PlatformSecrets>) -> Result<Arc<Self>, VaultError>"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/vault.rs"
+              }
+            ],
+            "id": "method:MobileVault.open",
+            "kind": "method",
+            "label": "MobileVault.open"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "moduleFile": "android/core/src/lib.rs"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "object:MobileBrowser",
+            "kind": "object",
+            "label": "MobileBrowser"
+          },
+          {
+            "data": {
+              "domain": "vault",
+              "domainTitle": "Mobile Vault",
+              "moduleFile": "android/core/src/vault.rs"
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/vault.rs"
+              }
+            ],
+            "id": "object:MobileVault",
+            "kind": "object",
+            "label": "MobileVault"
+          },
+          {
+            "data": {
+              "domain": "blocking",
+              "domainTitle": "Content Blocking",
+              "fields": {
+                "detail": "Option<String>",
+                "on": "bool"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              }
+            ],
+            "id": "record:BlockingState",
+            "kind": "record",
+            "label": "BlockingState"
+          },
+          {
+            "data": {
+              "domain": "browser",
+              "domainTitle": "Browser Core",
+              "fields": {
+                "blocking": "BlockingState",
+                "capture_enabled": "bool",
+                "revision": "u64",
+                "showing": "Option<Showing>",
+                "theme": "ThemeMode"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "id": "record:Frame",
+            "kind": "record",
+            "label": "Frame"
+          },
+          {
+            "data": {
+              "domain": "memory",
+              "domainTitle": "Reading Memory",
+              "fields": {
+                "items": "Vec<SavedCaptureSummary>",
+                "page": "PageId",
+                "page_title": "String",
+                "page_url": "String",
+                "selected": "SavedCapture",
+                "site": "String"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              }
+            ],
+            "id": "record:SavedTextView",
+            "kind": "record",
+            "label": "SavedTextView"
+          },
+          {
+            "data": {
+              "domain": "vault",
+              "domainTitle": "Mobile Vault",
+              "fields": {
+                "accounts": "u32",
+                "held": "u32",
+                "never_save": "u32",
+                "revision": "u64"
+              }
+            },
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/vault.rs"
+              }
+            ],
+            "id": "record:VaultSummary",
+            "kind": "record",
+            "label": "VaultSummary"
+          }
+        ],
+        "relationships": [
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              }
+            ],
+            "from": "object:MobileBrowser",
+            "id": "bridges:MobileBrowser->canopy::blocking",
+            "kind": "bridges",
+            "to": "core-module:canopy::blocking"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              }
+            ],
+            "from": "object:MobileBrowser",
+            "id": "bridges:MobileBrowser->canopy::views",
+            "kind": "bridges",
+            "to": "core-module:canopy::views"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/vault.rs"
+              }
+            ],
+            "from": "object:MobileVault",
+            "id": "bridges:MobileVault->canopy::logins",
+            "kind": "bridges",
+            "to": "core-module:canopy::logins"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              }
+            ],
+            "from": "function:adblock_wall_script",
+            "id": "bridges:adblock_wall_script->canopy::blocking",
+            "kind": "bridges",
+            "to": "core-module:canopy::blocking"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              }
+            ],
+            "from": "function:capture_script",
+            "id": "bridges:capture_script->canopy::capture",
+            "kind": "bridges",
+            "to": "core-module:canopy::capture"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "from": "function:decide",
+            "id": "bridges:decide->canopy::views",
+            "kind": "bridges",
+            "to": "core-module:canopy::views"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/blocking.rs"
+              }
+            ],
+            "from": "object:MobileBrowser",
+            "id": "exposes:MobileBrowser->MobileBrowser.blocks_subresource",
+            "kind": "exposes",
+            "to": "method:MobileBrowser.blocks_subresource"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "from": "object:MobileBrowser",
+            "id": "exposes:MobileBrowser->MobileBrowser.open",
+            "kind": "exposes",
+            "to": "method:MobileBrowser.open"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/memory.rs"
+              }
+            ],
+            "from": "object:MobileBrowser",
+            "id": "exposes:MobileBrowser->MobileBrowser.saved_text",
+            "kind": "exposes",
+            "to": "method:MobileBrowser.saved_text"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/lib.rs"
+              }
+            ],
+            "from": "object:MobileBrowser",
+            "id": "exposes:MobileBrowser->MobileBrowser.send",
+            "kind": "exposes",
+            "to": "method:MobileBrowser.send"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/vault.rs"
+              }
+            ],
+            "from": "object:MobileVault",
+            "id": "exposes:MobileVault->MobileVault.entries",
+            "kind": "exposes",
+            "to": "method:MobileVault.entries"
+          },
+          {
+            "data": {},
+            "evidence": [
+              {
+                "kind": "file",
+                "source": "android/core/src/vault.rs"
+              }
+            ],
+            "from": "object:MobileVault",
+            "id": "exposes:MobileVault->MobileVault.open",
+            "kind": "exposes",
+            "to": "method:MobileVault.open"
+          }
+        ]
+      }
+    },
+    {
+      "id": "empty",
+      "title": "Empty bridge",
+      "description": "No exported UniFFI entities.",
+      "extraction": {
+        "protocolVersion": 0,
+        "schema": "graph/v0",
+        "entities": [],
+        "relationships": []
+      }
+    }
+  ]
+}

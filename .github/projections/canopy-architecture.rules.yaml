@@ -1,0 +1,41 @@
+format: projections.rules
+version: 0
+selectors:
+  entities:
+    workspace-crates:
+      description: Workspace Rust crates declared in Cargo.toml.
+      kind: crate
+    engine-crates:
+      description: External WebKit engine crates guarded by tests/engine_boundary.rs.
+      kind: engine
+    engine-boundary-allowed:
+      description: Subsystems allowed to reference WebKit engine crates directly.
+      kind: subsystem
+      path:
+        - 'src/pages/engine/webkit/'
+        - 'src/chrome/'
+        - 'src/lib.rs'
+    non-backend-subsystems:
+      description: Subsystems outside the allowed WebKit engine boundary.
+      kind: subsystem
+      not: engine-boundary-allowed
+rules:
+  - id: engine-boundary
+    description: Only src/pages/engine/webkit/, src/chrome/, and src/lib.rs may reference WebKit engine crates directly.
+    enforcement: required
+    never:
+      select:
+        from: non-backend-subsystems
+        to: engine-crates
+        via:
+          kind: uses_engine
+      reach: direct
+  - id: no-crate-cycles
+    description: Workspace crate dependencies must form a directed acyclic graph.
+    enforcement: required
+    no-cycles:
+      select:
+        from: workspace-crates
+        to: workspace-crates
+        via:
+          kind: depends_on

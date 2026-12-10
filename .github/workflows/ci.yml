@@ -19,6 +19,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install system build dependencies
         run: |
@@ -46,6 +48,12 @@ jobs:
 
       - name: Test Bitwarden login helper
         run: python3 helpers/test_canopy_login_bitwarden.py
+
+      - name: Run Projections
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'push') }}
+        uses: githubnext/projections@v0
+        with:
+          trust: true
 
   rust-sync-server:
     name: Rust sync server

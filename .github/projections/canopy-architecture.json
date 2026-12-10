@@ -1,0 +1,32 @@
+{
+  "id": "canopy-architecture",
+  "title": "Canopy architecture",
+  "extractor": {
+    "sources": [
+      ".github/projections/canopy-architecture/extract.py"
+    ],
+    "access": "files",
+    "command": [
+      "python3",
+      ".github/projections/canopy-architecture/extract.py"
+    ]
+  },
+  "renderer": "architecture",
+  "execution": {
+    "determinism": "pure",
+    "scope": [
+      "Cargo.toml",
+      "src",
+      "android/core",
+      "crates",
+      "server/Cargo.toml"
+    ]
+  },
+  "relevance": [
+    "Cargo.toml",
+    "src/**",
+    "android/core/**",
+    "crates/*/Cargo.toml",
+    "server/Cargo.toml"
+  ]
+}

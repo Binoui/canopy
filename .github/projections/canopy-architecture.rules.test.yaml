@@ -1,0 +1,228 @@
+format: projections.rule-tests
+version: 0
+cases:
+  - name: allowed subsystems may use WebKit engine crates
+    extraction:
+      protocolVersion: 0
+      schema: architecture/v0
+      entities:
+        - id: subsystem:pages/engine/webkit
+          kind: subsystem
+          label: pages/engine/webkit
+          data:
+            name: pages/engine/webkit
+            path: src/pages/engine/webkit/
+            featureGate: desktop
+        - id: subsystem:chrome
+          kind: subsystem
+          label: chrome
+          data:
+            name: chrome
+            path: src/chrome/
+            featureGate: desktop
+        - id: subsystem:lib
+          kind: subsystem
+          label: lib
+          data:
+            name: lib
+            path: src/lib.rs
+            featureGate: core
+        - id: subsystem:browser
+          kind: subsystem
+          label: browser
+          data:
+            name: browser
+            path: src/browser.rs
+            featureGate: core
+        - id: engine:webkit2gtk
+          kind: engine
+          label: webkit2gtk
+          data:
+            name: webkit2gtk
+            path: external/webkit2gtk
+        - id: engine:soup3
+          kind: engine
+          label: soup3
+          data:
+            name: soup3
+            path: external/soup3
+      relationships:
+        - id: uses_engine:pages/engine/webkit->webkit2gtk
+          kind: uses_engine
+          from: subsystem:pages/engine/webkit
+          to: engine:webkit2gtk
+        - id: uses_engine:pages/engine/webkit->soup3
+          kind: uses_engine
+          from: subsystem:pages/engine/webkit
+          to: engine:soup3
+        - id: uses_engine:chrome->webkit2gtk
+          kind: uses_engine
+          from: subsystem:chrome
+          to: engine:webkit2gtk
+        - id: uses_engine:lib->webkit2gtk
+          kind: uses_engine
+          from: subsystem:lib
+          to: engine:webkit2gtk
+    expect:
+      engine-boundary:
+        outcome: pass
+        violations: []
+      no-crate-cycles:
+        outcome: pass
+        violations: []
+
+  - name: non-backend subsystem using webkit2gtk violates engine-boundary
+    extraction:
+      protocolVersion: 0
+      schema: architecture/v0
+      entities:
+        - id: subsystem:pages/engine
+          kind: subsystem
+          label: pages/engine
+          data:
+            name: pages/engine
+            path: src/pages/engine/
+            featureGate: desktop
+        - id: subsystem:pages/engine/webkit
+          kind: subsystem
+          label: pages/engine/webkit
+          data:
+            name: pages/engine/webkit
+            path: src/pages/engine/webkit/
+            featureGate: desktop
+        - id: subsystem:views
+          kind: subsystem
+          label: views
+          data:
+            name: views
+            path: src/views/
+            featureGate: core
+        - id: engine:webkit2gtk
+          kind: engine
+          label: webkit2gtk
+          data:
+            name: webkit2gtk
+            path: external/webkit2gtk
+        - id: engine:javascriptcore
+          kind: engine
+          label: javascriptcore
+          data:
+            name: javascriptcore
+            path: external/javascriptcore
+      relationships:
+        - id: uses_engine:pages/engine->webkit2gtk
+          kind: uses_engine
+          from: subsystem:pages/engine
+          to: engine:webkit2gtk
+        - id: uses_engine:views->javascriptcore
+          kind: uses_engine
+          from: subsystem:views
+          to: engine:javascriptcore
+        - id: uses_engine:pages/engine/webkit->webkit2gtk
+          kind: uses_engine
+          from: subsystem:pages/engine/webkit
+          to: engine:webkit2gtk
+    expect:
+      engine-boundary:
+        outcome: violation
+        violations:
+          - from: subsystem:pages/engine
+            to: engine:webkit2gtk
+          - from: subsystem:views
+            to: engine:javascriptcore
+      no-crate-cycles:
+        outcome: pass
+        violations: []
+
+  - name: acyclic workspace crate graph passes no-crate-cycles
+    extraction:
+      protocolVersion: 0
+      schema: architecture/v0
+      entities:
+        - id: crate:canopy
+          kind: crate
+          label: canopy
+          data:
+            name: canopy
+            path: .
+            role: desktop-core
+        - id: crate:canopy-android
+          kind: crate
+          label: canopy-android
+          data:
+            name: canopy-android
+            path: android/core
+            role: android-bridge
+        - id: crate:canopy-sync-wire
+          kind: crate
+          label: canopy-sync-wire
+          data:
+            name: canopy-sync-wire
+            path: crates/sync-wire
+            role: sync-wire
+        - id: crate:canopy-sync-server
+          kind: crate
+          label: canopy-sync-server
+          data:
+            name: canopy-sync-server
+            path: server
+            role: sync-server
+      relationships:
+        - id: depends_on:canopy-android->canopy
+          kind: depends_on
+          from: crate:canopy-android
+          to: crate:canopy
+        - id: depends_on:canopy->canopy-sync-wire
+          kind: depends_on
+          from: crate:canopy
+          to: crate:canopy-sync-wire
+        - id: depends_on:canopy-sync-server->canopy-sync-wire
+          kind: depends_on
+          from: crate:canopy-sync-server
+          to: crate:canopy-sync-wire
+    expect:
+      engine-boundary:
+        outcome: pass
+        violations: []
+      no-crate-cycles:
+        outcome: pass
+        violations: []
+
+  - name: cyclic workspace crate dependencies violate no-crate-cycles
+    extraction:
+      protocolVersion: 0
+      schema: architecture/v0
+      entities:
+        - id: crate:canopy
+          kind: crate
+          label: canopy
+          data:
+            name: canopy
+            path: .
+            role: desktop-core
+        - id: crate:canopy-sync-wire
+          kind: crate
+          label: canopy-sync-wire
+          data:
+            name: canopy-sync-wire
+            path: crates/sync-wire
+            role: sync-wire
+      relationships:
+        - id: depends_on:canopy->canopy-sync-wire
+          kind: depends_on
+          from: crate:canopy
+          to: crate:canopy-sync-wire
+        - id: depends_on:canopy-sync-wire->canopy
+          kind: depends_on
+          from: crate:canopy-sync-wire
+          to: crate:canopy
+    expect:
+      engine-boundary:
+        outcome: pass
+        violations: []
+      no-crate-cycles:
+        outcome: violation
+        violations:
+          - members:
+              - crate:canopy
+              - crate:canopy-sync-wire
