@@ -10,7 +10,7 @@ The app is a Kotlin shell around Android's own WebView, and the tree rules live 
 Every build, install and read goes through one script. Run it from the checkout you are verifying:
 
 ```sh
-A=.claude/skills/verify-canopy-android/scripts/canopy-android-verify
+A=.agents/skills/verify-canopy-android/scripts/canopy-android-verify
 ```
 
 Repeat the `A=` assignment in each tool call, since shell variables do not survive between calls.
@@ -29,10 +29,9 @@ The phone's `dev.binoui.canopy` is the owner's own browser with their trees. Ins
 
 ## Boot
 
-1. Run `adb devices -l`. If the AVD you want is already running, skip to step 3.
-2. Call T3's `device_open` with `hostId: local` and the AVD name as `deviceId`. It reports a boot failure, because T3's service has no `JAVA_HOME`, but the emulator boots anyway.
-3. Run `$A target Pixel_8_API_36` until it finds the emulator, then `$A wait` for the boot to finish.
-4. Call `device_open` again with the serial `$A target` printed. Keep the `agent-device` path it returns as `D` for this session. It changes each time the device opens.
+1. Run `$A boot Pixel_8_API_36` (or pass `Pixel_8_API_36_b`). It reuses a running instance of that AVD, or boots it with `JAVA_HOME` and `ANDROID_HOME` set, records the target, waits for boot completion, and prints the serial. This avoids the `JAVA_HOME` boot error from calling `device_open` on a cold AVD name.
+2. Call T3's `device_open` with `hostId: local` and the serial `$A boot` printed (so the Device panel attaches). Keep the `agent-device` path it returns as `D` for this session. It changes each time the device opens.
+3. For a plugged-in phone, skip `boot`, run `$A target 55784a39`, and call `device_open` with that serial.
 
 Load the device tools with ToolSearch `select:mcp__t3-code__device_list,mcp__t3-code__device_open,mcp__t3-code__device_screenshot,mcp__t3-code__device_close`.
 

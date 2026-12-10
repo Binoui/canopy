@@ -10,7 +10,7 @@ out=docs/assets/shots
 rm -rf "$raw"
 mkdir -p "$raw" "$out"
 CANOPY_README_SHOTS="$PWD/$raw" \
-  .claude/skills/verify-canopy/scripts/check.sh "$PWD" readme_shots
+  .agents/skills/verify-canopy/scripts/check.sh "$PWD" readme_shots
 
 # Chrome pictures keep the full tab row and the complete open menu.
 crop() {

@@ -19,7 +19,7 @@ Open **Settings → Keyboard shortcuts**. Search by name or key. Select a chip o
 Preconditions:
 
 - A stress launch on a private display and a clean doctor.
-- `$V` is `.claude/skills/verify-canopy/scripts/canopy-verify`.
+- `$V` is `.agents/skills/verify-canopy/scripts/canopy-verify`.
 
 1. Open **Keyboard shortcuts** from the gear, by pointer and by keyboard. Search for `ctrl e`, `reload`, an unmatched word, and both fixed rows.
 2. Focus the Forest chip and press Enter. Try a plain letter and Ctrl+V. Check the explanation and that recording continues. Record F6 and check the conflict names the current owner. Use Escape, then start recording again and click the search field. Check that both actions cancel recording.

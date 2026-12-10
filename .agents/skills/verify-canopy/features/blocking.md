@@ -20,7 +20,7 @@ press Space or Enter.
 
 ## Driving it with canopy-verify
 
-Preconditions: Set `V=.claude/skills/verify-canopy/scripts/canopy-verify`. Use a
+Preconditions: Set `V=.agents/skills/verify-canopy/scripts/canopy-verify`. Use a
 loopback server that serves a list with an `[Adblock Plus 2.0]` header, a rule
 `/ads/*$script`, and a rule `##.adbox`. Its fixture page should contain an
 `.adbox` element and load a script from `/ads/`. Check the server's request log
