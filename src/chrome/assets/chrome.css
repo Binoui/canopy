@@ -333,6 +333,7 @@ body[data-find] #search-pill :is(span, kbd) { display: none; }
 .menu-choice .segmented { flex: none; width: 190px; margin: 0; }
 .menu-row.is-disabled { color: var(--muted); }
 .menu-row.is-disabled:hover { background: transparent; }
+.menu-row.is-disabled .segmented { opacity: .48; }
 .menu-row.is-disabled .segmented button:disabled { color: var(--muted); }
 .menu-row.is-disabled .segmented button[aria-pressed="true"]:disabled { background: var(--bg); color: var(--muted); box-shadow: none; }
 

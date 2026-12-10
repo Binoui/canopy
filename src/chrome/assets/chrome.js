@@ -3807,8 +3807,6 @@ window.canopy = {
           S.leaveStartSeq = 0;
           if (!frame.newTree && S.surface === 'start') setSurface('reading');
         }
-        // A new tree is shown from the moment it is asked for, on the new tree page. If the
-        // reader came from a page, a load that ends without a page takes them back to it.
         if (frame.newTree && frame.newTree.url !== previousNewTree && S.surface !== 'start') {
           setSurface('start');
           S.startForNewTree = true;

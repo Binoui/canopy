@@ -45,8 +45,6 @@ pub(crate) struct ReturnedTab {
     pub(crate) next_in_group: Option<TreeId>,
 }
 
-/// What one `SessionVerb::Archive` changed, recorded inside its transaction so Undo
-/// reverses only the state this archive wrote.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ArchiveReceipt {
     pub(crate) target: PageInTree,

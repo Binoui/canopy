@@ -375,8 +375,6 @@
   color: var(--green-ink);
 }
 
-/* ---------- Whole tree button (both Left sidebar & Top Row 2) ---------- */
-
 .whole-tree-btn {
   display: inline-flex;
   align-items: center;
@@ -750,7 +748,14 @@
 }
 
 #session-sidebar:not([data-placement="rail"]) .pinned-grid > .grid-card:last-child:nth-child(odd) .row-actions {
+  display: none;
   position: static;
+}
+
+#session-sidebar:not([data-placement="rail"]) .pinned-grid > .grid-card:last-child:nth-child(odd):is(:hover, :focus-within) .row-actions {
+  display: inline-flex;
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .back-row {
@@ -1060,7 +1065,8 @@
 }
 
 .top-page-chip[data-pinned="true"] {
-  border-style: dashed;
+  border-color: color-mix(in srgb, var(--green) 36%, var(--tile-border));
+  color: var(--text);
 }
 
 .top-page-chip[data-standing="waiting"] {
