@@ -428,6 +428,7 @@ mod tests {
                     width: 1196.,
                     height: 600.,
                 },
+                tree: None,
             },
             f,
         ))

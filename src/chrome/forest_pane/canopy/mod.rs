@@ -160,6 +160,7 @@ pub(super) struct State {
     level: Level,
     request: u64,
     anchor: Option<VisitId>,
+    focus_tree: Option<TreeId>,
     unfolded: Unfolded,
     find: Find,
 }
@@ -170,16 +171,19 @@ impl Default for State {
             level: Level::Middle,
             request: 0,
             anchor: None,
+            focus_tree: None,
             unfolded: Unfolded::default(),
             find: Find::default(),
         }
     }
 }
 
-fn ordered_trees(forest: &ForestProjection) -> Vec<&TreeSummary> {
-    let current = forest.current().and_then(|id| forest.tree_of(id));
+fn ordered_trees(forest: &ForestProjection, focus_tree: Option<TreeId>) -> Vec<&TreeSummary> {
+    let lead = focus_tree
+        .filter(|id| forest.tabs().iter().any(|t| t.id == *id))
+        .or_else(|| forest.current().and_then(|id| forest.tree_of(id)));
     let mut trees: Vec<_> = forest.tabs().iter().collect();
-    trees.sort_by_key(|t| Some(t.id) != current);
+    trees.sort_by_key(|t| Some(t.id) != lead);
     trees
 }
 
@@ -224,6 +228,10 @@ fn collect_drawn(forest: &ForestProjection, start: VisitId, out: &mut Vec<VisitI
 }
 
 impl State {
+    pub fn focus_tree(&mut self, tree: TreeId) {
+        self.focus_tree = Some(tree);
+    }
+
     pub fn query(&self) -> &str {
         &self.find.raw
     }
@@ -325,7 +333,7 @@ impl State {
                     return Reply::Unchanged;
                 }
                 let facts = Facts::new(frame, calendar);
-                let trees = ordered_trees(&frame.forest);
+                let trees = ordered_trees(&frame.forest, self.focus_tree);
                 let mut matches: Vec<(TreeId, VisitId, Option<DayKey>)> = Vec::new();
                 for tree in &trees {
                     let focus = Focus::of(&facts, tree);
@@ -363,7 +371,7 @@ impl State {
         let forest = &frame.forest;
         let facts = Facts::new(frame, calendar);
         let current = forest.current().and_then(|id| forest.tree_of(id));
-        let trees = ordered_trees(forest);
+        let trees = ordered_trees(forest, self.focus_tree);
         let folded: Vec<_> = trees
             .iter()
             .map(|t| {
@@ -483,6 +491,21 @@ impl State {
                 "count": if count == 1 { "1 match".into() } else { format!("{count} matches") },
             })
         });
+        let focus_home = self.focus_tree.and_then(|target| {
+            let t = trees.iter().position(|tree| tree.id == target)?;
+            let items = &folded[t].items;
+            let idx = items
+                .iter()
+                .position(|item| item.appearance.current)
+                .or_else(|| {
+                    items
+                        .iter()
+                        .position(|item| item.pages.contains(&trees[t].last_visit))
+                })
+                .or_else(|| (!items.is_empty()).then_some(0))?;
+            Some((t, idx))
+        });
+        let home = focus_home.or(home);
         let fit = placed.fit(home).map(|b| [b.x0, b.y0, b.x1, b.y1]);
         let reveal = self
             .find
@@ -491,6 +514,7 @@ impl State {
         json!({
             "level": self.level.name(),
             "layout": frame.canopy_layout.name(),
+            "focusedTree": self.focus_tree.map(|t| t.root().to_string()),
             "hint": self.level.hint(),
             "field": {"label": "Find in Canopy", "placeholder": "Find a page in open trees"},
             "find": find_value,

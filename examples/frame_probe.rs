@@ -122,6 +122,7 @@ fn main() -> Result<()> {
     for i in 0..7 {
         let frame = ChromeFrame {
             canopy_layout: Default::default(),
+            chrome_mode: Default::default(),
             shown: b.showings()?,
             mail: canopy::mail::Mail::default(),
             mail_view: Default::default(),

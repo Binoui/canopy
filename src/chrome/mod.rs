@@ -21,6 +21,7 @@ mod palette;
 mod pinch;
 mod pins;
 mod sender_logos;
+mod session;
 mod start;
 pub(crate) mod strip;
 mod switcher;
@@ -53,13 +54,13 @@ use sender_logos::SenderLogos;
 
 use crate::{
     browser::{
-        Capture, Download, ImportedPage, MoveTo, NavigationTarget, SearchHit, TabPlacement,
-        ThemeMode, TreeId, Visit, VisitId, VisitPreview,
+        Capture, Download, ImportedPage, MoveSet, MoveTo, NavigationTarget, PageInTree, SearchHit,
+        SessionVerb, TabPlacement, ThemeMode, TreeId, Visit, VisitId, VisitPreview,
     },
     forest::ForestProjection,
     pages::ClickPoint,
     shortcuts::ShortcutSettings,
-    window_layout::{LayoutStamp, Rect as LayoutRect, WindowLayout},
+    window_layout::{ChromeMode, LayoutStamp, Rect as LayoutRect, WindowLayout},
 };
 
 const INDEX: &str = include_str!("assets/index.html");
@@ -77,6 +78,7 @@ pub use view::{Grouping, MailView};
 /// Everything the chrome shows, read from SQLite in one go.
 pub struct ChromeFrame {
     pub canopy_layout: CanopyLayout,
+    pub chrome_mode: ChromeMode,
     pub shown: crate::browser::Showings,
     pub mail: crate::mail::Mail,
     pub mail_view: MailView,
@@ -179,6 +181,13 @@ pub enum ChromeIntent {
         head: VisitId,
         to: MoveTo,
     },
+    Move {
+        what: MoveSet,
+        to: MoveTo,
+    },
+    Session(SessionVerb),
+    OpenArchive(TreeId),
+    SetChromeMode(ChromeMode),
     UndoSettle(crate::pages::SettleUndoId),
     SettleCurrent,
     /// Name a tree; an empty name goes back to the automatic one.
@@ -511,7 +520,7 @@ impl HtmlChrome {
             .with_bounds(rect(
                 0.,
                 0.,
-                f64::from(band.width),
+                f64::from(layout.window().width),
                 f64::from(band.height.max(1)),
             ))
             .with_custom_protocol("canopy".into(), move |_, request| {
@@ -888,6 +897,29 @@ impl HtmlChrome {
         let from_chrome = self.inner.view.webview().has_focus();
         self.inner
             .call("toggleForest", &[json!(view.name()), json!(from_chrome)]);
+    }
+
+    pub fn open_archive(&self, tree: TreeId) {
+        use gtk::prelude::WidgetExt;
+        use wry::WebViewExtUnix;
+        if self.inner.forest.borrow().is_open() {
+            let reply = self
+                .inner
+                .frame
+                .borrow()
+                .as_ref()
+                .map(|frame| self.inner.forest.borrow_mut().open_archive(tree, frame));
+            if let Some(reply) = reply {
+                self.inner.forest_reply(reply);
+            }
+            return;
+        }
+        self.inner.forest.borrow_mut().queue_archive_focus(tree);
+        let from_chrome = self.inner.view.webview().has_focus();
+        self.inner.call(
+            "toggleForest",
+            &[json!(ForestView::Canopy.name()), json!(from_chrome)],
+        );
     }
 
     /// Offers these saved accounts for the sign-in fields on the page. No account takes
@@ -1406,26 +1438,13 @@ impl Inner {
                     self.view.evaluate_script(&script)?;
                 }
             }
-            "branch-move-choices" => {
-                if let (Some(request), Some(head)) = (
-                    message["request"].as_u64(),
-                    message["head"]
-                        .as_str()
-                        .and_then(|s| s.parse::<VisitId>().ok()),
-                ) {
-                    let reply = self.frame.borrow().as_ref().map(|frame| {
-                        let choices = frame
-                            .forest
-                            .move_choices(crate::browser::MoveSet::Branch(head));
-                        let own_tree = choices.own_tree.map(|own| match own {
-                            crate::browser::OwnTreeMove::Detach => json!({"kind":"detach"}),
-                            crate::browser::OwnTreeMove::Reorder(tree) => json!({"kind":"reorder","tree":tree.root().to_string()}),
-                        });
-                        json!({"request":request,"head":head.to_string(),
-                            "parents":choices.parents.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                            "trees":choices.trees.iter().map(|t| json!({"id":t.tree.root().to_string(),"title":t.title})).collect::<Vec<_>>(),
-                            "ownTree":own_tree,"warning":choices.warning})
-                    });
+            "branch-move-choices" | "page-move-choices" => {
+                if let Some((request, what)) = parse_move_choices_request(&kind, &message) {
+                    let reply = self
+                        .frame
+                        .borrow()
+                        .as_ref()
+                        .map(|frame| move_choices_reply(&frame.forest, request, what));
                     if let Some(reply) = reply {
                         self.call("branchMoveChoices", &[reply]);
                     }
@@ -1827,6 +1846,9 @@ impl Inner {
         let frame = frame.as_ref()?;
         let index = || message["index"].as_u64().map(|i| i as usize);
         let kind = message["kind"].as_str()?;
+        if let Some(parsed) = parse_session_chrome_intent(kind, message) {
+            return Some(parsed);
+        }
         Some(match kind {
             "mail-opened" => ChromeIntent::MailOpened,
             "mail-grouping" => {
@@ -2195,6 +2217,92 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
         position: LogicalPosition::new(x, y).into(),
         size: LogicalSize::new(width.max(1.), height.max(1.)).into(),
     }
+}
+
+fn parse_move_choices_request(kind: &str, message: &Value) -> Option<(u64, MoveSet)> {
+    let request = message["request"].as_u64()?;
+    let head = message["head"]
+        .as_str()
+        .or_else(|| message["id"].as_str())?
+        .parse::<VisitId>()
+        .ok()?;
+    let what = match (kind, message["scope"].as_str()) {
+        ("page-move-choices", _) | (_, Some("page")) => MoveSet::Page(head),
+        (_, None | Some("branch")) => MoveSet::Branch(head),
+        _ => return None,
+    };
+    Some((request, what))
+}
+
+fn move_choices_reply(forest: &ForestProjection, request: u64, what: MoveSet) -> Value {
+    let head = what.head();
+    let scope = match what {
+        MoveSet::Branch(_) => "branch",
+        MoveSet::Page(_) => "page",
+    };
+    let choices = forest.move_choices(what);
+    let own_tree = choices.own_tree.map(|own| match own {
+        crate::browser::OwnTreeMove::Detach => json!({"kind": "detach"}),
+        crate::browser::OwnTreeMove::Reorder(tree) => {
+            json!({"kind": "reorder", "tree": tree.root().to_string()})
+        }
+    });
+    json!({
+        "request": request,
+        "scope": scope,
+        "head": head.to_string(),
+        "parents": choices.parents.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "trees": choices
+            .trees
+            .iter()
+            .map(|t| json!({"id": t.tree.root().to_string(), "title": t.title}))
+            .collect::<Vec<_>>(),
+        "ownTree": own_tree,
+        "warning": choices.warning,
+    })
+}
+
+fn parse_session_chrome_intent(kind: &str, message: &Value) -> Option<ChromeIntent> {
+    let id = |key: &str| message[key].as_str()?.parse::<VisitId>().ok();
+    Some(match kind {
+        "session-pin" => {
+            let target = PageInTree {
+                tree: TreeId(id("tree")?),
+                page: id("page")?,
+            };
+            let verb = if message["pinned"].as_bool()? {
+                SessionVerb::Pin(target)
+            } else {
+                SessionVerb::Unpin(target)
+            };
+            ChromeIntent::Session(verb)
+        }
+        "session-archive" => ChromeIntent::Session(SessionVerb::Archive(PageInTree {
+            tree: TreeId(id("tree")?),
+            page: id("page")?,
+        })),
+        "open-archive" => ChromeIntent::OpenArchive(TreeId(id("tree")?)),
+        "move-pages" => {
+            let page_id = id("id")?;
+            let what = match message["scope"].as_str()? {
+                "branch" => MoveSet::Branch(page_id),
+                "page" => MoveSet::Page(page_id),
+                _ => return None,
+            };
+            ChromeIntent::Move {
+                what,
+                to: parse_move_to(&message["to"])?,
+            }
+        }
+        "pop-page-own-tree" => ChromeIntent::Move {
+            what: MoveSet::Page(id("id")?),
+            to: MoveTo::OwnTree(TabPlacement::End),
+        },
+        "set-chrome-mode" => {
+            ChromeIntent::SetChromeMode(ChromeMode::parse(message["mode"].as_str()?)?)
+        }
+        _ => return None,
+    })
 }
 
 fn parse_passwords_intent(message: &mut Value) -> Result<PasswordsIntent> {
@@ -2967,5 +3075,146 @@ mod forest_asset_tests {
         assert_eq!(pw_changed["state"]["reason"], "password_changed");
         assert_eq!(pw_changed["notice"]["kind"], "password_changed");
         assert_eq!(pw_changed["notice"]["dismissable"], true);
+    }
+
+    #[test]
+    fn session_chrome_intents_parse_valid_payloads_and_reject_malformed() {
+        let tree = TreeId(ulid::Ulid::new().to_string().parse().unwrap());
+        let page: VisitId = ulid::Ulid::new().to_string().parse().unwrap();
+        let target_tree = TreeId(ulid::Ulid::new().to_string().parse().unwrap());
+
+        assert_eq!(
+            parse_session_chrome_intent(
+                "session-pin",
+                &json!({ "tree": tree.root().to_string(), "page": page.to_string(), "pinned": true }),
+            ),
+            Some(ChromeIntent::Session(SessionVerb::Pin(PageInTree {
+                tree,
+                page
+            })))
+        );
+        assert_eq!(
+            parse_session_chrome_intent(
+                "session-pin",
+                &json!({ "tree": tree.root().to_string(), "page": page.to_string(), "pinned": false }),
+            ),
+            Some(ChromeIntent::Session(SessionVerb::Unpin(PageInTree {
+                tree,
+                page
+            })))
+        );
+        assert_eq!(
+            parse_session_chrome_intent(
+                "session-archive",
+                &json!({ "tree": tree.root().to_string(), "page": page.to_string() }),
+            ),
+            Some(ChromeIntent::Session(SessionVerb::Archive(PageInTree {
+                tree,
+                page
+            })))
+        );
+        assert_eq!(
+            parse_session_chrome_intent(
+                "open-archive",
+                &json!({ "tree": tree.root().to_string() }),
+            ),
+            Some(ChromeIntent::OpenArchive(tree))
+        );
+        assert_eq!(
+            parse_session_chrome_intent(
+                "move-pages",
+                &json!({
+                    "scope": "page",
+                    "id": page.to_string(),
+                    "to": { "kind": "tree", "id": target_tree.root().to_string() }
+                }),
+            ),
+            Some(ChromeIntent::Move {
+                what: MoveSet::Page(page),
+                to: MoveTo::Tree(target_tree),
+            })
+        );
+        assert_eq!(
+            parse_session_chrome_intent(
+                "move-pages",
+                &json!({
+                    "scope": "branch",
+                    "id": page.to_string(),
+                    "to": { "kind": "own-tree", "place": { "kind": "end" } }
+                }),
+            ),
+            Some(ChromeIntent::Move {
+                what: MoveSet::Branch(page),
+                to: MoveTo::OwnTree(TabPlacement::End),
+            })
+        );
+        assert_eq!(
+            parse_session_chrome_intent("pop-page-own-tree", &json!({ "id": page.to_string() }),),
+            Some(ChromeIntent::Move {
+                what: MoveSet::Page(page),
+                to: MoveTo::OwnTree(TabPlacement::End),
+            })
+        );
+        assert_eq!(
+            parse_session_chrome_intent("set-chrome-mode", &json!({ "mode": "top" })),
+            Some(ChromeIntent::SetChromeMode(ChromeMode::Top))
+        );
+        assert_eq!(
+            parse_session_chrome_intent("set-chrome-mode", &json!({ "mode": "left" })),
+            Some(ChromeIntent::SetChromeMode(ChromeMode::Left))
+        );
+
+        for (kind, payload) in [
+            (
+                "session-pin",
+                json!({ "tree": tree.root().to_string(), "page": page.to_string() }),
+            ),
+            ("session-archive", json!({ "page": page.to_string() })),
+            ("open-archive", json!({ "tree": "not-a-ulid" })),
+            (
+                "move-pages",
+                json!({ "scope": "tree", "id": page.to_string(), "to": { "kind": "tree", "id": target_tree.root().to_string() } }),
+            ),
+            ("set-chrome-mode", json!({ "mode": "bottom" })),
+        ] {
+            assert_eq!(
+                parse_session_chrome_intent(kind, &payload),
+                None,
+                "expected None for {kind} {payload}"
+            );
+        }
+    }
+
+    #[test]
+    fn move_choices_request_supports_branch_and_single_page_scopes() {
+        let id: VisitId = ulid::Ulid::new().to_string().parse().unwrap();
+        assert_eq!(
+            parse_move_choices_request(
+                "branch-move-choices",
+                &json!({ "request": 1, "head": id.to_string() }),
+            ),
+            Some((1, MoveSet::Branch(id)))
+        );
+        assert_eq!(
+            parse_move_choices_request(
+                "branch-move-choices",
+                &json!({ "request": 2, "scope": "page", "head": id.to_string() }),
+            ),
+            Some((2, MoveSet::Page(id)))
+        );
+        assert_eq!(
+            parse_move_choices_request(
+                "page-move-choices",
+                &json!({ "request": 3, "id": id.to_string() }),
+            ),
+            Some((3, MoveSet::Page(id)))
+        );
+        assert_eq!(
+            parse_move_choices_request(
+                "branch-move-choices",
+                &json!({ "request": 4, "scope": "invalid", "head": id.to_string() }),
+            ),
+            None
+        );
     }
 }

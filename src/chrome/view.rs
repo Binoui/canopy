@@ -17,10 +17,13 @@ use super::{
     ChromeFrame, PageFile,
 };
 use crate::{
-    browser::{Capture, CaptureKind, ThemeMode, Visit, VisitId, VisitPreview, VisitState},
+    browser::{
+        Capture, CaptureKind, MoveSet, OwnTreeMove, Standing, ThemeMode, Visit, VisitId,
+        VisitPreview, VisitState,
+    },
     forest::{waiting::WaitState, Dot, ForestProjection},
     shortcuts::{CommandId, Presentation},
-    window_layout::{LayoutStamp, Rect, WindowLayout},
+    window_layout::{LayoutStamp, Rect, Rows, WindowLayout},
 };
 
 #[derive(Clone, Copy, Default)]
@@ -178,9 +181,12 @@ pub(crate) fn frame(
         .into_iter()
         .map(|f| json!({ "name": f.name, "count": f.count }))
         .collect();
+    let session = super::session::Session::of(frame).value(forest, layout.window().width);
     json!({
         "current": current.map(|id| id.to_string()),
         "newTree": new_tree,
+        "chromeMode": frame.chrome_mode.as_str(),
+        "session": session,
         "tabs": tabs,
         "visits": visits,
         "strip": strip(frame, layout),
@@ -230,11 +236,18 @@ pub(super) fn layout_value(layout: WindowLayout, stamp: LayoutStamp) -> Value {
                     width,
                     height,
                 }| [x, y, width, height];
+    let rows = match layout.rows() {
+        Rows::None => json!([]),
+        Rows::One(first) => json!([rect(first)]),
+        Rows::Two(first, second) => json!([rect(first), rect(second)]),
+    };
     json!({
         "id": stamp.id.to_string(),
+        "mode": layout.mode().as_str(),
         "window": rect(layout.window()),
         "fullscreen": layout.fullscreen(),
         "band": rect(layout.band()),
+        "rows": rows,
         "content": rect(layout.content()),
         "column": {
             "rest": layout.rest().as_str(),
@@ -494,6 +507,9 @@ pub(super) fn visit_value(
             "citation": forest.citation_parent_matches(visit.id),
         })
     });
+    let standing = forest
+        .standing(visit.id)
+        .unwrap_or_else(|| Standing::of(visit));
     json!({
         "id": visit.id.to_string(),
         "parent": visit.parent.map(|id| id.to_string()),
@@ -503,6 +519,8 @@ pub(super) fn visit_value(
         "name": format!("{}{}", visit.label(), a11y_state),
         "site": site_line(visit),
         "dot": dot_name,
+        "standing": standing.as_str(),
+        "pinned": standing == Standing::Pinned,
         "nodeMenu": node_menu(forest, visit),
         "loaded": dot_loaded,
         "live": live.contains(&visit.id),
@@ -565,6 +583,16 @@ fn node_menu(forest: &ForestProjection, visit: &Visit) -> Vec<Value> {
         }
         .into(),
     ));
+    let page_choices = forest.move_choices(MoveSet::Page(visit.id));
+    if matches!(page_choices.own_tree, Some(OwnTreeMove::Detach)) {
+        rows.push(row(
+            "pop-page-own-tree",
+            "Move just this page to its own tree".into(),
+        ));
+    }
+    if !page_choices.parents.is_empty() || !page_choices.trees.is_empty() {
+        rows.push(row("pop-page-tree", "Move this page only…".into()));
+    }
     rows.push(row("delete-branch", delete_label(forest, visit.id).into()));
     rows
 }
@@ -754,6 +782,7 @@ mod tests {
         ChromeFrame {
             forest,
             canopy_layout: Default::default(),
+            chrome_mode: Default::default(),
             shown: Default::default(),
             mail: Default::default(),
             mail_view: Default::default(),
@@ -985,6 +1014,7 @@ mod tests {
             .unwrap();
         let frame = ChromeFrame {
             canopy_layout: Default::default(),
+            chrome_mode: Default::default(),
             shown: Default::default(),
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
@@ -1045,6 +1075,7 @@ mod tests {
         let (forest, ids) = chain();
         let mut frame = ChromeFrame {
             canopy_layout: Default::default(),
+            chrome_mode: Default::default(),
             shown: Default::default(),
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
@@ -1302,6 +1333,7 @@ mod tests {
         .unwrap();
         let frame = ChromeFrame {
             canopy_layout: Default::default(),
+            chrome_mode: Default::default(),
             shown: Default::default(),
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
@@ -1341,6 +1373,7 @@ mod tests {
         let (forest, ids) = chain_with_lifecycle(crate::browser::Spot::History { settled_at: 1 });
         let frame = ChromeFrame {
             canopy_layout: Default::default(),
+            chrome_mode: Default::default(),
             shown: Default::default(),
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
@@ -1427,6 +1460,7 @@ mod tests {
         };
         let frame = ChromeFrame {
             canopy_layout: Default::default(),
+            chrome_mode: Default::default(),
             shown: Default::default(),
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
@@ -1536,6 +1570,7 @@ mod tests {
         assert_eq!(forest.tabs()[0].dot_count, 0);
         let frame = ChromeFrame {
             canopy_layout: Default::default(),
+            chrome_mode: Default::default(),
             shown: Default::default(),
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
@@ -1574,6 +1609,161 @@ mod tests {
                 .0
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn layout_value_exposes_mode_and_rows_for_left_top_and_fullscreen() {
+        use crate::window_layout::{Arrangement, ChromeMode, ColumnRest, SidePlacement, Size};
+        let size = Size {
+            width: 1240,
+            height: 800,
+        };
+        let stamp = LayoutStamp {
+            id: 7,
+            rail_session: 3,
+        };
+
+        let left = layout_value(
+            WindowLayout::new(
+                size,
+                Arrangement::Left {
+                    rest: ColumnRest::Open,
+                    placement: SidePlacement::Docked,
+                },
+            ),
+            stamp,
+        );
+        assert_eq!(left["mode"], "left");
+        assert_eq!(left["band"], json!([264, 0, 976, 42]));
+        assert_eq!(left["rows"], json!([[264, 0, 976, 42]]));
+        assert_eq!(left["content"], json!([264, 42, 976, 758]));
+        assert_eq!(left["column"]["rect"], json!([0, 0, 264, 800]));
+
+        let top = layout_value(WindowLayout::new(size, Arrangement::Top), stamp);
+        assert_eq!(top["mode"], "top");
+        assert_eq!(top["band"], json!([0, 0, 1240, 82]));
+        assert_eq!(top["rows"], json!([[0, 0, 1240, 42], [0, 42, 1240, 40]]));
+        assert_eq!(top["content"], json!([0, 82, 1240, 718]));
+        assert!(top["column"]["rect"].is_null());
+
+        let fs = layout_value(
+            WindowLayout::new(
+                size,
+                Arrangement::Fullscreen {
+                    mode: ChromeMode::Top,
+                    rest: ColumnRest::Open,
+                },
+            ),
+            stamp,
+        );
+        assert_eq!(fs["mode"], "top");
+        assert_eq!(fs["fullscreen"], true);
+        assert_eq!(fs["rows"], json!([]));
+    }
+
+    #[test]
+    fn frame_emits_chrome_mode_session_standing_and_pop_out_menu_actions() {
+        let (forest, ids) = chain();
+        let mut frame_data = frame_of(forest);
+        frame_data.chrome_mode = crate::window_layout::ChromeMode::Top;
+        let out = frame(
+            &frame_data,
+            &[],
+            crate::ui::standalone_layout(1240, 800),
+            Surfaces::default(),
+        );
+        assert_eq!(out["chromeMode"], "top");
+        assert!(out["session"]["trees"].is_array());
+        assert_eq!(out["session"]["open"]["tree"], ids[0].to_string());
+        assert_eq!(out["visits"][ids[0].to_string()]["standing"], "archived");
+        assert_eq!(out["visits"][ids[1].to_string()]["standing"], "active");
+        assert_eq!(out["visits"][ids[1].to_string()]["pinned"], false);
+        assert_eq!(out["visits"][ids[2].to_string()]["standing"], "waiting");
+
+        let menu_kinds = |id: VisitId| -> Vec<String> {
+            out["visits"][id.to_string()]["nodeMenu"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["kind"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let root_menu = menu_kinds(ids[0]);
+        assert!(!root_menu.iter().any(|k| k == "pop-page-own-tree"));
+        assert!(!root_menu.iter().any(|k| k == "pop-page-tree"));
+
+        let mid_menu = menu_kinds(ids[1]);
+        assert!(mid_menu.iter().any(|k| k == "pop-page-own-tree"));
+        assert!(!mid_menu.iter().any(|k| k == "pop-page-tree"));
+
+        let queued_menu = menu_kinds(ids[2]);
+        assert!(!queued_menu.iter().any(|k| k == "pop-page-own-tree"));
+        assert!(queued_menu.iter().any(|k| k == "pop-page-tree"));
+
+        let other_root: VisitId = ulid::Ulid::new().to_string().parse().unwrap();
+        let mut two_tree_visits = vec![
+            frame_data.forest.visit(ids[0]).unwrap().clone(),
+            frame_data.forest.visit(ids[1]).unwrap().clone(),
+            frame_data.forest.visit(ids[2]).unwrap().clone(),
+        ];
+        two_tree_visits.push(Visit {
+            id: other_root,
+            parent: None,
+            url: url::Url::parse("https://other.example/").unwrap(),
+            title: "Other".into(),
+            created_at: 1,
+            opened_at: Some(1),
+            state: VisitState::Opened,
+            dismissed_at: None,
+            branch_settled_at: None,
+            later_at: None,
+            seat: None,
+            source: None,
+        });
+        let two_tree_forest = ForestProjection::from_snapshot(
+            Snapshot {
+                visits: two_tree_visits,
+                current: Some(ids[1]),
+            },
+            vec![
+                TreeState {
+                    root: TreeId(ids[0]),
+                    last_visit: ids[1],
+                    name: None,
+                    spot: Spot::Tab {
+                        pinned: false,
+                        position: 0,
+                    },
+                    last_event_at: None,
+                },
+                TreeState {
+                    root: TreeId(other_root),
+                    last_visit: other_root,
+                    name: None,
+                    spot: Spot::Tab {
+                        pinned: false,
+                        position: 1,
+                    },
+                    last_event_at: None,
+                },
+            ],
+        )
+        .unwrap();
+        let two_tree_frame = frame_of(two_tree_forest);
+        let two_tree_out = frame(
+            &two_tree_frame,
+            &[],
+            crate::ui::standalone_layout(1240, 800),
+            Surfaces::default(),
+        );
+        let mid_two_tree: Vec<String> = two_tree_out["visits"][ids[1].to_string()]["nodeMenu"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["kind"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(mid_two_tree.iter().any(|k| k == "pop-page-own-tree"));
+        assert!(mid_two_tree.iter().any(|k| k == "pop-page-tree"));
     }
 }
 

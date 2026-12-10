@@ -176,6 +176,15 @@ impl Standing {
     pub const fn in_session(self) -> bool {
         !matches!(self, Self::Archived)
     }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Active => "active",
+            Self::Pinned => "pinned",
+            Self::Archived => "archived",
+        }
+    }
 }
 
 pub fn on_select(facts: &SelectFacts, step: Step) -> Vec<SeatWrite> {

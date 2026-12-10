@@ -1497,3 +1497,52 @@ fn day_actions_zoom_unfold_find_reveal_and_escape() {
         .unwrap()
         .contains(&json!(ids[0][1].to_string())));
 }
+
+#[test]
+fn canopy_emits_standing_and_keeps_unsettled_archived_pages_drawn() {
+    let base = 1_780_000_000_000_i64;
+    let cal = utc_calendar();
+    let branches = vec![
+        (base - 3_600_000, 1, "Archived", false, false),
+        (base - 1_800_000, 1, "Pinned", false, true),
+        (base - 900_000, 1, "Waiting", true, false),
+        (base, 1, "Current", false, false),
+    ];
+    let (frame, root, ids) = dated_hub_fixture(&branches, base, Some(3), None);
+    let mut state = State::default();
+    let room = Room {
+        width: 1200.,
+        height: 700.,
+    };
+    state.input(
+        Input::Zoom {
+            level: Level::Near,
+            request: 1,
+            anchor: None,
+        },
+        &frame,
+        &cal,
+    );
+    let value = state.value(&frame, room, &cal);
+    let standing_of = |visit: VisitId| -> String {
+        value["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["page"] == visit.to_string())
+            .expect("page item drawn in canopy")["standing"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(standing_of(root), "active");
+    assert_eq!(standing_of(ids[0][0]), "archived");
+    assert_eq!(standing_of(ids[1][0]), "pinned");
+    assert_eq!(standing_of(ids[2][0]), "waiting");
+    assert_eq!(standing_of(ids[3][0]), "active");
+
+    assert!(matches!(
+        state.input(Input::Go(ids[0][0]), &frame, &cal),
+        Reply::Go(ChromeIntent::Restore(id)) if id == ids[0][0]
+    ));
+}

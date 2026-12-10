@@ -60,6 +60,7 @@ mod tests {
         let frozen = [page("a"), page("b"), page("c")];
         let frame = ChromeFrame {
             canopy_layout: Default::default(),
+            chrome_mode: Default::default(),
             shown: Default::default(),
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
@@ -115,6 +116,7 @@ mod tests {
             .unwrap();
         let frame = ChromeFrame {
             canopy_layout: Default::default(),
+            chrome_mode: Default::default(),
             shown: Default::default(),
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
