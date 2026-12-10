@@ -2394,11 +2394,14 @@ mod tests {
         let mut b = browser();
         let t = roots(&mut b, 2);
         let original_life = tree_lives(&b)[&t[1]].clone();
-        b.move_branch(t[1].root(), super::super::MoveTo::Page(t[0].root()))
-            .unwrap();
+        b.move_pages(
+            super::super::MoveSet::Branch(t[1].root()),
+            super::super::MoveTo::Page(t[0].root()),
+        )
+        .unwrap();
         assert!(!tree_lives(&b).contains_key(&t[1]));
-        b.move_branch(
-            t[1].root(),
+        b.move_pages(
+            super::super::MoveSet::Branch(t[1].root()),
             super::super::MoveTo::OwnTree(super::super::TabPlacement::End),
         )
         .unwrap();

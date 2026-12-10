@@ -19,8 +19,8 @@ use crate::{
     browser::{
         policy::{startup_choice, StartupPage as StartPage},
         BranchBatch, Browser, Document, DormantBatch, ForestScope, Landing, LoadTicket,
-        MoveOutcome, MoveTo, NavigationTarget, PageInTree, PutAway, SessionVerb, Standing, Step,
-        TabPlacement, ThemeMode, TidyScope, TreeId, VisitId,
+        MoveOutcome, MoveSet, MoveTo, NavigationTarget, PageInTree, PutAway, SessionVerb, Standing,
+        Step, TabPlacement, ThemeMode, TidyScope, TreeId, VisitId,
     },
     chrome::Favicons,
     forest::ForestProjection,
@@ -300,8 +300,8 @@ enum Command {
     DropLater(VisitId, Option<DismissCompletion>),
     Session(SessionVerb),
     OpenBeside(VisitId),
-    MoveBranch {
-        head: VisitId,
+    MovePages {
+        what: MoveSet,
         to: MoveTo,
     },
     Reload(Option<Document>),
@@ -1445,7 +1445,7 @@ impl Pages {
                 Command::DropLater(id, done) => self.drop_later(id, done),
                 Command::Session(verb) => self.session(verb),
                 Command::OpenBeside(child) => self.open_beside(child),
-                Command::MoveBranch { head, to } => self.move_branch(head, to),
+                Command::MovePages { what, to } => self.move_pages(what, to),
                 Command::Reload(document) => self.reload_for(document),
                 #[cfg(feature = "sync")]
                 Command::SyncPump => {
@@ -2575,8 +2575,8 @@ impl Pages {
                 !holds(verb.target().page) && !holds(verb.target().tree.root())
             }
             Command::OpenBeside(child) => !holds(*child),
-            Command::MoveBranch { head, to } => {
-                !holds(*head)
+            Command::MovePages { what, to } => {
+                !holds(what.head())
                     && match to {
                         MoveTo::Page(v) => !holds(*v),
                         MoveTo::Tree(t) | MoveTo::OwnTree(TabPlacement::Before(t)) => {
@@ -3065,15 +3065,15 @@ impl Pages {
         Ok(forest)
     }
 
-    pub fn move_branch(&self, head: VisitId, to: MoveTo) -> Result<()> {
+    pub fn move_pages(&self, what: MoveSet, to: MoveTo) -> Result<()> {
         if self.busy() {
             self.commands
                 .borrow_mut()
-                .push_back(Command::MoveBranch { head, to });
+                .push_back(Command::MovePages { what, to });
             self.end_hold();
             return Ok(());
         }
-        let outcome = self.browser.borrow_mut().move_branch(head, to)?;
+        let outcome = self.browser.borrow_mut().move_pages(what, to)?;
         match outcome {
             MoveOutcome::Unchanged => {}
             MoveOutcome::TabReordered => self.receive(PageEvent::Changed),

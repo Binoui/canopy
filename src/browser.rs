@@ -21,7 +21,7 @@ pub use bookmarks::{
 };
 pub use history::{Arrival, ArrivalKind, LogOrder, Showings};
 pub(crate) use moves::OwnTreeMove;
-pub use moves::{MoveOutcome, MoveTo, TabPlacement};
+pub use moves::{MoveOutcome, MoveSet, MoveTo, TabPlacement};
 pub use page_scale::PageScale;
 pub use settle::{tidy_page_count, BranchBatch, DormantBatch, PutAway, TidyScope};
 pub use standing::{
@@ -5926,7 +5926,7 @@ mod tests {
             .queue_link(root, url("waiting"), source("queued"))
             .unwrap();
         assert_eq!(
-            b.move_branch(head, MoveTo::OwnTree(TabPlacement::End))
+            b.move_pages(MoveSet::Branch(head), MoveTo::OwnTree(TabPlacement::End))
                 .unwrap(),
             MoveOutcome::Unchanged
         );
@@ -5939,7 +5939,7 @@ mod tests {
         let u = b.visit(root).unwrap().url;
         b.started(u.clone()).unwrap();
         b.committed(u).unwrap();
-        b.move_branch(head, MoveTo::OwnTree(TabPlacement::End))
+        b.move_pages(MoveSet::Branch(head), MoveTo::OwnTree(TabPlacement::End))
             .unwrap();
         assert_eq!(b.visit(head).unwrap().parent, None);
         assert_eq!(b.visit(leaf).unwrap().parent, Some(head));
@@ -6172,7 +6172,7 @@ mod tests {
             .unwrap();
         let leaf = VisitId(Ulid::new());
         b.connection.execute("INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,?3,'Seen child',1,1)",params![leaf.to_string(),head.to_string(),url("leaf").as_str()]).unwrap();
-        b.move_branch(head, MoveTo::OwnTree(TabPlacement::End))
+        b.move_pages(MoveSet::Branch(head), MoveTo::OwnTree(TabPlacement::End))
             .unwrap();
         assert_eq!(b.visit(head).unwrap().opened_at, None);
         assert_eq!(b.tree_target(TreeId(head)).unwrap(), leaf);
@@ -6211,7 +6211,8 @@ mod tests {
             .unwrap();
         let sibling = follow(&mut b, "sibling", NavigationTarget::ChildOf(a));
         assert_eq!(
-            b.move_branch(head, MoveTo::Page(sibling)).unwrap(),
+            b.move_pages(MoveSet::Branch(head), MoveTo::Page(sibling))
+                .unwrap(),
             MoveOutcome::BranchMoved { tree: TreeId(a) }
         );
         assert_eq!(b.visit(leaf).unwrap().parent, Some(head));
@@ -6228,7 +6229,8 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            b.move_branch(head, MoveTo::Tree(TreeId(t))).unwrap(),
+            b.move_pages(MoveSet::Branch(head), MoveTo::Tree(TreeId(t)))
+                .unwrap(),
             MoveOutcome::BranchMoved { tree: TreeId(t) }
         );
         assert_eq!(b.current_id().unwrap(), Some(leaf));
@@ -6248,7 +6250,8 @@ mod tests {
         let snapshot = b.snapshot().unwrap();
         let states = b.tree_states().unwrap();
         assert_eq!(
-            b.move_branch(head, MoveTo::Tree(TreeId(t))).unwrap(),
+            b.move_pages(MoveSet::Branch(head), MoveTo::Tree(TreeId(t)))
+                .unwrap(),
             MoveOutcome::Unchanged
         );
         assert_eq!(b.snapshot().unwrap(), snapshot);
@@ -6264,14 +6267,17 @@ mod tests {
         b.rename_tree(TreeId(a), "Source name").unwrap();
         b.place_tree(TreeId(a), Move::Pin(true)).unwrap();
         assert_eq!(
-            b.move_branch(head, MoveTo::OwnTree(TabPlacement::End))
+            b.move_pages(MoveSet::Branch(head), MoveTo::OwnTree(TabPlacement::End))
                 .unwrap(),
             MoveOutcome::BranchMoved { tree: TreeId(head) }
         );
         assert_eq!(tab_roots(&b), [TreeId(a), t, TreeId(head)]);
         assert_eq!(
-            b.move_branch(head, MoveTo::OwnTree(TabPlacement::Before(t)))
-                .unwrap(),
+            b.move_pages(
+                MoveSet::Branch(head),
+                MoveTo::OwnTree(TabPlacement::Before(t)),
+            )
+            .unwrap(),
             MoveOutcome::TabReordered
         );
         assert_eq!(tab_roots(&b), [TreeId(a), TreeId(head), t]);
@@ -6287,7 +6293,8 @@ mod tests {
             .execute("INSERT INTO declined_suggestions VALUES('other key')", [])
             .unwrap();
         assert_eq!(
-            b.move_branch(head, MoveTo::Tree(t)).unwrap(),
+            b.move_pages(MoveSet::Branch(head), MoveTo::Tree(t))
+                .unwrap(),
             MoveOutcome::BranchMoved { tree: t }
         );
         assert!(b
@@ -6304,10 +6311,11 @@ mod tests {
             1
         );
         assert_eq!(
-            b.move_branch(head, MoveTo::Tree(t)).unwrap(),
+            b.move_pages(MoveSet::Branch(head), MoveTo::Tree(t))
+                .unwrap(),
             MoveOutcome::Unchanged
         );
-        b.move_branch(head, MoveTo::OwnTree(TabPlacement::End))
+        b.move_pages(MoveSet::Branch(head), MoveTo::OwnTree(TabPlacement::End))
             .unwrap();
         let state = b
             .tree_states()
@@ -6319,7 +6327,7 @@ mod tests {
         assert_eq!(state.place(), Place::Tab { pinned: false });
         let states = b.tree_states().unwrap();
         assert_eq!(
-            b.move_branch(head, MoveTo::OwnTree(TabPlacement::End))
+            b.move_pages(MoveSet::Branch(head), MoveTo::OwnTree(TabPlacement::End))
                 .unwrap(),
             MoveOutcome::Unchanged
         );
@@ -6359,27 +6367,31 @@ mod tests {
             let before = b.snapshot().unwrap();
             let states = b.tree_states().unwrap();
             assert_eq!(
-                b.move_branch(h, to).unwrap(),
+                b.move_pages(MoveSet::Branch(h), to).unwrap(),
                 MoveOutcome::Unchanged,
                 "{h} {to:?}"
             );
             assert_eq!(b.snapshot().unwrap(), before);
             assert_eq!(b.tree_states().unwrap(), states);
         }
-        let choices = forest_on(&b.connection).unwrap().branch_move_choices(head);
+        let choices = forest_on(&b.connection)
+            .unwrap()
+            .move_choices(MoveSet::Branch(head));
         assert_eq!(
             choices.trees.iter().map(|t| t.tree).collect::<Vec<_>>(),
             [TreeId(t)]
         );
-        b.move_branch(t, MoveTo::Page(a)).unwrap();
+        b.move_pages(MoveSet::Branch(t), MoveTo::Page(a)).unwrap();
         let before = b.snapshot().unwrap();
         assert_eq!(
-            b.move_branch(head, MoveTo::Tree(TreeId(t))).unwrap(),
+            b.move_pages(MoveSet::Branch(head), MoveTo::Tree(TreeId(t)))
+                .unwrap(),
             MoveOutcome::Unchanged
         );
         assert_eq!(b.snapshot().unwrap(), before);
         assert!(matches!(
-            b.move_branch(head, MoveTo::Page(t)).unwrap(),
+            b.move_pages(MoveSet::Branch(head), MoveTo::Page(t))
+                .unwrap(),
             MoveOutcome::BranchMoved { .. }
         ));
     }
@@ -6391,15 +6403,19 @@ mod tests {
         let waiting = b.queue_link(a, url("waiting"), source("waiting")).unwrap();
         let leaf = VisitId(Ulid::new());
         b.connection.execute("INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,?3,'Seen',1,1)", params![leaf.to_string(),waiting.to_string(),url("leaf").as_str()]).unwrap();
-        b.move_branch(waiting, MoveTo::OwnTree(TabPlacement::End))
+        b.move_pages(MoveSet::Branch(waiting), MoveTo::OwnTree(TabPlacement::End))
             .unwrap();
         for to in [MoveTo::Page(a), MoveTo::OwnTree(TabPlacement::End)] {
-            assert_eq!(b.move_branch(leaf, to).unwrap(), MoveOutcome::Unchanged);
+            assert_eq!(
+                b.move_pages(MoveSet::Branch(leaf), to).unwrap(),
+                MoveOutcome::Unchanged
+            );
         }
         assert!(!forest_on(&b.connection).unwrap().can_detach_branch(leaf));
         assert_eq!(b.tree_target(TreeId(waiting)).unwrap(), leaf);
         assert!(matches!(
-            b.move_branch(waiting, MoveTo::Tree(TreeId(a))).unwrap(),
+            b.move_pages(MoveSet::Branch(waiting), MoveTo::Tree(TreeId(a)))
+                .unwrap(),
             MoveOutcome::BranchMoved { .. }
         ));
     }
@@ -6415,14 +6431,18 @@ mod tests {
         let before = b.snapshot().unwrap();
         let states = b.tree_states().unwrap();
         b.connection.execute_batch("CREATE TRIGGER reject_move BEFORE UPDATE ON tree_state BEGIN SELECT RAISE(ABORT, 'forced'); END;").unwrap();
-        assert!(b.move_branch(head, MoveTo::Page(t)).is_err());
+        assert!(b
+            .move_pages(MoveSet::Branch(head), MoveTo::Page(t))
+            .is_err());
         assert_eq!(b.snapshot().unwrap(), before);
         assert_eq!(b.tree_states().unwrap(), states);
         b.connection
             .execute_batch("DROP TRIGGER reject_move")
             .unwrap();
-        b.move_branch(head, MoveTo::Page(t)).unwrap();
-        b.move_branch(a, MoveTo::Page(head)).unwrap();
+        b.move_pages(MoveSet::Branch(head), MoveTo::Page(t))
+            .unwrap();
+        b.move_pages(MoveSet::Branch(a), MoveTo::Page(head))
+            .unwrap();
         let snapshot = b.snapshot().unwrap();
         let states = b.tree_states().unwrap();
         drop(b);
@@ -6452,7 +6472,7 @@ mod tests {
             .unwrap();
         let leaf = VisitId(Ulid::new());
         b.connection.execute("INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,?3,'Seen',1,1)", params![leaf.to_string(),waiting.to_string(),url("leaf").as_str()]).unwrap();
-        b.move_branch(waiting, MoveTo::OwnTree(TabPlacement::End))
+        b.move_pages(MoveSet::Branch(waiting), MoveTo::OwnTree(TabPlacement::End))
             .unwrap();
         ids.extend([waiting, leaf]);
         b.place_tree(TreeId(ids[0]), Move::Pin(true)).unwrap();
@@ -6466,7 +6486,8 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(
-            b.move_branch(ids[1], MoveTo::Tree(TreeId(ids[4]))).unwrap(),
+            b.move_pages(MoveSet::Branch(ids[1]), MoveTo::Tree(TreeId(ids[4])))
+                .unwrap(),
             MoveOutcome::BranchMoved { .. }
         ));
         let mut seed = 0x726f6f74_u64;
@@ -6480,7 +6501,12 @@ mod tests {
                 2 => MoveTo::OwnTree(TabPlacement::End),
                 _ => MoveTo::OwnTree(TabPlacement::Before(TreeId(target))),
             };
-            b.move_branch(head, to).unwrap();
+            let what = if (seed >> 16).is_multiple_of(2) {
+                MoveSet::Branch(head)
+            } else {
+                MoveSet::Page(head)
+            };
+            b.move_pages(what, to).unwrap();
             forest_on(&b.connection).unwrap();
             for (index, state) in b
                 .tree_states()
@@ -6516,7 +6542,8 @@ mod tests {
             .unwrap()
             .citation_parent_matches(child));
         let t = follow(&mut b, "t", NavigationTarget::Root);
-        b.move_branch(child, MoveTo::Page(t)).unwrap();
+        b.move_pages(MoveSet::Branch(child), MoveTo::Page(t))
+            .unwrap();
         assert!(!forest_on(&b.connection)
             .unwrap()
             .source_parent_matches(child));
@@ -6537,7 +6564,8 @@ mod tests {
                     .unwrap()
             };
             let ticket = b.navigation.pending_ticket();
-            b.move_branch(head, MoveTo::Tree(TreeId(t))).unwrap();
+            b.move_pages(MoveSet::Branch(head), MoveTo::Tree(TreeId(t)))
+                .unwrap();
             assert_eq!(b.current_id().unwrap(), Some(t));
             assert_eq!(b.tree_target(TreeId(t)).unwrap(), t);
             assert_eq!(b.tree_target(TreeId(a)).unwrap(), a);
@@ -6569,13 +6597,180 @@ mod tests {
         let snapshot = b.snapshot().unwrap();
         let states = b.tree_states().unwrap();
         assert!(b
-            .move_branch(head, MoveTo::Tree(TreeId(t)))
+            .move_pages(MoveSet::Branch(head), MoveTo::Tree(TreeId(t)))
             .unwrap_err()
             .to_string()
             .contains("Missing tree state"));
         assert_eq!(b.snapshot().unwrap(), snapshot);
         assert_eq!(b.tree_states().unwrap(), states);
         assert_eq!(b.visit(head).unwrap().parent, Some(a));
+    }
+
+    #[test]
+    fn move_single_page_lifts_children_carries_settled_fold_and_enforces_refusals() {
+        let mut b = memory();
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let mid = follow_child(&mut b, "mid");
+        let child_a = follow_child(&mut b, "child-a");
+        let child_b = follow(&mut b, "child-b", NavigationTarget::ChildOf(mid));
+        let grand = follow_child(&mut b, "grand");
+        let other = follow(&mut b, "other", NavigationTarget::Root);
+
+        // Roots with >=1 child are refused for every destination, and move_choices is empty.
+        for to in [
+            MoveTo::Page(other),
+            MoveTo::Tree(TreeId(other)),
+            MoveTo::OwnTree(TabPlacement::End),
+        ] {
+            assert_eq!(
+                b.move_pages(MoveSet::Page(root), to).unwrap(),
+                MoveOutcome::Unchanged
+            );
+        }
+        let root_choices = forest_on(&b.connection)
+            .unwrap()
+            .move_choices(MoveSet::Page(root));
+        assert!(root_choices.parents.is_empty());
+        assert!(root_choices.trees.is_empty());
+        assert!(root_choices.own_tree.is_none());
+
+        // Destination inside `mid`'s original subtree is refused (`IntoItself`).
+        for target in [mid, child_a, child_b, grand] {
+            assert_eq!(
+                b.move_pages(MoveSet::Page(mid), MoveTo::Page(target))
+                    .unwrap(),
+                MoveOutcome::Unchanged
+            );
+        }
+
+        // Put away `mid` so it carries `branch_settled_at = Some(mark)`, then pop out `mid` only.
+        // Its lifted children inherit `branch_settled_at` so the settled fold stays intact, while
+        // `mid` itself becomes unsettled and seated Active in the destination tree!
+        let put = b.put_away_branches(&[mid]).unwrap().unwrap();
+        let mark = put.batch.mark();
+        assert_eq!(b.visit(mid).unwrap().seat, None);
+        assert_eq!(
+            b.move_pages(MoveSet::Page(mid), MoveTo::Page(other))
+                .unwrap(),
+            MoveOutcome::BranchMoved {
+                tree: TreeId(other)
+            }
+        );
+        assert_eq!(b.visit(mid).unwrap().parent, Some(other));
+        assert_eq!(b.visit(mid).unwrap().branch_settled_at, None);
+        assert_eq!(
+            b.visit(mid).unwrap().seat.map(|m| m.seat),
+            Some(Seat::Active)
+        );
+        assert_eq!(b.visit(child_a).unwrap().parent, Some(root));
+        assert_eq!(b.visit(child_b).unwrap().parent, Some(root));
+        assert_eq!(b.visit(grand).unwrap().parent, Some(child_b));
+        assert_eq!(b.visit(child_a).unwrap().branch_settled_at, Some(mark));
+        assert_eq!(b.visit(child_b).unwrap().branch_settled_at, Some(mark));
+
+        // Pinned standing is preserved across MoveSet::Page detach to OwnTree, and current follows.
+        b.session(SessionVerb::Pin(PageInTree {
+            tree: TreeId(other),
+            page: mid,
+        }))
+        .unwrap();
+        let pinned_mark = b.visit(mid).unwrap().seat;
+        let load = b.restore(mid).unwrap();
+        b.started(load.clone()).unwrap();
+        assert!(b.committed(load).unwrap());
+        assert_eq!(
+            b.move_pages(MoveSet::Page(mid), MoveTo::OwnTree(TabPlacement::End))
+                .unwrap(),
+            MoveOutcome::BranchMoved { tree: TreeId(mid) }
+        );
+        assert_eq!(b.visit(mid).unwrap().parent, None);
+        assert_eq!(b.visit(mid).unwrap().seat, pinned_mark);
+        assert_eq!(b.current_id().unwrap(), Some(mid));
+        assert_eq!(b.tree_target(TreeId(mid)).unwrap(), mid);
+        assert_eq!(b.tree_target(TreeId(other)).unwrap(), other);
+
+        // A 0-child root can attach into another tree using whole-tree attach semantics.
+        assert_eq!(
+            b.move_pages(MoveSet::Page(mid), MoveTo::Page(other))
+                .unwrap(),
+            MoveOutcome::BranchMoved {
+                tree: TreeId(other)
+            }
+        );
+        assert_eq!(b.visit(mid).unwrap().parent, Some(other));
+        assert!(b
+            .tree_states()
+            .unwrap()
+            .iter()
+            .all(|s| s.root != TreeId(mid)));
+        assert_eq!(b.tree_target(TreeId(other)).unwrap(), mid);
+
+        // Queued page cannot detach to OwnTree (`NotOpened`), but can attach under another opened page.
+        let queued = b.queue_link(other, url("q"), source("other")).unwrap();
+        assert_eq!(
+            b.move_pages(MoveSet::Page(queued), MoveTo::OwnTree(TabPlacement::End))
+                .unwrap(),
+            MoveOutcome::Unchanged
+        );
+        assert_eq!(
+            b.move_pages(MoveSet::Page(queued), MoveTo::Page(root))
+                .unwrap(),
+            MoveOutcome::BranchMoved { tree: TreeId(root) }
+        );
+        assert_eq!(b.visit(queued).unwrap().parent, Some(root));
+        assert_eq!(b.visit(queued).unwrap().state, VisitState::Queued);
+        assert_eq!(b.visit(queued).unwrap().seat, None);
+    }
+
+    #[test]
+    fn move_single_page_counts_lifted_children_as_source_survivors_and_refuses_empty_source() {
+        let mut b = memory();
+        let a = follow(&mut b, "a", NavigationTarget::Root);
+        let waiting = b.queue_link(a, url("waiting"), source("a")).unwrap();
+        let p = VisitId(Ulid::new());
+        let lifted = VisitId(Ulid::new());
+        b.connection
+            .execute(
+                "INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,?3,'P',1,1)",
+                params![p.to_string(), waiting.to_string(), url("p").as_str()],
+            )
+            .unwrap();
+        b.connection
+            .execute(
+                "INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,?3,'Lifted',2,2)",
+                params![lifted.to_string(), p.to_string(), url("lifted").as_str()],
+            )
+            .unwrap();
+        // Detach `waiting` as its own tree: root `waiting` is Queued, `p` and `lifted` are Opened.
+        b.move_pages(MoveSet::Branch(waiting), MoveTo::OwnTree(TabPlacement::End))
+            .unwrap();
+        // Branch move of `p` would leave 0 opened pages under `waiting` -> refused!
+        assert_eq!(
+            b.move_pages(MoveSet::Branch(p), MoveTo::OwnTree(TabPlacement::End))
+                .unwrap(),
+            MoveOutcome::Unchanged
+        );
+        // Single-page pop-out of `p` lifts `lifted` under `waiting`, leaving 1 opened survivor -> SUCCEEDS!
+        assert_eq!(
+            b.move_pages(MoveSet::Page(p), MoveTo::OwnTree(TabPlacement::End))
+                .unwrap(),
+            MoveOutcome::BranchMoved { tree: TreeId(p) }
+        );
+        assert_eq!(b.visit(lifted).unwrap().parent, Some(waiting));
+        assert_eq!(b.tree_target(TreeId(waiting)).unwrap(), lifted);
+        assert_eq!(b.tree_target(TreeId(p)).unwrap(), p);
+
+        // Now `lifted` is the sole opened page under `waiting` -> single-page pop-out refused (`NothingLeft`).
+        assert_eq!(
+            b.move_pages(MoveSet::Page(lifted), MoveTo::OwnTree(TabPlacement::End))
+                .unwrap(),
+            MoveOutcome::Unchanged
+        );
+        assert_eq!(
+            b.move_pages(MoveSet::Page(lifted), MoveTo::Page(a))
+                .unwrap(),
+            MoveOutcome::Unchanged
+        );
     }
 
     #[test]

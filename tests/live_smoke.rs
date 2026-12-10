@@ -203,8 +203,10 @@ fn open_tab_lands_on_stored_rest_after_inactive_branch_move() -> Result<()> {
     })?;
     let moved = f.ui.snapshot()?.current.unwrap();
     let active = f.root("/active")?;
-    f.ui.pages
-        .move_branch(moved, canopy::browser::MoveTo::Page(rest))?;
+    f.ui.pages.move_pages(
+        canopy::browser::MoveSet::Branch(moved),
+        canopy::browser::MoveTo::Page(rest),
+    )?;
     common::wait("branch moved while inactive", || {
         f.ui.snapshot().is_ok_and(|s| {
             s.current == Some(active)

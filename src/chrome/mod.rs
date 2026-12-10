@@ -1414,7 +1414,9 @@ impl Inner {
                         .and_then(|s| s.parse::<VisitId>().ok()),
                 ) {
                     let reply = self.frame.borrow().as_ref().map(|frame| {
-                        let choices = frame.forest.branch_move_choices(head);
+                        let choices = frame
+                            .forest
+                            .move_choices(crate::browser::MoveSet::Branch(head));
                         let own_tree = choices.own_tree.map(|own| match own {
                             crate::browser::OwnTreeMove::Detach => json!({"kind":"detach"}),
                             crate::browser::OwnTreeMove::Reorder(tree) => json!({"kind":"reorder","tree":tree.root().to_string()}),

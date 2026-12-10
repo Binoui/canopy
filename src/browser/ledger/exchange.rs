@@ -16,8 +16,9 @@ use url::Url;
 use super::{Applied, Assertion, Incoming, OutKind, Outgoing, Pass, Stamp, StreamHold, Value};
 use crate::browser::settle::BranchBatch;
 use crate::browser::{
-    Browser, DeleteId, Deleted, DeviceId, Move, MoveOutcome, MoveTo, Navigation, NavigationTarget,
-    SeatMark, Slot, SourceContext, TabPlacement, TreeId, Visibility, VisitId, TEST_WALL_MS,
+    Browser, DeleteId, Deleted, DeviceId, Move, MoveOutcome, MoveSet, MoveTo, Navigation,
+    NavigationTarget, SeatMark, Slot, SourceContext, TabPlacement, TreeId, Visibility, VisitId,
+    TEST_WALL_MS,
 };
 
 pub(crate) const HOUR: i64 = 3_600_000;
@@ -547,7 +548,16 @@ impl Device {
         }
         self.tick();
         matches!(
-            self.b.move_branch(r, MoveTo::Page(x)),
+            self.b.move_pages(MoveSet::Branch(r), MoveTo::Page(x)),
+            Ok(MoveOutcome::BranchMoved { .. })
+        )
+    }
+
+    /// Moves one page only, lifting its direct children to its old parent.
+    pub(crate) fn move_page(&mut self, p: VisitId, to: MoveTo) -> bool {
+        self.tick();
+        matches!(
+            self.b.move_pages(MoveSet::Page(p), to),
             Ok(MoveOutcome::BranchMoved { .. })
         )
     }
@@ -559,7 +569,8 @@ impl Device {
         }
         self.tick();
         matches!(
-            self.b.move_branch(x, MoveTo::OwnTree(TabPlacement::End)),
+            self.b
+                .move_pages(MoveSet::Branch(x), MoveTo::OwnTree(TabPlacement::End)),
             Ok(MoveOutcome::BranchMoved { .. })
         )
     }

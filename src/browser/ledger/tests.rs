@@ -5,6 +5,7 @@ use url::Url;
 
 use super::*;
 use crate::browser::settle::BranchBatch;
+use crate::browser::MoveSet;
 use crate::browser::{
     Browser, DeleteId, Deleted, DeviceId, Move, MoveTo, Navigation, NavigationTarget, Slot,
     SourceContext, TabPlacement, TreeId, Visibility, VisitId, VisitState,
@@ -525,7 +526,7 @@ fn property_10000_random_browser_operations_pass_ledger_check() {
                                 .unwrap_or(MoveTo::OwnTree(TabPlacement::End)),
                             _ => MoveTo::OwnTree(TabPlacement::End),
                         };
-                        let _ = b.move_branch(head, to).unwrap();
+                        let _ = b.move_pages(MoveSet::Branch(head), to).unwrap();
                     }
                 }
                 12 => {
@@ -2457,4 +2458,150 @@ fn held_page_rematerializes_with_synced_seat_and_local_scroll() {
             .unwrap();
     assert_eq!(scroll_y, Some(240));
     b.check();
+}
+
+#[test]
+fn single_page_pop_out_sync_converges_head_first_and_children_first_with_zero_cycles() {
+    for detach_to_own_tree in [false, true] {
+        let sim = super::exchange::Sim::new();
+        let mut a = sim.device("A", 0);
+        let mut b_head_first = sim.device("B-head", 1_000);
+        let mut b_children_first = sim.device("B-children", 2_000);
+
+        let root = a.commit_root("https://pop.test/root", "Root");
+        let mid = a.commit_child(root, "https://pop.test/mid", "Mid").unwrap();
+        let child_1 = a
+            .commit_child(mid, "https://pop.test/c1", "Child 1")
+            .unwrap();
+        let grand = a
+            .commit_child(child_1, "https://pop.test/grand", "Grand")
+            .unwrap();
+        let child_2 = a
+            .commit_child(mid, "https://pop.test/c2", "Child 2")
+            .unwrap();
+        let other = a.commit_root("https://other.test/root", "Other");
+        a.push();
+        b_head_first.pull();
+        b_children_first.pull();
+        assert_eq!(
+            super::exchange::synced_view(&a),
+            super::exchange::synced_view(&b_head_first)
+        );
+        assert_eq!(
+            super::exchange::synced_view(&a),
+            super::exchange::synced_view(&b_children_first)
+        );
+
+        let to = if detach_to_own_tree {
+            MoveTo::OwnTree(TabPlacement::End)
+        } else {
+            MoveTo::Page(other)
+        };
+        assert!(a.move_page(mid, to));
+
+        let pass = Pass::for_test();
+        let batch = a.b.ledger_take_batch(&pass).unwrap().unwrap();
+        let seq = batch.seq;
+        a.b.ledger_acked(&pass, seq).unwrap();
+        let (.., rows) = decode_outgoing(&batch).unwrap();
+
+        let (head_rows, child_rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(
+            |row| !matches!(row.entity, Entity::Page(id) if id == child_1 || id == child_2),
+        );
+        assert!(!head_rows.is_empty());
+        assert!(!child_rows.is_empty());
+
+        let sender = a.id();
+        let now = b_children_first.wall() + 5_000;
+
+        // Order 1: head's move arrives BEFORE lifted children's reparenting.
+        let first = b_head_first
+            .b
+            .ledger_apply_at(
+                &pass,
+                vec![Incoming {
+                    device: sender,
+                    seq,
+                    snapshot: false,
+                    min_reader: 1,
+                    assertions: head_rows.clone(),
+                }],
+                now,
+            )
+            .unwrap();
+        assert!(
+            first.cut.is_empty(),
+            "head-first delivery must create zero cycles (detach={detach_to_own_tree})"
+        );
+        let second = b_head_first
+            .b
+            .ledger_apply_at(
+                &pass,
+                vec![Incoming {
+                    device: sender,
+                    seq: seq + 1,
+                    snapshot: false,
+                    min_reader: 1,
+                    assertions: child_rows.clone(),
+                }],
+                now + 1,
+            )
+            .unwrap();
+        assert!(second.cut.is_empty());
+
+        // Order 2: lifted children arrive BEFORE head's move.
+        let first = b_children_first
+            .b
+            .ledger_apply_at(
+                &pass,
+                vec![Incoming {
+                    device: sender,
+                    seq,
+                    snapshot: false,
+                    min_reader: 1,
+                    assertions: child_rows,
+                }],
+                now,
+            )
+            .unwrap();
+        assert!(
+            first.cut.is_empty(),
+            "children-first delivery must create zero cycles (detach={detach_to_own_tree})"
+        );
+        let second = b_children_first
+            .b
+            .ledger_apply_at(
+                &pass,
+                vec![Incoming {
+                    device: sender,
+                    seq: seq + 1,
+                    snapshot: false,
+                    min_reader: 1,
+                    assertions: head_rows,
+                }],
+                now + 1,
+            )
+            .unwrap();
+        assert!(second.cut.is_empty());
+
+        for peer in [&b_head_first, &b_children_first] {
+            assert_eq!(
+                super::exchange::synced_view(peer),
+                super::exchange::synced_view(&a)
+            );
+            assert_eq!(peer.page(child_1).unwrap().parent, Some(root));
+            assert_eq!(peer.page(child_2).unwrap().parent, Some(root));
+            assert_eq!(peer.page(grand).unwrap().parent, Some(child_1));
+            assert_eq!(
+                peer.page(mid).unwrap().parent,
+                if detach_to_own_tree {
+                    None
+                } else {
+                    Some(other)
+                }
+            );
+            peer.check();
+        }
+        a.check();
+    }
 }

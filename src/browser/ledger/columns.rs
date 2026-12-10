@@ -595,6 +595,7 @@ mod tests {
     use rusqlite::{params, Connection};
 
     use super::*;
+    use crate::browser::MoveSet;
     use crate::browser::{
         ledger::{
             Arrival, ArrivalKind, BookmarkValue, Born, DeviceKind, DeviceMeta, LibraryValue,
@@ -1704,7 +1705,7 @@ mod tests {
             )
             .unwrap();
 
-        b.move_branch(child, MoveTo::OwnTree(TabPlacement::End))
+        b.move_pages(MoveSet::Branch(child), MoveTo::OwnTree(TabPlacement::End))
             .unwrap();
         let detached_life: String = b
             .connection
@@ -1738,7 +1739,8 @@ mod tests {
             .unwrap()
         };
 
-        b.move_branch(child, MoveTo::Page(roots[1])).unwrap();
+        b.move_pages(MoveSet::Branch(child), MoveTo::Page(roots[1]))
+            .unwrap();
         assert_eq!(
             ledger_row(&b.connection, &format!("p:{child}"), "parent")
                 .unwrap()
