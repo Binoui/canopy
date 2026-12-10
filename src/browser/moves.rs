@@ -293,6 +293,35 @@ impl ForestProjection {
         detach_allowed(self, head).is_ok()
     }
 
+    pub(crate) fn can_pop_page(&self, head: VisitId) -> (bool, bool) {
+        let Some(visit) = self.visit(head) else {
+            return (false, false);
+        };
+        if visit.parent.is_none() {
+            return (false, false);
+        }
+        let Some(source) = self.tree_of(head) else {
+            return (false, false);
+        };
+        if !self.tree(source).is_some_and(|tree| tree.place.is_tab()) {
+            return (false, false);
+        }
+        let survivor_ok =
+            opened(self, source.root()) > usize::from(visit.state == VisitState::Opened);
+        if !survivor_ok {
+            return (false, false);
+        }
+        let can_own_tree = visit.state == VisitState::Opened;
+        let can_other_tree = self.tabs().iter().any(|tree| {
+            tree.id != source
+                && !self.is_settled(tree.id.root())
+                && self
+                    .visit(tree.id.root())
+                    .is_some_and(|root| root.state == VisitState::Opened)
+        });
+        (can_own_tree, can_other_tree)
+    }
+
     pub(crate) fn move_choices(&self, what: MoveSet) -> BranchMoveChoices {
         let mut choices = BranchMoveChoices {
             parents: HashSet::new(),

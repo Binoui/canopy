@@ -484,7 +484,11 @@ impl Ui {
         let previous = self.layout.get();
         self.apply_window_layout(previous.window().size());
         match focus {
-            ColumnFocus::CurrentRow { keyboard } if self.layout.get().column().is_some() => {
+            ColumnFocus::CurrentRow { keyboard }
+                if self.layout.get().column().is_some()
+                    || (!self.layout.get().fullscreen()
+                        && self.layout.get().mode() == ChromeMode::Top) =>
+            {
                 self.chrome.focus_column(keyboard)
             }
             ColumnFocus::Page => self.pages.focus(),

@@ -494,6 +494,13 @@ impl Item {
         } else {
             None
         };
+        let status_label = if self.appearance.standing == Standing::Archived
+            && self.appearance.memory == Memory::Visited
+        {
+            "archived"
+        } else {
+            self.appearance.memory.label()
+        };
         let sub = match level {
             Level::Far => None,
             Level::Middle if run => Some(view::plural(self.pages.len(), "page")),
@@ -503,7 +510,7 @@ impl Item {
                 if self.appearance.playing {
                     "playing sound"
                 } else {
-                    self.appearance.memory.label()
+                    status_label
                 },
                 if self.shown > 1 {
                     format!(" · {}×", self.shown)
@@ -512,11 +519,7 @@ impl Item {
                 }
             )),
         };
-        let mut tip = format!(
-            "{}\n{site} · {}",
-            page.label(),
-            self.appearance.memory.label()
-        );
+        let mut tip = format!("{}\n{site} · {status_label}", page.label());
         if self.appearance.playing {
             tip.push_str(" · playing sound");
         }

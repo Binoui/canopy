@@ -179,8 +179,9 @@ function syncLayer() {
     : S.overlay ? 'overlay' : preview ? 'tabPreview' : S.surface !== 'reading' && current() ? 'start' : null;
   const toast = $('toast');
   if (!toast.hidden && toast.dataset.waiting && laterVisible(toast.dataset.waiting)) toast.hidden = true;
-  const pageInteractive = !S.keyboard?.editor && !S.passwords.open && !S.formReturn && !S.palette && !S.reader && !S.overlay && !S.switcher && S.surface === 'reading';
-  sessionUi.setInteractive(pageInteractive, !!S.popover?.anchor.closest('#session-sidebar'));
+  const sidebarInteractive = !S.keyboard?.editor && !S.passwords.open && !S.formReturn && !S.palette && !S.reader && !S.overlay && !S.switcher;
+  const pageInteractive = sidebarInteractive && S.surface === 'reading';
+  sessionUi.setInteractive(sidebarInteractive, !!S.popover?.anchor.closest('#session-sidebar'));
   let input = { kind: 'window' };
   if (pageInteractive) {
     const rects = [];
@@ -4009,6 +4010,11 @@ function pageDropAt(event) {
   const choices = nativeDrag.choices;
   const tab = event.target.closest('#tab-row .tab');
   if (tab) return { element: tab, to: choices?.trees.has(tab.dataset.id) ? { kind: 'tree', id: tab.dataset.id } : null };
+  const sidebarTree = event.target.closest('[data-session-tree]');
+  if (sidebarTree) {
+    const id = sidebarTree.dataset.sessionTree;
+    return { element: sidebarTree, to: choices?.trees.has(id) ? { kind: 'tree', id } : null };
+  }
   const page = pageElement(event.target, '[data-drop-page]');
   if (page) {
     const id = page.dataset.dropPage;

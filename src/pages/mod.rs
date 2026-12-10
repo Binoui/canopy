@@ -2926,6 +2926,16 @@ impl Pages {
         if outcome.changed {
             if let SessionVerb::Archive(target) = verb {
                 self.drop_background_work(|id| id == target.page);
+                let candidate_matches_archived = self
+                    .branches
+                    .candidate
+                    .borrow()
+                    .as_ref()
+                    .and_then(|p| p.pending_anchor())
+                    == Some(target.page);
+                if candidate_matches_archived {
+                    self.cancel_candidate();
+                }
                 let forest = self.read(|b| b.forest(ForestScope::All))?;
                 if forest
                     .tree(target.tree)

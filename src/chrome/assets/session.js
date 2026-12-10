@@ -100,7 +100,7 @@ const CanopySession = (() => {
           const pinnedHtml = open.pinned.length
             ? '<div class="section-kicker" data-key="k-pinned">Pinned</div>'
               + '<div class="pinned-grid" data-key="pinned-grid">'
-              + open.pinned.map((page) => `<div class="grid-card" data-key="p-${page.id}" data-session-page="${page.id}" data-tree="${open.tree}" data-standing="pinned" data-pinned="true" data-current="${page.current}" data-page-menu="${page.id}" role="button" tabindex="0" aria-current="${page.current ? 'page' : 'false'}" title="${esc(page.title)}">`
+              + open.pinned.map((page) => `<div class="grid-card" draggable="true" data-drag-source="${page.id}" data-drop-page="${page.id}" data-key="p-${page.id}" data-session-page="${page.id}" data-tree="${open.tree}" data-standing="pinned" data-pinned="true" data-current="${page.current}" data-page-menu="${page.id}" role="button" tabindex="0" aria-current="${page.current ? 'page' : 'false'}" title="${esc(page.title)}">`
                 + `<div class="grid-card-top"><span class="grid-card-icons">${sessionFav(page.url, !page.unread || page.loaded, 16, page.playing)}${waitingDot(page)}</span>${rowActionsHtml(open.tree, page)}</div>`
                 + `<div class="active-title">${esc(page.title)}</div>`
                 + '</div>').join('')
@@ -109,7 +109,7 @@ const CanopySession = (() => {
 
           const listHtml = '<div class="section-kicker" data-key="k-active">' + esc(`Active (${open.list.length})`) + '</div>'
             + '<div class="active-list" data-key="active-list">'
-            + open.list.map((page) => `<div class="active-row" data-key="l-${page.id}" data-session-page="${page.id}" data-tree="${open.tree}" data-standing="${page.standing}" data-pinned="false" data-current="${page.current}" data-page-menu="${page.id}" role="button" tabindex="0" aria-current="${page.current ? 'page' : 'false'}" title="${esc(page.title)}">`
+            + open.list.map((page) => `<div class="active-row" draggable="true" data-drag-source="${page.id}" data-drop-page="${page.id}" data-key="l-${page.id}" data-session-page="${page.id}" data-tree="${open.tree}" data-standing="${page.standing}" data-pinned="false" data-current="${page.current}" data-page-menu="${page.id}" role="button" tabindex="0" aria-current="${page.current ? 'page' : 'false'}" title="${esc(page.title)}">`
               + sessionFav(page.url, !page.unread || page.loaded, 16, page.playing)
               + waitingDot(page)
               + `<span class="active-title">${esc(page.title)}</span>`
@@ -164,8 +164,10 @@ const CanopySession = (() => {
       let html = archiveButtonHtml(open, true);
       html += visible.map((page) => {
         const pinned = page.standing === 'pinned';
-        return `<div class="top-page-chip" data-key="chip-${page.id}" data-session-page="${page.id}" data-tree="${open.tree}" data-standing="${page.standing}" data-pinned="${pinned}" data-current="${page.current}" data-page-menu="${page.id}" role="button" tabindex="0" aria-current="${page.current ? 'page' : 'false'}" title="${esc(page.title)}">`
+        const pinBadge = pinned ? `<span class="chip-pin-badge" aria-hidden="true">${pinIconSvg(true)}</span>` : '';
+        return `<div class="top-page-chip" draggable="true" data-drag-source="${page.id}" data-drop-page="${page.id}" data-key="chip-${page.id}" data-session-page="${page.id}" data-tree="${open.tree}" data-standing="${page.standing}" data-pinned="${pinned}" data-current="${page.current}" data-page-menu="${page.id}" role="button" tabindex="0" aria-current="${page.current ? 'page' : 'false'}" title="${esc(page.title)}">`
           + sessionFav(page.url, !page.unread || page.loaded, 15, page.playing)
+          + pinBadge
           + waitingDot(page)
           + `<span class="top-page-title">${esc(page.title)}</span>`
           + rowActionsHtml(open.tree, page)
@@ -294,9 +296,15 @@ const CanopySession = (() => {
     scroll.addEventListener('click', (event) => handleSessionClick(event, true));
     topRow.addEventListener('click', (event) => handleSessionClick(event, false));
 
-    // Middle-click archives a page chip or row
+    // Middle-click settles a tree header or archives a page chip or row
     function handleAuxClick(event) {
       if (event.button !== 1) return;
+      const treeBtn = event.target.closest('[data-session-tree]');
+      if (treeBtn) {
+        event.preventDefault();
+        treeAct(treeBtn.dataset.sessionTree, 'settle');
+        return;
+      }
       const pageEl = event.target.closest('[data-session-page]');
       if (!pageEl) return;
       event.preventDefault();

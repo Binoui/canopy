@@ -926,7 +926,7 @@ impl Browser {
         self.connection.execute(
             "WITH RECURSIVE branch(id) AS (SELECT ?1 UNION ALL
                 SELECT v.id FROM visits v JOIN branch b ON v.parent_id=b.id)
-             UPDATE visits SET dismissed_at=COALESCE(dismissed_at,?2)
+             UPDATE visits SET dismissed_at=COALESCE(dismissed_at,?2), seat=NULL, seat_at=NULL
              WHERE id IN (SELECT id FROM branch) AND opened_at IS NULL",
             params![head.to_string(), now_ms()?],
         )?;

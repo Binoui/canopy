@@ -18,8 +18,7 @@ use super::{
 };
 use crate::{
     browser::{
-        Capture, CaptureKind, MoveSet, OwnTreeMove, Standing, ThemeMode, Visit, VisitId,
-        VisitPreview, VisitState,
+        Capture, CaptureKind, Standing, ThemeMode, Visit, VisitId, VisitPreview, VisitState,
     },
     forest::{waiting::WaitState, Dot, ForestProjection},
     shortcuts::{CommandId, Presentation},
@@ -583,14 +582,14 @@ fn node_menu(forest: &ForestProjection, visit: &Visit) -> Vec<Value> {
         }
         .into(),
     ));
-    let page_choices = forest.move_choices(MoveSet::Page(visit.id));
-    if matches!(page_choices.own_tree, Some(OwnTreeMove::Detach)) {
+    let (can_pop_own_tree, can_pop_other_tree) = forest.can_pop_page(visit.id);
+    if can_pop_own_tree {
         rows.push(row(
             "pop-page-own-tree",
             "Move just this page to its own tree".into(),
         ));
     }
-    if !page_choices.parents.is_empty() || !page_choices.trees.is_empty() {
+    if can_pop_other_tree {
         rows.push(row("pop-page-tree", "Move this page only…".into()));
     }
     rows.push(row("delete-branch", delete_label(forest, visit.id).into()));
@@ -1698,7 +1697,7 @@ mod tests {
 
         let queued_menu = menu_kinds(ids[2]);
         assert!(!queued_menu.iter().any(|k| k == "pop-page-own-tree"));
-        assert!(queued_menu.iter().any(|k| k == "pop-page-tree"));
+        assert!(!queued_menu.iter().any(|k| k == "pop-page-tree"));
 
         let other_root: VisitId = ulid::Ulid::new().to_string().parse().unwrap();
         let mut two_tree_visits = vec![

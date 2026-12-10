@@ -163,7 +163,7 @@
   top: 0;
 }
 #forest { z-index: 20; }
-#palette { z-index: 28; }
+#palette { position: fixed; inset: 0; z-index: 28; }
 #popover { z-index: 30; }
 #reader { z-index: 32; }
 
@@ -308,6 +308,23 @@
 
 .row-action[data-pinned="true"] {
   color: var(--green-ink);
+}
+
+.chip-pin-badge {
+  display: inline-grid;
+  place-items: center;
+  color: var(--green-ink);
+  flex: none;
+}
+
+.chip-pin-badge svg.icon {
+  width: 11px;
+  height: 11px;
+}
+
+.top-page-chip:hover .chip-pin-badge,
+.top-page-chip:focus-within .chip-pin-badge {
+  display: none;
 }
 
 .row-action[data-pinned="true"]:hover {
