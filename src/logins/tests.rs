@@ -956,6 +956,111 @@ fn export_csv_matches_rfc4180_golden_and_preserves_leading_equals() {
 }
 
 #[test]
+fn import_csv_round_trips_rfc4180_and_applies_conflict_policies() {
+    use super::{CsvConflictPolicy, CsvImportOutcome, CsvImportPreview};
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Logins::with_key(dir.path(), [0x79; 32]);
+    vault
+        .add(login("https://a.example", "alice", "original-pw"))
+        .unwrap();
+
+    let csv = concat!(
+        "\u{feff}name,url,username,password,note\r\n",
+        "A,https://a.example/login,alice,updated-pw,\r\n",
+        "B,https://b.example:8443,\"user,with\"\"quote\",\"line1\nline2\"\"quoted\r\n🔐\",note\r\n",
+        "FirefoxDup,https://b.example:8443,\"user,with\"\"quote\",final-pw,\r\n",
+        "BadUrl,javascript:alert(1),x,pw,\r\n",
+        "EmptyPw,https://c.example,carol,,\r\n",
+        "\r\n",
+    );
+
+    let preview = vault.preview_csv_import(csv.as_bytes()).unwrap();
+    assert_eq!(
+        preview,
+        CsvImportPreview {
+            total_rows: 2,
+            new_count: 1,
+            conflict_count: 1,
+            skipped_invalid: 3,
+        }
+    );
+
+    let skip_outcome = vault
+        .import_csv(csv.as_bytes(), CsvConflictPolicy::Skip)
+        .unwrap();
+    assert_eq!(
+        skip_outcome,
+        CsvImportOutcome {
+            added: 1,
+            updated: 0,
+            skipped_conflicts: 1,
+            skipped_invalid: 3,
+        }
+    );
+    let a_page = Url::parse("https://a.example/").unwrap();
+    let a_saved = vault.for_page(&a_page).unwrap();
+    assert_eq!(vault.password(&a_saved[0]).unwrap().expose(), "original-pw");
+
+    let b_page = Url::parse("https://b.example:8443/").unwrap();
+    let b_saved = vault.for_page(&b_page).unwrap();
+    assert_eq!(b_saved.len(), 1);
+    assert_eq!(b_saved[0].username, "user,with\"quote");
+    assert_eq!(vault.password(&b_saved[0]).unwrap().expose(), "final-pw");
+
+    let overwrite_outcome = vault
+        .import_csv(csv.as_bytes(), CsvConflictPolicy::Overwrite)
+        .unwrap();
+    assert_eq!(
+        overwrite_outcome,
+        CsvImportOutcome {
+            added: 0,
+            updated: 2,
+            skipped_conflicts: 0,
+            skipped_invalid: 3,
+        }
+    );
+    let a_saved = vault.for_page(&a_page).unwrap();
+    assert_eq!(vault.password(&a_saved[0]).unwrap().expose(), "updated-pw");
+}
+
+#[test]
+fn import_csv_supports_firefox_and_bitwarden_headers_and_rejects_malformed() {
+    use super::{CsvConflictPolicy, CsvImportError};
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Logins::with_key(dir.path(), [0x7a; 32]);
+
+    let firefox_csv = "url,username,password,httpRealm,formActionOrigin,guid\nhttps://ff.example,ffuser,ffpass,,,guid1\n";
+    let res = vault
+        .import_csv(firefox_csv.as_bytes(), CsvConflictPolicy::Skip)
+        .unwrap();
+    assert_eq!(res.added, 1);
+
+    let bitwarden_csv =
+        "name,login_uri,login_username,login_password\nBW,bw.example,bwuser,bwpass\n";
+    let res = vault
+        .import_csv(bitwarden_csv.as_bytes(), CsvConflictPolicy::Skip)
+        .unwrap();
+    assert_eq!(res.added, 1);
+
+    assert_eq!(
+        vault.preview_csv_import(b""),
+        Err(CsvImportError::EmptyFile)
+    );
+    assert_eq!(
+        vault.preview_csv_import(b"foo,bar\n1,2\n"),
+        Err(CsvImportError::MissingColumns)
+    );
+    assert_eq!(
+        vault.preview_csv_import(b"url,username,password\n\"unclosed,u,p"),
+        Err(CsvImportError::MalformedCsv { line: 2 })
+    );
+    assert_eq!(
+        vault.preview_csv_import(b"url,username,password\n\"ok\"bad,u,p\n"),
+        Err(CsvImportError::MalformedCsv { line: 2 })
+    );
+}
+
+#[test]
 fn touch_used_updates_ordering_without_advancing_hlc_stamp() {
     let dir = tempfile::tempdir().unwrap();
     let vault = Logins::with_key(dir.path(), [0x88; 32]);

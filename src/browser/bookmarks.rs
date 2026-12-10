@@ -1,4 +1,7 @@
+mod netscape;
 mod order;
+
+pub use netscape::{export_netscape_html, parse_netscape_html, NetscapeBookmark};
 
 use super::{now_ms, Browser, ImportedPage, VisitId};
 use crate::address::{destination, web_url, Destination};
@@ -742,6 +745,58 @@ impl Browser {
             tx.execute("INSERT INTO imported_pages(source,url,title,visits,typed,last_visit) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(source,url) DO UPDATE SET title=excluded.title,visits=excluded.visits,typed=excluded.typed,last_visit=excluded.last_visit", params![source,page.url.as_str(),page.title,page.visits as i64,page.typed as i64,page.last_visit])?;
         }
         let added = append_imported(&tx, bookmarks, now_ms()?)?;
+        tx.commit()?;
+        Ok(added)
+    }
+
+    pub fn export_bookmarks_html(&self) -> Result<String> {
+        let mut statement = self.connection.prepare(
+            "SELECT url, title, folder, added_at FROM bookmarks
+             ORDER BY folder IS NOT NULL, folder, position, id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let (raw_url, title, folder, added_at) = row?;
+            let Ok(url) = Url::parse(&raw_url) else {
+                continue;
+            };
+            entries.push(NetscapeBookmark {
+                url,
+                title,
+                folder,
+                added_at: (added_at > 0).then_some(added_at),
+            });
+        }
+        Ok(export_netscape_html(&entries))
+    }
+
+    pub fn import_bookmarks_html(&mut self, html: &str) -> Result<usize> {
+        let entries = parse_netscape_html(html);
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        let fallback_now = now_ms()?;
+        let tx = self.connection.transaction()?;
+        let mut added = 0usize;
+        for entry in &entries {
+            let folder = entry.folder.as_deref().and_then(folder_from_chrome);
+            let added_at = entry.added_at.unwrap_or(fallback_now);
+            added += usize::from(append(
+                &tx,
+                &entry.url,
+                &entry.title,
+                folder.as_deref(),
+                added_at,
+            )?);
+        }
         tx.commit()?;
         Ok(added)
     }

@@ -223,6 +223,13 @@ pub enum ChromeIntent {
         engine: crate::address::SearchEngine,
         revision: u64,
     },
+    ImportBookmarksHtml,
+    ExportBookmarksHtml,
+    ListImportProfiles,
+    ImportBrowserProfile {
+        browser: crate::import::BrowserKind,
+        path: std::path::PathBuf,
+    },
     SetCanopyLayout(CanopyLayout),
     ShowTreesHelp(bool),
     Shortcuts(crate::shortcuts::EditorIntent),
@@ -435,6 +442,9 @@ pub enum PasswordsIntent {
     UndoDelete(u64),
     AllowSave(String),
     ExportCsv,
+    ImportCsv,
+    ConfirmImportCsv(crate::logins::CsvConflictPolicy),
+    CancelImportCsv,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1035,6 +1045,10 @@ impl HtmlChrome {
 
     pub(crate) fn passwords_state(&self, value: Value) {
         self.inner.call("passwords", &[value]);
+    }
+
+    pub(crate) fn import_profiles(&self, value: Value) {
+        self.inner.call("importProfiles", &[value]);
     }
 
     pub(crate) fn passwords_revealed(
@@ -2124,6 +2138,13 @@ impl Inner {
             "trees-help" => ChromeIntent::ShowTreesHelp(message["show"].as_bool()?),
             "shortcuts" => ChromeIntent::Shortcuts(crate::shortcuts::EditorIntent::parse(message)?),
             "find-open" => ChromeIntent::OpenFind,
+            "import-bookmarks-html" => ChromeIntent::ImportBookmarksHtml,
+            "export-bookmarks-html" => ChromeIntent::ExportBookmarksHtml,
+            "list-import-profiles" => ChromeIntent::ListImportProfiles,
+            "import-browser-profile" => ChromeIntent::ImportBrowserProfile {
+                browser: crate::import::BrowserKind::from_id(message["browser"].as_str()?)?,
+                path: std::path::PathBuf::from(message["path"].as_str()?),
+            },
             "inspect" => ChromeIntent::Inspect,
             "print" => ChromeIntent::Print,
             "set-page-mute" => ChromeIntent::SetPageMuted {
@@ -2553,6 +2574,15 @@ fn parse_passwords_intent(message: &mut Value) -> Result<PasswordsIntent> {
         )),
         "allow-save" => Ok(PasswordsIntent::AllowSave(origin())),
         "export-csv" => Ok(PasswordsIntent::ExportCsv),
+        "import-csv" => Ok(PasswordsIntent::ImportCsv),
+        "confirm-import-csv" => {
+            let policy = match message["policy"].as_str().unwrap_or("skip") {
+                "overwrite" => crate::logins::CsvConflictPolicy::Overwrite,
+                _ => crate::logins::CsvConflictPolicy::Skip,
+            };
+            Ok(PasswordsIntent::ConfirmImportCsv(policy))
+        }
+        "cancel-import-csv" => Ok(PasswordsIntent::CancelImportCsv),
         other => anyhow::bail!("Unknown passwords action: {other}"),
     }
 }

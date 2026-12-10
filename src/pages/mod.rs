@@ -762,6 +762,25 @@ impl Pages {
         query(&self.browser.borrow())
     }
 
+    pub fn export_bookmarks_html(&self) -> Result<String> {
+        self.browser.borrow().export_bookmarks_html()
+    }
+
+    pub fn import_bookmarks_html(&self, html: &str) -> Result<usize> {
+        self.browser.borrow_mut().import_bookmarks_html(html)
+    }
+
+    pub fn import_pages(
+        &self,
+        source: &str,
+        pages: &[crate::browser::ImportedPage],
+        bookmarks: &[crate::browser::ImportedBookmark],
+    ) -> Result<usize> {
+        self.browser
+            .borrow_mut()
+            .import_pages(source, pages, bookmarks)
+    }
+
     /// Fetches outside a page with its cookies, without redirects or disk storage.
     pub fn fetch(
         &self,

@@ -190,6 +190,7 @@
       <h2 id="passwords-title">Passwords</h2>
       <div class="passwords-head-actions">
         <button id="passwords-add-btn" class="action primary">Add login</button>
+        <button id="passwords-import-btn" class="action">Import CSV…</button>
         <button id="passwords-export-btn" class="action">Export CSV…</button>
         <button id="passwords-close" class="icon-button" aria-label="Close passwords"></button>
       </div>
@@ -200,6 +201,14 @@
       <div class="passwords-banner-actions">
         <button id="passwords-export-confirm-btn" class="action">Export plaintext CSV</button>
         <button id="passwords-export-cancel-btn" class="action">Cancel</button>
+      </div>
+    </div>
+    <div id="passwords-import-confirm" class="passwords-banner" role="alertdialog" aria-label="Confirm CSV import" hidden>
+      <span id="passwords-import-summary"></span>
+      <div class="passwords-banner-actions">
+        <button id="passwords-import-skip-btn" class="action primary">Import</button>
+        <button id="passwords-import-overwrite-btn" class="action" hidden>Import &amp; overwrite existing</button>
+        <button id="passwords-import-cancel-btn" class="action">Cancel</button>
       </div>
     </div>
     <form id="passwords-form" class="passwords-form" hidden>

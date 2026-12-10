@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -209,6 +209,55 @@ impl<T> Decrypted<T> {
         *self.skipped.entry(why).or_default() += 1;
     }
 }
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum BrowserKind {
+    Chrome,
+    Chromium,
+    Brave,
+    Firefox,
+}
+
+impl BrowserKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Chrome => "Google Chrome",
+            Self::Chromium => "Chromium",
+            Self::Brave => "Brave",
+            Self::Firefox => "Firefox",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Chrome => "chrome",
+            Self::Chromium => "chromium",
+            Self::Brave => "brave",
+            Self::Firefox => "firefox",
+        }
+    }
+
+    pub fn from_id(raw: &str) -> Option<Self> {
+        match raw {
+            "chrome" => Some(Self::Chrome),
+            "chromium" => Some(Self::Chromium),
+            "brave" => Some(Self::Brave),
+            "firefox" => Some(Self::Firefox),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiscoveredProfile {
+    pub browser: BrowserKind,
+    pub name: String,
+    pub path: PathBuf,
+}
+
+pub fn discover_profiles() -> Vec<DiscoveredProfile> {
+    linux::discover_profiles()
+}
+
 pub struct ChromeProfile {
     pub bookmarks: Vec<ImportedBookmark>,
     pub name: String,
@@ -218,7 +267,18 @@ pub struct ChromeProfile {
     pub logins: Section<Login>,
 }
 
+pub struct FirefoxProfile {
+    pub bookmarks: Vec<ImportedBookmark>,
+    pub name: String,
+    pub source: String,
+    pub pages: Vec<ImportedPage>,
+}
+
 pub fn chrome_profile(profile: &Path) -> Result<ChromeProfile> {
+    chromium_profile(BrowserKind::Chrome, profile)
+}
+
+pub fn chromium_profile(browser: BrowserKind, profile: &Path) -> Result<ChromeProfile> {
     let pages = read_pages(profile)?;
     let bookmarks = if profile.join("Bookmarks").is_file() {
         read_bookmarks(&profile.join("Bookmarks"), &pages)?
@@ -230,18 +290,202 @@ pub fn chrome_profile(profile: &Path) -> Result<ChromeProfile> {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let keys = ChromeKeys::new();
+    let keys = ChromeKeys::for_browser(browser);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs() as i64;
+    let prefix = browser.id();
     Ok(ChromeProfile {
         bookmarks,
-        source: format!("chrome:{name}"),
+        source: format!("{prefix}:{name}"),
         name,
         pages,
         cookies: read_cookies(&profile.join("Cookies"), &keys, now),
         logins: read_logins(&profile.join("Login Data"), &keys),
     })
+}
+
+pub fn firefox_profile(profile: &Path) -> Result<FirefoxProfile> {
+    let places = profile.join("places.sqlite");
+    if !places.is_file() {
+        bail!("{} has no Firefox places.sqlite file.", profile.display());
+    }
+    let (_snapshot, db) = open_wal_snapshot(&places)
+        .with_context(|| format!("Could not read {}", places.display()))?;
+    let mut pages_map: HashMap<String, ImportedPage> = HashMap::new();
+    let mut visit_counts: HashMap<i64, usize> = HashMap::new();
+    {
+        let mut stmt = db.prepare(
+            "SELECT id, url, title, visit_count, typed, last_visit_date
+             FROM moz_places
+             WHERE hidden = 0",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            let raw_url: String = row.get(1)?;
+            let visits = row.get::<_, Option<i64>>(3)?.unwrap_or(0).max(0) as usize;
+            visit_counts.insert(id, visits);
+            if visits == 0 {
+                continue;
+            }
+            let Ok(url) = web_url(&raw_url) else {
+                continue;
+            };
+            let title = row.get::<_, Option<String>>(2)?.unwrap_or_default();
+            let typed = row.get::<_, Option<i64>>(4)?.unwrap_or(0).max(0) as usize;
+            let last_us = row.get::<_, Option<i64>>(5)?.unwrap_or(0);
+            pages_map.insert(
+                url.to_string(),
+                ImportedPage {
+                    url,
+                    title,
+                    visits,
+                    typed,
+                    last_visit: (last_us > 0).then_some(last_us / 1000),
+                },
+            );
+        }
+    }
+
+    let bookmarks = read_firefox_bookmarks(&db, &visit_counts)?;
+    let mut pages: Vec<_> = pages_map.into_values().collect();
+    pages.sort_by(|a, b| a.url.as_str().cmp(b.url.as_str()));
+    let name = profile
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    Ok(FirefoxProfile {
+        bookmarks,
+        source: format!("firefox:{name}"),
+        name,
+        pages,
+    })
+}
+
+fn open_wal_snapshot(
+    path: &Path,
+) -> std::result::Result<(tempfile::TempDir, Connection), ImportError> {
+    if !path.is_file() {
+        return Err(ImportError::Storage);
+    }
+    let sidecar = |suffix: &str| {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    for attempt in 0..5 {
+        let snapshot = tempfile::tempdir().map_err(|_| ImportError::Storage)?;
+        let copy = snapshot.path().join("snapshot.sqlite3");
+        if std::fs::copy(path, &copy).is_ok() {
+            for suffix in ["-wal", "-shm"] {
+                let src = sidecar(suffix);
+                if src.is_file() {
+                    let dst = snapshot.path().join(format!("snapshot.sqlite3{suffix}"));
+                    let _ = std::fs::copy(&src, &dst);
+                }
+            }
+            let flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
+            if let Ok(connection) = Connection::open_with_flags(&copy, flags) {
+                if connection
+                    .query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
+                    .is_ok_and(|s| s == "ok")
+                {
+                    return Ok((snapshot, connection));
+                }
+            }
+        }
+        if attempt < 4 {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
+    Err(ImportError::SourceBusy)
+}
+
+fn read_firefox_bookmarks(
+    db: &Connection,
+    visit_counts: &HashMap<i64, usize>,
+) -> Result<Vec<ImportedBookmark>> {
+    struct MozFolder {
+        parent: i64,
+        title: String,
+    }
+    let mut folders: HashMap<i64, MozFolder> = HashMap::new();
+    {
+        let mut stmt = db.prepare("SELECT id, parent, title FROM moz_bookmarks WHERE type = 2")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            let parent: i64 = row.get(1)?;
+            let title = row.get::<_, Option<String>>(2)?.unwrap_or_default();
+            folders.insert(id, MozFolder { parent, title });
+        }
+    }
+
+    let resolve_folder = |start_parent: i64| -> String {
+        let mut segments = Vec::new();
+        let mut current = start_parent;
+        let mut guard = 0usize;
+        while current > 1 && guard < 64 {
+            guard += 1;
+            let Some(folder) = folders.get(&current) else {
+                break;
+            };
+            let normalized = match folder.title.as_str() {
+                "toolbar" | "Bookmarks Toolbar" => "Bookmarks bar",
+                "menu" | "Bookmarks Menu" => "Bookmarks Menu",
+                "unfiled" | "Other Bookmarks" => "Other bookmarks",
+                "mobile" | "Mobile Bookmarks" => "Mobile bookmarks",
+                other => other.trim(),
+            };
+            if !normalized.is_empty() && normalized != "places" {
+                segments.push(normalized.to_owned());
+            }
+            if folder.parent == current {
+                break;
+            }
+            current = folder.parent;
+        }
+        segments.reverse();
+        segments.join(" › ")
+    };
+
+    let mut bookmarks = Vec::new();
+    let mut seen = HashSet::new();
+    let mut stmt = db.prepare(
+        "SELECT b.parent, b.title, p.id, p.url, p.title
+         FROM moz_bookmarks b
+         JOIN moz_places p ON p.id = b.fk
+         WHERE b.type = 1
+         ORDER BY b.parent, b.position, b.id",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let parent: i64 = row.get(0)?;
+        let raw_url: String = row.get(3)?;
+        let Ok(url) = web_url(&raw_url) else {
+            continue;
+        };
+        if !seen.insert(url.clone()) {
+            continue;
+        }
+        let place_id: i64 = row.get(2)?;
+        let bm_title = row.get::<_, Option<String>>(1)?.unwrap_or_default();
+        let place_title = row.get::<_, Option<String>>(4)?.unwrap_or_default();
+        let title = if bm_title.trim().is_empty() {
+            place_title
+        } else {
+            bm_title
+        };
+        bookmarks.push(ImportedBookmark {
+            url,
+            title,
+            visits: visit_counts.get(&place_id).copied().unwrap_or(0),
+            folder: resolve_folder(parent),
+        });
+    }
+    Ok(bookmarks)
 }
 
 /// The first eight bytes of a SQLite rollback journal that holds an unfinished write.
@@ -747,5 +991,110 @@ mod tests {
     fn an_empty_directory_is_not_a_profile() {
         let dir = tempfile::tempdir().unwrap();
         assert!(chrome_profile(dir.path()).is_err());
+        assert!(firefox_profile(dir.path()).is_err());
+    }
+
+    #[test]
+    fn firefox_places_sqlite_imports_history_and_nested_bookmarks_in_wal_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let places = Connection::open(dir.path().join("places.sqlite")).unwrap();
+        places
+            .execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE moz_places(
+                    id INTEGER PRIMARY KEY,
+                    url LONGVARCHAR,
+                    title LONGVARCHAR,
+                    visit_count INTEGER DEFAULT 0,
+                    hidden INTEGER DEFAULT 0 NOT NULL,
+                    typed INTEGER DEFAULT 0 NOT NULL,
+                    last_visit_date INTEGER
+                 );
+                 CREATE TABLE moz_bookmarks(
+                    id INTEGER PRIMARY KEY,
+                    type INTEGER,
+                    fk INTEGER,
+                    parent INTEGER,
+                    position INTEGER,
+                    title LONGVARCHAR
+                 );
+                 INSERT INTO moz_places(id, url, title, visit_count, hidden, typed, last_visit_date) VALUES
+                    (1, 'https://mozilla.org/', 'Mozilla', 7, 0, 1, 1700000000000000),
+                    (2, 'https://rust-lang.org/', 'Rust', 0, 0, 0, NULL),
+                    (3, 'about:preferences', 'Settings', 3, 0, 1, 1700000000000000),
+                    (4, 'https://hidden.example/', 'Hidden', 2, 1, 0, 1700000000000000);
+                 INSERT INTO moz_bookmarks(id, type, fk, parent, position, title) VALUES
+                    (1, 2, NULL, 0, 0, 'places'),
+                    (2, 2, NULL, 1, 0, 'toolbar'),
+                    (3, 2, NULL, 2, 0, 'Dev'),
+                    (4, 1, 1, 2, 0, 'Mozilla Home'),
+                    (5, 1, 2, 3, 0, ''),
+                    (6, 1, 3, 2, 1, 'Prefs');",
+            )
+            .unwrap();
+        let imported = firefox_profile(dir.path()).unwrap();
+        assert!(imported.source.starts_with("firefox:"));
+        assert_eq!(imported.pages.len(), 1);
+        assert_eq!(imported.pages[0].url.as_str(), "https://mozilla.org/");
+        assert_eq!(imported.pages[0].visits, 7);
+        assert_eq!(imported.pages[0].last_visit, Some(1_700_000_000_000));
+
+        assert_eq!(imported.bookmarks.len(), 2);
+        assert_eq!(imported.bookmarks[0].title, "Mozilla Home");
+        assert_eq!(imported.bookmarks[0].folder, "Bookmarks bar");
+        assert_eq!(imported.bookmarks[0].visits, 7);
+        assert_eq!(imported.bookmarks[1].title, "Rust");
+        assert_eq!(imported.bookmarks[1].folder, "Bookmarks bar › Dev");
+        drop(places);
+    }
+
+    #[test]
+    fn chromium_and_brave_profiles_use_distinct_sources() {
+        let dir = profile();
+        let brave = chromium_profile(BrowserKind::Brave, dir.path()).unwrap();
+        assert!(brave.source.starts_with("brave:"));
+        assert_eq!(brave.bookmarks.len(), 5);
+        let chromium = chromium_profile(BrowserKind::Chromium, dir.path()).unwrap();
+        assert!(chromium.source.starts_with("chromium:"));
+        assert_eq!(chromium.pages.len(), 2);
+    }
+
+    #[test]
+    fn discovers_chrome_chromium_brave_and_firefox_profiles() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".config");
+
+        let chrome_default = config.join("google-chrome/Default");
+        std::fs::create_dir_all(&chrome_default).unwrap();
+        std::fs::write(chrome_default.join("Bookmarks"), "{}").unwrap();
+
+        let chromium_p1 = config.join("chromium/Profile 1");
+        std::fs::create_dir_all(&chromium_p1).unwrap();
+        std::fs::write(chromium_p1.join("History"), "").unwrap();
+
+        let brave_default = config.join("BraveSoftware/Brave-Browser/Default");
+        std::fs::create_dir_all(&brave_default).unwrap();
+        std::fs::write(brave_default.join("Bookmarks"), "{}").unwrap();
+
+        let ff_root = home.path().join(".mozilla/firefox");
+        let ff_prof = ff_root.join("abcd1234.default-release");
+        std::fs::create_dir_all(&ff_prof).unwrap();
+        std::fs::write(ff_prof.join("places.sqlite"), "").unwrap();
+        std::fs::write(
+            ff_root.join("profiles.ini"),
+            "[Profile0]\nName=default-release\nIsRelative=1\nPath=abcd1234.default-release\n",
+        )
+        .unwrap();
+
+        let found = linux::discover_profiles_in(home.path(), &config);
+        assert_eq!(found.len(), 4);
+        assert_eq!(found[0].browser, BrowserKind::Chrome);
+        assert_eq!(found[0].name, "Default");
+        assert_eq!(found[1].browser, BrowserKind::Chromium);
+        assert_eq!(found[1].name, "Profile 1");
+        assert_eq!(found[2].browser, BrowserKind::Brave);
+        assert_eq!(found[2].name, "Default");
+        assert_eq!(found[3].browser, BrowserKind::Firefox);
+        assert_eq!(found[3].name, "default-release");
     }
 }

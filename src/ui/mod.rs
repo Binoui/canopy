@@ -14,7 +14,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use gtk::prelude::*;
 use url::Url;
 
@@ -74,6 +74,7 @@ pub struct Ui {
     passwords_query: RefCell<String>,
     deleted_login: RefCell<Option<(u64, DeletedLogin)>>,
     deleted_token: Cell<u64>,
+    pending_csv_import: RefCell<Option<logins::PendingCsvImport>>,
 }
 
 impl Ui {
@@ -228,6 +229,7 @@ impl Ui {
                 passwords_query: RefCell::new(String::new()),
                 deleted_login: RefCell::new(None),
                 deleted_token: Cell::new(0),
+                pending_csv_import: RefCell::new(None),
             }
         });
         ui.pages.set_popup_logins(ui.popup_logins());
@@ -242,6 +244,7 @@ impl Ui {
                 let _ = ui.window_state.borrow_mut().save_if_changed();
                 ui.clipboard.clear_if_owned();
                 ui.deleted_login.borrow_mut().take();
+                ui.pending_csv_import.borrow_mut().take();
             }
         });
         let weak = Rc::downgrade(&ui);
@@ -1349,6 +1352,27 @@ impl ChromeHost for Ui {
                 self.schedule_refresh();
                 Ok(())
             }
+            ChromeIntent::ImportBookmarksHtml => self.handle_import_bookmarks_html(),
+            ChromeIntent::ExportBookmarksHtml => self.handle_export_bookmarks_html(),
+            ChromeIntent::ListImportProfiles => {
+                let profiles: Vec<_> = crate::import::discover_profiles()
+                    .into_iter()
+                    .map(|p| {
+                        serde_json::json!({
+                            "browser": p.browser.id(),
+                            "label": p.browser.label(),
+                            "name": p.name,
+                            "path": p.path.to_string_lossy(),
+                        })
+                    })
+                    .collect();
+                self.chrome
+                    .import_profiles(serde_json::Value::Array(profiles));
+                Ok(())
+            }
+            ChromeIntent::ImportBrowserProfile { browser, path } => {
+                self.handle_import_browser_profile(browser, &path)
+            }
             ChromeIntent::PlaceTree { tree, to } => {
                 let result = self.pages.place_tree(tree, to);
                 self.schedule_refresh();
@@ -1567,6 +1591,118 @@ impl Ui {
                 Ok(())
             }
         }
+    }
+
+    fn handle_import_bookmarks_html(&self) -> Result<()> {
+        let dialog = gtk::FileChooserNative::new(
+            Some("Import bookmarks from HTML"),
+            Some(&self.window),
+            gtk::FileChooserAction::Open,
+            Some("Import"),
+            Some("Cancel"),
+        );
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("HTML bookmark files"));
+        filter.add_pattern("*.html");
+        filter.add_pattern("*.htm");
+        dialog.add_filter(filter);
+        if dialog.run() == gtk::ResponseType::Accept {
+            if let Some(path) = dialog.filename() {
+                let html = std::fs::read_to_string(&path)
+                    .context("Could not read the bookmarks HTML file.")?;
+                let added = self.pages.import_bookmarks_html(&html)?;
+                self.schedule_refresh();
+                let label = match added {
+                    0 => "No new bookmarks found in file.".to_owned(),
+                    1 => "Imported 1 bookmark.".to_owned(),
+                    n => format!("Imported {n} bookmarks."),
+                };
+                self.chrome.toast(Toast::Info(label));
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_export_bookmarks_html(&self) -> Result<()> {
+        let dialog = gtk::FileChooserNative::new(
+            Some("Export bookmarks as HTML"),
+            Some(&self.window),
+            gtk::FileChooserAction::Save,
+            Some("Export"),
+            Some("Cancel"),
+        );
+        dialog.set_do_overwrite_confirmation(true);
+        dialog.set_current_name("canopy-bookmarks.html");
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("HTML files"));
+        filter.add_pattern("*.html");
+        dialog.add_filter(filter);
+        if dialog.run() == gtk::ResponseType::Accept {
+            if let Some(path) = dialog.filename() {
+                let html = self.pages.export_bookmarks_html()?;
+                crate::atomic_file::write(&path, html.as_bytes())?;
+                self.chrome
+                    .toast(Toast::Info("Exported bookmarks as HTML.".into()));
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_import_browser_profile(
+        &self,
+        browser: crate::import::BrowserKind,
+        path: &Path,
+    ) -> Result<()> {
+        match browser {
+            crate::import::BrowserKind::Firefox => {
+                let profile = crate::import::firefox_profile(path)?;
+                let added =
+                    self.pages
+                        .import_pages(&profile.source, &profile.pages, &profile.bookmarks)?;
+                self.schedule_refresh();
+                self.chrome.toast(Toast::Info(format!(
+                    "Imported {} history pages and {added} new bookmarks from Firefox ({}).",
+                    profile.pages.len(),
+                    profile.name
+                )));
+            }
+            crate::import::BrowserKind::Chrome
+            | crate::import::BrowserKind::Chromium
+            | crate::import::BrowserKind::Brave => {
+                let profile = crate::import::chromium_profile(browser, path)?;
+                let added =
+                    self.pages
+                        .import_pages(&profile.source, &profile.pages, &profile.bookmarks)?;
+                let mut parts = vec![
+                    format!("{} history pages", profile.pages.len()),
+                    format!("{added} new bookmarks"),
+                ];
+                if let Ok(read) = profile.logins {
+                    if let Some(vault) = self.login_sources.vault() {
+                        if let Ok(count) = vault.upsert_imported(&profile.source, &read.items) {
+                            if count > 0 {
+                                parts.push(format!("{count} passwords"));
+                            }
+                        }
+                    }
+                }
+                if let Ok(read) = profile.cookies {
+                    if let Ok(count) = self.inbox.post(&read.items) {
+                        if count > 0 {
+                            parts.push(format!("{count} cookies"));
+                        }
+                    }
+                }
+                self.schedule_refresh();
+                self.chrome.toast(Toast::Info(format!(
+                    "Imported {} from {} ({}).",
+                    parts.join(", "),
+                    browser.label(),
+                    profile.name
+                )));
+            }
+        }
+        Ok(())
     }
 }
 

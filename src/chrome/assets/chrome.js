@@ -48,6 +48,7 @@ const S = {
   loading: null,
   logins: null,
   passwordSettings: null,
+  importProfiles: null,
   passwords: {
     open: false,
     query: '',
@@ -60,6 +61,7 @@ const S = {
     revealed: null,
     form: null,
     exportConfirm: false,
+    importPreview: null,
   },
   save: null,
   locked: null,
@@ -1056,10 +1058,10 @@ function refreshPopover() {
 function renderPopover() {
   const popover = $('popover');
   const { kind, data } = S.popover;
-  if (['errors', 'settings', 'tree', 'permissions', 'search-engine'].includes(kind) && popover.dataset.kind !== kind) popover.replaceChildren();
+  if (['errors', 'settings', 'tree', 'permissions', 'search-engine', 'import-export'].includes(kind) && popover.dataset.kind !== kind) popover.replaceChildren();
   popover.dataset.kind = kind;
   popover.setAttribute('role', ['node', 'tree', 'bookmark', 'move-tree', 'session-overflow'].includes(kind) ? 'menu' : 'dialog');
-  popover.setAttribute('aria-label', kind === 'node' ? 'Page actions' : kind === 'tree' ? 'Tree actions' : kind === 'memory' ? 'Saved text' : kind === 'errors' ? 'Recent errors' : kind === 'permissions' ? 'Site permissions' : kind === 'session-overflow' ? 'More pages' : kind === 'search-engine' ? 'Search engine' : kind.replaceAll('-', ' '));
+  popover.setAttribute('aria-label', kind === 'node' ? 'Page actions' : kind === 'tree' ? 'Tree actions' : kind === 'memory' ? 'Saved text' : kind === 'errors' ? 'Recent errors' : kind === 'permissions' ? 'Site permissions' : kind === 'session-overflow' ? 'More pages' : kind === 'search-engine' ? 'Search engine' : kind === 'import-export' ? 'Import and export' : kind.replaceAll('-', ' '));
   popover.classList.toggle('mail', kind === 'mail');
   popover.classList.toggle('sync', kind === 'sync');
   popover.classList.toggle('permissions', kind === 'permissions');
@@ -1531,6 +1533,8 @@ function renderPopover() {
     renderClearDataPopover(popover, data);
   } else if (kind === 'search-engine') {
     renderSearchEnginePopover(popover);
+  } else if (kind === 'import-export') {
+    renderImportExportPopover(popover);
   } else if (kind === 'settings') {
     const theme = S.frame?.theme ?? 'dark';
     const chromeMode = S.layout?.mode ?? S.frame?.chromeMode ?? 'left';
@@ -1589,6 +1593,7 @@ function renderPopover() {
       + '<button class="menu-row" role="menuitem" id="menu-shortcuts" data-key="shortcuts" aria-haspopup="dialog"><span class="grow">Keyboard shortcuts</span></button>'
       + `<button class="menu-row" role="menuitem" id="menu-search-engine" data-key="search-engine" aria-haspopup="dialog"><span class="grow">Search engine</span><span class="menu-detail">${esc(searchEngine?.label ?? 'DuckDuckGo')}</span></button>`
       + `<button class="menu-row" role="menuitem" id="menu-passwords" data-key="passwords" aria-haspopup="dialog"${S.passwordSettings ? '' : ' disabled'}><span class="grow">Passwords</span><span class="menu-detail">${esc(S.passwordSettings?.active ?? 'Unavailable')}</span></button>`
+      + '<button class="menu-row" role="menuitem" id="menu-import-export" data-key="import-export" aria-haspopup="dialog"><span class="grow">Import &amp; export…</span></button>'
       + `<button class="menu-row" role="menuitem" id="menu-permissions" data-key="permissions" aria-haspopup="dialog"><span class="grow">Site permissions</span><span class="menu-detail">${esc(permissionsSummary())}</span></button>`
       + (S.sync ? `<button class="menu-row" role="menuitem" id="menu-sync" data-key="sync" aria-haspopup="dialog"><span class="grow">Sync</span><span class="menu-detail">${esc(syncSummary(S.sync))}</span></button>` : '')
       + '<button class="menu-row" role="menuitem" id="menu-clear-data" data-key="clear-data" aria-haspopup="dialog"><span class="grow">Clear browsing data…</span></button>'
@@ -1606,6 +1611,12 @@ function renderPopover() {
       openPopover('search-engine', $('settings-button'));
     });
     act('menu-passwords', () => openPopover('passwords', $('menu-passwords')));
+    act('menu-import-export', () => {
+      S.importProfiles = null;
+      closePopover(false);
+      openPopover('import-export', $('settings-button'));
+      intent('list-import-profiles');
+    });
     act('menu-permissions', () => {
       closePopover(false);
       openPopover('permissions', $('settings-button'));
@@ -1753,6 +1764,53 @@ function renderSearchEnginePopover(popover) {
     }
   };
   $('search-engine-save').onclick = submitCustom;
+}
+
+function renderImportExportPopover(popover) {
+  const profiles = S.importProfiles;
+  const profileRows = profiles === null
+    ? '<div class="menu-hint">Scanning for browser profiles…</div>'
+    : profiles.length === 0
+      ? '<div class="menu-hint">No Chrome, Chromium, Brave, or Firefox profiles found on this computer.</div>'
+      : profiles.map((p, idx) => `<button class="menu-row" role="menuitem" data-import-profile="${idx}"><span class="grow">${esc(p.label)}</span><span class="menu-detail">${esc(p.name)}</span></button>`).join('');
+  popover.innerHTML = '<div class="sync-head">'
+    + '<button class="sync-back" id="import-export-back" aria-label="Back to Settings">← Settings</button>'
+    + '<strong>Import &amp; export</strong></div>'
+    + '<div class="menu-heading">Bookmarks (Netscape HTML)</div>'
+    + '<button class="menu-row" role="menuitem" id="ie-import-bookmarks"><span class="grow">Import bookmarks from HTML…</span></button>'
+    + '<button class="menu-row" role="menuitem" id="ie-export-bookmarks"><span class="grow">Export bookmarks as HTML…</span></button>'
+    + '<div class="menu-separator"></div>'
+    + '<div class="menu-heading">Passwords (CSV)</div>'
+    + '<button class="menu-row" role="menuitem" id="ie-passwords"><span class="grow">Import or export passwords…</span></button>'
+    + '<div class="menu-separator"></div>'
+    + '<div class="menu-heading">Import from browser</div>'
+    + profileRows;
+  $('import-export-back').onclick = () => {
+    closePopover(false);
+    openPopover('settings', $('settings-button'));
+  };
+  $('ie-import-bookmarks').onclick = () => {
+    closePopover(false);
+    intent('import-bookmarks-html');
+  };
+  $('ie-export-bookmarks').onclick = () => {
+    closePopover(false);
+    intent('export-bookmarks-html');
+  };
+  $('ie-passwords').onclick = () => {
+    closePopover(false);
+    openPasswordsModal();
+  };
+  if (Array.isArray(profiles)) {
+    for (const btn of popover.querySelectorAll('button[data-import-profile]')) {
+      const p = profiles[Number(btn.dataset.importProfile)];
+      if (!p) continue;
+      btn.onclick = () => {
+        closePopover(false);
+        intent('import-browser-profile', { browser: p.browser, path: p.path });
+      };
+    }
+  }
 }
 
 let clearDataRequestToken = 0;
@@ -3379,6 +3437,7 @@ function openPasswordsModal() {
   S.passwords.query = '';
   S.passwords.form = null;
   S.passwords.exportConfirm = false;
+  S.passwords.importPreview = null;
   clearRevealedPassword(false);
   $('passwords-search').value = '';
   passwordsModal.hidden = false;
@@ -3395,6 +3454,7 @@ function closePasswords(restoreFocus = true) {
   S.passwords.open = false;
   S.passwords.form = null;
   S.passwords.exportConfirm = false;
+  S.passwords.importPreview = null;
   clearRevealedPassword(false);
   $('passwords-form-password').value = '';
   passwordsModal.hidden = true;
@@ -3452,8 +3512,29 @@ function renderPasswordsModal() {
   }
 
   $('passwords-add-btn').disabled = !st.available;
+  $('passwords-import-btn').disabled = !st.available;
   $('passwords-export-btn').disabled = !st.available;
   $('passwords-export-confirm').hidden = !st.exportConfirm;
+  const preview = st.importPreview;
+  const importBanner = $('passwords-import-confirm');
+  if (preview) {
+    const parts = [];
+    if (preview.newCount > 0) parts.push(`${preview.newCount} new`);
+    if (preview.conflictCount > 0) parts.push(`${preview.conflictCount} already exist`);
+    if (preview.skippedInvalid > 0) parts.push(`${preview.skippedInvalid} invalid skipped`);
+    $('passwords-import-summary').textContent = preview.totalRows > 0
+      ? `${preview.fileName}: ${parts.join(', ')}.`
+      : `No importable logins found in ${preview.fileName}${preview.skippedInvalid > 0 ? ` (${preview.skippedInvalid} invalid skipped)` : ''}.`;
+    const skipBtn = $('passwords-import-skip-btn');
+    const overwriteBtn = $('passwords-import-overwrite-btn');
+    skipBtn.hidden = preview.totalRows === 0 || (preview.newCount === 0 && preview.conflictCount > 0);
+    skipBtn.textContent = preview.conflictCount > 0 ? 'Import (keep existing)' : 'Import';
+    overwriteBtn.hidden = preview.conflictCount === 0;
+    overwriteBtn.textContent = preview.newCount > 0 ? 'Import & overwrite existing' : 'Overwrite existing';
+    importBanner.hidden = false;
+  } else {
+    importBanner.hidden = true;
+  }
   $('passwords-form').hidden = !st.form;
 
   const rowsHtml = st.entries.map((entry) => {
@@ -3493,6 +3574,21 @@ passwordsModal.querySelector('.scrim').addEventListener('mousedown', (event) => 
   if (event.button === 0) closePasswords(true);
 });
 $('passwords-add-btn').addEventListener('click', () => openPasswordsForm('add'));
+$('passwords-import-btn').addEventListener('click', () => {
+  S.passwords.form = null;
+  S.passwords.exportConfirm = false;
+  renderPasswordsModal();
+  post({ t: 'passwords', action: 'import-csv' });
+});
+$('passwords-import-skip-btn').addEventListener('click', () => {
+  post({ t: 'passwords', action: 'confirm-import-csv', policy: 'skip' });
+});
+$('passwords-import-overwrite-btn').addEventListener('click', () => {
+  post({ t: 'passwords', action: 'confirm-import-csv', policy: 'overwrite' });
+});
+$('passwords-import-cancel-btn').addEventListener('click', () => {
+  post({ t: 'passwords', action: 'cancel-import-csv' });
+});
 $('passwords-export-btn').addEventListener('click', () => {
   S.passwords.form = null;
   S.passwords.exportConfirm = !S.passwords.exportConfirm;
@@ -3824,6 +3920,10 @@ window.canopy = {
     S.passwordSettings = value;
     if (['passwords', 'settings'].includes(S.popover?.kind)) refreshPopover();
   },
+  importProfiles(value) {
+    S.importProfiles = Array.isArray(value) ? value : [];
+    if (S.popover?.kind === 'import-export') refreshPopover();
+  },
   passwords(value) {
     S.passwords.query = value.query ?? '';
     S.passwords.entries = value.entries ?? [];
@@ -3832,6 +3932,7 @@ window.canopy = {
     S.passwords.providerIsVault = value.providerIsVault !== false;
     S.passwords.held = value.held ?? 0;
     S.passwords.available = value.available !== false;
+    S.passwords.importPreview = value.importPreview ?? null;
     if (S.passwords.revealed && !S.passwords.entries.some((e) => e.id === S.passwords.revealed.id)) {
       clearRevealedPassword(false);
     }
