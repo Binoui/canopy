@@ -277,7 +277,7 @@ fn run() -> Result<()> {
             let data_dir = prepare_data_dir(data_dir)?;
             let html = canopy::browser::Browser::open(&data_dir.join("forest.sqlite3"))?
                 .export_bookmarks_html()?;
-            std::fs::write(&path, html.as_bytes())
+            canopy::atomic_file::write(&path, html.as_bytes())
                 .with_context(|| format!("Could not write {}.", path.display()))?;
             println!("Exported bookmarks to {}.", path.display());
             return Ok(());

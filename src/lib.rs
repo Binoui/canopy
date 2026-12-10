@@ -14,7 +14,7 @@ pub mod session;
 pub mod suggest;
 pub mod views;
 
-mod atomic_file;
+pub mod atomic_file;
 #[cfg(feature = "content-blocking")]
 pub mod blocking;
 #[cfg(feature = "desktop")]

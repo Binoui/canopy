@@ -608,12 +608,15 @@ mod tests {
 
     #[test]
     fn failed_atomic_write_keeps_dispatch_and_the_existing_file() {
+        use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("shortcuts");
         fs::write(&path, "reload = F8\n").unwrap();
-        fs::create_dir(path.with_extension("tmp")).unwrap();
         let (mut bindings, _) = Bindings::load(&path);
-        assert!(bindings.commit(&path, Edit::ResetAll).is_err());
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let result = bindings.commit(&path, Edit::ResetAll);
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(result.is_err());
         assert_eq!(bindings.resolve(combo("F8")), Some(Shortcut::Reload));
         assert_eq!(bindings.resolve(combo("F5")), None);
         assert_eq!(fs::read_to_string(&path).unwrap(), "reload = F8\n");

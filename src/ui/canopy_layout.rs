@@ -56,8 +56,11 @@ mod tests {
             assert_eq!(setting.get(), layout);
             assert_eq!(Setting::load(dir.path()).get(), layout);
         }
-        std::fs::create_dir(dir.path().join("canopy-layout.tmp")).unwrap();
-        assert!(setting.save(CanopyLayout::Islands).is_err());
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let err = setting.save(CanopyLayout::Islands);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.is_err());
         assert_eq!(setting.get(), CanopyLayout::Flow);
         assert_eq!(Setting::load(dir.path()).get(), CanopyLayout::Flow);
     }

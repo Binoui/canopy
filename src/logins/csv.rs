@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fmt, io::Write};
+use std::{fmt, io::Write};
 
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
@@ -9,6 +9,8 @@ use crate::{address::WebOrigin, secret::Secret};
 const HEADER: &[u8] = b"name,url,username,password,note\r\n";
 
 pub const MAX_CSV_IMPORT_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_CSV_IMPORT_COLUMNS: usize = 256;
+pub const MAX_CSV_IMPORT_ROWS: usize = 50_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CsvConflictPolicy {
@@ -35,6 +37,8 @@ pub struct CsvImportOutcome {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CsvImportError {
     TooLarge,
+    TooManyColumns { line: usize },
+    TooManyRows,
     EmptyFile,
     InvalidUtf8,
     MalformedCsv { line: usize },
@@ -46,6 +50,14 @@ impl fmt::Display for CsvImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TooLarge => write!(f, "The CSV file exceeds the 16 MB import limit."),
+            Self::TooManyColumns { line } => write!(
+                f,
+                "The CSV file has too many columns at line {line} (limit {MAX_CSV_IMPORT_COLUMNS})."
+            ),
+            Self::TooManyRows => write!(
+                f,
+                "The CSV file exceeds the {MAX_CSV_IMPORT_ROWS}-row import limit."
+            ),
             Self::EmptyFile => write!(f, "The CSV file is empty."),
             Self::InvalidUtf8 => write!(f, "The CSV file is not valid UTF-8 text."),
             Self::MalformedCsv { line } => write!(f, "Malformed CSV syntax at line {line}."),
@@ -85,62 +97,81 @@ pub(crate) fn parse(input: &[u8]) -> Result<ParsedCsv, CsvImportError> {
     }
     let text = std::str::from_utf8(input).map_err(|_| CsvImportError::InvalidUtf8)?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut records = parse_records(text)?;
-    let Some(header) = records.first() else {
+
+    let mut reader = CsvRecordReader::new(text);
+    let mut fields = Vec::new();
+    if !reader.next_record(&mut fields)? {
         return Err(CsvImportError::EmptyFile);
-    };
-    let (url_col, username_col, password_col) = map_columns(header)?;
+    }
+    let columns = map_columns(&fields);
+    zeroize_fields(&mut fields);
+    let (url_col, username_col, password_col) = columns?;
+    let required_cols = url_col.max(username_col).max(password_col) + 1;
 
     let mut rows: Vec<ParsedCsvRow> = Vec::new();
-    let mut seen: HashMap<(WebOrigin, String), usize> = HashMap::new();
     let mut skipped_invalid = 0usize;
+    let mut data_rows = 0usize;
 
-    for record in records.iter_mut().skip(1) {
-        if record.iter().all(|field| field.is_empty()) {
+    loop {
+        let has_record = match reader.next_record(&mut fields) {
+            Ok(has_record) => has_record,
+            Err(err) => {
+                zeroize_fields(&mut fields);
+                return Err(err);
+            }
+        };
+        if !has_record {
+            break;
+        }
+        if fields.iter().all(|field| field.is_empty()) {
+            zeroize_fields(&mut fields);
             continue;
         }
-        let origin = record.get(url_col).and_then(|raw| parse_csv_origin(raw));
-        let username = record.get(username_col).cloned().unwrap_or_default();
-        let raw_password = record
-            .get_mut(password_col)
-            .map(std::mem::take)
-            .unwrap_or_default();
+        data_rows += 1;
+        if data_rows > MAX_CSV_IMPORT_ROWS {
+            zeroize_fields(&mut fields);
+            return Err(CsvImportError::TooManyRows);
+        }
+        if fields.len() < required_cols {
+            zeroize_fields(&mut fields);
+            skipped_invalid += 1;
+            continue;
+        }
+
+        let origin = parse_csv_origin(&fields[url_col]);
+        let mut username = std::mem::take(&mut fields[username_col]);
+        let mut raw_password = std::mem::take(&mut fields[password_col]);
+        zeroize_fields(&mut fields);
 
         let Some(origin) = origin else {
-            let mut pw = raw_password;
-            pw.zeroize();
+            username.zeroize();
+            raw_password.zeroize();
             skipped_invalid += 1;
             continue;
         };
         if raw_password.is_empty() {
+            username.zeroize();
             skipped_invalid += 1;
             continue;
         }
-        let password = Secret::new(raw_password);
-        let key = (origin.clone(), username.clone());
-        if let Some(&index) = seen.get(&key) {
-            rows[index].password = password;
-            skipped_invalid += 1;
-        } else {
-            seen.insert(key, rows.len());
-            rows.push(ParsedCsvRow {
-                origin,
-                username,
-                password,
-            });
-        }
-    }
-
-    for record in &mut records {
-        for field in record {
-            field.zeroize();
-        }
+        rows.push(ParsedCsvRow {
+            origin,
+            username,
+            password: Secret::new(raw_password),
+        });
     }
 
     Ok(ParsedCsv {
         rows,
         skipped_invalid,
     })
+}
+
+fn zeroize_fields(fields: &mut Vec<String>) {
+    for field in fields.iter_mut() {
+        field.zeroize();
+    }
+    fields.clear();
 }
 
 fn map_columns(header: &[String]) -> Result<(usize, usize, usize), CsvImportError> {
@@ -190,98 +221,122 @@ fn parse_csv_origin(raw: &str) -> Option<WebOrigin> {
     WebOrigin::of(&parsed)
 }
 
-fn parse_records(input: &str) -> Result<Vec<Vec<String>>, CsvImportError> {
-    if input.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut records: Vec<Vec<String>> = Vec::new();
-    let mut record: Vec<String> = Vec::new();
-    let mut field = String::new();
-    let mut chars = input.chars().peekable();
-    let mut in_quotes = false;
-    let mut at_field_start = true;
-    let mut line = 1usize;
+struct CsvRecordReader<'a> {
+    chars: std::iter::Peekable<std::str::Chars<'a>>,
+    line: usize,
+}
 
-    while let Some(ch) = chars.next() {
-        if in_quotes {
-            if ch == '"' {
-                if chars.peek() == Some(&'"') {
-                    chars.next();
-                    field.push('"');
-                } else {
-                    in_quotes = false;
-                    match chars.peek() {
-                        Some(&',') => {
-                            chars.next();
-                            record.push(std::mem::take(&mut field));
-                            at_field_start = true;
-                        }
-                        Some(&'\r') => {
-                            chars.next();
-                            if chars.peek() == Some(&'\n') {
-                                chars.next();
-                            }
-                            record.push(std::mem::take(&mut field));
-                            records.push(std::mem::take(&mut record));
-                            at_field_start = true;
-                            line += 1;
-                        }
-                        Some(&'\n') => {
-                            chars.next();
-                            record.push(std::mem::take(&mut field));
-                            records.push(std::mem::take(&mut record));
-                            at_field_start = true;
-                            line += 1;
-                        }
-                        None => {
-                            record.push(std::mem::take(&mut field));
-                            records.push(std::mem::take(&mut record));
-                            at_field_start = true;
-                        }
-                        Some(_) => return Err(CsvImportError::MalformedCsv { line }),
-                    }
-                }
-            } else {
-                if ch == '\n' {
-                    line += 1;
-                }
-                field.push(ch);
-            }
-        } else if ch == '"' && at_field_start {
-            in_quotes = true;
-            at_field_start = false;
-        } else if ch == '"' {
-            return Err(CsvImportError::MalformedCsv { line });
-        } else if ch == ',' {
-            record.push(std::mem::take(&mut field));
-            at_field_start = true;
-        } else if ch == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            record.push(std::mem::take(&mut field));
-            records.push(std::mem::take(&mut record));
-            at_field_start = true;
-            line += 1;
-        } else if ch == '\n' {
-            record.push(std::mem::take(&mut field));
-            records.push(std::mem::take(&mut record));
-            at_field_start = true;
-            line += 1;
-        } else {
-            field.push(ch);
-            at_field_start = false;
+impl<'a> CsvRecordReader<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            chars: input.chars().peekable(),
+            line: 1,
         }
     }
 
-    if in_quotes {
-        return Err(CsvImportError::MalformedCsv { line });
+    fn next_record(&mut self, record: &mut Vec<String>) -> Result<bool, CsvImportError> {
+        zeroize_fields(record);
+        if self.chars.peek().is_none() {
+            return Ok(false);
+        }
+        let mut field = String::new();
+        let mut in_quotes = false;
+        let mut at_field_start = true;
+
+        let push_field = |record: &mut Vec<String>,
+                          field: &mut String,
+                          line: usize|
+         -> Result<(), CsvImportError> {
+            if record.len() >= MAX_CSV_IMPORT_COLUMNS {
+                field.zeroize();
+                zeroize_fields(record);
+                return Err(CsvImportError::TooManyColumns { line });
+            }
+            record.push(std::mem::take(field));
+            Ok(())
+        };
+
+        while let Some(ch) = self.chars.next() {
+            if in_quotes {
+                if ch == '"' {
+                    if self.chars.peek() == Some(&'"') {
+                        self.chars.next();
+                        field.push('"');
+                    } else {
+                        in_quotes = false;
+                        match self.chars.peek() {
+                            Some(&',') => {
+                                self.chars.next();
+                                push_field(record, &mut field, self.line)?;
+                                at_field_start = true;
+                            }
+                            Some(&'\r') => {
+                                self.chars.next();
+                                if self.chars.peek() == Some(&'\n') {
+                                    self.chars.next();
+                                }
+                                push_field(record, &mut field, self.line)?;
+                                self.line += 1;
+                                return Ok(true);
+                            }
+                            Some(&'\n') => {
+                                self.chars.next();
+                                push_field(record, &mut field, self.line)?;
+                                self.line += 1;
+                                return Ok(true);
+                            }
+                            None => {
+                                push_field(record, &mut field, self.line)?;
+                                return Ok(true);
+                            }
+                            Some(_) => {
+                                field.zeroize();
+                                zeroize_fields(record);
+                                return Err(CsvImportError::MalformedCsv { line: self.line });
+                            }
+                        }
+                    }
+                } else {
+                    if ch == '\n' {
+                        self.line += 1;
+                    }
+                    field.push(ch);
+                }
+            } else if ch == '"' && at_field_start {
+                in_quotes = true;
+                at_field_start = false;
+            } else if ch == '"' {
+                field.zeroize();
+                zeroize_fields(record);
+                return Err(CsvImportError::MalformedCsv { line: self.line });
+            } else if ch == ',' {
+                push_field(record, &mut field, self.line)?;
+                at_field_start = true;
+            } else if ch == '\r' {
+                if self.chars.peek() == Some(&'\n') {
+                    self.chars.next();
+                }
+                push_field(record, &mut field, self.line)?;
+                self.line += 1;
+                return Ok(true);
+            } else if ch == '\n' {
+                push_field(record, &mut field, self.line)?;
+                self.line += 1;
+                return Ok(true);
+            } else {
+                field.push(ch);
+                at_field_start = false;
+            }
+        }
+
+        if in_quotes {
+            field.zeroize();
+            zeroize_fields(record);
+            return Err(CsvImportError::MalformedCsv { line: self.line });
+        }
+        push_field(record, &mut field, self.line)?;
+        Ok(true)
     }
-    if !at_field_start || !record.is_empty() {
-        record.push(field);
-        records.push(record);
-    }
-    Ok(records)
 }
 
 pub(crate) fn write<F>(

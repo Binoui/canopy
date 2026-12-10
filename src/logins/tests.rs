@@ -978,10 +978,10 @@ fn import_csv_round_trips_rfc4180_and_applies_conflict_policies() {
     assert_eq!(
         preview,
         CsvImportPreview {
-            total_rows: 2,
+            total_rows: 3,
             new_count: 1,
-            conflict_count: 1,
-            skipped_invalid: 3,
+            conflict_count: 2,
+            skipped_invalid: 2,
         }
     );
 
@@ -993,8 +993,8 @@ fn import_csv_round_trips_rfc4180_and_applies_conflict_policies() {
         CsvImportOutcome {
             added: 1,
             updated: 0,
-            skipped_conflicts: 1,
-            skipped_invalid: 3,
+            skipped_conflicts: 2,
+            skipped_invalid: 2,
         }
     );
     let a_page = Url::parse("https://a.example/").unwrap();
@@ -1005,7 +1005,10 @@ fn import_csv_round_trips_rfc4180_and_applies_conflict_policies() {
     let b_saved = vault.for_page(&b_page).unwrap();
     assert_eq!(b_saved.len(), 1);
     assert_eq!(b_saved[0].username, "user,with\"quote");
-    assert_eq!(vault.password(&b_saved[0]).unwrap().expose(), "final-pw");
+    assert_eq!(
+        vault.password(&b_saved[0]).unwrap().expose(),
+        "line1\nline2\"quoted\r\n🔐"
+    );
 
     let overwrite_outcome = vault
         .import_csv(csv.as_bytes(), CsvConflictPolicy::Overwrite)
@@ -1014,13 +1017,84 @@ fn import_csv_round_trips_rfc4180_and_applies_conflict_policies() {
         overwrite_outcome,
         CsvImportOutcome {
             added: 0,
-            updated: 2,
+            updated: 3,
             skipped_conflicts: 0,
-            skipped_invalid: 3,
+            skipped_invalid: 2,
         }
     );
     let a_saved = vault.for_page(&a_page).unwrap();
     assert_eq!(vault.password(&a_saved[0]).unwrap().expose(), "updated-pw");
+    let b_saved = vault.for_page(&b_page).unwrap();
+    assert_eq!(vault.password(&b_saved[0]).unwrap().expose(), "final-pw");
+}
+
+#[test]
+fn import_csv_handles_intra_file_duplicates_short_rows_and_bounds() {
+    use super::{CsvConflictPolicy, CsvImportError, CsvImportOutcome, CsvImportPreview};
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Logins::with_key(dir.path(), [0x7b; 32]);
+
+    let csv = concat!(
+        "url,password,username\n",
+        "https://short.example,only-pw\n",
+        "https://explicit-empty.example,ok-pw,\n",
+        "https://dup.example,first-pw,alice\n",
+        "https://dup.example,second-pw,alice\n",
+    );
+
+    let preview = vault.preview_csv_import(csv.as_bytes()).unwrap();
+    assert_eq!(
+        preview,
+        CsvImportPreview {
+            total_rows: 3,
+            new_count: 2,
+            conflict_count: 1,
+            skipped_invalid: 1,
+        }
+    );
+
+    let overwrite_outcome = vault
+        .import_csv(csv.as_bytes(), CsvConflictPolicy::Overwrite)
+        .unwrap();
+    assert_eq!(
+        overwrite_outcome,
+        CsvImportOutcome {
+            added: 2,
+            updated: 1,
+            skipped_conflicts: 0,
+            skipped_invalid: 1,
+        }
+    );
+    assert!(vault
+        .for_page(&Url::parse("https://short.example/").unwrap())
+        .unwrap()
+        .is_empty());
+    let empty_user = vault
+        .for_page(&Url::parse("https://explicit-empty.example/").unwrap())
+        .unwrap();
+    assert_eq!(empty_user.len(), 1);
+    assert_eq!(empty_user[0].username, "");
+    assert_eq!(vault.password(&empty_user[0]).unwrap().expose(), "ok-pw");
+    let dup = vault
+        .for_page(&Url::parse("https://dup.example/").unwrap())
+        .unwrap();
+    assert_eq!(dup.len(), 1);
+    assert_eq!(vault.password(&dup[0]).unwrap().expose(), "second-pw");
+
+    let too_many_cols = ",".repeat(super::csv::MAX_CSV_IMPORT_COLUMNS + 1);
+    assert_eq!(
+        vault.preview_csv_import(too_many_cols.as_bytes()),
+        Err(CsvImportError::TooManyColumns { line: 1 })
+    );
+
+    let mut too_many_rows = String::from("url,username,password\n");
+    for _ in 0..=super::csv::MAX_CSV_IMPORT_ROWS {
+        too_many_rows.push_str("https://a.test,u,p\n");
+    }
+    assert_eq!(
+        vault.preview_csv_import(too_many_rows.as_bytes()),
+        Err(CsvImportError::TooManyRows)
+    );
 }
 
 #[test]

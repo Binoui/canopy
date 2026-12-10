@@ -835,11 +835,15 @@ impl Ui {
                 Ok(())
             }
             PasswordsIntent::ConfirmImportCsv(policy) => {
-                let Some(pending) = self.pending_csv_import.borrow_mut().take() else {
-                    return Ok(());
-                };
                 let vault = self.require_vault()?;
-                let outcome = vault.import_csv(&pending.bytes, policy)?;
+                let outcome = {
+                    let pending_ref = self.pending_csv_import.borrow();
+                    let Some(pending) = pending_ref.as_ref() else {
+                        return Ok(());
+                    };
+                    vault.import_csv(&pending.bytes, policy)?
+                };
+                self.pending_csv_import.borrow_mut().take();
                 self.refresh_active_vault();
                 self.send_passwords_state()?;
                 self.chrome

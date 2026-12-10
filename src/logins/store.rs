@@ -807,17 +807,17 @@ impl Logins {
         let parsed = csv::parse(input)?;
         let inner = self.lock();
         let rows = inner.load_login_rows(None)?;
-        let existing: HashSet<(WebOrigin, String)> = rank::visible(rows)
+        let mut existing: HashSet<(WebOrigin, String)> = rank::visible(rows)
             .into_iter()
             .map(|row| (row.origin, row.username))
             .collect();
         let mut new_count = 0usize;
         let mut conflict_count = 0usize;
         for row in &parsed.rows {
-            if existing.contains(&(row.origin.clone(), row.username.clone())) {
-                conflict_count += 1;
-            } else {
+            if existing.insert((row.origin.clone(), row.username.clone())) {
                 new_count += 1;
+            } else {
+                conflict_count += 1;
             }
         }
         Ok(CsvImportPreview {
@@ -844,7 +844,7 @@ impl Logins {
         }
         let outcome = self.commit_write(true, |inner, clock| {
             let visible = rank::visible(inner.load_login_rows(None)?);
-            let existing: HashMap<(WebOrigin, String), LoginId> = visible
+            let mut existing: HashMap<(WebOrigin, String), LoginId> = visible
                 .into_iter()
                 .map(|row| ((row.origin, row.username), row.id))
                 .collect();
@@ -932,6 +932,8 @@ impl Logins {
                             stamp.device.to_string()
                         ],
                     )?;
+                    let inserted_id = LoginId::new(inner.db.last_insert_rowid());
+                    existing.insert((row.origin, row.username), inserted_id);
                     added += 1;
                 }
             }

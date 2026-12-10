@@ -76,6 +76,7 @@ fn read_history(path: &Path, pages: &mut HashMap<String, ImportedPage>) -> Resul
                 visits: row.get::<_, i64>(2)?.max(0) as usize,
                 typed: row.get::<_, i64>(3)?.max(0) as usize,
                 last_visit: (last > 0).then(|| last / 1000 + CHROME_EPOCH_MS),
+                source: None,
             },
         );
     }
@@ -278,6 +279,18 @@ pub fn chrome_profile(profile: &Path) -> Result<ChromeProfile> {
     chromium_profile(BrowserKind::Chrome, profile)
 }
 
+fn profile_source_id(browser: BrowserKind, profile: &Path) -> String {
+    let name = profile.file_name().unwrap_or_default().to_string_lossy();
+    let canonical = std::fs::canonicalize(profile).unwrap_or_else(|_| profile.to_path_buf());
+    let digest = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
+    let mut tag = String::with_capacity(16);
+    for byte in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut tag, "{byte:02x}");
+    }
+    format!("{}:{name}:{tag}", browser.id())
+}
+
 pub fn chromium_profile(browser: BrowserKind, profile: &Path) -> Result<ChromeProfile> {
     let pages = read_pages(profile)?;
     let bookmarks = if profile.join("Bookmarks").is_file() {
@@ -294,10 +307,9 @@ pub fn chromium_profile(browser: BrowserKind, profile: &Path) -> Result<ChromePr
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs() as i64;
-    let prefix = browser.id();
     Ok(ChromeProfile {
         bookmarks,
-        source: format!("{prefix}:{name}"),
+        source: profile_source_id(browser, profile),
         name,
         pages,
         cookies: read_cookies(&profile.join("Cookies"), &keys, now),
@@ -343,6 +355,7 @@ pub fn firefox_profile(profile: &Path) -> Result<FirefoxProfile> {
                     visits,
                     typed,
                     last_visit: (last_us > 0).then_some(last_us / 1000),
+                    source: None,
                 },
             );
         }
@@ -358,10 +371,57 @@ pub fn firefox_profile(profile: &Path) -> Result<FirefoxProfile> {
         .into_owned();
     Ok(FirefoxProfile {
         bookmarks,
-        source: format!("firefox:{name}"),
+        source: profile_source_id(BrowserKind::Firefox, profile),
         name,
         pages,
     })
+}
+
+fn create_private_tempdir() -> std::io::Result<tempfile::TempDir> {
+    let dir = tempfile::tempdir()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(dir)
+}
+
+fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+fn copy_private_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let mut reader = std::fs::File::open(src)?;
+    let mut writer = create_private_file(dst)?;
+    std::io::copy(&mut reader, &mut writer)?;
+    Ok(())
+}
+
+fn copy_optional_private_file(src: &Path, dst: &Path) -> std::io::Result<bool> {
+    let mut reader = match std::fs::File::open(src) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    let mut writer = create_private_file(dst)?;
+    std::io::copy(&mut reader, &mut writer)?;
+    Ok(true)
+}
+
+fn file_stamp(path: &Path) -> std::io::Result<Option<(u64, Option<std::time::SystemTime>)>> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(Some((meta.len(), meta.modified().ok()))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
 }
 
 fn open_wal_snapshot(
@@ -375,17 +435,26 @@ fn open_wal_snapshot(
         name.push(suffix);
         PathBuf::from(name)
     };
+    let wal_src = sidecar("-wal");
+    let shm_src = sidecar("-shm");
+
     for attempt in 0..5 {
-        let snapshot = tempfile::tempdir().map_err(|_| ImportError::Storage)?;
+        let snapshot = create_private_tempdir().map_err(|_| ImportError::Storage)?;
         let copy = snapshot.path().join("snapshot.sqlite3");
-        if std::fs::copy(path, &copy).is_ok() {
-            for suffix in ["-wal", "-shm"] {
-                let src = sidecar(suffix);
-                if src.is_file() {
-                    let dst = snapshot.path().join(format!("snapshot.sqlite3{suffix}"));
-                    let _ = std::fs::copy(&src, &dst);
-                }
-            }
+        let before = (
+            file_stamp(path).map_err(|_| ImportError::Storage)?,
+            file_stamp(&wal_src).map_err(|_| ImportError::Storage)?,
+        );
+        copy_private_file(path, &copy).map_err(|_| ImportError::Storage)?;
+        copy_optional_private_file(&wal_src, &snapshot.path().join("snapshot.sqlite3-wal"))
+            .map_err(|_| ImportError::Storage)?;
+        copy_optional_private_file(&shm_src, &snapshot.path().join("snapshot.sqlite3-shm"))
+            .map_err(|_| ImportError::Storage)?;
+        let after = (
+            file_stamp(path).map_err(|_| ImportError::Storage)?,
+            file_stamp(&wal_src).map_err(|_| ImportError::Storage)?,
+        );
+        if before == after {
             let flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
             if let Ok(connection) = Connection::open_with_flags(&copy, flags) {
                 if connection
@@ -512,9 +581,9 @@ fn open_chrome_db(
         hot_journal || wal
     };
     for attempt in 0..10 {
-        let snapshot = tempfile::tempdir().map_err(|_| ImportError::Storage)?;
+        let snapshot = create_private_tempdir().map_err(|_| ImportError::Storage)?;
         let copy = snapshot.path().join("snapshot.sqlite3");
-        if !busy() && std::fs::copy(path, &copy).is_ok() && !busy() {
+        if !busy() && copy_private_file(path, &copy).is_ok() && !busy() {
             if let Ok(connection) =
                 Connection::open_with_flags(&copy, OpenFlags::SQLITE_OPEN_READ_ONLY)
             {
@@ -1096,5 +1165,109 @@ mod tests {
         assert_eq!(found[2].name, "Default");
         assert_eq!(found[3].browser, BrowserKind::Firefox);
         assert_eq!(found[3].name, "default-release");
+    }
+
+    #[test]
+    fn firefox_discovery_prefers_install_default_and_profile_default_over_alphabetical() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".config");
+        let ff_root = home.path().join(".mozilla/firefox");
+
+        let a_unused = ff_root.join("aaaa1111.a-unused");
+        let z_active = ff_root.join("zzzz9999.z-active");
+        let m_install = ff_root.join("mmmm5555.m-install");
+        for dir in [&a_unused, &z_active, &m_install] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("places.sqlite"), "").unwrap();
+        }
+
+        std::fs::write(
+            ff_root.join("profiles.ini"),
+            "[Profile0]\nName=a-unused\nIsRelative=1\nPath=aaaa1111.a-unused\n\n\
+             [Profile1]\nName=z-active\nIsRelative=1\nPath=zzzz9999.z-active\nDefault=1\n\n\
+             [Profile2]\nName=m-install\nIsRelative=1\nPath=mmmm5555.m-install\n",
+        )
+        .unwrap();
+
+        let found = linux::discover_profiles_in(home.path(), &config);
+        let names: Vec<_> = found.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["z-active", "a-unused", "m-install"]);
+
+        std::fs::write(
+            ff_root.join("profiles.ini"),
+            "[Install4F96D1932A9F858E]\nDefault=mmmm5555.m-install\nLocked=1\n\n\
+             [Profile0]\nName=a-unused\nIsRelative=1\nPath=aaaa1111.a-unused\n\n\
+             [Profile1]\nName=z-active\nIsRelative=1\nPath=zzzz9999.z-active\nDefault=1\n\n\
+             [Profile2]\nName=m-install\nIsRelative=1\nPath=mmmm5555.m-install\n",
+        )
+        .unwrap();
+
+        let found = linux::discover_profiles_in(home.path(), &config);
+        let names: Vec<_> = found.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["m-install", "z-active", "a-unused"]);
+    }
+
+    #[test]
+    fn same_basename_profiles_in_different_roots_get_distinct_source_ids() {
+        let root_a = tempfile::tempdir().unwrap();
+        let root_b = tempfile::tempdir().unwrap();
+        let prof_a = root_a.path().join("default-release");
+        let prof_b = root_b.path().join("default-release");
+        std::fs::create_dir_all(&prof_a).unwrap();
+        std::fs::create_dir_all(&prof_b).unwrap();
+
+        let src_a = profile_source_id(BrowserKind::Firefox, &prof_a);
+        let src_b = profile_source_id(BrowserKind::Firefox, &prof_b);
+        assert_ne!(src_a, src_b);
+        assert_eq!(src_a, profile_source_id(BrowserKind::Firefox, &prof_a));
+        assert!(src_a.starts_with("firefox:default-release:"));
+        assert!(src_b.starts_with("firefox:default-release:"));
+    }
+
+    #[test]
+    fn wal_snapshot_enforces_private_permissions_and_propagates_sidecar_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let places = dir.path().join("places.sqlite");
+        let conn = Connection::open(&places).unwrap();
+        conn.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(x); INSERT INTO t VALUES(1);")
+            .unwrap();
+
+        let (snapshot, _db) = open_wal_snapshot(&places).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = std::fs::metadata(snapshot.path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            let db_mode = std::fs::metadata(snapshot.path().join("snapshot.sqlite3"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(db_mode, 0o600);
+            let wal_copy = snapshot.path().join("snapshot.sqlite3-wal");
+            if wal_copy.exists() {
+                let wal_mode = std::fs::metadata(&wal_copy).unwrap().permissions().mode() & 0o777;
+                assert_eq!(wal_mode, 0o600);
+            }
+        }
+        drop(_db);
+        drop(snapshot);
+        drop(conn);
+
+        let broken = tempfile::tempdir().unwrap();
+        let broken_places = broken.path().join("places.sqlite");
+        Connection::open(&broken_places)
+            .unwrap()
+            .execute_batch("CREATE TABLE t(x);")
+            .unwrap();
+        std::fs::create_dir(broken.path().join("places.sqlite-wal")).unwrap();
+        assert!(matches!(
+            open_wal_snapshot(&broken_places),
+            Err(ImportError::Storage)
+        ));
     }
 }

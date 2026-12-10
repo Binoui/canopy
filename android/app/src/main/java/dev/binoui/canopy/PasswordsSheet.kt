@@ -292,7 +292,7 @@ internal fun PasswordsSheet(
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheetState) {
-        ScopedFlagSecure(active = revealed != null || editor != null)
+        ScopedFlagSecure(active = revealed != null || editor != null || pendingCsvImport != null)
 
         Column(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 20.dp),
@@ -618,17 +618,46 @@ internal fun PasswordsSheet(
         fun runImport(policy: VaultCsvConflictPolicy) {
             if (csvImporting) return
             csvImporting = true
-            scope.launch {
-                val result = passwords.importCsv(importPending.bytes, policy)
-                importPending.wipe()
-                pendingCsvImport = null
-                csvImporting = false
-                result.onSuccess { outcome ->
-                    onNotice(formatAndroidCsvImportOutcome(outcome))
-                }.onFailure { error ->
-                    onNotice(error.message ?: "Could not import passwords.")
-                }
-            }
+            authorizeCsvImport(
+                gate = vaultGate,
+                policy = policy,
+                onDenied = { outcome ->
+                    csvImporting = false
+                    val message = vaultAuthNotice(outcome)
+                    authNotice = message
+                    when {
+                        message != null -> onNotice(message)
+                        outcome is VaultAuthOutcome.Cancelled -> onNotice("Import cancelled.")
+                    }
+                },
+                onAuthorized = { authorizedGeneration ->
+                    authNotice = null
+                    cancelSecretWork()
+                    activeSecretJob = scope.launch {
+                        try {
+                            if (!isActive ||
+                                !vaultGate.isAuthorized(authorizedGeneration) ||
+                                pendingCsvImport !== importPending
+                            ) {
+                                return@launch
+                            }
+                            val result = passwords.importCsv(importPending.bytes, policy)
+                            if (!isActive) return@launch
+                            result.onSuccess { outcome ->
+                                importPending.wipe()
+                                if (pendingCsvImport === importPending) {
+                                    pendingCsvImport = null
+                                }
+                                onNotice(formatAndroidCsvImportOutcome(outcome))
+                            }.onFailure { error ->
+                                onNotice(error.message ?: "Could not import passwords.")
+                            }
+                        } finally {
+                            csvImporting = false
+                        }
+                    }
+                },
+            )
         }
         AlertDialog(
             onDismissRequest = {
@@ -1076,6 +1105,27 @@ private fun readBoundedBytes(context: Context, uri: Uri, maxBytes: Int): ByteArr
             out.toByteArray()
         }
     }.getOrNull()
+
+internal fun authorizeCsvImport(
+    gate: VaultAuthGate,
+    policy: VaultCsvConflictPolicy,
+    onDenied: (VaultAuthOutcome) -> Unit,
+    onAuthorized: (Long) -> Unit,
+) {
+    val requireFreshAuth = policy == VaultCsvConflictPolicy.OVERWRITE
+    gate.authorize(VaultAuthAction.ImportCsv, requireFreshAuth = requireFreshAuth) { outcome ->
+        if (outcome is VaultAuthOutcome.Authenticated) {
+            val authorizedGeneration = gate.generation()
+            if (gate.isAuthorized(authorizedGeneration)) {
+                onAuthorized(authorizedGeneration)
+            } else {
+                onDenied(VaultAuthOutcome.Cancelled)
+            }
+        } else {
+            onDenied(outcome)
+        }
+    }
+}
 
 internal fun formatAndroidCsvImportOutcome(outcome: VaultCsvImportOutcome): String {
     val parts = buildList {

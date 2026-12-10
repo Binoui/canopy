@@ -214,8 +214,8 @@ Each heading links to its part of the [guide](docs/guide.md).
 ### [Sync across devices](docs/guide.md#sync-across-devices)
 
 - Optional end-to-end encrypted sync connects Linux and Android through a self-hosted `canopy-sync-server`.
-- Trees, bookmarks, and Canopy vault logins sync while the server stores only encrypted items. Saved page text stays on the device where you read it.
-- Manage storage quota, signed-in devices, password changes, and recovery keys directly in **Settings → Sync**.
+- Trees, bookmarks, Canopy vault logins, and reading memory captures up to 32 KiB sync while the server stores only encrypted items. Larger saved page captures stay on the device where you read them.
+- Check storage quota usage, manage signed-in devices, change your sync password, and generate or replace a recovery key in **Settings → Sync**.
 - Trees open on your other devices appear in Canopy so you can continue reading from any device.
 
 ### [Coming from another browser](docs/guide.md#import-and-export)

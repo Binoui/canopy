@@ -304,26 +304,12 @@ fn decode_entities(input: &str) -> String {
         rest = &rest[amp..];
         if let Some(semi) = rest.find(';') {
             let entity = &rest[1..semi];
-            let decoded = match entity {
-                "amp" => Some('&'),
-                "lt" => Some('<'),
-                "gt" => Some('>'),
-                "quot" => Some('"'),
-                "apos" => Some('\''),
-                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-                    u32::from_str_radix(&entity[2..], 16)
-                        .ok()
-                        .and_then(char::from_u32)
+            if !entity.is_empty() && entity.len() <= 32 && !entity.contains('&') {
+                if let Some(ch) = decode_entity(entity) {
+                    out.push(ch);
+                    rest = &rest[semi + 1..];
+                    continue;
                 }
-                _ if entity.starts_with('#') => {
-                    entity[1..].parse::<u32>().ok().and_then(char::from_u32)
-                }
-                _ => None,
-            };
-            if let Some(ch) = decoded {
-                out.push(ch);
-                rest = &rest[semi + 1..];
-                continue;
             }
         }
         out.push('&');
@@ -331,6 +317,119 @@ fn decode_entities(input: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+fn decode_entity(entity: &str) -> Option<char> {
+    if let Some(hex) = entity
+        .strip_prefix("#x")
+        .or_else(|| entity.strip_prefix("#X"))
+    {
+        return u32::from_str_radix(hex, 16)
+            .ok()
+            .filter(|&code| code != 0)
+            .and_then(char::from_u32);
+    }
+    if let Some(dec) = entity.strip_prefix('#') {
+        return dec
+            .parse::<u32>()
+            .ok()
+            .filter(|&code| code != 0)
+            .and_then(char::from_u32);
+    }
+    match entity {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "nbsp" => Some('\u{00a0}'),
+        "ensp" => Some('\u{2002}'),
+        "emsp" => Some('\u{2003}'),
+        "thinsp" => Some('\u{2009}'),
+        "shy" => Some('\u{00ad}'),
+        "ndash" => Some('–'),
+        "mdash" => Some('—'),
+        "hellip" => Some('…'),
+        "bull" => Some('•'),
+        "middot" => Some('·'),
+        "lsaquo" => Some('‹'),
+        "rsaquo" => Some('›'),
+        "laquo" => Some('«'),
+        "raquo" => Some('»'),
+        "lsquo" => Some('‘'),
+        "rsquo" => Some('’'),
+        "sbquo" => Some('‚'),
+        "ldquo" => Some('“'),
+        "rdquo" => Some('”'),
+        "bdquo" => Some('„'),
+        "prime" => Some('′'),
+        "Prime" => Some('″'),
+        "sect" => Some('§'),
+        "para" => Some('¶'),
+        "dagger" => Some('†'),
+        "Dagger" => Some('‡'),
+        "copy" => Some('©'),
+        "reg" => Some('®'),
+        "trade" => Some('™'),
+        "deg" => Some('°'),
+        "plusmn" => Some('±'),
+        "times" => Some('×'),
+        "divide" => Some('÷'),
+        "frac12" => Some('½'),
+        "frac14" => Some('¼'),
+        "frac34" => Some('¾'),
+        "cent" => Some('¢'),
+        "pound" => Some('£'),
+        "yen" => Some('¥'),
+        "euro" => Some('€'),
+        "curren" => Some('¤'),
+        "larr" => Some('←'),
+        "uarr" => Some('↑'),
+        "rarr" => Some('→'),
+        "darr" => Some('↓'),
+        "harr" => Some('↔'),
+        "minus" => Some('−'),
+        "ne" => Some('≠'),
+        "le" => Some('≤'),
+        "ge" => Some('≥'),
+        "infin" => Some('∞'),
+        "agrave" => Some('à'),
+        "aacute" => Some('á'),
+        "acirc" => Some('â'),
+        "auml" => Some('ä'),
+        "aring" => Some('å'),
+        "aelig" => Some('æ'),
+        "ccedil" => Some('ç'),
+        "egrave" => Some('è'),
+        "eacute" => Some('é'),
+        "ecirc" => Some('ê'),
+        "euml" => Some('ë'),
+        "igrave" => Some('ì'),
+        "iacute" => Some('í'),
+        "icirc" => Some('î'),
+        "iuml" => Some('ï'),
+        "ntilde" => Some('ñ'),
+        "ograve" => Some('ò'),
+        "oacute" => Some('ó'),
+        "ocirc" => Some('ô'),
+        "ouml" => Some('ö'),
+        "oslash" => Some('ø'),
+        "ugrave" => Some('ù'),
+        "uacute" => Some('ú'),
+        "ucirc" => Some('û'),
+        "uuml" => Some('ü'),
+        "szlig" => Some('ß'),
+        "Agrave" => Some('À'),
+        "Aacute" => Some('Á'),
+        "Auml" => Some('Ä'),
+        "Ccedil" => Some('Ç'),
+        "Egrave" => Some('È'),
+        "Eacute" => Some('É'),
+        "Ntilde" => Some('Ñ'),
+        "Ouml" => Some('Ö'),
+        "Uuml" => Some('Ü'),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -400,6 +499,22 @@ mod tests {
         assert_eq!(
             parsed[1].folder.as_deref(),
             Some("Bookmarks Toolbar › Nested")
+        );
+    }
+
+    #[test]
+    fn decode_entities_handles_common_named_and_numeric_entities() {
+        assert_eq!(
+            decode_entities("&copy;&reg;&trade;&nbsp;&mdash;&ndash;&hellip;"),
+            "©®™\u{00a0}—–…"
+        );
+        assert_eq!(
+            decode_entities("&laquo;&lsquo;hi&rsquo;&raquo; &ldquo;ok&rdquo; &apos;x&apos;"),
+            "«‘hi’» “ok” 'x'"
+        );
+        assert_eq!(
+            decode_entities("A & B &#169; &#x2014; &#X00A9; &#0; &unknown;"),
+            "A & B © — © &#0; &unknown;"
         );
     }
 }

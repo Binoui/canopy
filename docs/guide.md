@@ -299,7 +299,7 @@ For Firefox profiles, Canopy reads `places.sqlite` (including active WAL files) 
 
 - **Search engine.** Open **Settings → Search engine** to pick DuckDuckGo, Google, Kagi, Brave, or Startpage, or enter a custom URL template containing `%s` for the query.
 - **Site permissions.** When a site requests permissions such as camera, microphone, location, or notifications, Canopy prompts you and remembers your choice. Review or revoke grants in **Settings → Site permissions**.
-- **Clear browsing data.** Open **Settings → Clear browsing data…** to remove cookies, cache, site storage, or browsing data across all sites, or choose **Clear site data…** in the page menu to clear data for the current site only.
+- **Clear browsing data.** Open **Settings → Clear browsing data…** to remove cookies, cache, site storage, or browsing data across all sites, or choose **Clear site data…** in the page menu to clear data for the current site and any other sites on the same registrable domain listed in the confirmation dialog.
 
 ## Open links from other apps
 
@@ -323,13 +323,13 @@ The running window holds a lock on `instance.lock` in its data folder and listen
 
 ## Sync across devices
 
-Sync is off by default and connects Linux and Android through a self-hosted `canopy-sync-server`. Canopy encrypts your trees, bookmarks, and Canopy vault logins on your device before upload, so the server stores only encrypted items and account metadata. Saved page text stays on the device where you read it.
+Sync is off by default and connects Linux and Android through a self-hosted `canopy-sync-server`. Canopy encrypts your trees, bookmarks, Canopy vault logins, and reading memory captures up to 32 KiB on your device before upload, so the server stores only encrypted items and account metadata. Larger saved page captures stay on the device where you read them.
 
 1. Open **Settings → Sync**.
 2. Choose **Sign up** to create an account or **Sign in** to connect an existing one.
 3. Enter your sync server URL, email, password, and invite code if your server requires one.
 
-If your system keyring is unavailable or the account password was reset, **Settings → Sync** asks for your password to unlock sync. While signed in, use **Sync now** to run a sync immediately, check storage quota, view or revoke devices under **Devices**, change your sync password, view your recovery key, or click **Sign out** to disconnect this device while keeping your local trees.
+If your system keyring is unavailable or the account password was reset, **Settings → Sync** asks for your password to unlock sync. While signed in, use **Sync now** to run a sync immediately, view storage quota usage, view or revoke devices under **Devices**, change your sync password, generate or replace a recovery key, or click **Sign out** to disconnect this device while keeping your local trees.
 
 Trees open on your other devices appear in Canopy under their device name. Click **Continue here** to move a tree to this device, or open a waiting page from that tree directly.
 

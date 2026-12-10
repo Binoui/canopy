@@ -577,7 +577,7 @@ mod tests {
     fn failed_write_leaves_in_memory_store_unchanged() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = PermissionStore::load(dir.path());
-        std::fs::create_dir(dir.path().join("permissions.tmp")).unwrap();
+        std::fs::create_dir(dir.path().join(FILE_NAME)).unwrap();
         assert!(store
             .set(
                 origin("https://example.org"),

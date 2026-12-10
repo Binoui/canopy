@@ -1673,33 +1673,33 @@ impl Ui {
                 let added =
                     self.pages
                         .import_pages(&profile.source, &profile.pages, &profile.bookmarks)?;
-                let mut parts = vec![
-                    format!("{} history pages", profile.pages.len()),
-                    format!("{added} new bookmarks"),
-                ];
-                if let Ok(read) = profile.logins {
-                    if let Some(vault) = self.login_sources.vault() {
-                        if let Ok(count) = vault.upsert_imported(&profile.source, &read.items) {
-                            if count > 0 {
-                                parts.push(format!("{count} passwords"));
-                            }
-                        }
-                    }
-                }
-                if let Ok(read) = profile.cookies {
-                    if let Ok(count) = self.inbox.post(&read.items) {
-                        if count > 0 {
-                            parts.push(format!("{count} cookies"));
-                        }
-                    }
-                }
+                let logins_result = match profile.logins {
+                    Ok(read) => match self.login_sources.vault() {
+                        Some(vault) => vault
+                            .upsert_imported(&profile.source, &read.items)
+                            .map(|count| (count, read.skipped))
+                            .map_err(|err| err.to_string()),
+                        None => Err("Canopy vault is unavailable.".to_owned()),
+                    },
+                    Err(err) => Err(err.to_string()),
+                };
+                let cookies_result = match profile.cookies {
+                    Ok(read) => self
+                        .inbox
+                        .post(&read.items)
+                        .map(|count| (count, read.skipped))
+                        .map_err(|_| "Could not post imported cookies.".to_owned()),
+                    Err(err) => Err(err.to_string()),
+                };
                 self.schedule_refresh();
-                self.chrome.toast(Toast::Info(format!(
-                    "Imported {} from {} ({}).",
-                    parts.join(", "),
-                    browser.label(),
-                    profile.name
-                )));
+                self.chrome.toast(chromium_import_toast(
+                    browser,
+                    &profile.name,
+                    profile.pages.len(),
+                    added,
+                    logins_result,
+                    cookies_result,
+                ));
             }
         }
         Ok(())
@@ -1751,5 +1751,115 @@ fn download_toast(event: DownloadEvent) -> Toast {
             "Could not download {}. {reason}",
             name.as_deref().unwrap_or("the file")
         )),
+    }
+}
+
+fn format_import_skipped(
+    counts: &std::collections::BTreeMap<crate::import::SkipReason, usize>,
+) -> Option<String> {
+    if counts.is_empty() {
+        return None;
+    }
+    let details: Vec<String> = counts
+        .iter()
+        .map(|(reason, count)| format!("{count} {}", reason.label()))
+        .collect();
+    Some(format!("skipped {}", details.join(", ")))
+}
+
+fn chromium_import_toast(
+    browser: crate::import::BrowserKind,
+    profile_name: &str,
+    history_count: usize,
+    bookmarks_added: usize,
+    logins: std::result::Result<
+        (
+            usize,
+            std::collections::BTreeMap<crate::import::SkipReason, usize>,
+        ),
+        String,
+    >,
+    cookies: std::result::Result<
+        (
+            usize,
+            std::collections::BTreeMap<crate::import::SkipReason, usize>,
+        ),
+        String,
+    >,
+) -> Toast {
+    let mut parts = vec![
+        format!("{history_count} history pages"),
+        format!("{bookmarks_added} new bookmarks"),
+    ];
+    let mut issues = Vec::new();
+
+    match logins {
+        Ok((count, skipped)) => match format_import_skipped(&skipped) {
+            Some(note) => parts.push(format!("{count} passwords ({note})")),
+            None if count > 0 => parts.push(format!("{count} passwords")),
+            None => {}
+        },
+        Err(err) => issues.push(format!("Passwords not imported: {err}")),
+    }
+
+    match cookies {
+        Ok((count, skipped)) => match format_import_skipped(&skipped) {
+            Some(note) => parts.push(format!("{count} cookies ({note})")),
+            None if count > 0 => parts.push(format!("{count} cookies")),
+            None => {}
+        },
+        Err(err) => issues.push(format!("Cookies not imported: {err}")),
+    }
+
+    let summary = format!(
+        "Imported {} from {} ({profile_name}).",
+        parts.join(", "),
+        browser.label()
+    );
+    if issues.is_empty() {
+        Toast::Info(summary)
+    } else {
+        Toast::Error(format!("{summary} {}", issues.join(" ")))
+    }
+}
+
+#[cfg(test)]
+mod import_toast_tests {
+    use super::*;
+    use crate::import::{BrowserKind, SkipReason};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn chromium_import_toast_surfaces_section_errors_and_skipped_counts() {
+        let mut skipped_logins = BTreeMap::new();
+        skipped_logins.insert(SkipReason::Undecryptable, 2);
+
+        let toast = chromium_import_toast(
+            BrowserKind::Brave,
+            "Default",
+            10,
+            3,
+            Ok((4, skipped_logins)),
+            Err("Chrome Safe Storage is unavailable.".into()),
+        );
+        let Toast::Error(text) = toast else {
+            panic!("expected Toast::Error when a section fails");
+        };
+        assert!(text.contains("10 history pages"));
+        assert!(text.contains("3 new bookmarks"));
+        assert!(text.contains("4 passwords (skipped 2 unreadable)"));
+        assert!(text.contains("Cookies not imported: Chrome Safe Storage is unavailable."));
+
+        let ok_toast = chromium_import_toast(
+            BrowserKind::Chrome,
+            "Default",
+            5,
+            1,
+            Ok((2, BTreeMap::new())),
+            Ok((7, BTreeMap::new())),
+        );
+        assert!(
+            matches!(ok_toast, Toast::Info(ref s) if s.contains("2 passwords") && s.contains("7 cookies"))
+        );
     }
 }
