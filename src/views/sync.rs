@@ -144,6 +144,7 @@ impl Views {
     pub fn apply_sync(&mut self, applied: Applied) -> Result<Update, Error> {
         self.moved_places();
         self.suggested = None;
+        self.page_facts = None;
         let open = self.forest()?;
         let mut update = Update::default();
 

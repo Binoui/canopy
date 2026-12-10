@@ -3267,4 +3267,117 @@ mod login_sync_tests {
             "lost-reply recovery must resume its reserved device"
         );
     }
+
+    #[test]
+    fn e2e_bookmark_order_and_capped_reading_memory_sync() {
+        use crate::browser::{
+            AddBookmarkResult, BookmarkDraft, BookmarkSelection, BookmarkSlot, CaptureKind,
+            CapturePayload,
+        };
+
+        let server = TestServer::start(SignupMode::Open);
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let email = "bookmarks-memory@example.com";
+
+        let mut a = Profile::open(dir_a.path().to_path_buf(), "Desktop A");
+        let mut b = Profile::open(dir_b.path().to_path_buf(), "Phone B");
+        review_sign_up(&mut a, &server, email);
+        b.sync.request(Request::SignIn {
+            server: server.url.clone(),
+            email: email.to_owned(),
+            password: Secret::new("review-passphrase-2026".to_owned()),
+        });
+        wait_until(&mut [&mut a, &mut b], Duration::from_secs(20), |ps| {
+            matches!(ps[0].sync.status().state, State::UpToDate { .. })
+                && matches!(ps[1].sync.status().state, State::UpToDate { .. })
+        });
+
+        let AddBookmarkResult::Added(bm1) = a
+            .browser
+            .add_bookmark(
+                BookmarkDraft::from_input("https://bm1.test/", "BM 1", Some("Reading")).unwrap(),
+            )
+            .unwrap()
+        else {
+            panic!("expected Added");
+        };
+        let AddBookmarkResult::Added(bm2) = a
+            .browser
+            .add_bookmark(
+                BookmarkDraft::from_input("https://bm2.test/", "BM 2", Some("Reading")).unwrap(),
+            )
+            .unwrap()
+        else {
+            panic!("expected Added");
+        };
+        let AddBookmarkResult::Added(bm3) = a
+            .browser
+            .add_bookmark(
+                BookmarkDraft::from_input("https://bm3.test/", "BM 3", Some("Reading")).unwrap(),
+            )
+            .unwrap()
+        else {
+            panic!("expected Added");
+        };
+        a.browser
+            .place_bookmarks(
+                &BookmarkSelection::One(bm3.id),
+                &BookmarkSlot::Before(bm1.id),
+            )
+            .unwrap();
+        let _ = bm2;
+
+        let page_url = Url::parse("https://memory.test/article").unwrap();
+        let visit = a.commit_root(page_url.as_str(), "Article");
+        a.browser
+            .capture_for_document(
+                &a.nav,
+                a.nav.current.as_ref().unwrap(),
+                CapturePayload {
+                    document_url: page_url.clone(),
+                    citation_url: None,
+                    title: "Article".into(),
+                    text: "Synced hemlock memory passage.".into(),
+                    kind: CaptureKind::Selection,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        a.browser
+            .capture_for_document(
+                &a.nav,
+                a.nav.current.as_ref().unwrap(),
+                CapturePayload {
+                    document_url: page_url,
+                    citation_url: None,
+                    title: "Oversize".into(),
+                    text: "X".repeat(crate::browser::ledger::MAX_SYNC_CAPTURE_BYTES + 8192),
+                    kind: CaptureKind::Page,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        a.sync.poke();
+
+        wait_until(&mut [&mut a, &mut b], Duration::from_secs(20), |ps| {
+            let bms: Vec<String> = ps[1]
+                .browser
+                .bookmarks()
+                .unwrap()
+                .into_iter()
+                .map(|bm| bm.url.into())
+                .collect();
+            let hits = ps[1].browser.search_captures("hemlock", 10).unwrap();
+            bms == vec![
+                "https://bm3.test/",
+                "https://bm1.test/",
+                "https://bm2.test/",
+            ] && hits.len() == 1
+        });
+        assert_eq!(a.browser.captures(visit).unwrap().len(), 2);
+        assert_eq!(b.browser.captures(visit).unwrap().len(), 1);
+        assert!(matches!(a.sync.status().state, State::UpToDate { .. }));
+        assert!(matches!(b.sync.status().state, State::UpToDate { .. }));
+    }
 }
