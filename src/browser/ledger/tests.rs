@@ -96,6 +96,7 @@ fn pages_planted_by_a_command_are_recorded_as_the_owners_own_actions_are() {
                     Value::Parent(ParentValue::Root(_)) => "a first page".into(),
                     Value::Parent(ParentValue::Child(parent)) => address[&parent].clone(),
                     Value::Time(at) => at.map_or("no time", |_| "a time").into(),
+                    Value::Seat(mark) => mark.map_or("no seat", |m| m.seat.as_str()).into(),
                     other => format!("{other:?}"),
                 };
                 format!("{entity} {} = {value}", row.raw_field)
@@ -121,7 +122,7 @@ fn pages_planted_by_a_command_are_recorded_as_the_owners_own_actions_are() {
     link(&mut b, root, "https://a.test/1");
     link(&mut b, root, "https://a.test/2");
     let by_hand = recorded(&mut b);
-    assert!(by_hand.contains(&"https://a.test/ later = a time".to_owned()));
+    assert!(by_hand.contains(&"https://a.test/ seat = pinned".to_owned()));
     assert!(by_hand.contains(&"https://a.test/1 opened = no time".to_owned()));
 
     let root = b.plant(None, &[url("https://a.test/")]).unwrap()[0].id;

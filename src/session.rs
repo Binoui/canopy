@@ -258,7 +258,10 @@ mod tests {
         let mut settled = visit(ids[2], Some(ids[0]), 2, VisitState::Opened);
         settled.branch_settled_at = Some(5);
         let mut kept = visit(ids[0], None, 0, VisitState::Opened);
-        kept.later_at = Some(6);
+        kept.seat = Some(crate::browser::SeatMark {
+            seat: crate::browser::Seat::Pinned,
+            since: 6,
+        });
         let visits = vec![
             kept,
             visit(ids[1], Some(ids[0]), 1, VisitState::Opened),

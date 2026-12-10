@@ -159,7 +159,10 @@ fn flow_marks_only_the_selected_path_and_centers_a_branch_over_its_leaves() {
     root.title = "Guide · Home".to_owned();
     let mut branch = page(2, Some(1));
     branch.title = "Guide · Setup".to_owned();
-    branch.later_at = Some(8);
+    branch.seat = Some(crate::browser::SeatMark {
+        seat: crate::browser::Seat::Pinned,
+        since: 8,
+    });
     let forest = forest(
         vec![
             page(5, Some(2)),
@@ -298,7 +301,10 @@ fn islands_use_the_open_trees_resting_pages_icons_and_visible_counts() {
     let mut settled = page(6, Some(1));
     settled.branch_settled_at = Some(12);
     let mut kept = page(7, Some(1));
-    kept.later_at = Some(13);
+    kept.seat = Some(crate::browser::SeatMark {
+        seat: crate::browser::Seat::Pinned,
+        since: 13,
+    });
     let mut main = tab(1, 2);
     main.name = Some("Tree notes".to_owned());
     let mut shelved = tab(8, 8);

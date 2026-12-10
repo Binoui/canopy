@@ -11,7 +11,7 @@
 
 use anyhow::Result;
 
-use crate::browser::ViewId;
+use crate::browser::{Standing, ViewId};
 
 /// How much memory Canopy may use before it drops live pages, in bytes: one eighth of the
 /// machine's memory.
@@ -79,6 +79,16 @@ pub struct Droppable {
     /// WebKit reports the page playing audio. Read from the webview at each decision, never
     /// cached, so the exemption ends when the sound does. Never-seen pages ignore this flag.
     pub audible: bool,
+    /// Session standing: Archived views drop before Active, and Pinned views drop last.
+    pub standing: Standing,
+}
+
+const fn standing_rank(standing: Standing) -> u8 {
+    match standing {
+        Standing::Archived | Standing::Waiting => 0,
+        Standing::Active => 1,
+        Standing::Pinned => 2,
+    }
 }
 
 /// The page to drop now, or `None` when `used` fits the budget or every candidate plays audio.
@@ -92,7 +102,13 @@ pub fn next_to_drop(used: u64, budget: Budget, pages: &[Droppable]) -> Option<Vi
     pages
         .iter()
         .filter(|page| page.never_seen || !page.audible)
-        .min_by_key(|page| (!page.never_seen, page.last_shown))
+        .min_by_key(|page| {
+            (
+                !page.never_seen,
+                standing_rank(page.standing),
+                page.last_shown,
+            )
+        })
         .map(|page| page.page)
 }
 
@@ -160,11 +176,16 @@ mod tests {
     const MIB: u64 = 1 << 20;
 
     fn page(last_shown: u64, audible: bool) -> Droppable {
+        page_with(last_shown, audible, Standing::Active)
+    }
+
+    fn page_with(last_shown: u64, audible: bool, standing: Standing) -> Droppable {
         Droppable {
             page: crate::browser::Navigation::default().view_id(),
             last_shown,
             never_seen: false,
             audible,
+            standing,
         }
     }
 
@@ -212,6 +233,35 @@ mod tests {
             Some(pages[1].page)
         );
         assert_eq!(next_to_drop(budget.bytes() * 2, budget, &pages[..1]), None);
+    }
+
+    #[test]
+    fn archived_views_drop_before_active_and_pinned_drops_last() {
+        let budget = Budget::of_total(8 * 1024 * MIB);
+        let pinned_old = page_with(1, false, Standing::Pinned);
+        let active_mid = page_with(5, false, Standing::Active);
+        let archived_new = page_with(9, false, Standing::Archived);
+        assert_eq!(
+            next_to_drop(
+                budget.bytes() + 1,
+                budget,
+                &[pinned_old, active_mid, archived_new]
+            ),
+            Some(archived_new.page)
+        );
+        assert_eq!(
+            next_to_drop(budget.bytes() + 1, budget, &[pinned_old, active_mid]),
+            Some(active_mid.page)
+        );
+        assert_eq!(
+            next_to_drop(budget.bytes() + 1, budget, &[pinned_old]),
+            Some(pinned_old.page)
+        );
+        let pinned_audible = page_with(1, true, Standing::Pinned);
+        assert_eq!(
+            next_to_drop(budget.bytes() + 1, budget, &[pinned_audible]),
+            None
+        );
     }
 }
 

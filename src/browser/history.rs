@@ -208,6 +208,24 @@ impl Showings {
             .max_by_key(|(_, s)| s.last)
             .map(|(id, _)| *id)
     }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_order(entries: impl IntoIterator<Item = (VisitId, i64)>) -> Self {
+        let pages = entries
+            .into_iter()
+            .map(|(id, order)| {
+                (
+                    id,
+                    Shown {
+                        times: 1,
+                        last: LogOrder(order),
+                        at: order,
+                    },
+                )
+            })
+            .collect();
+        Self { pages }
+    }
 }
 pub(super) fn showings_on(connection: &rusqlite::Connection) -> Result<Showings> {
     let mut stmt = connection.prepare(

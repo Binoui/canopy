@@ -875,9 +875,13 @@ fn dated_hub_fixture(
         for step in 0..depth {
             let id: VisitId = ulid::Ulid::new().to_string().parse().unwrap();
             let opened = (!waiting || step < depth - 1).then_some(at + step as i64);
-            let later_at = (later && step == depth - 1).then_some(at);
+            let (seat, seat_at) = if later && step == depth - 1 {
+                (Some("pinned"), Some(at))
+            } else {
+                (None, None)
+            };
             db.execute(
-                "INSERT INTO visits(id,parent_id,url,title,created_at,opened_at,later_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                "INSERT INTO visits(id,parent_id,url,title,created_at,opened_at,seat,seat_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
                 rusqlite::params![
                     id.to_string(),
                     parent.to_string(),
@@ -885,7 +889,8 @@ fn dated_hub_fixture(
                     format!("{label} {step}"),
                     at + step as i64,
                     opened,
-                    later_at,
+                    seat,
+                    seat_at,
                 ],
             )
             .unwrap();

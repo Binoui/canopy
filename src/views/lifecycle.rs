@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 use crate::{
     browser::{
         ledger::SyncDeviceInfo, tidy_page_count, BranchBatch, DeleteId, Deleted, DeviceId, Landing,
-        Move, Place, RemovedBookmarks, Slot, TidyScope, TreeId, VisitId, VisitState,
+        Move, PageInTree, Place, RemovedBookmarks, SessionVerb, Slot, TidyScope, TreeId, VisitId,
+        VisitState,
     },
     forest::{Dot, ForestProjection, TreeSummary},
     naming,
@@ -401,12 +402,18 @@ impl Views {
             .map(|t| t.title.clone());
         match act {
             PageAct::Keep => {
-                self.browser.set_later(page, true)?;
-                self.touch();
+                if let Some(tree) = open.tree_of(page) {
+                    self.browser
+                        .session(SessionVerb::Pin(PageInTree { tree, page }))?;
+                    self.touch();
+                }
             }
             PageAct::Unkeep => {
-                self.browser.set_later(page, false)?;
-                self.touch();
+                if let Some(tree) = open.tree_of(page) {
+                    self.browser
+                        .session(SessionVerb::Unpin(PageInTree { tree, page }))?;
+                    self.touch();
+                }
             }
             PageAct::Dismiss => {
                 self.browser.dismiss(page)?;

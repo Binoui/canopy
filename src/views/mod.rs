@@ -51,8 +51,8 @@ use crate::{
     address::{self, web_url, Destination},
     browser::{
         policy::{self, BackFrom, BackTarget, StartupPage},
-        Browser, ForestScope, LoadTicket, Navigation, NavigationTarget, SourceContext, TreeId,
-        Visibility, Visit, VisitId,
+        Browser, ForestScope, LinkPlan, LoadTicket, Navigation, NavigationTarget, Sound,
+        SourceContext, Step as BrowserStep, TreeId, Visibility, Visit, VisitId,
     },
     forest::{self, waiting::Waiting, ForestProjection, TreeSummary},
     naming,
@@ -1025,6 +1025,15 @@ impl Views {
     }
 
     fn open(&mut self, page: VisitId, update: &mut Update) -> Result<(), Error> {
+        self.open_with_step(page, BrowserStep::Switch, update)
+    }
+
+    fn open_with_step(
+        &mut self,
+        page: VisitId,
+        step: BrowserStep,
+        update: &mut Update,
+    ) -> Result<(), Error> {
         let forest = self.forest()?;
         if !forest.is_drawn(page) {
             return Err(Error::Gone(
@@ -1042,7 +1051,8 @@ impl Views {
                 .current
                 .clone()
                 .expect("a warm view has a page");
-            self.browser.select_document(&view.navigation, &document)?;
+            self.browser
+                .select_document(&view.navigation, &document, step)?;
             self.touch();
             self.show(key, update);
             return Ok(());
@@ -1056,7 +1066,7 @@ impl Views {
             .map(|(&key, _)| key);
         let scroll = self.browser.scroll(page)?;
         let key = self.load(target, update, |browser, navigation| {
-            browser.restore(navigation, page)
+            browser.restore_with_step(navigation, page, step)
         })?;
         self.views.get_mut(&key).expect("loaded").scroll_after_load = scroll.map(|y| (page, y));
         self.show(key, update);
@@ -1140,7 +1150,13 @@ impl Views {
                 };
                 let ticket = match target {
                     BackTarget::Engine(_) => {
-                        self.browser.restore(&mut view.navigation, entry.visit)?;
+                        self.browser.restore_with_step(
+                            &mut view.navigation,
+                            entry.visit,
+                            BrowserStep::Back {
+                                left: Sound::Silent,
+                            },
+                        )?;
                         view.navigation.pending_ticket()
                     }
                     _ => None,
@@ -1158,7 +1174,13 @@ impl Views {
             }
             BackTarget::Parent(parent) => {
                 self.load(Some(key), update, |browser, navigation| {
-                    browser.restore(navigation, parent)
+                    browser.restore_with_step(
+                        navigation,
+                        parent,
+                        BrowserStep::Back {
+                            left: Sound::Silent,
+                        },
+                    )
                 })?;
                 let attempt = self.views.get_mut(&key).and_then(View::newest_issued);
                 attempt.expect("Back just issued a load").forget_earlier = true;
@@ -1274,10 +1296,24 @@ impl Views {
                     link_text: offer.text,
                     excerpt: String::new(),
                 };
-                self.load(Some(from.view), update, |browser, navigation| {
-                    browser.follow_link(navigation, from.page, offer.url, source)
-                })?;
-                self.show(from.view, update);
+                let plan = {
+                    let view = self.views.get_mut(&from.view).expect("a live view");
+                    self.browser
+                        .follow_link(&mut view.navigation, from.page, offer.url, source)?
+                };
+                match plan {
+                    LinkPlan::Navigate(url) => {
+                        self.finish_load(from.view, url, update)?;
+                        self.show(from.view, update);
+                    }
+                    LinkPlan::Beside(child) => {
+                        self.touch();
+                        let key = self.load(None, update, |browser, navigation| {
+                            browser.restore(navigation, child)
+                        })?;
+                        self.show(key, update);
+                    }
+                }
             }
             LinkChoice::NewTree => self.new_tree(offer.url, update)?,
         }
@@ -1405,7 +1441,7 @@ impl Views {
         if let (Some(target_index), Some(expected)) =
             (view.slots.later_entry_of(to), view.slots.history())
         {
-            self.browser.restore(&mut view.navigation, to)?;
+            self.browser.forward_to(&mut view.navigation, to)?;
             let ticket = view.navigation.pending_ticket();
             self.issue(
                 key,
@@ -1420,7 +1456,7 @@ impl Views {
                 update,
             );
         } else {
-            self.open(to, update)?;
+            self.open_with_step(to, BrowserStep::Advance, update)?;
         }
         Ok(())
     }
@@ -1438,7 +1474,8 @@ impl Views {
         if self.browser.is_bookmarked(document.visit)? == on {
             return Ok(());
         }
-        self.browser.select_document(&view.navigation, &document)?;
+        self.browser
+            .select_document(&view.navigation, &document, BrowserStep::Switch)?;
         self.browser.toggle_current_bookmark()?;
         self.touch();
         Ok(())
@@ -1959,6 +1996,11 @@ impl Views {
                 (key, url)
             }
         };
+        self.finish_load(key, url, update)?;
+        Ok(key)
+    }
+
+    fn finish_load(&mut self, key: ViewKey, url: Url, update: &mut Update) -> Result<(), Error> {
         let forest = self.forest()?;
         let wish = view_tree(&self.views[&key], &forest)
             .is_some_and(|tree| self.desktop_trees.contains(&tree));
@@ -1975,7 +2017,7 @@ impl Views {
             .pending_ticket()
             .expect("a load was requested");
         self.issue(key, Kind::Load(ticket), Operation::LoadUrl(url), update);
-        Ok(key)
+        Ok(())
     }
 
     fn issue(&mut self, key: ViewKey, kind: Kind, operation: Operation, update: &mut Update) {

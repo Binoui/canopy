@@ -627,7 +627,7 @@ pub(super) fn place_in(tx: &Transaction, tree: TreeId, to: Move, now: i64) -> Re
     }
 }
 
-fn land(tx: &Transaction) -> Result<Landing> {
+pub(super) fn land(tx: &Transaction) -> Result<Landing> {
     // A window already resting in a settled tree, after a landing that failed or has not
     // committed, gets a landing again whichever tree is settled now.
     let stranded: Option<bool> = tx.query_row(
@@ -3084,9 +3084,14 @@ mod tests {
 
         b.place_tree(t[1], Move::Shelf(Slot::End)).unwrap();
         b.place_tree(t[2], Move::History).unwrap();
-        b.set_later(kept_child, true).unwrap();
-        b.set_later(settled_kept, true).unwrap();
-        b.set_later(opaque_archived, true).unwrap();
+        for id in [kept_child, settled_kept, opaque_archived] {
+            b.connection
+                .execute(
+                    "UPDATE visits SET later_at = 2500 WHERE id = ?1",
+                    [id.to_string()],
+                )
+                .unwrap();
+        }
         b.put_away_branches(&[settled_kept]).unwrap();
         show(&b, shelf_root);
 

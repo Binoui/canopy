@@ -861,8 +861,11 @@ mod tests {
             created_at: i as i64,
             opened_at: (!queued).then_some(i as i64),
             dismissed_at: (i == 2).then_some(2),
-            later_at: (i == 7).then_some(7),
-            seat: None,
+            later_at: None,
+            seat: (i == 7).then_some(crate::browser::SeatMark {
+                seat: crate::browser::Seat::Pinned,
+                since: 7,
+            }),
             branch_settled_at: settled.then_some(1),
             state: if queued {
                 VisitState::Queued

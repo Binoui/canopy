@@ -61,12 +61,20 @@ impl Node {
 }
 
 pub(crate) fn stored_dot(visit: &Visit) -> Option<Dot> {
-    match visit.state {
-        VisitState::Queued if visit.dismissed_at.is_none() => Some(Dot::Queued {
+    if visit.branch_settled_at.is_some() {
+        return None;
+    }
+    match Standing::of(visit) {
+        Standing::Waiting => Some(Dot::Queued {
             since: visit.created_at,
         }),
-        VisitState::Queued => None,
-        VisitState::Opened => visit.later_at.map(|since| Dot::Kept { since }),
+        Standing::Pinned => match visit.state {
+            VisitState::Queued => Some(Dot::Queued {
+                since: visit.created_at,
+            }),
+            VisitState::Opened => visit.seat.map(|mark| Dot::Kept { since: mark.since }),
+        },
+        Standing::Active | Standing::Archived => None,
     }
 }
 
@@ -535,12 +543,18 @@ mod tests {
         let queued = visit(Some(root_id), 2, VisitState::Queued);
         let queued_id = queued.id;
         let mut kept = visit(Some(root_id), 3, VisitState::Opened);
-        kept.later_at = Some(7);
+        kept.seat = Some(crate::browser::SeatMark {
+            seat: crate::browser::Seat::Pinned,
+            since: 7,
+        });
         let kept_id = kept.id;
         let mut settled = visit(Some(root_id), 4, VisitState::Opened);
         settled.branch_settled_at = Some(8);
         let mut hidden = visit(Some(settled.id), 5, VisitState::Opened);
-        hidden.later_at = Some(6);
+        hidden.seat = Some(crate::browser::SeatMark {
+            seat: crate::browser::Seat::Pinned,
+            since: 6,
+        });
         let hidden_id = hidden.id;
         let mut dismissed = visit(Some(root_id), 6, VisitState::Queued);
         dismissed.dismissed_at = Some(8);

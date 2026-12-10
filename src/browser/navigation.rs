@@ -65,9 +65,11 @@ pub(super) enum Intent {
         parent: Option<VisitId>,
         source: Option<Box<super::SourceContext>>,
         origin: NewVisitOrigin,
+        bypass_dedupe: bool,
     },
     Restore {
         visit: VisitId,
+        step: super::Step,
     },
 }
 
@@ -137,7 +139,7 @@ impl Navigation {
         };
         match intent {
             Intent::New { parent, .. } => *parent,
-            Intent::Restore { visit } => Some(*visit),
+            Intent::Restore { visit, .. } => Some(*visit),
         }
     }
 
@@ -145,7 +147,7 @@ impl Navigation {
         match &self.pending {
             Pending::Requested { intent, url, .. } | Pending::Loading { intent, url, .. } => {
                 match intent {
-                    Intent::Restore { visit } => Some(PendingTarget::Visit(*visit)),
+                    Intent::Restore { visit, .. } => Some(PendingTarget::Visit(*visit)),
                     Intent::New { parent: None, .. } => Some(PendingTarget::NewTree(url.clone())),
                     Intent::New { .. } => None,
                 }
@@ -157,11 +159,11 @@ impl Navigation {
     pub(crate) fn pending_restore(&self) -> Option<VisitId> {
         match &self.pending {
             Pending::Requested {
-                intent: Intent::Restore { visit },
+                intent: Intent::Restore { visit, .. },
                 ..
             }
             | Pending::Loading {
-                intent: Intent::Restore { visit },
+                intent: Intent::Restore { visit, .. },
                 ..
             } => Some(*visit),
             _ => None,
@@ -190,7 +192,13 @@ impl Navigation {
     }
 
     pub(crate) fn request_queued(&mut self, visit: VisitId, url: Url) -> LoadTicket {
-        self.request(Intent::Restore { visit }, url)
+        self.request(
+            Intent::Restore {
+                visit,
+                step: super::Step::Switch,
+            },
+            url,
+        )
     }
 
     pub fn native_request(&mut self, url: Url) -> LoadTicket {
@@ -200,6 +208,7 @@ impl Navigation {
                 parent,
                 source: None,
                 origin: NewVisitOrigin::Page,
+                bypass_dedupe: false,
             },
             url,
         )
@@ -325,6 +334,7 @@ mod tests {
                 parent: None,
                 source: None,
                 origin: NewVisitOrigin::Explicit,
+                bypass_dedupe: false,
             },
             url.clone(),
         );
@@ -336,6 +346,7 @@ mod tests {
                 parent: None,
                 source: None,
                 origin: NewVisitOrigin::Explicit,
+                bypass_dedupe: false,
             },
             url,
         );

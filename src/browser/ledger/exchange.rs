@@ -519,7 +519,7 @@ impl Device {
         };
         self.tick();
         self.b.set_later(p, on).unwrap();
-        self.page(p).unwrap().later_at != before.later_at
+        self.page(p).unwrap().seat != before.seat
     }
 
     pub(crate) fn dismiss(&mut self, p: VisitId) -> bool {
