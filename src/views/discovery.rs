@@ -5,8 +5,9 @@ use url::Url;
 use crate::{
     address::{self, web_url, Destination},
     browser::{
-        match_bookmarks, AddBookmarkResult, Bookmark, BookmarkDraft, BookmarkId, BookmarkSelection,
-        BookmarkUrl, Move, NavigationTarget, Place, TreeId, Visit, VisitId,
+        match_bookmarks, AddBookmarkResult, Bookmark, BookmarkAction, BookmarkDraft, BookmarkError,
+        BookmarkId, BookmarkToggle, BookmarkUrl, Move, NavigationTarget, Place, PlaceResult,
+        Placed, TreeId, UpdateBookmarkResult, Visit, VisitId,
     },
     days::{self, Civil},
     forest::{
@@ -120,6 +121,7 @@ pub struct ShelfCard {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BookmarkRow {
     pub id: BookmarkId,
+    pub title: String,
     pub label: String,
     pub url: Url,
     pub site: String,
@@ -131,12 +133,14 @@ pub struct BookmarkRow {
 pub struct BookmarkSection {
     pub key: String,
     pub heading: Option<String>,
+    pub folder: Option<String>,
     pub rows: Vec<BookmarkRow>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BookmarksList {
     pub sections: Vec<BookmarkSection>,
+    pub folders: Vec<String>,
     pub total: usize,
     pub empty: Option<String>,
 }
@@ -433,20 +437,23 @@ impl Views {
     pub fn bookmarks(&mut self, query: &str) -> Result<BookmarksList, Error> {
         let all = self.browser.bookmarks()?;
         let total = all.len();
+        let folders = bookmark_folders(&all);
         let trimmed = query.trim();
         if trimmed.is_empty() {
             if all.is_empty() {
                 return Ok(BookmarksList {
                     sections: Vec::new(),
+                    folders,
                     total: 0,
                     empty: Some("No bookmarks yet.".into()),
                 });
             }
-            let has_folders = all.iter().any(|b| b.folder.is_some());
+            let has_folders = !folders.is_empty();
             let sections = if !has_folders {
                 vec![BookmarkSection {
                     key: "all".into(),
                     heading: None,
+                    folder: None,
                     rows: all.iter().map(bookmark_row).collect(),
                 }]
             } else {
@@ -469,6 +476,7 @@ impl Views {
                         sections.push(BookmarkSection {
                             key,
                             heading,
+                            folder: bookmark.folder.clone(),
                             rows: vec![row],
                         });
                     }
@@ -477,6 +485,7 @@ impl Views {
             };
             return Ok(BookmarksList {
                 sections,
+                folders,
                 total,
                 empty: None,
             });
@@ -486,6 +495,7 @@ impl Views {
         if matched.rows.is_empty() {
             return Ok(BookmarksList {
                 sections: Vec::new(),
+                folders,
                 total,
                 empty: Some(if total == 0 {
                     "No bookmarks yet.".into()
@@ -498,8 +508,10 @@ impl Views {
             sections: vec![BookmarkSection {
                 key: "matches".into(),
                 heading: None,
+                folder: None,
                 rows: matched.rows.into_iter().map(bookmark_row).collect(),
             }],
+            folders,
             total,
             empty: None,
         })
@@ -658,21 +670,92 @@ impl Views {
         Ok(())
     }
 
-    pub(super) fn remove_bookmark(
+    pub(super) fn bookmark_action(
         &mut self,
-        id: BookmarkId,
+        action: BookmarkAction,
         update: &mut Update,
     ) -> Result<(), Error> {
-        let Some(removed) = self.browser.remove_bookmarks(&BookmarkSelection::One(id))? else {
-            return Ok(());
-        };
-        let message = format!("Removed ‘{}’", removed.label());
-        self.leave_undo(
-            lifecycle::Pending::RemovedBookmarks(removed),
-            message,
-            update,
-        );
-        self.touch();
+        match action {
+            BookmarkAction::Add(draft) => match self.browser.add_bookmark(draft)? {
+                AddBookmarkResult::Added(_) => {
+                    self.touch();
+                    update
+                        .chrome
+                        .push(ChromeEffect::Notice("Bookmark added".into()));
+                }
+                AddBookmarkResult::AlreadySaved(_) => {
+                    return Err(Error::Input(BookmarkError::DuplicateUrl.to_string()));
+                }
+            },
+            BookmarkAction::BookmarkCurrent => {
+                if self.browser.bookmark_current()?.is_some() {
+                    self.touch();
+                }
+            }
+            BookmarkAction::ToggleCurrent => match self.browser.toggle_current_bookmark()? {
+                BookmarkToggle::Added(_) => self.touch(),
+                BookmarkToggle::Removed(removed) => {
+                    let message = format!("Removed ‘{}’", removed.label());
+                    self.leave_undo(
+                        lifecycle::Pending::RemovedBookmarks(removed),
+                        message,
+                        update,
+                    );
+                    self.touch();
+                }
+                BookmarkToggle::NoPage => {}
+            },
+            BookmarkAction::Update {
+                id,
+                expected,
+                draft,
+            } => match self.browser.update_bookmark(id, expected.as_ref(), draft)? {
+                UpdateBookmarkResult::Updated(_) => {
+                    self.touch();
+                    update
+                        .chrome
+                        .push(ChromeEffect::Notice("Bookmark updated".into()));
+                }
+                UpdateBookmarkResult::Unchanged(_) => {}
+                UpdateBookmarkResult::AlreadySaved(_) => {
+                    return Err(Error::Input(BookmarkError::DuplicateUrl.to_string()));
+                }
+                UpdateBookmarkResult::ChangedElsewhere => {
+                    return Err(Error::Input(BookmarkError::ChangedElsewhere.to_string()));
+                }
+            },
+            BookmarkAction::Place { what, to } => match self.browser.place_bookmarks(&what, &to)? {
+                PlaceResult::Placed(placement) => {
+                    self.touch();
+                    if let Some(message) = placement.notice() {
+                        update.chrome.push(ChromeEffect::Notice(message));
+                    } else if let (Placed::Folder { from, .. }, Some(dest)) =
+                        (&placement.what, &placement.folder)
+                    {
+                        update.chrome.push(ChromeEffect::Notice(format!(
+                            "Renamed {} to {}",
+                            from.as_str(),
+                            dest.as_str()
+                        )));
+                    }
+                }
+                PlaceResult::Unchanged => {}
+                PlaceResult::Refused(err) => return Err(Error::Input(err.to_string())),
+            },
+            BookmarkAction::Remove(selection) => {
+                let Some(removed) = self.browser.remove_bookmarks(&selection)? else {
+                    return Ok(());
+                };
+                let message = format!("Removed ‘{}’", removed.label());
+                self.leave_undo(
+                    lifecycle::Pending::RemovedBookmarks(removed),
+                    message,
+                    update,
+                );
+                self.touch();
+            }
+            BookmarkAction::UndoRemove(_) => {}
+        }
         Ok(())
     }
 
@@ -724,9 +807,22 @@ fn web_search_row(
     }
 }
 
+fn bookmark_folders(bookmarks: &[Bookmark]) -> Vec<String> {
+    let mut folders = Vec::new();
+    for bookmark in bookmarks {
+        if let Some(folder) = &bookmark.folder {
+            if folders.last() != Some(folder) {
+                folders.push(folder.clone());
+            }
+        }
+    }
+    folders
+}
+
 fn bookmark_row(bookmark: &Bookmark) -> BookmarkRow {
     BookmarkRow {
         id: bookmark.id,
+        title: bookmark.title.clone(),
         label: bookmark.label().to_owned(),
         url: bookmark.url.clone(),
         site: naming::site_key(&bookmark.url).to_owned(),

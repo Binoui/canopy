@@ -17,16 +17,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,7 +41,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import uniffi.canopy_android.BookmarkId
 import uniffi.canopy_android.BookmarkRow
-import uniffi.canopy_android.BookmarksList
 import uniffi.canopy_android.OmniboxPick
 import uniffi.canopy_android.PageId
 import uniffi.canopy_android.ShelfCard
@@ -70,6 +65,7 @@ internal fun StartScreen(
     onDeclineSuggestion: (SuggestionKey) -> Unit,
     onOpenShelf: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenBookmarks: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -117,6 +113,14 @@ internal fun StartScreen(
                     }
                     OutlinedButton(onClick = onOpenHistory, modifier = Modifier.weight(1f)) {
                         Text("History")
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(onClick = onOpenBookmarks, modifier = Modifier.weight(1f)) {
+                        Text("Bookmarks")
                     }
                     OutlinedButton(onClick = onOpenSettings, modifier = Modifier.weight(1f)) {
                         Text("Settings")
@@ -398,104 +402,6 @@ internal fun BookmarkItem(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text("×", style = MaterialTheme.typography.titleMedium)
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun BookmarksSheet(
-    bookmarks: BookmarksList?,
-    query: String,
-    pictures: MapPictures,
-    onQueryChange: (String) -> Unit,
-    dismiss: () -> Unit,
-    onOpen: (OmniboxPick) -> Unit,
-    onRemove: (BookmarkId) -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheetState) {
-        Column(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            val heading = when {
-                bookmarks != null && bookmarks.total > 0u -> "Bookmarks · ${bookmarks.total}"
-                else -> "Bookmarks"
-            }
-            Text(
-                heading,
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Search bookmarks") },
-                singleLine = true,
-                shape = RoundedCornerShape(18.dp),
-                trailingIcon = if (query.isNotEmpty()) {
-                    {
-                        Surface(
-                            onClick = { onQueryChange("") },
-                            modifier = Modifier.size(48.dp).semantics { contentDescription = "Clear search" },
-                            color = Color.Transparent,
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text("×", style = MaterialTheme.typography.titleMedium)
-                            }
-                        }
-                    }
-                } else null,
-            )
-            val emptyMessage = bookmarks?.empty
-            when {
-                bookmarks == null -> Box(
-                    Modifier.fillMaxWidth().heightIn(min = 120.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator()
-                }
-                emptyMessage != null -> Box(
-                    Modifier.fillMaxWidth().heightIn(min = 96.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(emptyMessage, color = colors.onSurfaceVariant)
-                }
-                else -> LazyColumn(
-                    Modifier.fillMaxWidth().heightIn(max = 460.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    bookmarks.sections.forEachIndexed { sectionIndex, section ->
-                        section.heading?.let { sectionHeading ->
-                            item(key = "heading:${section.key}") {
-                                Text(
-                                    sectionHeading,
-                                    Modifier.padding(
-                                        top = if (sectionIndex == 0) 2.dp else 10.dp,
-                                        bottom = 2.dp,
-                                        start = 4.dp,
-                                    ),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.primary,
-                                )
-                            }
-                        }
-                        items(section.rows, key = { "${section.key}:${it.id.value}" }) { row ->
-                            BookmarkItem(
-                                row = row,
-                                pictures = pictures,
-                                onOpen = { onOpen(row.open) },
-                                onRemove = { onRemove(row.id) },
-                            )
-                        }
-                    }
                 }
             }
         }

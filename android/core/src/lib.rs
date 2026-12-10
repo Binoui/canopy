@@ -262,6 +262,9 @@ pub enum BrowserInput {
     RemoveBookmark {
         id: BookmarkId,
     },
+    Bookmark {
+        action: BookmarkAction,
+    },
     KeepSuggestion {
         keep: SuggestionKeep,
     },
@@ -719,6 +722,7 @@ impl BrowserInput {
             },
             Self::Pick { pick } => views::Input::Pick(pick.parse()?),
             Self::RemoveBookmark { id } => views::Input::RemoveBookmark(id.parse()?),
+            Self::Bookmark { action } => views::Input::Bookmark(action.parse()?),
             Self::KeepSuggestion { keep } => views::Input::KeepSuggestion(keep.parse()?),
             Self::DeclineSuggestion { key } => views::Input::DeclineSuggestion(key.parse()?),
             Self::Incoming { url } => {
