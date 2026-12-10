@@ -4,7 +4,7 @@ use url::Url;
 
 use super::{ChromeIntent, PaletteScope};
 use crate::{
-    address::{destination, web_search, Destination},
+    address::{destination_with, Destination, SearchEngine},
     browser::{match_bookmarks, Bookmark, ImportedPage, NavigationTarget, SearchHit, VisitId},
     forest::ForestProjection,
 };
@@ -71,6 +71,7 @@ pub(crate) fn results(
     bookmarks: &[Bookmark],
     forest: &ForestProjection,
     scope: PaletteScope,
+    engine: &SearchEngine,
 ) -> (Vec<(Group, PaletteItem)>, usize) {
     let query = query.trim();
     let mut items = Vec::new();
@@ -151,13 +152,13 @@ pub(crate) fn results(
             Group::Elsewhere,
         ),
     };
-    let enter = match destination(query) {
+    let enter = match destination_with(query, engine) {
         Ok(Destination::Address(url)) => {
             items.push((typed, PaletteItem::Go(url)));
             items.push((
                 typed,
                 PaletteItem::WebSearch {
-                    url: web_search(query),
+                    url: engine.search_url(query),
                     query: query.to_owned(),
                 },
             ));
@@ -301,6 +302,7 @@ mod tests {
     /// The row Enter runs for `query` in a new tree, and every row's group.
     fn new_tree(query: &str, bookmarks: &[Bookmark]) -> (PaletteItem, Vec<Group>) {
         let (forest, root, _) = forest();
+        let engine = SearchEngine::default();
         let (items, first) = results(
             query,
             vec![hit(root, Some(7)), hit(root, None)],
@@ -308,6 +310,7 @@ mod tests {
             bookmarks,
             &forest,
             PaletteScope::NewTree,
+            &engine,
         );
         let groups = items.iter().map(|(group, _)| *group).collect();
         (items[first].1.clone(), groups)
@@ -316,6 +319,7 @@ mod tests {
     #[test]
     fn pages_saved_text_then_address_then_web_search() {
         let (forest, root, _) = forest();
+        let engine = SearchEngine::default();
         let (items, first) = results(
             "example.org",
             vec![hit(root, Some(7)), hit(root, None)],
@@ -327,6 +331,7 @@ mod tests {
             &bookmarks(&[("Example", "https://example.org/bookmarked")]),
             &forest,
             PaletteScope::From(root),
+            &engine,
         );
         let kinds: Vec<_> = items.iter().map(|(group, _)| *group).collect();
         assert_eq!(
@@ -376,10 +381,27 @@ mod tests {
     fn words_only_offer_a_web_search_and_select_the_first_hit() {
         let (forest, root, _) = forest();
         let from = PaletteScope::From(root);
-        let (items, first) = results("otter", vec![hit(root, None)], vec![], &[], &forest, from);
+        let engine = SearchEngine::default();
+        let (items, first) = results(
+            "otter",
+            vec![hit(root, None)],
+            vec![],
+            &[],
+            &forest,
+            from,
+            &engine,
+        );
         assert_eq!(items.len(), 2);
         assert_eq!(first, 0);
-        let (items, _) = results("javascript:alert(1)", vec![], vec![], &[], &forest, from);
+        let (items, _) = results(
+            "javascript:alert(1)",
+            vec![],
+            vec![],
+            &[],
+            &forest,
+            from,
+            &engine,
+        );
         assert!(items.is_empty());
     }
 
@@ -439,6 +461,7 @@ mod tests {
             &saved,
             &forest().0,
             PaletteScope::NewTree,
+            &SearchEngine::default(),
         );
         let rows: Vec<_> = items
             .iter()
@@ -477,6 +500,7 @@ mod tests {
             &bookmarks(&pages),
             &forest().0,
             PaletteScope::NewTree,
+            &SearchEngine::default(),
         );
         let listed = items
             .iter()
@@ -489,10 +513,58 @@ mod tests {
     #[test]
     fn an_empty_query_lists_pending_pages_of_the_current_tree() {
         let (forest, _, queued) = forest();
+        let engine = SearchEngine::default();
         for scope in [PaletteScope::From(queued), PaletteScope::NewTree] {
-            let (items, _) = results("  ", vec![], vec![], &[], &forest, scope);
+            let (items, _) = results("  ", vec![], vec![], &[], &forest, scope, &engine);
             assert_eq!(items, [(Group::Pending, PaletteItem::Page(queued))]);
         }
+    }
+
+    #[test]
+    fn palette_uses_configured_search_engine_for_words_and_address_fallback() {
+        let (forest, root, _) = forest();
+        let kagi = SearchEngine::Preset(crate::address::SearchPreset::Kagi);
+        let (items, first) = results(
+            "rust & arbres",
+            vec![],
+            vec![],
+            &[],
+            &forest,
+            PaletteScope::NewTree,
+            &kagi,
+        );
+        assert_eq!(first, 0);
+        let PaletteItem::WebSearch { url, query } = &items[0].1 else {
+            panic!("expected web search item");
+        };
+        assert_eq!(query, "rust & arbres");
+        assert_eq!(url.host_str(), Some("kagi.com"));
+        assert_eq!(url.query_pairs().next().unwrap().1, "rust & arbres");
+
+        let custom = SearchEngine::Custom(
+            crate::address::CustomSearchTemplate::parse("https://search.example.org/find?q=%s")
+                .unwrap(),
+        );
+        let (items, _) = results(
+            "example.org",
+            vec![],
+            vec![],
+            &[],
+            &forest,
+            PaletteScope::From(root),
+            &custom,
+        );
+        let search_url = items
+            .iter()
+            .find_map(|(_, item)| match item {
+                PaletteItem::WebSearch { url, .. } => Some(url),
+                _ => None,
+            })
+            .expect("address query also offers a web search row");
+        assert_eq!(
+            search_url.as_str(),
+            "https://search.example.org/find?q=example.org"
+        );
     }
 
     #[test]

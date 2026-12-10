@@ -639,7 +639,7 @@ fn main() -> Result<()> {
 fn focus_switch(ui: &Ui, id: &str) -> Result<()> {
     let selector = format!("#{id}");
     key("Home")?;
-    for _ in 0..24 {
+    for _ in 0..40 {
         if chrome_focused(ui, &selector) {
             return Ok(());
         }

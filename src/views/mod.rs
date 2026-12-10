@@ -48,7 +48,7 @@ use url::Url;
 #[cfg(feature = "content-blocking")]
 use crate::{address::WebOrigin, blocking::BlockingPrefs};
 use crate::{
-    address::{self, web_url, Destination},
+    address::{self, web_url, Destination, SearchEngine, SearchEngineStore},
     browser::{
         policy::{self, BackFrom, BackTarget, StartupPage},
         Browser, ForestScope, LinkPlan, LoadTicket, Navigation, NavigationTarget, Sound,
@@ -59,6 +59,7 @@ use crate::{
 };
 use view::{Attempt, Committing, Kind, Owner, Path, Screen, Step, View};
 
+pub use crate::address::{CustomSearchTemplate, SearchPreset};
 pub use crate::browser::{BookmarkId, CaptureKind, ThemeMode};
 pub use crate::days::Transitions;
 pub use crate::suggest::SuggestionKey;
@@ -289,6 +290,7 @@ pub enum Input {
     },
     BlockingUpdated,
     SetCaptureEnabled(bool),
+    SetSearchEngine(SearchEngine),
     Captured {
         ticket: CaptureTicket,
         raw_json: String,
@@ -495,6 +497,7 @@ pub struct Frame {
     pub theme: ThemeMode,
     pub blocking: BlockingState,
     pub capture_enabled: bool,
+    pub search_engine: SearchEngine,
     /// `None` on the start screen.
     pub showing: Option<Showing>,
 }
@@ -697,6 +700,7 @@ pub struct Views {
     placed: u64,
     theme: ThemeMode,
     capture_enabled: bool,
+    search_engine: SearchEngineStore,
     desktop_trees: HashSet<TreeId>,
     forest: Option<(u64, Arc<ForestProjection>)>,
     all_forest: Option<(u64, Arc<ForestProjection>)>,
@@ -734,6 +738,7 @@ impl Views {
             placed: 0,
             theme,
             capture_enabled,
+            search_engine: SearchEngineStore::in_memory(),
             desktop_trees: HashSet::new(),
             forest: None,
             all_forest: None,
@@ -760,6 +765,15 @@ impl Views {
     pub fn with_blocking(mut self, prefs: BlockingPrefs) -> Self {
         self.blocking = Some(prefs);
         self
+    }
+
+    pub fn with_search_engine(mut self, store: SearchEngineStore) -> Self {
+        self.search_engine = store;
+        self
+    }
+
+    pub fn search_engine(&self) -> &SearchEngine {
+        self.search_engine.get()
     }
 
     /// The open trees in tab order. The host reads them when it shows its list of trees
@@ -803,6 +817,7 @@ impl Views {
                 | Input::LocalZone(_)
                 | Input::BlockingUpdated
                 | Input::SetCaptureEnabled(_)
+                | Input::SetSearchEngine(_)
                 | Input::Captured { .. }
                 | Input::RememberSelection { .. }
         );
@@ -877,6 +892,7 @@ impl Views {
             }
             Input::BlockingUpdated => {}
             Input::SetCaptureEnabled(enabled) => self.set_capture_enabled(enabled, &mut update)?,
+            Input::SetSearchEngine(engine) => self.search_engine.set(engine)?,
             Input::Captured { ticket, raw_json } => self.captured(ticket, raw_json)?,
             Input::RememberSelection { document, raw_json } => {
                 self.remember_selection(document, raw_json, &mut update)?
@@ -927,10 +943,11 @@ impl Views {
         scope: AddressScope,
         update: &mut Update,
     ) -> Result<(), Error> {
-        let url =
-            match address::destination(text).map_err(|error| Error::Input(error.to_string()))? {
-                Destination::Address(url) | Destination::Search(url) => url,
-            };
+        let url = match address::destination_with(text, self.search_engine())
+            .map_err(|error| Error::Input(error.to_string()))?
+        {
+            Destination::Address(url) | Destination::Search(url) => url,
+        };
         match (scope, self.shown_page()) {
             (AddressScope::ThisTree, Some((view, page))) => {
                 self.load(Some(view), update, |browser, navigation| {
@@ -2142,6 +2159,7 @@ impl Views {
                 theme: self.theme,
                 blocking,
                 capture_enabled: self.capture_enabled,
+                search_engine: self.search_engine().clone(),
                 showing: None,
             });
         };
@@ -2209,6 +2227,7 @@ impl Views {
             theme: self.theme,
             blocking,
             capture_enabled: self.capture_enabled,
+            search_engine: self.search_engine().clone(),
             showing: Some(Showing {
                 view: key,
                 document,
@@ -2387,5 +2406,89 @@ mod tests {
         for (opener, first, expected, why) in cases {
             assert_eq!(plan_popup(opener, first), expected, "{why}");
         }
+    }
+
+    #[test]
+    fn views_search_engine_persists_across_restart_and_drives_omnibox_and_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("forest.sqlite3");
+
+        let mut views = Views::new(Browser::open(&db).unwrap())
+            .with_search_engine(SearchEngineStore::load(dir.path()));
+        let resumed = views.send(Input::Resume).unwrap();
+        assert_eq!(
+            resumed.frame.unwrap().search_engine,
+            SearchEngine::Preset(SearchPreset::DuckDuckGo)
+        );
+
+        let custom = SearchEngine::Custom(
+            CustomSearchTemplate::parse("https://search.example.org/find?hl=en&q=%s").unwrap(),
+        );
+        let updated = views.send(Input::SetSearchEngine(custom.clone())).unwrap();
+        assert_eq!(updated.frame.unwrap().search_engine, custom);
+
+        let mut restarted = Views::new(Browser::open(&db).unwrap())
+            .with_search_engine(SearchEngineStore::load(dir.path()));
+        let restarted_frame = restarted.send(Input::Resume).unwrap().frame.unwrap();
+        assert_eq!(restarted_frame.search_engine, custom);
+
+        let omnibox = restarted
+            .omnibox(OmniboxQuery {
+                text: "rust & trees".into(),
+                scope: AddressScope::NewTree,
+            })
+            .unwrap();
+        let Some(OmniboxPick::Navigate { url, .. }) = omnibox.default_pick else {
+            panic!("expected default navigate pick for search words");
+        };
+        assert_eq!(
+            url.as_str(),
+            "https://search.example.org/find?hl=en&q=rust%20%26%20trees"
+        );
+        assert_eq!(
+            omnibox.sections[0].rows[0].subtitle.as_deref(),
+            Some("search.example.org")
+        );
+
+        let address_omnibox = restarted
+            .omnibox(OmniboxQuery {
+                text: "example.org".into(),
+                scope: AddressScope::NewTree,
+            })
+            .unwrap();
+        let search_row = address_omnibox.sections[0]
+            .rows
+            .iter()
+            .find(|row| row.icon == OmniboxIcon::Search)
+            .expect("address query also offers a web search row");
+        let OmniboxPick::Navigate { url, .. } = &search_row.pick else {
+            panic!("expected navigate pick for web search row");
+        };
+        assert_eq!(
+            url.as_str(),
+            "https://search.example.org/find?hl=en&q=example.org"
+        );
+
+        let addr_update = restarted
+            .send(Input::Address {
+                text: "canopy browser".into(),
+                scope: AddressScope::NewTree,
+            })
+            .unwrap();
+        let loaded_url = addr_update
+            .engine
+            .iter()
+            .find_map(|effect| match effect {
+                EngineEffect::Issue {
+                    operation: Operation::LoadUrl(url),
+                    ..
+                } => Some(url.as_str()),
+                _ => None,
+            })
+            .expect("address search issues a LoadUrl effect");
+        assert_eq!(
+            loaded_url,
+            "https://search.example.org/find?hl=en&q=canopy%20browser"
+        );
     }
 }

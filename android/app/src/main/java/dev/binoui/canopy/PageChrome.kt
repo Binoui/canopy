@@ -53,6 +53,7 @@ import uniffi.canopy_android.DocumentKey
 import uniffi.canopy_android.Failure
 import uniffi.canopy_android.ImageOffer
 import uniffi.canopy_android.PageId
+import uniffi.canopy_android.SearchEngine
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
 import uniffi.canopy_android.SurfaceLoginState
@@ -340,11 +341,13 @@ internal fun SettingsSheet(
     theme: ThemeMode,
     blocking: BlockingState,
     captureEnabled: Boolean,
+    searchEngine: SearchEngine,
     syncStatus: SyncStatus,
     dismiss: () -> Unit,
     onTheme: (ThemeMode) -> Unit,
     onBlocking: (Boolean) -> Unit,
     onCaptureEnabled: (Boolean) -> Unit,
+    onSearchEngine: (SearchEngine) -> Unit,
     onSync: () -> Unit,
     onPasswords: () -> Unit,
 ) {
@@ -384,6 +387,10 @@ internal fun SettingsSheet(
                     )
                 }
             }
+            SearchEngineSettingsSection(
+                selected = searchEngine,
+                onSelect = onSearchEngine,
+            )
             Text(
                 "Privacy",
                 style = MaterialTheme.typography.titleSmall,
