@@ -99,6 +99,7 @@ import uniffi.canopy_android.Subject
 import uniffi.canopy_android.ThemeMode
 import uniffi.canopy_android.TreeAct
 import uniffi.canopy_android.TreeId
+import uniffi.canopy_android.Undo
 import uniffi.canopy_android.ViewAct
 
 private const val LIBRARY_PAGE_SIZE = 50
@@ -227,6 +228,8 @@ internal fun CanopyScreen(
     var openingPage by remember { mutableStateOf<OpeningPage?>(null) }
     var islandPan by remember { mutableStateOf(0f) }
     var sheet by remember { mutableStateOf<ChromeSheet?>(null) }
+    var bookmarksSheetUndo by remember { mutableStateOf<Undo?>(null) }
+    var bookmarksSheetNotice by remember { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val dismiss = { sheet = null }
     val scope = rememberCoroutineScope()
@@ -407,17 +410,22 @@ internal fun CanopyScreen(
                                 }
                             }
                             is ChromeEffect.Undoable -> {
-                                snackbar.currentSnackbarData?.dismiss()
                                 val undo = effect.undo
-                                launch {
-                                    val result = snackbar.showSnackbar(
-                                        undo.message,
-                                        actionLabel = "Undo",
-                                        duration = SnackbarDuration.Long,
-                                    )
-                                    when (result) {
-                                        SnackbarResult.ActionPerformed -> browser.send(BrowserInput.Undo(undo.token))
-                                        SnackbarResult.Dismissed -> browser.send(BrowserInput.ForgetUndo(undo.token))
+                                if (sheet is ChromeSheet.Bookmarks) {
+                                    bookmarksSheetNotice = null
+                                    bookmarksSheetUndo = undo
+                                } else {
+                                    snackbar.currentSnackbarData?.dismiss()
+                                    launch {
+                                        val result = snackbar.showSnackbar(
+                                            undo.message,
+                                            actionLabel = "Undo",
+                                            duration = SnackbarDuration.Long,
+                                        )
+                                        when (result) {
+                                            SnackbarResult.ActionPerformed -> browser.send(BrowserInput.Undo(undo.token))
+                                            SnackbarResult.Dismissed -> browser.send(BrowserInput.ForgetUndo(undo.token))
+                                        }
                                     }
                                 }
                             }
@@ -464,8 +472,13 @@ internal fun CanopyScreen(
                                 }
                             }
                             is ChromeEffect.Notice -> {
-                                snackbar.currentSnackbarData?.dismiss()
-                                launch { snackbar.showSnackbar(effect.message) }
+                                if (sheet is ChromeSheet.Bookmarks) {
+                                    bookmarksSheetUndo = null
+                                    bookmarksSheetNotice = effect.message
+                                } else {
+                                    snackbar.currentSnackbarData?.dismiss()
+                                    launch { snackbar.showSnackbar(effect.message) }
+                                }
                             }
                         }
                     }
@@ -555,6 +568,8 @@ internal fun CanopyScreen(
                 val openBookmarks: () -> Unit = {
                     if (!moving) {
                         bookmarksQuery = ""
+                        bookmarksSheetUndo = null
+                        bookmarksSheetNotice = null
                         sheet = ChromeSheet.Bookmarks
                     }
                 }
@@ -782,6 +797,7 @@ internal fun CanopyScreen(
                                         forestTab = ForestTab.History
                                         level = ZoomLevel.Islands
                                     },
+                                    onOpenBookmarks = openBookmarks,
                                     onOpenSettings = { sheet = ChromeSheet.Settings },
                                 )
                             }
@@ -880,10 +896,48 @@ internal fun CanopyScreen(
                         bookmarks = (panel as? PanelData.Bookmarks)?.list,
                         query = bookmarksQuery,
                         pictures = browser.pictures,
+                        activeUndo = bookmarksSheetUndo,
+                        notice = bookmarksSheetNotice,
                         onQueryChange = { bookmarksQuery = it },
-                        dismiss = dismiss,
-                        onOpen = pickOmnibox,
-                        onRemove = { browser.send(BrowserInput.RemoveBookmark(it)) },
+                        dismiss = {
+                            val pendingUndo = bookmarksSheetUndo
+                            bookmarksSheetUndo = null
+                            bookmarksSheetNotice = null
+                            dismiss()
+                            if (pendingUndo != null) {
+                                snackbar.currentSnackbarData?.dismiss()
+                                scope.launch {
+                                    val result = snackbar.showSnackbar(
+                                        pendingUndo.message,
+                                        actionLabel = "Undo",
+                                        duration = SnackbarDuration.Long,
+                                    )
+                                    when (result) {
+                                        SnackbarResult.ActionPerformed -> browser.send(BrowserInput.Undo(pendingUndo.token))
+                                        SnackbarResult.Dismissed -> browser.send(BrowserInput.ForgetUndo(pendingUndo.token))
+                                    }
+                                }
+                            }
+                        },
+                        onOpen = { pick ->
+                            bookmarksSheetUndo = null
+                            bookmarksSheetNotice = null
+                            pickOmnibox(pick)
+                        },
+                        onBookmarkAction = { action ->
+                            bookmarksSheetUndo = null
+                            bookmarksSheetNotice = null
+                            browser.sendResult(BrowserInput.Bookmark(action))
+                        },
+                        onUndo = { token ->
+                            bookmarksSheetUndo = null
+                            browser.send(BrowserInput.Undo(token))
+                        },
+                        onDismissUndo = { token ->
+                            bookmarksSheetUndo = null
+                            browser.send(BrowserInput.ForgetUndo(token))
+                        },
+                        onDismissNotice = { bookmarksSheetNotice = null },
                     )
                     ChromeSheet.Passwords -> PasswordsSheet(
                         passwords = browser.passwords,
