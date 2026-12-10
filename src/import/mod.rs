@@ -263,7 +263,6 @@ pub struct ChromeProfile {
     pub bookmarks: Vec<ImportedBookmark>,
     pub name: String,
     pub source: String,
-    pub legacy_source: Option<String>,
     pub pages: Vec<ImportedPage>,
     pub cookies: Section<Cookie>,
     pub logins: Section<Login>,
@@ -280,19 +279,56 @@ pub fn chrome_profile(profile: &Path) -> Result<ChromeProfile> {
     chromium_profile(BrowserKind::Chrome, profile)
 }
 
+fn canonical_or_self(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 fn profile_source_id(browser: BrowserKind, profile: &Path) -> String {
-    let name = profile.file_name().unwrap_or_default().to_string_lossy();
-    let canonical = std::fs::canonicalize(profile).unwrap_or_else(|_| profile.to_path_buf());
+    let chrome_root = (browser == BrowserKind::Chrome)
+        .then(linux::standard_chrome_root)
+        .flatten();
+    profile_source_id_with_chrome_root(browser, profile, chrome_root.as_deref())
+}
+
+fn profile_source_id_with_chrome_root(
+    browser: BrowserKind,
+    profile: &Path,
+    standard_chrome_root: Option<&Path>,
+) -> String {
+    let canonical = canonical_or_self(profile);
+    let name = profile
+        .file_name()
+        .or_else(|| canonical.file_name())
+        .unwrap_or_default()
+        .to_string_lossy();
+    if browser == BrowserKind::Chrome {
+        if let (Some(parent), Some(root)) = (canonical.parent(), standard_chrome_root) {
+            if parent == canonical_or_self(root) {
+                return format!("chrome:{name}");
+            }
+        }
+    }
     let digest = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
     let mut tag = String::with_capacity(16);
     for byte in &digest[..8] {
         use std::fmt::Write;
         let _ = write!(&mut tag, "{byte:02x}");
     }
-    format!("{}:{name}:{tag}", browser.id())
+    format!("{}:{name}#{tag}", browser.id())
 }
 
 pub fn chromium_profile(browser: BrowserKind, profile: &Path) -> Result<ChromeProfile> {
+    let chrome_root = (browser == BrowserKind::Chrome)
+        .then(linux::standard_chrome_root)
+        .flatten();
+    chromium_profile_with_chrome_root(browser, profile, chrome_root.as_deref())
+}
+
+fn chromium_profile_with_chrome_root(
+    browser: BrowserKind,
+    profile: &Path,
+    standard_chrome_root: Option<&Path>,
+) -> Result<ChromeProfile> {
     let pages = read_pages(profile)?;
     let bookmarks = if profile.join("Bookmarks").is_file() {
         read_bookmarks(&profile.join("Bookmarks"), &pages)?
@@ -308,11 +344,9 @@ pub fn chromium_profile(browser: BrowserKind, profile: &Path) -> Result<ChromePr
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs() as i64;
-    let legacy_source = (browser == BrowserKind::Chrome).then(|| format!("chrome:{name}"));
     Ok(ChromeProfile {
         bookmarks,
-        source: profile_source_id(browser, profile),
-        legacy_source,
+        source: profile_source_id_with_chrome_root(browser, profile, standard_chrome_root),
         name,
         pages,
         cookies: read_cookies(&profile.join("Cookies"), &keys, now),
@@ -1150,19 +1184,16 @@ mod tests {
     #[test]
     fn chromium_and_brave_profiles_use_distinct_sources() {
         let dir = profile();
-        let chrome = chrome_profile(dir.path()).unwrap();
         let dir_name = dir.path().file_name().unwrap().to_string_lossy();
-        assert_eq!(
-            chrome.legacy_source.as_deref(),
-            Some(format!("chrome:{dir_name}").as_str())
-        );
+        let chrome = chrome_profile(dir.path()).unwrap();
+        assert!(chrome.source.starts_with(&format!("chrome:{dir_name}#")));
         let brave = chromium_profile(BrowserKind::Brave, dir.path()).unwrap();
-        assert!(brave.source.starts_with("brave:"));
-        assert_eq!(brave.legacy_source, None);
+        assert!(brave.source.starts_with(&format!("brave:{dir_name}#")));
         assert_eq!(brave.bookmarks.len(), 5);
         let chromium = chromium_profile(BrowserKind::Chromium, dir.path()).unwrap();
-        assert!(chromium.source.starts_with("chromium:"));
-        assert_eq!(chromium.legacy_source, None);
+        assert!(chromium
+            .source
+            .starts_with(&format!("chromium:{dir_name}#")));
         assert_eq!(chromium.pages.len(), 2);
     }
 
@@ -1258,8 +1289,144 @@ mod tests {
         let src_b = profile_source_id(BrowserKind::Firefox, &prof_b);
         assert_ne!(src_a, src_b);
         assert_eq!(src_a, profile_source_id(BrowserKind::Firefox, &prof_a));
-        assert!(src_a.starts_with("firefox:default-release:"));
-        assert!(src_b.starts_with("firefox:default-release:"));
+        assert!(src_a.starts_with("firefox:default-release#"));
+        assert!(src_b.starts_with("firefox:default-release#"));
+    }
+
+    #[test]
+    fn standard_chrome_root_keeps_legacy_id_while_other_roots_hash() {
+        let standard_root = tempfile::tempdir().unwrap();
+        let other_root_a = tempfile::tempdir().unwrap();
+        let other_root_b = tempfile::tempdir().unwrap();
+
+        let std_default = standard_root.path().join("Default");
+        let other_default_a = other_root_a.path().join("Default");
+        let other_default_b = other_root_b.path().join("Default");
+        for dir in [&std_default, &other_default_a, &other_default_b] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+
+        let std_id = profile_source_id_with_chrome_root(
+            BrowserKind::Chrome,
+            &std_default,
+            Some(standard_root.path()),
+        );
+        assert_eq!(std_id, "chrome:Default");
+
+        let custom_a = profile_source_id_with_chrome_root(
+            BrowserKind::Chrome,
+            &other_default_a,
+            Some(standard_root.path()),
+        );
+        let custom_b = profile_source_id_with_chrome_root(
+            BrowserKind::Chrome,
+            &other_default_b,
+            Some(standard_root.path()),
+        );
+        assert!(custom_a.starts_with("chrome:Default#"));
+        assert!(custom_b.starts_with("chrome:Default#"));
+        assert_ne!(custom_a, custom_b);
+        assert_ne!(custom_a, std_id);
+
+        let chromium_id = profile_source_id_with_chrome_root(
+            BrowserKind::Chromium,
+            &std_default,
+            Some(standard_root.path()),
+        );
+        assert!(chromium_id.starts_with("chromium:Default#"));
+        let brave_id = profile_source_id_with_chrome_root(
+            BrowserKind::Brave,
+            &std_default,
+            Some(standard_root.path()),
+        );
+        assert!(brave_id.starts_with("brave:Default#"));
+    }
+
+    #[test]
+    fn empty_custom_default_profile_leaves_standard_chrome_default_history_intact() {
+        let standard_root = tempfile::tempdir().unwrap();
+        let other_root = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+
+        let std_default = standard_root.path().join("Default");
+        let other_default = other_root.path().join("Default");
+        std::fs::create_dir_all(&std_default).unwrap();
+        std::fs::create_dir_all(&other_default).unwrap();
+
+        let write_history = |dir: &Path, rows: &[(&str, &str, i64)]| {
+            let path = dir.join("History");
+            let _ = std::fs::remove_file(&path);
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE urls(id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR,
+                    visit_count INTEGER DEFAULT 0 NOT NULL, typed_count INTEGER DEFAULT 0 NOT NULL,
+                    last_visit_time INTEGER NOT NULL, hidden INTEGER DEFAULT 0 NOT NULL);",
+            )
+            .unwrap();
+            for (url, title, visits) in rows {
+                conn.execute(
+                    "INSERT INTO urls(url, title, visit_count, typed_count, last_visit_time, hidden)
+                     VALUES(?1, ?2, ?3, 0, 13438991510813493, 0)",
+                    rusqlite::params![url, title, visits],
+                )
+                .unwrap();
+            }
+        };
+
+        write_history(
+            &std_default,
+            &[
+                ("https://kept.example/", "Kept", 5),
+                ("https://removed.example/", "Removed", 3),
+            ],
+        );
+        write_history(&other_default, &[]);
+
+        let mut browser =
+            crate::browser::Browser::open(&data_dir.path().join("forest.sqlite3")).unwrap();
+
+        let std_before = chromium_profile_with_chrome_root(
+            BrowserKind::Chrome,
+            &std_default,
+            Some(standard_root.path()),
+        )
+        .unwrap();
+        assert_eq!(std_before.source, "chrome:Default");
+        browser
+            .import_pages(&std_before.source, &std_before.pages, &std_before.bookmarks)
+            .unwrap();
+
+        let other = chromium_profile_with_chrome_root(
+            BrowserKind::Chrome,
+            &other_default,
+            Some(standard_root.path()),
+        )
+        .unwrap();
+        assert!(other.source.starts_with("chrome:Default#"));
+        assert!(other.pages.is_empty());
+        browser
+            .import_pages(&other.source, &other.pages, &other.bookmarks)
+            .unwrap();
+
+        assert_eq!(browser.search_imported("kept", 10).unwrap().len(), 1);
+        assert_eq!(browser.search_imported("removed", 10).unwrap().len(), 1);
+
+        write_history(&std_default, &[("https://kept.example/", "Kept", 5)]);
+        let std_after = chromium_profile_with_chrome_root(
+            BrowserKind::Chrome,
+            &std_default,
+            Some(standard_root.path()),
+        )
+        .unwrap();
+        assert_eq!(std_after.source, "chrome:Default");
+        browser
+            .import_pages(&std_after.source, &std_after.pages, &std_after.bookmarks)
+            .unwrap();
+
+        let kept = browser.search_imported("kept", 10).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].visits, 5);
+        assert!(browser.search_imported("removed", 10).unwrap().is_empty());
     }
 
     #[test]

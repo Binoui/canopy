@@ -5736,8 +5736,7 @@ mod tests {
     }
 
     #[test]
-    fn chrome_legacy_source_reimport_avoids_doubled_visits_and_keeps_same_basename_profiles_isolated(
-    ) {
+    fn chrome_standard_and_custom_same_basename_profiles_stay_isolated() {
         let dir = tempfile::tempdir().unwrap();
         let mut browser = TestBrowser::open(&dir.path().join("forest.sqlite3")).unwrap();
         let page = |url: &str, title: &str, visits| ImportedPage {
@@ -5749,9 +5748,13 @@ mod tests {
             source: None,
         };
 
+        let standard_a = "chrome:Default";
+        let custom_b = "chrome:Default#1111111111111111";
+        let custom_c = "chrome:Default#2222222222222222";
+
         browser
             .import_pages(
-                "chrome:Default",
+                standard_a,
                 &[
                     page("https://kept.example/", "Kept page", 5),
                     page("https://deleted.example/", "Deleted page", 8),
@@ -5760,44 +5763,55 @@ mod tests {
             )
             .unwrap();
 
-        let source_a = "chrome:Default:1111111111111111";
-        let source_b = "chrome:Default:2222222222222222";
+        browser.import_pages(custom_b, &[], &[]).unwrap();
+        assert_eq!(browser.search_imported("kept", 10).unwrap().len(), 1);
+        assert_eq!(browser.search_imported("deleted", 10).unwrap().len(), 1);
+
         browser
-            .import_pages_with_legacy(
-                source_a,
-                Some("chrome:Default"),
+            .import_pages(
+                standard_a,
                 &[page("https://kept.example/", "Kept page", 5)],
                 &[],
             )
             .unwrap();
-
         let kept = browser.search_imported("kept", 10).unwrap();
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].visits, 5);
         assert!(browser.search_imported("deleted", 10).unwrap().is_empty());
 
         browser
-            .import_pages_with_legacy(
-                source_b,
-                Some("chrome:Default"),
+            .import_pages(
+                custom_b,
                 &[page("https://second.example/", "Second profile", 4)],
+                &[],
+            )
+            .unwrap();
+        browser
+            .import_pages(
+                custom_c,
+                &[page("https://third.example/", "Third profile", 3)],
                 &[],
             )
             .unwrap();
         assert_eq!(browser.search_imported("kept", 10).unwrap().len(), 1);
         assert_eq!(browser.search_imported("second", 10).unwrap().len(), 1);
+        assert_eq!(browser.search_imported("third", 10).unwrap().len(), 1);
 
         browser
-            .import_pages_with_legacy(
-                source_a,
-                Some("chrome:Default"),
-                &[page("https://updated.example/", "Updated A", 6)],
+            .import_pages(
+                custom_b,
+                &[page("https://second-updated.example/", "Second updated", 6)],
                 &[],
             )
             .unwrap();
-        assert!(browser.search_imported("kept", 10).unwrap().is_empty());
-        assert_eq!(browser.search_imported("updated", 10).unwrap().len(), 1);
-        assert_eq!(browser.search_imported("second", 10).unwrap().len(), 1);
+        assert_eq!(browser.search_imported("kept", 10).unwrap().len(), 1);
+        assert_eq!(browser.search_imported("third", 10).unwrap().len(), 1);
+        let second_rows = browser.search_imported("second", 10).unwrap();
+        assert_eq!(second_rows.len(), 1);
+        assert_eq!(
+            second_rows[0].url.as_str(),
+            "https://second-updated.example/"
+        );
     }
 
     #[test]

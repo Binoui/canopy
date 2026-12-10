@@ -776,19 +776,9 @@ impl Pages {
         pages: &[crate::browser::ImportedPage],
         bookmarks: &[crate::browser::ImportedBookmark],
     ) -> Result<usize> {
-        self.import_pages_with_legacy(source, None, pages, bookmarks)
-    }
-
-    pub fn import_pages_with_legacy(
-        &self,
-        source: &str,
-        legacy_source: Option<&str>,
-        pages: &[crate::browser::ImportedPage],
-        bookmarks: &[crate::browser::ImportedBookmark],
-    ) -> Result<usize> {
         self.browser
             .borrow_mut()
-            .import_pages_with_legacy(source, legacy_source, pages, bookmarks)
+            .import_pages(source, pages, bookmarks)
     }
 
     /// Fetches outside a page with its cookies, without redirects or disk storage.

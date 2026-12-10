@@ -427,13 +427,11 @@ fn import_browser(
         return Ok(());
     }
     let chrome = canopy::import::chromium_profile(browser, profile)?;
-    let added = canopy::browser::Browser::open(&data_dir.join("forest.sqlite3"))?
-        .import_pages_with_legacy(
-            &chrome.source,
-            chrome.legacy_source.as_deref(),
-            &chrome.pages,
-            &chrome.bookmarks,
-        )?;
+    let added = canopy::browser::Browser::open(&data_dir.join("forest.sqlite3"))?.import_pages(
+        &chrome.source,
+        &chrome.pages,
+        &chrome.bookmarks,
+    )?;
     println!(
         "Imported {} history pages from {} profile {}, {added} new bookmarks.",
         chrome.pages.len(),
@@ -443,13 +441,8 @@ fn import_browser(
     let mut failed = false;
     match chrome.logins {
         Ok(read) => {
-            let result = canopy::logins::Logins::open(data_dir).and_then(|vault| {
-                vault.upsert_imported_with_legacy(
-                    &chrome.source,
-                    chrome.legacy_source.as_deref(),
-                    &read.items,
-                )
-            });
+            let result = canopy::logins::Logins::open(data_dir)
+                .and_then(|vault| vault.upsert_imported(&chrome.source, &read.items));
             match result {
                 Ok(count) => println!(
                     "Imported {count} passwords into the encrypted vault{}.",

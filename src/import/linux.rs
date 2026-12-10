@@ -63,13 +63,23 @@ impl ChromeKeys {
     }
 }
 
+fn xdg_config_home(home: &Path) -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"))
+}
+
+pub(super) fn standard_chrome_root() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    Some(xdg_config_home(&home).join("google-chrome"))
+}
+
 pub(super) fn discover_profiles() -> Vec<DiscoveredProfile> {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return Vec::new();
     };
-    let config_home = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".config"));
+    let config_home = xdg_config_home(&home);
     discover_profiles_in(&home, &config_home)
 }
 

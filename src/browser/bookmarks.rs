@@ -739,21 +739,8 @@ impl Browser {
         pages: &[ImportedPage],
         bookmarks: &[ImportedBookmark],
     ) -> Result<usize> {
-        self.import_pages_with_legacy(source, None, pages, bookmarks)
-    }
-
-    pub fn import_pages_with_legacy(
-        &mut self,
-        source: &str,
-        legacy_source: Option<&str>,
-        pages: &[ImportedPage],
-        bookmarks: &[ImportedBookmark],
-    ) -> Result<usize> {
         let tx = self.connection.transaction()?;
         tx.execute("DELETE FROM imported_pages WHERE source=?1", [source])?;
-        if let Some(legacy) = legacy_source.filter(|&legacy| legacy != source) {
-            tx.execute("DELETE FROM imported_pages WHERE source=?1", [legacy])?;
-        }
         for page in pages {
             tx.execute("INSERT INTO imported_pages(source,url,title,visits,typed,last_visit) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(source,url) DO UPDATE SET title=excluded.title,visits=excluded.visits,typed=excluded.typed,last_visit=excluded.last_visit", params![source,page.url.as_str(),page.title,page.visits as i64,page.typed as i64,page.last_visit])?;
         }

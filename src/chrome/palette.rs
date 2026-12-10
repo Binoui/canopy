@@ -688,28 +688,28 @@ mod tests {
         assert_eq!(
             label_for(vec![imported_from(
                 "https://mozilla.org/",
-                Some("firefox:default:abcd")
+                Some("firefox:default#abcd")
             )]),
             "From Firefox"
         );
         assert_eq!(
             label_for(vec![imported_from(
                 "https://brave.com/",
-                Some("brave:Default:abcd")
+                Some("brave:Default#abcd")
             )]),
             "From Brave"
         );
         assert_eq!(
             label_for(vec![imported_from(
                 "https://chromium.org/",
-                Some("chromium:Default:abcd")
+                Some("chromium:Default#abcd")
             )]),
             "From Chromium"
         );
         assert_eq!(
             label_for(vec![
-                imported_from("https://mozilla.org/", Some("firefox:default:abcd")),
-                imported_from("https://brave.com/", Some("brave:Default:abcd")),
+                imported_from("https://mozilla.org/", Some("firefox:default#abcd")),
+                imported_from("https://brave.com/", Some("brave:Default#abcd")),
             ]),
             "Imported"
         );

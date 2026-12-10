@@ -693,43 +693,17 @@ impl Logins {
         Ok(origins)
     }
 
-    /// Imports logins under a local-only external `source` (such as `"chrome:Default:<hash>"`).
+    /// Imports logins under a local-only external `source` (such as `"chrome:Default"` or `"chrome:Default#<hash>"`).
     /// Tombstoned imported rows stay deleted and are not resurrected by re-import.
     pub fn upsert_imported(&self, source: &str, logins: &[Login]) -> Result<usize> {
-        self.upsert_imported_with_legacy(source, None, logins)
-    }
-
-    /// Imports logins under `source`, migrating any pre-upgrade rows stored under `legacy_source`
-    /// (including tombstones) atomically so deleted imported logins do not resurrect.
-    pub fn upsert_imported_with_legacy(
-        &self,
-        source: &str,
-        legacy_source: Option<&str>,
-        logins: &[Login],
-    ) -> Result<usize> {
         if source == SAVED {
             return Err(LoginsError::Storage);
         }
-        let legacy = legacy_source.filter(|&legacy| legacy != source);
-        if legacy == Some(SAVED) {
-            return Err(LoginsError::Storage);
-        }
-        if logins.is_empty() && legacy.is_none() {
+        if logins.is_empty() {
             return Ok(0);
         }
         self.commit_write(false, |inner, _| {
-            let key = if logins.is_empty() {
-                None
-            } else {
-                Some(inner.vault_key()?)
-            };
-            let migrated = match legacy {
-                Some(legacy) => migrate_legacy_imported_source(&inner.db, source, legacy)?,
-                None => false,
-            };
-            let Some(key) = key else {
-                return Ok((0, migrated));
-            };
+            let key = inner.vault_key()?;
             let now = now_ms();
             let device = inner.device.to_string();
             let mut count = 0usize;
@@ -785,7 +759,7 @@ impl Logins {
                     }
                 }
             }
-            Ok((count, migrated || count > 0))
+            Ok((count, count > 0))
         })
     }
 
@@ -1487,51 +1461,6 @@ fn recover_v1_rollback(db: &Connection) -> Result<()> {
     }
     db.execute_batch("PRAGMA user_version = 2;")?;
     Ok(())
-}
-
-fn migrate_legacy_imported_source(db: &Connection, source: &str, legacy: &str) -> Result<bool> {
-    let legacy_rows: Vec<(i64, String, String, Option<i64>)> = {
-        let mut stmt = db.prepare(
-            "SELECT id, origin, username, gone_ms FROM items
-             WHERE kind='login' AND source=?1",
-        )?;
-        let rows = stmt.query_map([legacy], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()?
-    };
-    if legacy_rows.is_empty() {
-        return Ok(false);
-    }
-    for (legacy_id, origin, username, legacy_gone_ms) in legacy_rows {
-        let target: Option<(i64, Option<i64>)> = db
-            .query_row(
-                "SELECT id, gone_ms FROM items
-                 WHERE kind='login' AND source=?1 AND origin=?2 AND username=?3",
-                params![source, origin, username],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        match target {
-            None => {
-                db.execute(
-                    "UPDATE items SET source=?1 WHERE id=?2",
-                    params![source, legacy_id],
-                )?;
-            }
-            Some((target_id, None)) if legacy_gone_ms.is_some() => {
-                db.execute(
-                    "UPDATE items SET sealed=NULL, gone_ms=?1 WHERE id=?2",
-                    params![legacy_gone_ms, target_id],
-                )?;
-                db.execute("DELETE FROM items WHERE id=?1", [legacy_id])?;
-            }
-            Some(_) => {
-                db.execute("DELETE FROM items WHERE id=?1", [legacy_id])?;
-            }
-        }
-    }
-    Ok(true)
 }
 
 pub(super) fn parse_origin(raw: &str) -> Result<WebOrigin> {

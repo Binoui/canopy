@@ -795,14 +795,18 @@ fn canopy_tombstone_shadows_chrome_reimport_and_imported_delete_stays_deleted() 
 }
 
 #[test]
-fn chrome_legacy_source_migration_preserves_tombstones_and_isolates_distinct_profiles() {
+fn chrome_standard_and_custom_same_basename_profiles_preserve_tombstones() {
     let dir = tempfile::tempdir().unwrap();
     let vault = Logins::with_key(dir.path(), [0x34; 32]);
     let page = Url::parse("https://upgrade.test/login").unwrap();
 
+    let standard_a = "chrome:Default";
+    let custom_b = "chrome:Default#aaaaaaaaaaaaaaaa";
+    let custom_c = "chrome:Default#bbbbbbbbbbbbbbbb";
+
     vault
         .upsert_imported(
-            "chrome:Default",
+            standard_a,
             &[
                 login(page.as_str(), "alice", "alice-old"),
                 login(page.as_str(), "bob", "bob-old"),
@@ -813,13 +817,17 @@ fn chrome_legacy_source_migration_preserves_tombstones_and_isolates_distinct_pro
     let _deleted_bob = vault.delete(bob_id).unwrap();
     assert!(vault.entries("bob").unwrap().is_empty());
 
-    let source_a = "chrome:Default:aaaaaaaaaaaaaaaa";
-    let source_b = "chrome:Default:bbbbbbbbbbbbbbbb";
+    assert_eq!(vault.upsert_imported(custom_b, &[]).unwrap(), 0);
+    vault
+        .upsert_imported(custom_b, &[login(page.as_str(), "carol", "carol-b")])
+        .unwrap();
+    vault
+        .upsert_imported(custom_c, &[login(page.as_str(), "dave", "dave-c")])
+        .unwrap();
 
     let imported = vault
-        .upsert_imported_with_legacy(
-            source_a,
-            Some("chrome:Default"),
+        .upsert_imported(
+            standard_a,
             &[
                 login(page.as_str(), "alice", "alice-new"),
                 login(page.as_str(), "bob", "bob-resurrect"),
@@ -834,7 +842,7 @@ fn chrome_legacy_source_migration_preserves_tombstones_and_isolates_distinct_pro
     assert_eq!(
         alice_entries[0].source,
         Source::Imported {
-            from: source_a.to_owned()
+            from: standard_a.to_owned()
         }
     );
     assert_eq!(
@@ -842,22 +850,22 @@ fn chrome_legacy_source_migration_preserves_tombstones_and_isolates_distinct_pro
         "alice-new"
     );
 
-    vault
-        .upsert_imported_with_legacy(
-            source_b,
-            Some("chrome:Default"),
-            &[login(page.as_str(), "carol", "carol-b")],
-        )
-        .unwrap();
     let carol = vault.entries("carol").unwrap();
     assert_eq!(carol.len(), 1);
     assert_eq!(
         carol[0].source,
         Source::Imported {
-            from: source_b.to_owned()
+            from: custom_b.to_owned()
         }
     );
-    assert_eq!(vault.entries("alice").unwrap().len(), 1);
+    let dave = vault.entries("dave").unwrap();
+    assert_eq!(dave.len(), 1);
+    assert_eq!(
+        dave[0].source,
+        Source::Imported {
+            from: custom_c.to_owned()
+        }
+    );
 }
 
 #[test]
