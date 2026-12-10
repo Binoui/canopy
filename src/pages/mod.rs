@@ -8,8 +8,10 @@ pub mod external_uri;
 pub use blocking::BlockingView;
 pub use errand::{ErrandEnd, ErrandTicket};
 mod live;
+mod page_area;
 mod resting_pictures;
 mod snapshot;
+pub use page_area::PageArea;
 pub(crate) use resting_pictures::{RestImage, RestKey};
 pub(crate) use snapshot::SnapshotSource;
 pub(crate) mod stack;
@@ -19,7 +21,8 @@ use crate::{
     browser::{
         policy::{startup_choice, StartupPage as StartPage},
         BranchBatch, Browser, Document, DormantBatch, Landing, LoadTicket, MoveOutcome, MoveTo,
-        NavigationTarget, PutAway, TabPlacement, ThemeMode, TidyScope, TreeId, VisitId,
+        NavigationTarget, PendingTarget, PutAway, TabPlacement, ThemeMode, TidyScope, TreeId,
+        VisitId,
     },
     chrome::Favicons,
     forest::ForestProjection,
@@ -288,8 +291,15 @@ type PlacementObserver = Rc<dyn Fn(&engine::webkit::NativeView)>;
 
 pub(crate) type DismissCompletion = Box<dyn FnOnce(Result<ForestProjection>)>;
 
+struct QueuedGo {
+    go: Go,
+    continuation: Option<Continuation>,
+    reparent: bool,
+    heading: Option<PendingTarget>,
+}
+
 enum Command {
-    Go(Box<Go>, Option<Continuation>, bool),
+    Go(Box<QueuedGo>),
     Settle(TreeId, Away),
     PutAway(VisitId),
     PutAwayDormant(DormantBatch),
@@ -1122,9 +1132,7 @@ impl Pages {
         };
         if retiring || target_retired {
             self.cancel_candidate();
-            self.commands
-                .borrow_mut()
-                .push_back(Command::Go(Box::new(retry), None, false));
+            self.queue_go(retry, false);
             return Ok(());
         }
         let candidate = self.branches.candidate.borrow().clone();
@@ -1368,6 +1376,7 @@ impl Pages {
             self.release_event(&hold.outgoing, ReleasePhase::Hidden);
             if hold.outgoing.retired() {
                 self.release_outgoing(hold.outgoing);
+                self.receive(PageEvent::Changed);
                 return;
             }
             if hold.outgoing.current_visit().is_some() {
@@ -1397,7 +1406,7 @@ impl Pages {
                 || self.retired_selected()
                     && matches!(
                         self.commands.borrow().front(),
-                        Some(Command::Go(_, _, true))
+                        Some(Command::Go(queued)) if queued.reparent
                     )
             {
                 break;
@@ -1405,8 +1414,13 @@ impl Pages {
             let command = self.commands.borrow_mut().pop_front();
             let Some(command) = command else { break };
             let result = match command {
-                Command::Go(go, continuation, reparent) => {
-                    let mut go = *go;
+                Command::Go(queued) => {
+                    let QueuedGo {
+                        mut go,
+                        continuation,
+                        reparent,
+                        ..
+                    } = *queued;
                     if let Go::Address { target, .. } | Go::AddressFromChrome { target, .. } =
                         &mut go
                     {
@@ -2033,6 +2047,257 @@ impl Pages {
         }
     }
 
+    fn queue_go(&self, go: Go, reparent: bool) {
+        let heading = self.heading_of(&go);
+        self.commands
+            .borrow_mut()
+            .push_back(Command::Go(Box::new(QueuedGo {
+                go,
+                continuation: None,
+                reparent,
+                heading,
+            })));
+        self.publish_loading();
+    }
+
+    fn heading_of(&self, go: &Go) -> Option<PendingTarget> {
+        match go {
+            Go::Visit(visit) | Go::RestoreTabRow { page: visit, .. } => {
+                Some(PendingTarget::Visit(*visit))
+            }
+            Go::Tree(tree) => self.tree_target(*tree).ok().map(PendingTarget::Visit),
+            Go::OpenTab(tree) => self
+                .read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))
+                .ok()
+                .and_then(|forest| {
+                    let tab = forest.tree(*tree).filter(|tab| tab.place.is_tab())?;
+                    Some(PendingTarget::Visit(
+                        crate::forest::resting_visit(&forest, tab, None).id,
+                    ))
+                }),
+            Go::Address {
+                url,
+                target: NavigationTarget::Root,
+            }
+            | Go::AddressFromChrome {
+                url,
+                target: NavigationTarget::Root,
+            } => Some(PendingTarget::NewTree(url.clone())),
+            _ => None,
+        }
+    }
+
+    pub(super) fn queued_heading(&self) -> Option<Option<PendingTarget>> {
+        queued_heading_of(&self.commands.borrow())
+    }
+
+    fn stage(&self) -> page_area::Stage {
+        let hold = self.hold.borrow();
+        let shown = hold
+            .as_ref()
+            .map(|hold| hold.outgoing.current_visit())
+            .unwrap_or_else(|| {
+                self.branches
+                    .live
+                    .borrow()
+                    .as_ref()
+                    .and_then(|page| page.current_visit())
+            });
+        let heading = self.pending_target().or_else(|| {
+            hold.as_ref().and_then(|_| {
+                self.branches
+                    .live
+                    .borrow()
+                    .as_ref()
+                    .and_then(|page| page.current_visit())
+                    .map(PendingTarget::Visit)
+            })
+        });
+        page_area::Stage { shown, heading }
+    }
+
+    pub fn page_area(&self, forest: &ForestProjection) -> PageArea {
+        PageArea::of(&self.stage(), forest)
+    }
+
+    fn cold_cross_tree_visit(&self, go: &Go) -> Option<VisitId> {
+        if self.context.blocking.startup_pending()
+            || self.busy()
+            || self.has_form_return()
+            || self.retired_selected()
+            || !self.retiring.borrow().is_empty()
+        {
+            return None;
+        }
+        let forest = self
+            .read(|b| ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?))
+            .ok()?;
+        let visit = match go {
+            Go::Visit(visit) => forest.visit(*visit).map(|_| *visit)?,
+            Go::OpenTab(tree) => {
+                let tab = forest.tree(*tree).filter(|tab| tab.place.is_tab())?;
+                crate::forest::resting_visit(&forest, tab, None).id
+            }
+            Go::Tree(tree) => {
+                forest.tree(*tree)?;
+                self.tree_target(*tree).ok()?
+            }
+            Go::RestoreTabRow { tree, page } => {
+                let tab = forest
+                    .tree(*tree)
+                    .filter(|tab| tab.place.is_tab() && forest.tree_of(*page) == Some(*tree))?;
+                let rest = crate::forest::resting_visit(&forest, tab, None).id;
+                if *page != rest
+                    && forest
+                        .visit(*page)
+                        .is_some_and(|visit| visit.dismissed_at.is_some())
+                {
+                    return None;
+                }
+                if forest.is_settled(*page) {
+                    let reopened = forest.path(rest);
+                    if forest.path(*page).iter().any(|id| {
+                        forest
+                            .visit(*id)
+                            .is_some_and(|visit| visit.branch_settled_at.is_some())
+                            && !reopened.contains(id)
+                    }) {
+                        return None;
+                    }
+                }
+                *page
+            }
+            _ => return None,
+        };
+        let live = self.branches.live.borrow().clone();
+        let shown = live.as_ref().and_then(|page| page.current_visit());
+        if shown == Some(visit)
+            || live
+                .as_ref()
+                .is_some_and(|page| page.pending_visit() == Some(visit))
+        {
+            return None;
+        }
+        let shown_tree = shown.and_then(|id| forest.tree_of(id));
+        let target_tree = forest.tree_of(visit);
+        if target_tree.is_some() && target_tree == shown_tree {
+            return None;
+        }
+        if self
+            .branches
+            .candidate
+            .borrow()
+            .as_ref()
+            .is_some_and(|page| page.pending_visit() == Some(visit))
+        {
+            return None;
+        }
+        if self.branches.background.borrow().iter().any(|hidden| {
+            hidden.page.background_visit() == Some(visit) && hidden.page.current_visit().is_some()
+        }) {
+            return None;
+        }
+        let dormant_stamp = self
+            .branches
+            .dormant
+            .borrow()
+            .iter()
+            .filter(|saved| saved.entries.iter().any(|entry| entry.visit == visit))
+            .map(|saved| saved.last_shown)
+            .max();
+        let warm_hidden = self.branches.hidden.borrow().iter().any(|hidden| {
+            hidden.page.current_visit() == Some(visit)
+                && dormant_stamp.is_none_or(|stamp| hidden.last_shown >= stamp)
+        });
+        if warm_hidden {
+            return None;
+        }
+        Some(visit)
+    }
+
+    fn schedule_deferred_drain(&self) {
+        let weak = self.me.clone();
+        let fired = Rc::new(Cell::new(false));
+        let run = move |pages: Rc<Pages>| {
+            pages.drain_commands();
+        };
+        if let Some(clock) = self
+            .container
+            .frame_clock()
+            .filter(|_| self.container.is_mapped())
+        {
+            self.container.queue_draw();
+            let handler: Rc<RefCell<Option<glib::SignalHandlerId>>> = Rc::new(RefCell::new(None));
+            let signal_handler = handler.clone();
+            let fired_paint = fired.clone();
+            let weak_paint = weak.clone();
+            let id = clock.connect_after_paint(move |clock| {
+                if let Some(id) = signal_handler.borrow_mut().take() {
+                    clock.disconnect(id);
+                }
+                if fired_paint.replace(true) {
+                    return;
+                }
+                let weak = weak_paint.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(pages) = weak.upgrade() {
+                        run(pages);
+                    }
+                });
+            });
+            *handler.borrow_mut() = Some(id);
+            let clock_timeout = clock.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(50), move || {
+                if let Some(id) = handler.borrow_mut().take() {
+                    clock_timeout.disconnect(id);
+                }
+                if fired.replace(true) {
+                    return;
+                }
+                if let Some(pages) = weak.upgrade() {
+                    pages.drain_commands();
+                }
+            });
+        } else {
+            glib::idle_add_local_once(move || {
+                if let Some(pages) = weak.upgrade() {
+                    pages.drain_commands();
+                }
+            });
+        }
+    }
+
+    fn drop_queued_gos(&self) -> bool {
+        let mut commands = self.commands.borrow_mut();
+        let before = commands.len();
+        commands.retain(|command| !matches!(command, Command::Go(_)));
+        commands.len() != before
+    }
+
+    pub(crate) fn go_deferring_cold_cross_tree(
+        &self,
+        go: Go,
+        on_queued: impl FnOnce(),
+    ) -> Result<()> {
+        if self.cold_cross_tree_visit(&go).is_some() {
+            self.drop_queued_gos();
+            self.cancel_candidate();
+            self.queue_go(go, false);
+            on_queued();
+            self.schedule_deferred_drain();
+            return Ok(());
+        }
+        if !self.context.blocking.startup_pending()
+            && !self.busy()
+            && self.retiring.borrow().is_empty()
+            && self.drop_queued_gos()
+        {
+            self.publish_loading();
+            self.receive(PageEvent::Changed);
+        }
+        self.go(go)
+    }
+
     pub fn go(&self, go: Go) -> Result<()> {
         let target = match &go {
             Go::Visit(v) | Go::Citation(v) | Go::RestoreTabRow { page: v, .. } => Some(*v),
@@ -2081,10 +2346,7 @@ impl Pages {
                     | Go::Sibling { .. }
             )
         {
-            self.commands
-                .borrow_mut()
-                .push_back(Command::Go(Box::new(go), None, true));
-            self.publish_loading();
+            self.queue_go(go, true);
             return Ok(());
         }
         let in_place = self.commands.borrow().is_empty()
@@ -2101,10 +2363,7 @@ impl Pages {
                 _ => false,
             };
         if self.context.blocking.startup_pending() || (self.busy() && !in_place) {
-            self.commands
-                .borrow_mut()
-                .push_back(Command::Go(Box::new(go), None, false));
-            self.publish_loading();
+            self.queue_go(go, false);
             self.end_hold();
             return Ok(());
         }
@@ -2304,8 +2563,8 @@ impl Pages {
         Ok(())
     }
     fn continue_with(&self, action: Continuation) {
-        if let Some(Command::Go(_, continuation, _)) = self.commands.borrow_mut().back_mut() {
-            *continuation = Some(action);
+        if let Some(Command::Go(queued)) = self.commands.borrow_mut().back_mut() {
+            queued.continuation = Some(action);
             return;
         }
         let page = self
@@ -2522,7 +2781,7 @@ impl Pages {
             .retain(|(_, v)| !holds(*v));
         let mut canceled = Vec::new();
         self.commands.borrow_mut().retain_mut(|c| match c {
-            Command::Go(go, _, _) => match &**go {
+            Command::Go(queued) => match &queued.go {
                 Go::Visit(v) | Go::Citation(v) => !holds(*v),
                 Go::Address {
                     target: NavigationTarget::ChildOf(v),
@@ -4208,4 +4467,55 @@ mod settle_undo_tests {
 
         Ok(())
     }
+
+    #[test]
+    fn queued_heading_reads_last_go_entry() {
+        let mut commands = std::collections::VecDeque::new();
+        assert_eq!(queued_heading_of(&commands), None);
+
+        let first: VisitId = ulid::Ulid::new().to_string().parse().unwrap();
+        let second = Url::parse("https://example.test/next").unwrap();
+        commands.push_back(Command::Go(Box::new(QueuedGo {
+            go: Go::Visit(first),
+            continuation: None,
+            reparent: false,
+            heading: Some(PendingTarget::Visit(first)),
+        })));
+        commands.push_back(Command::Reload(None));
+        assert_eq!(
+            queued_heading_of(&commands),
+            Some(Some(PendingTarget::Visit(first)))
+        );
+
+        commands.push_back(Command::Go(Box::new(QueuedGo {
+            go: Go::Address {
+                url: second.clone(),
+                target: NavigationTarget::Root,
+            },
+            continuation: None,
+            reparent: false,
+            heading: Some(PendingTarget::NewTree(second.clone())),
+        })));
+        assert_eq!(
+            queued_heading_of(&commands),
+            Some(Some(PendingTarget::NewTree(second)))
+        );
+
+        commands.push_back(Command::Go(Box::new(QueuedGo {
+            go: Go::Parent,
+            continuation: None,
+            reparent: false,
+            heading: None,
+        })));
+        assert_eq!(queued_heading_of(&commands), Some(None));
+    }
+}
+
+fn queued_heading_of(
+    commands: &std::collections::VecDeque<Command>,
+) -> Option<Option<PendingTarget>> {
+    commands.iter().rev().find_map(|command| match command {
+        Command::Go(queued) => Some(queued.heading.clone()),
+        _ => None,
+    })
 }

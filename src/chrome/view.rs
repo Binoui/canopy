@@ -121,6 +121,7 @@ pub(crate) fn frame(
     }
     visible.extend(surfaces.palette);
     visible.extend(frame.playing.iter().copied());
+    visible.extend(frame.page_area.visit());
     if let Some(start) = &start {
         for mini in start["shelf"]
             .as_array()
@@ -153,10 +154,7 @@ pub(crate) fn frame(
     }
     // A new tree has no root until its page commits; its tab is drawn from the address.
     let new_tree = match &frame.pending {
-        Some(crate::browser::PendingTarget::NewTree(url)) => Some(json!({
-            "url": url.as_str(),
-            "title": url.host_str().map_or_else(|| url.to_string(), |host| host.trim_start_matches("www.").to_owned()),
-        })),
+        Some(crate::browser::PendingTarget::NewTree(url)) => Some(new_tree_value(url)),
         _ => None,
     };
     let active_visit = frame
@@ -181,6 +179,7 @@ pub(crate) fn frame(
     json!({
         "current": current.map(|id| id.to_string()),
         "newTree": new_tree,
+        "pageArea": page_area_value(&frame.page_area),
         "tabs": tabs,
         "visits": visits,
         "strip": strip(frame, layout),
@@ -221,6 +220,28 @@ pub(crate) fn frame(
         },
         "start": start,
     })
+}
+
+fn new_tree_value(url: &url::Url) -> Value {
+    json!({
+        "url": url.as_str(),
+        "title": url.host_str().map_or_else(
+            || url.to_string(),
+            |host| host.trim_start_matches("www.").to_owned(),
+        ),
+    })
+}
+
+fn page_area_value(area: &crate::pages::PageArea) -> Value {
+    match area {
+        crate::pages::PageArea::Current => Value::Null,
+        crate::pages::PageArea::Veiled(crate::browser::PendingTarget::Visit(id)) => {
+            json!({ "visit": id.to_string() })
+        }
+        crate::pages::PageArea::Veiled(crate::browser::PendingTarget::NewTree(url)) => {
+            json!({ "newTree": new_tree_value(url) })
+        }
+    }
 }
 
 pub(super) fn layout_value(layout: WindowLayout, stamp: LayoutStamp) -> Value {
@@ -769,6 +790,7 @@ mod tests {
             bookmarks: vec![],
             reading,
             pending: None,
+            page_area: Default::default(),
             files: vec![],
             sync_devices: Default::default(),
         }
@@ -1000,6 +1022,7 @@ mod tests {
             bookmarks: vec![],
             reading: None,
             pending: None,
+            page_area: Default::default(),
             files: vec![],
             sync_devices: Default::default(),
         };
@@ -1056,6 +1079,7 @@ mod tests {
             bookmarks: vec![],
             reading: None,
             pending: None,
+            page_area: Default::default(),
             files: vec![],
             sync_devices: Default::default(),
         };
@@ -1311,6 +1335,7 @@ mod tests {
             bookmarks: vec![],
             reading: None,
             pending: None,
+            page_area: Default::default(),
             files: Vec::new(),
             sync_devices: Default::default(),
         };
@@ -1350,6 +1375,7 @@ mod tests {
             bookmarks: vec![],
             reading: None,
             pending: None,
+            page_area: Default::default(),
             files: Vec::new(),
             sync_devices: Default::default(),
         };
@@ -1436,6 +1462,7 @@ mod tests {
             bookmarks: vec![],
             reading: None,
             pending: None,
+            page_area: Default::default(),
             files: vec![
                 file(
                     1,
@@ -1545,6 +1572,7 @@ mod tests {
             bookmarks: vec![],
             reading: None,
             pending: None,
+            page_area: Default::default(),
             files: vec![],
             sync_devices: Default::default(),
         };

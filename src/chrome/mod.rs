@@ -103,6 +103,7 @@ pub struct ChromeFrame {
     /// Where the page on screen is headed before it commits. The chrome shows that page,
     /// or a new tree's tab, as soon as the load is asked for.
     pub pending: Option<crate::browser::PendingTarget>,
+    pub page_area: crate::pages::PageArea,
     /// Synced device labels known to the local store, for "On <device>" and "open on" marks.
     pub sync_devices:
         std::collections::HashMap<crate::browser::DeviceId, crate::browser::ledger::SyncDeviceInfo>,
@@ -432,6 +433,8 @@ struct Inner {
     layout: Cell<WindowLayout>,
     layout_stamp: Cell<LayoutStamp>,
     layer: RefCell<LayerReport>,
+    viewport_covered: Cell<bool>,
+    nav_seq: Cell<u64>,
     #[cfg(feature = "gui-smoke")]
     applied_input: RefCell<Vec<LayoutRect>>,
     errors: RefCell<feedback::Errors>,
@@ -564,6 +567,8 @@ impl HtmlChrome {
             layout: Cell::new(layout),
             layout_stamp: Cell::default(),
             layer: RefCell::default(),
+            viewport_covered: Cell::new(false),
+            nav_seq: Cell::new(0),
             #[cfg(feature = "gui-smoke")]
             applied_input: RefCell::default(),
             errors: RefCell::new(feedback::Errors::default()),
@@ -695,6 +700,11 @@ impl HtmlChrome {
         if let Some(preview) = inner.tab_preview(&frame) {
             value["tabPreview"] = preview;
         }
+        let covered = frame.page_area.is_veiled();
+        if inner.viewport_covered.replace(covered) != covered {
+            inner.apply_bounds();
+        }
+        value["navSeq"] = json!(inner.nav_seq.get());
         inner.call("present", &[value]);
         inner.forest_reply(reply);
         inner.switcher_frame_changed(&frame);
@@ -875,6 +885,12 @@ impl HtmlChrome {
 
     pub fn uncover(&self) {
         let _ = self.evaluate("uncover()");
+    }
+
+    pub fn leave_for_page(&self) {
+        let seq = self.inner.nav_seq.get() + 1;
+        self.inner.nav_seq.set(seq);
+        self.inner.call("leaveForPage", &[json!(seq)]);
     }
 
     pub fn new_tree(&self) {
@@ -1240,15 +1256,15 @@ impl Inner {
         let window = layout.window();
         if !layout.fullscreen() {
             let layer = self.layer.borrow();
-            let height = match &layer.coverage {
-                Coverage::Window => {
+            let height =
+                if self.viewport_covered.get() || matches!(layer.coverage, Coverage::Window) {
                     union(window);
                     window.height
-                }
-                Coverage::Floating {
+                } else if let Coverage::Floating {
                     input,
                     paint_bottom,
-                } => {
+                } = &layer.coverage
+                {
                     let mut height = layout.band().height;
                     union(layout.band());
                     if let Some(column) = layout.column() {
@@ -1263,8 +1279,9 @@ impl Inner {
                         }
                     }
                     height.max(1)
-                }
-            };
+                } else {
+                    unreachable!()
+                };
             drop(layer);
             if native.size_request() != (window.width, height) {
                 native.set_size_request(window.width, height);
@@ -1381,7 +1398,9 @@ impl Inner {
                 self.call("navigated", &[]);
                 if let Some(host) = self.host() {
                     host.dispatch(intent);
-                    host.focus_page();
+                    if !self.viewport_covered.get() {
+                        host.focus_page();
+                    }
                 }
             }
             forest_pane::Reply::Return => {
@@ -1575,10 +1594,17 @@ impl Inner {
                     gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).set_text(text);
                 }
             }
+            "nav-seq" => {
+                if let Some(seq) = message["seq"].as_u64() {
+                    self.nav_seq.set(self.nav_seq.get().max(seq));
+                }
+            }
             "focus" => {
                 if message["target"] == "page" {
-                    if let Some(host) = self.host() {
-                        host.focus_page();
+                    if !self.viewport_covered.get() {
+                        if let Some(host) = self.host() {
+                            host.focus_page();
+                        }
                     }
                 } else {
                     self.view.focus()?;
