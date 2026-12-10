@@ -3,7 +3,7 @@ mod order;
 
 pub use netscape::{export_netscape_html, parse_netscape_html, NetscapeBookmark};
 
-use super::{now_ms, Browser, ImportedPage, VisitId};
+use super::{now_ms, places, Browser, ImportedPage, VisitId};
 use crate::address::{destination, web_url, Destination};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -299,6 +299,7 @@ struct RemovedRow {
     title: String,
     folder: Option<String>,
     position: i64,
+    order_key: String,
     added_at: i64,
 }
 
@@ -532,31 +533,38 @@ impl Browser {
                     params![id.0, &draft.title],
                 )?;
             } else {
+                let new_key = next_order_key(&tx, new_folder.as_deref())?;
                 tx.execute(
                     "UPDATE bookmarks
-                     SET title=?2, folder=?3,
+                     SET title=?2, folder=?3, order_key=?4,
                          position=(SELECT COALESCE(MAX(position)+1,0) FROM bookmarks WHERE folder IS ?3)
                      WHERE id=?1",
-                    params![id.0, &draft.title, new_folder.as_deref()],
+                    params![id.0, &draft.title, new_folder.as_deref(), new_key],
                 )?;
             }
         } else {
             if let Some(existing) = load_by_url(&tx, new_url.as_str())? {
                 return Ok(UpdateBookmarkResult::AlreadySaved(existing));
             }
-            let new_pos = if current.folder == new_folder {
-                current.position
+            let (new_pos, new_key) = if current.folder == new_folder {
+                (current.position, current.order_key)
             } else {
-                next_position(&tx, new_folder.as_deref())?
+                (
+                    next_position(&tx, new_folder.as_deref())?,
+                    next_order_key(&tx, new_folder.as_deref())?,
+                )
             };
             rekey_bookmark_url(
                 &tx,
-                id,
-                &new_url,
-                &draft.title,
-                new_folder.as_deref(),
-                new_pos,
-                current.added_at,
+                &RemovedRow {
+                    id: id.0,
+                    url: new_url.clone(),
+                    title: draft.title.clone(),
+                    folder: new_folder.clone(),
+                    position: new_pos,
+                    order_key: new_key,
+                    added_at: current.added_at,
+                },
             )?;
         }
         tx.commit()?;
@@ -697,14 +705,15 @@ impl Browser {
         for entry in &planned {
             if entry.reclaim_id {
                 tx.execute(
-                    "INSERT INTO bookmarks(id,url,title,folder,position,added_at)
-                     VALUES(?1,?2,?3,?4,?5,?6)",
+                    "INSERT INTO bookmarks(id,url,title,folder,position,order_key,added_at)
+                     VALUES(?1,?2,?3,?4,?5,?6,?7)",
                     params![
                         entry.row.id,
                         entry.row.url.as_str(),
                         &entry.row.title,
                         entry.row.folder.as_deref(),
                         entry.position,
+                        &entry.order_key,
                         entry.row.added_at
                     ],
                 )?;
@@ -713,13 +722,14 @@ impl Browser {
         for entry in &planned {
             if !entry.reclaim_id {
                 tx.execute(
-                    "INSERT INTO bookmarks(url,title,folder,position,added_at)
-                     VALUES(?1,?2,?3,?4,?5)",
+                    "INSERT INTO bookmarks(url,title,folder,position,order_key,added_at)
+                     VALUES(?1,?2,?3,?4,?5,?6)",
                     params![
                         entry.row.url.as_str(),
                         &entry.row.title,
                         entry.row.folder.as_deref(),
                         entry.position,
+                        &entry.order_key,
                         entry.row.added_at
                     ],
                 )?;
@@ -810,20 +820,20 @@ fn current_page(tx: &Transaction<'_>) -> Result<Option<(String, String)>> {
         .optional()?)
 }
 
-fn rekey_bookmark_url(
-    tx: &Transaction<'_>,
-    id: BookmarkId,
-    url: &Url,
-    title: &str,
-    folder: Option<&str>,
-    position: i64,
-    added_at: i64,
-) -> Result<()> {
-    tx.execute("DELETE FROM bookmarks WHERE id=?1", [id.0])?;
+fn rekey_bookmark_url(tx: &Transaction<'_>, row: &RemovedRow) -> Result<()> {
+    tx.execute("DELETE FROM bookmarks WHERE id=?1", [row.id])?;
     tx.execute(
-        "INSERT INTO bookmarks(id,url,title,folder,position,added_at)
-         VALUES(?1,?2,?3,?4,?5,?6)",
-        params![id.0, url.as_str(), title, folder, position, added_at],
+        "INSERT INTO bookmarks(id,url,title,folder,position,order_key,added_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        params![
+            row.id,
+            row.url.as_str(),
+            &row.title,
+            row.folder.as_deref(),
+            row.position,
+            &row.order_key,
+            row.added_at
+        ],
     )?;
     Ok(())
 }
@@ -832,6 +842,7 @@ struct PlannedRestore<'a> {
     row: &'a RemovedRow,
     reclaim_id: bool,
     position: i64,
+    order_key: String,
 }
 
 fn plan_restore_slots<'a>(
@@ -876,6 +887,7 @@ fn plan_restore_slots<'a>(
     }
 
     let mut live_max_cache: HashMap<Option<String>, i64> = HashMap::new();
+    let mut folder_keys: HashMap<Option<String>, Vec<(i64, String)>> = HashMap::new();
     let mut planned = Vec::with_capacity(staged.len());
     for (row, reclaim_id, claimed) in staged {
         let position = match claimed {
@@ -898,10 +910,43 @@ fn plan_restore_slots<'a>(
                 pos
             }
         };
+        let entries = match folder_keys.get_mut(&row.folder) {
+            Some(entries) => entries,
+            None => {
+                let mut stmt = tx.prepare(
+                    "SELECT position, order_key FROM bookmarks WHERE folder IS ?1 ORDER BY position, id",
+                )?;
+                let loaded = stmt
+                    .query_map(params![row.folder.as_deref()], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                folder_keys.entry(row.folder.clone()).or_insert(loaded)
+            }
+        };
+        let insert_idx = entries.partition_point(|(pos, _)| *pos < position);
+        let left_key = entries[..insert_idx]
+            .iter()
+            .rev()
+            .find_map(|(_, k)| places::is_valid_order_key(k).then_some(k.as_str()));
+        let right_key = entries[insert_idx..]
+            .iter()
+            .find_map(|(_, k)| places::is_valid_order_key(k).then_some(k.as_str()));
+        let order_key = if places::is_valid_order_key(&row.order_key)
+            && left_key.is_none_or(|l| l < row.order_key.as_str())
+            && right_key.is_none_or(|r| row.order_key.as_str() < r)
+        {
+            row.order_key.clone()
+        } else {
+            let bounded_right = right_key.filter(|r| left_key.is_none_or(|l| l < *r));
+            places::order_key(left_key, bounded_right)
+        };
+        entries.insert(insert_idx, (position, order_key.clone()));
         planned.push(PlannedRestore {
             row,
             reclaim_id,
             position,
+            order_key,
         });
     }
     Ok(planned)
@@ -915,6 +960,17 @@ fn next_position(tx: &Transaction<'_>, folder: Option<&str>) -> Result<i64> {
     )?)
 }
 
+fn next_order_key(tx: &Transaction<'_>, folder: Option<&str>) -> Result<String> {
+    let last: Option<String> = tx
+        .query_row(
+            "SELECT MAX(order_key) FROM bookmarks WHERE folder IS ?1 AND order_key <> ''",
+            params![folder],
+            |r| r.get::<_, Option<String>>(0),
+        )?
+        .filter(|k| places::is_valid_order_key(k));
+    Ok(places::order_key(last.as_deref(), None))
+}
+
 fn insert_at_end(
     tx: &Transaction<'_>,
     url: Url,
@@ -923,9 +979,10 @@ fn insert_at_end(
     now: i64,
 ) -> Result<Bookmark> {
     let pos = next_position(tx, folder.as_deref())?;
+    let key = next_order_key(tx, folder.as_deref())?;
     tx.execute(
-        "INSERT INTO bookmarks(url,title,folder,position,added_at) VALUES(?1,?2,?3,?4,?5)",
-        params![url.as_str(), &title, folder.as_deref(), pos, now],
+        "INSERT INTO bookmarks(url,title,folder,position,order_key,added_at) VALUES(?1,?2,?3,?4,?5,?6)",
+        params![url.as_str(), &title, folder.as_deref(), pos, key, now],
     )?;
     let id = BookmarkId(tx.last_insert_rowid());
     Ok(Bookmark {
@@ -991,7 +1048,7 @@ fn load_by_id(conn: &Connection, id: BookmarkId) -> Result<Option<Bookmark>> {
 fn load_full_by_id(tx: &Transaction<'_>, id: BookmarkId) -> Result<Option<RemovedRow>> {
     let row = tx
         .query_row(
-            "SELECT id,url,title,folder,position,added_at FROM bookmarks WHERE id=?1",
+            "SELECT id,url,title,folder,position,order_key,added_at FROM bookmarks WHERE id=?1",
             [id.0],
             |r| {
                 Ok((
@@ -1001,17 +1058,19 @@ fn load_full_by_id(tx: &Transaction<'_>, id: BookmarkId) -> Result<Option<Remove
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
                 ))
             },
         )
         .optional()?;
-    row.map(|(id, url, title, folder, position, added_at)| {
+    row.map(|(id, url, title, folder, position, order_key, added_at)| {
         Ok(RemovedRow {
             id,
             url: Url::parse(&url)?,
             title,
             folder,
             position,
+            order_key,
             added_at,
         })
     })
@@ -1020,7 +1079,7 @@ fn load_full_by_id(tx: &Transaction<'_>, id: BookmarkId) -> Result<Option<Remove
 
 fn load_full_by_folder(tx: &Transaction<'_>, folder: &str) -> Result<Vec<RemovedRow>> {
     let mut stmt = tx.prepare(
-        "SELECT id,url,title,folder,position,added_at FROM bookmarks
+        "SELECT id,url,title,folder,position,order_key,added_at FROM bookmarks
          WHERE folder=?1 ORDER BY position,id",
     )?;
     let rows = stmt.query_map([folder], |r| {
@@ -1031,16 +1090,18 @@ fn load_full_by_folder(tx: &Transaction<'_>, folder: &str) -> Result<Vec<Removed
             r.get(3)?,
             r.get(4)?,
             r.get(5)?,
+            r.get(6)?,
         ))
     })?;
     rows.map(|row| {
-        let (id, url, title, folder, position, added_at) = row?;
+        let (id, url, title, folder, position, order_key, added_at) = row?;
         Ok(RemovedRow {
             id,
             url: Url::parse(&url)?,
             title,
             folder,
             position,
+            order_key,
             added_at,
         })
     })
@@ -1050,7 +1111,7 @@ fn load_full_by_folder(tx: &Transaction<'_>, folder: &str) -> Result<Vec<Removed
 fn load_full_by_url(tx: &Transaction<'_>, url: &str) -> Result<Option<RemovedRow>> {
     let row = tx
         .query_row(
-            "SELECT id,url,title,folder,position,added_at FROM bookmarks WHERE url=?1",
+            "SELECT id,url,title,folder,position,order_key,added_at FROM bookmarks WHERE url=?1",
             [url],
             |r| {
                 Ok((
@@ -1060,17 +1121,19 @@ fn load_full_by_url(tx: &Transaction<'_>, url: &str) -> Result<Option<RemovedRow
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
                 ))
             },
         )
         .optional()?;
-    row.map(|(id, url, title, folder, position, added_at)| {
+    row.map(|(id, url, title, folder, position, order_key, added_at)| {
         Ok(RemovedRow {
             id,
             url: Url::parse(&url)?,
             title,
             folder,
             position,
+            order_key,
             added_at,
         })
     })
@@ -1113,7 +1176,40 @@ fn append(
     folder: Option<&str>,
     now: i64,
 ) -> Result<bool> {
-    Ok(tx.execute("INSERT INTO bookmarks(url,title,folder,position,added_at) SELECT ?1,?2,?3,COALESCE(MAX(position)+1,0),?4 FROM bookmarks WHERE folder IS ?3 ON CONFLICT(url) DO NOTHING", params![url.as_str(),title,folder,now])? > 0)
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM bookmarks WHERE url=?1)",
+        [url.as_str()],
+        |r| r.get(0),
+    )?;
+    if exists {
+        return Ok(false);
+    }
+    let pos = next_position(tx, folder)?;
+    let key = next_order_key(tx, folder)?;
+    Ok(tx.execute(
+        "INSERT INTO bookmarks(url,title,folder,position,order_key,added_at) VALUES(?1,?2,?3,?4,?5,?6)",
+        params![url.as_str(), title, folder, pos, key, now],
+    )? > 0)
+}
+
+fn append_imported_v10(
+    tx: &Transaction<'_>,
+    bookmarks: &[ImportedBookmark],
+    now: i64,
+) -> Result<usize> {
+    let mut ordered: Vec<_> = bookmarks.iter().collect();
+    ordered.sort_by_key(|b| (folder_from_chrome(&b.folder), std::cmp::Reverse(b.visits)));
+    let mut added = 0;
+    for b in ordered {
+        let folder = folder_from_chrome(&b.folder);
+        added += usize::from(
+            tx.execute(
+                "INSERT INTO bookmarks(url,title,folder,position,added_at) SELECT ?1,?2,?3,COALESCE(MAX(position)+1,0),?4 FROM bookmarks WHERE folder IS ?3 ON CONFLICT(url) DO NOTHING",
+                params![b.url.as_str(), &b.title, folder.as_deref(), now],
+            )? > 0,
+        );
+    }
+    Ok(added)
 }
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
@@ -1152,7 +1248,7 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
         }
     }
     drop(stmt);
-    append_imported(tx, &old, now_ms()?)?;
+    append_imported_v10(tx, &old, now_ms()?)?;
     // Only a row that became a bookmark may go: a bookmark that is not a web address has
     // no place in the new table, and its imported row is all that is left of it.
     for raw in &copied {

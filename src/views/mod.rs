@@ -60,7 +60,10 @@ use crate::{
 use view::{Attempt, Committing, Kind, Owner, Path, Screen, Step, View};
 
 pub use crate::address::{CustomSearchTemplate, SearchPreset};
-pub use crate::browser::{BookmarkId, CaptureKind, ThemeMode};
+pub use crate::browser::{
+    Bookmark, BookmarkAction, BookmarkDraft, BookmarkError, BookmarkId, BookmarkSelection,
+    BookmarkSlot, BookmarkUrl, CaptureKind, FolderName, ThemeMode,
+};
 pub use crate::days::Transitions;
 pub use crate::suggest::SuggestionKey;
 pub use discovery::{
@@ -200,6 +203,7 @@ pub enum Input {
     /// Runs a row picked from the omnibox, Start screen, or Bookmarks sheet.
     Pick(OmniboxPick),
     RemoveBookmark(BookmarkId),
+    Bookmark(BookmarkAction),
     KeepSuggestion(SuggestionKeep),
     DeclineSuggestion(SuggestionKey),
     /// An external http(s) link opened from another app.
@@ -880,7 +884,11 @@ impl Views {
             }
             Input::Address { text, scope } => self.address(&text, scope, &mut update)?,
             Input::Pick(pick) => self.pick(pick, &mut update)?,
-            Input::RemoveBookmark(id) => self.remove_bookmark(id, &mut update)?,
+            Input::RemoveBookmark(id) => self.bookmark_action(
+                BookmarkAction::Remove(BookmarkSelection::One(id)),
+                &mut update,
+            )?,
+            Input::Bookmark(action) => self.bookmark_action(action, &mut update)?,
             Input::KeepSuggestion(keep) => self.keep_suggestion(keep, &mut update)?,
             Input::DeclineSuggestion(key) => self.decline_suggestion(key)?,
             Input::Incoming(url) => self.incoming(url, &mut update)?,

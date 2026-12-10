@@ -7,6 +7,7 @@ import android.widget.FrameLayout
 import androidx.annotation.MainThread
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -122,7 +123,11 @@ internal sealed interface PanelData {
 internal class BrowserController(application: Application) {
     private sealed interface Message {
         data class AttachVault(val vault: MobileVault) : Message
-        data class Send(val attachment: Long, val input: BrowserInput) : Message
+        data class Send(
+            val attachment: Long,
+            val input: BrowserInput,
+            val reply: CompletableDeferred<Result<Unit>>? = null,
+        ) : Message
         data class SendGlobal(val input: BrowserInput) : Message
         data class Sync(val request: SyncRequest) : Message
         data object SyncPump : Message
@@ -228,6 +233,7 @@ internal class BrowserController(application: Application) {
                             ) {
                                 scheduleBlocklistRefresh()
                             }
+                            message.reply?.complete(Result.success(Unit))
                         }
                         is Message.SendGlobal -> {
                             val update = withContext(worker) {
@@ -327,6 +333,10 @@ internal class BrowserController(application: Application) {
                     }
                 } catch (error: BrowserException) {
                     if (BuildConfig.DEBUG) Log.d(DRIVER_TAG, "Error ${error.message}")
+                    if (message is Message.Send && message.reply != null) {
+                        message.reply.complete(Result.failure(error))
+                        return@receiveAll
+                    }
                     val shouldSurface = when (message) {
                         is Message.Send -> message.attachment == attachment
                         is Message.ReadMaps -> message.attachment == attachment
@@ -411,6 +421,12 @@ internal class BrowserController(application: Application) {
         mailbox.send(Message.Send(attachment, input))
     }
 
+    suspend fun sendResult(input: BrowserInput): Result<Unit> {
+        val reply = CompletableDeferred<Result<Unit>>()
+        mailbox.send(Message.Send(attachment, input, reply))
+        return reply.await()
+    }
+
     fun sendGlobal(input: BrowserInput) {
         mailbox.send(Message.SendGlobal(input))
     }
@@ -456,6 +472,10 @@ internal class BrowserController(application: Application) {
 
     fun answerPrompt(id: Long, allow: Boolean) {
         host?.answerPrompt(id, allow)
+    }
+
+    fun answerDialog(id: Long, answer: WebDialogAnswer) {
+        host?.answerDialog(id, answer)
     }
 
     fun downloadImage(page: PageId, url: String) {
@@ -520,6 +540,8 @@ internal class BrowserController(application: Application) {
     }
 
     fun pageAtMinimumScale(): Boolean = host?.pageAtMinimumScale() == true
+
+    fun pageAtScrollTop(): Boolean = host?.pageAtScrollTop() == true
 
     fun readMaps(room: MapRoom, tree: TreeId?) {
         mailbox.send(Message.ReadMaps(attachment, room, tree))

@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -47,6 +48,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -99,6 +101,7 @@ import uniffi.canopy_android.Subject
 import uniffi.canopy_android.ThemeMode
 import uniffi.canopy_android.TreeAct
 import uniffi.canopy_android.TreeId
+import uniffi.canopy_android.Undo
 import uniffi.canopy_android.ViewAct
 
 private const val LIBRARY_PAGE_SIZE = 50
@@ -227,9 +230,32 @@ internal fun CanopyScreen(
     var openingPage by remember { mutableStateOf<OpeningPage?>(null) }
     var islandPan by remember { mutableStateOf(0f) }
     var sheet by remember { mutableStateOf<ChromeSheet?>(null) }
+    var bookmarksSheetFeedback by remember { mutableStateOf(BookmarksSheetFeedback()) }
+    var pullProgress by remember { mutableFloatStateOf(0f) }
     val snackbar = remember { SnackbarHostState() }
     val dismiss = { sheet = null }
     val scope = rememberCoroutineScope()
+    fun showUndoSnackbar(undo: Undo) {
+        snackbar.currentSnackbarData?.dismiss()
+        scope.launch {
+            val result = snackbar.showSnackbar(
+                undo.message,
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Long,
+            )
+            when (result) {
+                SnackbarResult.ActionPerformed -> browser.send(BrowserInput.Undo(undo.token))
+                SnackbarResult.Dismissed -> browser.send(BrowserInput.ForgetUndo(undo.token))
+            }
+        }
+    }
+    fun handoffBookmarksSheetFeedback() {
+        val (next, pendingUndo) = bookmarksSheetFeedback.takeForClose()
+        bookmarksSheetFeedback = next
+        if (pendingUndo != null) {
+            showUndoSnackbar(pendingUndo)
+        }
+    }
     val motion = remember(scope) { ZoomMotion(scope) }
     val scene = motion.scene
     val moving = scene != null
@@ -362,6 +388,7 @@ internal fun CanopyScreen(
                 val pinchDisabled = sheet != null ||
                     engine.popup != null ||
                     engine.prompt != null ||
+                    engine.dialog != null ||
                     engine.find != null ||
                     (level == ZoomLevel.Islands && (forestTab != ForestTab.Open || list))
                 val currentGestures = rememberUpdatedState(ZoomGestures(
@@ -407,18 +434,11 @@ internal fun CanopyScreen(
                                 }
                             }
                             is ChromeEffect.Undoable -> {
-                                snackbar.currentSnackbarData?.dismiss()
                                 val undo = effect.undo
-                                launch {
-                                    val result = snackbar.showSnackbar(
-                                        undo.message,
-                                        actionLabel = "Undo",
-                                        duration = SnackbarDuration.Long,
-                                    )
-                                    when (result) {
-                                        SnackbarResult.ActionPerformed -> browser.send(BrowserInput.Undo(undo.token))
-                                        SnackbarResult.Dismissed -> browser.send(BrowserInput.ForgetUndo(undo.token))
-                                    }
+                                if (sheet is ChromeSheet.Bookmarks) {
+                                    bookmarksSheetFeedback = bookmarksSheetFeedback.withUndoable(undo)
+                                } else {
+                                    showUndoSnackbar(undo)
                                 }
                             }
                             is ChromeEffect.Actions -> {
@@ -464,8 +484,12 @@ internal fun CanopyScreen(
                                 }
                             }
                             is ChromeEffect.Notice -> {
-                                snackbar.currentSnackbarData?.dismiss()
-                                launch { snackbar.showSnackbar(effect.message) }
+                                if (sheet is ChromeSheet.Bookmarks) {
+                                    bookmarksSheetFeedback = bookmarksSheetFeedback.withNotice(effect.message)
+                                } else {
+                                    snackbar.currentSnackbarData?.dismiss()
+                                    launch { snackbar.showSnackbar(effect.message) }
+                                }
                             }
                         }
                     }
@@ -488,8 +512,13 @@ internal fun CanopyScreen(
                 )
                 BackHandler(enabled = moving || backAction != BackAction.None) {
                     when (backAction) {
-                        BackAction.DismissSheet -> {
-                            if (sheet == ChromeSheet.Sync) sheet = ChromeSheet.Settings else dismiss()
+                        BackAction.DismissSheet -> when (sheet) {
+                            ChromeSheet.Sync -> sheet = ChromeSheet.Settings
+                            ChromeSheet.Bookmarks -> {
+                                handoffBookmarksSheetFeedback()
+                                dismiss()
+                            }
+                            else -> dismiss()
                         }
                         BackAction.PopupBack -> browser.popupBack()
                         BackAction.ClosePopup -> browser.closePopup()
@@ -555,6 +584,7 @@ internal fun CanopyScreen(
                 val openBookmarks: () -> Unit = {
                     if (!moving) {
                         bookmarksQuery = ""
+                        bookmarksSheetFeedback = BookmarksSheetFeedback()
                         sheet = ChromeSheet.Bookmarks
                     }
                 }
@@ -569,6 +599,43 @@ internal fun CanopyScreen(
                     browser.submitOmnibox(query)
                 }
 
+                val canPullToRefresh = rememberUpdatedState(
+                    level == ZoomLevel.Page &&
+                        !moving &&
+                        openingPage == null &&
+                        showing != null &&
+                        sheet == null &&
+                        engine.popup == null &&
+                        engine.prompt == null &&
+                        engine.dialog == null,
+                )
+                val onPullRefresh = rememberUpdatedState {
+                    val current = showing ?: return@rememberUpdatedState
+                    val failed = current.status as? Status.Failed
+                    if (failed != null) {
+                        browser.send(BrowserInput.Retry(current.view, failed.failure.url))
+                    } else {
+                        browser.send(BrowserInput.ViewAct(current.view, ViewAct.Reload))
+                    }
+                }
+                DisposableEffect(pages) {
+                    val pullLayout = pages as? PullToRefreshFrameLayout
+                    if (pullLayout != null) {
+                        pullLayout.pullEnabled = { canPullToRefresh.value }
+                        pullLayout.canPull = browser::pageAtScrollTop
+                        pullLayout.onPullProgress = { pullProgress = it }
+                        pullLayout.onRefresh = { onPullRefresh.value() }
+                    }
+                    onDispose {
+                        if (pullLayout != null) {
+                            pullLayout.pullEnabled = { false }
+                            pullLayout.canPull = { false }
+                            pullLayout.onPullProgress = {}
+                            pullLayout.onRefresh = {}
+                        }
+                    }
+                }
+
                 Column(Modifier.fillMaxSize()) {
                     Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                         AndroidView(
@@ -579,6 +646,26 @@ internal fun CanopyScreen(
                                 it.visibility = if (showPage) View.VISIBLE else View.INVISIBLE
                             },
                         )
+                        if (pullProgress > 0.02f && level == ZoomLevel.Page && !moving) {
+                            Surface(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = (12f + pullProgress.coerceAtMost(1.2f) * 32f).dp)
+                                    .size(40.dp),
+                                shape = CircleShape,
+                                shadowElevation = 4.dp,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(
+                                        progress = { pullProgress.coerceIn(0f, 1f) },
+                                        modifier = Modifier.size(22.dp),
+                                        strokeWidth = 2.5.dp,
+                                        color = CanopyGreen,
+                                    )
+                                }
+                            }
+                        }
                         val forest = scene?.islands ?: islands
                         if (scene != null || level == ZoomLevel.Islands) {
                             when {
@@ -782,6 +869,7 @@ internal fun CanopyScreen(
                                         forestTab = ForestTab.History
                                         level = ZoomLevel.Islands
                                     },
+                                    onOpenBookmarks = openBookmarks,
                                     onOpenSettings = { sheet = ChromeSheet.Settings },
                                 )
                             }
@@ -880,10 +968,34 @@ internal fun CanopyScreen(
                         bookmarks = (panel as? PanelData.Bookmarks)?.list,
                         query = bookmarksQuery,
                         pictures = browser.pictures,
+                        activeUndo = bookmarksSheetFeedback.undo,
+                        notice = bookmarksSheetFeedback.notice,
                         onQueryChange = { bookmarksQuery = it },
-                        dismiss = dismiss,
-                        onOpen = pickOmnibox,
-                        onRemove = { browser.send(BrowserInput.RemoveBookmark(it)) },
+                        dismiss = {
+                            handoffBookmarksSheetFeedback()
+                            dismiss()
+                        },
+                        onOpen = { pick ->
+                            handoffBookmarksSheetFeedback()
+                            pickOmnibox(pick)
+                        },
+                        onBookmarkAction = { action ->
+                            val prior = bookmarksSheetFeedback
+                            val result = browser.sendResult(BrowserInput.Bookmark(action))
+                            bookmarksSheetFeedback = bookmarksSheetFeedback.afterMutation(prior, result)
+                            result
+                        },
+                        onUndo = { token ->
+                            bookmarksSheetFeedback = bookmarksSheetFeedback.copy(undo = null)
+                            browser.send(BrowserInput.Undo(token))
+                        },
+                        onDismissUndo = { token ->
+                            bookmarksSheetFeedback = bookmarksSheetFeedback.copy(undo = null)
+                            browser.send(BrowserInput.ForgetUndo(token))
+                        },
+                        onDismissNotice = {
+                            bookmarksSheetFeedback = bookmarksSheetFeedback.copy(notice = null)
+                        },
                     )
                     ChromeSheet.Passwords -> PasswordsSheet(
                         passwords = browser.passwords,
@@ -1106,6 +1218,12 @@ internal fun CanopyScreen(
                     SitePermissionDialog(
                         prompt = activePrompt,
                         onAnswer = { allow -> browser.answerPrompt(activePrompt.id, allow) },
+                    )
+                }
+                engine.dialog?.let { activeDialog ->
+                    WebDialogModal(
+                        dialog = activeDialog,
+                        onAnswer = { answer -> browser.answerDialog(activeDialog.id, answer) },
                     )
                 }
             }

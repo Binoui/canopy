@@ -10,8 +10,8 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    Assertion, Born, DeviceId, Entity, Field, LibraryValue, ParentValue, Rule, Stamp, TreeLife,
-    Value,
+    Assertion, Born, CaptureValue, DeviceId, Entity, Field, LibraryValue, ParentValue, Rule, Stamp,
+    TreeLife, Value,
 };
 use crate::browser::VisitId;
 
@@ -127,6 +127,14 @@ pub(crate) fn merge_row(current: Option<&Row>, incoming: &Assertion) -> Option<R
             let order = match (&incoming.value, &row.value) {
                 (Value::Stamp(a), Value::Stamp(b)) => a.cmp(b),
                 (Value::Flag(a), Value::Flag(b)) => a.cmp(b),
+                (
+                    Value::Capture(CaptureValue::Pruned { .. }),
+                    Value::Capture(CaptureValue::Live(_)),
+                ) => Ordering::Greater,
+                (
+                    Value::Capture(CaptureValue::Live(_)),
+                    Value::Capture(CaptureValue::Pruned { .. }),
+                ) => Ordering::Less,
                 (a, b) if a == b => Ordering::Equal,
                 (a, b) => a.encode().cmp(&b.encode()),
             };

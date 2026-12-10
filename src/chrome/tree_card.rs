@@ -54,13 +54,13 @@ impl Act {
     }
     pub fn label(self, place: Place) -> &'static str {
         match (self, place) {
-            (Self::Pin, _) => "Pin tab",
-            (Self::Unpin, _) => "Unpin tab",
+            (Self::Pin, _) => "Pin tree",
+            (Self::Unpin, _) => "Unpin tree",
             (Self::Save, _) => "Save for later",
-            (Self::Mute, _) => "Mute tab",
-            (Self::Unmute, _) => "Unmute tab",
+            (Self::Mute, _) => "Mute tree",
+            (Self::Unmute, _) => "Unmute tree",
             (Self::Rename, _) => "Rename",
-            (Self::Settle, _) => "Settle tree",
+            (Self::Settle, _) => "Put away tree",
             (Self::Open, Place::History { .. }) => "Reopen",
             (Self::Open, _) => "Open",
             (Self::Delete, Place::History { .. }) => "Delete",
@@ -230,20 +230,20 @@ mod tests {
             (
                 Place::Tab { pinned: false },
                 vec![
-                    "Pin tab",
+                    "Pin tree",
                     "Save for later",
                     "Rename",
-                    "Settle tree",
+                    "Put away tree",
                     "Delete tree",
                 ],
             ),
             (
                 Place::Tab { pinned: true },
                 vec![
-                    "Unpin tab",
+                    "Unpin tree",
                     "Save for later",
                     "Rename",
-                    "Settle tree",
+                    "Put away tree",
                     "Delete tree",
                 ],
             ),
@@ -252,7 +252,7 @@ mod tests {
                     saved_at: 1,
                     open_on: None,
                 },
-                vec!["Open", "Rename", "Settle tree", "Delete tree"],
+                vec!["Open", "Rename", "Put away tree", "Delete tree"],
             ),
             (
                 Place::History { settled_at: 1 },
@@ -298,7 +298,7 @@ mod tests {
                     .iter()
                     .map(|row| row["label"].as_str().unwrap())
                     .collect();
-                assert!(labels.contains(&"Mute tab"));
+                assert!(labels.contains(&"Mute tree"));
                 let muted = tab_menu(&tree, true);
                 let muted_labels: Vec<_> = muted
                     .as_array()
@@ -306,7 +306,7 @@ mod tests {
                     .iter()
                     .map(|row| row["label"].as_str().unwrap())
                     .collect();
-                assert!(muted_labels.contains(&"Unmute tab"));
+                assert!(muted_labels.contains(&"Unmute tree"));
                 assert_eq!(
                     intent(&tree, Act::Mute),
                     Some(ChromeIntent::SetTreeMuted {

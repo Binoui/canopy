@@ -61,8 +61,8 @@ Ctrl+L                 Same, starting from the current address
 Ctrl+E                 Forest view
 Ctrl+Shift+E           Show the tree
 Ctrl+T                 New tree
-Ctrl+W                 Settle the tree, or close the open overlay
-Ctrl+Shift+T           Undo putting away pages or settling a tree
+Ctrl+W                 Put away the tree, or close the open overlay
+Ctrl+Shift+T           Undo put away
 Ctrl+1…9               Switch to a tree
 Ctrl+Shift+Tab         Switch to the previously shown open tree
 Ctrl+Tab               Next waiting page, else the last read one; hold Ctrl to pick

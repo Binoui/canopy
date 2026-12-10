@@ -806,10 +806,7 @@ impl HtmlChrome {
         {
             if let Some(frame) = inner.frame.borrow().as_ref() {
                 inner.call("strip", &[view::strip(frame, layout)]);
-                inner.call(
-                    "session",
-                    &[session::Session::of(frame).value(&frame.forest, layout.window().width)],
-                );
+                inner.call("session", &[session::value(frame, layout.window().width)]);
             }
         }
     }
@@ -2285,11 +2282,6 @@ const CHROME_ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("assets/session.js"),
     ),
     (
-        "/session.css",
-        "text/css",
-        include_bytes!("assets/session.css"),
-    ),
-    (
         "/page-names.js",
         "text/javascript",
         include_bytes!("assets/page-names.js"),
@@ -2358,6 +2350,17 @@ fn serve(
                     strip::stylesheet(),
                     pins::stylesheet(),
                     include_str!("assets/strip.css"),
+                )
+                .into_bytes(),
+            ),
+        ),
+        "/session.css" => respond(
+            "text/css",
+            Cow::Owned(
+                format!(
+                    "{}{}",
+                    session::stylesheet(),
+                    include_str!("assets/session.css"),
                 )
                 .into_bytes(),
             ),

@@ -416,6 +416,11 @@ impl ForestProjection {
         self.nodes.get(&id).map(|node| node.pending_below)
     }
 
+    pub fn tree_waiting(&self, tree: TreeId) -> usize {
+        let root = tree.root();
+        self.pending_descendant_count(root).unwrap_or(0) + usize::from(self.is_waiting(root))
+    }
+
     pub fn dot_descendant_count(&self, id: VisitId) -> Option<usize> {
         self.nodes.get(&id).map(|node| node.dots_below)
     }

@@ -874,3 +874,141 @@ fn start_screen_shelf_bookmarks_undo_and_frozen_suggestions() {
     assert!(stale_bm.engine.is_empty());
     assert!(stale_bm.chrome.is_empty());
 }
+
+#[test]
+fn bookmark_actions_cover_crud_folders_reorder_and_undo() {
+    use crate::views::{
+        Bookmark, BookmarkAction, BookmarkDraft, BookmarkSelection, BookmarkSlot, BookmarkUrl,
+        FolderName,
+    };
+
+    let mut phone = Phone::new();
+
+    let draft = |url: &str, title: &str, folder: Option<&str>| {
+        BookmarkDraft::new(
+            BookmarkUrl::parse(url).unwrap(),
+            title,
+            folder.and_then(FolderName::parse),
+        )
+    };
+
+    let added = phone.send(Input::Bookmark(BookmarkAction::Add(draft(
+        "https://alpha.example.org/",
+        "Alpha",
+        Some("Work"),
+    ))));
+    assert!(added
+        .chrome
+        .iter()
+        .any(|e| matches!(e, ChromeEffect::Notice(m) if m == "Bookmark added")));
+
+    let dup = phone.views.send(Input::Bookmark(BookmarkAction::Add(draft(
+        "https://alpha.example.org/",
+        "Alpha Duplicate",
+        None,
+    ))));
+    assert!(matches!(dup, Err(crate::views::Error::Input(_))));
+
+    phone.send(Input::Bookmark(BookmarkAction::Add(draft(
+        "https://beta.example.org/",
+        "Beta",
+        Some("Work"),
+    ))));
+    phone.send(Input::Bookmark(BookmarkAction::Add(draft(
+        "https://gamma.example.org/",
+        "Gamma",
+        None,
+    ))));
+
+    let list = phone.views.bookmarks("").unwrap();
+    assert_eq!(list.total, 3);
+    assert_eq!(list.folders, vec!["Work".to_owned()]);
+    assert_eq!(list.sections.len(), 2);
+    assert_eq!(list.sections[0].folder, None);
+    assert_eq!(list.sections[1].folder.as_deref(), Some("Work"));
+    assert_eq!(list.sections[1].rows[0].title, "Alpha");
+    assert_eq!(list.sections[1].rows[1].title, "Beta");
+
+    let alpha_id = list.sections[1].rows[0].id;
+    let beta_id = list.sections[1].rows[1].id;
+    let gamma_id = list.sections[0].rows[0].id;
+
+    let stale_expected = Bookmark {
+        id: alpha_id,
+        url: url::Url::parse("https://alpha.example.org/").unwrap(),
+        title: "Wrong Title".into(),
+        folder: Some("Work".into()),
+    };
+    let conflict = phone.views.send(Input::Bookmark(BookmarkAction::Update {
+        id: alpha_id,
+        expected: Some(stale_expected),
+        draft: draft("https://alpha.example.org/", "Alpha 2", Some("Work")),
+    }));
+    assert!(matches!(conflict, Err(crate::views::Error::Input(_))));
+
+    let expected = Bookmark {
+        id: alpha_id,
+        url: url::Url::parse("https://alpha.example.org/").unwrap(),
+        title: "Alpha".into(),
+        folder: Some("Work".into()),
+    };
+    let updated = phone.send(Input::Bookmark(BookmarkAction::Update {
+        id: alpha_id,
+        expected: Some(expected),
+        draft: draft("https://alpha.example.org/docs", "Alpha Docs", Some("Work")),
+    }));
+    assert!(updated
+        .chrome
+        .iter()
+        .any(|e| matches!(e, ChromeEffect::Notice(m) if m == "Bookmark updated")));
+
+    phone.send(Input::Bookmark(BookmarkAction::Place {
+        what: BookmarkSelection::One(beta_id),
+        to: BookmarkSlot::Before(alpha_id),
+    }));
+    let reordered = phone.views.bookmarks("").unwrap();
+    assert_eq!(reordered.sections[1].rows[0].id, beta_id);
+    assert_eq!(reordered.sections[1].rows[1].id, alpha_id);
+
+    let moved = phone.send(Input::Bookmark(BookmarkAction::Place {
+        what: BookmarkSelection::One(gamma_id),
+        to: BookmarkSlot::End(FolderName::parse("Work")),
+    }));
+    assert!(moved
+        .chrome
+        .iter()
+        .any(|e| matches!(e, ChromeEffect::Notice(m) if m.contains("Work"))));
+
+    let renamed = phone.send(Input::Bookmark(BookmarkAction::Place {
+        what: BookmarkSelection::Folder(FolderName::from_existing("Work").unwrap()),
+        to: BookmarkSlot::End(FolderName::parse("Projects")),
+    }));
+    assert!(renamed
+        .chrome
+        .iter()
+        .any(|e| matches!(e, ChromeEffect::Notice(m) if m == "Renamed Work to Projects")));
+    let after_rename = phone.views.bookmarks("").unwrap();
+    assert_eq!(after_rename.folders, vec!["Projects".to_owned()]);
+    assert_eq!(after_rename.sections.len(), 1);
+    assert_eq!(after_rename.sections[0].folder.as_deref(), Some("Projects"));
+    assert_eq!(after_rename.sections[0].rows.len(), 3);
+
+    let removed_folder = phone.send(Input::Bookmark(BookmarkAction::Remove(
+        BookmarkSelection::Folder(FolderName::from_existing("Projects").unwrap()),
+    )));
+    let undo = undo_token(&removed_folder);
+    assert_eq!(phone.views.bookmarks("").unwrap().total, 0);
+
+    phone.send(Input::Undo(undo));
+    let restored = phone.views.bookmarks("").unwrap();
+    assert_eq!(restored.total, 3);
+    assert_eq!(restored.folders, vec!["Projects".to_owned()]);
+    assert_eq!(
+        restored.sections[0]
+            .rows
+            .iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>(),
+        vec![beta_id, alpha_id, gamma_id]
+    );
+}

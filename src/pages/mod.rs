@@ -380,6 +380,7 @@ enum RestoreSettled {
         batch: BranchBatch,
         return_to: Option<VisitId>,
     },
+    Page(crate::browser::ArchiveReceipt),
 }
 
 impl RestoreSettled {
@@ -3160,12 +3161,18 @@ impl Pages {
         {
             self.checkpoint.borrow_mut().take();
         }
-        if self.settle_undo.borrow().as_ref().is_some_and(|u| {
-            matches!(
-                &u.action,
-                RestoreSettled::Tree { tree, reopen } if holds(tree.root()) || holds(*reopen)
-            )
-        }) {
+        if self
+            .settle_undo
+            .borrow()
+            .as_ref()
+            .is_some_and(|u| match &u.action {
+                RestoreSettled::Tree { tree, reopen } => holds(tree.root()) || holds(*reopen),
+                RestoreSettled::Page(receipt) => {
+                    holds(receipt.page()) || holds(receipt.tree().root())
+                }
+                RestoreSettled::Branches { .. } => false,
+            })
+        {
             self.settle_undo.borrow_mut().take();
         }
         if self
@@ -3209,14 +3216,16 @@ impl Pages {
                 return Ok(());
             };
             let copies = self.browser.borrow_mut().undo_delete(id, record)?;
-            if let Some(SettleUndo {
-                action: RestoreSettled::Branches { batch, return_to },
-                ..
-            }) = self.settle_undo.borrow_mut().as_mut()
-            {
-                batch.remap(&copies);
-                if let Some(copy) = return_to.and_then(|v| copies.get(&v)) {
-                    *return_to = Some(*copy);
+            if let Some(SettleUndo { action, .. }) = self.settle_undo.borrow_mut().as_mut() {
+                match action {
+                    RestoreSettled::Branches { batch, return_to } => {
+                        batch.remap(&copies);
+                        if let Some(copy) = return_to.and_then(|v| copies.get(&v)) {
+                            *return_to = Some(*copy);
+                        }
+                    }
+                    RestoreSettled::Page(receipt) => receipt.remap(&copies),
+                    RestoreSettled::Tree { .. } => {}
                 }
             }
         }
@@ -3382,6 +3391,12 @@ impl Pages {
                         *return_to
                     }
                 }
+                RestoreSettled::Page(receipt) => {
+                    match self.browser.borrow_mut().undo_archive(receipt)? {
+                        Landing::Restore(page) => Some(page),
+                        _ => None,
+                    }
+                }
             }
         };
         self.settle_undo.borrow_mut().take();
@@ -3413,6 +3428,24 @@ impl Pages {
                     self.cancel_candidate();
                 }
                 let forest = self.read(|b| b.forest(ForestScope::All))?;
+                if let Some(receipt) = outcome.receipt {
+                    let title = if receipt.tree_put_away() {
+                        forest
+                            .tree(receipt.tree())
+                            .map(|t| t.title.as_str())
+                            .or_else(|| forest.visit(receipt.page()).map(|v| v.label()))
+                            .unwrap_or_default()
+                    } else {
+                        forest
+                            .visit(receipt.page())
+                            .map(|v| v.label())
+                            .unwrap_or_default()
+                    };
+                    self.offer_settle_undo(
+                        RestoreSettled::Page(receipt),
+                        format!("Put away ‘{title}’"),
+                    );
+                }
                 if forest
                     .tree(target.tree)
                     .is_some_and(|tree| !tree.place.is_tab())
@@ -3620,10 +3653,12 @@ impl Pages {
                 .current()
                 .filter(|id| contains(*id))
                 .unwrap_or_else(|| summary.map_or(tree.root(), |t| t.last_visit));
-            self.offer_settle_undo(
-                RestoreSettled::Tree { tree, reopen },
-                format!("Settled ‘{name}’ · {waiting} waiting kept"),
-            );
+            let message = if waiting > 0 {
+                format!("Put away ‘{name}’ · {waiting} waiting kept")
+            } else {
+                format!("Put away ‘{name}’")
+            };
+            self.offer_settle_undo(RestoreSettled::Tree { tree, reopen }, message);
         }
         self.receive(PageEvent::Changed);
         self.land(landing)
