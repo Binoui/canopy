@@ -1,0 +1,41 @@
+{
+  "format": "projections.bookmarks",
+  "version": 0,
+  "bookmarks": [
+    {
+      "id": "android-uniffi-bridge-pr-169",
+      "title": "#169 feat(android): add reading memory capture, FTS5 omnibox hits, and Saved text reader",
+      "projectionId": "android-uniffi-bridge",
+      "before": "fd611ec5ef26308dd70c0e229d3b86046512e99e",
+      "after": "fdd1e29af0326ac7c661882537162796ce8d1418"
+    },
+    {
+      "id": "android-uniffi-bridge-pr-168",
+      "title": "#168 feat(android): add ad and tracker blocking with shared core",
+      "projectionId": "android-uniffi-bridge",
+      "before": "ecc98729ed46b1f06d9ede1ece7ce92ce0cb51e2",
+      "after": "fd611ec5ef26308dd70c0e229d3b86046512e99e"
+    },
+    {
+      "id": "forest-schema-v18-to-v19",
+      "title": "Forest schema v18 -> v19 (sync_state, tree_state life/shelf/holder, visit_events uid)",
+      "projectionId": "forest-schema",
+      "before": "7e616451191b972ee866b1c2e415bacfde6995e6",
+      "after": "9edc5e62a703c1745aca7d1549ccfb6931f93ac8"
+    },
+    {
+      "id": "canopy-architecture-pr-168",
+      "title": "#168 Shared blocking subsystem and Android bridge wiring",
+      "projectionId": "canopy-architecture",
+      "before": "ecc98729ed46b1f06d9ede1ece7ce92ce0cb51e2",
+      "after": "fd611ec5ef26308dd70c0e229d3b86046512e99e"
+    },
+    {
+      "id": "cargo-dependencies-pr-164",
+      "title": "#164 feat(android): add MobileVault UniFFI core, Keystore wrapper, and WebView login bridge",
+      "projectionId": "cargo-dependencies",
+      "before": "87e263980532de8f9e804b6d67dfcd844def5905",
+      "after": "6f689bbf81b4a67f087e180937246a6af100b7c0"
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "id": "android-uniffi-bridge",
+  "title": "Android UniFFI bridge",
+  "extractor": {
+    "sources": [
+      ".github/projections/android-uniffi-bridge/extract.py"
+    ],
+    "access": "files",
+    "command": [
+      "python3",
+      ".github/projections/android-uniffi-bridge/extract.py"
+    ]
+  },
+  "execution": {
+    "determinism": "pure",
+    "scope": [
+      "android/core/src"
+    ]
+  },
+  "relevance": [
+    "android/core/src/**/*.rs"
+  ],
+  "renderer": {
+    "sources": [
+      ".github/projections/android-uniffi-bridge/renderer/src",
+      ".github/projections/android-uniffi-bridge/renderer/package.json",
+      ".github/projections/android-uniffi-bridge/renderer/vite.config.ts"
+    ],
+    "bundle": ".github/projections/android-uniffi-bridge/renderer/dist"
+  }
+}
