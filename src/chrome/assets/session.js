@@ -78,7 +78,7 @@ const CanopySession = (() => {
       const pinLabel = pinned ? 'Unpin page' : 'Pin page';
       return '<span class="row-actions">'
         + `<button class="row-action" type="button" data-session-pin="${page.id}" data-tree="${treeId}" data-pinned="${pinned}" title="${pinLabel}" aria-label="${esc(`${pinLabel}: ${page.title}`)}">${pinSvg(pinned)}</button>`
-        + `<button class="row-action" type="button" data-session-archive="${page.id}" data-tree="${treeId}" title="Archive to Tree" aria-label="${esc(`Archive ${page.title}`)}">${icon('close')}</button>`
+        + `<button class="row-action" type="button" data-session-archive="${page.id}" data-tree="${treeId}" title="Put away · stays in Whole tree" aria-label="${esc(`Put away ${page.title}`)}">${icon('close')}</button>`
         + '</span>';
     }
 
@@ -336,13 +336,22 @@ const CanopySession = (() => {
     scroll.addEventListener('click', (event) => handleSessionClick(event, true));
     topRow.addEventListener('click', (event) => handleSessionClick(event, false));
 
-    // Middle-click settles a tree header or archives a page chip or row
+    function handleAuxMouseDown(event) {
+      if (event.button !== 1) return;
+      if (event.target.closest('[data-session-tree], [data-session-page]')) {
+        event.preventDefault();
+      }
+    }
+
     function handleAuxClick(event) {
       if (event.button !== 1) return;
       const treeBtn = event.target.closest('[data-session-tree]');
       if (treeBtn) {
         event.preventDefault();
-        treeAct(treeBtn.dataset.sessionTree, 'settle');
+        return;
+      }
+      if (event.target.closest('.row-action')) {
+        event.preventDefault();
         return;
       }
       const pageEl = event.target.closest('[data-session-page]');
@@ -351,6 +360,8 @@ const CanopySession = (() => {
       if (!isOpenTree(pageEl)) return;
       intent('session-archive', { tree: pageEl.dataset.tree, page: pageEl.dataset.sessionPage });
     }
+    scroll.addEventListener('mousedown', handleAuxMouseDown);
+    topRow.addEventListener('mousedown', handleAuxMouseDown);
     scroll.addEventListener('auxclick', handleAuxClick);
     topRow.addEventListener('auxclick', handleAuxClick);
 

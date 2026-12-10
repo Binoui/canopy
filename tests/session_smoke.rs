@@ -179,6 +179,92 @@ fn main() -> Result<()> {
     })?;
     println!("PASS Left search pill keeps address text visible at 640px.");
 
+    ui.window.resize(1200, 800);
+    wait("Left docked sidebar open at 1200px", || {
+        visible(
+            &ui,
+            &format!("#session-sidebar[data-placement='docked'] [data-session-page='{a_child}']"),
+        )
+    })?;
+
+    let card_sel = format!("#session-sidebar [data-session-page='{a_child}']");
+    let put_away_sel = format!("#session-sidebar [data-session-archive='{a_child}']");
+    assert_eq!(
+        chrome(
+            &ui,
+            &format!("document.querySelector({put_away_sel:?})?.title ?? ''")
+        )?,
+        json!("Put away · stays in Whole tree")
+    );
+    hover_chrome(&ui, &card_sel)?;
+    wait("Put away button interactive on hovered pinned card", || {
+        chrome(
+            &ui,
+            &format!(
+                "(() => {{ const el = document.querySelector({put_away_sel:?}); return !!el && getComputedStyle(el).pointerEvents !== 'none'; }})()"
+            ),
+        )
+        .is_ok_and(|v| v == true)
+    })?;
+    click_chrome(&ui, &put_away_sel)?;
+    wait("Put away toast with Undo appears", || {
+        toast_text(&ui).is_some_and(|t| t.contains("Put away ‘Page alpha-child’"))
+            && visible(&ui, "#toast button")
+            && !visible(&ui, &card_sel)
+    })?;
+    click_chrome(&ui, "#toast button")?;
+    wait("Undo restores put-away pinned card to its slot", || {
+        visible(
+            &ui,
+            &format!(
+                "#session-sidebar .pinned-grid [data-session-page='{a_child}'][data-pinned='true']"
+            ),
+        )
+    })?;
+    println!("PASS putting away a pinned page offers Undo and restores it to its slot.");
+
+    let tree_b_header = format!("#session-sidebar [data-session-tree='{tree_b_id}']");
+    hover_chrome(&ui, &tree_b_header)?;
+    xdo(&["click", "2"])?;
+    pump(250);
+    assert!(
+        visible(&ui, &tree_b_header),
+        "Middle-clicking a Left sidebar tree header must not put the tree away"
+    );
+    assert!(
+        !visible(&ui, "#toast"),
+        "Middle-clicking a Left sidebar tree header must not show a settle toast"
+    );
+    println!("PASS middle-clicking a Left sidebar tree header does not put the tree away.");
+
+    hover_chrome(&ui, &tree_b_header)?;
+    xdo(&["click", "3"])?;
+    wait("Tree context menu shows header and unified labels", || {
+        visible(&ui, "#popover .node-menu-title")
+            && visible(&ui, "#popover [data-tab-action='settle']")
+    })?;
+    assert!(
+        text(&ui, "#popover .node-menu-title").contains("Page beta"),
+        "Tree menu header must show the tree's full title"
+    );
+    assert_eq!(
+        chrome(
+            &ui,
+            "[...document.querySelectorAll('#popover [data-tab-action]')].map((el) => el.textContent).join('\\n')"
+        )?,
+        json!("Pin tree\nSave for later\nRename\nMute tree\nPut away tree\nDelete tree")
+    );
+    key("Escape")?;
+    wait("Tree context menu closed", || !visible(&ui, "#popover"))?;
+
+    page_menu(&ui, &card_sel)?;
+    assert!(
+        text(&ui, "#popover .node-menu-title").contains("Page alpha-child"),
+        "Node context menu header must show the full page label"
+    );
+    key("Escape")?;
+    println!("PASS tree and node context menus show full headers and unified removal labels.");
+
     ui.window.close();
     Ok(())
 }

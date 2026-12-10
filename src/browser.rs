@@ -25,8 +25,8 @@ pub use moves::{MoveOutcome, MoveSet, MoveTo, TabPlacement};
 pub use page_scale::PageScale;
 pub use settle::{tidy_page_count, BranchBatch, DormantBatch, PutAway, TidyScope};
 pub use standing::{
-    ArchiveLanding, LeftFacts, LinkPlan, PageInTree, Relation, Seat, SeatMark, SeatWrite,
-    SelectFacts, SessionOutcome, SessionVerb, Sound, Standing, Step,
+    ArchiveLanding, ArchiveReceipt, LeftFacts, LinkPlan, PageInTree, Relation, Seat, SeatMark,
+    SeatWrite, SelectFacts, SessionOutcome, SessionVerb, Sound, Standing, Step,
 };
 use std::{
     collections::HashSet,
@@ -792,6 +792,7 @@ impl Browser {
             return Ok(SessionOutcome {
                 changed: false,
                 landing: Landing::Unchanged,
+                receipt: None,
             });
         };
         if forest.tree_of(target.page) != Some(target.tree)
@@ -802,6 +803,7 @@ impl Browser {
             return Ok(SessionOutcome {
                 changed: false,
                 landing: Landing::Unchanged,
+                receipt: None,
             });
         }
         let now = now_ms()?;
@@ -819,6 +821,7 @@ impl Browser {
                     SessionOutcome {
                         changed: false,
                         landing: Landing::Unchanged,
+                        receipt: None,
                     }
                 } else {
                     let unsettled = tx.execute(
@@ -841,6 +844,7 @@ impl Browser {
                     SessionOutcome {
                         changed: unsettled + undismissed + seated > 0,
                         landing: Landing::Unchanged,
+                        receipt: None,
                     }
                 }
             }
@@ -855,9 +859,12 @@ impl Browser {
                 SessionOutcome {
                     changed: changed > 0,
                     landing: Landing::Unchanged,
+                    receipt: None,
                 }
             }
             SessionVerb::Archive(_) => {
+                let prior_seat = visit.seat;
+                let prior_last_visit = forest.tree(target.tree).map(|tree| tree.last_visit);
                 let cleared = tx.execute(
                     "UPDATE visits SET seat=NULL, seat_at=NULL
                      WHERE id=?1 AND seat IS NOT NULL",
@@ -868,12 +875,14 @@ impl Browser {
                      WHERE id=?1 AND opened_at IS NULL AND dismissed_at IS NULL",
                     params![target.page.to_string(), now],
                 )?;
+                let cleared_seat = (cleared > 0).then_some(prior_seat).flatten();
+                let dismissed_at = (dismissed > 0).then_some(now);
                 let is_current = forest.current() == Some(target.page);
-                let is_last_visit = forest
-                    .tree(target.tree)
-                    .is_some_and(|tree| tree.last_visit == target.page);
+                let is_last_visit = prior_last_visit == Some(target.page);
                 let mut landing = Landing::Unchanged;
                 let mut touched_tree = false;
+                let mut last_visit = None;
+                let mut tree_put_away = None;
                 if is_current {
                     let after = forest_on(&tx)?;
                     let showings = history::showings_on(&tx)?;
@@ -888,11 +897,15 @@ impl Browser {
                                     "UPDATE tree_state SET last_visit_id=?2 WHERE root_id=?1",
                                     params![target.tree.root().to_string(), next.to_string()],
                                 )?;
+                                if let Some(before) = prior_last_visit {
+                                    last_visit = Some((before, next));
+                                }
                             }
                             landing = Landing::Restore(next);
                             touched_tree = true;
                         }
                         ArchiveLanding::PutTreeAway(tree) => {
+                            tree_put_away = places::capture_tab(&tx, tree)?;
                             places::place_in(&tx, tree, Move::History, now)?;
                             landing = places::land(&tx)?;
                             touched_tree = true;
@@ -908,17 +921,92 @@ impl Browser {
                             "UPDATE tree_state SET last_visit_id=?2 WHERE root_id=?1",
                             params![target.tree.root().to_string(), survivor.to_string()],
                         )?;
+                        if let Some(before) = prior_last_visit {
+                            last_visit = Some((before, survivor));
+                        }
                         touched_tree = true;
                     }
                 }
+                let changed = cleared + dismissed > 0 || touched_tree;
+                let receipt = changed.then_some(ArchiveReceipt {
+                    target,
+                    cleared_seat,
+                    dismissed_at,
+                    last_visit,
+                    tree_put_away,
+                    was_current: is_current,
+                });
                 SessionOutcome {
-                    changed: cleared + dismissed > 0 || touched_tree,
+                    changed,
                     landing,
+                    receipt,
                 }
             }
         };
         tx.commit()?;
         Ok(outcome)
+    }
+
+    pub fn undo_archive(&mut self, receipt: &ArchiveReceipt) -> Result<Landing> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let forest = forest_on(&tx)?;
+        if forest.tree_of(receipt.target.page) != Some(receipt.target.tree)
+            || forest.is_settled(receipt.target.page)
+        {
+            return Ok(Landing::Unchanged);
+        }
+        let mut restored_any = false;
+        if let Some(returned) = receipt.tree_put_away {
+            if places::restore_tab(&tx, receipt.target.tree, returned)? {
+                restored_any = true;
+            }
+        }
+        if let Some(mark) = receipt.cleared_seat {
+            let updated = tx.execute(
+                "UPDATE visits SET seat=?2, seat_at=?3
+                 WHERE id=?1 AND seat IS NULL
+                   AND COALESCE((SELECT mine FROM sync_ledger WHERE entity='p:'||?1 AND field='seat'), 1) = 1",
+                params![receipt.target.page.to_string(), mark.seat.as_str(), mark.since],
+            )?;
+            if updated > 0 {
+                restored_any = true;
+            }
+        }
+        if let Some(at) = receipt.dismissed_at {
+            let updated = tx.execute(
+                "UPDATE visits SET dismissed_at=NULL
+                 WHERE id=?1 AND dismissed_at=?2
+                   AND COALESCE((SELECT mine FROM sync_ledger WHERE entity='p:'||?1 AND field='dismissed'), 1) = 1",
+                params![receipt.target.page.to_string(), at],
+            )?;
+            if updated > 0 {
+                restored_any = true;
+            }
+        }
+        if let Some((before, written)) = receipt.last_visit {
+            if forest.tree_of(before) == Some(receipt.target.tree) {
+                let updated = tx.execute(
+                    "UPDATE tree_state SET last_visit_id=?1
+                     WHERE root_id=?2 AND last_visit_id=?3",
+                    params![
+                        before.to_string(),
+                        receipt.target.tree.root().to_string(),
+                        written.to_string(),
+                    ],
+                )?;
+                if updated > 0 {
+                    restored_any = true;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(if receipt.was_current && restored_any {
+            Landing::Restore(receipt.target.page)
+        } else {
+            Landing::Unchanged
+        })
     }
 
     pub fn dismiss(&mut self, head: VisitId) -> Result<()> {
@@ -4957,6 +5045,7 @@ mod tests {
             SessionOutcome {
                 changed: false,
                 landing: Landing::Unchanged,
+                receipt: None,
             }
         );
 
@@ -5011,6 +5100,197 @@ mod tests {
             Visibility::Selected,
         )?);
         assert_eq!(b.visit(root)?.seat, before_seat);
+        Ok(())
+    }
+
+    #[test]
+    fn undo_archive_restores_pinned_active_waiting_and_is_idempotent() -> Result<()> {
+        let mut b = memory();
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let child = follow_child(&mut b, "child");
+        let queued = b.queue_link(child, url("waiting"), source("waiting"))?;
+        let tree = TreeId(root);
+
+        b.session(SessionVerb::Pin(PageInTree { tree, page: root }))?;
+        let pin_mark = b.visit(root)?.seat.expect("root pinned");
+        assert_eq!(pin_mark.seat, Seat::Pinned);
+        let active_mark = b.visit(child)?.seat.expect("child active");
+        assert_eq!(active_mark.seat, Seat::Active);
+
+        let archived_pin = b.session(SessionVerb::Archive(PageInTree { tree, page: root }))?;
+        let pin_receipt = archived_pin.receipt.expect("pin archive receipt");
+        assert_eq!(pin_receipt.page(), root);
+        assert_eq!(pin_receipt.tree(), tree);
+        assert!(!pin_receipt.tree_put_away());
+        assert_eq!(b.visit(root)?.seat, None);
+
+        assert_eq!(b.undo_archive(&pin_receipt)?, Landing::Unchanged);
+        assert_eq!(b.visit(root)?.seat, Some(pin_mark));
+        assert_eq!(
+            b.undo_archive(&pin_receipt)?,
+            Landing::Unchanged,
+            "second undo_archive call must be an idempotent no-op"
+        );
+        assert_eq!(b.visit(root)?.seat, Some(pin_mark));
+
+        let archived_active = b.session(SessionVerb::Archive(PageInTree { tree, page: child }))?;
+        let active_receipt = archived_active.receipt.expect("active archive receipt");
+        assert_eq!(archived_active.landing, Landing::Restore(root));
+        assert_eq!(b.visit(child)?.seat, None);
+        assert_eq!(
+            b.forest(ForestScope::All)?.tree(tree).unwrap().last_visit,
+            root
+        );
+
+        assert_eq!(b.undo_archive(&active_receipt)?, Landing::Restore(child));
+        assert_eq!(b.visit(child)?.seat, Some(active_mark));
+        assert_eq!(
+            b.forest(ForestScope::All)?.tree(tree).unwrap().last_visit,
+            child
+        );
+        assert_eq!(b.undo_archive(&active_receipt)?, Landing::Unchanged);
+
+        let archived_waiting =
+            b.session(SessionVerb::Archive(PageInTree { tree, page: queued }))?;
+        let waiting_receipt = archived_waiting.receipt.expect("waiting archive receipt");
+        assert!(b.visit(queued)?.dismissed_at.is_some());
+        assert_eq!(
+            b.forest(ForestScope::All)?.standing(queued),
+            Some(Standing::Archived)
+        );
+        assert_eq!(b.undo_archive(&waiting_receipt)?, Landing::Unchanged);
+        assert_eq!(b.visit(queued)?.dismissed_at, None);
+        assert_eq!(
+            b.forest(ForestScope::All)?.standing(queued),
+            Some(Standing::Waiting)
+        );
+        assert_eq!(b.undo_archive(&waiting_receipt)?, Landing::Unchanged);
+        Ok(())
+    }
+
+    #[test]
+    fn undo_archive_restores_put_away_tree_into_prior_pinned_and_unpinned_slots() -> Result<()> {
+        let mut b = memory();
+        let p1 = follow(&mut b, "p1", NavigationTarget::Root);
+        let p2 = follow(&mut b, "p2", NavigationTarget::Root);
+        let u1 = follow(&mut b, "u1", NavigationTarget::Root);
+        let u2 = follow(&mut b, "u2", NavigationTarget::Root);
+        let (tp1, tp2, tu1, tu2) = (TreeId(p1), TreeId(p2), TreeId(u1), TreeId(u2));
+
+        b.place_tree(tp1, Move::Pin(true))?;
+        b.place_tree(tp2, Move::Pin(true))?;
+
+        let load_p1 = b.restore(p1)?;
+        b.started(load_p1.clone())?;
+        assert!(b.committed(load_p1)?);
+        let archived_p1 = b.session(SessionVerb::Archive(PageInTree {
+            tree: tp1,
+            page: p1,
+        }))?;
+        let p1_receipt = archived_p1.receipt.expect("pinned last-page receipt");
+        assert!(p1_receipt.tree_put_away());
+        assert!(matches!(
+            b.forest(ForestScope::All)?.tree(tp1).unwrap().place,
+            Place::History { .. }
+        ));
+
+        assert_eq!(b.undo_archive(&p1_receipt)?, Landing::Restore(p1));
+        let tabs: Vec<(TreeId, bool)> = b
+            .tree_states()?
+            .into_iter()
+            .filter_map(|t| match t.spot {
+                Spot::Tab { pinned, .. } => Some((t.root, pinned)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tabs,
+            vec![(tp1, true), (tp2, true), (tu1, false), (tu2, false)]
+        );
+
+        let load_u1 = b.restore(u1)?;
+        b.started(load_u1.clone())?;
+        assert!(b.committed(load_u1)?);
+        let archived_u1 = b.session(SessionVerb::Archive(PageInTree {
+            tree: tu1,
+            page: u1,
+        }))?;
+        let u1_receipt = archived_u1.receipt.expect("unpinned last-page receipt");
+        assert!(u1_receipt.tree_put_away());
+        assert_eq!(b.undo_archive(&u1_receipt)?, Landing::Restore(u1));
+        let tabs: Vec<(TreeId, bool)> = b
+            .tree_states()?
+            .into_iter()
+            .filter_map(|t| match t.spot {
+                Spot::Tab { pinned, .. } => Some((t.root, pinned)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tabs,
+            vec![(tp1, true), (tp2, true), (tu1, false), (tu2, false)]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn undo_archive_respects_reseat_move_and_sync_ledger_guards() -> Result<()> {
+        let mut b = memory();
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let child = follow_child(&mut b, "child");
+        let queued = b.queue_link(root, url("waiting"), source("waiting"))?;
+        let other = follow(&mut b, "other", NavigationTarget::Root);
+        let tree = TreeId(root);
+
+        b.session(SessionVerb::Pin(PageInTree { tree, page: child }))?;
+        let archived = b.session(SessionVerb::Archive(PageInTree { tree, page: child }))?;
+        let receipt = archived.receipt.expect("receipt");
+
+        b.session(SessionVerb::Pin(PageInTree { tree, page: child }))?;
+        let newer_pin = b.visit(child)?.seat;
+        assert_eq!(
+            b.undo_archive(&receipt)?,
+            Landing::Unchanged,
+            "re-seated page makes cleared_seat CAS a no-op"
+        );
+        assert_eq!(b.visit(child)?.seat, newer_pin);
+
+        let archived_again = b.session(SessionVerb::Archive(PageInTree { tree, page: child }))?;
+        let moved_receipt = archived_again.receipt.expect("receipt");
+        b.move_pages(MoveSet::Branch(child), MoveTo::Tree(TreeId(other)))?;
+        assert_eq!(
+            b.undo_archive(&moved_receipt)?,
+            Landing::Unchanged,
+            "moving page to another tree invalidates archive receipt"
+        );
+        assert_eq!(b.visit(child)?.seat, None);
+
+        b.session(SessionVerb::Pin(PageInTree { tree, page: root }))?;
+        let root_archived = b.session(SessionVerb::Archive(PageInTree { tree, page: root }))?;
+        let root_receipt = root_archived.receipt.expect("root receipt");
+        b.connection.execute(
+            "UPDATE sync_ledger SET mine = 0 WHERE entity = 'p:' || ?1 AND field = 'seat'",
+            [root.to_string()],
+        )?;
+        assert_eq!(
+            b.undo_archive(&root_receipt)?,
+            Landing::Unchanged,
+            "remote-won seat ledger row blocks local undo"
+        );
+        assert_eq!(b.visit(root)?.seat, None);
+
+        let wait_archived = b.session(SessionVerb::Archive(PageInTree { tree, page: queued }))?;
+        let wait_receipt = wait_archived.receipt.expect("wait receipt");
+        b.connection.execute(
+            "UPDATE sync_ledger SET mine = 0 WHERE entity = 'p:' || ?1 AND field = 'dismissed'",
+            [queued.to_string()],
+        )?;
+        assert_eq!(
+            b.undo_archive(&wait_receipt)?,
+            Landing::Unchanged,
+            "remote-won dismissed ledger row blocks local undo"
+        );
+        assert!(b.visit(queued)?.dismissed_at.is_some());
         Ok(())
     }
 

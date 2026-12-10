@@ -634,15 +634,20 @@ fn node_menu(forest: &ForestProjection, visit: &Visit) -> Vec<Value> {
         rows.push(row(
             "dismiss",
             if forest.is_waiting(visit.id) {
-                "Dismiss".into()
+                "Put away".into()
             } else {
-                format!("Dismiss {waiting} waiting")
+                format!("Put away {waiting} waiting")
             },
         ));
     }
     if visit.parent.is_some() {
         if !put_away {
-            rows.push(row("put-away-branch", "Put away".into()));
+            let label = if forest.children(visit.id).is_empty() {
+                "Put away page"
+            } else {
+                "Put away branch"
+            };
+            rows.push(row("put-away-branch", label.into()));
         }
         if forest.can_detach_branch(visit.id) {
             rows.push(row("move-to-tree", "Move to its own tree".into()));

@@ -627,6 +627,87 @@ pub(super) fn place_in(tx: &Transaction, tree: TreeId, to: Move, now: i64) -> Re
     }
 }
 
+pub(super) fn capture_tab(
+    tx: &Transaction,
+    tree: TreeId,
+) -> Result<Option<super::standing::ReturnedTab>> {
+    let mut stmt = tx.prepare(&format!(
+        "SELECT root_id, pinned FROM tree_state WHERE place='tab' ORDER BY {ORDER}"
+    ))?;
+    let lane = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let target = tree.root().to_string();
+    let Some(index) = lane.iter().position(|(id, _)| *id == target) else {
+        return Ok(None);
+    };
+    let pinned = lane[index].1;
+    let next_in_group = lane[index + 1..]
+        .iter()
+        .find(|(_, p)| *p == pinned)
+        .map(|(id, _)| id.parse().map(TreeId))
+        .transpose()?;
+    Ok(Some(super::standing::ReturnedTab {
+        pinned,
+        next_in_group,
+    }))
+}
+
+pub(super) fn restore_tab(
+    tx: &Transaction,
+    tree: TreeId,
+    returned: super::standing::ReturnedTab,
+) -> Result<bool> {
+    let me = device_id_on(tx)?;
+    let row: Option<(String, Option<String>)> = tx
+        .query_row(
+            "SELECT place, holder FROM tree_state WHERE root_id=?1",
+            [tree.root().to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((place, holder)) = row else {
+        return Ok(false);
+    };
+    if place != "history" || holder.is_some() {
+        return Ok(false);
+    }
+    let mut stmt = tx.prepare(&format!(
+        "SELECT root_id, pinned FROM tree_state WHERE place='tab' AND root_id<>?1 ORDER BY {ORDER}"
+    ))?;
+    let mut lane = stmt
+        .query_map([tree.root().to_string()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let index = returned
+        .next_in_group
+        .and_then(|next| {
+            let next_id = next.root().to_string();
+            lane.iter()
+                .position(|(id, pinned)| *id == next_id && *pinned == returned.pinned)
+        })
+        .unwrap_or_else(|| {
+            if returned.pinned {
+                lane.partition_point(|(_, pinned)| *pinned)
+            } else {
+                lane.len()
+            }
+        });
+    lane.insert(index, (tree.root().to_string(), returned.pinned));
+    tx.execute(
+        "UPDATE tree_state SET holder=?2, place='tab', position=0, pinned=?3 WHERE root_id=?1",
+        params![tree.root().to_string(), me.to_string(), returned.pinned],
+    )?;
+    for (pos, (id, pinned)) in lane.iter().enumerate() {
+        tx.execute(
+            "UPDATE tree_state SET position=?2, pinned=?3 WHERE root_id=?1",
+            params![id, pos as i64, pinned],
+        )?;
+    }
+    Ok(true)
+}
+
 pub(super) fn land(tx: &Transaction) -> Result<Landing> {
     // A window already resting in a settled tree, after a landing that failed or has not
     // committed, gets a landing again whichever tree is settled now.

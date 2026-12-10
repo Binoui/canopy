@@ -165,8 +165,8 @@ const playingMark = (on, muted = false, interactive = null) => {
   if (!interactive) return `<i class="playing-mark${isMuted ? ' muted' : ''}" aria-hidden="true">${glyph}</i>`;
   const attr = interactive.kind === 'tree' ? 'data-mute-tree' : 'data-mute-page';
   const label = isMuted
-    ? (interactive.kind === 'tree' ? 'Unmute tab' : 'Unmute page')
-    : (interactive.kind === 'tree' ? 'Mute tab' : 'Mute page');
+    ? (interactive.kind === 'tree' ? 'Unmute tree' : 'Unmute page')
+    : (interactive.kind === 'tree' ? 'Mute tree' : 'Mute page');
   return `<span class="playing-mark${isMuted ? ' muted' : ''}" ${attr}="${interactive.id}" data-muted="${isMuted}" title="${label}" aria-label="${label}">${glyph}</span>`;
 };
 const playingFav = (html, on) => on ? `<span class="mk">${html}${playingMark(true)}</span>` : html;
@@ -310,7 +310,7 @@ function renderTabs() {
         + `<span class="tab-title two-line"><span class="tab-name">${esc(tree.title)}</span><span class="tab-sub">${esc(tree.line)}</span></span>`
         + (tree.pinned ? `<span class="tab-pinned-mark" aria-hidden="true">${icon('pinned')}</span>` : '')
         + (waiting ? `<span class="wait-pill" aria-hidden="true">${waiting}</span>` : '')
-        + `<span class="tab-settle" data-settle="${tree.id}" title="${esc(active ? shortcutTitle('Settle', 'settle-tree') : 'Settle')}" aria-hidden="true">${icon('close')}</span>`
+        + `<span class="tab-settle" data-settle="${tree.id}" title="${esc(active ? shortcutTitle('Put away tree', 'settle-tree') : 'Put away tree')}" aria-hidden="true">${icon('close')}</span>`
         + '</button>';
       const template = document.createElement('template');
       template.innerHTML = html;
@@ -1076,7 +1076,7 @@ function renderPopover() {
       ...(v.source && v.parent ? [{ kind: 'source', label: 'Return to source page' }] : []),
       ...(v.source?.citation ? [{ kind: 'open-citation', label: 'Open source comment' }] : []),
     );
-    const html = `<div class="node-menu-title">${visitFav(v, 16)}<span>${esc(v.shortName)}</span></div>` + actions.map((r) => `<button class="menu-row" role="menuitem" data-node-action="${r.kind}">${esc(r.label)}</button>`).join('');
+    const html = `<div class="node-menu-title" title="${esc(v.label)}">${visitFav(v, 16)}<span title="${esc(v.label)}">${esc(v.label)}</span></div>` + actions.map((r) => `<button class="menu-row" role="menuitem" data-node-action="${r.kind}">${esc(r.label)}</button>`).join('');
     if (popover.dataset.nodeHtml !== html || popover.dataset.nodeId !== data) {
       popover.innerHTML = html;
       popover.dataset.nodeHtml = html;
@@ -1137,7 +1137,15 @@ function renderPopover() {
   } else if (kind === 'tree') {
     const rows = TREE_MENUS[data.source](data.id);
     if (!rows) { closePopover(false); return; }
-    patchChildren(popover, rows.map((r) => `<button class="menu-row" role="menuitem" data-key="${r.act}" data-tab-action="${r.act}">${esc(r.label)}</button>`).join(''));
+    const treeObj = S.frame?.tabs?.find((t) => t.id === data.id)
+      ?? S.frame?.session?.trees?.find((t) => t.id === data.id)
+      ?? S.frame?.start?.shelf?.find((c) => c.id === data.id);
+    const treeTitle = treeObj?.title ?? rows[0]?.name ?? '';
+    const iconVisit = (treeObj?.icon && visit(treeObj.icon)) || visit(data.id);
+    const titleHtml = treeTitle
+      ? `<div class="node-menu-title" data-key="title" title="${esc(treeTitle)}">${iconVisit ? visitFav(iconVisit, 16) : ''}<span title="${esc(treeTitle)}">${esc(treeTitle)}</span></div>`
+      : '';
+    patchChildren(popover, titleHtml + rows.map((r) => `<button class="menu-row" role="menuitem" data-key="${r.act}" data-tab-action="${r.act}">${esc(r.label)}</button>`).join(''));
     popover.querySelectorAll('[data-tab-action]').forEach((el, i) => { el.onclick = () => {
       const row = rows[i], anchor = S.popover.anchor;
       closePopover();
@@ -1406,7 +1414,7 @@ function renderPopover() {
       row.dataset.tree = tree.id;
       const html = `<button class="menu-row" data-id="${tree.id}">${site ? visitFav(site, 16) : ''}<span class="tab-title two-line"><span class="tab-name">${esc(tree.title)}</span><span class="tab-sub">${esc(tree.line)}</span></span>`
           + (tree.pending ? `<span class="count" aria-label="${tree.pending} waiting">${tree.pending}</span>` : '') + '</button>'
-        + `<button class="overflow-settle" data-settle="${tree.id}" title="Settle tree" aria-label="Settle ${esc(tree.title)}">${icon('close')}</button>`;
+        + `<button class="overflow-settle" data-settle="${tree.id}" title="Put away tree" aria-label="Put away ${esc(tree.title)}">${icon('close')}</button>`;
       if (row.dataset.html !== html) {
         row.dataset.html = html;
         const select = row.querySelector('[data-id]');

@@ -343,8 +343,11 @@ fn main() -> Result<()> {
         pump(200);
         menu(&ui, &tab)?;
         assert_eq!(
-            text(&ui, "#popover"),
-            "Pin tab\nSave for later\nRename\nMute tab\nSettle tree\nDelete tree"
+            chrome(
+                &ui,
+                "[...document.querySelectorAll('#popover [data-tab-action]')].map((el) => el.textContent).join('\\n')"
+            )?,
+            "Pin tree\nSave for later\nRename\nMute tree\nPut away tree\nDelete tree"
         );
         key("Escape")?;
     }
@@ -372,8 +375,11 @@ fn main() -> Result<()> {
     let card = format!(".tree-card[data-id='{}']", roots[0]);
     menu(&ui, &card)?;
     assert_eq!(
-        text(&ui, "#popover"),
-        "Open\nRename\nSettle tree\nDelete tree"
+        chrome(
+            &ui,
+            "[...document.querySelectorAll('#popover [data-tab-action]')].map((el) => el.textContent).join('\\n')"
+        )?,
+        "Open\nRename\nPut away tree\nDelete tree"
     );
     key("Escape")?;
     click_chrome(&ui, &card)?;
