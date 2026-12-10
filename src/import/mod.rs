@@ -296,11 +296,7 @@ fn profile_source_id_with_chrome_root(
     standard_chrome_root: Option<&Path>,
 ) -> String {
     let canonical = canonical_or_self(profile);
-    let name = profile
-        .file_name()
-        .or_else(|| canonical.file_name())
-        .unwrap_or_default()
-        .to_string_lossy();
+    let name = canonical.file_name().unwrap_or_default().to_string_lossy();
     if browser == BrowserKind::Chrome {
         if let (Some(parent), Some(root)) = (canonical.parent(), standard_chrome_root) {
             if parent == canonical_or_self(root) {
@@ -1224,7 +1220,7 @@ mod tests {
         )
         .unwrap();
 
-        let found = linux::discover_profiles_in(home.path(), &config);
+        let found = linux::discover_profiles_in(Some(home.path()), Some(&config));
         assert_eq!(found.len(), 4);
         assert_eq!(found[0].browser, BrowserKind::Chrome);
         assert_eq!(found[0].name, "Default");
@@ -1258,7 +1254,7 @@ mod tests {
         )
         .unwrap();
 
-        let found = linux::discover_profiles_in(home.path(), &config);
+        let found = linux::discover_profiles_in(Some(home.path()), Some(&config));
         let names: Vec<_> = found.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["z-active", "a-unused", "m-install"]);
 
@@ -1271,7 +1267,7 @@ mod tests {
         )
         .unwrap();
 
-        let found = linux::discover_profiles_in(home.path(), &config);
+        let found = linux::discover_profiles_in(Some(home.path()), Some(&config));
         let names: Vec<_> = found.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["m-install", "z-active", "a-unused"]);
     }
@@ -1340,6 +1336,71 @@ mod tests {
             Some(standard_root.path()),
         );
         assert!(brave_id.starts_with("brave:Default#"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_into_standard_chrome_root_uses_canonical_profile_basename() {
+        let standard_root = tempfile::tempdir().unwrap();
+        let other_root = tempfile::tempdir().unwrap();
+
+        let real_profile = standard_root.path().join("Profile 1");
+        std::fs::create_dir_all(&real_profile).unwrap();
+
+        let alias_default = other_root.path().join("Default");
+        std::os::unix::fs::symlink(&real_profile, &alias_default).unwrap();
+
+        let id = profile_source_id_with_chrome_root(
+            BrowserKind::Chrome,
+            &alias_default,
+            Some(standard_root.path()),
+        );
+        assert_eq!(id, "chrome:Profile 1");
+    }
+
+    #[test]
+    fn xdg_config_home_without_home_resolves_standard_chrome_root_and_source_id() {
+        struct EnvGuard {
+            home: Option<std::ffi::OsString>,
+            xdg: Option<std::ffi::OsString>,
+        }
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                match &self.home {
+                    Some(v) => std::env::set_var("HOME", v),
+                    None => std::env::remove_var("HOME"),
+                }
+                match &self.xdg {
+                    Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+                    None => std::env::remove_var("XDG_CONFIG_HOME"),
+                }
+            }
+        }
+
+        let _guard = EnvGuard {
+            home: std::env::var_os("HOME"),
+            xdg: std::env::var_os("XDG_CONFIG_HOME"),
+        };
+
+        let xdg = tempfile::tempdir().unwrap();
+        let chrome_root = xdg.path().join("google-chrome");
+        let default_profile = chrome_root.join("Default");
+        std::fs::create_dir_all(&default_profile).unwrap();
+        std::fs::write(default_profile.join("Bookmarks"), "{}").unwrap();
+
+        std::env::set_var("XDG_CONFIG_HOME", xdg.path());
+        std::env::remove_var("HOME");
+
+        assert_eq!(linux::standard_chrome_root(), Some(chrome_root));
+        assert_eq!(
+            profile_source_id(BrowserKind::Chrome, &default_profile),
+            "chrome:Default"
+        );
+        let discovered = linux::discover_profiles();
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].browser, BrowserKind::Chrome);
+        assert_eq!(discovered[0].name, "Default");
+        assert_eq!(discovered[0].path, default_profile);
     }
 
     #[test]

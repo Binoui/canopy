@@ -63,56 +63,64 @@ impl ChromeKeys {
     }
 }
 
-fn xdg_config_home(home: &Path) -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
+fn non_empty_env_path(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".config"))
+}
+
+fn xdg_config_home() -> Option<PathBuf> {
+    non_empty_env_path("XDG_CONFIG_HOME")
+        .or_else(|| non_empty_env_path("HOME").map(|home| home.join(".config")))
 }
 
 pub(super) fn standard_chrome_root() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    Some(xdg_config_home(&home).join("google-chrome"))
+    Some(xdg_config_home()?.join("google-chrome"))
 }
 
 pub(super) fn discover_profiles() -> Vec<DiscoveredProfile> {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return Vec::new();
-    };
-    let config_home = xdg_config_home(&home);
-    discover_profiles_in(&home, &config_home)
+    let home = non_empty_env_path("HOME");
+    let config_home = xdg_config_home();
+    discover_profiles_in(home.as_deref(), config_home.as_deref())
 }
 
-pub(super) fn discover_profiles_in(home: &Path, config_home: &Path) -> Vec<DiscoveredProfile> {
+pub(super) fn discover_profiles_in(
+    home: Option<&Path>,
+    config_home: Option<&Path>,
+) -> Vec<DiscoveredProfile> {
     let mut profiles = Vec::new();
-    let chromium_roots = [
-        (BrowserKind::Chrome, config_home.join("google-chrome")),
-        (BrowserKind::Chromium, config_home.join("chromium")),
-        (
-            BrowserKind::Brave,
-            config_home.join("BraveSoftware/Brave-Browser"),
-        ),
-    ];
-    for (browser, root) in chromium_roots {
-        collect_chromium_profiles(browser, &root, &mut profiles);
+    if let Some(config_home) = config_home {
+        let chromium_roots = [
+            (BrowserKind::Chrome, config_home.join("google-chrome")),
+            (BrowserKind::Chromium, config_home.join("chromium")),
+            (
+                BrowserKind::Brave,
+                config_home.join("BraveSoftware/Brave-Browser"),
+            ),
+        ];
+        for (browser, root) in chromium_roots {
+            collect_chromium_profiles(browser, &root, &mut profiles);
+        }
     }
 
-    let firefox_roots = [
-        home.join(".mozilla/firefox"),
-        home.join(".var/app/org.mozilla.firefox/.mozilla/firefox"),
-        home.join("snap/firefox/common/.mozilla/firefox"),
-    ];
-    let mut firefox_found = Vec::new();
-    for (root_idx, root) in firefox_roots.iter().enumerate() {
-        collect_firefox_profiles(root, root_idx, &mut firefox_found);
+    if let Some(home) = home {
+        let firefox_roots = [
+            home.join(".mozilla/firefox"),
+            home.join(".var/app/org.mozilla.firefox/.mozilla/firefox"),
+            home.join("snap/firefox/common/.mozilla/firefox"),
+        ];
+        let mut firefox_found = Vec::new();
+        for (root_idx, root) in firefox_roots.iter().enumerate() {
+            collect_firefox_profiles(root, root_idx, &mut firefox_found);
+        }
+        firefox_found.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.name.cmp(&b.2.name))
+                .then_with(|| a.2.path.cmp(&b.2.path))
+        });
+        profiles.extend(firefox_found.into_iter().map(|(_, _, profile)| profile));
     }
-    firefox_found.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.cmp(&b.1))
-            .then_with(|| a.2.name.cmp(&b.2.name))
-            .then_with(|| a.2.path.cmp(&b.2.path))
-    });
-    profiles.extend(firefox_found.into_iter().map(|(_, _, profile)| profile));
 
     profiles
 }
