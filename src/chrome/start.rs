@@ -20,7 +20,7 @@ pub(super) fn value(frame: &ChromeFrame, frozen: &[crate::suggest::Suggestion]) 
             super::tree_card::shelf_card(&frame.forest, tree, open_on)
         })
         .collect();
-    json!({"shelfTitle":"Saved for later","shelfHint":"Save for later in a tab’s menu takes a tree off the bar and keeps it here.","shelf": shelf, "bookmarks": bookmarks(&frame.bookmarks), "suggested": suggested(frame, frozen)})
+    json!({"shelfTitle":"Saved for later","shelfHint":"Save for later in a tree’s menu takes a tree off the bar and keeps it here.","shelf": shelf, "bookmarks": bookmarks(&frame.bookmarks), "suggested": suggested(frame, frozen)})
 }
 
 /// The chips still on offer, each in the place it had when the band was ranked, so the
@@ -361,44 +361,220 @@ pub(super) fn keep(s: &crate::suggest::Suggestion) -> Option<super::ChromeIntent
 }
 
 pub(super) fn help(keys: &crate::shortcuts::Presentation) -> Value {
-    use crate::shortcuts::CommandId;
+    use crate::window_layout::ChromeMode;
+
+    json!({
+        "left": card(keys, ChromeMode::Left),
+        "top": card(keys, ChromeMode::Top),
+    })
+}
+
+fn card(keys: &crate::shortcuts::Presentation, mode: crate::window_layout::ChromeMode) -> Value {
+    use crate::{shortcuts::CommandId, window_layout::ChromeMode};
 
     let switch = keys.text(CommandId::Switch);
     let undo = keys.text(CommandId::UndoSettle);
     let show_tree = keys.text(CommandId::ShowTree);
-    let column = if show_tree.is_empty() {
-        "The column on the left shows the whole tree.".to_owned()
-    } else {
-        format!("The column on the left shows the whole tree. {show_tree} focuses the current page there.")
+
+    let (first_mark, first_text) = match mode {
+        ChromeMode::Left => (
+            "tree",
+            "Each link you follow grows the tree. The sidebar lists your open trees and each tree's pinned and active pages, indented under their branch.",
+        ),
+        ChromeMode::Top => (
+            "row",
+            "Each link you follow grows the tree. Open trees sit along the top bar, and the row below shows pinned and active pages with › for deeper steps.",
+        ),
     };
-    let mut waiting =
-        "Middle-click a link to add it to Later. Press Later on the current tab to keep that page too.".to_owned();
+
+    let mut column = match mode {
+        ChromeMode::Left => {
+            "Open Whole tree at the bottom of the active tree to view every page as a map."
+                .to_owned()
+        }
+        ChromeMode::Top => {
+            "Open Whole tree at the right of the page row to view every page as a map.".to_owned()
+        }
+    };
+    if !show_tree.is_empty() {
+        let target = match mode {
+            ChromeMode::Left => "the current page in the sidebar",
+            ChromeMode::Top => "the page row",
+        };
+        column.push_str(&format!(" {show_tree} focuses {target}."));
+    }
+
+    let mut waiting = match mode {
+        ChromeMode::Left => "Middle-click a link to add it to Later; a green dot marks a page waiting for you. Pin a page to keep it at the top.".to_owned(),
+        ChromeMode::Top => "Middle-click a link to add it to Later; a green dot marks a page waiting for you. Pin a page to keep it at the front of the row.".to_owned(),
+    };
     if !switch.is_empty() {
-        waiting.push_str(&format!(" {switch} opens the first Later tab."));
+        waiting.push_str(&format!(" {switch} opens the next waiting page."));
     }
     if let Some(footer) = &keys.switcher {
         let (hold, next) = (&footer.hold, &footer.next);
         waiting.push_str(&format!(" Keep holding {hold} to see the filmstrip of waiting and read pages. Step with {next} or the arrow keys, then release {hold} to open the selected page."));
     }
-    let mut settle =
-        "Done with a tree? Settle it with the cross on its tab. Nothing is deleted".to_owned();
+
+    let menu = match mode {
+        ChromeMode::Left => "Right-click a page to pin, put away, or move it to another tree. Right-click a tree header to pin, mute, rename, or save it for later.",
+        ChromeMode::Top => "Hover a tab for a preview. Right-click a page to pin, put away, or move it to another tree. Switch between Left and Top layouts in Settings.",
+    };
+
+    let mut settle = match mode {
+        ChromeMode::Left => "Done with a page or tree? Put it away. Nothing is deleted".to_owned(),
+        ChromeMode::Top => {
+            "Done with a page or tree? Put it away with its cross or menu. Nothing is deleted"
+                .to_owned()
+        }
+    };
     if !undo.is_empty() {
         settle.push_str(&format!("; {undo} brings it back"));
     }
     settle.push('.');
+
     json!({
         "title": "How trees work",
         "lines": [
-            {"mark": "tree", "text": "Each link you follow grows the tree. The strip shows Previous, Current, Next, and Later."},
+            {"mark": first_mark, "text": first_text},
             {"mark": "column", "text": column},
             {"mark": "waiting", "text": waiting},
-            {"mark": "menu", "text": "Hover over a tab for a preview. Right-click a page to dismiss it, put its branch away, or move it to another tree."},
+            {"mark": "menu", "text": menu},
             {"mark": "settle", "text": settle}
         ],
         "legend": [
-            [{"mark": "unread", "text": "to visit later"}],
-            [{"mark": "waiting", "text": "to visit later, not in memory"}],
-            [{"mark": "live", "text": "still open"}]
+            [{"mark": "unread", "text": "waiting, loaded"}],
+            [{"mark": "waiting", "text": "waiting, not loaded"}]
         ]
     })
+}
+
+#[cfg(test)]
+mod help_tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::shortcuts::{CommandId, Labels, Presentation, SwitcherFooter};
+
+    fn bound_keys() -> Presentation {
+        let mut labels = BTreeMap::new();
+        for (id, text) in [
+            (CommandId::Switch, "Ctrl+Tab"),
+            (CommandId::UndoSettle, "Ctrl+Shift+T"),
+            (CommandId::ShowTree, "Ctrl+Shift+B"),
+        ] {
+            labels.insert(
+                id.stable_id(),
+                Labels {
+                    chip: text.into(),
+                    text: text.into(),
+                },
+            );
+        }
+        Presentation {
+            labels,
+            digit_labels: Vec::new(),
+            switcher: Some(SwitcherFooter {
+                next: "Tab".into(),
+                previous: "Shift+Tab".into(),
+                alternate: None,
+                hold: "Ctrl".into(),
+            }),
+            editor: None,
+            revision: 1,
+        }
+    }
+
+    fn unbound_keys() -> Presentation {
+        Presentation {
+            labels: BTreeMap::new(),
+            digit_labels: Vec::new(),
+            switcher: None,
+            editor: None,
+            revision: 0,
+        }
+    }
+
+    #[test]
+    fn help_cards_cover_both_modes_with_clean_copy_and_two_item_legend() {
+        let bound = help(&bound_keys());
+        let unbound = help(&unbound_keys());
+
+        for (mode, first_mark) in [("left", "tree"), ("top", "row")] {
+            let b_card = &bound[mode];
+            let u_card = &unbound[mode];
+
+            let b_lines = b_card["lines"].as_array().unwrap();
+            let u_lines = u_card["lines"].as_array().unwrap();
+            assert_eq!(b_lines.len(), 5);
+            assert_eq!(u_lines.len(), 5);
+            assert_eq!(b_lines[0]["mark"], first_mark);
+            assert_eq!(u_lines[0]["mark"], first_mark);
+
+            assert!(b_lines[1]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Ctrl+Shift+B"));
+            assert!(!u_lines[1]["text"].as_str().unwrap().contains("focuses"));
+
+            assert!(b_lines[2]["text"].as_str().unwrap().contains("Ctrl+Tab"));
+            assert!(b_lines[2]["text"].as_str().unwrap().contains("filmstrip"));
+            assert!(!u_lines[2]["text"]
+                .as_str()
+                .unwrap()
+                .contains("opens the next"));
+            assert!(!u_lines[2]["text"].as_str().unwrap().contains("filmstrip"));
+
+            assert!(b_lines[4]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Ctrl+Shift+T"));
+            assert!(!u_lines[4]["text"]
+                .as_str()
+                .unwrap()
+                .contains("brings it back"));
+            assert!(u_lines[4]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("Nothing is deleted."));
+
+            for card in [b_card, u_card] {
+                let legend = card["legend"].as_array().unwrap();
+                assert_eq!(legend.len(), 2);
+                assert_eq!(legend[0][0]["mark"], "unread");
+                assert_eq!(legend[0][0]["text"], "waiting, loaded");
+                assert_eq!(legend[1][0]["mark"], "waiting");
+                assert_eq!(legend[1][0]["text"], "waiting, not loaded");
+
+                let combined: String = card["lines"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|l| l["text"].as_str().unwrap())
+                    .chain(
+                        legend
+                            .iter()
+                            .flat_map(|g| g.as_array().unwrap())
+                            .map(|m| m["text"].as_str().unwrap()),
+                    )
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let words: Vec<String> = combined
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| !w.is_empty())
+                    .map(str::to_lowercase)
+                    .collect();
+                assert!(
+                    !words.iter().any(|w| w == "strip" || w == "settle"),
+                    "stale word in {mode} help card: {combined}"
+                );
+                for phrase in ["Archive to Tree", "cross on its tab", "still open"] {
+                    assert!(
+                        !combined.contains(phrase),
+                        "stale phrase {phrase:?} in {mode} help card: {combined}"
+                    );
+                }
+            }
+        }
+    }
 }

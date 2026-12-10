@@ -415,3 +415,9 @@ name = "dev_window_smoke"
 path = "tests/dev_window_smoke.rs"
 harness = false
 required-features = ["gui-smoke"]
+
+[[test]]
+name = "session_smoke"
+path = "tests/session_smoke.rs"
+harness = false
+required-features = ["gui-smoke"]

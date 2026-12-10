@@ -275,8 +275,8 @@ commands! {
     Switch, "switch-page", "Switch to a waiting or read page", Navigation, exact(Shortcut::Switch; CONTROL+Tab);
 
     NewTree, "new-tree", "New tree", Trees, exact(Shortcut::NewTree; CONTROL+t);
-    Settle, "settle-tree", "Settle tree or close overlay", Trees, exact(Shortcut::SettleTree; CONTROL+w);
-    UndoSettle, "undo-settle", "Undo putting away pages or settling a tree", Trees, exact(Shortcut::UndoSettle; CONTROL_SHIFT+t);
+    Settle, "settle-tree", "Put away tree or close overlay", Trees, exact(Shortcut::SettleTree; CONTROL+w);
+    UndoSettle, "undo-settle", "Undo put away", Trees, exact(Shortcut::UndoSettle; CONTROL_SHIFT+t);
     Forest, "forest", "Forest", Trees, exact(Shortcut::Forest(ForestView::Canopy); CONTROL+e);
     ForestHistory, "forest-history", "Forest history", Trees, exact(Shortcut::Forest(ForestView::History); CONTROL+h);
     ShowTree, "tree-workbench", "Show the tree", Trees, exact(Shortcut::ShowTree; CONTROL_SHIFT+e);
@@ -528,11 +528,11 @@ pub fn default_help_shortcuts() -> String {
         (label(Forest), "Forest view"),
         (label(ShowTree), "Show the tree"),
         (label(NewTree), "New tree"),
-        (label(Settle), "Settle the tree, or close the open overlay"),
         (
-            label(UndoSettle),
-            "Undo putting away pages or settling a tree",
+            label(Settle),
+            "Put away the tree, or close the open overlay",
         ),
+        (label(UndoSettle), "Undo put away"),
         (digit_range_label(digit_modifiers, "+"), "Switch to a tree"),
         (
             label(PreviousTree),

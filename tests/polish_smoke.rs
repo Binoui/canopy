@@ -187,7 +187,7 @@ fn main() -> Result<()> {
         })?;
         pump(1000);
         assert!(!tooltip_query(&ui, ".strip-later .strip-page")?);
-        assert!(text(&ui, "#popover").contains("Dismiss"));
+        assert!(text(&ui, "#popover").contains("Put away"));
         shot(&ui, &format!("{theme}-waiting-menu"))?;
         key("Escape")?;
         key("Escape")?;

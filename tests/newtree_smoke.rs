@@ -94,7 +94,7 @@ fn main() -> Result<()> {
     ready(&ui)?;
     wait("empty page", || visible(&ui, "#start-search"))?;
     assert!(text(&ui, "#start-content")
-        .contains("Save for later in a tab’s menu takes a tree off the bar and keeps it here."));
+        .contains("Save for later in a tree’s menu takes a tree off the bar and keeps it here."));
     assert!(visible(&ui, "#strip-placeholder"));
     assert!(visible(&ui, "#new-tree-tab[aria-selected=true]"));
     assert!(!visible(&ui, "#new-tree-close"));
@@ -343,8 +343,11 @@ fn main() -> Result<()> {
         pump(200);
         menu(&ui, &tab)?;
         assert_eq!(
-            text(&ui, "#popover"),
-            "Pin tab\nSave for later\nRename\nMute tab\nSettle tree\nDelete tree"
+            chrome(
+                &ui,
+                "[...document.querySelectorAll('#popover [data-tab-action]')].map((el) => el.textContent).join('\\n')"
+            )?,
+            "Pin tree\nSave for later\nRename\nMute tree\nPut away tree\nDelete tree"
         );
         key("Escape")?;
     }
@@ -372,8 +375,11 @@ fn main() -> Result<()> {
     let card = format!(".tree-card[data-id='{}']", roots[0]);
     menu(&ui, &card)?;
     assert_eq!(
-        text(&ui, "#popover"),
-        "Open\nRename\nSettle tree\nDelete tree"
+        chrome(
+            &ui,
+            "[...document.querySelectorAll('#popover [data-tab-action]')].map((el) => el.textContent).join('\\n')"
+        )?,
+        "Open\nRename\nPut away tree\nDelete tree"
     );
     key("Escape")?;
     click_chrome(&ui, &card)?;

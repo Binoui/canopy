@@ -40,9 +40,64 @@ impl SessionVerb {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ReturnedTab {
+    pub(crate) pinned: bool,
+    pub(crate) next_in_group: Option<TreeId>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ArchiveReceipt {
+    pub(crate) target: PageInTree,
+    pub(crate) cleared_seat: Option<SeatMark>,
+    pub(crate) dismissed_at: Option<i64>,
+    pub(crate) last_visit: Option<(VisitId, VisitId)>,
+    pub(crate) tree_put_away: Option<ReturnedTab>,
+    pub(crate) was_current: bool,
+}
+
+impl ArchiveReceipt {
+    pub const fn page(self) -> VisitId {
+        self.target.page
+    }
+
+    pub const fn tree(self) -> TreeId {
+        self.target.tree
+    }
+
+    pub const fn tree_put_away(&self) -> bool {
+        self.tree_put_away.is_some()
+    }
+
+    pub fn remap(&mut self, copies: &std::collections::HashMap<VisitId, VisitId>) {
+        if let Some(&copy) = copies.get(&self.target.page) {
+            self.target.page = copy;
+        }
+        if let Some(&copy) = copies.get(&self.target.tree.root()) {
+            self.target.tree = TreeId(copy);
+        }
+        if let Some((before, written)) = &mut self.last_visit {
+            if let Some(&copy) = copies.get(before) {
+                *before = copy;
+            }
+            if let Some(&copy) = copies.get(written) {
+                *written = copy;
+            }
+        }
+        if let Some(returned) = &mut self.tree_put_away {
+            if let Some(next) = &mut returned.next_in_group {
+                if let Some(&copy) = copies.get(&next.root()) {
+                    *next = TreeId(copy);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SessionOutcome {
     pub changed: bool,
     pub landing: Landing,
+    pub receipt: Option<ArchiveReceipt>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
