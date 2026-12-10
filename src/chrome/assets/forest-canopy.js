@@ -281,6 +281,9 @@ function renderCanopy(value) {
   const before = first ? null : snapshot();
   const prevTrace = mapView.trace;
   const changedLayout = !first && canopyValue().layout !== value.layout;
+  const changedFocusedTree = !first
+    && !!value.focusedTree
+    && (canopyValue().focusedTree ?? null) !== value.focusedTree;
   const active = document.activeElement?.closest('.canopy-item');
   const oldFocus = canopyValue().items.find(i => i.k === mapView.focus);
   const focusedPage = mapView.focusPage ?? oldFocus?.anchorPage ?? oldFocus?.go;
@@ -305,7 +308,8 @@ function renderCanopy(value) {
   const tipNode = mapView.nodes.get(mapView.tipKey);
   if (!tipNode) hideTip();
   else if (!$('canopy-tip').hidden) $('canopy-tip').textContent = value.items[+tipNode.el.dataset.index].tip;
-  if (changedLayout) {
+  if (changedLayout || changedFocusedTree) {
+    mapView.k = value.place.k;
     mapView.pan = [...value.place.pan];
     mapView.witness = null;
   } else {
@@ -357,7 +361,7 @@ function renderCanopy(value) {
     if (traced && !mapView.motion) trace(traced);
     else if (!traced) untrace();
   }
-  if (changedLayout) {
+  if (changedLayout || changedFocusedTree) {
     focusItem(homeKey(value));
     untrace();
     hideTip();
@@ -388,6 +392,7 @@ function patchItems(value) {
     if (node.sig !== sig) {
       el.dataset.kind = item.kind;
       el.dataset.st = item.st ?? '';
+      if (item.standing) el.dataset.standing = item.standing; else delete el.dataset.standing;
       el.dataset.current = String(!!item.current);
       el.dataset.previous = String(!!item.previous);
       el.dataset.playing = String(!!item.playing);
@@ -462,7 +467,23 @@ function patchEdges(value) {
   for (const [key, path] of mapView.edges) if (!seen.has(key)) { path.remove(); mapView.edges.delete(key); }
 }
 
-function homeKey(value) { return value.items.find(i => i.current && i.go)?.k ?? value.items[0]?.k; }
+function homeKey(value) {
+  if (value.focusedTree) {
+    const start = value.items.findIndex(i => i.kind === 'tree' && i.id === value.focusedTree);
+    if (start >= 0) {
+      let firstPage = null;
+      for (let i = start + 1; i < value.items.length && value.items[i].kind !== 'tree'; i++) {
+        const item = value.items[i];
+        if (!item.go) continue;
+        if (item.current) return item.k;
+        firstPage ??= item.k;
+      }
+      if (firstPage) return firstPage;
+      return value.items[start].k;
+    }
+  }
+  return value.items.find(i => i.current && i.go)?.k ?? value.items[0]?.k;
+}
 
 function renderCanopyHeader(value) {
   patchChildren($('canopy-layout'), value.layouts.map(l => `<button data-key="${l.layout}" data-layout="${l.layout}" aria-pressed="${l.layout === value.layout}">${esc(l.label)}</button>`).join(''));

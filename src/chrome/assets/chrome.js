@@ -21,6 +21,9 @@ const ICONS = {
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" stroke-width="1.7"/><path d="M14 3v5h5" stroke-width="1.7"/>',
   key: '<circle cx="7.5" cy="15.5" r="5.5" stroke-width="1.7"/><path d="M21 2l-9.6 9.6M15.5 7.5l3 3L22 7l-3-3" stroke-width="1.7"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" stroke-width="1.7"/>',
+  back: '<path d="M15 6l-6 6 6 6" stroke-width="1.9"/>',
+  forward: '<path d="M9 6l6 6-6 6" stroke-width="1.9"/>',
+  shield: '<path d="M12 3l7 3v5.5c0 4.5-3 7.8-7 9.5-4-1.7-7-5-7-9.5V6z" stroke-width="1.7"/>',
   settings: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" stroke-width="1.6"/><circle cx="12" cy="12" r="3" stroke-width="1.6"/>',
 };
 
@@ -177,7 +180,7 @@ function syncLayer() {
   const toast = $('toast');
   if (!toast.hidden && toast.dataset.waiting && laterVisible(toast.dataset.waiting)) toast.hidden = true;
   const pageInteractive = !S.keyboard?.editor && !S.passwords.open && !S.formReturn && !S.palette && !S.reader && !S.overlay && !S.switcher && S.surface === 'reading';
-  column.setInteractive(pageInteractive, !!S.popover?.anchor.closest('#tree-column'));
+  sessionUi.setInteractive(pageInteractive, !!S.popover?.anchor.closest('#session-sidebar'));
   let input = { kind: 'window' };
   if (pageInteractive) {
     const rects = [];
@@ -202,7 +205,7 @@ function syncLayer() {
     if (!card.hidden) paintBottom = Math.max(paintBottom, card.getBoundingClientRect().bottom + 24);
     input = { kind: 'floating', rects, paintBottom };
   }
-  const focus = document.activeElement?.closest('#tree-column') ? 'column' : 'other';
+  const focus = document.activeElement?.closest('#session-sidebar, #tree-column') ? 'column' : 'other';
   const report = JSON.stringify({ t: 'layer', layoutId: S.layout.id, input, escape, focus, previewGeometry: preview?.geometry?.serial });
   if (report !== lastLayerReport) {
     lastLayerReport = report;
@@ -268,14 +271,16 @@ function renderTabs() {
   motion.change(row, () => {
     const focusedTab = document.hasFocus() && row.contains(document.activeElement) ? document.activeElement.closest('.tab')?.dataset.id : null;
     const trees = S.frame?.tabs ?? [];
+    const sessionTrees = new Map((S.frame?.session?.trees ?? []).map((t) => [t.id, t]));
     const kept = new Map([...row.children].map((tab) => [tab.dataset.id, tab]));
     const nodes = trees.map((tree, index) => {
       const active = tree.active && !start;
       const sub = tree.lineKind === 'page' ? tree.line : null;
       const site = visit(tree.icon);
       const otherSite = visit(tree.otherSite);
+      const waiting = sessionTrees.get(tree.id)?.waiting ?? tree.pending;
       const pages = `${tree.pages} page${tree.pages === 1 ? '' : 's'}`;
-      const pending = tree.pending ? `, ${tree.pending} waiting` : '';
+      const pending = waiting ? `, ${waiting} waiting` : '';
       const pinned = tree.pinned ? ', pinned' : '';
       const playing = tree.playing ? ', playing sound' : '';
       const key = S.keyboard?.digitLabels[index];
@@ -283,7 +288,7 @@ function renderTabs() {
         + (site ? `<span class="mk">${visitFav(site, 16)}${otherSite ? `<span class="tab-rest-icon" aria-hidden="true">${visitFav(otherSite, 11)}</span>` : ''}${playingMark(tree.playing)}</span>` : '')
         + `<span class="tab-title two-line"><span class="tab-name">${esc(tree.title)}</span><span class="tab-sub">${esc(tree.line)}</span></span>`
         + (tree.pinned ? `<span class="tab-pinned-mark" aria-hidden="true">${icon('pinned')}</span>` : '')
-        + (tree.pending ? '<i class="unread-dot" aria-hidden="true"></i>' : '')
+        + (waiting ? `<span class="wait-pill" aria-hidden="true">${waiting}</span>` : '')
         + `<span class="tab-settle" data-settle="${tree.id}" title="${esc(active ? shortcutTitle('Settle', 'settle-tree') : 'Settle')}" aria-hidden="true">${icon('close')}</span>`
         + '</button>';
       const template = document.createElement('template');
@@ -316,6 +321,7 @@ function renderTabs() {
 }
 
 function fitTabs() {
+  if (S.layout?.mode === 'left') return;
   const header = $('tabs');
   const fixed = [...header.children].filter((el) => !['tab-row', 'tab-overflow'].includes(el.id) && !el.classList.contains('spacer'))
     .reduce((sum, el) => sum + (el.hidden ? 0 : el.getBoundingClientRect().width + parseFloat(getComputedStyle(el).marginLeft || 0) + parseFloat(getComputedStyle(el).marginRight || 0) + 2), 0);
@@ -408,6 +414,42 @@ const column = CanopyColumn.mount($('tree-column'), {
   },
 });
 
+const sessionUi = CanopySession.mount($('session-sidebar'), $('session-top-row'), {
+  esc, icon, fav, playingMark, patchChildren,
+  intent(kind, extra) {
+    if (kind !== 'rail-presence') return intent(kind, extra);
+    cancelRailDwell?.();
+    if (extra.inside) cancelRailDwell = motion.later('dwell', () => intent(kind, extra));
+    else {
+      cancelRailDwell = null;
+      intent(kind, extra);
+    }
+  },
+  activate(id, options) {
+    if (id !== current() || !options?.keepFocus) activate(id, options);
+  },
+  treeAct,
+  openTreeMenu(anchor, id) {
+    openPopover('tree', anchor, { source: 'tab', id });
+    post({ t: 'focus', target: 'chrome' });
+    $('popover').querySelector('button')?.focus();
+  },
+  openArchive(tree) {
+    closePopover(false);
+    intent('open-archive', { tree });
+  },
+  openOverflow(anchor) {
+    if (S.popover?.kind === 'session-overflow') closePopover();
+    else openPopover('session-overflow', anchor, {});
+  },
+  closePopover,
+  newTree: () => window.canopy.newTree(),
+  toggleForest: () => window.canopy.toggleForest(),
+  reducedMotion,
+  visit,
+  surface: () => S.surface,
+});
+
 const tabPreview = CanopyTabPreview.mount($('tab-row'), $('tab-preview'), $('tab-preview-status'), {
   esc, fav, rowView, patchChildren, syncLayer,
   layout: () => S.layout,
@@ -421,16 +463,63 @@ const tabPreview = CanopyTabPreview.mount($('tab-row'), $('tab-preview'), $('tab
   applyPicture: callback => rebuild('tabPreviewPicture', callback, []),
 });
 
-function applyStrip(value) {
-  S.strip = value;
-  if (S.frame) S.frame.strip = value;
-  strip.present(value, S.layout?.column);
+function renderTopControls() {
+  const mode = S.layout?.mode ?? S.frame?.chromeMode ?? 'left';
+  const col = S.layout?.column;
+  const colToggle = $('column-toggle');
+  const showColToggle = mode === 'left' && !S.layout?.fullscreen && !!col && ['hidden', 'hiddenOverlay'].includes(col.placement);
+  const colToggleChanged = colToggle.hidden === showColToggle;
+  colToggle.hidden = !showColToggle;
+  if (showColToggle) {
+    colToggle.setAttribute('aria-expanded', String(col.placement === 'hiddenOverlay'));
+  }
+
+  const steps = S.strip?.steps;
+  const reading = S.surface === 'reading';
+  const backBtn = $('nav-back');
+  const backTitle = steps?.previous && (steps.previousTitle ?? S.strip.pages[steps.previous]?.title);
+  backBtn.disabled = !reading || !steps?.previous;
+  setTooltip(backBtn, shortcutTitle(backTitle ? `Back to ${backTitle}` : 'Back', 'back'));
+
+  const forwardBtn = $('nav-forward');
+  const forwardTitle = steps?.next && S.strip.pages[steps.next.id]?.title;
+  forwardBtn.disabled = !reading || !steps?.next;
+  setTooltip(forwardBtn, shortcutTitle(forwardTitle ? `Forward to ${forwardTitle}` : 'Forward', 'forward'));
+
+  const pillSpan = $('search-pill').querySelector('span');
+  const curVisit = reading && current() ? visit(current()) : null;
+  if (mode === 'left' && curVisit) {
+    const host = hostOf(curVisit.url);
+    pillSpan.textContent = host && host !== '?' ? `${host} · ${curVisit.label}` : curVisit.label;
+  } else {
+    pillSpan.textContent = 'Search or go…';
+  }
+
   const memory = $('memory-dot');
   if (memory) {
     memory.classList.toggle('on', !!S.frame?.captureEnabled);
     memory.setAttribute('aria-expanded', String(S.popover?.anchor === memory));
     setTooltip(memory, S.frame?.captureEnabled ? 'Saved text · saving pages as you read' : 'Saved text · not saving');
   }
+
+  const blocking = $('blocking-chip');
+  const site = pageShows() ? S.frame?.blocking?.site : null;
+  const blockingChanged = blocking.hidden === !!site;
+  blocking.hidden = !site;
+  if (site) {
+    blocking.setAttribute('aria-pressed', String(!!site.on));
+    const label = site.on ? `Blocking ads and trackers on ${site.detail}` : `Blocking paused on ${site.detail}`;
+    blocking.setAttribute('aria-label', label);
+    setTooltip(blocking, label);
+  }
+
+  if (colToggleChanged || blockingChanged) fitTabs();
+}
+
+function applyStrip(value) {
+  S.strip = value;
+  if (S.frame) S.frame.strip = value;
+  renderTopControls();
   if (S.popover?.anchor && !S.popover.anchor.isConnected) closePopover(false);
   $('pins').toggleAttribute('data-compact', value.fit.compactPins);
   renderPlayingPin();
@@ -945,8 +1034,8 @@ function renderPopover() {
   const { kind, data } = S.popover;
   if (['errors', 'settings', 'tree'].includes(kind) && popover.dataset.kind !== kind) popover.replaceChildren();
   popover.dataset.kind = kind;
-  popover.setAttribute('role', ['node', 'tree', 'bookmark', 'move-tree'].includes(kind) ? 'menu' : 'dialog');
-  popover.setAttribute('aria-label', kind === 'node' ? 'Page actions' : kind === 'tree' ? 'Tree actions' : kind === 'memory' ? 'Saved text' : kind === 'errors' ? 'Recent errors' : kind.replaceAll('-', ' '));
+  popover.setAttribute('role', ['node', 'tree', 'bookmark', 'move-tree', 'session-overflow'].includes(kind) ? 'menu' : 'dialog');
+  popover.setAttribute('aria-label', kind === 'node' ? 'Page actions' : kind === 'tree' ? 'Tree actions' : kind === 'memory' ? 'Saved text' : kind === 'errors' ? 'Recent errors' : kind === 'session-overflow' ? 'More pages' : kind.replaceAll('-', ' '));
   popover.classList.toggle('mail', kind === 'mail');
   popover.classList.toggle('sync', kind === 'sync');
   if (kind !== 'node') delete popover.dataset.nodeHtml;
@@ -977,8 +1066,16 @@ function renderPopover() {
           const { anchor } = S.popover;
           const request = ++nextMoveRequest;
           closePopover(false);
-          openPopover('move-tree', anchor, { head: data, request, choices: null });
+          openPopover('move-tree', anchor, { head: data, scope: 'branch', request, choices: null });
           post({ t: 'branch-move-choices', head: data, request });
+          return;
+        }
+        if (action === 'pop-page-tree') {
+          const { anchor } = S.popover;
+          const request = ++nextMoveRequest;
+          closePopover(false);
+          openPopover('move-tree', anchor, { head: data, scope: 'page', request, choices: null });
+          post({ t: 'page-move-choices', id: data, request });
           return;
         }
         closePopover();
@@ -992,16 +1089,24 @@ function renderPopover() {
     }
   } else if (kind === 'move-tree') {
     const choices = data.choices;
-    popover.innerHTML = '<div class="menu-heading">Choose a tree</div>'
+    const isPage = data.scope === 'page';
+    const heading = isPage ? 'Move this page to tree' : 'Choose a tree';
+    popover.innerHTML = `<div class="menu-heading">${heading}</div>`
       + (choices?.warning ? `<div class="menu-hint">${esc(choices.warning)}</div>` : '')
       + (choices ? (choices.trees.length ? choices.trees.map((tree) => `<button class="menu-row" role="menuitem" data-move-tree="${tree.id}">${esc(tree.title)}</button>`).join('') : '<div class="menu-hint">No trees available</div>') : '<div class="menu-hint">Loading trees…</div>')
       + '<button class="menu-row" role="menuitem" data-move-cancel>Cancel</button>';
     for (const button of popover.querySelectorAll('[data-move-tree]')) button.onclick = () => {
       const to = { kind: 'tree', id: button.dataset.moveTree };
       closePopover();
-      intent('move-branch', { head: data.head, to });
+      if (isPage) intent('move-pages', { scope: 'page', id: data.head, to });
+      else intent('move-branch', { head: data.head, to });
     };
     popover.querySelector('[data-move-cancel]').onclick = () => closePopover();
+  } else if (kind === 'session-overflow') {
+    if (!sessionUi.renderOverflowPopover(popover)) {
+      closePopover(false);
+      return;
+    }
   } else if (kind === 'tree') {
     const rows = TREE_MENUS[data.source](data.id);
     if (!rows) { closePopover(false); return; }
@@ -1367,7 +1472,8 @@ function renderPopover() {
     renderSyncPopover(popover);
   } else if (kind === 'settings') {
     const theme = S.frame?.theme ?? 'dark';
-    const rest = S.layout?.column.rest ?? 'rail';
+    const chromeMode = S.layout?.mode ?? S.frame?.chromeMode ?? 'left';
+    const rest = S.layout?.column.rest ?? 'open';
     const page = current();
     const blocking = S.frame?.blocking;
     const agentWrites = S.frame?.agentWrites;
@@ -1401,9 +1507,16 @@ function renderPopover() {
       + '<div class="menu-separator" data-key="settings-separator"></div><div class="menu-heading" data-key="title">Settings</div>'
       + '<div class="menu-row menu-choice" data-key="theme"><span class="grow">Theme</span><div class="segmented" id="theme-mode">'
       + ['dark', 'light', 'system'].map((mode) => `<button data-mode="${mode}" aria-pressed="${mode === theme}">${mode[0].toUpperCase()}${mode.slice(1)}</button>`).join('')
-      + '</div></div><div class="menu-row menu-choice" data-key="column"><span class="grow">Column</span><div class="segmented" id="column-mode">'
-      + ['Hidden', 'Rail', 'Open'].map((name) => `<button data-column-rest="${name.toLowerCase()}" aria-pressed="${name.toLowerCase() === rest}">${name}</button>`).join('')
-      + '</div></div><div class="menu-separator" data-key="capture-separator"></div>'
+      + '</div></div>'
+      + '<div class="menu-row menu-choice" data-key="chrome-mode"><span class="grow">Layout</span><div class="segmented" id="chrome-layout-mode">'
+      + [['left', 'Left'], ['top', 'Top']].map(([mode, label]) => `<button data-chrome-mode="${mode}" aria-pressed="${mode === chromeMode}">${label}</button>`).join('')
+      + '</div></div>'
+      + (chromeMode === 'left'
+        ? '<div class="menu-row menu-choice" data-key="column"><span class="grow">Sidebar</span><div class="segmented" id="column-mode">'
+          + ['Hidden', 'Rail', 'Open'].map((name) => `<button data-column-rest="${name.toLowerCase()}" aria-pressed="${name.toLowerCase() === rest}">${name}</button>`).join('')
+          + '</div></div>'
+        : '')
+      + '<div class="menu-separator" data-key="capture-separator"></div>'
       + '<button class="menu-row" role="menuitem" id="menu-shortcuts" data-key="shortcuts" aria-haspopup="dialog"><span class="grow">Keyboard shortcuts</span></button>'
       + `<button class="menu-row" role="menuitem" id="menu-passwords" data-key="passwords" aria-haspopup="dialog"${S.passwordSettings ? '' : ' disabled'}><span class="grow">Passwords</span><span class="menu-detail">${esc(S.passwordSettings?.active ?? 'Unavailable')}</span></button>`
       + (S.sync ? `<button class="menu-row" role="menuitem" id="menu-sync" data-key="sync" aria-haspopup="dialog"><span class="grow">Sync</span><span class="menu-detail">${esc(syncSummary(S.sync))}</span></button>` : '')
@@ -1441,6 +1554,9 @@ function renderPopover() {
     if (site) act('site-blocking', () => intent('block-site', {
       on: !site.on, origin: site.origin, document: site.document,
     }));
+    for (const button of popover.querySelectorAll('[data-chrome-mode]')) {
+      button.onclick = () => intent('set-chrome-mode', { mode: button.dataset.chromeMode });
+    }
     for (const button of popover.querySelectorAll('[data-column-rest]')) {
       button.onclick = () => intent('set-column-rest', { rest: button.dataset.columnRest });
     }
@@ -2198,7 +2314,7 @@ $('palette').querySelector('.scrim').addEventListener('mousedown', () => closePa
 
 const restingLayer = () => (S.palette || S.overlay || S.surface !== 'reading') ? 'palette' : 'none';
 const pageShows = () => S.surface === 'reading' && !S.overlay;
-const laterVisible = (id) => pageShows() && strip.pulseTarget(id)?.getClientRects().length;
+const laterVisible = (id) => pageShows() && !!(sessionUi.pageElement(id)?.getClientRects().length || strip.pulseTarget(id)?.getClientRects().length);
 
 function setSurface(surface) {
   if (S.surface === surface) return;
@@ -2210,6 +2326,8 @@ function setSurface(surface) {
     renderTabs();
     renderBookmarkButton();
     renderPlaceholder();
+    sessionUi.present(S.frame?.session, S.layout);
+    renderTopControls();
     $('start').hidden = surface !== 'start';
     setLayer(restingLayer());
     syncLayer();
@@ -2231,6 +2349,7 @@ function setOverlay(kind) {
   }
   forest.hidden = !kind;
   $('forest-button').setAttribute('aria-pressed', String(!!kind));
+  renderTopControls();
   setLayer(restingLayer());
   syncLayer();
   if (kind) requestForest();
@@ -2310,7 +2429,7 @@ function miniHtml(mini) {
 
 const TREE_MENUS = {
   forest: (id) => forestMenu(id),
-  tab: (id) => S.frame?.tabs.find((t) => t.id === id)?.menu,
+  tab: (id) => S.frame?.tabs.find((t) => t.id === id)?.menu ?? S.frame?.session?.trees?.find((t) => t.id === id)?.menu,
   start: (id) => S.frame?.start?.shelf.find((c) => c.id === id)?.menu,
 };
 
@@ -3068,7 +3187,7 @@ window.canopy = {
   tabPreviewPointerLeftChrome() { tabPreview.leave(); },
   tabPreviewBoundsApplied(layout, serial) { tabPreview.boundsApplied(layout, serial); },
   tabPreviewResult(update) { tabPreview.receive(update); },
-  focusColumn(keyboard) { uncover(); column.focusCurrent(keyboard); syncLayer(); },
+  focusColumn(keyboard) { uncover(); sessionUi.focusCurrent(keyboard); syncLayer(); },
   forgetColumnFolds(removed, trees) { column.forget(removed, trees); },
   branchMoveChoices(reply) {
     if (pagePress?.request === reply.request && pagePress.head === reply.head) {
@@ -3091,18 +3210,29 @@ window.canopy = {
         cancelRailDwell = null;
       }
       const restChanged = S.layout?.column.rest !== layout.column.rest;
+      const modeChanged = S.layout?.mode !== layout.mode;
       S.layout = layout;
       S.windowHeight = layout.window[3];
-      const style = document.documentElement.style;
+      const root = document.documentElement;
+      root.dataset.chromeMode = layout.mode;
+      const style = root.style;
       style.setProperty('--window-height', `${S.windowHeight}px`);
+      style.setProperty('--band-x', `${layout.band[0]}px`);
+      style.setProperty('--band-y', `${layout.band[1]}px`);
+      style.setProperty('--band-width', `${layout.band[2]}px`);
       style.setProperty('--band-height', `${layout.band[3]}px`);
+      style.setProperty('--row1-height', `${layout.rows?.[0]?.[3] ?? layout.band[3]}px`);
+      style.setProperty('--row2-height', `${layout.rows?.[1]?.[3] ?? 0}px`);
       for (const [i, key] of ['x', 'y', 'width', 'height'].entries()) {
         style.setProperty(`--page-${key}`, `${layout.content[i]}px`);
       }
-      strip.columnPlacement(layout.column);
-      presentColumn(layout, () => column.present(S.frame?.column, layout.column));
-      if (restChanged && S.popover?.kind === 'settings') refreshPopover();
+      sessionUi.present(S.frame?.session, layout);
+      renderTopControls();
+      if (modeChanged && S.popover?.kind === 'session-overflow') closePopover(false);
+      if ((restChanged || modeChanged) && S.popover?.kind === 'settings') refreshPopover();
+      if (layout.mode === 'top') fitTabs();
       tabPreview.position();
+      syncLayer();
     });
   },
   start(value, initial = false) {
@@ -3168,13 +3298,15 @@ window.canopy = {
       }
       if (!frame.tabs.length && S.surface === 'reading') setSurface('start');
       if (S.popover?.kind === 'rename' && !TREE_MENUS[S.popover.data.source](S.popover.data.id)) closePopover();
+      document.documentElement.dataset.chromeMode = S.layout?.mode ?? frame.chromeMode ?? 'left';
       renderTabs();
       renderBookmarkButton();
       renderPageScale();
       renderStart();
       renderPlaceholder();
       renderForest();
-      presentColumn(S.layout, () => column.present(frame.column, S.layout?.column));
+      sessionUi.present(frame.session, S.layout);
+      renderTopControls();
       if (S.popover) refreshPopover();
       renderPaletteContext();
       if (frame.tabPreview) tabPreview.receive(frame.tabPreview);
@@ -3208,6 +3340,15 @@ window.canopy = {
   strip(value) {
     motion.frame({ tree: null }, () => { applyStrip(value); paintLoading(); fitTabs(); });
     flushQueuedPulses();
+  },
+  session(value) {
+    if (S.frame) S.frame.session = value;
+    sessionUi.present(value, S.layout);
+    if (S.popover?.kind === 'session-overflow') {
+      if (sessionUi.hasOverflow()) refreshPopover();
+      else closePopover(false);
+    }
+    syncLayer();
   },
   icons(url, revision, mailSites) {
     if (mailSites) {
@@ -3316,6 +3457,7 @@ window.canopy = {
     if (!S.frame) return;
     renderTabs();
     renderLoginChip();
+    renderTopControls();
     if (['settings', 'memory'].includes(S.popover?.kind)) refreshPopover();
     const bookmarkHint = $('start-content').querySelector('.bookmark-hint');
     if (bookmarkHint) bookmarkHint.textContent = value.bookmarkHint;
@@ -3446,14 +3588,13 @@ window.canopy = {
   },
   toggleFocus() {
     const active = document.activeElement;
-    if (document.hasFocus() && active?.closest('#tabs, #strip')) {
+    if (document.hasFocus() && active?.closest('#tabs, #session-sidebar, #session-top-row, #strip')) {
       strip.dismissPreview();
       post({ t: 'focus', target: 'page' });
       return;
     }
-    if (!S.strip?.steps || $('strip-track').hidden) return;
     post({ t: 'focus', target: 'chrome' });
-    strip.focusCurrent();
+    if (!sessionUi.focusCurrent(true)) $('search-pill')?.focus();
   },
   /// Closes the topmost chrome layer.
   formReturn(open) {
@@ -3562,8 +3703,9 @@ window.canopy = {
       pageScale: S.pageScale,
       reader: !!S.reader, popover: S.popover?.kind ?? null, logins: loginNames(), save: S.save, locked: S.locked,
       dark: document.documentElement.classList.contains('dark'),
+      chromeMode: S.layout?.mode ?? S.frame?.chromeMode ?? 'left',
       motion: motion.busy(sampleMotion),
-      nodes: [...$('strip-track').querySelectorAll('[data-strip-tab]')].map(el => el.dataset.id), rows: S.palette?.rows ?? [],
+      nodes: sessionUi.visiblePageIds(), rows: S.palette?.rows ?? [],
       waiting: [...(S.strip?.later.below ?? []), ...(S.strip?.later.elsewhere ?? [])], pins: [...$('pins').children].filter(el => !el.hidden).map(el => el.dataset.pin),
       find: S.find && { ...S.find, input: $('find-input').value, count: $('find-count').textContent, state: $('find-bar').dataset.state },
     };
@@ -3588,7 +3730,7 @@ function flushQueuedPulses() {
   const blocked = refresh.buttons || refresh.painting || nativeDrag;
   let next = Infinity;
   for (const [id, { from, at }] of queuedPulses) {
-    const target = strip.pulseTarget(id);
+    const target = sessionUi.pageElement(id) ?? strip.pulseTarget(id);
     const left = at + pulseWait - now;
     if (left > 0 && (blocked || !target)) {
       next = Math.min(next, left);
@@ -3608,10 +3750,10 @@ function flushQueuedPulses() {
     motion.fly({
       from, page: id, icon,
       target: () => {
-        const tab = strip.pulseTarget(id);
-        return tab?.querySelector('.fav') ?? tab;
+        const el = sessionUi.pageElement(id) ?? strip.pulseTarget(id);
+        return el?.querySelector('.fav') ?? el;
       },
-      land: () => pulse(strip.pulseTarget(id)),
+      land: () => pulse(sessionUi.pageElement(id) ?? strip.pulseTarget(id)),
     });
   }
   if (next !== Infinity) pulseTimer = setTimeout(flushQueuedPulses, Math.ceil(next));
@@ -3638,7 +3780,7 @@ function releaseRefresh() {
     flushQueuedPulses();
   });
 }
-for (const kind of ['present', 'strip', 'icons', 'start', 'forest', 'logins', 'loginsLocked', 'saveLogin', 'paletteResults', 'previewResult', 'tabPreviewResult', 'reader', 'readerList']) {
+for (const kind of ['present', 'strip', 'session', 'icons', 'start', 'forest', 'logins', 'loginsLocked', 'saveLogin', 'paletteResults', 'previewResult', 'tabPreviewResult', 'reader', 'readerList']) {
   const apply = window.canopy[kind].bind(window.canopy);
   window.canopy[kind] = (...args) => rebuild(kind, apply, args);
 }
@@ -3752,6 +3894,11 @@ $('new-tree').innerHTML = icon('plus');
 $('new-tree-tab').querySelector('.mk').innerHTML = icon('forest');
 $('new-tree-close').innerHTML = icon('close');
 $('forest-button').innerHTML = icon('forest') + '<span>Canopy</span>';
+$('column-toggle').innerHTML = icon('column');
+$('nav-back').innerHTML = icon('back');
+$('nav-forward').innerHTML = icon('forward');
+$('memory-dot').innerHTML = icon('file');
+$('blocking-chip').innerHTML = icon('shield');
 $('settings-button').innerHTML = icon('settings');
 $('bookmark-button').innerHTML = icon('bookmark');
 $('tab-overflow').innerHTML = icon('chevron');
@@ -3807,6 +3954,7 @@ function clearDragCue() {
     delete el.dataset.drop;
     delete el.dataset.dropAxis;
   }
+  for (const el of document.querySelectorAll('[data-tree-drop]')) delete el.dataset.treeDrop;
   $('page-drag-warning').hidden = true;
 }
 
@@ -3832,6 +3980,23 @@ function tabDropAt(x, source) {
   return {
     before: tabs.slice(gap).find(tab => tab.id !== source)?.id ?? null,
     x: (before ? r.left - 1 : r.right + 1) - row.getBoundingClientRect().left,
+  };
+}
+
+function sidebarTreeDropAt(y, source) {
+  const blocks = [...$('session-sidebar').querySelectorAll('.tree-block[data-tree-id]')];
+  if (!blocks.length) return null;
+  const before = blocks.find((block) => {
+    const r = block.getBoundingClientRect();
+    return y < r.top + r.height / 2;
+  });
+  const anchor = before ?? blocks[blocks.length - 1];
+  const trees = S.frame?.session?.trees ?? S.frame?.tabs ?? [];
+  const gap = trees.findIndex((t) => t.id === anchor.dataset.treeId) + (before ? 0 : 1);
+  return {
+    before: trees.slice(gap).find((t) => t.id !== source)?.id ?? null,
+    element: anchor,
+    edge: before ? 'before' : 'after',
   };
 }
 
@@ -3920,12 +4085,17 @@ function localDrag(event) {
 document.addEventListener('dragstart', () => motion.finish(), true);
 document.addEventListener('dragstart', event => {
   const tab = event.target.closest('#tab-row .tab');
+  const sideTree = event.target.closest('#session-sidebar [data-session-tree]');
   const page = pageElement(event.target, '[data-drag-source]');
   const bmMain = !S.overlay && !S.popover && !S.palette && !S.reader && !S.formReturn
     ? event.target.closest('.bm-main[data-start="bookmark"]')
     : null;
   if (tab && !event.target.closest('[data-settle]')) {
     nativeDrag = { kind: 'tree', tree: tab.dataset.id, source: tab };
+    pagePress = null;
+    event.dataTransfer.setData(DRAG_TYPES.tree, nativeDrag.tree);
+  } else if (sideTree) {
+    nativeDrag = { kind: 'tree', tree: sideTree.dataset.sessionTree, source: sideTree.closest('.tree-block') ?? sideTree };
     pagePress = null;
     event.dataTransfer.setData(DRAG_TYPES.tree, nativeDrag.tree);
   } else if (page && pagePress?.source === page) {
@@ -3967,6 +4137,14 @@ function nativeDragOver(event) {
   clearDragCue();
   event.stopPropagation();
   if (nativeDrag.kind === 'tree') {
+    if (event.target.closest('#session-sidebar')) {
+      const drop = sidebarTreeDropAt(event.clientY, nativeDrag.tree);
+      if (!drop) { event.dataTransfer.dropEffect = 'none'; return; }
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      drop.element.dataset.treeDrop = drop.edge;
+      return;
+    }
     if (!event.target.closest('#tab-row')) { event.dataTransfer.dropEffect = 'none'; return; }
     const drop = tabDropAt(event.clientX, nativeDrag.tree);
     if (!drop) return;
@@ -4009,8 +4187,10 @@ document.addEventListener('drop', event => {
   event.stopPropagation();
   const drag = nativeDrag;
   if (drag.kind === 'tree') {
-    const drop = event.target.closest('#tab-row') && event.dataTransfer.getData(DRAG_TYPES.tree) === drag.tree
-      ? tabDropAt(event.clientX, drag.tree) : null;
+    const valid = event.dataTransfer.getData(DRAG_TYPES.tree) === drag.tree;
+    const drop = !valid ? null
+      : event.target.closest('#session-sidebar') ? sidebarTreeDropAt(event.clientY, drag.tree)
+      : event.target.closest('#tab-row') ? tabDropAt(event.clientX, drag.tree) : null;
     finishNativeDrag();
     if (drop) intent('place-tree', { id: drag.tree, place: 'tabs', before: drop.before });
     return;
@@ -4100,6 +4280,22 @@ $('new-tree-tab').addEventListener('keydown', (event) => {
   }
 });
 $('forest-button').addEventListener('click', () => window.canopy.toggleForest());
+$('column-toggle').addEventListener('click', () => intent('toggle-hidden-column'));
+$('nav-back').addEventListener('click', () => {
+  if (S.strip?.steps?.previous) intent('back', { shown: S.strip.steps.current });
+});
+$('nav-forward').addEventListener('click', () => {
+  if (S.strip?.steps?.next) intent('forward', { shown: S.strip.steps.current });
+});
+$('memory-dot').addEventListener('click', (event) => {
+  event.stopPropagation();
+  if (S.popover?.kind === 'memory') closePopover();
+  else openPopover('memory', $('memory-dot'));
+});
+$('blocking-chip').addEventListener('click', () => {
+  const site = S.frame?.blocking?.site;
+  if (site) intent('block-site', { on: !site.on, origin: site.origin, document: site.document });
+});
 $('search-pill').addEventListener('click', () => openPalette({ scope: S.surface === 'start' ? null : current(), text: '' }));
 $('bookmark-button').addEventListener('click', (event) => {
   event.stopPropagation();
