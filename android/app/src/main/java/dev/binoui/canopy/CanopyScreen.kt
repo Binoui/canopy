@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -47,6 +48,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -229,6 +231,7 @@ internal fun CanopyScreen(
     var islandPan by remember { mutableStateOf(0f) }
     var sheet by remember { mutableStateOf<ChromeSheet?>(null) }
     var bookmarksSheetFeedback by remember { mutableStateOf(BookmarksSheetFeedback()) }
+    var pullProgress by remember { mutableFloatStateOf(0f) }
     val snackbar = remember { SnackbarHostState() }
     val dismiss = { sheet = null }
     val scope = rememberCoroutineScope()
@@ -385,6 +388,7 @@ internal fun CanopyScreen(
                 val pinchDisabled = sheet != null ||
                     engine.popup != null ||
                     engine.prompt != null ||
+                    engine.dialog != null ||
                     engine.find != null ||
                     (level == ZoomLevel.Islands && (forestTab != ForestTab.Open || list))
                 val currentGestures = rememberUpdatedState(ZoomGestures(
@@ -595,6 +599,43 @@ internal fun CanopyScreen(
                     browser.submitOmnibox(query)
                 }
 
+                val canPullToRefresh = rememberUpdatedState(
+                    level == ZoomLevel.Page &&
+                        !moving &&
+                        openingPage == null &&
+                        showing != null &&
+                        sheet == null &&
+                        engine.popup == null &&
+                        engine.prompt == null &&
+                        engine.dialog == null,
+                )
+                val onPullRefresh = rememberUpdatedState {
+                    val current = showing ?: return@rememberUpdatedState
+                    val failed = current.status as? Status.Failed
+                    if (failed != null) {
+                        browser.send(BrowserInput.Retry(current.view, failed.failure.url))
+                    } else {
+                        browser.send(BrowserInput.ViewAct(current.view, ViewAct.Reload))
+                    }
+                }
+                DisposableEffect(pages) {
+                    val pullLayout = pages as? PullToRefreshFrameLayout
+                    if (pullLayout != null) {
+                        pullLayout.pullEnabled = { canPullToRefresh.value }
+                        pullLayout.canPull = browser::pageAtScrollTop
+                        pullLayout.onPullProgress = { pullProgress = it }
+                        pullLayout.onRefresh = { onPullRefresh.value() }
+                    }
+                    onDispose {
+                        if (pullLayout != null) {
+                            pullLayout.pullEnabled = { false }
+                            pullLayout.canPull = { false }
+                            pullLayout.onPullProgress = {}
+                            pullLayout.onRefresh = {}
+                        }
+                    }
+                }
+
                 Column(Modifier.fillMaxSize()) {
                     Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                         AndroidView(
@@ -605,6 +646,26 @@ internal fun CanopyScreen(
                                 it.visibility = if (showPage) View.VISIBLE else View.INVISIBLE
                             },
                         )
+                        if (pullProgress > 0.02f && level == ZoomLevel.Page && !moving) {
+                            Surface(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = (12f + pullProgress.coerceAtMost(1.2f) * 32f).dp)
+                                    .size(40.dp),
+                                shape = CircleShape,
+                                shadowElevation = 4.dp,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(
+                                        progress = { pullProgress.coerceIn(0f, 1f) },
+                                        modifier = Modifier.size(22.dp),
+                                        strokeWidth = 2.5.dp,
+                                        color = CanopyGreen,
+                                    )
+                                }
+                            }
+                        }
                         val forest = scene?.islands ?: islands
                         if (scene != null || level == ZoomLevel.Islands) {
                             when {
@@ -1157,6 +1218,12 @@ internal fun CanopyScreen(
                     SitePermissionDialog(
                         prompt = activePrompt,
                         onAnswer = { allow -> browser.answerPrompt(activePrompt.id, allow) },
+                    )
+                }
+                engine.dialog?.let { activeDialog ->
+                    WebDialogModal(
+                        dialog = activeDialog,
+                        onAnswer = { answer -> browser.answerDialog(activeDialog.id, answer) },
                     )
                 }
             }

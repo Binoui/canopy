@@ -1354,7 +1354,7 @@ fn bookmark_placement_and_folder_ops_emit_exact_ledger_writes() {
             .unwrap(),
         PlaceResult::Placed(_)
     ));
-    assert_eq!(take_writes(&b).len(), 0);
+    assert_eq!(take_writes(&b), vec!["b:https://a3.test/"]);
 
     assert_eq!(
         b.place_bookmarks(&BookmarkSelection::One(a3.id), &BookmarkSlot::Before(a1.id))
@@ -2604,4 +2604,814 @@ fn single_page_pop_out_sync_converges_head_first_and_children_first_with_zero_cy
         }
         a.check();
     }
+}
+
+#[test]
+fn bookmark_order_converges_across_reorders_concurrent_edits_and_v2_legacy_keys() {
+    use super::exchange::{assert_converged, full_exchange, Sim};
+    use crate::browser::{AddBookmarkResult, BookmarkDraft, BookmarkSelection, BookmarkSlot};
+
+    let sim = Sim::new();
+    let mut desktop = sim.device("desktop", 0);
+    let mut phone = sim.device("phone", 0);
+
+    let add = |d: &mut super::exchange::Device, raw: &str, title: &str, folder: Option<&str>| {
+        let AddBookmarkResult::Added(bm) =
+            d.b.add_bookmark(BookmarkDraft::from_input(raw, title, folder).unwrap())
+                .unwrap()
+        else {
+            panic!("expected Added");
+        };
+        bm
+    };
+
+    let a1 = add(&mut desktop, "https://one.test/", "One", Some("Work"));
+    let _a2 = add(&mut desktop, "https://two.test/", "Two", Some("Work"));
+    let a3 = add(&mut desktop, "https://three.test/", "Three", Some("Work"));
+    let _u1 = add(&mut desktop, "https://unfiled.test/", "Unfiled", None);
+    full_exchange(&mut [&mut desktop, &mut phone]);
+    assert_converged(&[&desktop, &phone]);
+
+    let urls = |d: &super::exchange::Device| -> Vec<(Option<String>, String)> {
+        d.b.bookmarks()
+            .unwrap()
+            .into_iter()
+            .map(|b| (b.folder, b.url.into()))
+            .collect()
+    };
+    assert_eq!(urls(&desktop), urls(&phone));
+
+    sim.advance(10);
+    desktop
+        .b
+        .place_bookmarks(&BookmarkSelection::One(a3.id), &BookmarkSlot::Before(a1.id))
+        .unwrap();
+    full_exchange(&mut [&mut desktop, &mut phone]);
+    assert_converged(&[&desktop, &phone]);
+    assert_eq!(
+        urls(&phone),
+        vec![
+            (None, "https://unfiled.test/".into()),
+            (Some("Work".into()), "https://three.test/".into()),
+            (Some("Work".into()), "https://one.test/".into()),
+            (Some("Work".into()), "https://two.test/".into()),
+        ]
+    );
+
+    sim.advance(10);
+    let d_two = desktop
+        .b
+        .bookmarks()
+        .unwrap()
+        .into_iter()
+        .find(|b| b.url.as_str() == "https://two.test/")
+        .unwrap();
+    let d_three = desktop
+        .b
+        .bookmarks()
+        .unwrap()
+        .into_iter()
+        .find(|b| b.url.as_str() == "https://three.test/")
+        .unwrap();
+    desktop
+        .b
+        .place_bookmarks(
+            &BookmarkSelection::One(d_two.id),
+            &BookmarkSlot::Before(d_three.id),
+        )
+        .unwrap();
+
+    let p_one = phone
+        .b
+        .bookmarks()
+        .unwrap()
+        .into_iter()
+        .find(|b| b.url.as_str() == "https://one.test/")
+        .unwrap();
+    let p_three = phone
+        .b
+        .bookmarks()
+        .unwrap()
+        .into_iter()
+        .find(|b| b.url.as_str() == "https://three.test/")
+        .unwrap();
+    phone
+        .b
+        .place_bookmarks(
+            &BookmarkSelection::One(p_one.id),
+            &BookmarkSlot::Before(p_three.id),
+        )
+        .unwrap();
+
+    full_exchange(&mut [&mut desktop, &mut phone]);
+    assert_converged(&[&desktop, &phone]);
+    let work_order: Vec<String> = phone
+        .b
+        .bookmarks()
+        .unwrap()
+        .into_iter()
+        .filter(|b| b.folder.as_deref() == Some("Work"))
+        .map(|b| b.url.into())
+        .collect();
+    assert_eq!(work_order.len(), 3);
+    assert_eq!(work_order[2], "https://three.test/");
+
+    let legacy_peer = DeviceId(ulid::Ulid::new());
+    let now = desktop.wall();
+    let legacy_body = serde_json::to_vec(&serde_json::json!({
+        "format": 1,
+        "min_reader": 1,
+        "device": legacy_peer.to_string(),
+        "seq": 1,
+        "kind": "batch",
+        "rows": [
+            [
+                "b:https://legacy-a.test/",
+                "bookmark",
+                [now + 100, 0],
+                {"added_at": 100, "folder": "Legacy", "key": "", "title": "Legacy A"}
+            ],
+            [
+                "b:https://legacy-b.test/",
+                "bookmark",
+                [now + 101, 0],
+                {"added_at": 200, "folder": "Legacy", "title": "Legacy B"}
+            ]
+        ]
+    }))
+    .unwrap();
+    let incoming = Incoming::decode_plain(legacy_peer, 1, false, &legacy_body).unwrap();
+    assert_eq!(incoming.min_reader, 1);
+    let pass = Pass::for_test();
+    desktop
+        .b
+        .ledger_apply_at(&pass, vec![incoming.clone()], now + 200)
+        .unwrap();
+    phone
+        .b
+        .ledger_apply_at(&pass, vec![incoming], now + 200)
+        .unwrap();
+    assert_converged(&[&desktop, &phone]);
+    let legacy_bms: Vec<_> = desktop
+        .b
+        .bookmarks()
+        .unwrap()
+        .into_iter()
+        .filter(|b| b.folder.as_deref() == Some("Legacy"))
+        .collect();
+    assert_eq!(legacy_bms[0].url.as_str(), "https://legacy-a.test/");
+    assert_eq!(legacy_bms[1].url.as_str(), "https://legacy-b.test/");
+
+    sim.advance(500);
+    desktop
+        .b
+        .place_bookmarks(
+            &BookmarkSelection::One(legacy_bms[1].id),
+            &BookmarkSlot::Before(legacy_bms[0].id),
+        )
+        .unwrap();
+    full_exchange(&mut [&mut desktop, &mut phone]);
+    assert_converged(&[&desktop, &phone]);
+    let legacy_after: Vec<String> = phone
+        .b
+        .bookmarks()
+        .unwrap()
+        .into_iter()
+        .filter(|b| b.folder.as_deref() == Some("Legacy"))
+        .map(|b| b.url.into())
+        .collect();
+    assert_eq!(
+        legacy_after,
+        vec!["https://legacy-b.test/", "https://legacy-a.test/"]
+    );
+}
+
+#[test]
+fn migration_21_backfills_bookmark_order_and_seeds_capped_captures() {
+    use crate::browser::{
+        AddBookmarkResult, BookmarkDraft, BookmarkSelection, BookmarkSlot, CaptureKind,
+        CapturePayload,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v20.sqlite3");
+    let mut b = Browser::open(&path).unwrap();
+    let root = b.add_roots(&[url("https://article.test/")]).unwrap()[0];
+
+    let AddBookmarkResult::Added(bm1) = b
+        .add_bookmark(
+            BookmarkDraft::from_input("https://first.test/", "First", Some("Docs")).unwrap(),
+        )
+        .unwrap()
+    else {
+        panic!("expected Added");
+    };
+    let AddBookmarkResult::Added(bm2) = b
+        .add_bookmark(
+            BookmarkDraft::from_input("https://second.test/", "Second", Some("Docs")).unwrap(),
+        )
+        .unwrap()
+    else {
+        panic!("expected Added");
+    };
+    b.place_bookmarks(
+        &BookmarkSelection::One(bm2.id),
+        &BookmarkSlot::Before(bm1.id),
+    )
+    .unwrap();
+
+    b.save_capture(
+        root,
+        &url("https://article.test/"),
+        CapturePayload {
+            document_url: url("https://article.test/"),
+            citation_url: None,
+            title: "Small".into(),
+            text: "unique small needle".into(),
+            kind: CaptureKind::Selection,
+        },
+    )
+    .unwrap();
+    b.save_capture(
+        root,
+        &url("https://article.test/"),
+        CapturePayload {
+            document_url: url("https://article.test/"),
+            citation_url: None,
+            title: "Huge".into(),
+            text: "x".repeat(MAX_SYNC_CAPTURE_BYTES + 2048),
+            kind: CaptureKind::Page,
+        },
+    )
+    .unwrap();
+
+    crate::browser::places::legacy_20(&b.connection);
+    assert_eq!(
+        b.connection
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        20
+    );
+    drop(b);
+
+    let upgraded = Browser::open(&path).unwrap();
+    assert_eq!(
+        upgraded
+            .connection
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        21
+    );
+    let ordered: Vec<String> = upgraded
+        .bookmarks()
+        .unwrap()
+        .into_iter()
+        .map(|bm| bm.url.into())
+        .collect();
+    assert_eq!(ordered, vec!["https://second.test/", "https://first.test/"]);
+
+    let keys: Vec<String> = {
+        let mut stmt = upgraded
+            .connection
+            .prepare("SELECT order_key FROM bookmarks ORDER BY position")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert!(!keys[0].is_empty() && !keys[1].is_empty() && keys[0] < keys[1]);
+
+    let synced_captures: i64 = upgraded
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM sync_ledger WHERE entity >= 'c:' AND entity < 'c;'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(synced_captures, 1);
+    assert_eq!(upgraded.captures(root).unwrap().len(), 2);
+    assert_eq!(
+        upgraded.search_captures("small needle", 10).unwrap().len(),
+        1
+    );
+    upgraded.ledger_check().unwrap();
+
+    let enrolled_path = dir.path().join("v20-enrolled.sqlite3");
+    let mut eb = Browser::open(&enrolled_path).unwrap();
+    let pass = Pass::for_test();
+    eb.ledger_bind(&pass, "acct", DeviceId(ulid::Ulid::new()))
+        .unwrap();
+    eb.add_bookmark(BookmarkDraft::from_input("https://enrolled.test/", "Keep", None).unwrap())
+        .unwrap();
+    crate::browser::places::legacy_20(&eb.connection);
+    let stamp_before: (i64, u32) = eb
+        .connection
+        .query_row(
+            "SELECT stamp_ms, stamp_n FROM sync_ledger WHERE entity='b:https://enrolled.test/'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    drop(eb);
+
+    let eb_upgraded = Browser::open(&enrolled_path).unwrap();
+    let (stamp_after, key_after): ((i64, u32), String) = eb_upgraded
+        .connection
+        .query_row(
+            "SELECT stamp_ms, stamp_n, json_extract(value, '$.key')
+             FROM sync_ledger WHERE entity='b:https://enrolled.test/'",
+            [],
+            |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(stamp_after, stamp_before);
+    assert_eq!(key_after, "");
+    eb_upgraded.ledger_check().unwrap();
+}
+
+#[test]
+fn enrolled_v20_upgrade_preserves_manual_bookmark_order_across_remerge_and_converges_after_reorder()
+{
+    use super::exchange::{assert_converged, full_exchange, Sim};
+    use crate::browser::{AddBookmarkResult, BookmarkDraft, BookmarkSelection, BookmarkSlot};
+
+    let sim = Sim::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("enrolled-v20.sqlite3");
+
+    let mut dev = sim.open_file("upgraded", path.clone());
+    dev.enroll();
+
+    let add = |d: &mut super::exchange::Device, raw: &str, title: &str| {
+        let AddBookmarkResult::Added(bm) =
+            d.b.add_bookmark(BookmarkDraft::from_input(raw, title, Some("Docs")).unwrap())
+                .unwrap()
+        else {
+            panic!("expected Added");
+        };
+        bm
+    };
+
+    let a = add(&mut dev, "https://a.test/", "A");
+    sim.advance(10);
+    let _b = add(&mut dev, "https://b.test/", "B");
+    sim.advance(10);
+    let c = add(&mut dev, "https://c.test/", "C");
+    sim.advance(10);
+
+    dev.b
+        .place_bookmarks(&BookmarkSelection::One(c.id), &BookmarkSlot::Before(a.id))
+        .unwrap();
+
+    let urls = |d: &super::exchange::Device| -> Vec<String> {
+        d.b.bookmarks()
+            .unwrap()
+            .into_iter()
+            .filter(|bm| bm.folder.as_deref() == Some("Docs"))
+            .map(|bm| bm.url.into())
+            .collect()
+    };
+    assert_eq!(
+        urls(&dev),
+        vec!["https://c.test/", "https://a.test/", "https://b.test/"]
+    );
+
+    crate::browser::places::legacy_20(&dev.b.connection);
+    drop(dev);
+
+    let mut upgraded = sim.open_file("upgraded", path);
+    assert_eq!(
+        urls(&upgraded),
+        vec!["https://c.test/", "https://a.test/", "https://b.test/"]
+    );
+
+    upgraded.b.ledger_remerge(&[]).unwrap();
+    assert_eq!(
+        urls(&upgraded),
+        vec!["https://c.test/", "https://a.test/", "https://b.test/"],
+        "first remerge after enrolled v20 upgrade must preserve manual bookmark order"
+    );
+    upgraded.b.ledger_remerge(&[]).unwrap();
+    assert_eq!(
+        urls(&upgraded),
+        vec!["https://c.test/", "https://a.test/", "https://b.test/"],
+        "repeated remerge must remain idempotent"
+    );
+    upgraded.check();
+
+    let mut peer = sim.device("peer", 0);
+    sim.advance(10);
+    add(&mut peer, "https://d.test/", "D");
+    peer.push();
+    upgraded.pull();
+    assert_eq!(
+        urls(&upgraded),
+        vec![
+            "https://c.test/",
+            "https://a.test/",
+            "https://b.test/",
+            "https://d.test/",
+        ],
+        "incoming keyed bookmark must land after preserved local unkeyed order"
+    );
+    upgraded.check();
+
+    sim.advance(10);
+    let bms: Vec<_> = upgraded
+        .b
+        .bookmarks()
+        .unwrap()
+        .into_iter()
+        .filter(|bm| bm.folder.as_deref() == Some("Docs"))
+        .collect();
+    upgraded
+        .b
+        .place_bookmarks(
+            &BookmarkSelection::One(bms[2].id),
+            &BookmarkSlot::Before(bms[0].id),
+        )
+        .unwrap();
+    assert_eq!(
+        urls(&upgraded),
+        vec![
+            "https://b.test/",
+            "https://c.test/",
+            "https://a.test/",
+            "https://d.test/",
+        ]
+    );
+
+    full_exchange(&mut [&mut upgraded, &mut peer]);
+    assert_converged(&[&upgraded, &peer]);
+    assert_eq!(
+        urls(&peer),
+        vec![
+            "https://b.test/",
+            "https://c.test/",
+            "https://a.test/",
+            "https://d.test/",
+        ]
+    );
+}
+
+#[test]
+fn reading_memory_capture_sync_converges_and_indexes_fts_across_devices() {
+    use super::exchange::{assert_converged, full_exchange, pair};
+    use crate::browser::{CaptureKind, CapturePayload};
+
+    let (sim, mut desktop, mut phone) = pair((0, 0));
+    let u = url("https://reading.example/essay");
+    let page = desktop.commit_root(u.as_str(), "Essay");
+    full_exchange(&mut [&mut desktop, &mut phone]);
+
+    sim.advance(50);
+    desktop
+        .b
+        .save_capture(
+            page,
+            &u,
+            CapturePayload {
+                document_url: u.clone(),
+                citation_url: Some(url("https://reading.example/essay#p2")),
+                title: "Essay".into(),
+                text: "Desktop captured botanical fern notes.".into(),
+                kind: CaptureKind::Page,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    phone
+        .b
+        .save_capture(
+            page,
+            &u,
+            CapturePayload {
+                document_url: u.clone(),
+                citation_url: None,
+                title: "Essay".into(),
+                text: "Phone highlighted alpine lichen passage.".into(),
+                kind: CaptureKind::Selection,
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+    full_exchange(&mut [&mut desktop, &mut phone]);
+    assert_converged(&[&desktop, &phone]);
+    assert_eq!(desktop.b.captures(page).unwrap().len(), 2);
+    assert_eq!(phone.b.captures(page).unwrap().len(), 2);
+    assert_eq!(
+        phone.b.search_captures("botanical fern", 10).unwrap().len(),
+        1
+    );
+    assert_eq!(
+        desktop
+            .b
+            .search_captures("alpine lichen", 10)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    sim.advance(50);
+    assert!(desktop.delete(page));
+    full_exchange(&mut [&mut desktop, &mut phone]);
+    assert_converged(&[&desktop, &phone]);
+    assert!(phone.b.captures(page).unwrap().is_empty());
+    assert!(phone.b.search_captures("botanical", 10).unwrap().is_empty());
+
+    let snap = desktop
+        .b
+        .ledger_take_snapshot(&Pass::for_test(), false)
+        .unwrap();
+    let (.., snap_rows) = decode_outgoing(&snap).unwrap();
+    assert!(
+        snap_rows
+            .iter()
+            .all(|row| !matches!(row.entity, Entity::Capture(_))),
+        "snapshot must omit captures belonging to gone visits"
+    );
+}
+
+#[test]
+fn reading_memory_per_capture_and_total_byte_caps_and_batch_splitting() {
+    use super::exchange::{assert_converged, full_exchange, pair};
+    use crate::browser::{CaptureKind, CapturePayload};
+
+    let (sim, mut a, mut b) = pair((0, 0));
+    let u = url("https://caps.example/doc");
+    let page = a.commit_root(u.as_str(), "Doc");
+    full_exchange(&mut [&mut a, &mut b]);
+
+    sim.advance(10);
+    a.b.save_capture(
+        page,
+        &u,
+        CapturePayload {
+            document_url: u.clone(),
+            citation_url: None,
+            title: "Huge".into(),
+            text: "A".repeat(MAX_SYNC_CAPTURE_BYTES + 4096),
+            kind: CaptureKind::Page,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(a.b.captures(page).unwrap().len(), 1);
+    let synced_after_huge: i64 =
+        a.b.connection
+            .query_row(
+                "SELECT COUNT(*) FROM sync_ledger WHERE entity >= 'c:' AND entity < 'c;'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(synced_after_huge, 0);
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_converged(&[&a, &b]);
+    assert!(b.b.captures(page).unwrap().is_empty());
+
+    let peer = DeviceId(ulid::Ulid::new());
+    let now = b.wall();
+    let mixed_wire = serde_json::to_vec(&serde_json::json!({
+        "format": 1,
+        "min_reader": 3,
+        "device": peer.to_string(),
+        "seq": 1,
+        "kind": "batch",
+        "rows": [
+            [
+                "c:oversize-wire-cap",
+                "capture",
+                [now + 10, 0],
+                {
+                    "body": "Z".repeat(MAX_SYNC_CAPTURE_BYTES + 1024),
+                    "captured_at": now + 10,
+                    "citation_url": null,
+                    "document_url": u.as_str(),
+                    "kind": "selection",
+                    "source_citation_url": null,
+                    "source_excerpt": null,
+                    "source_link_text": null,
+                    "source_page_url": null,
+                    "title": "Too big",
+                    "visit": page.to_string()
+                }
+            ],
+            [
+                "c:valid-sibling-cap",
+                "capture",
+                [now + 11, 0],
+                {
+                    "body": "Valid sibling text",
+                    "captured_at": now + 11,
+                    "citation_url": null,
+                    "document_url": u.as_str(),
+                    "kind": "selection",
+                    "source_citation_url": null,
+                    "source_excerpt": null,
+                    "source_link_text": null,
+                    "source_page_url": null,
+                    "title": "Valid",
+                    "visit": page.to_string()
+                }
+            ]
+        ]
+    }))
+    .unwrap();
+    let decoded = Incoming::decode_plain(peer, 1, false, &mixed_wire).unwrap();
+    assert_eq!(decoded.min_reader, 3);
+    assert_eq!(decoded.assertions.len(), 1);
+    let applied =
+        b.b.ledger_apply_at(&Pass::for_test(), vec![decoded], now + 20)
+            .unwrap();
+    assert!(applied.held.is_empty());
+    assert_eq!(b.b.captures(page).unwrap().len(), 1);
+    assert_eq!(b.b.captures(page).unwrap()[0].text, "Valid sibling text");
+
+    let (sim2, mut d1, mut d2) = pair((0, 0));
+    let u2 = url("https://budget.example/page");
+    let root1 = d1.commit_root(u2.as_str(), "Budget 1");
+    let root2 = d1.commit_root("https://budget.example/page2", "Budget 2");
+    full_exchange(&mut [&mut d1, &mut d2]);
+
+    let body_chunk = "B".repeat(30 * 1024);
+    for i in 0..80 {
+        sim2.advance(5);
+        let target = if i < 70 { root1 } else { root2 };
+        let target_url = if i < 70 {
+            u2.clone()
+        } else {
+            url("https://budget.example/page2")
+        };
+        d1.b.save_capture(
+            target,
+            &target_url,
+            CapturePayload {
+                document_url: target_url.clone(),
+                citation_url: None,
+                title: format!("Cap {i}"),
+                text: format!("{i:04}:{body_chunk}"),
+                kind: CaptureKind::Selection,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    }
+
+    let head_before = sim2.server(|s| s.head(d1.id()));
+    full_exchange(&mut [&mut d1, &mut d2]);
+    let uploaded = sim2.server(|s| s.fetch(d1.id(), head_before));
+    let batch_count = uploaded.len();
+    let max_batch_bytes = uploaded.iter().map(|o| o.body.len()).max().unwrap_or(0);
+    assert!(
+        batch_count >= 2,
+        "expected multiple batches under BATCH_MAX_BYTES, got {batch_count}"
+    );
+    assert!(
+        max_batch_bytes <= BATCH_MAX_BYTES + MAX_SYNC_CAPTURE_BYTES + 4096,
+        "batch exceeded expected byte budget: {max_batch_bytes}"
+    );
+
+    let live_bytes = |d: &super::exchange::Device| -> (usize, usize, usize) {
+        let mut stmt =
+            d.b.connection
+                .prepare(
+                    "SELECT value FROM sync_ledger
+                 WHERE entity >= 'c:' AND entity < 'c;' AND field = 'capture'",
+                )
+                .unwrap();
+        let vals: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let mut live_count = 0;
+        let mut pruned_count = 0;
+        let mut bytes = 0;
+        for v in vals {
+            match Value::decode("capture", &v).unwrap().1 {
+                Value::Capture(CaptureValue::Live(_)) => {
+                    live_count += 1;
+                    bytes += v.len();
+                }
+                Value::Capture(CaptureValue::Pruned { .. }) => pruned_count += 1,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        (live_count, pruned_count, bytes)
+    };
+
+    let (live_d1, pruned_d1, bytes_d1) = live_bytes(&d1);
+    let (live_d2, pruned_d2, bytes_d2) = live_bytes(&d2);
+    assert!(bytes_d1 <= MAX_SYNC_CAPTURES_TOTAL_BYTES);
+    assert!(
+        pruned_d1 > 0,
+        "oldest captures must be pruned over 2 MiB cap"
+    );
+    assert_eq!(
+        (live_d1, pruned_d1, bytes_d1),
+        (live_d2, pruned_d2, bytes_d2)
+    );
+    d1.check();
+    d2.check();
+
+    sim2.advance(10);
+    assert!(d1.delete(root2));
+    full_exchange(&mut [&mut d1, &mut d2]);
+    assert_converged(&[&d1, &d2]);
+}
+
+#[test]
+fn mixed_version_v2_reader_reads_bookmarks_and_holds_v3_captures() {
+    use crate::browser::{BookmarkDraft, CaptureKind, CapturePayload};
+
+    let pass = Pass::for_test();
+    let mut sender = browser();
+    let sender_id = sender.ledger_device_id().unwrap();
+    let mut receiver = browser();
+
+    let root = sender.add_roots(&[url("https://mixed.test/")]).unwrap()[0];
+    sender
+        .add_bookmark(
+            BookmarkDraft::from_input("https://bm-v3.test/", "V3 BM", Some("Work")).unwrap(),
+        )
+        .unwrap();
+    let bm_batch = sender.ledger_take_batch(&pass).unwrap().unwrap();
+    sender.ledger_acked(&pass, bm_batch.seq).unwrap();
+    let (dev, seq, kind, mr, rows) = decode_plain_body_with_reader(&bm_batch.body, 2).unwrap();
+    assert_eq!(mr, 1);
+    let applied_v2 = receiver
+        .ledger_apply_at_with_reader(
+            &pass,
+            vec![Incoming {
+                device: dev,
+                seq,
+                snapshot: kind == OutKind::Snapshot,
+                min_reader: mr,
+                assertions: rows,
+            }],
+            i64::MAX / 2,
+            2,
+        )
+        .unwrap();
+    assert!(applied_v2.held.is_empty());
+    assert_eq!(receiver.bookmarks().unwrap().len(), 1);
+
+    sender
+        .save_capture(
+            root,
+            &url("https://mixed.test/"),
+            CapturePayload {
+                document_url: url("https://mixed.test/"),
+                citation_url: None,
+                title: "Mixed".into(),
+                text: "Reading memory v3 record".into(),
+                kind: CaptureKind::Selection,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    let cap_batch = sender.ledger_take_batch(&pass).unwrap().unwrap();
+    sender.ledger_acked(&pass, cap_batch.seq).unwrap();
+
+    let (dev, seq, kind, mr, v2_rows) = decode_plain_body_with_reader(&cap_batch.body, 2).unwrap();
+    assert_eq!(mr, 3);
+    assert!(v2_rows.is_empty());
+    let held_v2 = receiver
+        .ledger_apply_at_with_reader(
+            &pass,
+            vec![Incoming {
+                device: dev,
+                seq,
+                snapshot: kind == OutKind::Snapshot,
+                min_reader: mr,
+                assertions: v2_rows,
+            }],
+            i64::MAX / 2,
+            2,
+        )
+        .unwrap();
+    assert_eq!(
+        held_v2.held.get(&sender_id),
+        Some(&StreamHold::NeedsUpdate { min_reader: 3 })
+    );
+    assert!(receiver.captures(root).unwrap().is_empty());
+
+    let v3_incoming = Incoming::from_outgoing(&cap_batch).unwrap();
+    let applied_v3 = receiver
+        .ledger_apply_at(&pass, vec![v3_incoming], i64::MAX / 2)
+        .unwrap();
+    assert!(applied_v3.held.is_empty());
+    assert_eq!(receiver.captures(root).unwrap().len(), 1);
+    assert_eq!(
+        receiver
+            .search_captures("Reading memory v3", 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    receiver.ledger_check().unwrap();
 }

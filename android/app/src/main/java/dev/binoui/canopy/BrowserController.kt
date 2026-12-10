@@ -474,6 +474,10 @@ internal class BrowserController(application: Application) {
         host?.answerPrompt(id, allow)
     }
 
+    fun answerDialog(id: Long, answer: WebDialogAnswer) {
+        host?.answerDialog(id, answer)
+    }
+
     fun downloadImage(page: PageId, url: String) {
         downloads.start(
             DownloadOrder(
@@ -536,6 +540,8 @@ internal class BrowserController(application: Application) {
     }
 
     fun pageAtMinimumScale(): Boolean = host?.pageAtMinimumScale() == true
+
+    fun pageAtScrollTop(): Boolean = host?.pageAtScrollTop() == true
 
     fun readMaps(room: MapRoom, tree: TreeId?) {
         mailbox.send(Message.ReadMaps(attachment, room, tree))

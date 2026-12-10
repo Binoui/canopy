@@ -67,9 +67,13 @@ fn main() -> Result<()> {
     let tab = format!(".tab[data-id='{}']", ids[2]);
     hover_chrome(&ui, &tab)?;
     xdo(&["click", "3"])?;
+    assert!(text(&ui, "#popover .node-menu-title").contains("Place 2"));
     assert_eq!(
-        text(&ui, "#popover"),
-        "Pin tab\nSave for later\nRename\nMute tab\nSettle tree\nDelete tree"
+        chrome(
+            &ui,
+            "[...document.querySelectorAll('#popover [data-tab-action]')].map((el) => el.textContent).join('\\n')"
+        )?,
+        "Pin tree\nSave for later\nRename\nMute tree\nPut away tree\nDelete tree"
     );
     click_chrome(&ui, "[data-tab-action=pin]")?;
     // Three trees in a wide window: the pin keeps its name and shows the pin mark.

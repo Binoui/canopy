@@ -1,4 +1,6 @@
-use super::{Field, Rule};
+use super::{Field, Rule, MAX_SYNC_CAPTURE_BYTES};
+
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 21;
 
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
@@ -99,6 +101,7 @@ pub(crate) const COLUMNS: &[Column] = &[
     c("bookmarks", "url", Key),
     c("bookmarks", "title", Synced(Field::Bookmark)),
     c("bookmarks", "folder", Synced(Field::Bookmark)),
+    c("bookmarks", "order_key", Synced(Field::Bookmark)),
     c("bookmarks", "added_at", Synced(Field::Bookmark)),
     c("bookmarks", "id", Local("autoincrement row id")),
     c(
@@ -108,16 +111,25 @@ pub(crate) const COLUMNS: &[Column] = &[
     ),
     // declined suggestions: text keys that already embed global ids
     c("declined_suggestions", "key", Key),
+    // captures: keyed by uid
+    c("captures", "uid", Key),
+    c("captures", "id", Local("autoincrement row id")),
+    c("captures", "visit_id", Synced(Field::Capture)),
+    c("captures", "document_url", Synced(Field::Capture)),
+    c("captures", "citation_url", Synced(Field::Capture)),
+    c("captures", "title", Synced(Field::Capture)),
+    c("captures", "body", Synced(Field::Capture)),
+    c("captures", "captured_at", Synced(Field::Capture)),
+    c("captures", "kind", Synced(Field::Capture)),
+    c("captures", "source_page_url", Synced(Field::Capture)),
+    c("captures", "source_citation_url", Synced(Field::Capture)),
+    c("captures", "source_link_text", Synced(Field::Capture)),
+    c("captures", "source_excerpt", Synced(Field::Capture)),
     // device-only tables, whole
     c(
         "session",
         "*",
         Local("foreground page, theme, help flags, capture switch"),
-    ),
-    c(
-        "captures",
-        "*",
-        Local("search text, 10 MB, desktop-only producer; not in M2"),
     ),
     c("captures_fts", "*", Local("index of captures")),
     c("downloads", "*", Local("absolute paths on this disk")),
@@ -175,10 +187,24 @@ impl Coupling {
     ];
 }
 
+const fn column_since_version(table: &str, column: &str) -> u32 {
+    match (table.as_bytes(), column.as_bytes()) {
+        (b"visits", b"seat" | b"seat_at") => 20,
+        (b"bookmarks", b"order_key") => 21,
+        (b"captures", _) => 21,
+        _ => 19,
+    }
+}
+
 /// SQL expression encoding a synced field from a row alias (e.g. `NEW` in triggers, or a table
 /// alias in migration seeding). `arrival_device_expr` controls how `Field::Arrival` encodes its
 /// device: `COALESCE(NEW.device, device_id)` in capture triggers, `NULL` for legacy arrivals.
-pub(crate) fn codec_expr_for(field: Field, alias: &str, arrival_device_expr: &str) -> String {
+pub(crate) fn codec_expr_for_version(
+    field: Field,
+    alias: &str,
+    arrival_device_expr: &str,
+    schema_version: u32,
+) -> String {
     match field {
         Field::Born => format!("json_object('created_at', {alias}.created_at)"),
         Field::Gone => "'true'".to_owned(),
@@ -215,19 +241,45 @@ pub(crate) fn codec_expr_for(field: Field, alias: &str, arrival_device_expr: &st
             "json_object('at', {alias}.at, 'device', {arrival_device_expr}, \
              'from', {alias}.from_visit_id, 'kind', {alias}.kind, 'page', {alias}.visit_id)"
         ),
-        Field::Bookmark => format!(
-            "json_object('added_at', {alias}.added_at, 'folder', {alias}.folder, \
-             'key', '', 'title', {alias}.title)"
-        ),
+        Field::Bookmark => {
+            if schema_version >= 21 {
+                format!(
+                    "json_object('added_at', {alias}.added_at, 'folder', {alias}.folder, \
+                     'key', {alias}.order_key, 'title', {alias}.title)"
+                )
+            } else {
+                format!(
+                    "json_object('added_at', {alias}.added_at, 'folder', {alias}.folder, \
+                     'key', '', 'title', {alias}.title)"
+                )
+            }
+        }
         Field::Declined => "'true'".to_owned(),
+        Field::Capture => format!(
+            "json_object('body', {alias}.body, 'captured_at', {alias}.captured_at, \
+             'citation_url', {alias}.citation_url, 'document_url', {alias}.document_url, \
+             'kind', {alias}.kind, 'source_citation_url', {alias}.source_citation_url, \
+             'source_excerpt', {alias}.source_excerpt, 'source_link_text', {alias}.source_link_text, \
+             'source_page_url', {alias}.source_page_url, 'title', {alias}.title, \
+             'visit', {alias}.visit_id)"
+        ),
         Field::Device | Field::Retired | Field::Sealed => {
             unreachable!("device metadata, retirement, and sealed rows are written from Rust, not SQL triggers")
         }
     }
 }
 
-pub(crate) fn codec_expr(field: Field) -> String {
-    codec_expr_for(field, "NEW", "COALESCE(NEW.device, device_id)")
+pub(crate) fn codec_expr_for(field: Field, alias: &str, arrival_device_expr: &str) -> String {
+    codec_expr_for_version(field, alias, arrival_device_expr, CURRENT_SCHEMA_VERSION)
+}
+
+fn codec_expr_for_trigger(field: Field, schema_version: u32) -> String {
+    codec_expr_for_version(
+        field,
+        "NEW",
+        "COALESCE(NEW.device, device_id)",
+        schema_version,
+    )
 }
 
 fn entity_expr(table: &str, alias: &str) -> String {
@@ -242,6 +294,7 @@ fn entity_expr(table: &str, alias: &str) -> String {
         "visit_events" => "e:",
         "bookmarks" => "b:",
         "declined_suggestions" => "d:",
+        "captures" => "c:",
         _ => panic!("table {table} has no entity prefix"),
     };
     format!("'{prefix}' || {alias}.{key}")
@@ -310,7 +363,9 @@ pub(crate) fn capture_triggers_for_version(schema_version: u32) -> Vec<String> {
         let Class::Synced(field) = col.class else {
             continue;
         };
-        if field.since_version() > schema_version {
+        if field.since_version() > schema_version
+            || column_since_version(col.table, col.column) > schema_version
+        {
             continue;
         }
         if let Some((_, _, cols)) = groups
@@ -324,7 +379,7 @@ pub(crate) fn capture_triggers_for_version(schema_version: u32) -> Vec<String> {
     }
 
     for (table, field, cols) in &groups {
-        if field.rule() == Rule::Once || *field == Field::Holder {
+        if field.rule() == Rule::Once || *field == Field::Holder || *field == Field::Capture {
             continue;
         }
         let col_list = cols.join(", ");
@@ -339,7 +394,7 @@ pub(crate) fn capture_triggers_for_version(schema_version: u32) -> Vec<String> {
             ""
         };
         let entity = entity_expr(table, "NEW");
-        let val = codec_expr(*field);
+        let val = codec_expr_for_trigger(*field, schema_version);
         triggers.push(format!(
             "CREATE TRIGGER sync_capture_{table}_{name} AFTER UPDATE OF {col_list} ON {table} \
              WHEN ({changed}){extra} AND (SELECT applying FROM sync_state) = 0 \
@@ -356,7 +411,13 @@ pub(crate) fn capture_triggers_for_version(schema_version: u32) -> Vec<String> {
     let visit_insert_fields: Vec<(String, Field, String)> = groups
         .iter()
         .filter(|(t, f, _)| *t == "visits" && *f != Field::Parent)
-        .map(|(_, f, _)| (entity_expr("visits", "NEW"), *f, codec_expr(*f)))
+        .map(|(_, f, _)| {
+            (
+                entity_expr("visits", "NEW"),
+                *f,
+                codec_expr_for_trigger(*f, schema_version),
+            )
+        })
         .collect();
     triggers.push(format!(
         "CREATE TRIGGER sync_capture_visits_insert AFTER INSERT ON visits \
@@ -379,7 +440,7 @@ pub(crate) fn capture_triggers_for_version(schema_version: u32) -> Vec<String> {
         upsert = upsert_one_sql(
             &entity_expr("visits", "NEW"),
             Field::Parent,
-            &codec_expr(Field::Parent)
+            &codec_expr_for_trigger(Field::Parent, schema_version)
         ),
     ));
 
@@ -394,7 +455,7 @@ pub(crate) fn capture_triggers_for_version(schema_version: u32) -> Vec<String> {
         upsert = upsert_one_sql(
             &entity_expr("origins", "NEW"),
             Field::Origin,
-            &codec_expr(Field::Origin)
+            &codec_expr_for_trigger(Field::Origin, schema_version)
         ),
     ));
 
@@ -409,7 +470,7 @@ pub(crate) fn capture_triggers_for_version(schema_version: u32) -> Vec<String> {
         upsert = upsert_one_sql(
             &entity_expr("visit_events", "NEW"),
             Field::Arrival,
-            &codec_expr(Field::Arrival)
+            &codec_expr_for_trigger(Field::Arrival, schema_version)
         ),
     ));
 
@@ -424,7 +485,7 @@ pub(crate) fn capture_triggers_for_version(schema_version: u32) -> Vec<String> {
         upsert = upsert_one_sql(
             &entity_expr("bookmarks", "NEW"),
             Field::Bookmark,
-            &codec_expr(Field::Bookmark)
+            &codec_expr_for_trigger(Field::Bookmark, schema_version)
         ),
     ));
     triggers.push(format!(
@@ -467,6 +528,21 @@ pub(crate) fn capture_triggers_for_version(schema_version: u32) -> Vec<String> {
         ),
     ));
 
+    if schema_version >= Field::Capture.since_version() {
+        let val = codec_expr_for_trigger(Field::Capture, schema_version);
+        triggers.push(format!(
+            "CREATE TRIGGER sync_capture_captures_insert AFTER INSERT ON captures \
+             WHEN (SELECT applying FROM sync_state) = 0 \
+              AND length(CAST({val} AS BLOB)) <= {MAX_SYNC_CAPTURE_BYTES} \
+             BEGIN \
+               {step} \
+               {upsert} \
+             END;",
+            step = hlc_step_sql(1),
+            upsert = upsert_one_sql(&entity_expr("captures", "NEW"), Field::Capture, &val),
+        ));
+    }
+
     for &coupling in Coupling::ALL {
         match coupling {
             Coupling::ReadClearsDismissed => {
@@ -506,12 +582,12 @@ pub(crate) fn capture_triggers_for_version(schema_version: u32) -> Vec<String> {
                     (
                         entity_expr("tree_state", "NEW"),
                         Field::Name,
-                        codec_expr(Field::Name),
+                        codec_expr_for_trigger(Field::Name, schema_version),
                     ),
                     (
                         entity_expr("tree_state", "NEW"),
                         Field::Library,
-                        codec_expr(Field::Library),
+                        codec_expr_for_trigger(Field::Library, schema_version),
                     ),
                 ];
                 triggers.push(format!(
@@ -536,7 +612,7 @@ pub(crate) fn capture_triggers_for_version(schema_version: u32) -> Vec<String> {
                     upsert = upsert_one_sql(
                         &entity_expr("tree_state", "NEW"),
                         Field::Holder,
-                        &codec_expr(Field::Holder),
+                        &codec_expr_for_trigger(Field::Holder, schema_version),
                     ),
                 ));
             }
@@ -554,7 +630,7 @@ pub(crate) fn capture_triggers_for_version(schema_version: u32) -> Vec<String> {
                     upsert = upsert_one_sql(
                         &entity_expr("tree_state", "NEW"),
                         Field::Holder,
-                        &codec_expr(Field::Holder),
+                        &codec_expr_for_trigger(Field::Holder, schema_version),
                     ),
                 ));
             }
@@ -572,7 +648,7 @@ pub(crate) fn capture_triggers_for_version(schema_version: u32) -> Vec<String> {
                     upsert = upsert_one_sql(
                         &entity_expr("tree_state", "NEW"),
                         Field::Released,
-                        &codec_expr(Field::Released),
+                        &codec_expr_for_trigger(Field::Released, schema_version),
                     ),
                 ));
             }
@@ -585,7 +661,7 @@ pub(crate) fn capture_triggers_for_version(schema_version: u32) -> Vec<String> {
 /// Generates every `CREATE TRIGGER sync_capture_*` SQL statement for the current schema.
 #[allow(dead_code)]
 pub(crate) fn capture_triggers() -> Vec<String> {
-    capture_triggers_for_version(20)
+    capture_triggers_for_version(CURRENT_SCHEMA_VERSION)
 }
 
 #[cfg(test)]
@@ -598,10 +674,10 @@ mod tests {
     use crate::browser::MoveSet;
     use crate::browser::{
         ledger::{
-            Arrival, ArrivalKind, BookmarkValue, Born, DeviceKind, DeviceMeta, LibraryValue,
-            Origin, ParentValue, Stamp, TreeLife, Value,
+            Arrival, ArrivalKind, BookmarkValue, Born, CaptureValue, DeviceKind, DeviceMeta,
+            LibraryValue, Origin, ParentValue, Stamp, SyncCapture, TreeLife, Value,
         },
-        Browser, DeviceId, Seat, SeatMark, VisitId,
+        Browser, CaptureKind, DeviceId, Seat, SeatMark, VisitId,
     };
 
     fn is_fts_shadow(table: &str) -> bool {
@@ -737,9 +813,20 @@ mod tests {
             .unwrap();
         b.connection
             .execute(
-                "INSERT INTO bookmarks(url, title, folder, position, added_at) \
-                 VALUES ('https://bm.test/', 'BM', 'Reading', 0, 5000)",
+                "INSERT INTO bookmarks(url, title, folder, position, order_key, added_at) \
+                 VALUES ('https://bm.test/', 'BM', 'Reading', 0, 'V12345671', 5000)",
                 [],
+            )
+            .unwrap();
+        b.connection
+            .execute(
+                "INSERT INTO captures(uid, visit_id, document_url, citation_url, title, body, \
+                                      captured_at, kind, source_page_url, source_citation_url, \
+                                      source_link_text, source_excerpt) \
+                 VALUES ('cap-1', ?1, 'https://child.test/', 'https://child.test/#p1', 'Cap Title', \
+                         'Saved paragraph', 6000, 'selection', 'https://root.test/', \
+                         'https://root.test/#c', 'link', 'excerpt')",
+                [child.to_string()],
             )
             .unwrap();
         b.connection
@@ -947,9 +1034,29 @@ mod tests {
                 Value::Bookmark(Some(BookmarkValue {
                     title: "BM".to_owned(),
                     folder: Some("Reading".to_owned()),
-                    key: String::new(),
+                    key: "V12345671".to_owned(),
                     added_at: 5000,
                 })),
+            ),
+            (
+                Field::Capture,
+                eval(&format!(
+                    "SELECT {} FROM captures c WHERE c.uid = 'cap-1'",
+                    codec_expr_for(Field::Capture, "c", "")
+                )),
+                Value::Capture(CaptureValue::Live(Box::new(SyncCapture {
+                    visit: child,
+                    document_url: "https://child.test/".to_owned(),
+                    citation_url: Some("https://child.test/#p1".to_owned()),
+                    title: "Cap Title".to_owned(),
+                    body: "Saved paragraph".to_owned(),
+                    captured_at: 6000,
+                    kind: CaptureKind::Selection,
+                    source_page_url: Some("https://root.test/".to_owned()),
+                    source_citation_url: Some("https://root.test/#c".to_owned()),
+                    source_link_text: Some("link".to_owned()),
+                    source_excerpt: Some("excerpt".to_owned()),
+                }))),
             ),
             (
                 Field::Declined,
@@ -988,6 +1095,10 @@ mod tests {
             ),
             (Field::Retired, Value::Flag(true)),
             (Field::Bookmark, Value::Bookmark(None)),
+            (
+                Field::Capture,
+                Value::Capture(CaptureValue::Pruned { visit: child }),
+            ),
             (Field::Origin, Value::Origin(None)),
             (Field::Name, Value::Name(None)),
             (
@@ -1319,6 +1430,14 @@ mod tests {
                             .unwrap();
                             (b_url.to_owned(), Field::Bookmark)
                         }
+                        ("bookmarks", "order_key") => {
+                            c.execute(
+                                "UPDATE bookmarks SET order_key = 'V11111111' WHERE url = 'https://bm.test/'",
+                                [],
+                            )
+                            .unwrap();
+                            (b_url.to_owned(), Field::Bookmark)
+                        }
                         ("bookmarks", "added_at") => {
                             c.execute(
                                 "UPDATE bookmarks SET added_at = 999 WHERE url = 'https://bm.test/'",
@@ -1326,6 +1445,55 @@ mod tests {
                             )
                             .unwrap();
                             (b_url.to_owned(), Field::Bookmark)
+                        }
+                        (
+                            "captures",
+                            "visit_id"
+                            | "document_url"
+                            | "citation_url"
+                            | "title"
+                            | "body"
+                            | "captured_at"
+                            | "kind"
+                            | "source_page_url"
+                            | "source_citation_url"
+                            | "source_link_text"
+                            | "source_excerpt",
+                        ) => {
+                            let uid = format!("cap-{}", col.column);
+                            let citation =
+                                (col.column == "citation_url").then_some("https://child.test/#c");
+                            let src_page =
+                                (col.column == "source_page_url").then_some("https://r1.test/");
+                            let src_cit = (col.column == "source_citation_url")
+                                .then_some("https://r1.test/#c");
+                            let src_link = (col.column == "source_link_text").then_some("link");
+                            let src_exc = (col.column == "source_excerpt").then_some("excerpt");
+                            let kind = if col.column == "kind" {
+                                "selection"
+                            } else {
+                                "page"
+                            };
+                            c.execute(
+                                "INSERT INTO captures(uid, visit_id, document_url, citation_url, \
+                                                      title, body, captured_at, kind, \
+                                                      source_page_url, source_citation_url, \
+                                                      source_link_text, source_excerpt) \
+                                 VALUES (?1, ?2, 'https://child.test/', ?3, 'Title', 'Body', 700, \
+                                         ?4, ?5, ?6, ?7, ?8)",
+                                params![
+                                    uid,
+                                    child.to_string(),
+                                    citation,
+                                    kind,
+                                    src_page,
+                                    src_cit,
+                                    src_link,
+                                    src_exc,
+                                ],
+                            )
+                            .unwrap();
+                            (format!("c:{uid}"), Field::Capture)
                         }
                         other => panic!("untested synced column: {other:?}"),
                     };
@@ -1393,7 +1561,8 @@ mod tests {
                         }
                         ("tree_state", "root_id")
                         | ("visit_events", "id")
-                        | ("bookmarks", "id") => {}
+                        | ("bookmarks", "id")
+                        | ("captures", "id") => {}
                         ("bookmarks", "position") => {
                             c.execute(
                                 "UPDATE bookmarks SET position = 3 WHERE url = 'https://bm.test/'",

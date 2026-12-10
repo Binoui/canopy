@@ -19,7 +19,7 @@ use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::json;
 use url::Url;
 
-use super::{places, Browser, DeviceId, Seat, SeatMark, TreeId, VisitId};
+use super::{places, Browser, CaptureKind, DeviceId, Seat, SeatMark, TreeId, VisitId};
 
 /// Proof that the caller is the sync engine. A private field keeps `Pages` and `Views` from
 /// touching the ledger directly.
@@ -187,8 +187,14 @@ pub(crate) const MAX_AHEAD_MS: i64 = 24 * 60 * 60 * 1000;
 #[allow(dead_code)]
 pub(crate) const BATCH_CAP: usize = 2000;
 
+pub(crate) const BATCH_MAX_BYTES: usize = 1024 * 1024;
+
+pub(crate) const MAX_SYNC_CAPTURE_BYTES: usize = 32 * 1024;
+
+pub(crate) const MAX_SYNC_CAPTURES_TOTAL_BYTES: usize = 2 * 1024 * 1024;
+
 #[allow(dead_code)]
-pub(crate) const OUR_READER_VERSION: u32 = 2;
+pub(crate) const OUR_READER_VERSION: u32 = 3;
 
 fn hex_nibble(b: u8) -> Option<u8> {
     match b {
@@ -304,11 +310,15 @@ impl TreeLife {
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct EventUid(pub String);
 
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(crate) struct CaptureUid(pub String);
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Entity {
     Page(VisitId),
     Tree(TreeLife),
     Event(EventUid),
+    Capture(CaptureUid),
     Bookmark(Url),
     Declined(String),
     Device(DeviceId),
@@ -319,6 +329,7 @@ pub(crate) enum Entity {
 impl Entity {
     pub(crate) fn reader(&self) -> u32 {
         match self {
+            Self::Capture(_) => 3,
             Self::Sealed(_) => 2,
             Self::Page(_)
             | Self::Tree(_)
@@ -334,6 +345,7 @@ impl Entity {
             Self::Page(id) => format!("p:{id}"),
             Self::Tree(life) => format!("t:{}", life.0),
             Self::Event(uid) => format!("e:{}", uid.0),
+            Self::Capture(uid) => format!("c:{}", uid.0),
             Self::Bookmark(url) => format!("b:{}", url.as_str()),
             Self::Declined(key) => format!("d:{key}"),
             Self::Device(id) => format!("v:{id}"),
@@ -354,6 +366,10 @@ impl Entity {
             "e" => {
                 anyhow::ensure!(!rest.is_empty(), "Empty arrival uid");
                 Ok(Self::Event(EventUid(rest.to_owned())))
+            }
+            "c" => {
+                anyhow::ensure!(!rest.is_empty(), "Empty capture uid");
+                Ok(Self::Capture(CaptureUid(rest.to_owned())))
             }
             "b" => Ok(Self::Bookmark(
                 Url::parse(rest).context("Invalid bookmark entity URL")?,
@@ -391,6 +407,7 @@ pub(crate) enum Field {
     Released,
     Library,
     Arrival,
+    Capture,
     Bookmark,
     Declined,
     Device,
@@ -425,6 +442,7 @@ impl Field {
         Self::Released,
         Self::Library,
         Self::Arrival,
+        Self::Capture,
         Self::Bookmark,
         Self::Declined,
         Self::Device,
@@ -435,7 +453,7 @@ impl Field {
     pub(crate) fn rule(self) -> Rule {
         match self {
             Self::Opened => Rule::Earliest,
-            Self::Released | Self::Gone | Self::Retired => Rule::Greatest,
+            Self::Released | Self::Gone | Self::Retired | Self::Capture => Rule::Greatest,
             Self::Born | Self::Arrival => Rule::Once,
             Self::Parent
             | Self::Url
@@ -473,6 +491,7 @@ impl Field {
             Self::Released => "released",
             Self::Library => "library",
             Self::Arrival => "arrival",
+            Self::Capture => "capture",
             Self::Bookmark => "bookmark",
             Self::Declined => "declined",
             Self::Device => "device",
@@ -500,6 +519,7 @@ impl Field {
             "released" => Self::Released,
             "library" => Self::Library,
             "arrival" => Self::Arrival,
+            "capture" => Self::Capture,
             "bookmark" => Self::Bookmark,
             "declined" => Self::Declined,
             "device" => Self::Device,
@@ -511,6 +531,7 @@ impl Field {
 
     pub(crate) const fn since_version(self) -> u32 {
         match self {
+            Self::Capture => 21,
             Self::Seat => 20,
             _ => 19,
         }
@@ -531,6 +552,7 @@ pub(crate) enum Value {
     Stamp(Stamp),
     Library(LibraryValue),
     Arrival(Arrival),
+    Capture(CaptureValue),
     Bookmark(Option<BookmarkValue>),
     Flag(bool),
     Meta(DeviceMeta),
@@ -595,6 +617,36 @@ impl ArrivalKind {
             "return" => Ok(Self::Return),
             "reload" => Ok(Self::Reload),
             _ => bail!("Unknown arrival kind: {s}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SyncCapture {
+    pub visit: VisitId,
+    pub document_url: String,
+    pub citation_url: Option<String>,
+    pub title: String,
+    pub body: String,
+    pub captured_at: i64,
+    pub kind: CaptureKind,
+    pub source_page_url: Option<String>,
+    pub source_citation_url: Option<String>,
+    pub source_link_text: Option<String>,
+    pub source_excerpt: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum CaptureValue {
+    Live(Box<SyncCapture>),
+    Pruned { visit: VisitId },
+}
+
+impl CaptureValue {
+    pub(crate) fn visit(&self) -> VisitId {
+        match self {
+            Self::Live(c) => c.visit,
+            Self::Pruned { visit } => *visit,
         }
     }
 }
@@ -676,6 +728,25 @@ impl Value {
                 "from": a.from.map(|v| v.to_string()),
                 "kind": a.kind.as_str(),
                 "page": a.page.to_string(),
+            })
+            .to_string(),
+            Self::Capture(CaptureValue::Live(c)) => json!({
+                "body": c.body,
+                "captured_at": c.captured_at,
+                "citation_url": c.citation_url,
+                "document_url": c.document_url,
+                "kind": c.kind.as_str(),
+                "source_citation_url": c.source_citation_url,
+                "source_excerpt": c.source_excerpt,
+                "source_link_text": c.source_link_text,
+                "source_page_url": c.source_page_url,
+                "title": c.title,
+                "visit": c.visit.to_string(),
+            })
+            .to_string(),
+            Self::Capture(CaptureValue::Pruned { visit }) => json!({
+                "pruned": true,
+                "visit": visit.to_string(),
             })
             .to_string(),
             Self::Bookmark(None) => "null".to_owned(),
@@ -909,6 +980,70 @@ impl Value {
                     at,
                     device,
                 })
+            }
+            Field::Capture => {
+                let obj = v.as_object().context("Expected object for capture")?;
+                let visit: VisitId = obj
+                    .get("visit")
+                    .and_then(serde_json::Value::as_str)
+                    .context("Missing capture visit")?
+                    .parse()
+                    .context("Invalid capture visit id")?;
+                if obj
+                    .get("pruned")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    Value::Capture(CaptureValue::Pruned { visit })
+                } else {
+                    let opt_str = |key: &str| -> Result<Option<String>> {
+                        match obj.get(key) {
+                            None | Some(serde_json::Value::Null) => Ok(None),
+                            Some(s) => Ok(Some(
+                                s.as_str()
+                                    .with_context(|| format!("Invalid capture {key}"))?
+                                    .to_owned(),
+                            )),
+                        }
+                    };
+                    let document_url = obj
+                        .get("document_url")
+                        .and_then(serde_json::Value::as_str)
+                        .context("Missing capture document_url")?
+                        .to_owned();
+                    let title = obj
+                        .get("title")
+                        .and_then(serde_json::Value::as_str)
+                        .context("Missing capture title")?
+                        .to_owned();
+                    let body = obj
+                        .get("body")
+                        .and_then(serde_json::Value::as_str)
+                        .context("Missing capture body")?
+                        .to_owned();
+                    let captured_at = obj
+                        .get("captured_at")
+                        .and_then(serde_json::Value::as_i64)
+                        .context("Missing capture captured_at")?;
+                    let kind = CaptureKind::parse(
+                        obj.get("kind")
+                            .and_then(serde_json::Value::as_str)
+                            .context("Missing capture kind")?,
+                    )?;
+                    Value::Capture(CaptureValue::Live(Box::new(SyncCapture {
+                        visit,
+                        document_url,
+                        citation_url: opt_str("citation_url")?,
+                        title,
+                        body,
+                        captured_at,
+                        kind,
+                        source_page_url: opt_str("source_page_url")?,
+                        source_citation_url: opt_str("source_citation_url")?,
+                        source_link_text: opt_str("source_link_text")?,
+                        source_excerpt: opt_str("source_excerpt")?,
+                    })))
+                }
             }
             Field::Bookmark => {
                 if v.is_null() {
@@ -1215,7 +1350,7 @@ pub(super) fn seed(tx: &Transaction<'_>) -> Result<()> {
          SELECT 'e:' || e.uid, 'arrival', {legacy_arrival}, e.at, 0, s.device_id, 0, 0, 1
          FROM visit_events e, sync_state s WHERE s.singleton = 1;"
     ))?;
-    let bookmark_expr = columns::codec_expr_for(Field::Bookmark, "b", "");
+    let bookmark_expr = columns::codec_expr_for_version(Field::Bookmark, "b", "", 19);
     tx.execute_batch(&format!(
         "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
          SELECT 'b:' || b.url, 'bookmark', {bookmark_expr}, b.added_at, 0, s.device_id, 0, 0, 1
@@ -1228,6 +1363,55 @@ pub(super) fn seed(tx: &Transaction<'_>) -> Result<()> {
              hlc_n = 0
          WHERE singleton = 1;"
     ))?;
+    Ok(())
+}
+
+pub(super) fn seed_captures(tx: &Transaction<'_>) -> Result<()> {
+    let capture_expr = columns::codec_expr_for(Field::Capture, "c", "");
+    let candidates: Vec<(String, String, i64)> = {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT c.uid, {capture_expr}, c.captured_at
+             FROM captures c
+             ORDER BY c.captured_at DESC, c.uid DESC"
+        ))?;
+        let out = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        out
+    };
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let device_id: String = tx.query_row(
+        "SELECT device_id FROM sync_state WHERE singleton = 1",
+        [],
+        |r| r.get(0),
+    )?;
+    let mut insert = tx.prepare(
+        "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         VALUES (?1, 'capture', ?2, ?3, 0, ?4, 0, 0, 1)
+         ON CONFLICT(entity, field) DO NOTHING",
+    )?;
+    let mut used = 0usize;
+    let mut max_ms: Option<i64> = None;
+    for (uid, value, captured_at) in candidates {
+        if value.len() > MAX_SYNC_CAPTURE_BYTES {
+            continue;
+        }
+        if used + value.len() > MAX_SYNC_CAPTURES_TOTAL_BYTES {
+            break;
+        }
+        insert.execute(params![format!("c:{uid}"), &value, captured_at, &device_id])?;
+        used += value.len();
+        max_ms = Some(max_ms.map_or(captured_at, |m| m.max(captured_at)));
+    }
+    drop(insert);
+    if let Some(ms) = max_ms {
+        tx.execute(
+            "UPDATE sync_state SET hlc_ms = MAX(hlc_ms, ?1) WHERE singleton = 1",
+            [ms],
+        )?;
+    }
     Ok(())
 }
 
@@ -1254,12 +1438,13 @@ pub(super) fn drop_capture_triggers(conn: &rusqlite::Connection) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn reinstall_triggers(tx: &Transaction<'_>) -> Result<()> {
+pub(super) fn reinstall_triggers_for_version(tx: &Transaction<'_>, version: u32) -> Result<()> {
     drop_capture_triggers(tx)?;
-    for sql in columns::capture_triggers() {
-        tx.execute_batch(&sql)?;
-    }
-    Ok(())
+    install_triggers_for_version(tx, version)
+}
+
+pub(super) fn reinstall_triggers(tx: &Transaction<'_>) -> Result<()> {
+    reinstall_triggers_for_version(tx, columns::CURRENT_SCHEMA_VERSION)
 }
 
 #[cfg(test)]
@@ -1392,6 +1577,12 @@ fn decode_plain_body_with_reader(
             },
         };
         let value_json = serde_json::to_string(&arr[3])?;
+        if matches!(entity, Entity::Capture(_))
+            && raw_field == Field::Capture.name()
+            && value_json.len() > MAX_SYNC_CAPTURE_BYTES
+        {
+            continue;
+        }
         let (field, value) = Value::decode(&raw_field, &value_json)?;
         ensure!(
             match (&entity, field) {
@@ -1400,6 +1591,14 @@ fn decode_plain_body_with_reader(
                 _ => true,
             },
             "Mismatched sealed entity/field pair: {entity:?} {raw_field}"
+        );
+        ensure!(
+            match (&entity, field) {
+                (Entity::Capture(_), Some(Field::Capture)) | (Entity::Capture(_), None) => true,
+                (Entity::Capture(_), Some(_)) | (_, Some(Field::Capture)) => false,
+                _ => true,
+            },
+            "Mismatched capture entity/field pair: {entity:?} {raw_field}"
         );
         assertions.push(Assertion {
             entity,
@@ -1468,6 +1667,85 @@ fn write_local(
            stamp_dev = excluded.stamp_dev, stamp_cut = 0, out_seq = 0, mine = 1",
         params![entity, field.name(), value, stamp.ms, stamp.n, stamp.device.to_string()],
     )?;
+    Ok(())
+}
+
+/// Enforces the total live synced capture byte cap by deterministically pruning oldest live
+/// captures (prefix-cutoff on `(captured_at DESC, uid DESC)`) to `CaptureValue::Pruned`.
+fn prune_captures_with_cap(
+    tx: &Transaction<'_>,
+    clock: &mut Hlc,
+    wall_ms: i64,
+    max_total_bytes: usize,
+) -> Result<bool> {
+    let raw_rows: Vec<(String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT entity, value FROM sync_ledger
+             WHERE entity >= 'c:' AND entity < 'c;' AND field = 'capture'",
+        )?;
+        let out = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        out
+    };
+    if raw_rows.is_empty() {
+        return Ok(false);
+    }
+    let gone: HashSet<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT substr(entity, 3) FROM sync_ledger
+             WHERE entity >= 'p:' AND entity < 'p;' AND field = 'gone' AND value = 'true'",
+        )?;
+        let out = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        out
+    };
+    let mut live: Vec<(String, i64, VisitId, usize)> = Vec::new();
+    let mut total_bytes = 0usize;
+    for (entity, raw_val) in raw_rows {
+        let (_, Value::Capture(CaptureValue::Live(cap))) = Value::decode("capture", &raw_val)?
+        else {
+            continue;
+        };
+        if gone.contains(&cap.visit.to_string()) {
+            continue;
+        }
+        let len = raw_val.len();
+        total_bytes += len;
+        live.push((entity, cap.captured_at, cap.visit, len));
+    }
+    if total_bytes <= max_total_bytes {
+        return Ok(false);
+    }
+    live.sort_by(|a, b| (b.1, b.0.as_str()).cmp(&(a.1, a.0.as_str())));
+    let mut used = 0usize;
+    let mut cutoff = false;
+    let mut pruned = false;
+    for (entity, _, visit, len) in live {
+        if !cutoff && used + len <= max_total_bytes {
+            used += len;
+            continue;
+        }
+        cutoff = true;
+        let tombstone = Value::Capture(CaptureValue::Pruned { visit }).encode();
+        write_local(
+            tx,
+            &entity,
+            Field::Capture,
+            &tombstone,
+            clock.issue(wall_ms),
+        )?;
+        pruned = true;
+    }
+    Ok(pruned)
+}
+
+pub(super) fn prune_captures_in_tx(tx: &Transaction<'_>, wall_ms: i64) -> Result<()> {
+    let mut clock = read_clock(tx)?;
+    if prune_captures_with_cap(tx, &mut clock, wall_ms, MAX_SYNC_CAPTURES_TOTAL_BYTES)? {
+        write_clock(tx, &clock)?;
+    }
     Ok(())
 }
 
@@ -1548,6 +1826,11 @@ fn merge_assertion(
     own_parents: &mut HashMap<VisitId, Stamp>,
 ) -> Result<bool> {
     clock.observe(a.stamp);
+    if matches!(a.value, Value::Capture(CaptureValue::Live(_)))
+        && a.value.encode().len() > MAX_SYNC_CAPTURE_BYTES
+    {
+        return Ok(false);
+    }
     let entity = a.entity.encode();
     let current = tx
         .prepare_cached(
@@ -1780,7 +2063,8 @@ impl Browser {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let rows: Vec<RawRow> = {
+        prune_captures_in_tx(&tx, super::now_ms()?)?;
+        let candidates: Vec<RawRow> = {
             let mut stmt = tx.prepare(
                 "SELECT entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut
                  FROM sync_ledger
@@ -1803,8 +2087,18 @@ impl Browser {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             out
         };
-        if rows.is_empty() {
+        if candidates.is_empty() {
             return Ok(None);
+        }
+        let mut rows = Vec::with_capacity(candidates.len());
+        let mut total_bytes = 0usize;
+        for row in candidates {
+            let row_bytes = row.entity.len() + row.field.len() + row.value.len() + 64;
+            if !rows.is_empty() && total_bytes + row_bytes > BATCH_MAX_BYTES {
+                break;
+            }
+            total_bytes += row_bytes;
+            rows.push(row);
         }
         let (dev_raw, next_seq): (String, i64) = tx.query_row(
             "SELECT device_id, next_seq FROM sync_state WHERE singleton = 1",
@@ -1904,6 +2198,7 @@ impl Browser {
             !has_outbox,
             "Cannot build a snapshot while unacknowledged outbox items exist."
         );
+        prune_captures_in_tx(&tx, super::now_ms()?)?;
         let (dev_raw, next_seq): (String, i64) = tx.query_row(
             "SELECT device_id, next_seq FROM sync_state WHERE singleton = 1",
             [],
@@ -1971,6 +2266,11 @@ impl Browser {
                 matches!(
                     Value::decode("arrival", &row.value)?.1,
                     Value::Arrival(arr) if gone.contains(&arr.page.to_string())
+                )
+            } else if row.entity.starts_with("c:") && row.field == "capture" {
+                matches!(
+                    Value::decode("capture", &row.value)?.1,
+                    Value::Capture(cap) if gone.contains(&cap.visit().to_string())
                 )
             } else {
                 false
@@ -2076,6 +2376,7 @@ impl Browser {
         let mut own_parents = HashMap::new();
         let mut forest_won = false;
         let mut sealed_won = false;
+        let mut capture_won = false;
         let mut advanced = false;
         for item in incoming {
             if item.device == me || held.contains_key(&item.device) {
@@ -2114,6 +2415,9 @@ impl Browser {
                     if matches!(assertion.entity, Entity::Sealed(_)) {
                         sealed_won = true;
                     } else {
+                        if matches!(assertion.entity, Entity::Capture(_)) {
+                            capture_won = true;
+                        }
                         forest_won = true;
                     }
                 }
@@ -2128,6 +2432,9 @@ impl Browser {
         }
         if advanced {
             forest_won |= claim_successor_trees(&tx, &mut clock, now_ms)?;
+        }
+        if capture_won {
+            prune_captures_with_cap(&tx, &mut clock, now_ms, MAX_SYNC_CAPTURES_TOTAL_BYTES)?;
         }
         if clock.state() != read {
             write_clock(&tx, &clock)?;
@@ -2152,12 +2459,19 @@ impl Browser {
         let mut clock = read_clock(&tx)?;
         let mut own_parents = HashMap::new();
         let mut sealed = false;
+        let mut capture_won = false;
         for row in rows {
-            if merge_assertion(&tx, &mut clock, row, &mut own_parents)?
-                && matches!(row.entity, Entity::Sealed(_))
-            {
-                sealed = true;
+            if merge_assertion(&tx, &mut clock, row, &mut own_parents)? {
+                if matches!(row.entity, Entity::Sealed(_)) {
+                    sealed = true;
+                } else if matches!(row.entity, Entity::Capture(_)) {
+                    capture_won = true;
+                }
             }
+        }
+        if capture_won {
+            let wall = clock.state().0;
+            prune_captures_with_cap(&tx, &mut clock, wall, MAX_SYNC_CAPTURES_TOTAL_BYTES)?;
         }
         write_clock(&tx, &clock)?;
         let applied =
@@ -2874,26 +3188,112 @@ impl Browser {
             expected_events.len()
         );
 
-        let mut actual_bookmarks: HashMap<Url, (String, Option<String>, i64)> = HashMap::new();
+        let mut actual_bookmarks: HashMap<Url, (String, Option<String>, String, i64, i64)> =
+            HashMap::new();
         {
-            let mut stmt = self
-                .connection
-                .prepare("SELECT url, title, folder, added_at FROM bookmarks")?;
+            let mut stmt = self.connection.prepare(
+                "SELECT url, title, folder, order_key, added_at, position FROM bookmarks",
+            )?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
                 let u = Url::parse(&row.get::<_, String>(0)?)?;
-                actual_bookmarks.insert(u, (row.get(1)?, row.get(2)?, row.get(3)?));
+                actual_bookmarks.insert(
+                    u,
+                    (
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ),
+                );
             }
         }
-        let expected_bookmarks: HashMap<Url, (String, Option<String>, i64)> = snap
+        let expected_bookmarks: HashMap<Url, (String, Option<String>, String, i64)> = snap
             .bookmarks
             .into_iter()
-            .map(|(u, b)| (u, (b.title, b.folder, b.added_at)))
+            .map(|(u, b)| (u, (b.title, b.folder, b.key, b.added_at)))
             .collect();
+        let actual_bookmark_fields: HashMap<Url, (String, Option<String>, String, i64)> =
+            actual_bookmarks
+                .iter()
+                .map(|(u, (t, f, k, a, _))| (u.clone(), (t.clone(), f.clone(), k.clone(), *a)))
+                .collect();
         ensure!(
-            actual_bookmarks == expected_bookmarks,
+            actual_bookmark_fields == expected_bookmarks,
             "bookmarks table disagrees with sync_ledger"
         );
+        let mut by_folder: HashMap<Option<&str>, Vec<(&str, i64)>> = HashMap::new();
+        for (_, folder, key, _, pos) in actual_bookmarks.values() {
+            if !key.is_empty() {
+                by_folder
+                    .entry(folder.as_deref())
+                    .or_default()
+                    .push((key.as_str(), *pos));
+            }
+        }
+        for (folder, mut entries) in by_folder {
+            entries.sort_by_key(|&(_, pos)| pos);
+            for pair in entries.windows(2) {
+                ensure!(
+                    pair[0].0 <= pair[1].0,
+                    "bookmarks order_key disagrees with position in folder {:?}: {:?} vs {:?}",
+                    folder,
+                    pair[0],
+                    pair[1]
+                );
+            }
+        }
+
+        let mut actual_captures: HashMap<String, SyncCapture> = HashMap::new();
+        {
+            let mut stmt = self.connection.prepare(
+                "SELECT uid, visit_id, document_url, citation_url, title, body, captured_at,
+                        kind, source_page_url, source_citation_url, source_link_text,
+                        source_excerpt
+                 FROM captures",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                actual_captures.insert(
+                    row.get(0)?,
+                    SyncCapture {
+                        visit: row.get::<_, String>(1)?.parse()?,
+                        document_url: row.get(2)?,
+                        citation_url: row.get(3)?,
+                        title: row.get(4)?,
+                        body: row.get(5)?,
+                        captured_at: row.get(6)?,
+                        kind: CaptureKind::parse(&row.get::<_, String>(7)?)?,
+                        source_page_url: row.get(8)?,
+                        source_citation_url: row.get(9)?,
+                        source_link_text: row.get(10)?,
+                        source_excerpt: row.get(11)?,
+                    },
+                );
+            }
+        }
+        for (uid, val) in &snap.captures {
+            let CaptureValue::Live(exp) = val else {
+                continue;
+            };
+            ensure!(
+                Value::Capture(val.clone()).encode().len() <= MAX_SYNC_CAPTURE_BYTES,
+                "synced capture {} exceeds MAX_SYNC_CAPTURE_BYTES",
+                uid.0
+            );
+            if !st.materialized.contains(&exp.visit) {
+                continue;
+            }
+            let Some(act) = actual_captures.get(&uid.0) else {
+                bail!("captures table missing synced capture {}", uid.0);
+            };
+            ensure!(
+                act == exp.as_ref(),
+                "captures table disagrees with sync_ledger on {}",
+                uid.0
+            );
+        }
 
         let actual_declined: HashSet<String> = {
             let mut stmt = self

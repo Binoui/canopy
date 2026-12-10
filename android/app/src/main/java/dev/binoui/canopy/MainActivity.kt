@@ -40,7 +40,7 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         resolvedDark = isSystemNight(resources.configuration)
         applySystemBars(resolvedDark)
-        val pages = FrameLayout(this)
+        val pages = PullToRefreshFrameLayout(this)
         val popups = FrameLayout(this)
         attachment = browser.attach(pages, popups, fullscreen, activityPort)
         browser.setPageAppearance(attachment, resolvedDark)

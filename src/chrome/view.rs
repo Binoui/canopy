@@ -99,6 +99,7 @@ pub(crate) fn frame(
                     .muted
                     .iter()
                     .any(|id| forest.tree_of(*id) == Some(tree.id));
+            let waiting = forest.tree_waiting(tree.id);
             json!({
                 "id": tree.id.root().to_string(),
                 "icon": rest.icon.to_string(),
@@ -106,12 +107,13 @@ pub(crate) fn frame(
                 "line": line,
                 "lineKind": kind,
                 "otherSite": rest.other_site.map(|id| id.to_string()),
-                "name": format!("{}{on_page}, {}{}{}{}", tree.title, plural(tree.page_count, "page"), if tree.dot_count > 0 { format!(", {} waiting", tree.dot_count) } else { String::new() }, if tree.place.pinned() { ", pinned" } else { "" }, if frame.live.contains(&tree.last_visit) { ", still open" } else { "" }),
+                "name": format!("{}{on_page}, {}{}{}{}", tree.title, plural(tree.page_count, "page"), if waiting > 0 { format!(", {} waiting", waiting) } else { String::new() }, if tree.place.pinned() { ", pinned" } else { "" }, if frame.live.contains(&tree.last_visit) { ", still open" } else { "" }),
                 "pages": tree.page_count,
                 "live": frame.live.contains(&tree.last_visit),
                 "playing": tab_playing,
                 "muted": tab_muted,
                 "pending": tree.dot_count,
+                "waiting": waiting,
                 "active": Some(tree.id) == active,
                 "pinned": tree.place.pinned(),
                 "menu": super::tree_card::tab_menu(tree, tab_muted && !tab_playing),
@@ -195,7 +197,7 @@ pub(crate) fn frame(
         .into_iter()
         .map(|f| json!({ "name": f.name, "count": f.count }))
         .collect();
-    let session = super::session::Session::of(frame).value(forest, layout.window().width);
+    let session = super::session::value(frame, layout.window().width);
     let current_site_origin = current
         .and_then(|id| frame.forest.visit(id))
         .and_then(|visit| crate::address::WebOrigin::of(&visit.url))
@@ -312,6 +314,9 @@ pub(super) fn layout_value(layout: WindowLayout, stamp: LayoutStamp) -> Value {
         "content": rect(layout.content()),
         "column": {
             "rest": layout.rest().as_str(),
+            "restShown": layout.rest_shown().as_str(),
+            "widthForcedRail": layout.width_forced_rail(),
+            "openMinWidth": crate::window_layout::OPEN_MIN_WIDTH,
             "placement": layout.placement().name(),
             "rect": layout.column().map(rect),
             "session": stamp.rail_session.to_string(),
@@ -634,15 +639,20 @@ fn node_menu(forest: &ForestProjection, visit: &Visit) -> Vec<Value> {
         rows.push(row(
             "dismiss",
             if forest.is_waiting(visit.id) {
-                "Dismiss".into()
+                "Put away".into()
             } else {
-                format!("Dismiss {waiting} waiting")
+                format!("Put away {waiting} waiting")
             },
         ));
     }
     if visit.parent.is_some() {
         if !put_away {
-            rows.push(row("put-away-branch", "Put away".into()));
+            let label = if forest.children(visit.id).is_empty() {
+                "Put away page"
+            } else {
+                "Put away branch"
+            };
+            rows.push(row("put-away-branch", label.into()));
         }
         if forest.can_detach_branch(visit.id) {
             rows.push(row("move-to-tree", "Move to its own tree".into()));
@@ -1823,11 +1833,49 @@ mod tests {
         assert_eq!(left["content"], json!([264, 42, 976, 758]));
         assert_eq!(left["column"]["rect"], json!([0, 0, 264, 800]));
 
-        let top = layout_value(WindowLayout::new(size, Arrangement::Top), stamp);
+        assert_eq!(left["column"]["rest"], "open");
+        assert_eq!(left["column"]["restShown"], "open");
+        assert_eq!(left["column"]["widthForcedRail"], false);
+        assert_eq!(
+            left["column"]["openMinWidth"],
+            crate::window_layout::OPEN_MIN_WIDTH
+        );
+
+        let narrow_left = layout_value(
+            WindowLayout::new(
+                Size {
+                    width: 820,
+                    height: 700,
+                },
+                Arrangement::Left {
+                    rest: ColumnRest::Open,
+                    placement: SidePlacement::Rail,
+                },
+            ),
+            stamp,
+        );
+        assert_eq!(narrow_left["column"]["rest"], "open");
+        assert_eq!(narrow_left["column"]["restShown"], "rail");
+        assert_eq!(narrow_left["column"]["widthForcedRail"], true);
+        assert_eq!(narrow_left["band"], json!([0, 0, 820, 42]));
+        assert_eq!(narrow_left["column"]["rect"], json!([0, 42, 44, 658]));
+
+        let top = layout_value(
+            WindowLayout::new(
+                size,
+                Arrangement::Top {
+                    rest: ColumnRest::Rail,
+                },
+            ),
+            stamp,
+        );
         assert_eq!(top["mode"], "top");
         assert_eq!(top["band"], json!([0, 0, 1240, 82]));
         assert_eq!(top["rows"], json!([[0, 0, 1240, 42], [0, 42, 1240, 40]]));
         assert_eq!(top["content"], json!([0, 82, 1240, 718]));
+        assert_eq!(top["column"]["rest"], "rail");
+        assert_eq!(top["column"]["restShown"], "rail");
+        assert_eq!(top["column"]["widthForcedRail"], false);
         assert!(top["column"]["rect"].is_null());
 
         let fs = layout_value(
@@ -1857,7 +1905,8 @@ mod tests {
             Surfaces::default(),
         );
         assert_eq!(out["chromeMode"], "top");
-        assert!(out["session"]["trees"].is_array());
+        assert!(out["session"].get("trees").is_none());
+        assert_eq!(out["tabs"][0]["waiting"], 1);
         assert_eq!(out["session"]["open"]["tree"], ids[0].to_string());
         assert_eq!(out["visits"][ids[0].to_string()]["standing"], "archived");
         assert_eq!(out["visits"][ids[1].to_string()]["standing"], "active");
@@ -1948,6 +1997,110 @@ mod tests {
             .collect();
         assert!(mid_two_tree.iter().any(|k| k == "pop-page-own-tree"));
         assert!(mid_two_tree.iter().any(|k| k == "pop-page-tree"));
+    }
+
+    #[test]
+    fn tabs_waiting_counts_queued_waiting_and_queued_pinned_pages_only() {
+        let ids: Vec<VisitId> = (0..4)
+            .map(|_| ulid::Ulid::new().to_string().parse().unwrap())
+            .collect();
+        let visits = vec![
+            Visit {
+                id: ids[0],
+                parent: None,
+                url: url::Url::parse("https://example.org/root").unwrap(),
+                title: "Root".into(),
+                created_at: 1,
+                opened_at: Some(1),
+                state: VisitState::Opened,
+                dismissed_at: None,
+                branch_settled_at: None,
+                later_at: None,
+                seat: Some(crate::browser::SeatMark {
+                    seat: crate::browser::Seat::Active,
+                    since: 1,
+                }),
+                source: None,
+            },
+            Visit {
+                id: ids[1],
+                parent: Some(ids[0]),
+                url: url::Url::parse("https://example.org/waiting").unwrap(),
+                title: "Waiting".into(),
+                created_at: 2,
+                opened_at: None,
+                state: VisitState::Queued,
+                dismissed_at: None,
+                branch_settled_at: None,
+                later_at: None,
+                seat: None,
+                source: None,
+            },
+            Visit {
+                id: ids[2],
+                parent: Some(ids[0]),
+                url: url::Url::parse("https://example.org/queued-pin").unwrap(),
+                title: "Queued Pin".into(),
+                created_at: 3,
+                opened_at: None,
+                state: VisitState::Queued,
+                dismissed_at: None,
+                branch_settled_at: None,
+                later_at: None,
+                seat: Some(crate::browser::SeatMark {
+                    seat: crate::browser::Seat::Pinned,
+                    since: 3,
+                }),
+                source: None,
+            },
+            Visit {
+                id: ids[3],
+                parent: Some(ids[0]),
+                url: url::Url::parse("https://example.org/opened-pin").unwrap(),
+                title: "Opened Pin".into(),
+                created_at: 4,
+                opened_at: Some(4),
+                state: VisitState::Opened,
+                dismissed_at: None,
+                branch_settled_at: None,
+                later_at: None,
+                seat: Some(crate::browser::SeatMark {
+                    seat: crate::browser::Seat::Pinned,
+                    since: 4,
+                }),
+                source: None,
+            },
+        ];
+        let forest = ForestProjection::from_snapshot(
+            Snapshot {
+                visits,
+                current: Some(ids[0]),
+            },
+            vec![TreeState {
+                root: TreeId(ids[0]),
+                last_visit: ids[0],
+                name: Some("Mixed".into()),
+                spot: Spot::Tab {
+                    pinned: false,
+                    position: 0,
+                },
+                last_event_at: None,
+            }],
+        )
+        .unwrap();
+        assert_eq!(forest.tree_waiting(TreeId(ids[0])), 2);
+        let out = frame(
+            &frame_of(forest),
+            &[],
+            crate::ui::standalone_layout(1240, 800),
+            Surfaces::default(),
+        );
+        assert_eq!(out["tabs"][0]["waiting"], 2);
+        assert_eq!(out["tabs"][0]["pending"], 3);
+        assert!(out["tabs"][0]["name"]
+            .as_str()
+            .unwrap()
+            .contains(", 2 waiting"));
     }
 }
 

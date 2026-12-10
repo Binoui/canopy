@@ -4,6 +4,7 @@ pub(crate) const TOP_BAND_HEIGHT: i32 = BAR_HEIGHT + SESSION_ROW_HEIGHT;
 
 const RAIL_WIDTH: i32 = 44;
 const COLUMN_WIDTH: i32 = 264;
+pub(crate) const OPEN_MIN_WIDTH: i32 = 900;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ChromeMode {
@@ -57,7 +58,7 @@ impl ColumnRest {
 
     pub(crate) fn at_width(self, width: i32) -> Self {
         match self {
-            Self::Open if width < 900 => Self::Rail,
+            Self::Open if width < OPEN_MIN_WIDTH => Self::Rail,
             rest => rest,
         }
     }
@@ -104,7 +105,9 @@ pub(crate) enum Arrangement {
         rest: ColumnRest,
         placement: SidePlacement,
     },
-    Top,
+    Top {
+        rest: ColumnRest,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -173,10 +176,14 @@ impl WindowLayout {
                     SidePlacement::Unavailable | SidePlacement::Hidden => 0,
                 }
                 .min(width - 1);
+                let docked = placement == SidePlacement::Docked;
+                let band_x = if docked { column_width } else { 0 };
+                let column_y = if docked { 0 } else { bar_h };
+                let column_h = if docked { height } else { height - bar_h };
                 let band = Rect {
-                    x: inset,
+                    x: band_x,
                     y: 0,
-                    width: width - inset,
+                    width: width - band_x,
                     height: bar_h,
                 };
                 Self {
@@ -191,14 +198,14 @@ impl WindowLayout {
                     },
                     column: (column_width > 0).then_some(Rect {
                         x: 0,
-                        y: 0,
+                        y: column_y,
                         width: column_width,
-                        height,
+                        height: column_h,
                     }),
                     arrangement,
                 }
             }
-            Arrangement::Top => {
+            Arrangement::Top { .. } => {
                 let row1_h = BAR_HEIGHT.min(height - 1);
                 let row2_h = SESSION_ROW_HEIGHT.min((height - 1).saturating_sub(row1_h));
                 let band_h = row1_h + row2_h;
@@ -295,7 +302,7 @@ impl WindowLayout {
     pub(crate) fn mode(self) -> ChromeMode {
         match self.arrangement {
             Arrangement::Left { .. } => ChromeMode::Left,
-            Arrangement::Top => ChromeMode::Top,
+            Arrangement::Top { .. } => ChromeMode::Top,
             Arrangement::Fullscreen { mode, .. } => mode,
         }
     }
@@ -313,15 +320,26 @@ impl WindowLayout {
     pub(crate) fn placement(self) -> SidePlacement {
         match self.arrangement {
             Arrangement::Left { placement, .. } => placement,
-            Arrangement::Top | Arrangement::Fullscreen { .. } => SidePlacement::Unavailable,
+            Arrangement::Top { .. } | Arrangement::Fullscreen { .. } => SidePlacement::Unavailable,
         }
     }
 
     pub(crate) fn rest(self) -> ColumnRest {
         match self.arrangement {
-            Arrangement::Left { rest, .. } | Arrangement::Fullscreen { rest, .. } => rest,
-            Arrangement::Top => ColumnRest::default(),
+            Arrangement::Left { rest, .. }
+            | Arrangement::Top { rest }
+            | Arrangement::Fullscreen { rest, .. } => rest,
         }
+    }
+
+    pub(crate) fn rest_shown(self) -> ColumnRest {
+        self.rest().at_width(self.window.width)
+    }
+
+    pub(crate) fn width_forced_rail(self) -> bool {
+        self.mode() == ChromeMode::Left
+            && self.rest() == ColumnRest::Open
+            && self.rest_shown() == ColumnRest::Rail
     }
 
     pub(crate) fn fullscreen(self) -> bool {
@@ -357,10 +375,11 @@ mod tests {
                 },
                 Arrangement::Left { rest, placement },
             );
+            let docked = placement == Docked;
             let expected_band = Rect {
-                x: page_x,
+                x: if docked { page_x } else { 0 },
                 y: 0,
-                width: 1240 - page_x,
+                width: if docked { 1240 - page_x } else { 1240 },
                 height: 42,
             };
             assert_eq!(layout.mode(), ChromeMode::Left);
@@ -379,9 +398,9 @@ mod tests {
                 layout.column(),
                 column_width.map(|width| Rect {
                     x: 0,
-                    y: 0,
+                    y: if docked { 0 } else { 42 },
                     width,
-                    height: 800,
+                    height: if docked { 800 } else { 758 },
                 })
             );
         }
@@ -394,9 +413,12 @@ mod tests {
                 width: 1240,
                 height: 800,
             },
-            Arrangement::Top,
+            Arrangement::Top {
+                rest: ColumnRest::Rail,
+            },
         );
         assert_eq!(layout.mode(), ChromeMode::Top);
+        assert_eq!(layout.rest(), ColumnRest::Rail);
         assert_eq!(
             layout.band(),
             Rect {
@@ -485,7 +507,13 @@ mod tests {
         assert_eq!(top_fs.column(), None);
         assert_eq!(
             top_fs.content(),
-            WindowLayout::new(size, Arrangement::Top).content()
+            WindowLayout::new(
+                size,
+                Arrangement::Top {
+                    rest: ColumnRest::Open
+                }
+            )
+            .content()
         );
     }
 
@@ -516,7 +544,9 @@ mod tests {
                 width: 12,
                 height: 8,
             },
-            Arrangement::Top,
+            Arrangement::Top {
+                rest: ColumnRest::Open,
+            },
         );
         assert_eq!(
             top.content(),
@@ -527,6 +557,144 @@ mod tests {
                 height: 1,
             }
         );
+    }
+
+    fn rects_overlap(a: Rect, b: Rect) -> bool {
+        a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+    }
+
+    fn covers_window(window: Rect, rects: &[Rect]) -> bool {
+        for &r in rects {
+            if r.width < 0
+                || r.height < 0
+                || r.x < window.x
+                || r.y < window.y
+                || r.x + r.width > window.x + window.width
+                || r.y + r.height > window.y + window.height
+            {
+                return false;
+            }
+        }
+        let mut xs = vec![window.x, window.x + window.width];
+        let mut ys = vec![window.y, window.y + window.height];
+        for &r in rects {
+            xs.push(r.x);
+            xs.push(r.x + r.width);
+            ys.push(r.y);
+            ys.push(r.y + r.height);
+        }
+        xs.sort_unstable();
+        xs.dedup();
+        ys.sort_unstable();
+        ys.dedup();
+        for xw in xs.windows(2) {
+            for yw in ys.windows(2) {
+                let (x, y) = (xw[0], yw[0]);
+                let hit = rects
+                    .iter()
+                    .any(|r| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
+                if !hit {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn left_geometry_keeps_band_disjoint_from_column_and_covers_window() {
+        use SidePlacement::*;
+        let rests = [ColumnRest::Hidden, ColumnRest::Rail, ColumnRest::Open];
+        let placements = [
+            Unavailable,
+            Hidden,
+            HiddenOverlay,
+            Rail,
+            RailOverlay,
+            Docked,
+        ];
+        for width in [12, 320, 640, 899, 900, 1240] {
+            for height in [8, 600, 800] {
+                let size = Size { width, height };
+                for rest in rests {
+                    for placement in placements {
+                        let layout = WindowLayout::new(size, Arrangement::Left { rest, placement });
+                        if let Some(column) = layout.column() {
+                            assert!(
+                                !rects_overlap(layout.band(), column),
+                                "band {:?} and column {:?} overlapped for {:?}/{:?} at {}x{}",
+                                layout.band(),
+                                column,
+                                rest,
+                                placement,
+                                width,
+                                height
+                            );
+                        }
+                        if placement != Docked {
+                            assert_eq!(layout.band().x, 0);
+                            assert_eq!(layout.band().y, 0);
+                            assert_eq!(layout.band().width, width);
+                            if let Some(column) = layout.column() {
+                                assert_eq!(column.y, layout.band().height);
+                                assert_eq!(column.height, height - layout.band().height);
+                            }
+                        }
+                        let consistent = match placement {
+                            Unavailable => true,
+                            Hidden | HiddenOverlay => rest.at_width(width) == ColumnRest::Hidden,
+                            Rail | RailOverlay => rest.at_width(width) == ColumnRest::Rail,
+                            Docked => rest.at_width(width) == ColumnRest::Open,
+                        };
+                        if consistent {
+                            let mut parts = vec![layout.band(), layout.content()];
+                            if let Some(column) = layout.column() {
+                                parts.push(column);
+                            }
+                            assert!(
+                                covers_window(layout.window(), &parts),
+                                "rects {:?} did not cover window {:?} for {:?}/{:?}",
+                                parts,
+                                layout.window(),
+                                rest,
+                                placement
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn top_preserves_saved_rest_and_width_forced_rail_matches_threshold() {
+        for rest in [ColumnRest::Hidden, ColumnRest::Rail, ColumnRest::Open] {
+            for width in [12, 320, 640, 899, 900, 1240] {
+                let size = Size { width, height: 800 };
+                let top = WindowLayout::new(size, Arrangement::Top { rest });
+                assert_eq!(top.rest(), rest);
+                assert!(!top.width_forced_rail());
+                assert!(covers_window(top.window(), &[top.band(), top.content()]));
+
+                let left = WindowLayout::new(
+                    size,
+                    Arrangement::Left {
+                        rest,
+                        placement: SidePlacement::Rail,
+                    },
+                );
+                let expected_forced = rest == ColumnRest::Open && width < OPEN_MIN_WIDTH;
+                assert_eq!(left.width_forced_rail(), expected_forced);
+                assert_eq!(
+                    left.rest_shown(),
+                    if expected_forced {
+                        ColumnRest::Rail
+                    } else {
+                        rest
+                    }
+                );
+            }
+        }
     }
 
     #[test]

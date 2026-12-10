@@ -73,6 +73,18 @@ fn tag_from_bits(mut bits: u128) -> String {
     out
 }
 
+pub(crate) fn is_valid_order_key(key: &str) -> bool {
+    !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric()) && !key.ends_with('0')
+}
+
+pub(crate) fn order_key(left: Option<&str>, right: Option<&str>) -> String {
+    shelf_key(left, right).0
+}
+
+pub(crate) fn legacy_order_key(left: Option<&str>, seed: &str) -> String {
+    legacy_shelf_key(left, seed).0
+}
+
 pub(crate) fn shelf_key(left: Option<&str>, right: Option<&str>) -> ShelfKey {
     let mut key = midpoint(left.unwrap_or(""), right);
     key.push_str(&tag_from_bits(ulid::Ulid::new().random()));
@@ -627,6 +639,87 @@ pub(super) fn place_in(tx: &Transaction, tree: TreeId, to: Move, now: i64) -> Re
     }
 }
 
+pub(super) fn capture_tab(
+    tx: &Transaction,
+    tree: TreeId,
+) -> Result<Option<super::standing::ReturnedTab>> {
+    let mut stmt = tx.prepare(&format!(
+        "SELECT root_id, pinned FROM tree_state WHERE place='tab' ORDER BY {ORDER}"
+    ))?;
+    let lane = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let target = tree.root().to_string();
+    let Some(index) = lane.iter().position(|(id, _)| *id == target) else {
+        return Ok(None);
+    };
+    let pinned = lane[index].1;
+    let next_in_group = lane[index + 1..]
+        .iter()
+        .find(|(_, p)| *p == pinned)
+        .map(|(id, _)| id.parse().map(TreeId))
+        .transpose()?;
+    Ok(Some(super::standing::ReturnedTab {
+        pinned,
+        next_in_group,
+    }))
+}
+
+pub(super) fn restore_tab(
+    tx: &Transaction,
+    tree: TreeId,
+    returned: super::standing::ReturnedTab,
+) -> Result<bool> {
+    let me = device_id_on(tx)?;
+    let row: Option<(String, Option<String>)> = tx
+        .query_row(
+            "SELECT place, holder FROM tree_state WHERE root_id=?1",
+            [tree.root().to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((place, holder)) = row else {
+        return Ok(false);
+    };
+    if place != "history" || holder.is_some() {
+        return Ok(false);
+    }
+    let mut stmt = tx.prepare(&format!(
+        "SELECT root_id, pinned FROM tree_state WHERE place='tab' AND root_id<>?1 ORDER BY {ORDER}"
+    ))?;
+    let mut lane = stmt
+        .query_map([tree.root().to_string()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let index = returned
+        .next_in_group
+        .and_then(|next| {
+            let next_id = next.root().to_string();
+            lane.iter()
+                .position(|(id, pinned)| *id == next_id && *pinned == returned.pinned)
+        })
+        .unwrap_or_else(|| {
+            if returned.pinned {
+                lane.partition_point(|(_, pinned)| *pinned)
+            } else {
+                lane.len()
+            }
+        });
+    lane.insert(index, (tree.root().to_string(), returned.pinned));
+    tx.execute(
+        "UPDATE tree_state SET holder=?2, place='tab', position=0, pinned=?3 WHERE root_id=?1",
+        params![tree.root().to_string(), me.to_string(), returned.pinned],
+    )?;
+    for (pos, (id, pinned)) in lane.iter().enumerate() {
+        tx.execute(
+            "UPDATE tree_state SET position=?2, pinned=?3 WHERE root_id=?1",
+            params![id, pos as i64, pinned],
+        )?;
+    }
+    Ok(true)
+}
+
 pub(super) fn land(tx: &Transaction) -> Result<Landing> {
     // A window already resting in a settled tree, after a landing that failed or has not
     // committed, gets a landing again whichever tree is settled now.
@@ -937,13 +1030,137 @@ pub(super) fn migrate_20(tx: &Transaction) -> Result<()> {
            AND v.seat_at IS NOT NULL
          ON CONFLICT(entity, field) DO NOTHING;",
     )?;
-    super::ledger::reinstall_triggers(tx)?;
+    super::ledger::reinstall_triggers_for_version(tx, 20)?;
     tx.execute("UPDATE sync_state SET applying = 0 WHERE singleton = 1", [])?;
     anyhow::ensure!(
         !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
         "Foreign key violation during forest upgrade."
     );
     tx.execute_batch("PRAGMA user_version = 20;")?;
+    Ok(())
+}
+
+pub(super) fn migrate_21(tx: &Transaction) -> Result<()> {
+    tx.execute("UPDATE sync_state SET applying = 1 WHERE singleton = 1", [])?;
+    tx.execute_batch("ALTER TABLE bookmarks ADD COLUMN order_key TEXT NOT NULL DEFAULT '';")?;
+
+    let ledger_keys: Vec<(String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT substr(entity, 3), value FROM sync_ledger
+             WHERE entity >= 'b:' AND entity < 'b;' AND field = 'bookmark'",
+        )?;
+        let out = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        out
+    };
+    {
+        let mut apply_key = tx.prepare("UPDATE bookmarks SET order_key = ?2 WHERE url = ?1")?;
+        for (url, raw) in ledger_keys {
+            if let (_, super::ledger::Value::Bookmark(Some(bm))) =
+                super::ledger::Value::decode("bookmark", &raw)?
+            {
+                if !bm.key.is_empty() {
+                    apply_key.execute(params![url, bm.key])?;
+                }
+            }
+        }
+    }
+
+    let enrolled: bool = tx.query_row(
+        "SELECT enrolled FROM sync_state WHERE singleton = 1",
+        [],
+        |r| r.get(0),
+    )?;
+    if !enrolled {
+        let bookmarks: Vec<(i64, String, Option<String>, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, url, folder, order_key FROM bookmarks
+                 ORDER BY folder IS NOT NULL, folder, position, id",
+            )?;
+            let out = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            out
+        };
+        let mut current_folder: Option<Option<String>> = None;
+        let mut prev_key: Option<String> = None;
+        let mut set_key = tx.prepare("UPDATE bookmarks SET order_key = ?2 WHERE id = ?1")?;
+        let mut sync_row = tx.prepare(
+            "UPDATE sync_ledger
+             SET value = json_object('added_at', (SELECT added_at FROM bookmarks WHERE id = ?1),
+                                     'folder', (SELECT folder FROM bookmarks WHERE id = ?1),
+                                     'key', ?2,
+                                     'title', (SELECT title FROM bookmarks WHERE id = ?1))
+             WHERE entity = 'b:' || ?3 AND field = 'bookmark'",
+        )?;
+        for (id, url, folder, existing) in bookmarks {
+            if current_folder.as_ref() != Some(&folder) {
+                current_folder = Some(folder);
+                prev_key = None;
+            }
+            let key = if is_valid_order_key(&existing)
+                && prev_key.as_deref().is_none_or(|p| p < existing.as_str())
+            {
+                existing
+            } else {
+                let minted = legacy_order_key(prev_key.as_deref(), &url);
+                set_key.execute(params![id, &minted])?;
+                sync_row.execute(params![id, &minted, &url])?;
+                minted
+            };
+            prev_key = Some(key);
+        }
+    }
+
+    tx.execute_batch(
+        "CREATE TABLE captures_next (
+             id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+             uid                 TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))),
+             visit_id            TEXT NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+             document_url        TEXT NOT NULL,
+             citation_url        TEXT,
+             title               TEXT NOT NULL,
+             body                TEXT NOT NULL,
+             captured_at         INTEGER NOT NULL,
+             kind                TEXT NOT NULL CHECK(kind IN ('page', 'selection')),
+             source_page_url     TEXT,
+             source_citation_url TEXT,
+             source_link_text    TEXT,
+             source_excerpt      TEXT
+         );
+         INSERT INTO captures_next(
+             id, uid, visit_id, document_url, citation_url, title, body, captured_at, kind,
+             source_page_url, source_citation_url, source_link_text, source_excerpt
+         )
+         SELECT id, 'legacy:' || id || ':' || visit_id || ':' || kind || ':' || captured_at,
+                visit_id, document_url, citation_url, title, body, captured_at, kind,
+                source_page_url, source_citation_url, source_link_text, source_excerpt
+         FROM captures;
+         DROP TABLE captures;
+         ALTER TABLE captures_next RENAME TO captures;
+         CREATE INDEX captures_visit ON captures(visit_id, id DESC);
+         CREATE TRIGGER captures_insert AFTER INSERT ON captures BEGIN
+             INSERT INTO captures_fts(rowid, title, body, document_url, citation_url,
+                 source_page_url, source_link_text, source_excerpt)
+             VALUES(new.id, new.title, new.body, new.document_url, new.citation_url,
+                 new.source_page_url, new.source_link_text, new.source_excerpt);
+         END;
+         CREATE TRIGGER captures_delete AFTER DELETE ON captures BEGIN
+             INSERT INTO captures_fts(captures_fts, rowid, title, body, document_url,
+                 citation_url, source_page_url, source_link_text, source_excerpt)
+             VALUES('delete', old.id, old.title, old.body, old.document_url,
+                 old.citation_url, old.source_page_url, old.source_link_text, old.source_excerpt);
+         END;",
+    )?;
+    super::ledger::seed_captures(tx)?;
+    super::ledger::reinstall_triggers(tx)?;
+    tx.execute("UPDATE sync_state SET applying = 0 WHERE singleton = 1", [])?;
+    anyhow::ensure!(
+        !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
+        "Foreign key violation during forest upgrade."
+    );
+    tx.execute_batch("PRAGMA user_version = 21;")?;
     Ok(())
 }
 
@@ -1166,7 +1383,8 @@ impl Rows {
                 if matches!(self.table.as_str(), "captures" | "downloads") && c.as_str() == "id" {
                     return false;
                 }
-                if self.table == "visit_events" && c.as_str() == "uid" {
+                if matches!(self.table.as_str(), "visit_events" | "captures") && c.as_str() == "uid"
+                {
                     return false;
                 }
                 true
@@ -1504,9 +1722,68 @@ impl Browser {
     }
 }
 #[cfg(test)]
+fn strip_v21_columns(tx: &Transaction) {
+    tx.execute_batch(
+        "DELETE FROM sync_ledger WHERE field = 'capture';
+         UPDATE sync_ledger
+         SET value = json_set(value, '$.key', '')
+         WHERE field = 'bookmark' AND value <> 'null';
+         ALTER TABLE bookmarks DROP COLUMN order_key;
+         CREATE TABLE captures_v20 (
+             id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+             visit_id            TEXT NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+             document_url        TEXT NOT NULL,
+             citation_url        TEXT,
+             title               TEXT NOT NULL,
+             body                TEXT NOT NULL,
+             captured_at         INTEGER NOT NULL,
+             kind                TEXT NOT NULL CHECK(kind IN ('page', 'selection')),
+             source_page_url     TEXT,
+             source_citation_url TEXT,
+             source_link_text    TEXT,
+             source_excerpt      TEXT
+         );
+         INSERT INTO captures_v20(
+             id, visit_id, document_url, citation_url, title, body, captured_at, kind,
+             source_page_url, source_citation_url, source_link_text, source_excerpt
+         )
+         SELECT id, visit_id, document_url, citation_url, title, body, captured_at, kind,
+                source_page_url, source_citation_url, source_link_text, source_excerpt
+         FROM captures;
+         DROP TABLE captures;
+         ALTER TABLE captures_v20 RENAME TO captures;
+         CREATE INDEX captures_visit ON captures(visit_id, id DESC);
+         CREATE TRIGGER captures_insert AFTER INSERT ON captures BEGIN
+             INSERT INTO captures_fts(rowid, title, body, document_url, citation_url,
+                 source_page_url, source_link_text, source_excerpt)
+             VALUES(new.id, new.title, new.body, new.document_url, new.citation_url,
+                 new.source_page_url, new.source_link_text, new.source_excerpt);
+         END;
+         CREATE TRIGGER captures_delete AFTER DELETE ON captures BEGIN
+             INSERT INTO captures_fts(captures_fts, rowid, title, body, document_url,
+                 citation_url, source_page_url, source_link_text, source_excerpt)
+             VALUES('delete', old.id, old.title, old.body, old.document_url,
+                 old.citation_url, old.source_page_url, old.source_link_text, old.source_excerpt);
+         END;",
+    )
+    .unwrap();
+}
+
+#[cfg(test)]
+pub(super) fn legacy_20(c: &rusqlite::Connection) {
+    let tx = c.unchecked_transaction().unwrap();
+    super::ledger::drop_capture_triggers(&tx).unwrap();
+    strip_v21_columns(&tx);
+    super::ledger::install_triggers_for_version(&tx, 20).unwrap();
+    tx.execute_batch("PRAGMA user_version = 20;").unwrap();
+    tx.commit().unwrap();
+}
+
+#[cfg(test)]
 pub(super) fn legacy_19(c: &rusqlite::Connection) {
     let tx = c.unchecked_transaction().unwrap();
     super::ledger::drop_capture_triggers(&tx).unwrap();
+    strip_v21_columns(&tx);
     tx.execute_batch(
         "DELETE FROM sync_ledger WHERE field = 'seat';
          ALTER TABLE visits DROP COLUMN seat;
@@ -1519,6 +1796,12 @@ pub(super) fn legacy_19(c: &rusqlite::Connection) {
 }
 #[cfg(test)]
 pub(super) fn legacy_18(c: &rusqlite::Connection) {
+    {
+        let tx = c.unchecked_transaction().unwrap();
+        super::ledger::drop_capture_triggers(&tx).unwrap();
+        strip_v21_columns(&tx);
+        tx.commit().unwrap();
+    }
     super::ledger::drop_for_legacy_18(c).unwrap();
     c.execute_batch(
         "ALTER TABLE visits DROP COLUMN seat;
@@ -1659,7 +1942,7 @@ mod tests {
             b.connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            20
+            21
         );
         assert_eq!(
             b.connection
@@ -1705,7 +1988,7 @@ mod tests {
             b.connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            20
+            21
         );
         assert!(!b
             .connection
@@ -2506,7 +2789,7 @@ mod tests {
                 inst.connection
                     .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                     .unwrap(),
-                20
+                21
             );
             assert_eq!(
                 inst.connection
@@ -2993,7 +3276,7 @@ mod tests {
                 .connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            20
+            21
         );
         let root = VisitId(ulid::Ulid::new());
         assert!(fresh
@@ -3034,8 +3317,8 @@ mod tests {
                 b.connection
                     .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                     .unwrap(),
-                20,
-                "{version_label} must upgrade to schema 20"
+                21,
+                "{version_label} must upgrade to schema 21"
             );
             assert_eq!(
                 b.visit(tab_root).unwrap().seat,
@@ -3132,7 +3415,7 @@ mod tests {
                 .connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            20
+            21
         );
         assert_eq!(
             upgraded.visit(opaque_pinned_root).unwrap().seat,

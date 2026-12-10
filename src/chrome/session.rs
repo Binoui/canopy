@@ -1,57 +1,95 @@
 use serde_json::{json, Value};
 
-use super::{tabs, tree_card, view, ChromeFrame};
+use super::{strip::Previous, ChromeFrame};
 use crate::{
     browser::{Standing, Visit, VisitId, VisitState},
-    forest::{ForestProjection, TreeSummary},
+    forest::TreeSummary,
 };
 
-const ROW_PADDING: i32 = 16;
-const ARCHIVE_CHIP_WIDTH: i32 = 132;
-const ARCHIVE_CHIP_EMPTY_WIDTH: i32 = 112;
-const MIN_CHIP_WIDTH: i32 = 120;
-const CHIP_GAP: i32 = 6;
-const OVERFLOW_BUTTON_WIDTH: i32 = 44;
-
-pub(super) struct Session<'f> {
-    pub trees: Vec<TreeRow<'f>>,
-    pub open: Option<TreeSession<'f>>,
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TopRow {
+    pub pad: i32,
+    pub gap: i32,
+    pub chip_min: i32,
+    pub chip_max: i32,
+    pub back: i32,
+    pub overflow: i32,
+    pub whole: i32,
 }
 
-pub(super) struct TreeRow<'f> {
-    pub tree: &'f TreeSummary,
-    pub icon: VisitId,
-    pub line: String,
-    pub line_kind: &'static str,
-    pub other_site: Option<VisitId>,
-    pub selected: bool,
-    pub pinned_tab: bool,
-    pub playing: bool,
-    pub waiting: usize,
-    pub archived: usize,
-    pub active_count: usize,
+pub(super) const TOP_ROW: TopRow = TopRow {
+    pad: 8,
+    gap: 8,
+    chip_min: 120,
+    chip_max: 210,
+    back: 120,
+    overflow: 44,
+    whole: 132,
+};
+
+pub(super) fn stylesheet() -> String {
+    format!(
+        "#session-top-row{{--session-row-pad:{}px;--session-chip-gap:{}px;--session-chip-min:{}px;--session-chip-max:{}px;--session-back-width:{}px;--session-overflow-width:{}px;--session-whole-width:{}px}}\n",
+        TOP_ROW.pad,
+        TOP_ROW.gap,
+        TOP_ROW.chip_min,
+        TOP_ROW.chip_max,
+        TOP_ROW.back,
+        TOP_ROW.overflow,
+        TOP_ROW.whole,
+    )
 }
 
-pub(super) struct TreeSession<'f> {
-    pub tree: &'f TreeSummary,
-    pub current: Option<VisitId>,
-    pub pinned: Vec<PageChip<'f>>,
-    pub list: Vec<PageChip<'f>>,
-    pub archived: usize,
-    pub archive_label: String,
+pub(super) fn value(frame: &ChromeFrame, row_width: i32) -> Value {
+    let open = OpenTree::of(frame);
+    json!({
+        "open": open.as_ref().map(|open| open.value(row_width)),
+    })
 }
 
-pub(super) struct PageChip<'f> {
-    pub id: VisitId,
-    pub visit: &'f Visit,
-    pub standing: Standing,
-    pub current: bool,
-    pub depth: usize,
-    pub unread: bool,
-    pub loaded: bool,
-    pub live: bool,
-    pub playing: bool,
-    pub pinned_at: Option<i64>,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Indent(u8);
+
+impl Indent {
+    const MAX: u8 = 3;
+
+    fn of(depth: usize) -> Self {
+        Self(depth.min(Self::MAX as usize) as u8)
+    }
+}
+
+struct OpenTree<'f> {
+    tree: &'f TreeSummary,
+    current: Option<VisitId>,
+    pinned: Vec<PageFace<'f>>,
+    list: Vec<PageFace<'f>>,
+    back: Option<BackJump<'f>>,
+    whole: WholeTree,
+}
+
+struct PageFace<'f> {
+    id: VisitId,
+    visit: &'f Visit,
+    standing: Standing,
+    current: bool,
+    indent: Indent,
+    nested: bool,
+    waiting: bool,
+    unread: bool,
+    loaded: bool,
+    playing: bool,
+    pinned_at: Option<i64>,
+}
+
+struct BackJump<'f> {
+    from: VisitId,
+    to: VisitId,
+    visit: &'f Visit,
+}
+
+struct WholeTree {
+    pages: usize,
+    hidden: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,189 +99,94 @@ pub(super) struct TopFit {
 }
 
 impl TopFit {
-    pub(super) fn compute(chip_count: usize, archived: usize, row_width: i32) -> Self {
-        if chip_count == 0 {
+    pub(super) fn compute(chips: usize, has_back: bool, row_width: i32) -> Self {
+        if chips == 0 {
             return Self {
                 visible: 0,
                 overflow: 0,
             };
         }
-        let archive_width = if archived > 0 {
-            ARCHIVE_CHIP_WIDTH
+        let back_reserved = if has_back {
+            TOP_ROW.back + TOP_ROW.gap
         } else {
-            ARCHIVE_CHIP_EMPTY_WIDTH
+            0
         };
-        let usable = (row_width - ROW_PADDING - archive_width - CHIP_GAP).max(0);
+        let usable =
+            (row_width - TOP_ROW.pad * 2 - TOP_ROW.whole - back_reserved - TOP_ROW.gap).max(0);
         let needed_for = |count: usize| -> i32 {
             if count == 0 {
                 0
             } else {
                 let count = count as i32;
-                count * MIN_CHIP_WIDTH + (count - 1) * CHIP_GAP
+                count * TOP_ROW.chip_min + (count - 1) * TOP_ROW.gap
             }
         };
-        if needed_for(chip_count) <= usable {
+        if needed_for(chips) <= usable {
             return Self {
-                visible: chip_count,
+                visible: chips,
                 overflow: 0,
             };
         }
-        let budget = (usable - OVERFLOW_BUTTON_WIDTH - CHIP_GAP).max(0);
-        let step = MIN_CHIP_WIDTH + CHIP_GAP;
-        let fit = if budget < MIN_CHIP_WIDTH {
+        let budget = (usable - TOP_ROW.overflow - TOP_ROW.gap).max(0);
+        let step = TOP_ROW.chip_min + TOP_ROW.gap;
+        let fit = if budget < TOP_ROW.chip_min {
             0
         } else {
-            ((budget + CHIP_GAP) / step) as usize
+            ((budget + TOP_ROW.gap) / step) as usize
         };
-        let visible = fit.min(chip_count.saturating_sub(1));
+        let visible = fit.min(chips.saturating_sub(1));
         Self {
             visible,
-            overflow: chip_count - visible,
+            overflow: chips - visible,
         }
     }
 }
 
-impl<'f> Session<'f> {
-    pub(super) fn of(frame: &'f ChromeFrame) -> Self {
+impl<'f> OpenTree<'f> {
+    fn of(frame: &'f ChromeFrame) -> Option<Self> {
         let forest = &frame.forest;
         let current = forest.current();
-        let selected_tree = current.and_then(|id| forest.tree_of(id));
-        let trees = forest
-            .tabs()
-            .iter()
-            .map(|tree| {
-                let rest = tabs::rest(forest, tree);
-                let (line, line_kind) = match rest.line {
-                    tabs::RestLine::Page(line) => (line, "page"),
-                    tabs::RestLine::Site(line) => (line, "site"),
-                };
-                let playing = frame
-                    .playing
-                    .iter()
-                    .any(|id| forest.tree_of(*id) == Some(tree.id));
-                let active_count = count_seated(forest, tree);
-                TreeRow {
-                    tree,
-                    icon: rest.icon,
-                    line,
-                    line_kind,
-                    other_site: rest.other_site,
-                    selected: Some(tree.id) == selected_tree,
-                    pinned_tab: tree.place.pinned(),
-                    playing,
-                    waiting: tree.waiting,
-                    archived: tree.archived,
-                    active_count,
-                }
-            })
-            .collect();
-        let open = selected_tree
+        let tree = current
+            .and_then(|id| forest.tree_of(id))
             .and_then(|id| forest.tree(id))
-            .filter(|tree| tree.place.is_tab())
-            .map(|tree| TreeSession::of(frame, tree, current));
-        Self { trees, open }
-    }
+            .filter(|tree| tree.place.is_tab())?;
 
-    pub(super) fn value(&self, forest: &ForestProjection, row_width: i32) -> Value {
-        let trees: Vec<Value> = self
-            .trees
-            .iter()
-            .map(|row| {
-                json!({
-                    "id": row.tree.id.root().to_string(),
-                    "icon": row.icon.to_string(),
-                    "title": row.tree.title,
-                    "line": row.line,
-                    "lineKind": row.line_kind,
-                    "otherSite": row.other_site.map(|id| id.to_string()),
-                    "selected": row.selected,
-                    "pinnedTab": row.pinned_tab,
-                    "playing": row.playing,
-                    "waiting": row.waiting,
-                    "archived": row.archived,
-                    "activeCount": row.active_count,
-                    "menu": tree_card::menu(row.tree),
-                })
-            })
-            .collect();
-        let open = self.open.as_ref().map(|open| {
-            let chip_value = |chip: &PageChip<'_>| {
-                json!({
-                    "id": chip.id.to_string(),
-                    "title": chip.visit.label(),
-                    "shortName": crate::naming::short_name(forest, chip.id),
-                    "site": view::site_line(chip.visit),
-                    "url": chip.visit.url.as_str(),
-                    "standing": chip.standing.as_str(),
-                    "current": chip.current,
-                    "depth": chip.depth,
-                    "unread": chip.unread,
-                    "loaded": chip.loaded,
-                    "live": chip.live,
-                    "playing": chip.playing,
-                })
-            };
-            let pinned: Vec<Value> = open.pinned.iter().map(chip_value).collect();
-            let list: Vec<Value> = open.list.iter().map(chip_value).collect();
-            let fit = TopFit::compute(
-                open.pinned.len() + open.list.len(),
-                open.archived,
-                row_width,
-            );
-            json!({
-                "tree": open.tree.id.root().to_string(),
-                "title": open.tree.title,
-                "current": open.current.map(|id| id.to_string()),
-                "pinned": pinned,
-                "list": list,
-                "archived": open.archived,
-                "archive": {
-                    "count": open.archived,
-                    "label": open.archive_label,
-                },
-                "fit": {
-                    "visible": fit.visible,
-                    "overflow": fit.overflow,
-                },
-            })
-        });
-        json!({
-            "trees": trees,
-            "open": open,
-        })
-    }
-}
-
-impl<'f> TreeSession<'f> {
-    fn of(frame: &'f ChromeFrame, tree: &'f TreeSummary, current: Option<VisitId>) -> Self {
-        let forest = &frame.forest;
         let mut pinned = Vec::new();
         let mut list = Vec::new();
+        let mut list_depths = Vec::new();
         let mut stack = vec![(tree.id.root(), 0usize)];
         while let Some((id, depth)) = stack.pop() {
             let Some(visit) = forest.visit(id) else {
                 continue;
             };
             let standing = forest.standing(id).unwrap_or_else(|| Standing::of(visit));
-            let next_depth = match standing {
+            match standing {
                 Standing::Pinned => {
-                    pinned.push(PageChip::new(frame, visit, standing, current, 0));
-                    depth
+                    pinned.push(PageFace::new(frame, visit, standing, current, Indent(0)));
                 }
                 Standing::Active | Standing::Waiting => {
-                    list.push(PageChip::new(frame, visit, standing, current, depth));
-                    depth + 1
+                    list.push(PageFace::new(
+                        frame,
+                        visit,
+                        standing,
+                        current,
+                        Indent::of(depth),
+                    ));
+                    list_depths.push(depth);
                 }
-                Standing::Archived => depth,
-            };
+                Standing::Archived => {}
+            }
             let mut children: Vec<VisitId> = forest.children(id).to_vec();
             children.sort_by_key(|&child| {
                 let created_at = forest.visit(child).map_or(0, |v| v.created_at);
                 (created_at, child.to_string())
             });
             for child in children.into_iter().rev() {
-                stack.push((child, next_depth));
+                stack.push((child, depth + 1));
             }
+        }
+        for i in 1..list.len() {
+            list[i].nested = list_depths[i] > list_depths[i - 1];
         }
         pinned.sort_by(|a, b| {
             let a_since = a.pinned_at.unwrap_or(a.visit.created_at);
@@ -253,39 +196,98 @@ impl<'f> TreeSession<'f> {
                 .then_with(|| a.visit.created_at.cmp(&b.visit.created_at))
                 .then_with(|| a.id.to_string().cmp(&b.id.to_string()))
         });
-        let archived = tree.archived;
-        let archive_label = if archived == 0 {
-            "Tree archive".to_owned()
-        } else {
-            format!("Tree archive ({archived})")
+        let back = frame.reading.as_ref().and_then(|reading| {
+            let Previous::Page(to) = reading.previous.as_ref()? else {
+                return None;
+            };
+            let to = *to;
+            let from = reading.here;
+            if to == from
+                || forest.tree_of(from) != Some(tree.id)
+                || forest.tree_of(to) != Some(tree.id)
+            {
+                return None;
+            }
+            if pinned.iter().any(|p| p.id == to) || list.iter().any(|p| p.id == to) {
+                return None;
+            }
+            let visit = forest.visit(to)?;
+            Some(BackJump { from, to, visit })
+        });
+        let whole = WholeTree {
+            pages: tree.page_count,
+            hidden: tree.archived,
         };
-        Self {
+        Some(Self {
             tree,
             current,
             pinned,
             list,
-            archived,
-            archive_label,
+            back,
+            whole,
+        })
+    }
+
+    fn list_label(&self) -> String {
+        let open_count = self
+            .list
+            .iter()
+            .filter(|p| p.standing == Standing::Active)
+            .count();
+        let waiting_count = self
+            .list
+            .iter()
+            .filter(|p| p.standing == Standing::Waiting)
+            .count();
+        match (open_count, waiting_count) {
+            (0, 0) => "Pages".to_owned(),
+            (o, 0) => format!("{o} open"),
+            (0, w) => format!("{w} waiting"),
+            (o, w) => format!("{o} open, {w} waiting"),
         }
+    }
+
+    fn value(&self, row_width: i32) -> Value {
+        let pinned: Vec<Value> = self.pinned.iter().map(PageFace::value).collect();
+        let list: Vec<Value> = self.list.iter().map(PageFace::value).collect();
+        let fit = TopFit::compute(
+            self.pinned.len() + self.list.len(),
+            self.back.is_some(),
+            row_width,
+        );
+        json!({
+            "tree": self.tree.id.root().to_string(),
+            "title": self.tree.title,
+            "current": self.current.map(|id| id.to_string()),
+            "pinned": pinned,
+            "list": list,
+            "listLabel": self.list_label(),
+            "back": self.back.as_ref().map(BackJump::value),
+            "whole": self.whole.value(),
+            "fit": {
+                "visible": fit.visible,
+                "overflow": fit.overflow,
+            },
+        })
     }
 }
 
-impl<'f> PageChip<'f> {
+impl<'f> PageFace<'f> {
     fn new(
         frame: &'f ChromeFrame,
         visit: &'f Visit,
         standing: Standing,
         current: Option<VisitId>,
-        depth: usize,
+        indent: Indent,
     ) -> Self {
         let id = visit.id;
         let unread = visit.state == VisitState::Queued;
+        let waiting = standing == Standing::Waiting || (standing == Standing::Pinned && unread);
         let is_current = current == Some(id);
-        let live = frame.live.contains(&id);
         let loaded = if unread {
             frame.loaded.contains(&id)
         } else {
-            live || is_current
+            frame.live.contains(&id) || is_current
         };
         let pinned_at = (standing == Standing::Pinned)
             .then(|| visit.seat.map(|mark| mark.since))
@@ -295,35 +297,96 @@ impl<'f> PageChip<'f> {
             visit,
             standing,
             current: is_current,
-            depth,
+            indent,
+            nested: false,
+            waiting,
             unread,
             loaded,
-            live,
             playing: frame.playing.contains(&id),
             pinned_at,
         }
     }
+
+    fn label(&self) -> String {
+        let mut parts = vec![self.visit.label().to_owned()];
+        if self.standing == Standing::Pinned {
+            parts.push("pinned".to_owned());
+        }
+        if self.waiting {
+            parts.push(if self.loaded {
+                "waiting, loaded".to_owned()
+            } else {
+                "waiting, not loaded".to_owned()
+            });
+        }
+        if self.playing {
+            parts.push("playing sound".to_owned());
+        }
+        parts.join(", ")
+    }
+
+    fn value(&self) -> Value {
+        json!({
+            "id": self.id.to_string(),
+            "title": self.visit.label(),
+            "url": self.visit.url.as_str(),
+            "standing": self.standing.as_str(),
+            "current": self.current,
+            "indent": self.indent.0,
+            "nested": self.nested,
+            "waiting": self.waiting,
+            "unread": self.unread,
+            "loaded": self.loaded,
+            "playing": self.playing,
+            "label": self.label(),
+        })
+    }
 }
 
-fn count_seated(forest: &ForestProjection, tree: &TreeSummary) -> usize {
-    let mut count = 0;
-    let mut stack = vec![tree.id.root()];
-    while let Some(id) = stack.pop() {
-        if matches!(
-            forest.standing(id),
-            Some(Standing::Active | Standing::Pinned)
-        ) {
-            count += 1;
-        }
-        stack.extend(forest.children(id).iter().copied());
+impl BackJump<'_> {
+    fn value(&self) -> Value {
+        let title = self.visit.label();
+        json!({
+            "from": self.from.to_string(),
+            "id": self.to.to_string(),
+            "title": title,
+            "url": self.visit.url.as_str(),
+            "label": format!("Back to {title}"),
+        })
     }
-    count
+}
+
+impl WholeTree {
+    fn label(&self) -> String {
+        let pages = if self.pages == 1 {
+            "1 page".to_owned()
+        } else {
+            format!("{} pages", self.pages)
+        };
+        if self.hidden == 0 {
+            format!("Whole tree, {pages}")
+        } else {
+            format!("Whole tree, {pages}, {} not listed here", self.hidden)
+        }
+    }
+
+    fn value(&self) -> Value {
+        json!({
+            "pages": self.pages,
+            "hidden": self.hidden,
+            "label": self.label(),
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::browser::{Seat, SeatMark, Snapshot, Spot, ThemeMode, TreeId, TreeState};
+    use crate::{
+        browser::{Seat, SeatMark, Snapshot, Spot, ThemeMode, TreeId, TreeState},
+        chrome::strip::Reading,
+        forest::ForestProjection,
+    };
 
     fn make_visit(
         id: VisitId,
@@ -380,8 +443,8 @@ mod tests {
     }
 
     #[test]
-    fn session_partitions_pinned_sorted_by_seat_since_and_preorder_list() {
-        let ids: Vec<VisitId> = (0..7)
+    fn open_tree_partitions_pinned_computes_true_depth_cap_nested_and_whole_tree() {
+        let ids: Vec<VisitId> = (0..8)
             .map(|_| ulid::Ulid::new().to_string().parse().unwrap())
             .collect();
         let active = |since| {
@@ -397,15 +460,6 @@ mod tests {
             })
         };
 
-        // Tree 0:
-        //   0 (Archived root)
-        //   ├── 1 (Pinned, since=300)
-        //   │   └── 2 (Active, child of pinned -> depth 0 in list)
-        //   │       └── 3 (Waiting, child of active -> depth 1 in list)
-        //   ├── 4 (Active, current -> depth 0 in list)
-        //   └── 5 (Pinned, unread queued, since=100 -> sorts before 1!)
-        // Tree 1:
-        //   6 (Active root, tab 2)
         let visits = vec![
             make_visit(ids[0], None, 10, VisitState::Opened, None, "Root"),
             make_visit(
@@ -434,6 +488,14 @@ mod tests {
             ),
             make_visit(
                 ids[4],
+                Some(ids[3]),
+                45,
+                VisitState::Queued,
+                None,
+                "Waiting A2 Deep",
+            ),
+            make_visit(
+                ids[5],
                 Some(ids[0]),
                 50,
                 VisitState::Opened,
@@ -441,7 +503,7 @@ mod tests {
                 "Current",
             ),
             make_visit(
-                ids[5],
+                ids[6],
                 Some(ids[0]),
                 60,
                 VisitState::Queued,
@@ -449,7 +511,7 @@ mod tests {
                 "Pin Early Unread",
             ),
             make_visit(
-                ids[6],
+                ids[7],
                 None,
                 70,
                 VisitState::Opened,
@@ -460,12 +522,12 @@ mod tests {
         let forest = ForestProjection::from_snapshot(
             Snapshot {
                 visits,
-                current: Some(ids[4]),
+                current: Some(ids[5]),
             },
             vec![
                 TreeState {
                     root: TreeId(ids[0]),
-                    last_visit: ids[4],
+                    last_visit: ids[5],
                     name: Some("Alpha".into()),
                     spot: Spot::Tab {
                         pinned: true,
@@ -474,8 +536,8 @@ mod tests {
                     last_event_at: None,
                 },
                 TreeState {
-                    root: TreeId(ids[6]),
-                    last_visit: ids[6],
+                    root: TreeId(ids[7]),
+                    last_visit: ids[7],
                     name: Some("Beta".into()),
                     spot: Spot::Tab {
                         pinned: false,
@@ -490,92 +552,235 @@ mod tests {
         let mut frame = frame_with(forest);
         frame.playing.insert(ids[2]);
         frame.loaded.insert(ids[3]);
-        let session = Session::of(&frame);
+        let open = OpenTree::of(&frame).expect("selected tab has open tree");
 
-        assert_eq!(session.trees.len(), 2);
-        let t0 = &session.trees[0];
-        assert!(t0.selected);
-        assert!(t0.pinned_tab);
-        assert!(t0.playing);
-        assert_eq!(t0.waiting, 1);
-        assert_eq!(t0.archived, 1);
-        assert_eq!(t0.active_count, 4);
+        let pinned_ids: Vec<VisitId> = open.pinned.iter().map(|c| c.id).collect();
+        assert_eq!(pinned_ids, vec![ids[6], ids[1]]);
+        assert!(open.pinned[0].waiting);
+        assert!(!open.pinned[1].waiting);
         assert_eq!(
-            t0.active_count + t0.waiting + t0.archived,
-            t0.tree.page_count
+            open.pinned[0].label(),
+            "Pin Early Unread, pinned, waiting, not loaded"
         );
 
-        let t1 = &session.trees[1];
-        assert!(!t1.selected);
-        assert!(!t1.pinned_tab);
-        assert!(!t1.playing);
-        assert_eq!(t1.active_count, 1);
-        assert_eq!(t1.waiting, 0);
-        assert_eq!(t1.archived, 0);
-
-        let open = session
-            .open
-            .as_ref()
-            .expect("selected tab has open session");
-        let pinned_ids: Vec<VisitId> = open.pinned.iter().map(|c| c.id).collect();
-        assert_eq!(pinned_ids, vec![ids[5], ids[1]]);
-        assert!(open.pinned[0].unread);
-        assert!(!open.pinned[1].unread);
-
-        let list_summary: Vec<(VisitId, Standing, usize, bool)> = open
+        let list_summary: Vec<(VisitId, Standing, u8, bool, bool)> = open
             .list
             .iter()
-            .map(|c| (c.id, c.standing, c.depth, c.current))
+            .map(|c| (c.id, c.standing, c.indent.0, c.nested, c.current))
             .collect();
         assert_eq!(
             list_summary,
             vec![
-                (ids[2], Standing::Active, 0, false),
-                (ids[3], Standing::Waiting, 1, false),
-                (ids[4], Standing::Active, 0, true),
+                (ids[2], Standing::Active, 2, false, false),
+                (ids[3], Standing::Waiting, 3, true, false),
+                (ids[4], Standing::Waiting, 3, true, false),
+                (ids[5], Standing::Active, 1, false, true),
             ]
         );
-        assert!(open.list[0].playing);
-        assert!(open.list[1].loaded);
-        assert_eq!(open.archived, 1);
-        assert_eq!(open.archive_label, "Tree archive (1)");
+        assert_eq!(open.list[0].label(), "Branch A, playing sound");
+        assert_eq!(open.list[1].label(), "Waiting A1, waiting, loaded");
+        assert_eq!(open.whole.pages, 7);
+        assert_eq!(open.whole.hidden, 1);
+        assert_eq!(open.whole.label(), "Whole tree, 7 pages, 1 not listed here");
+        assert_eq!(open.list_label(), "2 open, 2 waiting");
 
-        let json = session.value(&frame.forest, 1240);
-        assert_eq!(json["trees"].as_array().unwrap().len(), 2);
-        assert_eq!(json["open"]["archive"]["count"], 1);
-        assert_eq!(json["open"]["archive"]["label"], "Tree archive (1)");
-        assert_eq!(json["open"]["fit"]["visible"], 5);
+        let json = value(&frame, 1240);
+        assert!(json.get("trees").is_none());
+        assert_eq!(json["open"]["whole"]["pages"], 7);
+        assert_eq!(json["open"]["whole"]["hidden"], 1);
+        assert_eq!(
+            json["open"]["whole"]["label"],
+            "Whole tree, 7 pages, 1 not listed here"
+        );
+        assert_eq!(json["open"]["listLabel"], "2 open, 2 waiting");
+        assert!(json["open"]["list"][0].get("shortName").is_none());
+        assert!(json["open"]["list"][0].get("site").is_none());
+        assert!(json["open"]["list"][0].get("live").is_none());
+        assert_eq!(json["open"]["fit"]["visible"], 6);
         assert_eq!(json["open"]["fit"]["overflow"], 0);
     }
 
     #[test]
-    fn top_fit_computes_visible_and_overflow_deterministically() {
+    fn back_jump_only_appears_for_unlisted_same_tree_page_previous() {
+        let ids: Vec<VisitId> = (0..4)
+            .map(|_| ulid::Ulid::new().to_string().parse().unwrap())
+            .collect();
+        let active = |since| {
+            Some(SeatMark {
+                seat: Seat::Active,
+                since,
+            })
+        };
+        let visits = vec![
+            make_visit(ids[0], None, 10, VisitState::Opened, None, "Archived Root"),
+            make_visit(
+                ids[1],
+                Some(ids[0]),
+                20,
+                VisitState::Opened,
+                active(20),
+                "Listed Parent",
+            ),
+            make_visit(
+                ids[2],
+                Some(ids[1]),
+                30,
+                VisitState::Opened,
+                active(30),
+                "Current Child",
+            ),
+            make_visit(ids[3], None, 40, VisitState::Opened, active(40), "Other"),
+        ];
+        let forest = ForestProjection::from_snapshot(
+            Snapshot {
+                visits,
+                current: Some(ids[2]),
+            },
+            vec![
+                TreeState {
+                    root: TreeId(ids[0]),
+                    last_visit: ids[2],
+                    name: Some("Main".into()),
+                    spot: Spot::Tab {
+                        pinned: false,
+                        position: 0,
+                    },
+                    last_event_at: None,
+                },
+                TreeState {
+                    root: TreeId(ids[3]),
+                    last_visit: ids[3],
+                    name: Some("Other".into()),
+                    spot: Spot::Tab {
+                        pinned: false,
+                        position: 1,
+                    },
+                    last_event_at: None,
+                },
+            ],
+        )
+        .unwrap();
+
+        let mut frame = frame_with(forest);
+
+        frame.reading = Some(Reading {
+            here: ids[2],
+            committed: Some(ids[2]),
+            previous: Some(Previous::Page(ids[0])),
+            next: None,
+            can_keep: true,
+        });
+        let archived_back = OpenTree::of(&frame).unwrap();
+        let back = archived_back
+            .back
+            .as_ref()
+            .expect("archived previous page shows BackJump");
+        assert_eq!((back.from, back.to), (ids[2], ids[0]));
+        assert_eq!(back.value()["label"], "Back to Archived Root");
+
+        frame.reading = Some(Reading {
+            here: ids[2],
+            committed: Some(ids[2]),
+            previous: Some(Previous::Page(ids[1])),
+            next: None,
+            can_keep: true,
+        });
+        assert!(OpenTree::of(&frame).unwrap().back.is_none());
+
+        frame.reading = Some(Reading {
+            here: ids[2],
+            committed: Some(ids[2]),
+            previous: Some(Previous::InPage {
+                page: ids[2],
+                title: Some("Earlier section".into()),
+            }),
+            next: None,
+            can_keep: true,
+        });
+        assert!(OpenTree::of(&frame).unwrap().back.is_none());
+
+        frame.reading = Some(Reading {
+            here: ids[2],
+            committed: Some(ids[2]),
+            previous: Some(Previous::Page(ids[3])),
+            next: None,
+            can_keep: true,
+        });
+        assert!(OpenTree::of(&frame).unwrap().back.is_none());
+    }
+
+    #[test]
+    fn whole_tree_label_distinguishes_zero_and_nonzero_hidden_pages() {
+        let all_visible = WholeTree {
+            pages: 1,
+            hidden: 0,
+        };
+        assert_eq!(all_visible.label(), "Whole tree, 1 page");
+
+        let with_hidden = WholeTree {
+            pages: 46,
+            hidden: 42,
+        };
         assert_eq!(
-            TopFit::compute(0, 0, 1240),
+            with_hidden.label(),
+            "Whole tree, 46 pages, 42 not listed here"
+        );
+    }
+
+    #[test]
+    fn top_fit_computes_visible_and_overflow_with_and_without_back_chip() {
+        assert_eq!(
+            TopFit::compute(0, false, 1240),
             TopFit {
                 visible: 0,
                 overflow: 0,
             }
         );
         assert_eq!(
-            TopFit::compute(5, 3, 1240),
+            TopFit::compute(5, false, 1240),
             TopFit {
                 visible: 5,
                 overflow: 0,
             }
         );
         for total in 1..=12 {
-            for width in [120, 260, 420, 640, 900, 1240] {
-                let fit = TopFit::compute(total, 2, width);
-                assert_eq!(fit.visible + fit.overflow, total);
-                if fit.overflow > 0 {
-                    assert!(fit.visible < total);
+            for width in [120, 260, 420, 520, 640, 900, 1240] {
+                let without_back = TopFit::compute(total, false, width);
+                let with_back = TopFit::compute(total, true, width);
+                for fit in [without_back, with_back] {
+                    assert_eq!(fit.visible + fit.overflow, total);
+                    if fit.overflow > 0 {
+                        assert!(fit.visible < total);
+                    }
                 }
+                assert!(with_back.visible <= without_back.visible);
             }
         }
-        let narrow = TopFit::compute(6, 2, 520);
-        assert!(narrow.visible > 0);
-        assert!(narrow.overflow > 0);
-        assert_eq!(narrow.visible + narrow.overflow, 6);
+        let without = TopFit::compute(6, false, 520);
+        let with = TopFit::compute(6, true, 520);
+        assert!(without.visible > with.visible);
+        assert!(with.overflow > 0);
+    }
+
+    #[test]
+    fn session_css_reads_top_row_dimensions_from_rust_stylesheet_variables() {
+        let css = include_str!("assets/session.css");
+        let vars = [
+            "--session-row-pad",
+            "--session-chip-gap",
+            "--session-chip-min",
+            "--session-chip-max",
+            "--session-back-width",
+            "--session-overflow-width",
+            "--session-whole-width",
+        ];
+        let emitted = stylesheet();
+        for var in vars {
+            assert!(
+                emitted.contains(var),
+                "session::stylesheet() must emit {var}"
+            );
+            assert!(css.contains(var), "session.css must consume {var}");
+        }
     }
 }

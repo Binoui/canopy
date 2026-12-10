@@ -681,6 +681,50 @@ impl Device {
         }
     }
 
+    pub(crate) fn reorder_bookmark_any(&mut self, rng: &mut Rng) {
+        self.tick();
+        let marks = self.b.bookmarks().unwrap();
+        let Some(what) = rng.pick(&marks) else {
+            return;
+        };
+        let slot = if marks.len() >= 2 && rng.chance(0.7) {
+            let anchor = rng.pick(&marks).unwrap();
+            if rng.chance(0.5) {
+                crate::browser::BookmarkSlot::Before(anchor.id)
+            } else {
+                crate::browser::BookmarkSlot::After(anchor.id)
+            }
+        } else {
+            let folder = rng
+                .pick(&[None, Some("work"), Some("trip")])
+                .flatten()
+                .and_then(crate::browser::FolderName::parse);
+            crate::browser::BookmarkSlot::End(folder)
+        };
+        let _ = self
+            .b
+            .place_bookmarks(&crate::browser::BookmarkSelection::One(what.id), &slot)
+            .unwrap();
+    }
+
+    pub(crate) fn capture_page(&mut self, page: VisitId, text: &str) {
+        let Some(visit) = self.page(page).filter(|v| v.opened_at.is_some()) else {
+            return;
+        };
+        let Ok(page_url) = Url::parse(&visit.url) else {
+            return;
+        };
+        self.tick();
+        let payload = crate::browser::CapturePayload {
+            document_url: page_url.clone(),
+            citation_url: None,
+            title: visit.title,
+            text: text.to_owned(),
+            kind: crate::browser::CaptureKind::Selection,
+        };
+        let _ = self.b.save_capture(page, &page_url, payload).unwrap();
+    }
+
     pub(crate) fn decline_tree(&mut self, r: VisitId) {
         self.tick();
         self.b
@@ -1242,6 +1286,7 @@ pub(crate) fn live_ledger(d: &Device) -> Vec<String> {
         .filter(|a| match (&a.entity, &a.value) {
             (super::Entity::Page(p), _) => a.raw_field == "gone" || !gone.contains(p),
             (super::Entity::Event(_), Value::Arrival(arr)) => !gone.contains(&arr.page),
+            (super::Entity::Capture(_), Value::Capture(cap)) => !gone.contains(&cap.visit()),
             _ => true,
         })
         .map(|a| {
@@ -1303,8 +1348,24 @@ pub(crate) fn synced_view(d: &Device) -> Vec<String> {
                     source_excerpt FROM origins ORDER BY visit_id",
         ),
         (
+            "capture",
+            "SELECT c.uid, c.visit_id, c.document_url, c.citation_url, c.title, c.body,
+                    c.captured_at, c.kind, c.source_page_url, c.source_citation_url,
+                    c.source_link_text, c.source_excerpt
+             FROM captures c
+             JOIN sync_ledger l
+               ON l.entity = 'c:' || c.uid
+              AND l.field = 'capture'
+              AND json_extract(l.value, '$.pruned') IS NULL
+             ORDER BY c.uid",
+        ),
+        (
             "bookmark",
-            "SELECT url, title, folder, added_at FROM bookmarks ORDER BY url",
+            "SELECT url, title, folder, order_key, added_at FROM bookmarks ORDER BY url",
+        ),
+        (
+            "bookmark_order",
+            "SELECT folder, url FROM bookmarks ORDER BY folder IS NOT NULL, folder, position, id",
         ),
         (
             "declined",

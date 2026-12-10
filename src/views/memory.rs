@@ -229,6 +229,8 @@ impl Views {
             .is_some()
         {
             self.page_facts = None;
+            #[cfg(feature = "sync")]
+            self.poke_sync();
         }
         Ok(())
     }
@@ -269,6 +271,8 @@ impl Views {
                     .is_some()
                 {
                     self.page_facts = None;
+                    #[cfg(feature = "sync")]
+                    self.poke_sync();
                     update
                         .chrome
                         .push(ChromeEffect::Notice("Selection saved.".into()));
