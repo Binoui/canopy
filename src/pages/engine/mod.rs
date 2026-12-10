@@ -5,6 +5,7 @@
 
 use std::{
     any::Any,
+    cell::Cell,
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
@@ -16,7 +17,9 @@ use std::{
 use anyhow::Result;
 use url::Url;
 
-use crate::{browser::VisitId, chrome::Favicons};
+use crate::{
+    address::WebOrigin, browser::VisitId, chrome::Favicons, permissions::PermissionRequestKind,
+};
 
 pub(crate) mod webkit;
 
@@ -51,6 +54,14 @@ pub trait Engine {
         done: Box<dyn FnOnce(std::result::Result<usize, CookieApplyError>)>,
     );
 
+    /// Clears selected site data for `scope`. `done` runs once on the main thread.
+    fn clear_site_data(
+        &self,
+        categories: SiteDataCategories,
+        scope: SiteDataScope,
+        done: Box<dyn FnOnce(Result<()>)>,
+    );
+
     /// Fetches `url` outside any page with the profile's cookies, HttpOnly ones included, and
     /// without following redirects. `done` runs once, after this call returns.
     fn fetch(
@@ -75,6 +86,9 @@ pub trait Engine {
 
     /// The store of compiled content rules kept in `directory`.
     fn open_rule_store(&self, directory: &Path) -> Rc<dyn RuleStore>;
+
+    /// Tells the engine which origins have persisted notification permissions.
+    fn set_notification_permissions(&self, allowed: &[WebOrigin], denied: &[WebOrigin]);
 }
 
 /// Compiled content rules, kept on disk under an identifier each, for blocking requests and
@@ -190,6 +204,13 @@ pub trait EngineView {
     fn is_muted(&self) -> bool;
     fn set_muted(&self, muted: bool);
 
+    /// Opens the web inspector for this view, enabling developer extras on demand.
+    fn show_inspector(&self);
+    /// Opens the web inspector if closed, or closes it if open.
+    fn toggle_inspector(&self);
+    /// Opens the print dialog for this view.
+    fn print(&self);
+
     /// A picture of the visible part of the page.
     fn snapshot(
         &self,
@@ -263,7 +284,7 @@ pub enum ViewEvent {
     /// engine's own dialog away.
     ScriptDialog(Box<dyn ScriptDialog>),
     /// The page asks for a permission. `true` keeps the engine's own question away.
-    PermissionRequest(Box<dyn Responder>),
+    PermissionRequest(PermissionRequest),
     /// The page asks for files. `true` keeps the engine's own chooser away.
     FileChooser(Box<dyn Responder>),
     /// The page asks to print. `true` keeps the engine's print dialog away.
@@ -287,7 +308,7 @@ pub enum ViewEvent {
         size: Option<(i32, i32)>,
     },
     /// The page shows a notification. `true` keeps the engine from showing it.
-    ShowNotification,
+    ShowNotification(WebNotification),
     /// Find found `count` matches.
     FoundText(u32),
     /// Find found nothing.
@@ -317,10 +338,101 @@ pub enum LoadFailureKind {
     Other,
 }
 
-/// An answer to a request the page made: a permission, a file choice or a sign-in.
+/// An answer to a request the page made: a file choice or a sign-in.
 pub trait Responder {
     /// Refuses or cancels the request.
     fn refuse(&self);
+}
+
+/// Engine-side callback for a single site permission request.
+pub trait PermissionAnswer {
+    fn allow(&self);
+    fn refuse(&self);
+}
+
+/// A site permission request that always answers the engine at most once, refusing on drop
+/// if left unanswered.
+pub struct PermissionRequest {
+    kind: PermissionRequestKind,
+    origin_uri: Option<String>,
+    answer: Box<dyn PermissionAnswer>,
+    answered: Cell<bool>,
+}
+
+impl PermissionRequest {
+    pub fn new(
+        kind: PermissionRequestKind,
+        origin_uri: Option<String>,
+        answer: Box<dyn PermissionAnswer>,
+    ) -> Self {
+        Self {
+            kind,
+            origin_uri,
+            answer,
+            answered: Cell::new(false),
+        }
+    }
+
+    pub fn kind(&self) -> &PermissionRequestKind {
+        &self.kind
+    }
+
+    pub fn origin_uri(&self) -> Option<&str> {
+        self.origin_uri.as_deref()
+    }
+
+    pub fn allow(&self) {
+        if !self.answered.replace(true) {
+            self.answer.allow();
+        }
+    }
+
+    pub fn refuse(&self) {
+        if !self.answered.replace(true) {
+            self.answer.refuse();
+        }
+    }
+}
+
+impl Drop for PermissionRequest {
+    fn drop(&mut self) {
+        self.refuse();
+    }
+}
+
+/// Engine-side callback for closing a web notification.
+pub trait NotificationHandle {
+    fn close(&self);
+}
+
+pub struct WebNotification {
+    pub origin_uri: Option<String>,
+    pub title: String,
+    pub body: String,
+    pub tag: Option<String>,
+    handle: Box<dyn NotificationHandle>,
+}
+
+impl WebNotification {
+    pub fn new(
+        origin_uri: Option<String>,
+        title: String,
+        body: String,
+        tag: Option<String>,
+        handle: Box<dyn NotificationHandle>,
+    ) -> Self {
+        Self {
+            origin_uri,
+            title,
+            body,
+            tag,
+            handle,
+        }
+    }
+
+    pub fn close(&self) {
+        self.handle.close();
+    }
 }
 
 /// A page's request for a new window.
@@ -658,6 +770,122 @@ pub struct Fetched {
     pub body: Vec<u8>,
 }
 
+/// Which categories of website data to clear.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SiteDataCategories {
+    pub cookies: bool,
+    pub cache: bool,
+    pub storage: bool,
+}
+
+impl SiteDataCategories {
+    pub const fn is_empty(self) -> bool {
+        !self.cookies && !self.cache && !self.storage
+    }
+
+    pub fn summary(self) -> String {
+        let mut parts = Vec::new();
+        if self.cookies {
+            parts.push("cookies");
+        }
+        if self.cache {
+            parts.push("cache");
+        }
+        if self.storage {
+            parts.push("site storage");
+        }
+        match parts.as_slice() {
+            [] => String::new(),
+            [one] => (*one).to_owned(),
+            [first, second] => format!("{first} and {second}"),
+            [first, second, third] => format!("{first}, {second}, and {third}"),
+            _ => parts.join(", "),
+        }
+    }
+}
+
+/// Whether site data clearing applies globally or to a single site origin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SiteDataScope {
+    All,
+    Origin(crate::address::WebOrigin),
+}
+
+impl SiteDataScope {
+    pub fn host_label(&self) -> Option<String> {
+        let Self::Origin(origin) = self else {
+            return None;
+        };
+        Url::parse(origin.as_str())
+            .ok()?
+            .host_str()
+            .map(str::to_owned)
+    }
+
+    pub fn includes_domain(&self) -> bool {
+        let Self::Origin(origin) = self else {
+            return false;
+        };
+        let Ok(url) = Url::parse(origin.as_str()) else {
+            return false;
+        };
+        matches!(
+            url.host(),
+            Some(url::Host::Domain(domain)) if domain.trim_end_matches('.').contains('.')
+        )
+    }
+
+    pub fn display_target(&self) -> Option<String> {
+        let host = self.host_label()?;
+        if self.includes_domain() {
+            Some(format!("{host} and its domain"))
+        } else {
+            Some(host)
+        }
+    }
+}
+
+fn normalize_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let host = if trimmed.contains("://") {
+        Url::parse(trimmed)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))?
+    } else if let Some((h, _)) = trimmed.split_once(':') {
+        if trimmed.matches(':').count() == 1 {
+            h.to_owned()
+        } else {
+            trimmed.to_owned()
+        }
+    } else {
+        trimmed.to_owned()
+    };
+    let clean = host
+        .trim_matches(|c| c == '[' || c == ']' || c == '.')
+        .to_ascii_lowercase();
+    (!clean.is_empty()).then_some(clean)
+}
+
+/// Returns whether a website-data entry named `entry_name` belongs to `origin`.
+/// WebKit groups some site data under the registrable domain, so a multi-label parent
+/// domain also matches subdomains of that domain.
+pub fn website_data_matches_origin(entry_name: &str, origin: &crate::address::WebOrigin) -> bool {
+    let (Some(entry), Some(host)) = (normalize_host(entry_name), normalize_host(origin.as_str()))
+    else {
+        return false;
+    };
+    if entry == host {
+        return true;
+    }
+    entry.contains('.')
+        && host.len() > entry.len()
+        && host.ends_with(&entry)
+        && host.as_bytes()[host.len() - entry.len() - 1] == b'.'
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -686,5 +914,172 @@ mod tests {
         kept.use_();
         kept.download();
         assert_eq!(*recorder.0.borrow(), vec!["ignore"]);
+    }
+
+    struct PermissionRecorder(Rc<RefCell<Vec<&'static str>>>);
+
+    impl PermissionAnswer for PermissionRecorder {
+        fn allow(&self) {
+            self.0.borrow_mut().push("allow");
+        }
+        fn refuse(&self) {
+            self.0.borrow_mut().push("refuse");
+        }
+    }
+
+    #[test]
+    fn permission_request_answers_once_and_refuses_on_drop_if_unanswered() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let req = PermissionRequest::new(
+            PermissionRequestKind::Camera,
+            Some("https://example.org".into()),
+            Box::new(PermissionRecorder(log.clone())),
+        );
+        req.allow();
+        req.refuse();
+        drop(req);
+        assert_eq!(*log.borrow(), vec!["allow"]);
+
+        let log = Rc::new(RefCell::new(Vec::new()));
+        {
+            let _unanswered = PermissionRequest::new(
+                PermissionRequestKind::Geolocation,
+                None,
+                Box::new(PermissionRecorder(log.clone())),
+            );
+        }
+        assert_eq!(*log.borrow(), vec!["refuse"]);
+    }
+
+    #[test]
+    fn site_data_categories_empty_and_summary() {
+        let none = SiteDataCategories::default();
+        assert!(none.is_empty());
+        assert_eq!(none.summary(), "");
+
+        let cookies = SiteDataCategories {
+            cookies: true,
+            cache: false,
+            storage: false,
+        };
+        assert!(!cookies.is_empty());
+        assert_eq!(cookies.summary(), "cookies");
+
+        let pair = SiteDataCategories {
+            cookies: true,
+            cache: false,
+            storage: true,
+        };
+        assert_eq!(pair.summary(), "cookies and site storage");
+
+        let all = SiteDataCategories {
+            cookies: true,
+            cache: true,
+            storage: true,
+        };
+        assert_eq!(all.summary(), "cookies, cache, and site storage");
+    }
+
+    #[test]
+    fn site_data_scope_host_label() {
+        assert_eq!(SiteDataScope::All.host_label(), None);
+        assert!(!SiteDataScope::All.includes_domain());
+        assert_eq!(SiteDataScope::All.display_target(), None);
+
+        let origin =
+            crate::address::WebOrigin::of(&Url::parse("https://mail.google.com:8443/a").unwrap())
+                .unwrap();
+        let scope = SiteDataScope::Origin(origin);
+        assert_eq!(scope.host_label(), Some("mail.google.com".to_owned()));
+        assert!(scope.includes_domain());
+        assert_eq!(
+            scope.display_target(),
+            Some("mail.google.com and its domain".to_owned())
+        );
+
+        let local =
+            crate::address::WebOrigin::of(&Url::parse("http://a.localhost:8080/x").unwrap())
+                .unwrap();
+        let local_scope = SiteDataScope::Origin(local);
+        assert_eq!(local_scope.host_label(), Some("a.localhost".to_owned()));
+        assert!(local_scope.includes_domain());
+        assert_eq!(
+            local_scope.display_target(),
+            Some("a.localhost and its domain".to_owned())
+        );
+
+        let bare_local =
+            crate::address::WebOrigin::of(&Url::parse("http://localhost:3000/").unwrap()).unwrap();
+        let bare_scope = SiteDataScope::Origin(bare_local);
+        assert_eq!(bare_scope.host_label(), Some("localhost".to_owned()));
+        assert!(!bare_scope.includes_domain());
+        assert_eq!(bare_scope.display_target(), Some("localhost".to_owned()));
+
+        let ipv4 =
+            crate::address::WebOrigin::of(&Url::parse("http://127.0.0.1:8080/").unwrap()).unwrap();
+        let ipv4_scope = SiteDataScope::Origin(ipv4);
+        assert_eq!(ipv4_scope.host_label(), Some("127.0.0.1".to_owned()));
+        assert!(!ipv4_scope.includes_domain());
+        assert_eq!(ipv4_scope.display_target(), Some("127.0.0.1".to_owned()));
+
+        let ipv6 =
+            crate::address::WebOrigin::of(&Url::parse("http://[::1]:8080/").unwrap()).unwrap();
+        let ipv6_scope = SiteDataScope::Origin(ipv6);
+        assert_eq!(ipv6_scope.host_label(), Some("[::1]".to_owned()));
+        assert!(!ipv6_scope.includes_domain());
+        assert_eq!(ipv6_scope.display_target(), Some("[::1]".to_owned()));
+    }
+
+    #[test]
+    fn website_data_origin_matching() {
+        let origin = |raw: &str| {
+            crate::address::WebOrigin::of(&Url::parse(raw).unwrap()).expect("valid web origin")
+        };
+
+        assert!(website_data_matches_origin(
+            "example.com",
+            &origin("https://example.com")
+        ));
+        assert!(website_data_matches_origin(
+            ".Example.COM.",
+            &origin("https://example.com:8443")
+        ));
+        assert!(website_data_matches_origin(
+            "example.com",
+            &origin("https://sub.example.com")
+        ));
+        assert!(website_data_matches_origin(
+            "a.localhost",
+            &origin("http://a.localhost:12345")
+        ));
+        assert!(website_data_matches_origin(
+            "127.0.0.1",
+            &origin("http://127.0.0.1:8080")
+        ));
+        assert!(website_data_matches_origin(
+            "::1",
+            &origin("http://[::1]:8080")
+        ));
+
+        assert!(!website_data_matches_origin(
+            "b.localhost",
+            &origin("http://a.localhost:12345")
+        ));
+        assert!(!website_data_matches_origin(
+            "localhost",
+            &origin("http://a.localhost:12345")
+        ));
+        assert!(!website_data_matches_origin(
+            "example.com",
+            &origin("https://badexample.com")
+        ));
+        assert!(!website_data_matches_origin(
+            "sub.example.com",
+            &origin("https://example.com")
+        ));
+        assert!(!website_data_matches_origin(
+            "",
+            &origin("https://example.com")
+        ));
     }
 }

@@ -5,12 +5,13 @@ use std::{
 };
 
 use crate::{
-    address::web_url,
+    address::{web_url, WebOrigin},
     browser::VisitId,
     chrome::{FaviconSource, Favicons},
     pages::engine::{
-        CookieApplyError, DownloadEvent, DownloadPage, DownloadSink, Engine, EngineView, Fetched,
-        LocalFuture, RuleStore, ViewConfig,
+        website_data_matches_origin, CookieApplyError, DownloadEvent, DownloadPage, DownloadSink,
+        Engine, EngineView, Fetched, LocalFuture, RuleStore, SiteDataCategories, SiteDataScope,
+        ViewConfig,
     },
 };
 use anyhow::{Context, Result};
@@ -30,6 +31,7 @@ pub(crate) struct WebKitEngine {
     sink: RefCell<Option<Weak<dyn DownloadSink>>>,
     sources: RefCell<Vec<DownloadSource>>,
     session: OnceCell<soup::Session>,
+    notification_permissions: RefCell<(Vec<WebOrigin>, Vec<WebOrigin>)>,
 }
 
 /// WebKit's favicon database, read for `Favicons`.
@@ -85,9 +87,37 @@ impl WebKitEngine {
             sink: RefCell::new(None),
             sources: RefCell::new(Vec::new()),
             session: OnceCell::new(),
+            notification_permissions: RefCell::default(),
         });
         state.connect_downloads();
+        state.connect_notification_permissions();
         Ok(state)
+    }
+
+    fn connect_notification_permissions(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.native
+            .connect_initialize_notification_permissions(move |_| {
+                if let Some(engine) = weak.upgrade() {
+                    engine.apply_notification_permissions();
+                }
+            });
+    }
+
+    fn apply_notification_permissions(&self) {
+        let (allowed, denied) = self.notification_permissions.borrow().clone();
+        let allowed: Vec<_> = allowed
+            .iter()
+            .map(|origin| webkit2gtk::SecurityOrigin::for_uri(origin.as_str()))
+            .collect();
+        let denied: Vec<_> = denied
+            .iter()
+            .map(|origin| webkit2gtk::SecurityOrigin::for_uri(origin.as_str()))
+            .collect();
+        let allowed_refs: Vec<_> = allowed.iter().collect();
+        let denied_refs: Vec<_> = denied.iter().collect();
+        self.native
+            .initialize_notification_permissions(&allowed_refs, &denied_refs);
     }
 
     fn connect_downloads(self: &Rc<Self>) {
@@ -259,6 +289,92 @@ impl WebKitEngine {
             done,
         }
         .advance();
+    }
+
+    fn clear_site_data(
+        &self,
+        categories: SiteDataCategories,
+        scope: SiteDataScope,
+        done: Box<dyn FnOnce(Result<()>)>,
+    ) {
+        use webkit2gtk::{WebsiteDataManagerExt, WebsiteDataManagerExtManual, WebsiteDataTypes};
+
+        if categories.is_empty() {
+            done(Err(anyhow::anyhow!(
+                "Select at least one data category to clear."
+            )));
+            return;
+        }
+        let Some(manager) = self.native.website_data_manager() else {
+            done(Err(anyhow::anyhow!(
+                "The website data manager is unavailable."
+            )));
+            return;
+        };
+
+        let mut types = WebsiteDataTypes::empty();
+        if categories.cookies {
+            types |= WebsiteDataTypes::COOKIES;
+        }
+        if categories.cache {
+            types |= WebsiteDataTypes::MEMORY_CACHE | WebsiteDataTypes::DISK_CACHE;
+        }
+        if categories.storage {
+            types |= WebsiteDataTypes::LOCAL_STORAGE
+                | WebsiteDataTypes::SESSION_STORAGE
+                | WebsiteDataTypes::INDEXEDDB_DATABASES
+                | WebsiteDataTypes::WEBSQL_DATABASES
+                | WebsiteDataTypes::OFFLINE_APPLICATION_CACHE
+                | WebsiteDataTypes::SERVICE_WORKER_REGISTRATIONS
+                | WebsiteDataTypes::DOM_CACHE;
+        }
+
+        match scope {
+            SiteDataScope::All => {
+                let done = glib::thread_guard::ThreadGuard::new(done);
+                manager.clear(
+                    types,
+                    glib::TimeSpan::from_seconds(0),
+                    None::<&gio::Cancellable>,
+                    move |result| {
+                        (done.into_inner())(result.map_err(Into::into));
+                    },
+                );
+            }
+            SiteDataScope::Origin(origin) => {
+                let manager_for_remove = manager.clone();
+                let done = glib::thread_guard::ThreadGuard::new(done);
+                manager.fetch(types, None::<&gio::Cancellable>, move |result| {
+                    let entries = match result {
+                        Ok(entries) => entries,
+                        Err(error) => {
+                            (done.into_inner())(Err(error.into()));
+                            return;
+                        }
+                    };
+                    let matching: Vec<_> = entries
+                        .iter()
+                        .filter(|entry| {
+                            entry
+                                .name()
+                                .is_some_and(|name| website_data_matches_origin(&name, &origin))
+                        })
+                        .collect();
+                    if matching.is_empty() {
+                        (done.into_inner())(Ok(()));
+                        return;
+                    }
+                    manager_for_remove.remove(
+                        types,
+                        &matching,
+                        None::<&gio::Cancellable>,
+                        move |result| {
+                            (done.into_inner())(result.map_err(Into::into));
+                        },
+                    );
+                });
+            }
+        }
     }
 }
 
@@ -534,6 +650,15 @@ impl Engine for WebKitEngine {
         WebKitEngine::apply_cookie_batches(self, batches, done);
     }
 
+    fn clear_site_data(
+        &self,
+        categories: SiteDataCategories,
+        scope: SiteDataScope,
+        done: Box<dyn FnOnce(Result<()>)>,
+    ) {
+        WebKitEngine::clear_site_data(self, categories, scope, done);
+    }
+
     fn fetch(
         &self,
         url: &Url,
@@ -564,5 +689,10 @@ impl Engine for WebKitEngine {
 
     fn open_rule_store(&self, directory: &Path) -> Rc<dyn RuleStore> {
         super::rules::open_store(directory)
+    }
+
+    fn set_notification_permissions(&self, allowed: &[WebOrigin], denied: &[WebOrigin]) {
+        *self.notification_permissions.borrow_mut() = (allowed.to_vec(), denied.to_vec());
+        self.apply_notification_permissions();
     }
 }

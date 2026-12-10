@@ -760,6 +760,12 @@ fn screen_pixel(image: &gtk::gdk_pixbuf::Pixbuf, x: i32, y: i32) -> [u8; 3] {
     let offset = (y * image.rowstride() + x * image.n_channels()) as usize;
     [bytes[offset], bytes[offset + 1], bytes[offset + 2]]
 }
+const NEUTRAL_BG: [u8; 3] = [15, 15, 15];
+
+fn shows_neutral_surface(state: &str) -> bool {
+    matches!(state, "new-tree" | "holding")
+}
+
 fn overlay_check(ui: &Ui, state: &str, surface: &str) -> Result<()> {
     let selector = if surface == "forest" {
         ".forest-pop"
@@ -794,16 +800,15 @@ fn overlay_check(ui: &Ui, state: &str, surface: &str) -> Result<()> {
         pop.iter().max().unwrap() - pop.iter().min().unwrap() < 30 && pop[1] < 100,
         "{state} {surface}: composed pop-in is covered: {pop:?}"
     );
-    if state != "new-tree" {
+    if !shows_neutral_surface(state) {
         anyhow::ensure!(
             dim[1] > dim[0] + 10 && dim[1] > dim[2] + 10 && dim[1] < 160,
             "{state} {surface}: dimming must preserve the green page: {dim:?}"
         );
     } else {
-        // HOME is neutral #0f0f0f; its scrim must transmit that surface, too.
         anyhow::ensure!(
             dim.iter().all(|c| *c > 0 && *c < 15),
-            "new-tree {surface}: dimming must transmit HOME rather than opaque black: {dim:?}"
+            "{state} {surface}: dimming must transmit neutral surface rather than opaque black: {dim:?}"
         );
     }
     Ok(())
@@ -1117,7 +1122,10 @@ fn picture_returns(dormant: bool) -> Result<()> {
                 }
             }
             if state.held.get().is_some() {
-                assert_eq!(colour, old, "the real outgoing page covers the entire hold");
+                assert_eq!(
+                    colour, NEUTRAL_BG,
+                    "the cross-tree veil covers the entire hold"
+                );
             } else if colour != target {
                 assert!(!painted, "incoming page must not revert");
                 blank_start.get_or_insert(Instant::now());
@@ -1130,6 +1138,7 @@ fn picture_returns(dormant: bool) -> Result<()> {
             assert!(
                 colour == old
                     || colour == target
+                    || (dormant && colour == NEUTRAL_BG)
                     || colour == [246, 245, 244]
                     || colour == [255, 255, 255],
                 "no third page colour: {colour:?}"
@@ -1172,7 +1181,7 @@ fn switch_while_picture_waits_for_script() -> Result<()> {
         structure(&u, &state);
         if state.held.get().is_some() {
             held = true;
-            assert_eq!(pixel(&u)?, [208, 32, 64]);
+            assert_eq!(pixel(&u)?, NEUTRAL_BG);
             if state.started.get().unwrap().elapsed() > Duration::from_millis(200)
                 && clicks.get() == 0
             {

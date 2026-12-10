@@ -90,6 +90,15 @@ pub(crate) fn frame(
                 }
                 super::tabs::RestLine::Site(line) => (line, "site", String::new()),
             };
+            let tab_playing = frame
+                .playing
+                .iter()
+                .any(|id| forest.tree_of(*id) == Some(tree.id));
+            let tab_muted = frame.muted_trees.contains(&tree.id)
+                || frame
+                    .muted
+                    .iter()
+                    .any(|id| forest.tree_of(*id) == Some(tree.id));
             json!({
                 "id": tree.id.root().to_string(),
                 "icon": rest.icon.to_string(),
@@ -100,11 +109,12 @@ pub(crate) fn frame(
                 "name": format!("{}{on_page}, {}{}{}{}", tree.title, plural(tree.page_count, "page"), if tree.dot_count > 0 { format!(", {} waiting", tree.dot_count) } else { String::new() }, if tree.place.pinned() { ", pinned" } else { "" }, if frame.live.contains(&tree.last_visit) { ", still open" } else { "" }),
                 "pages": tree.page_count,
                 "live": frame.live.contains(&tree.last_visit),
-                "playing": frame.playing.iter().any(|id| forest.tree_of(*id) == Some(tree.id)),
+                "playing": tab_playing,
+                "muted": tab_muted,
                 "pending": tree.dot_count,
                 "active": Some(tree.id) == active,
                 "pinned": tree.place.pinned(),
-                "menu": super::tree_card::menu(tree),
+                "menu": super::tree_card::tab_menu(tree, tab_muted && !tab_playing),
             })
         })
         .collect();
@@ -123,6 +133,7 @@ pub(crate) fn frame(
     }
     visible.extend(surfaces.palette);
     visible.extend(frame.playing.iter().copied());
+    visible.extend(frame.page_area.visit());
     if let Some(start) = &start {
         for mini in start["shelf"]
             .as_array()
@@ -149,16 +160,20 @@ pub(crate) fn frame(
         if let Some(visit) = forest.visit(id) {
             visits.insert(
                 id.to_string(),
-                visit_value(forest, visit, &frame.loaded, &frame.live, &frame.playing),
+                visit_value(
+                    forest,
+                    visit,
+                    &frame.loaded,
+                    &frame.live,
+                    &frame.playing,
+                    visit_muted(frame, id),
+                ),
             );
         }
     }
     // A new tree has no root until its page commits; its tab is drawn from the address.
     let new_tree = match &frame.pending {
-        Some(crate::browser::PendingTarget::NewTree(url)) => Some(json!({
-            "url": url.as_str(),
-            "title": url.host_str().map_or_else(|| url.to_string(), |host| host.trim_start_matches("www.").to_owned()),
-        })),
+        Some(crate::browser::PendingTarget::NewTree(url)) => Some(new_tree_value(url)),
         _ => None,
     };
     let active_visit = frame
@@ -181,11 +196,25 @@ pub(crate) fn frame(
         .map(|f| json!({ "name": f.name, "count": f.count }))
         .collect();
     let session = super::session::Session::of(frame).value(forest, layout.window().width);
+    let current_site_origin = current
+        .and_then(|id| frame.forest.visit(id))
+        .and_then(|visit| crate::address::WebOrigin::of(&visit.url))
+        .and_then(|origin| {
+            let scope = crate::pages::SiteDataScope::Origin(origin.clone());
+            let host = scope.host_label()?;
+            Some(json!({
+                "origin": origin.as_str(),
+                "host": host,
+                "includesDomain": scope.includes_domain(),
+            }))
+        });
     json!({
         "current": current.map(|id| id.to_string()),
+        "siteOrigin": current_site_origin,
         "newTree": new_tree,
         "chromeMode": frame.chrome_mode.as_str(),
         "session": session,
+        "pageArea": page_area_value(&frame.page_area),
         "tabs": tabs,
         "visits": visits,
         "strip": strip(frame, layout),
@@ -212,6 +241,16 @@ pub(crate) fn frame(
                 })
             }),
         },
+        "permissions": frame.permissions.iter().map(|site| json!({
+            "origin": site.origin.as_str(),
+            "site": crate::permissions::display_origin(&site.origin),
+            "items": site.permissions.iter().map(|entry| json!({
+                "kind": entry.kind.as_str(),
+                "label": entry.kind.label(),
+                "decision": entry.decision.as_str(),
+                "decisionLabel": entry.decision.label(),
+            })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
         "bookmark": {
             "canBookmark": can_bookmark,
             "current": current_bookmark,
@@ -226,6 +265,28 @@ pub(crate) fn frame(
         },
         "start": start,
     })
+}
+
+fn new_tree_value(url: &url::Url) -> Value {
+    json!({
+        "url": url.as_str(),
+        "title": url.host_str().map_or_else(
+            || url.to_string(),
+            |host| host.trim_start_matches("www.").to_owned(),
+        ),
+    })
+}
+
+fn page_area_value(area: &crate::pages::PageArea) -> Value {
+    match area {
+        crate::pages::PageArea::Current => Value::Null,
+        crate::pages::PageArea::Veiled(crate::browser::PendingTarget::Visit(id)) => {
+            json!({ "visit": id.to_string() })
+        }
+        crate::pages::PageArea::Veiled(crate::browser::PendingTarget::NewTree(url)) => {
+            json!({ "newTree": new_tree_value(url) })
+        }
+    }
 }
 
 pub(super) fn layout_value(layout: WindowLayout, stamp: LayoutStamp) -> Value {
@@ -330,6 +391,7 @@ fn page_face_with_dot(frame: &ChromeFrame, visit: &Visit, dot: Option<Dot>) -> V
         "state": state,
         "loaded": loaded,
         "playing": frame.playing.contains(&page),
+        "muted": visit_muted(frame, page),
     })
 }
 
@@ -455,12 +517,21 @@ fn size_text(bytes: u64) -> String {
     }
 }
 
+pub(super) fn visit_muted(frame: &ChromeFrame, visit: VisitId) -> bool {
+    frame.muted.contains(&visit)
+        || frame
+            .forest
+            .tree_of(visit)
+            .is_some_and(|tree| frame.muted_trees.contains(&tree))
+}
+
 pub(super) fn visit_value(
     forest: &ForestProjection,
     visit: &Visit,
     loaded: &HashSet<VisitId>,
     live: &HashSet<VisitId>,
     playing: &HashSet<VisitId>,
+    muted: bool,
 ) -> Value {
     let wait = if forest.is_settled(visit.id) {
         None
@@ -491,6 +562,8 @@ pub(super) fn visit_value(
         },
         if playing.contains(&visit.id) {
             ", playing sound"
+        } else if muted {
+            ", muted"
         } else {
             ""
         }
@@ -524,6 +597,7 @@ pub(super) fn visit_value(
         "loaded": dot_loaded,
         "live": live.contains(&visit.id),
         "playing": playing.contains(&visit.id),
+        "muted": muted,
         "when": match wait { Some(WaitState::NotLoaded) => String::new(), Some(WaitState::Loaded) => "loaded".into(), None => ago(visit.opened_at.unwrap_or(visit.created_at)) },
         "source": source,
     })
@@ -788,15 +862,19 @@ mod tests {
             loaded: Default::default(),
             live: Default::default(),
             playing: Default::default(),
+            muted: Default::default(),
+            muted_trees: Default::default(),
             capture_enabled: true,
             agent_writes: false,
             blocking: Default::default(),
+            permissions: Vec::new(),
             trees_help: true,
             theme: ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
             reading,
             pending: None,
+            page_area: Default::default(),
             files: vec![],
             sync_devices: Default::default(),
         }
@@ -1025,15 +1103,19 @@ mod tests {
             loaded: Default::default(),
             live: Default::default(),
             playing: Default::default(),
+            muted: Default::default(),
+            muted_trees: Default::default(),
             capture_enabled: true,
             agent_writes: false,
             blocking: Default::default(),
+            permissions: Vec::new(),
             trees_help: true,
             theme: ThemeMode::Light,
             declined: Default::default(),
             bookmarks: vec![],
             reading: None,
             pending: None,
+            page_area: Default::default(),
             files: vec![],
             sync_devices: Default::default(),
         };
@@ -1082,15 +1164,19 @@ mod tests {
             loaded: HashSet::new(),
             live: HashSet::new(),
             playing: Default::default(),
+            muted: Default::default(),
+            muted_trees: Default::default(),
             capture_enabled: true,
             agent_writes: false,
             blocking: Default::default(),
+            permissions: Vec::new(),
             trees_help: true,
             theme: ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
             reading: None,
             pending: None,
+            page_area: Default::default(),
             files: vec![],
             sync_devices: Default::default(),
         };
@@ -1339,16 +1425,20 @@ mod tests {
             loaded: HashSet::new(),
             live: HashSet::new(),
             playing: Default::default(),
+            muted: Default::default(),
+            muted_trees: Default::default(),
             forest,
             capture_enabled: true,
             agent_writes: false,
             blocking: Default::default(),
+            permissions: Vec::new(),
             trees_help: true,
             theme: ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
             reading: None,
             pending: None,
+            page_area: Default::default(),
             files: Vec::new(),
             sync_devices: Default::default(),
         };
@@ -1379,16 +1469,20 @@ mod tests {
             loaded: HashSet::new(),
             live: HashSet::new(),
             playing: Default::default(),
+            muted: Default::default(),
+            muted_trees: Default::default(),
             forest,
             capture_enabled: true,
             agent_writes: false,
             blocking: Default::default(),
+            permissions: Vec::new(),
             trees_help: true,
             theme: ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
             reading: None,
             pending: None,
+            page_area: Default::default(),
             files: Vec::new(),
             sync_devices: Default::default(),
         };
@@ -1466,16 +1560,20 @@ mod tests {
             loaded: HashSet::new(),
             live: HashSet::new(),
             playing: Default::default(),
+            muted: Default::default(),
+            muted_trees: Default::default(),
             forest,
             capture_enabled: true,
             agent_writes: false,
             blocking: Default::default(),
+            permissions: Vec::new(),
             trees_help: true,
             theme: ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
             reading: None,
             pending: None,
+            page_area: Default::default(),
             files: vec![
                 file(
                     1,
@@ -1577,15 +1675,19 @@ mod tests {
             loaded: ids.iter().copied().collect(),
             live: HashSet::new(),
             playing: Default::default(),
+            muted: Default::default(),
+            muted_trees: Default::default(),
             capture_enabled: true,
             agent_writes: false,
             blocking: Default::default(),
+            permissions: Vec::new(),
             trees_help: true,
             theme: ThemeMode::Dark,
             declined: Default::default(),
             bookmarks: vec![],
             reading: None,
             pending: None,
+            page_area: Default::default(),
             files: vec![],
             sync_devices: Default::default(),
         };

@@ -152,6 +152,9 @@ impl Pages {
         if self.has_form_return() {
             return None;
         }
+        if let Some(queued) = self.queued_heading() {
+            return queued;
+        }
         self.foreground_load()
             .and_then(|page| page.pending_target())
     }

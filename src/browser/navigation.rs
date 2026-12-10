@@ -2,7 +2,7 @@ use super::VisitId;
 use ulid::Ulid;
 use url::Url;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ViewId(Ulid);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

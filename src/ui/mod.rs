@@ -6,6 +6,7 @@ mod clipboard;
 mod column;
 mod logins;
 mod mail_popup;
+mod window_state;
 
 use std::{
     cell::{Cell, RefCell},
@@ -50,6 +51,8 @@ pub struct Ui {
     agent_writes: agent::Switch,
     mail_popup: mail_popup::Setting,
     column: RefCell<WindowColumn>,
+    window_state: RefCell<window_state::WindowStateTracker>,
+    window_save_timer: Cell<Option<glib::SourceId>>,
     layout: Cell<WindowLayout>,
     layout_stamp: Cell<LayoutStamp>,
     refresh_scheduled: Cell<bool>,
@@ -101,7 +104,12 @@ impl Ui {
         window.set_title("Canopy");
         // Found in the icon theme once installed; Wayland takes the icon from the desktop entry.
         window.set_icon_name(Some("canopy"));
-        window.set_default_size(1240, 800);
+        let window_state = window_state::WindowStateTracker::load(data_dir);
+        let initial_geometry = window_state.geometry();
+        window.set_default_size(initial_geometry.width, initial_geometry.height);
+        if initial_geometry.maximized {
+            window.maximize();
+        }
         window.set_widget_name("canopy");
         // wry sizes its views with size requests; inside this wrapper they cannot pin the
         // window's minimum size, so a tiling compositor can still shrink it.
@@ -197,6 +205,8 @@ impl Ui {
                 pages,
                 chrome,
                 column: RefCell::new(column),
+                window_state: RefCell::new(window_state),
+                window_save_timer: Cell::new(None),
                 layout: Cell::new(layout),
                 layout_stamp: Cell::default(),
                 refresh_scheduled: Cell::new(false),
@@ -226,6 +236,8 @@ impl Ui {
                 mail.stop();
             }
             if let Some(ui) = weak_destroy.upgrade() {
+                ui.cancel_window_state_timer();
+                let _ = ui.window_state.borrow_mut().save_if_changed();
                 ui.clipboard.clear_if_owned();
                 ui.deleted_login.borrow_mut().take();
             }
@@ -233,7 +245,41 @@ impl Ui {
         let weak = Rc::downgrade(&ui);
         ui.window.connect_delete_event(move |_, _| {
             if let Some(ui) = weak.upgrade() {
+                ui.pages.clear_pending_permissions();
+                ui.commit_window_state();
                 ui.pages.answer_form_return(false);
+            }
+            glib::Propagation::Proceed
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.window.connect_configure_event(move |_, _| {
+            if let Some(ui) = weak.upgrade() {
+                ui.schedule_window_state_save();
+            }
+            false
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.window.connect_window_state_event(move |_, event| {
+            if let Some(ui) = weak.upgrade() {
+                let state = event.new_window_state();
+                let changed_maximized = event.changed_mask().contains(gdk::WindowState::MAXIMIZED);
+                let is_maximized = state.contains(gdk::WindowState::MAXIMIZED);
+                let is_abnormal = state.intersects(
+                    gdk::WindowState::MAXIMIZED
+                        | gdk::WindowState::FULLSCREEN
+                        | gdk::WindowState::TILED
+                        | gdk::WindowState::TOP_TILED
+                        | gdk::WindowState::BOTTOM_TILED
+                        | gdk::WindowState::LEFT_TILED
+                        | gdk::WindowState::RIGHT_TILED
+                        | gdk::WindowState::ICONIFIED,
+                );
+                ui.window_state.borrow_mut().on_window_state(
+                    changed_maximized,
+                    is_maximized,
+                    is_abnormal,
+                );
+                ui.schedule_window_state_save();
             }
             glib::Propagation::Proceed
         });
@@ -311,6 +357,9 @@ impl Ui {
                         .open_palette(PaletteScope::From(visit), PaletteSeed::Empty);
                 }
                 PageEvent::Find(update) => ui.chrome.find(update),
+                PageEvent::PermissionPrompt(prompt) => {
+                    ui.chrome.permission_prompt(prompt.as_ref());
+                }
                 PageEvent::Fullscreen(true) => {
                     ui.dismiss_shortcut_editor();
                     ui.column_event(NativeColumnEvent::Fullscreen(true));
@@ -433,6 +482,34 @@ impl Ui {
             ui.report_error(&problem);
         }
         Ok(ui)
+    }
+
+    fn cancel_window_state_timer(&self) {
+        if let Some(source) = self.window_save_timer.take() {
+            source.remove();
+        }
+    }
+
+    fn schedule_window_state_save(&self) {
+        self.cancel_window_state_timer();
+        let weak = self.me.clone();
+        let source =
+            glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.window_save_timer.set(None);
+                    ui.commit_window_state();
+                }
+            });
+        self.window_save_timer.set(Some(source));
+    }
+
+    fn commit_window_state(&self) {
+        self.cancel_window_state_timer();
+        if !self.window.is_maximized() {
+            let (width, height) = self.window.size();
+            self.window_state.borrow_mut().record_size(width, height);
+        }
+        let _ = self.window_state.borrow_mut().save_if_changed();
     }
 
     fn apply_window_layout(&self, size: Size) {
@@ -617,6 +694,7 @@ impl Ui {
                 .map(|d| (d.id, d))
                 .collect();
             let mail_popup = self.mail_popup.get();
+            let page_area = self.pages.page_area(&forest);
             Ok(ChromeFrame {
                 shown: browser.showings()?,
                 canopy_layout: self.canopy_layout.get(),
@@ -626,10 +704,13 @@ impl Ui {
                 loaded: self.pages.loaded_visits(),
                 live: self.pages.hidden_visits(),
                 playing: self.pages.playing_visits(),
+                muted: self.pages.muted_visits(),
+                muted_trees: self.pages.muted_trees(),
                 forest,
                 capture_enabled: browser.capture_enabled()?,
                 agent_writes: self.agent_writes.on(),
                 blocking: self.pages.blocking_view(),
+                permissions: self.pages.permission_entries(),
                 trees_help: browser.trees_help()?,
                 theme: browser.theme_mode()?,
                 declined: browser.declined()?,
@@ -637,6 +718,7 @@ impl Ui {
                 files,
                 reading,
                 pending,
+                page_area,
                 sync_devices,
             })
         })
@@ -671,17 +753,36 @@ impl Ui {
         self.schedule_refresh();
     }
 
+    fn leave_for_page(&self) {
+        self.chrome.leave_for_page();
+        self.schedule_refresh();
+    }
+
     fn refresh(&self) {
         match self.read_frame() {
             Ok(frame) => {
-                let title = frame
-                    .forest
-                    .current()
-                    .and_then(|id| frame.forest.visit(id))
-                    .map_or_else(
-                        || "Canopy".to_owned(),
-                        |v| format!("{} · Canopy", v.label()),
-                    );
+                let title = match &frame.pending {
+                    Some(crate::browser::PendingTarget::Visit(id)) => frame
+                        .forest
+                        .visit(*id)
+                        .map(|v| format!("{} · Canopy", v.label())),
+                    Some(crate::browser::PendingTarget::NewTree(url)) => Some(format!(
+                        "{} · Canopy",
+                        url.host_str().map_or_else(
+                            || url.to_string(),
+                            |host| host.trim_start_matches("www.").to_owned(),
+                        )
+                    )),
+                    None => None,
+                }
+                .or_else(|| {
+                    frame
+                        .forest
+                        .current()
+                        .and_then(|id| frame.forest.visit(id))
+                        .map(|v| format!("{} · Canopy", v.label()))
+                })
+                .unwrap_or_else(|| "Canopy".to_owned());
                 self.window.set_title(&title);
                 self.column_event(NativeColumnEvent::TreeAvailable(
                     frame.pending.is_some() || frame.forest.current().is_some(),
@@ -977,6 +1078,16 @@ impl Ui {
                 self.chrome.uncover();
                 self.report(self.pages.reload());
             }
+            Shortcut::Print => {
+                if !self.chrome.start_open() && !self.chrome.forest_open() {
+                    self.pages.print();
+                }
+            }
+            Shortcut::Inspect => {
+                if !self.chrome.start_open() && !self.chrome.forest_open() {
+                    self.pages.toggle_inspector();
+                }
+            }
             Shortcut::RememberSelection => self.report(self.pages.remember_selection()),
             Shortcut::FillLogin => self.chrome.fill_login(),
             Shortcut::PastePlainText => self.pages.paste_plain_text(),
@@ -988,13 +1099,13 @@ impl Ui {
                 }
             }
             Shortcut::Forward => {
-                self.chrome.uncover();
+                self.leave_for_page();
                 self.report(self.pages.go(Go::Forward));
             }
             Shortcut::PreviousSibling => self.report(self.pages.go(Go::Sibling { next: false })),
             Shortcut::NextSibling => self.report(self.pages.go(Go::Sibling { next: true })),
             Shortcut::Back => {
-                self.chrome.uncover();
+                self.leave_for_page();
                 self.report(self.pages.go(Go::Parent));
             }
             Shortcut::TreesHelp => self.dispatch(ChromeIntent::ShowTreesHelp(true)),
@@ -1007,7 +1118,9 @@ impl Ui {
                 if self.column_event(NativeColumnEvent::Escape {
                     column_focused: self.chrome.column_focused(),
                 }) => {}
-            Shortcut::Escape if self.pages.stop() => {}
+            Shortcut::Escape if self.pages.stop() => {
+                self.refresh();
+            }
             Shortcut::Escape => return glib::Propagation::Proceed,
         }
         glib::Propagation::Stop
@@ -1095,6 +1208,23 @@ impl ChromeHost for Ui {
             self.pages.answer_form_return_for(question, proceed);
             return;
         }
+        if let ChromeIntent::AnswerPermission {
+            id,
+            decision,
+            remember,
+        } = intent
+        {
+            self.report(self.pages.answer_permission(id, decision, remember));
+            return;
+        }
+        if let ChromeIntent::RevokePermission { origin, kind } = intent {
+            self.report(self.pages.revoke_permission(&origin, kind));
+            return;
+        }
+        if let ChromeIntent::RevokeOriginPermissions(origin) = intent {
+            self.report(self.pages.revoke_origin_permissions(&origin));
+            return;
+        }
         if self.pages.has_form_return() {
             self.pages.answer_form_return(false);
             self.pages
@@ -1114,7 +1244,7 @@ impl ChromeHost for Ui {
                 | ChromeIntent::OpenCitation(_)
                 | ChromeIntent::OpenSaved(_)
         ) {
-            self.chrome.uncover();
+            self.leave_for_page();
         }
         // The chrome waits for the next frame to learn whether a page it asked for opens a
         // new tree, so every navigation answers with one.
@@ -1139,6 +1269,9 @@ impl ChromeHost for Ui {
             | ChromeIntent::SetChromeMode(_)
             | ChromeIntent::Shortcuts(_)
             | ChromeIntent::AnswerFormReturn { .. }
+            | ChromeIntent::AnswerPermission { .. }
+            | ChromeIntent::RevokePermission { .. }
+            | ChromeIntent::RevokeOriginPermissions(_)
             | ChromeIntent::Mail(_)
             | ChromeIntent::MailOpened
             | ChromeIntent::SetMailGrouping(_) => unreachable!(),
@@ -1157,6 +1290,20 @@ impl ChromeHost for Ui {
                 self.pages.find(FindTarget::Selected, FindAction::Open);
                 Ok(())
             }
+            ChromeIntent::Inspect => {
+                if !self.chrome.start_open() && !self.chrome.forest_open() {
+                    self.pages.show_inspector();
+                }
+                Ok(())
+            }
+            ChromeIntent::Print => {
+                if !self.chrome.start_open() && !self.chrome.forest_open() {
+                    self.pages.print();
+                }
+                Ok(())
+            }
+            ChromeIntent::SetPageMuted { visit, muted } => self.pages.set_page_muted(visit, muted),
+            ChromeIntent::SetTreeMuted { tree, muted } => self.pages.set_tree_muted(tree, muted),
             ChromeIntent::Quit => {
                 self.window.close();
                 Ok(())
@@ -1230,12 +1377,18 @@ impl ChromeHost for Ui {
             ChromeIntent::UndoSettle(id) => {
                 self.pages.undo_settle(crate::pages::UndoTarget::Toast(id))
             }
-            ChromeIntent::SelectTree(tree) => self.pages.go(Go::Tree(tree)),
-            ChromeIntent::SelectTab(tree) => self.pages.go(Go::OpenTab(tree)),
-            ChromeIntent::Restore(visit) => self.pages.go(Go::Visit(visit)),
-            ChromeIntent::RestoreTabRow { tree, page } => {
-                self.pages.go(Go::RestoreTabRow { tree, page })
-            }
+            ChromeIntent::SelectTree(tree) => self
+                .pages
+                .go_deferring_cold_cross_tree(Go::Tree(tree), || self.refresh()),
+            ChromeIntent::SelectTab(tree) => self
+                .pages
+                .go_deferring_cold_cross_tree(Go::OpenTab(tree), || self.refresh()),
+            ChromeIntent::Restore(visit) => self
+                .pages
+                .go_deferring_cold_cross_tree(Go::Visit(visit), || self.refresh()),
+            ChromeIntent::RestoreTabRow { tree, page } => self
+                .pages
+                .go_deferring_cold_cross_tree(Go::RestoreTabRow { tree, page }, || self.refresh()),
             ChromeIntent::RestorePendingStep { shown, target } => {
                 if self.pages.pending_target() == Some(crate::browser::PendingTarget::Visit(shown))
                 {
@@ -1249,6 +1402,7 @@ impl ChromeHost for Ui {
             ChromeIntent::Forward => self.pages.go(Go::Forward),
             ChromeIntent::Stop => {
                 self.pages.stop();
+                self.refresh();
                 Ok(())
             }
             ChromeIntent::BranchFromQueued(visit) => self.pages.branch_from_queued(visit),
@@ -1264,6 +1418,37 @@ impl ChromeHost for Ui {
                 let result = self.pages.set_site_blocking(document, on);
                 self.schedule_refresh();
                 result
+            }
+            ChromeIntent::ClearSiteData {
+                categories,
+                scope,
+                token,
+            } => {
+                let summary = categories.summary();
+                let target = scope.display_target();
+                let weak = Rc::downgrade(&ui);
+                self.pages
+                    .clear_site_data(categories, scope, move |result| {
+                        let Some(ui) = weak.upgrade() else {
+                            return;
+                        };
+                        match result {
+                            Ok(()) => {
+                                let message = match target {
+                                    Some(target) => format!("Cleared {summary} for {target}."),
+                                    None => format!("Cleared {summary}."),
+                                };
+                                ui.chrome.site_data_result(token, true, &message);
+                                ui.chrome.toast(Toast::Info(message));
+                            }
+                            Err(error) => {
+                                let message = format!("Could not clear site data: {error}");
+                                ui.chrome.site_data_result(token, false, &message);
+                                ui.chrome.toast(Toast::Error(message));
+                            }
+                        }
+                    });
+                Ok(())
             }
             ChromeIntent::SetCaptureEnabled(enabled) => {
                 let result = self.pages.set_capture_enabled(enabled);

@@ -91,10 +91,15 @@ pub struct ChromeFrame {
     pub live: std::collections::HashSet<VisitId>,
     /// Pages the owner can hear now. The chrome keeps each one in reach and marks it.
     pub playing: std::collections::HashSet<VisitId>,
+    /// Pages muted by the owner.
+    pub muted: std::collections::HashSet<VisitId>,
+    /// Open tabs muted at the tree level by the owner.
+    pub muted_trees: std::collections::HashSet<TreeId>,
     pub capture_enabled: bool,
     /// Settings → Let agents change trees.
     pub agent_writes: bool,
     pub blocking: crate::pages::BlockingView,
+    pub permissions: Vec<crate::permissions::SitePermissions>,
     pub trees_help: bool,
     pub theme: ThemeMode,
     pub declined: std::collections::HashSet<crate::suggest::SuggestionKey>,
@@ -105,6 +110,7 @@ pub struct ChromeFrame {
     /// Where the page on screen is headed before it commits. The chrome shows that page,
     /// or a new tree's tab, as soon as the load is asked for.
     pub pending: Option<crate::browser::PendingTarget>,
+    pub page_area: crate::pages::PageArea,
     /// Synced device labels known to the local store, for "On <device>" and "open on" marks.
     pub sync_devices:
         std::collections::HashMap<crate::browser::DeviceId, crate::browser::ledger::SyncDeviceInfo>,
@@ -153,6 +159,16 @@ pub enum ChromeIntent {
         question: u64,
         proceed: bool,
     },
+    AnswerPermission {
+        id: u64,
+        decision: crate::permissions::PermissionDecision,
+        remember: bool,
+    },
+    RevokePermission {
+        origin: crate::address::WebOrigin,
+        kind: crate::permissions::PermissionKind,
+    },
+    RevokeOriginPermissions(crate::address::WebOrigin),
     Stop,
     SelectTree(TreeId),
     SelectTab(TreeId),
@@ -207,6 +223,20 @@ pub enum ChromeIntent {
     Shortcuts(crate::shortcuts::EditorIntent),
     /// Open find on the page on screen.
     OpenFind,
+    /// Open the web inspector for the page on screen.
+    Inspect,
+    /// Open the print dialog for the page on screen.
+    Print,
+    /// Mute or unmute a page.
+    SetPageMuted {
+        visit: VisitId,
+        muted: bool,
+    },
+    /// Mute or unmute every page in an open tab.
+    SetTreeMuted {
+        tree: TreeId,
+        muted: bool,
+    },
     Quit,
     CancelContinuation,
     Restore(VisitId),
@@ -237,6 +267,11 @@ pub enum ChromeIntent {
     SetSiteBlocking {
         document: crate::browser::Document,
         on: bool,
+    },
+    ClearSiteData {
+        categories: crate::pages::SiteDataCategories,
+        scope: crate::pages::SiteDataScope,
+        token: u64,
     },
     RememberSelection,
     /// Open a downloaded file with the app the desktop uses for it.
@@ -441,6 +476,8 @@ struct Inner {
     layout: Cell<WindowLayout>,
     layout_stamp: Cell<LayoutStamp>,
     layer: RefCell<LayerReport>,
+    viewport_covered: Cell<bool>,
+    nav_seq: Cell<u64>,
     #[cfg(feature = "gui-smoke")]
     applied_input: RefCell<Vec<LayoutRect>>,
     errors: RefCell<feedback::Errors>,
@@ -573,6 +610,8 @@ impl HtmlChrome {
             layout: Cell::new(layout),
             layout_stamp: Cell::default(),
             layer: RefCell::default(),
+            viewport_covered: Cell::new(false),
+            nav_seq: Cell::new(0),
             #[cfg(feature = "gui-smoke")]
             applied_input: RefCell::default(),
             errors: RefCell::new(feedback::Errors::default()),
@@ -704,6 +743,11 @@ impl HtmlChrome {
         if let Some(preview) = inner.tab_preview(&frame) {
             value["tabPreview"] = preview;
         }
+        let covered = frame.page_area.is_veiled();
+        if inner.viewport_covered.replace(covered) != covered {
+            inner.apply_bounds();
+        }
+        value["navSeq"] = json!(inner.nav_seq.get());
         inner.call("present", &[value]);
         inner.forest_reply(reply);
         inner.switcher_frame_changed(&frame);
@@ -806,6 +850,28 @@ impl HtmlChrome {
         }
     }
 
+    pub fn permission_prompt(&self, prompt: Option<&crate::permissions::PermissionPrompt>) {
+        let value = prompt.map_or(Value::Null, |prompt| {
+            let requesting_domain = match &prompt.kind {
+                crate::permissions::PermissionRequestKind::WebsiteDataAccess {
+                    requesting_domain,
+                    ..
+                } => Some(requesting_domain.as_str()),
+                _ => None,
+            };
+            json!({
+                "id": prompt.id,
+                "origin": prompt.origin.as_str(),
+                "site": prompt.prompt_subject(),
+                "kind": prompt.kind.as_str(),
+                "action": prompt.prompt_action(),
+                "canRemember": prompt.can_remember(),
+                "requestingDomain": requesting_domain,
+            })
+        });
+        self.inner.call("permissionPrompt", &[value]);
+    }
+
     pub(crate) fn start_open(&self) -> bool {
         self.inner.start.get()
     }
@@ -888,6 +954,12 @@ impl HtmlChrome {
 
     pub fn uncover(&self) {
         let _ = self.evaluate("uncover()");
+    }
+
+    pub fn leave_for_page(&self) {
+        let seq = self.inner.nav_seq.get() + 1;
+        self.inner.nav_seq.set(seq);
+        self.inner.call("leaveForPage", &[json!(seq)]);
     }
 
     pub fn new_tree(&self) {
@@ -1077,6 +1149,13 @@ impl HtmlChrome {
         } else {
             self.inner.call("toast", &[json!(kind), json!(text)]);
         }
+    }
+
+    pub fn site_data_result(&self, token: u64, ok: bool, message: &str) {
+        self.inner.call(
+            "siteDataResult",
+            &[json!({ "token": token, "ok": ok, "message": message })],
+        );
     }
 
     pub fn show_trees_help(&self) {
@@ -1276,15 +1355,15 @@ impl Inner {
         let window = layout.window();
         if !layout.fullscreen() {
             let layer = self.layer.borrow();
-            let height = match &layer.coverage {
-                Coverage::Window => {
+            let height =
+                if self.viewport_covered.get() || matches!(layer.coverage, Coverage::Window) {
                     union(window);
                     window.height
-                }
-                Coverage::Floating {
+                } else if let Coverage::Floating {
                     input,
                     paint_bottom,
-                } => {
+                } = &layer.coverage
+                {
                     let mut height = layout.band().height;
                     union(layout.band());
                     if let Some(column) = layout.column() {
@@ -1299,8 +1378,9 @@ impl Inner {
                         }
                     }
                     height.max(1)
-                }
-            };
+                } else {
+                    unreachable!()
+                };
             drop(layer);
             if native.size_request() != (window.width, height) {
                 native.set_size_request(window.width, height);
@@ -1417,7 +1497,9 @@ impl Inner {
                 self.call("navigated", &[]);
                 if let Some(host) = self.host() {
                     host.dispatch(intent);
-                    host.focus_page();
+                    if !self.viewport_covered.get() {
+                        host.focus_page();
+                    }
                 }
             }
             forest_pane::Reply::Return => {
@@ -1600,10 +1682,17 @@ impl Inner {
                     gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).set_text(text);
                 }
             }
+            "nav-seq" => {
+                if let Some(seq) = message["seq"].as_u64() {
+                    self.nav_seq.set(self.nav_seq.get().max(seq));
+                }
+            }
             "focus" => {
                 if message["target"] == "page" {
-                    if let Some(host) = self.host() {
-                        host.focus_page();
+                    if !self.viewport_covered.get() {
+                        if let Some(host) = self.host() {
+                            host.focus_page();
+                        }
                     }
                 } else {
                     self.view.focus()?;
@@ -1983,6 +2072,16 @@ impl Inner {
             "trees-help" => ChromeIntent::ShowTreesHelp(message["show"].as_bool()?),
             "shortcuts" => ChromeIntent::Shortcuts(crate::shortcuts::EditorIntent::parse(message)?),
             "find-open" => ChromeIntent::OpenFind,
+            "inspect" => ChromeIntent::Inspect,
+            "print" => ChromeIntent::Print,
+            "set-page-mute" => ChromeIntent::SetPageMuted {
+                visit: id("id")?,
+                muted: message["muted"].as_bool()?,
+            },
+            "set-tree-mute" => ChromeIntent::SetTreeMuted {
+                tree: TreeId(id("id")?),
+                muted: message["muted"].as_bool()?,
+            },
             "quit" => ChromeIntent::Quit,
             "blocking" => ChromeIntent::SetBlocking(message["on"].as_bool()?),
             "block-site" if !self.start.get() => {
@@ -1997,6 +2096,7 @@ impl Inner {
                     on: message["on"].as_bool()?,
                 }
             }
+            "clear-site-data" => parse_clear_site_data_intent(message)?,
             "capture" => ChromeIntent::SetCaptureEnabled(message["on"].as_bool()?),
             "agent-writes" => ChromeIntent::SetAgentWrites(message["on"].as_bool()?),
             "remember" => ChromeIntent::RememberSelection,
@@ -2039,6 +2139,20 @@ impl Inner {
             "keep-suggestion" => start::keep(&self.chip(message)?)?,
             "decline-suggestion" => ChromeIntent::Decline(self.chip(message)?.key()),
             "find" => find::intent(message)?,
+            "answer-permission" => ChromeIntent::AnswerPermission {
+                id: message["id"].as_u64()?,
+                decision: crate::permissions::PermissionDecision::parse(
+                    message["decision"].as_str()?,
+                )?,
+                remember: message["remember"].as_bool().unwrap_or(false),
+            },
+            "revoke-permission" => ChromeIntent::RevokePermission {
+                origin: crate::address::WebOrigin::parse(message["origin"].as_str()?)?,
+                kind: crate::permissions::PermissionKind::parse(message["permission"].as_str()?)?,
+            },
+            "revoke-origin-permissions" => ChromeIntent::RevokeOriginPermissions(
+                crate::address::WebOrigin::parse(message["origin"].as_str()?)?,
+            ),
             _ => return None,
         })
     }
@@ -2316,6 +2430,33 @@ fn parse_session_chrome_intent(kind: &str, message: &Value) -> Option<ChromeInte
             ChromeIntent::SetChromeMode(ChromeMode::parse(message["mode"].as_str()?)?)
         }
         _ => return None,
+    })
+}
+
+fn parse_clear_site_data_intent(message: &Value) -> Option<ChromeIntent> {
+    let categories = crate::pages::SiteDataCategories {
+        cookies: message["cookies"].as_bool()?,
+        cache: message["cache"].as_bool()?,
+        storage: message["storage"].as_bool()?,
+    };
+    if categories.is_empty() {
+        return None;
+    }
+    let scope = match message["scope"].as_str()? {
+        "all" => crate::pages::SiteDataScope::All,
+        "site" => {
+            let raw = message["origin"].as_str()?;
+            let url = Url::parse(raw).ok()?;
+            let origin = crate::address::WebOrigin::of(&url)?;
+            crate::pages::SiteDataScope::Origin(origin)
+        }
+        _ => return None,
+    };
+    let token = message["token"].as_u64().unwrap_or(0);
+    Some(ChromeIntent::ClearSiteData {
+        categories,
+        scope,
+        token,
     })
 }
 
@@ -3228,6 +3369,94 @@ mod forest_asset_tests {
                 "branch-move-choices",
                 &json!({ "request": 4, "scope": "invalid", "head": id.to_string() }),
             ),
+            None
+        );
+    }
+
+    #[test]
+    fn parse_clear_site_data_intent_validates_scope_categories_and_origin() {
+        use crate::{
+            address::WebOrigin,
+            pages::{SiteDataCategories, SiteDataScope},
+        };
+
+        let all = parse_clear_site_data_intent(&json!({
+            "scope": "all",
+            "token": 7,
+            "cookies": true,
+            "cache": true,
+            "storage": false,
+        }));
+        assert_eq!(
+            all,
+            Some(ChromeIntent::ClearSiteData {
+                categories: SiteDataCategories {
+                    cookies: true,
+                    cache: true,
+                    storage: false,
+                },
+                scope: SiteDataScope::All,
+                token: 7,
+            })
+        );
+
+        let site = parse_clear_site_data_intent(&json!({
+            "scope": "site",
+            "origin": "http://a.localhost:8080",
+            "cookies": true,
+            "cache": false,
+            "storage": true,
+        }));
+        assert_eq!(
+            site,
+            Some(ChromeIntent::ClearSiteData {
+                categories: SiteDataCategories {
+                    cookies: true,
+                    cache: false,
+                    storage: true,
+                },
+                scope: SiteDataScope::Origin(
+                    WebOrigin::of(&Url::parse("http://a.localhost:8080").unwrap()).unwrap()
+                ),
+                token: 0,
+            })
+        );
+
+        assert_eq!(
+            parse_clear_site_data_intent(&json!({
+                "scope": "all",
+                "cookies": false,
+                "cache": false,
+                "storage": false,
+            })),
+            None
+        );
+        assert_eq!(
+            parse_clear_site_data_intent(&json!({
+                "scope": "site",
+                "origin": "file:///etc/passwd",
+                "cookies": true,
+                "cache": false,
+                "storage": false,
+            })),
+            None
+        );
+        assert_eq!(
+            parse_clear_site_data_intent(&json!({
+                "scope": "site",
+                "cookies": true,
+                "cache": false,
+                "storage": false,
+            })),
+            None
+        );
+        assert_eq!(
+            parse_clear_site_data_intent(&json!({
+                "scope": "unknown",
+                "cookies": true,
+                "cache": true,
+                "storage": true,
+            })),
             None
         );
     }

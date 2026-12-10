@@ -9,6 +9,7 @@ const ICONS = {
   bookmark: '<path d="M6 3h12v18l-6-4-6 4z" stroke-width="1.7"/>',
   pencil: '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4z" stroke-width="1.7"/>',
   sound: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" stroke-width="1.6"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18.3 6.5a8 8 0 0 1 0 11" stroke-width="1.9"/>',
+  muted: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" stroke-width="1.6"/><path d="M15.5 9.5l5 5M20.5 9.5l-5 5" stroke-width="2"/>',
   pinned: '<path d="M9 3h6l-1 7 4 4v2H6v-2l4-4zM12 16v6" stroke-width="1.6"/>',
   plus: '<path d="M12 5v14M5 12h14" stroke-width="1.9"/>',
   search: '<circle cx="11" cy="11" r="6.5" stroke-width="1.9"/><path d="M20 20l-4.2-4.2" stroke-width="1.9"/>',
@@ -25,15 +26,16 @@ const ICONS = {
   forward: '<path d="M9 6l6 6-6 6" stroke-width="1.9"/>',
   shield: '<path d="M12 3l7 3v5.5c0 4.5-3 7.8-7 9.5-4-1.7-7-5-7-9.5V6z" stroke-width="1.7"/>',
   settings: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" stroke-width="1.6"/><circle cx="12" cy="12" r="3" stroke-width="1.6"/>',
+  shield: '<path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z" stroke-width="1.7"/>',
 };
 
 const $ = (id) => document.getElementById(id);
 const post = (message) => window.ipc.postMessage(JSON.stringify(message));
 /// The old GTK buttons did not take focus from the page.
-const NAVIGATES = new Set(['reload', 'back', 'forward', 'stop', 'restore', 'restore-tab-row', 'settle-current', 'open-suggestion', 'open-bookmark', 'open-mail', 'open-inbox', 'open-citation', 'open-saved', 'branch-queued', 'fill-login', 'save-login']);
+const NAVIGATES = new Set(['reload', 'back', 'forward', 'stop', 'restore', 'restore-tab-row', 'settle-current', 'open-suggestion', 'open-bookmark', 'open-mail', 'open-inbox', 'open-citation', 'open-saved', 'branch-queued', 'fill-login', 'save-login', 'answer-permission', 'set-page-mute', 'set-tree-mute']);
 const intent = (kind, extra = {}, { keepFocus = false } = {}) => {
   post({ t: 'intent', kind, ...extra });
-  if (!keepFocus && NAVIGATES.has(kind)) post({ t: 'focus', target: 'page' });
+  if (!keepFocus && NAVIGATES.has(kind) && S.surface === 'reading' && !veiled()) post({ t: 'focus', target: 'page' });
 };
 const esc = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const icon = (name) => `<svg class="icon" viewBox="0 0 24 24">${ICONS[name]}</svg>`;
@@ -67,6 +69,7 @@ const S = {
   surface: 'reading',
   overlay: null,
   formReturn: false,
+  permissionPrompt: null,
   layer: 'none',
   popover: null,
   switcher: null,
@@ -83,6 +86,9 @@ const S = {
   bookmarkChoice: { kind: 'all' },
   bookmarksExpanded: false,
   bookmarkFoldersExpanded: false,
+  navSeq: 0,
+  leaveStartSeq: 0,
+  veilFocus: false,
 };
 let nextBookmarkToken = 0;
 let pendingBookmarkFocus = null;
@@ -151,12 +157,22 @@ function fav(url, opened, size) {
 }
 const waitState = (v) => v.dot === 'queued' ? (v.loaded ? 'loaded' : 'unloaded') : null;
 const visitFav = (v, size) => fav(v.url, waitState(v) !== 'unloaded', size);
-/// A page playing sound wears a speaker on its icon wherever the icon is drawn.
-const playingMark = (on) => on ? `<i class="playing-mark" aria-hidden="true">${icon('sound')}</i>` : '';
+/// A page playing sound wears a speaker on its icon wherever the icon is drawn; a muted one wears a crossed speaker.
+const playingMark = (on, muted = false, interactive = null) => {
+  if (!on && !muted) return '';
+  const isMuted = !on && muted;
+  const glyph = icon(isMuted ? 'muted' : 'sound');
+  if (!interactive) return `<i class="playing-mark${isMuted ? ' muted' : ''}" aria-hidden="true">${glyph}</i>`;
+  const attr = interactive.kind === 'tree' ? 'data-mute-tree' : 'data-mute-page';
+  const label = isMuted
+    ? (interactive.kind === 'tree' ? 'Unmute tab' : 'Unmute page')
+    : (interactive.kind === 'tree' ? 'Mute tab' : 'Mute page');
+  return `<span class="playing-mark${isMuted ? ' muted' : ''}" ${attr}="${interactive.id}" data-muted="${isMuted}" title="${label}" aria-label="${label}">${glyph}</span>`;
+};
 const playingFav = (html, on) => on ? `<span class="mk">${html}${playingMark(true)}</span>` : html;
-const markedFav = (v, size, live = v.live, files = '') => {
+const markedFav = (v, size, live = v.live, files = '', interactiveAudio = null) => {
   return `<span class="mk">${visitFav(v, size)}`
-    + (live ? '<i class="live-dot"></i>' : '') + playingMark(v.playing)
+    + (live ? '<i class="live-dot"></i>' : '') + playingMark(v.playing, v.muted, interactiveAudio)
     + (v.dot ? `<i class="pending-dot${v.loaded ? ' loaded' : ''}"></i>` : '') + files + '</span>';
 };
 
@@ -176,11 +192,12 @@ function syncLayer() {
   const escape = S.formReturn ? 'formReturn' : S.keyboard?.editor ? 'shortcuts'
     : S.passwords.open ? 'passwords'
     : S.reader ? 'reader' : S.palette ? 'palette' : S.popover ? 'popover'
-    : S.overlay ? 'overlay' : preview ? 'tabPreview' : S.surface !== 'reading' && current() ? 'start' : null;
+    : S.overlay ? 'overlay' : S.permissionPrompt ? 'permissionPrompt'
+    : preview ? 'tabPreview' : S.surface !== 'reading' && current() ? 'start' : null;
   const toast = $('toast');
   if (!toast.hidden && toast.dataset.waiting && laterVisible(toast.dataset.waiting)) toast.hidden = true;
   const sidebarInteractive = !S.keyboard?.editor && !S.passwords.open && !S.formReturn && !S.palette && !S.reader && !S.overlay && !S.switcher;
-  const pageInteractive = sidebarInteractive && S.surface === 'reading';
+  const pageInteractive = sidebarInteractive && S.surface === 'reading' && !veiled();
   sessionUi.setInteractive(sidebarInteractive, !!S.popover?.anchor.closest('#session-sidebar'));
   let input = { kind: 'window' };
   if (pageInteractive) {
@@ -198,6 +215,7 @@ function syncLayer() {
       paintBottom = Math.max(paintBottom, rect[1] + rect[3] + 52);
     }
     if (!$('popover').hidden) add($('popover'), 30);
+    if (!$('permission-prompt').hidden) add($('permission-prompt'), 28);
     if (!toast.hidden) {
       for (const button of toast.querySelectorAll('button')) add(button);
       paintBottom = Math.max(paintBottom, toast.getBoundingClientRect().bottom + 24);
@@ -254,10 +272,11 @@ function treeAct(tree, act) {
   if (S.overlay === 'forest') { post({t:'forest',do:'act',tree,act}); return; }
   const navigates = act === 'open';
   const lands = ['save','settle','delete'].includes(act) && S.overlay !== 'forest' && S.surface !== 'start';
-  if (navigates) uncover();
+  if (navigates) uncoverForPage();
   post({t:'tree', tree, act});
-  if (navigates || lands) post({t:'focus', target:'page'});
+  if ((navigates && S.surface === 'reading' && !veiled()) || lands) post({t:'focus', target:'page'});
 }
+const openTree = (tree) => treeAct(tree, 'open');
 
 function renderTabs() {
   const start = S.surface === 'start';
@@ -283,10 +302,11 @@ function renderTabs() {
       const pages = `${tree.pages} page${tree.pages === 1 ? '' : 's'}`;
       const pending = waiting ? `, ${waiting} waiting` : '';
       const pinned = tree.pinned ? ', pinned' : '';
-      const playing = tree.playing ? ', playing sound' : '';
+      const tabMuted = !tree.playing && !!tree.muted;
+      const playing = tree.playing ? ', playing sound' : tabMuted ? ', muted' : '';
       const key = S.keyboard?.digitLabels[index];
-      const html = `<button class="tab${tree.pinned ? ' pinned' : ''}${tree.playing ? ' playing' : ''}" draggable="true" role="tab" tabindex="${active ? 0 : -1}" aria-selected="${active}" data-id="${tree.id}" title="${esc(keyTitle(`${tree.title}${sub ? ` · ${sub}` : ''} · ${pages}${pending}${pinned}${playing}`, key))}" aria-label="${esc(tree.name + playing)}">`
-        + (site ? `<span class="mk">${visitFav(site, 16)}${otherSite ? `<span class="tab-rest-icon" aria-hidden="true">${visitFav(otherSite, 11)}</span>` : ''}${playingMark(tree.playing)}</span>` : '')
+      const html = `<button class="tab${tree.pinned ? ' pinned' : ''}${tree.playing ? ' playing' : ''}${tabMuted ? ' muted' : ''}" draggable="true" role="tab" tabindex="${active ? 0 : -1}" aria-selected="${active}" data-id="${tree.id}" title="${esc(keyTitle(`${tree.title}${sub ? ` · ${sub}` : ''} · ${pages}${pending}${pinned}${playing}`, key))}" aria-label="${esc(tree.name + playing)}">`
+        + (site ? `<span class="mk">${visitFav(site, 16)}${otherSite ? `<span class="tab-rest-icon" aria-hidden="true">${visitFav(otherSite, 11)}</span>` : ''}${playingMark(tree.playing, tabMuted, { kind: 'tree', id: tree.id })}</span>` : '')
         + `<span class="tab-title two-line"><span class="tab-name">${esc(tree.title)}</span><span class="tab-sub">${esc(tree.line)}</span></span>`
         + (tree.pinned ? `<span class="tab-pinned-mark" aria-hidden="true">${icon('pinned')}</span>` : '')
         + (waiting ? `<span class="wait-pill" aria-hidden="true">${waiting}</span>` : '')
@@ -299,6 +319,7 @@ function renderTabs() {
       if (tab !== fresh) {
         tab.classList.toggle('pinned', tree.pinned);
         tab.classList.toggle('playing', !!tree.playing);
+        tab.classList.toggle('muted', tabMuted);
         tab.setAttribute('aria-selected', String(active));
         tab.setAttribute('aria-label', fresh.getAttribute('aria-label'));
         const settle = tab.querySelector('[data-settle]');
@@ -384,7 +405,7 @@ function activate(id, options) {
 const strip = CanopyStrip.mount($('strip-track'), $('strip-preview'), {
   esc, icon, patchChildren, intent, activate, syncLayer,
   focusPage: () => post({ t: 'focus', target: 'page' }),
-  pageIcon: (page) => markedFav({ ...page, dot: page.state === 'read' ? null : page.state }, 16, false),
+  pageIcon: (page, id) => markedFav({ ...page, dot: page.state === 'read' ? null : page.state }, 16, false, '', id ? { kind: 'page', id } : null),
   // Arming ignores a tab card: it starts leaving on this same move and is gone before the strip card's delay ends.
   canPreview: (arming = false) => !nativeDrag && (arming || !tabPreview.busy()) && S.layer === 'none' && pageShows(),
   requestPreview: (id, seq) => post({ t: 'preview', id, seq }),
@@ -459,8 +480,8 @@ const tabPreview = CanopyTabPreview.mount($('tab-row'), $('tab-preview'), $('tab
   shortcut: tab => S.keyboard?.digitLabels[[...$('tab-row').children].indexOf(tab)],
   dismissStrip: () => strip.dismissPreview(),
   watch: (ticket, tree) => post({ t: 'watch-tab-preview', ticket, tree }),
-  openRow: (tree, page) => intent('restore-tab-row', { tree, page }),
-  openTree: tree => treeAct(tree, 'open'),
+  openRow: (tree, page) => { uncoverForPage(); intent('restore-tab-row', { tree, page }); },
+  openTree: tree => openTree(tree),
   applyPicture: callback => rebuild('tabPreviewPicture', callback, []),
 });
 
@@ -808,6 +829,7 @@ function closePopover(restoreFocus = true) {
   if (!S.popover) return;
   const { kind, anchor, title, parent } = S.popover;
   if (kind === 'sync') resetSyncPopoverState();
+  if (kind === 'clear-data') S.clearData = null;
   anchor.setAttribute('aria-expanded', 'false');
   S.popover = null;
   setTooltip(anchor, title);
@@ -1033,12 +1055,14 @@ function refreshPopover() {
 function renderPopover() {
   const popover = $('popover');
   const { kind, data } = S.popover;
-  if (['errors', 'settings', 'tree'].includes(kind) && popover.dataset.kind !== kind) popover.replaceChildren();
+  if (['errors', 'settings', 'tree', 'permissions'].includes(kind) && popover.dataset.kind !== kind) popover.replaceChildren();
   popover.dataset.kind = kind;
   popover.setAttribute('role', ['node', 'tree', 'bookmark', 'move-tree', 'session-overflow'].includes(kind) ? 'menu' : 'dialog');
-  popover.setAttribute('aria-label', kind === 'node' ? 'Page actions' : kind === 'tree' ? 'Tree actions' : kind === 'memory' ? 'Saved text' : kind === 'errors' ? 'Recent errors' : kind === 'session-overflow' ? 'More pages' : kind.replaceAll('-', ' '));
+  popover.setAttribute('aria-label', kind === 'node' ? 'Page actions' : kind === 'tree' ? 'Tree actions' : kind === 'memory' ? 'Saved text' : kind === 'errors' ? 'Recent errors' : kind === 'permissions' ? 'Site permissions' : kind === 'session-overflow' ? 'More pages' : kind.replaceAll('-', ' '));
   popover.classList.toggle('mail', kind === 'mail');
   popover.classList.toggle('sync', kind === 'sync');
+  popover.classList.toggle('permissions', kind === 'permissions');
+  popover.classList.toggle('clear-data', kind === 'clear-data');
   if (kind !== 'node') delete popover.dataset.nodeHtml;
   if (kind === 'node') {
     const v = visit(data);
@@ -1393,8 +1417,7 @@ function renderPopover() {
         if (settle) row.querySelector('[data-settle]').replaceWith(settle);
         row.querySelector('[data-id]').onclick = () => {
           closePopover();
-          uncover();
-          treeAct(tree.id, 'open');
+          openTree(tree.id);
         };
         row.querySelector('[data-settle]').onclick = () => {
           treeAct(tree.id, 'settle');
@@ -1471,6 +1494,39 @@ function renderPopover() {
     $('password-bitwarden').onclick = () => intent('password-bitwarden');
   } else if (kind === 'sync') {
     renderSyncPopover(popover);
+  } else if (kind === 'permissions') {
+    const sites = S.frame?.permissions ?? [];
+    popover.innerHTML = '<div class="sync-subhead">'
+      + '<button class="sync-back" id="permissions-back">← Settings</button>'
+      + '<div class="menu-heading">Site permissions</div>'
+      + '</div>'
+      + (sites.length
+        ? sites.map((site) =>
+          `<div class="permissions-site" data-origin="${esc(site.origin)}">`
+          + `<div class="permissions-site-head"><span class="permissions-origin" title="${esc(site.origin)}">${esc(site.site)}</span>`
+          + `<button class="sync-row-action danger" data-revoke-origin="${esc(site.origin)}" aria-label="Clear all permissions for ${esc(site.site)}">Clear</button></div>`
+          + site.items.map((item) =>
+            `<div class="permissions-item" data-permission-kind="${esc(item.kind)}">`
+            + `<span class="permissions-label">${esc(item.label)}</span>`
+            + `<span class="permissions-badge ${esc(item.decision)}">${esc(item.decisionLabel)}</span>`
+            + `<button class="sync-row-action" data-revoke-origin="${esc(site.origin)}" data-revoke-kind="${esc(item.kind)}" aria-label="Remove ${esc(item.label)} for ${esc(site.site)}">Remove</button>`
+            + '</div>').join('')
+          + '</div>').join('')
+        : '<div class="menu-hint" id="permissions-empty">No saved site permissions</div>');
+    $('permissions-back').onclick = () => {
+      closePopover(false);
+      openPopover('settings', $('settings-button'));
+    };
+    for (const button of popover.querySelectorAll('[data-revoke-origin]')) {
+      button.onclick = () => {
+        const origin = button.dataset.revokeOrigin;
+        const permission = button.dataset.revokeKind;
+        if (permission) intent('revoke-permission', { origin, permission });
+        else intent('revoke-origin-permissions', { origin });
+      };
+    }
+  } else if (kind === 'clear-data') {
+    renderClearDataPopover(popover, data);
   } else if (kind === 'settings') {
     const theme = S.frame?.theme ?? 'dark';
     const chromeMode = S.layout?.mode ?? S.frame?.chromeMode ?? 'left';
@@ -1479,7 +1535,10 @@ function renderPopover() {
     const blocking = S.frame?.blocking;
     const agentWrites = S.frame?.agentWrites;
     const site = pageShows() ? blocking?.site : null;
+    const siteOrigin = pageShows() ? S.frame?.siteOrigin : null;
     const onPage = !!(page && visit(page));
+    const livePage = onPage && pageShows();
+    const pageMuted = !!(onPage && (visit(page)?.muted || S.strip?.pages?.[page]?.muted));
     const bookmarked = !!S.frame?.bookmark?.current;
     const canBookmark = !!S.frame?.bookmark?.canBookmark;
     const percent = S.pageScale?.page === page ? S.pageScale.percent : 100;
@@ -1497,8 +1556,12 @@ function renderPopover() {
       + item('menu-copy', 'Copy address', '', onPage)
       + item('menu-reload', 'Reload', 'reload', onPage)
       + (currentLoading() ? item('menu-stop', 'Stop loading', 'stop') : '')
+      + item('menu-mute', pageMuted ? 'Unmute page' : 'Mute page', '', livePage)
+      + item('menu-print', 'Print', 'print', livePage)
+      + item('menu-inspect', 'Inspect page', 'inspect', livePage)
       + `<div class="menu-row menu-zoom" data-key="zoom"><span class="grow">Page size</span><span class="zoom-steps">${zoomButton('menu-zoom-out', '−', 'Smaller', 'page-size-decrease')}${zoomButton('menu-zoom-reset', `${percent}%`, 'Reset page size', 'page-size-reset')}${zoomButton('menu-zoom-in', '+', 'Larger', 'page-size-increase')}</span></div>`
       + switchRow('site-blocking', site)
+      + `<button class="menu-row" role="menuitem" id="menu-clear-site-data" data-key="clear-site-data" aria-haspopup="dialog"${siteOrigin ? '' : ' disabled'}><span class="grow">Clear site data…</span>${siteOrigin ? `<span class="menu-detail">${esc(siteOrigin.host)}</span>` : ''}</button>`
       + '<div class="menu-separator" data-key="trees-separator"></div><div class="menu-heading" data-key="trees-title">Trees</div>'
       + item('menu-back', back ? `Back to ${back}` : 'Back', 'back', !!back)
       + item('menu-forward', forward ? `Forward to ${forward}` : 'Forward', 'forward', !!forward)
@@ -1520,7 +1583,9 @@ function renderPopover() {
       + '<div class="menu-separator" data-key="capture-separator"></div>'
       + '<button class="menu-row" role="menuitem" id="menu-shortcuts" data-key="shortcuts" aria-haspopup="dialog"><span class="grow">Keyboard shortcuts</span></button>'
       + `<button class="menu-row" role="menuitem" id="menu-passwords" data-key="passwords" aria-haspopup="dialog"${S.passwordSettings ? '' : ' disabled'}><span class="grow">Passwords</span><span class="menu-detail">${esc(S.passwordSettings?.active ?? 'Unavailable')}</span></button>`
+      + `<button class="menu-row" role="menuitem" id="menu-permissions" data-key="permissions" aria-haspopup="dialog"><span class="grow">Site permissions</span><span class="menu-detail">${esc(permissionsSummary())}</span></button>`
       + (S.sync ? `<button class="menu-row" role="menuitem" id="menu-sync" data-key="sync" aria-haspopup="dialog"><span class="grow">Sync</span><span class="menu-detail">${esc(syncSummary(S.sync))}</span></button>` : '')
+      + '<button class="menu-row" role="menuitem" id="menu-clear-data" data-key="clear-data" aria-haspopup="dialog"><span class="grow">Clear browsing data…</span></button>'
       + captureRow()
       + switchRow('blocking', blocking)
       + switchRow('agent-writes', agentWrites)
@@ -1530,6 +1595,10 @@ function renderPopover() {
     const act = (id, fn) => { $(id).onclick = fn; };
     act('menu-shortcuts', () => shortcutEditorAct('open'));
     act('menu-passwords', () => openPopover('passwords', $('menu-passwords')));
+    act('menu-permissions', () => {
+      closePopover(false);
+      openPopover('permissions', $('settings-button'));
+    });
     if (S.sync) act('menu-sync', () => {
       closePopover(false);
       openPopover('sync', $('settings-button'));
@@ -1539,6 +1608,9 @@ function renderPopover() {
     act('menu-bookmark', () => { closePopover(false); intent('bookmark', { action: 'toggle' }); });
     act('menu-copy', () => { const url = visit(page)?.url; closePopover(false); if (url) post({ t: 'copy', text: url }); });
     act('menu-reload', () => { closePopover(false); uncover(); intent('reload'); });
+    act('menu-mute', () => { closePopover(false); if (page) intent('set-page-mute', { id: page, muted: !pageMuted }); });
+    act('menu-print', () => { closePopover(false); intent('print'); });
+    act('menu-inspect', () => { closePopover(false); intent('inspect'); });
     act('menu-zoom-out', () => intent('page-scale', { action: 'decrease' }));
     act('menu-zoom-reset', () => intent('page-scale', { action: 'reset' }));
     act('menu-zoom-in', () => intent('page-scale', { action: 'increase' }));
@@ -1558,6 +1630,16 @@ function renderPopover() {
     for (const button of popover.querySelectorAll('[data-chrome-mode]')) {
       button.onclick = () => intent('set-chrome-mode', { mode: button.dataset.chromeMode });
     }
+    act('menu-clear-site-data', () => {
+      if (!siteOrigin) return;
+      openClearDataPopover({
+        scope: 'site',
+        origin: siteOrigin.origin,
+        host: siteOrigin.host,
+        includesDomain: !!siteOrigin.includesDomain,
+      });
+    });
+    act('menu-clear-data', () => openClearDataPopover({ scope: 'all' }));
     for (const button of popover.querySelectorAll('[data-column-rest]')) {
       button.onclick = () => intent('set-column-rest', { rest: button.dataset.columnRest });
     }
@@ -1567,6 +1649,176 @@ function renderPopover() {
       intent('theme', { mode: button.dataset.mode });
       refreshPopover();
     });
+  }
+}
+
+let clearDataRequestToken = 0;
+
+function openClearDataPopover(target) {
+  S.clearData = {
+    scope: target.scope,
+    origin: target.origin ?? null,
+    host: target.host ?? null,
+    includesDomain: !!target.includesDomain,
+    cookies: true,
+    cache: true,
+    storage: true,
+    confirming: false,
+    busy: false,
+    token: null,
+    error: null,
+  };
+  closePopover(false);
+  openPopover('clear-data', $('settings-button'), target);
+}
+
+function clearDataSummary(state) {
+  const parts = [];
+  if (state.cookies) parts.push('cookies');
+  if (state.cache) parts.push('cache');
+  if (state.storage) parts.push('site storage');
+  if (parts.length <= 1) return parts[0] ?? '';
+  if (parts.length === 2) return `${parts[0]} and ${parts[1]}`;
+  return `${parts[0]}, ${parts[1]}, and ${parts[2]}`;
+}
+
+function cancelClearDataStep() {
+  if (!S.clearData) return false;
+  if (S.clearData.busy) return true;
+  if (S.clearData.confirming) {
+    S.clearData.confirming = false;
+    S.clearData.error = null;
+    refreshPopover();
+    $('clear-data-start')?.focus();
+    return true;
+  }
+  return false;
+}
+
+function renderClearDataPopover(popover, data) {
+  const state = S.clearData ??= {
+    scope: data?.scope ?? 'all',
+    origin: data?.origin ?? null,
+    host: data?.host ?? null,
+    includesDomain: !!data?.includesDomain,
+    cookies: true,
+    cache: true,
+    storage: true,
+    confirming: false,
+    busy: false,
+    token: null,
+    error: null,
+  };
+  const isSite = state.scope === 'site';
+  const noneSelected = !state.cookies && !state.cache && !state.storage;
+  const heading = isSite ? 'Clear site data' : 'Clear browsing data';
+  const summary = clearDataSummary(state);
+  const checkRow = (id, key, label, detail) =>
+    `<label class="clear-data-option" for="${id}">`
+    + `<input type="checkbox" id="${id}"${state[key] ? ' checked' : ''}${state.busy ? ' disabled' : ''}>`
+    + `<span class="clear-data-text"><span class="clear-data-label">${esc(label)}</span>`
+    + `<span class="clear-data-detail">${esc(detail)}</span></span></label>`;
+
+  const siteHint = isSite && state.host
+    ? (state.includesDomain
+      ? `<div class="menu-hint" id="clear-data-site-host">Data for <strong>${esc(state.host)}</strong> and other sites on the same domain will be removed.</div>`
+      : `<div class="menu-hint" id="clear-data-site-host">Data for <strong>${esc(state.host)}</strong> will be removed.</div>`)
+    : '<div class="menu-hint">Remove stored data for all sites. Open pages and trees stay open.</div>';
+
+  let html = '<div class="sync-subhead">'
+    + `<button class="sync-back" id="clear-data-back" aria-label="Back to Settings"${state.busy ? ' disabled' : ''}>← Back</button>`
+    + `<div class="menu-heading">${heading}</div></div>`
+    + siteHint
+    + (state.error ? `<div class="sync-error" id="clear-data-error" role="alert">${esc(state.error)}</div>` : '')
+    + '<div class="clear-data-list">'
+    + checkRow('clear-data-cookies', 'cookies', 'Cookies', 'Sign-ins and site preferences')
+    + checkRow('clear-data-cache', 'cache', 'Cache', 'Disk and memory cache')
+    + checkRow('clear-data-storage', 'storage', 'Site storage', 'Local storage and IndexedDB')
+    + '</div>';
+
+  if (state.confirming) {
+    const confirmCopy = isSite && state.host
+      ? (state.includesDomain
+        ? `Remove ${esc(summary)} for <strong>${esc(state.host)}</strong> and its domain? Open pages stay open.`
+        : `Remove ${esc(summary)} for <strong>${esc(state.host)}</strong>? Open pages stay open.`)
+      : `Clear ${esc(summary)} for all sites? This cannot be undone.`;
+    html += '<div class="sync-confirm" id="clear-data-confirm" role="alert">'
+      + `<div>${confirmCopy}</div>`
+      + '<div class="sync-actions">'
+      + `<button class="sync-secondary" id="clear-data-confirm-cancel"${state.busy ? ' disabled' : ''}>Cancel</button>`
+      + `<button class="sync-danger" id="clear-data-confirm-btn"${state.busy ? ' disabled' : ''}>${state.busy ? 'Clearing…' : isSite ? 'Clear site data' : 'Clear data'}</button>`
+      + '</div></div>';
+  } else {
+    html += '<div class="sync-actions">'
+      + `<button class="sync-secondary" id="clear-data-cancel"${state.busy ? ' disabled' : ''}>Cancel</button>`
+      + `<button class="sync-danger" id="clear-data-start"${noneSelected || state.busy ? ' disabled' : ''}>${isSite ? 'Clear site data…' : 'Clear data…'}</button>`
+      + '</div>';
+  }
+
+  popover.innerHTML = html;
+
+  const wireCheck = (id, key) => {
+    const input = $(id);
+    if (!input) return;
+    input.onchange = () => {
+      state[key] = input.checked;
+      state.error = null;
+      if (!state.cookies && !state.cache && !state.storage) state.confirming = false;
+      renderClearDataPopover(popover, data);
+      $(id)?.focus();
+    };
+  };
+  wireCheck('clear-data-cookies', 'cookies');
+  wireCheck('clear-data-cache', 'cache');
+  wireCheck('clear-data-storage', 'storage');
+
+  $('clear-data-back').onclick = () => {
+    if (state.busy) return;
+    S.clearData = null;
+    closePopover(false);
+    openPopover('settings', $('settings-button'));
+  };
+  const cancelBtn = $('clear-data-cancel');
+  if (cancelBtn) cancelBtn.onclick = () => { if (!state.busy) closePopover(); };
+  const startBtn = $('clear-data-start');
+  if (startBtn) {
+    startBtn.onclick = () => {
+      if (noneSelected || state.busy) return;
+      state.confirming = true;
+      state.error = null;
+      renderClearDataPopover(popover, data);
+      $('clear-data-confirm-btn')?.focus();
+    };
+  }
+  const confirmCancel = $('clear-data-confirm-cancel');
+  if (confirmCancel) {
+    confirmCancel.onclick = () => {
+      if (state.busy) return;
+      state.confirming = false;
+      state.error = null;
+      renderClearDataPopover(popover, data);
+      $('clear-data-start')?.focus();
+    };
+  }
+  const confirmBtn = $('clear-data-confirm-btn');
+  if (confirmBtn) {
+    confirmBtn.onclick = () => {
+      if (noneSelected || state.busy) return;
+      const token = ++clearDataRequestToken;
+      state.token = token;
+      state.busy = true;
+      state.error = null;
+      renderClearDataPopover(popover, data);
+      const payload = {
+        token,
+        scope: state.scope,
+        cookies: state.cookies,
+        cache: state.cache,
+        storage: state.storage,
+      };
+      if (isSite && state.origin) payload.origin = state.origin;
+      intent('clear-site-data', payload);
+    };
   }
 }
 
@@ -2279,10 +2531,10 @@ function runPalette(index, newTree) {
   const query = $('palette-input').value;
   // Rows still listed for earlier words say nothing about these: Rust runs their own default.
   const row = palette.shown === query ? palette.rows[index] : null;
-  post({ t: 'run', q: query, item: row ? row.item : null, newTree, scope: palette.scope });
   const reading = row?.kind !== 'saved';
   closePalette(reading);
   if (reading) uncoverForPage();
+  post({ t: 'run', q: query, item: row ? row.item : null, newTree, scope: palette.scope });
 }
 
 $('palette-input').addEventListener('input', () => {
@@ -2314,11 +2566,65 @@ $('palette').querySelector('.scrim').addEventListener('mousedown', () => closePa
 // ---------- surfaces ----------
 
 const restingLayer = () => (S.palette || S.overlay || S.surface !== 'reading') ? 'palette' : 'none';
-const pageShows = () => S.surface === 'reading' && !S.overlay;
+const veiled = () => !!S.frame?.pageArea && S.surface === 'reading';
+const modalOpen = () => !!(S.keyboard?.editor || S.passwords.open || S.formReturn || S.palette || S.reader || S.overlay || S.switcher || S.popover);
+const pageShows = () => S.surface === 'reading' && !S.overlay && !veiled();
 const laterVisible = (id) => pageShows() && !!(sessionUi.pageElement(id)?.getClientRects().length || strip.pulseTarget(id)?.getClientRects().length);
+
+function renderVeil() {
+  const el = $('veil');
+  const wasVisible = !el.hidden;
+  const show = veiled();
+  if (!show) {
+    el.hidden = true;
+    delete el.dataset.key;
+    const hadFocus = S.veilFocus && (document.activeElement === el || document.activeElement === document.body);
+    S.veilFocus = false;
+    if (hadFocus && S.surface === 'reading' && !modalOpen()) {
+      post({ t: 'focus', target: 'page' });
+    }
+    return;
+  }
+  const area = S.frame.pageArea;
+  let key, mark, title, site;
+  if (area.visit) {
+    const v = visit(area.visit);
+    key = `v:${area.visit}:${v?.label ?? ''}:${v?.url ?? ''}`;
+    mark = v ? visitFav(v, 28) : icon('globe');
+    title = v?.label || 'Loading…';
+    site = v?.url ? hostOf(v.url) : '';
+  } else if (area.newTree) {
+    key = `n:${area.newTree.url}`;
+    mark = icon('globe');
+    title = area.newTree.title || area.newTree.url;
+    site = hostOf(area.newTree.url);
+  } else {
+    key = 'empty';
+    mark = icon('globe');
+    title = 'Loading…';
+    site = '';
+  }
+  if (el.dataset.key !== key) {
+    el.dataset.key = key;
+    const card = el.querySelector('.veil-card');
+    card.querySelector('.veil-mark').innerHTML = mark;
+    card.querySelector('.veil-title').textContent = title;
+    card.querySelector('.veil-site').textContent = site;
+    el.setAttribute('aria-label', site && site !== title ? `Loading ${title}, ${site}` : `Loading ${title}`);
+  }
+  el.hidden = false;
+  if (!wasVisible && !modalOpen()) {
+    if (document.activeElement && document.activeElement !== document.body) {
+      document.activeElement.blur();
+    }
+    post({ t: 'focus', target: 'chrome' });
+    S.veilFocus = true;
+  }
+}
 
 function setSurface(surface) {
   if (S.surface === surface) return;
+  const wasStart = S.surface === 'start';
   S.surface = surface;
   S.startForNewTree = false;
   post({ t: 'surface', start: surface === 'start' });
@@ -2330,9 +2636,13 @@ function setSurface(surface) {
     sessionUi.present(S.frame?.session, S.layout);
     renderTopControls();
     $('start').hidden = surface !== 'start';
+    renderVeil();
     setLayer(restingLayer());
     syncLayer();
   });
+  if (wasStart && surface === 'reading' && !veiled() && !modalOpen()) {
+    post({ t: 'focus', target: 'page' });
+  }
 }
 
 function setOverlay(kind) {
@@ -2394,9 +2704,16 @@ function uncover() {
 
 // The new tree page stays up until the next frame says whether the page asked for opens a
 // new tree: then the page stays until it commits, as a browser's new tab page does.
-function uncoverForPage() {
+function uncoverForPage(seq = null) {
+  if (seq !== null) S.navSeq = Math.max(S.navSeq, seq);
   if (S.surface !== 'start') { uncover(); return; }
-  S.leaveStart = true;
+  if (seq === null) {
+    S.navSeq += 1;
+    seq = S.navSeq;
+    post({ t: 'nav-seq', seq });
+  }
+  S.leaveStartSeq = seq;
+  tabPreview.close();
   closePasswords(false);
   closeReader(false);
   closePalette(false);
@@ -2652,8 +2969,8 @@ const START = {
     S.startPaint = null;
     renderStart();
   } },
-  tree: { open: (id) => treeAct(id, 'open'), menu: 'tree' },
-  suggestion: { open: (key) => { intent('open-suggestion', { key }); uncoverForPage(); } },
+  tree: { open: (id) => openTree(id), menu: 'tree' },
+  suggestion: { open: (key) => { uncoverForPage(); intent('open-suggestion', { key }); } },
   keep: { open: (key) => intent('keep-suggestion', { key }) },
   decline: { open: (key) => intent('decline-suggestion', { key }) },
 };
@@ -3182,7 +3499,8 @@ function renderPageScale() {
 let nextMoveRequest = 0;
 
 window.canopy = {
-  navigated() { uncover(); },
+  navigated() { uncoverForPage(); },
+  leaveForPage(seq) { uncoverForPage(seq); },
   pagePress() { tabPreview.close(); closePopover(false); },
   tabPreviewPointerLeftWindow() { tabPreview.leftWindow(); },
   tabPreviewPointerLeftChrome() { tabPreview.leave(); },
@@ -3268,7 +3586,31 @@ window.canopy = {
     }
   },
   present(frame) {
-    motion.frame({ tree: CanopyMotionPlan.treeChange(S.frame, frame, S.surface) }, () => {
+    const wasVeiled = !$('veil').hidden;
+    const nextSurface = (() => {
+      let surface = S.surface;
+      const prev = current();
+      const prevTree = S.frame?.tabs.find((tab) => tab.active)?.id;
+      const prevNewTree = S.frame?.newTree?.url ?? null;
+      if (frame.current !== prev) {
+        const sameTree = prevTree && prevTree === frame.tabs.find((tab) => tab.active)?.id;
+        if (surface !== 'reading' && !(surface === 'start' && sameTree)) surface = 'reading';
+      }
+      if (S.leaveStartSeq && (frame.navSeq ?? 0) >= S.leaveStartSeq && !frame.newTree && surface === 'start') {
+        surface = 'reading';
+      }
+      if (frame.newTree && frame.newTree.url !== prevNewTree && surface !== 'start') {
+        surface = 'start';
+      }
+      if (!frame.newTree && S.startForNewTree && surface === 'start' && frame.current) {
+        surface = 'reading';
+      }
+      if (!frame.tabs.length && surface === 'reading') surface = 'start';
+      return surface;
+    })();
+    const willBeVeiled = !!frame.pageArea && nextSurface === 'reading';
+    const treeMotion = willBeVeiled && !wasVeiled ? null : CanopyMotionPlan.treeChange(S.frame, frame, S.surface);
+    motion.frame({ tree: treeMotion }, () => {
       const previous = current();
       const previousTree = S.frame?.tabs.find((tab) => tab.active)?.id;
       const previousNewTree = S.frame?.newTree?.url ?? null;
@@ -3283,8 +3625,8 @@ window.canopy = {
         if (!sameTree) tabPreview.close();
         if (S.surface !== 'reading' && !(S.surface === 'start' && sameTree)) setSurface('reading');
       }
-      if (S.leaveStart) {
-        S.leaveStart = false;
+      if (S.leaveStartSeq && (frame.navSeq ?? 0) >= S.leaveStartSeq) {
+        S.leaveStartSeq = 0;
         if (!frame.newTree && S.surface === 'start') setSurface('reading');
       }
       // A new tree is shown from the moment it is asked for, on the new tree page. If the
@@ -3305,6 +3647,7 @@ window.canopy = {
       renderPageScale();
       renderStart();
       renderPlaceholder();
+      renderVeil();
       renderForest();
       sessionUi.present(frame.session, S.layout);
       renderTopControls();
@@ -3490,6 +3833,18 @@ window.canopy = {
     if (['errors', 'settings'].includes(S.popover?.kind)) refreshPopover();
     if (S.popover?.kind === 'errors' && value.unread) post({ t: 'errors', action: 'read' });
   },
+  siteDataResult(result) {
+    if (!S.clearData || !S.clearData.busy || S.clearData.token !== result?.token) return;
+    S.clearData.busy = false;
+    S.clearData.token = null;
+    if (result?.ok) {
+      S.clearData = null;
+      if (S.popover?.kind === 'clear-data') closePopover();
+    } else {
+      S.clearData.error = result?.message || 'Could not clear site data.';
+      if (S.popover?.kind === 'clear-data') renderClearDataPopover($('popover'), S.popover.data);
+    }
+  },
   queued({ id, from }) {
     queuedPulses.set(id, { from, at: performance.now() });
     flushQueuedPulses();
@@ -3605,6 +3960,12 @@ window.canopy = {
     syncLayer();
     if (open) $('form-return-cancel').focus();
   },
+  permissionPrompt(prompt) {
+    const previousId = S.permissionPrompt?.id ?? null;
+    S.permissionPrompt = prompt ?? null;
+    renderPermissionPrompt(prompt && prompt.id !== previousId);
+    syncLayer();
+  },
   escape(surface) {
     switch (surface) {
       case 'formReturn': answerFormReturn(false); break;
@@ -3617,9 +3978,11 @@ window.canopy = {
       case 'palette': closePalette(); break;
       case 'popover':
         if (S.popover?.kind === 'sync' && cancelSyncStep()) break;
+        if (S.popover?.kind === 'clear-data' && cancelClearDataStep()) break;
         closePopover();
         break;
       case 'overlay': closeOverlay(); break;
+      case 'permissionPrompt': answerPermission('deny', false); break;
       case 'tabPreview': tabPreview.close(true); break;
       case 'start':
         // Leaving a new tree that is still loading gives it up.
@@ -3701,8 +4064,10 @@ window.canopy = {
       loading: S.loading,
       buttons: refresh.buttons, start: S.frame?.start, deferred: [...refresh.pending.keys()],
       surface: S.surface, overlay: S.overlay, layer: S.layer, palette: !!S.palette,
+      veil: !$('veil').hidden, pageArea: S.frame?.pageArea ?? null,
       pageScale: S.pageScale,
       reader: !!S.reader, popover: S.popover?.kind ?? null, logins: loginNames(), save: S.save, locked: S.locked,
+      permissionPrompt: S.permissionPrompt, permissions: S.frame?.permissions ?? [],
       dark: document.documentElement.classList.contains('dark'),
       chromeMode: S.layout?.mode ?? S.frame?.chromeMode ?? 'left',
       motion: motion.busy(sampleMotion),
@@ -4230,6 +4595,11 @@ window.addEventListener('mousedown', (event) => {
 $('tab-row').addEventListener('click', (event) => {
   const pressed = crossPress;
   crossPress = null;
+  const mute = event.target.closest('[data-mute-tree]');
+  if (mute) {
+    intent('set-tree-mute', { id: mute.dataset.muteTree, muted: mute.dataset.muted !== 'true' });
+    return;
+  }
   const close = event.target.closest('[data-settle]');
   if (close) {
     if (close === pressed && event.detail <= 1) treeAct(close.dataset.settle, 'settle');
@@ -4237,8 +4607,7 @@ $('tab-row').addEventListener('click', (event) => {
   }
   const tab = event.target.closest('[data-id]');
   if (!tab) return;
-  uncover();
-  treeAct(tab.dataset.id, 'open');
+  openTree(tab.dataset.id);
 });
 $('tab-row').addEventListener('focusin', (event) => {
   for (const tab of $('tab-row').children) tab.tabIndex = tab === event.target ? 0 : -1;
@@ -4341,6 +4710,41 @@ new ResizeObserver(() => fitTabs()).observe($('tabs'));
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
 document.addEventListener('DOMContentLoaded', () => post({ t: 'ready' }));
+
+function permissionsSummary() {
+  const count = S.frame?.permissions?.length ?? 0;
+  return count === 0 ? '' : count === 1 ? '1 site' : `${count} sites`;
+}
+
+function renderPermissionPrompt(resetRemember = false) {
+  const banner = $('permission-prompt');
+  const prompt = S.permissionPrompt;
+  if (!prompt) {
+    banner.hidden = true;
+    return;
+  }
+  const canRemember = prompt.canRemember !== false;
+  banner.querySelector('.permission-prompt-icon').innerHTML = icon('shield');
+  $('permission-prompt-text').innerHTML = `<strong>${esc(prompt.site)}</strong> wants to ${esc(prompt.action)}`;
+  const rememberLabel = banner.querySelector('.permission-remember');
+  if (rememberLabel) rememberLabel.hidden = !canRemember;
+  if (!canRemember) $('permission-remember').checked = false;
+  else if (resetRemember) $('permission-remember').checked = true;
+  banner.hidden = false;
+}
+
+function answerPermission(decision, remember = $('permission-remember').checked) {
+  const prompt = S.permissionPrompt;
+  if (!prompt) return;
+  const shouldRemember = prompt.canRemember !== false && !!remember;
+  S.permissionPrompt = null;
+  renderPermissionPrompt();
+  syncLayer();
+  intent('answer-permission', { id: prompt.id, decision, remember: shouldRemember });
+}
+
+$('permission-allow').addEventListener('click', () => answerPermission('allow'));
+$('permission-block').addEventListener('click', () => answerPermission('deny'));
 
 function answerFormReturn(proceed, focusPage = true) {
   if (!S.formReturn) return;

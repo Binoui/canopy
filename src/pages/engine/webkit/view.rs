@@ -11,9 +11,9 @@ use gtk::prelude::*;
 use javascriptcore::ValueExt;
 use webkit2gtk::{
     BackForwardListExt, BackForwardListItem, BackForwardListItemExt, FindControllerExt,
-    FindOptions, InputMethodContextExt, SettingsExt, SnapshotOptions, SnapshotRegion,
-    UserContentInjectedFrames, UserContentManagerExt, UserScriptInjectionTime, WebViewExt,
-    WebViewSessionState,
+    FindOptions, InputMethodContextExt, PrintOperationExt, SettingsExt, SnapshotOptions,
+    SnapshotRegion, UserContentInjectedFrames, UserContentManagerExt, UserScriptInjectionTime,
+    WebInspectorExt, WebViewExt, WebViewSessionState,
 };
 
 use super::{
@@ -51,6 +51,8 @@ pub(crate) struct WebKitView {
     signals: RefCell<Vec<(glib::Object, glib::SignalHandlerId)>>,
     /// For a view a page opened, the opener's window when it opened it.
     parent: Option<glib::WeakRef<gtk::Window>>,
+    inspector_open: Rc<Cell<bool>>,
+    inspector_wired: Cell<bool>,
 }
 
 impl WebKitView {
@@ -76,6 +78,7 @@ impl WebKitView {
         settings.set_enable_webgl(config.media);
         settings.set_enable_webaudio(config.media);
         settings.set_enable_media(config.media_elements);
+        settings.set_enable_media_stream(config.media);
         settings.set_enable_back_forward_navigation_gestures(false);
         settings.set_enable_page_cache(config.page_cache);
         settings.set_user_agent(None);
@@ -96,6 +99,8 @@ impl WebKitView {
             observer: Rc::default(),
             signals: RefCell::default(),
             parent: None,
+            inspector_open: Rc::new(Cell::new(false)),
+            inspector_wired: Cell::new(false),
         }))
     }
 
@@ -131,7 +136,33 @@ impl WebKitView {
                 .toplevel()
                 .and_then(|widget| widget.downcast::<gtk::Window>().ok())
                 .map(|window| window.downgrade()),
+            inspector_open: Rc::new(Cell::new(false)),
+            inspector_wired: Cell::new(false),
         })
+    }
+
+    fn prepare_inspector(&self) -> Option<webkit2gtk::WebInspector> {
+        if let Some(settings) = WebViewExt::settings(&self.native) {
+            settings.set_enable_developer_extras(true);
+        }
+        let inspector = self.native.inspector()?;
+        if !self.inspector_wired.replace(true) {
+            let open = self.inspector_open.clone();
+            inspector.connect_attach(move |_| {
+                open.set(true);
+                false
+            });
+            let open = self.inspector_open.clone();
+            inspector.connect_open_window(move |_| {
+                open.set(true);
+                false
+            });
+            let open = self.inspector_open.clone();
+            inspector.connect_closed(move |_| {
+                open.set(false);
+            });
+        }
+        Some(inspector)
     }
 
     pub(super) fn native(&self) -> &webkit2gtk::WebView {
@@ -405,6 +436,30 @@ impl EngineView for WebKitView {
 
     fn set_muted(&self, muted: bool) {
         self.native.set_is_muted(muted);
+    }
+
+    fn show_inspector(&self) {
+        if let Some(inspector) = self.prepare_inspector() {
+            inspector.show();
+        }
+    }
+
+    fn toggle_inspector(&self) {
+        if let Some(inspector) = self.prepare_inspector() {
+            if self.inspector_open.get() || inspector.is_attached() {
+                inspector.close();
+            } else {
+                inspector.show();
+            }
+        }
+    }
+
+    fn print(&self) {
+        let parent = self
+            .native
+            .toplevel()
+            .and_then(|widget| widget.downcast::<gtk::Window>().ok());
+        webkit2gtk::PrintOperation::new(&self.native).run_dialog(parent.as_ref());
     }
 
     fn snapshot(

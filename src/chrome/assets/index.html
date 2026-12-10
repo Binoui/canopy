@@ -74,6 +74,9 @@
   <div id="column-rows" class="column-rows"></div>
 </aside>
 <div id="strip-preview" role="tooltip" hidden></div>
+<div id="veil" class="veil" tabindex="-1" role="status" aria-live="polite" hidden>
+  <div class="veil-card"><span class="veil-mark"></span><span class="veil-title"></span><span class="veil-site"></span></div>
+</div>
 <div id="start" class="surface dapple" hidden>
   <div id="start-column">
     <button id="start-search"> <i class="caret"></i><span>An address, a search, or anything on this page</span><kbd data-shortcut-chip="search"></kbd></button>
@@ -111,6 +114,22 @@
   <div class="tab-preview-rows"></div>
 </div>
 <div id="tab-preview-status" class="live-region" role="status" aria-atomic="true"></div>
+<div id="permission-prompt" role="dialog" aria-modal="false" aria-labelledby="permission-prompt-text" hidden>
+  <div class="permission-prompt-head">
+    <span class="permission-prompt-icon" aria-hidden="true"></span>
+    <span id="permission-prompt-text"></span>
+  </div>
+  <div class="permission-prompt-foot">
+    <label class="permission-remember">
+      <input id="permission-remember" type="checkbox" checked>
+      <span>Remember for this site</span>
+    </label>
+    <div class="permission-prompt-actions">
+      <button id="permission-block" class="action">Block</button>
+      <button id="permission-allow" class="action primary">Allow</button>
+    </div>
+  </div>
+</div>
 <div id="popover" tabindex="-1" role="dialog" aria-label="Actions" hidden></div>
 <div id="switcher" hidden>
   <div id="switcher-backdrop"></div>

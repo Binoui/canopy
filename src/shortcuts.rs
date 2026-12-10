@@ -33,6 +33,8 @@ pub(crate) enum Shortcut {
     PreviousTree,
     PageScale(PageScaleAction),
     Reload,
+    Print,
+    Inspect,
     RememberSelection,
     FillLogin,
     PastePlainText,
@@ -296,6 +298,8 @@ commands! {
     ResetSize, "page-size-reset", "Reset page size", Page, exact(Shortcut::PageScale(PageScaleAction::Reset); CONTROL+_0, CONTROL+KP_0, CONTROL_SHIFT+_0, CONTROL+agrave);
     FillLogin, "fill-login", "Fill saved login", Page, exact(Shortcut::FillLogin; CONTROL_SHIFT+l);
     PastePlain, "paste-plain-text", "Paste as plain text", Page, exact(Shortcut::PastePlainText; CONTROL_SHIFT+v);
+    Print, "print", "Print page", Page, exact(Shortcut::Print; CONTROL+p);
+    Inspect, "inspect", "Web Inspector", Page, exact(Shortcut::Inspect; NONE+F12, CONTROL_SHIFT+i);
 
     Help, "trees-help", "How trees work", Browser, exact(Shortcut::TreesHelp; NONE+F1);
     ToggleFocus, "toggle-focus", "Move between page and tree strip", Browser, exact(Shortcut::ToggleFocus; NONE+F6);
@@ -548,6 +552,8 @@ pub fn default_help_shortcuts() -> String {
             "Previous or next sibling",
         ),
         (label(Reload), "Reload the page"),
+        (label(Print), "Print the page"),
+        (label(Inspect), "Open Web Inspector"),
         (label(Bookmark), "Toggle the page bookmark"),
         (label(Remember), "Remember the selection"),
         (label(FillLogin), "Fill the saved login for the page"),
@@ -700,6 +706,9 @@ mod tests {
             (key::s, Modifiers::CONTROL, Shortcut::RememberSelection),
             (key::l, Modifiers::CONTROL_SHIFT, Shortcut::FillLogin),
             (key::v, Modifiers::CONTROL_SHIFT, Shortcut::PastePlainText),
+            (key::p, Modifiers::CONTROL, Shortcut::Print),
+            (key::F12, Modifiers::NONE, Shortcut::Inspect),
+            (key::i, Modifiers::CONTROL_SHIFT, Shortcut::Inspect),
             (key::q, Modifiers::CONTROL, Shortcut::Quit),
             (key::Left, Modifiers::ALT, Shortcut::Back),
             (key::Right, Modifiers::ALT, Shortcut::Forward),

@@ -64,6 +64,8 @@ Alt+←                  Back to the parent page
 Alt+→                  Forward to the last opened child
 Alt+↑/↓                Previous or next sibling
 Ctrl+R                 Reload the page
+Ctrl+P                 Print the page
+F12                    Open Web Inspector
 Ctrl+D                 Toggle the page bookmark
 Ctrl+S                 Remember the selection
 Ctrl+Shift+L           Fill the saved login for the page
