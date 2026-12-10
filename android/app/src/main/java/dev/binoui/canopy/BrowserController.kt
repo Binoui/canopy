@@ -158,6 +158,9 @@ internal class BrowserController(application: Application) {
         onSaved = { page, file -> sendGlobal(BrowserInput.Saved(page, file)) },
         onNotice = { noticesChannel.trySend(it) },
     )
+    private val browsingData = ClearBrowsingDataDispatcher(
+        AndroidBrowsingDataStore(application) { host?.clearCache() == true },
+    )
 
     val pictures = MapPictures(application, scope)
     val passwords = PasswordsController(application, scope, worker) { vault ->
@@ -525,6 +528,11 @@ internal class BrowserController(application: Application) {
             mailbox.send(Message.SubmitOmnibox(attachment, query))
         }
     }
+
+    fun clearBrowsingData(
+        selection: ClearBrowsingDataSelection,
+        onComplete: (String) -> Unit = { noticesChannel.trySend(it) },
+    ): Boolean = browsingData.clear(selection, onComplete)
 
     fun clearError() {
         currentError.value = null

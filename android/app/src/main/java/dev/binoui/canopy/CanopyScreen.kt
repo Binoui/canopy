@@ -141,6 +141,7 @@ private sealed interface ChromeSheet {
     data object Passwords : ChromeSheet
     data object PageMenu : ChromeSheet
     data object Settings : ChromeSheet
+    data object ClearBrowsingData : ChromeSheet
     data object Sync : ChromeSheet
     data class SavedText(val page: PageId, val capture: CaptureId?) : ChromeSheet
 }
@@ -1021,6 +1022,17 @@ internal fun CanopyScreen(
                         onSearchEngine = { engine -> browser.send(BrowserInput.SetSearchEngine(engine)) },
                         onSync = { sheet = ChromeSheet.Sync },
                         onPasswords = { sheet = ChromeSheet.Passwords },
+                        onClearBrowsingData = { sheet = ChromeSheet.ClearBrowsingData },
+                    )
+                    ChromeSheet.ClearBrowsingData -> ClearBrowsingDataSheet(
+                        dismiss = dismiss,
+                        onClear = { selection ->
+                            dismiss()
+                            browser.clearBrowsingData(selection) { notice ->
+                                snackbar.currentSnackbarData?.dismiss()
+                                scope.launch { snackbar.showSnackbar(notice) }
+                            }
+                        },
                     )
                     is ChromeSheet.SavedText -> {
                         val savedPanel = (panel as? PanelData.SavedText)?.takeIf {
