@@ -5,6 +5,7 @@ mod clipboard;
 mod column;
 mod logins;
 mod mail_popup;
+mod window_state;
 
 use std::{
     cell::{Cell, RefCell},
@@ -48,6 +49,8 @@ pub struct Ui {
     agent_writes: agent::Switch,
     mail_popup: mail_popup::Setting,
     column: RefCell<WindowColumn>,
+    window_state: RefCell<window_state::WindowStateTracker>,
+    window_save_timer: Cell<Option<glib::SourceId>>,
     layout: Cell<WindowLayout>,
     layout_stamp: Cell<LayoutStamp>,
     refresh_scheduled: Cell<bool>,
@@ -99,7 +102,12 @@ impl Ui {
         window.set_title("Canopy");
         // Found in the icon theme once installed; Wayland takes the icon from the desktop entry.
         window.set_icon_name(Some("canopy"));
-        window.set_default_size(1240, 800);
+        let window_state = window_state::WindowStateTracker::load(data_dir);
+        let initial_geometry = window_state.geometry();
+        window.set_default_size(initial_geometry.width, initial_geometry.height);
+        if initial_geometry.maximized {
+            window.maximize();
+        }
         window.set_widget_name("canopy");
         // wry sizes its views with size requests; inside this wrapper they cannot pin the
         // window's minimum size, so a tiling compositor can still shrink it.
@@ -194,6 +202,8 @@ impl Ui {
                 pages,
                 chrome,
                 column: RefCell::new(column),
+                window_state: RefCell::new(window_state),
+                window_save_timer: Cell::new(None),
                 layout: Cell::new(layout),
                 layout_stamp: Cell::default(),
                 refresh_scheduled: Cell::new(false),
@@ -223,6 +233,8 @@ impl Ui {
                 mail.stop();
             }
             if let Some(ui) = weak_destroy.upgrade() {
+                ui.cancel_window_state_timer();
+                let _ = ui.window_state.borrow_mut().save_if_changed();
                 ui.clipboard.clear_if_owned();
                 ui.deleted_login.borrow_mut().take();
             }
@@ -231,7 +243,40 @@ impl Ui {
         ui.window.connect_delete_event(move |_, _| {
             if let Some(ui) = weak.upgrade() {
                 ui.pages.clear_pending_permissions();
+                ui.commit_window_state();
                 ui.pages.answer_form_return(false);
+            }
+            glib::Propagation::Proceed
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.window.connect_configure_event(move |_, _| {
+            if let Some(ui) = weak.upgrade() {
+                ui.schedule_window_state_save();
+            }
+            false
+        });
+        let weak = Rc::downgrade(&ui);
+        ui.window.connect_window_state_event(move |_, event| {
+            if let Some(ui) = weak.upgrade() {
+                let state = event.new_window_state();
+                let changed_maximized = event.changed_mask().contains(gdk::WindowState::MAXIMIZED);
+                let is_maximized = state.contains(gdk::WindowState::MAXIMIZED);
+                let is_abnormal = state.intersects(
+                    gdk::WindowState::MAXIMIZED
+                        | gdk::WindowState::FULLSCREEN
+                        | gdk::WindowState::TILED
+                        | gdk::WindowState::TOP_TILED
+                        | gdk::WindowState::BOTTOM_TILED
+                        | gdk::WindowState::LEFT_TILED
+                        | gdk::WindowState::RIGHT_TILED
+                        | gdk::WindowState::ICONIFIED,
+                );
+                ui.window_state.borrow_mut().on_window_state(
+                    changed_maximized,
+                    is_maximized,
+                    is_abnormal,
+                );
+                ui.schedule_window_state_save();
             }
             glib::Propagation::Proceed
         });
@@ -436,6 +481,34 @@ impl Ui {
         Ok(ui)
     }
 
+    fn cancel_window_state_timer(&self) {
+        if let Some(source) = self.window_save_timer.take() {
+            source.remove();
+        }
+    }
+
+    fn schedule_window_state_save(&self) {
+        self.cancel_window_state_timer();
+        let weak = self.me.clone();
+        let source =
+            glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.window_save_timer.set(None);
+                    ui.commit_window_state();
+                }
+            });
+        self.window_save_timer.set(Some(source));
+    }
+
+    fn commit_window_state(&self) {
+        self.cancel_window_state_timer();
+        if !self.window.is_maximized() {
+            let (width, height) = self.window.size();
+            self.window_state.borrow_mut().record_size(width, height);
+        }
+        let _ = self.window_state.borrow_mut().save_if_changed();
+    }
+
     fn apply_window_layout(&self, size: Size) {
         let (layout, rail_session) = {
             let mut column = self.column.borrow_mut();
@@ -614,6 +687,8 @@ impl Ui {
                 loaded: self.pages.loaded_visits(),
                 live: self.pages.hidden_visits(),
                 playing: self.pages.playing_visits(),
+                muted: self.pages.muted_visits(),
+                muted_trees: self.pages.muted_trees(),
                 forest,
                 capture_enabled: browser.capture_enabled()?,
                 agent_writes: self.agent_writes.on(),
@@ -986,6 +1061,16 @@ impl Ui {
                 self.chrome.uncover();
                 self.report(self.pages.reload());
             }
+            Shortcut::Print => {
+                if !self.chrome.start_open() && !self.chrome.forest_open() {
+                    self.pages.print();
+                }
+            }
+            Shortcut::Inspect => {
+                if !self.chrome.start_open() && !self.chrome.forest_open() {
+                    self.pages.toggle_inspector();
+                }
+            }
             Shortcut::RememberSelection => self.report(self.pages.remember_selection()),
             Shortcut::FillLogin => self.chrome.fill_login(),
             Shortcut::PastePlainText => self.pages.paste_plain_text(),
@@ -1181,6 +1266,20 @@ impl ChromeHost for Ui {
                 self.pages.find(FindTarget::Selected, FindAction::Open);
                 Ok(())
             }
+            ChromeIntent::Inspect => {
+                if !self.chrome.start_open() && !self.chrome.forest_open() {
+                    self.pages.show_inspector();
+                }
+                Ok(())
+            }
+            ChromeIntent::Print => {
+                if !self.chrome.start_open() && !self.chrome.forest_open() {
+                    self.pages.print();
+                }
+                Ok(())
+            }
+            ChromeIntent::SetPageMuted { visit, muted } => self.pages.set_page_muted(visit, muted),
+            ChromeIntent::SetTreeMuted { tree, muted } => self.pages.set_tree_muted(tree, muted),
             ChromeIntent::Quit => {
                 self.window.close();
                 Ok(())

@@ -88,6 +88,15 @@ pub(crate) fn frame(
                 }
                 super::tabs::RestLine::Site(line) => (line, "site", String::new()),
             };
+            let tab_playing = frame
+                .playing
+                .iter()
+                .any(|id| forest.tree_of(*id) == Some(tree.id));
+            let tab_muted = frame.muted_trees.contains(&tree.id)
+                || frame
+                    .muted
+                    .iter()
+                    .any(|id| forest.tree_of(*id) == Some(tree.id));
             json!({
                 "id": tree.id.root().to_string(),
                 "icon": rest.icon.to_string(),
@@ -98,11 +107,12 @@ pub(crate) fn frame(
                 "name": format!("{}{on_page}, {}{}{}{}", tree.title, plural(tree.page_count, "page"), if tree.dot_count > 0 { format!(", {} waiting", tree.dot_count) } else { String::new() }, if tree.place.pinned() { ", pinned" } else { "" }, if frame.live.contains(&tree.last_visit) { ", still open" } else { "" }),
                 "pages": tree.page_count,
                 "live": frame.live.contains(&tree.last_visit),
-                "playing": frame.playing.iter().any(|id| forest.tree_of(*id) == Some(tree.id)),
+                "playing": tab_playing,
+                "muted": tab_muted,
                 "pending": tree.dot_count,
                 "active": Some(tree.id) == active,
                 "pinned": tree.place.pinned(),
-                "menu": super::tree_card::menu(tree),
+                "menu": super::tree_card::tab_menu(tree, tab_muted && !tab_playing),
             })
         })
         .collect();
@@ -148,7 +158,14 @@ pub(crate) fn frame(
         if let Some(visit) = forest.visit(id) {
             visits.insert(
                 id.to_string(),
-                visit_value(forest, visit, &frame.loaded, &frame.live, &frame.playing),
+                visit_value(
+                    forest,
+                    visit,
+                    &frame.loaded,
+                    &frame.live,
+                    &frame.playing,
+                    visit_muted(frame, id),
+                ),
             );
         }
     }
@@ -362,6 +379,7 @@ fn page_face_with_dot(frame: &ChromeFrame, visit: &Visit, dot: Option<Dot>) -> V
         "state": state,
         "loaded": loaded,
         "playing": frame.playing.contains(&page),
+        "muted": visit_muted(frame, page),
     })
 }
 
@@ -487,12 +505,21 @@ fn size_text(bytes: u64) -> String {
     }
 }
 
+pub(super) fn visit_muted(frame: &ChromeFrame, visit: VisitId) -> bool {
+    frame.muted.contains(&visit)
+        || frame
+            .forest
+            .tree_of(visit)
+            .is_some_and(|tree| frame.muted_trees.contains(&tree))
+}
+
 pub(super) fn visit_value(
     forest: &ForestProjection,
     visit: &Visit,
     loaded: &HashSet<VisitId>,
     live: &HashSet<VisitId>,
     playing: &HashSet<VisitId>,
+    muted: bool,
 ) -> Value {
     let wait = if forest.is_settled(visit.id) {
         None
@@ -523,6 +550,8 @@ pub(super) fn visit_value(
         },
         if playing.contains(&visit.id) {
             ", playing sound"
+        } else if muted {
+            ", muted"
         } else {
             ""
         }
@@ -551,6 +580,7 @@ pub(super) fn visit_value(
         "loaded": dot_loaded,
         "live": live.contains(&visit.id),
         "playing": playing.contains(&visit.id),
+        "muted": muted,
         "when": match wait { Some(WaitState::NotLoaded) => String::new(), Some(WaitState::Loaded) => "loaded".into(), None => ago(visit.opened_at.unwrap_or(visit.created_at)) },
         "source": source,
     })
@@ -804,6 +834,8 @@ mod tests {
             loaded: Default::default(),
             live: Default::default(),
             playing: Default::default(),
+            muted: Default::default(),
+            muted_trees: Default::default(),
             capture_enabled: true,
             agent_writes: false,
             blocking: Default::default(),
@@ -1037,6 +1069,8 @@ mod tests {
             loaded: Default::default(),
             live: Default::default(),
             playing: Default::default(),
+            muted: Default::default(),
+            muted_trees: Default::default(),
             capture_enabled: true,
             agent_writes: false,
             blocking: Default::default(),
@@ -1095,6 +1129,8 @@ mod tests {
             loaded: HashSet::new(),
             live: HashSet::new(),
             playing: Default::default(),
+            muted: Default::default(),
+            muted_trees: Default::default(),
             capture_enabled: true,
             agent_writes: false,
             blocking: Default::default(),
@@ -1351,6 +1387,8 @@ mod tests {
             loaded: HashSet::new(),
             live: HashSet::new(),
             playing: Default::default(),
+            muted: Default::default(),
+            muted_trees: Default::default(),
             forest,
             capture_enabled: true,
             agent_writes: false,
@@ -1392,6 +1430,8 @@ mod tests {
             loaded: HashSet::new(),
             live: HashSet::new(),
             playing: Default::default(),
+            muted: Default::default(),
+            muted_trees: Default::default(),
             forest,
             capture_enabled: true,
             agent_writes: false,
@@ -1480,6 +1520,8 @@ mod tests {
             loaded: HashSet::new(),
             live: HashSet::new(),
             playing: Default::default(),
+            muted: Default::default(),
+            muted_trees: Default::default(),
             forest,
             capture_enabled: true,
             agent_writes: false,
@@ -1592,6 +1634,8 @@ mod tests {
             loaded: ids.iter().copied().collect(),
             live: HashSet::new(),
             playing: Default::default(),
+            muted: Default::default(),
+            muted_trees: Default::default(),
             capture_enabled: true,
             agent_writes: false,
             blocking: Default::default(),

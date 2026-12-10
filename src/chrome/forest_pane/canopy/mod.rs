@@ -442,6 +442,7 @@ impl State {
                                 &frame.loaded,
                                 &frame.live,
                                 &frame.playing,
+                                view::visit_muted(frame, *id),
                             ),
                         );
                     }

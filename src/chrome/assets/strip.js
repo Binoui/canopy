@@ -29,14 +29,15 @@ const CanopyStrip = {
       const selected = role === 'current';
       const later = role === 'later';
       const state = page.state === 'kept' ? ', kept for later' : page.state === 'queued' ? ', waiting' : '';
-      const audio = page.playing ? ', playing sound' : '';
+      const isMuted = !page.playing && !!page.muted;
+      const audio = page.playing ? ', playing sound' : isMuted ? ', muted' : '';
       const direction = role === 'previous' ? 'Back: ' : role === 'next' ? 'Forward: ' : '';
       const spoken = `${direction}${title}${state}${audio}`;
       const chevron = '<span class="strip-chevron" aria-hidden="true">' + icon('chevron') + '</span>';
-      const content = (role === 'previous' ? chevron : '') + pageIcon(page)
+      const content = (role === 'previous' ? chevron : '') + pageIcon(page, id)
         + (selected ? `<span class="strip-current-text">${named(label)}<span class="strip-site">${esc(page.site)}</span></span>` : hasName ? named(label ?? page.shortName) : '')
         + (role === 'next' ? chevron : '');
-      return `<div data-key="${key}" class="strip-tab strip-${role}${hasName ? '' : ' icon-only'}${page.playing ? ' playing' : ''}" data-page="${id}" data-role="${role}" data-drop-page="${id}">
+      return `<div data-key="${key}" class="strip-tab strip-${role}${hasName ? '' : ' icon-only'}${page.playing ? ' playing' : ''}${isMuted ? ' muted' : ''}" data-page="${id}" data-role="${role}" data-drop-page="${id}">
         <button data-key="page" class="strip-page${pulsing ? ' waiting-pulse' : ''}" data-strip-tab data-id="${id}" data-page-menu="${id}" aria-label="${esc(spoken)}"${selected ? ' aria-current="page"' : ' tabindex="-1"'}${later ? ' draggable="true" data-drag-source="' + id + '"' : ''}>${content}</button>
         ${selected ? `<button data-key="keep" class="strip-keep" data-strip-action="set-kept" aria-pressed="${page.state === 'kept'}"${frame.steps.canKeep ? '' : ' disabled'}>Later</button>
           <button data-key="memory" id="memory-dot" aria-haspopup="menu" aria-expanded="false" aria-label="Saved text">${icon('file')}</button>` : ''}
@@ -146,6 +147,11 @@ const CanopyStrip = {
 
     track.addEventListener('click', (event) => {
       dismissPreview();
+      const mute = event.target.closest('[data-mute-page]');
+      if (mute) {
+        intent('set-page-mute', { id: mute.dataset.mutePage, muted: mute.dataset.muted !== 'true' });
+        return;
+      }
       const button = event.target.closest('button');
       const action = button?.dataset.stripAction;
       const tab = button?.closest('.strip-tab');

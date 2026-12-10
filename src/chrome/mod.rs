@@ -89,6 +89,10 @@ pub struct ChromeFrame {
     pub live: std::collections::HashSet<VisitId>,
     /// Pages the owner can hear now. The chrome keeps each one in reach and marks it.
     pub playing: std::collections::HashSet<VisitId>,
+    /// Pages muted by the owner.
+    pub muted: std::collections::HashSet<VisitId>,
+    /// Open tabs muted at the tree level by the owner.
+    pub muted_trees: std::collections::HashSet<TreeId>,
     pub capture_enabled: bool,
     /// Settings → Let agents change trees.
     pub agent_writes: bool,
@@ -210,6 +214,20 @@ pub enum ChromeIntent {
     Shortcuts(crate::shortcuts::EditorIntent),
     /// Open find on the page on screen.
     OpenFind,
+    /// Open the web inspector for the page on screen.
+    Inspect,
+    /// Open the print dialog for the page on screen.
+    Print,
+    /// Mute or unmute a page.
+    SetPageMuted {
+        visit: VisitId,
+        muted: bool,
+    },
+    /// Mute or unmute every page in an open tab.
+    SetTreeMuted {
+        tree: TreeId,
+        muted: bool,
+    },
     Quit,
     CancelContinuation,
     Restore(VisitId),
@@ -2026,6 +2044,16 @@ impl Inner {
             "trees-help" => ChromeIntent::ShowTreesHelp(message["show"].as_bool()?),
             "shortcuts" => ChromeIntent::Shortcuts(crate::shortcuts::EditorIntent::parse(message)?),
             "find-open" => ChromeIntent::OpenFind,
+            "inspect" => ChromeIntent::Inspect,
+            "print" => ChromeIntent::Print,
+            "set-page-mute" => ChromeIntent::SetPageMuted {
+                visit: id("id")?,
+                muted: message["muted"].as_bool()?,
+            },
+            "set-tree-mute" => ChromeIntent::SetTreeMuted {
+                tree: TreeId(id("id")?),
+                muted: message["muted"].as_bool()?,
+            },
             "quit" => ChromeIntent::Quit,
             "blocking" => ChromeIntent::SetBlocking(message["on"].as_bool()?),
             "block-site" if !self.start.get() => {

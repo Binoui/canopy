@@ -17,6 +17,8 @@ pub(super) enum Act {
     Pin,
     Unpin,
     Save,
+    Mute,
+    Unmute,
     Rename,
     Settle,
     Open,
@@ -28,6 +30,8 @@ impl Act {
             "pin" => Self::Pin,
             "unpin" => Self::Unpin,
             "save" => Self::Save,
+            "mute" => Self::Mute,
+            "unmute" => Self::Unmute,
             "rename" => Self::Rename,
             "settle" => Self::Settle,
             "open" => Self::Open,
@@ -40,6 +44,8 @@ impl Act {
             Self::Pin => "pin",
             Self::Unpin => "unpin",
             Self::Save => "save",
+            Self::Mute => "mute",
+            Self::Unmute => "unmute",
             Self::Rename => "rename",
             Self::Settle => "settle",
             Self::Open => "open",
@@ -51,6 +57,8 @@ impl Act {
             (Self::Pin, _) => "Pin tab",
             (Self::Unpin, _) => "Unpin tab",
             (Self::Save, _) => "Save for later",
+            (Self::Mute, _) => "Mute tab",
+            (Self::Unmute, _) => "Unmute tab",
             (Self::Rename, _) => "Rename",
             (Self::Settle, _) => "Settle tree",
             (Self::Open, Place::History { .. }) => "Reopen",
@@ -76,11 +84,31 @@ pub(super) fn acts(place: Place) -> &'static [Act] {
 pub(super) fn menu(tree: &TreeSummary) -> Value {
     buttons(tree, acts(tree.place))
 }
+pub(super) fn tab_menu(tree: &TreeSummary, muted: bool) -> Value {
+    let mute = if muted { Act::Unmute } else { Act::Mute };
+    let items: [Act; 6] = [
+        if tree.place.pinned() {
+            Act::Unpin
+        } else {
+            Act::Pin
+        },
+        Act::Save,
+        Act::Rename,
+        mute,
+        Act::Settle,
+        Act::Delete,
+    ];
+    json!(items
+        .into_iter()
+        .map(|a| json!({"act":a.name(),"label":a.label(tree.place),"name":tree.title,"go":false}))
+        .collect::<Vec<_>>())
+}
 pub(super) fn buttons(tree: &TreeSummary, keep: &[Act]) -> Value {
     json!(acts(tree.place).iter().filter(|a|keep.contains(a)).map(|a|json!({"act":a.name(),"label":a.label(tree.place),"name":tree.title,"go":*a==Act::Open})).collect::<Vec<_>>())
 }
 pub(super) fn intent(tree: &TreeSummary, act: Act) -> Option<ChromeIntent> {
-    if !matches!(act, Act::Open) && !acts(tree.place).contains(&act) {
+    let tab_mute = tree.place.is_tab() && matches!(act, Act::Mute | Act::Unmute);
+    if !tab_mute && !matches!(act, Act::Open) && !acts(tree.place).contains(&act) {
         return None;
     }
     Some(match act {
@@ -95,6 +123,14 @@ pub(super) fn intent(tree: &TreeSummary, act: Act) -> Option<ChromeIntent> {
         Act::Save => ChromeIntent::PlaceTree {
             tree: tree.id,
             to: Move::Shelf(Slot::First),
+        },
+        Act::Mute => ChromeIntent::SetTreeMuted {
+            tree: tree.id,
+            muted: true,
+        },
+        Act::Unmute => ChromeIntent::SetTreeMuted {
+            tree: tree.id,
+            muted: false,
         },
         Act::Settle => ChromeIntent::PlaceTree {
             tree: tree.id,
@@ -252,6 +288,41 @@ mod tests {
                     ChromeIntent::DeleteBranch(tree.id.root())
                 })
             );
+            if place.is_tab() {
+                let unmuted = tab_menu(&tree, false);
+                let labels: Vec<_> = unmuted
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| row["label"].as_str().unwrap())
+                    .collect();
+                assert!(labels.contains(&"Mute tab"));
+                let muted = tab_menu(&tree, true);
+                let muted_labels: Vec<_> = muted
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| row["label"].as_str().unwrap())
+                    .collect();
+                assert!(muted_labels.contains(&"Unmute tab"));
+                assert_eq!(
+                    intent(&tree, Act::Mute),
+                    Some(ChromeIntent::SetTreeMuted {
+                        tree: tree.id,
+                        muted: true,
+                    })
+                );
+                assert_eq!(
+                    intent(&tree, Act::Unmute),
+                    Some(ChromeIntent::SetTreeMuted {
+                        tree: tree.id,
+                        muted: false,
+                    })
+                );
+            } else {
+                assert_eq!(intent(&tree, Act::Mute), None);
+                assert_eq!(intent(&tree, Act::Unmute), None);
+            }
         }
     }
 }
