@@ -511,7 +511,11 @@ function renderTopControls() {
   const colToggleChanged = colToggle.hidden === showColToggle;
   colToggle.hidden = !showColToggle;
   if (showColToggle) {
-    colToggle.setAttribute('aria-expanded', String(col.placement === 'hiddenOverlay'));
+    const openOverlay = col.placement === 'hiddenOverlay';
+    const label = openOverlay ? 'Hide sidebar' : 'Show sidebar';
+    colToggle.setAttribute('aria-expanded', String(openOverlay));
+    colToggle.setAttribute('aria-label', label);
+    setTooltip(colToggle, label);
   }
 
   const steps = S.strip?.steps;
@@ -1565,7 +1569,16 @@ function renderPopover() {
     const theme = S.frame?.theme ?? 'dark';
     const chromeMode = S.layout?.mode ?? S.frame?.chromeMode ?? 'left';
     const searchEngine = S.frame?.searchEngine;
-    const rest = S.layout?.column.rest ?? 'open';
+    const col = S.layout?.column ?? {};
+    const rest = col.rest ?? 'open';
+    const inTop = chromeMode === 'top';
+    const forcedRail = !inTop && !!col.widthForcedRail;
+    const minPx = col.openMinWidth ?? 900;
+    const sidebarDetail = inTop
+      ? 'Left layout only'
+      : forcedRail
+        ? `Rail below ${minPx} px`
+        : '';
     const page = current();
     const blocking = S.frame?.blocking;
     const agentWrites = S.frame?.agentWrites;
@@ -1610,11 +1623,14 @@ function renderPopover() {
       + '<div class="menu-row menu-choice" data-key="chrome-mode"><span class="grow">Layout</span><div class="segmented" id="chrome-layout-mode">'
       + [['left', 'Left'], ['top', 'Top']].map(([mode, label]) => `<button data-chrome-mode="${mode}" aria-pressed="${mode === chromeMode}">${label}</button>`).join('')
       + '</div></div>'
-      + (chromeMode === 'left'
-        ? '<div class="menu-row menu-choice" data-key="column"><span class="grow">Sidebar</span><div class="segmented" id="column-mode">'
-          + ['Hidden', 'Rail', 'Open'].map((name) => `<button data-column-rest="${name.toLowerCase()}" aria-pressed="${name.toLowerCase() === rest}">${name}</button>`).join('')
-          + '</div></div>'
-        : '')
+      + `<div class="menu-row menu-choice${inTop ? ' is-disabled' : ''}" data-key="column"${inTop ? ' aria-disabled="true"' : ''}>`
+      + `<span class="grow">Sidebar${sidebarDetail ? `<span class="menu-detail" id="column-detail">${esc(sidebarDetail)}</span>` : ''}</span>`
+      + `<div class="segmented" id="column-mode"${sidebarDetail ? ' aria-describedby="column-detail"' : ''}>`
+      + ['Hidden', 'Rail', 'Open'].map((name) => {
+        const value = name.toLowerCase();
+        return `<button data-column-rest="${value}" aria-pressed="${value === rest}"${inTop ? ' disabled' : ''}>${name}</button>`;
+      }).join('')
+      + '</div></div>'
       + '<div class="menu-separator" data-key="capture-separator"></div>'
       + '<button class="menu-row" role="menuitem" id="menu-shortcuts" data-key="shortcuts" aria-haspopup="dialog"><span class="grow">Keyboard shortcuts</span></button>'
       + `<button class="menu-row" role="menuitem" id="menu-search-engine" data-key="search-engine" aria-haspopup="dialog"><span class="grow">Search engine</span><span class="menu-detail">${esc(searchEngine?.label ?? 'DuckDuckGo')}</span></button>`
@@ -1682,7 +1698,9 @@ function renderPopover() {
     });
     act('menu-clear-data', () => openClearDataPopover({ scope: 'all' }));
     for (const button of popover.querySelectorAll('[data-column-rest]')) {
-      button.onclick = () => intent('set-column-rest', { rest: button.dataset.columnRest });
+      button.onclick = () => {
+        if (!button.disabled) intent('set-column-rest', { rest: button.dataset.columnRest });
+      };
     }
     popover.querySelectorAll('[data-mode]').forEach((button) => button.onclick = () => {
       S.frame.theme = button.dataset.mode;
@@ -3672,8 +3690,13 @@ window.canopy = {
           cancelRailDwell?.();
           cancelRailDwell = null;
         }
-        const restChanged = S.layout?.column.rest !== layout.column.rest;
+        const prevCol = S.layout?.column;
+        const nextCol = layout.column;
         const modeChanged = S.layout?.mode !== layout.mode;
+        const settingsChanged = modeChanged
+          || prevCol?.rest !== nextCol?.rest
+          || prevCol?.restShown !== nextCol?.restShown
+          || prevCol?.widthForcedRail !== nextCol?.widthForcedRail;
         S.layout = layout;
         S.windowHeight = layout.window[3];
         const root = document.documentElement;
@@ -3692,7 +3715,7 @@ window.canopy = {
         safeRender('session', () => sessionUi.present(S.frame?.session, layout));
         safeRender('top-controls', renderTopControls);
         if (modeChanged && S.popover?.kind === 'session-overflow') safeRender('popover-close', () => closePopover(false));
-        if ((restChanged || modeChanged) && S.popover?.kind === 'settings') safeRender('popover', refreshPopover);
+        if (settingsChanged && S.popover?.kind === 'settings') safeRender('popover', refreshPopover);
         if (layout.mode === 'top') safeRender('tabs-fit', fitTabs);
         safeRender('tab-preview', () => tabPreview.position());
       } finally {

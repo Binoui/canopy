@@ -486,6 +486,138 @@ fn main() -> Result<()> {
     })?;
     println!("PASS Root page renders at indent 0.");
 
+    chrome(&ui, "intent('set-column-rest', {rest: 'hidden'})")?;
+    wait(
+        "Left Hidden mode shows #column-toggle with Show sidebar label",
+        || {
+            chrome(
+            &ui,
+            "(() => { const btn = document.getElementById('column-toggle'); return !!btn && !btn.hidden && btn.getAttribute('aria-expanded') === 'false' && btn.getAttribute('aria-label') === 'Show sidebar'; })()",
+        )
+        .is_ok_and(|v| v == true)
+        },
+    )?;
+    click_chrome(&ui, "#column-toggle")?;
+    wait(
+        "HiddenOverlay opens below toolbar and flips #column-toggle label",
+        || {
+            chrome(
+            &ui,
+            "(() => { const sb = document.getElementById('session-sidebar'); const btn = document.getElementById('column-toggle'); return !sb.hidden && sb.dataset.placement === 'hiddenOverlay' && btn.getAttribute('aria-expanded') === 'true' && btn.getAttribute('aria-label') === 'Hide sidebar'; })()",
+        )
+        .is_ok_and(|v| v == true)
+        },
+    )?;
+    assert_eq!(
+        chrome(
+            &ui,
+            "(() => { const sb = document.getElementById('session-sidebar'); const sbRect = sb.getBoundingClientRect(); const pillRect = document.getElementById('search-pill').getBoundingClientRect(); const intersects = sbRect.left < pillRect.right && pillRect.left < sbRect.right && sbRect.top < pillRect.bottom && pillRect.top < sbRect.bottom; const hitOk = ['#column-toggle', '#nav-back', '#nav-forward', '#search-pill'].every((sel) => { const el = document.querySelector(sel); const r = el.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!hit && (hit === el || el.contains(hit)) && !sb.contains(hit); }); return !intersects && hitOk; })()"
+        )?,
+        json!(true),
+        "HiddenOverlay must sit below #tabs so #column-toggle, #nav-back, #nav-forward, and #search-pill stay unobstructed"
+    );
+    println!(
+        "PASS HiddenOverlay sits below the toolbar and keeps all toolbar controls unobstructed."
+    );
+
+    chrome(&ui, "intent('set-column-rest', {rest: 'rail'})")?;
+    wait("Left Rail mode active", || {
+        chrome(
+            &ui,
+            "document.getElementById('session-sidebar')?.dataset.placement === 'rail'",
+        )
+        .is_ok_and(|v| v == true)
+    })?;
+    chrome(
+        &ui,
+        "intent('rail-presence', {inside: true, session: S.layout.column.session})",
+    )?;
+    wait("RailOverlay opens below toolbar", || {
+        chrome(
+            &ui,
+            "document.getElementById('session-sidebar')?.dataset.placement === 'railOverlay'",
+        )
+        .is_ok_and(|v| v == true)
+    })?;
+    assert_eq!(
+        chrome(
+            &ui,
+            "(() => { const sb = document.getElementById('session-sidebar'); const sbRect = sb.getBoundingClientRect(); const pillRect = document.getElementById('search-pill').getBoundingClientRect(); const intersects = sbRect.left < pillRect.right && pillRect.left < sbRect.right && sbRect.top < pillRect.bottom && pillRect.top < sbRect.bottom; const hitOk = ['#nav-back', '#nav-forward', '#search-pill'].every((sel) => { const el = document.querySelector(sel); const r = el.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!hit && (hit === el || el.contains(hit)) && !sb.contains(hit); }); return !intersects && hitOk; })()"
+        )?,
+        json!(true),
+        "RailOverlay must sit below #tabs so #nav-back, #nav-forward, and #search-pill stay unobstructed"
+    );
+    println!(
+        "PASS RailOverlay sits below the toolbar and keeps all toolbar controls unobstructed."
+    );
+
+    chrome(&ui, "intent('set-chrome-mode', {mode: 'top'})")?;
+    wait("Top mode active with saved rail rest", || {
+        chrome(
+            &ui,
+            "document.documentElement.dataset.chromeMode === 'top' && S.layout?.column?.rest === 'rail'",
+        )
+        .is_ok_and(|v| v == true)
+    })?;
+    click_chrome(&ui, "#settings-button")?;
+    wait("Settings popover open in Top mode", || {
+        visible(&ui, "#popover [data-key='column']")
+    })?;
+    assert_eq!(
+        chrome(
+            &ui,
+            "(() => { const row = document.querySelector('#popover [data-key=\"column\"]'); const detail = document.getElementById('column-detail')?.textContent ?? ''; const btns = [...row.querySelectorAll('[data-column-rest]')]; const allDisabled = btns.length === 3 && btns.every((b) => b.disabled); const railPressed = row.querySelector('[data-column-rest=\"rail\"]')?.getAttribute('aria-pressed') === 'true'; return row.getAttribute('aria-disabled') === 'true' && detail === 'Left layout only' && allDisabled && railPressed; })()"
+        )?,
+        json!(true),
+        "Settings in Top mode must keep Sidebar row visible, disable buttons, show Left layout only, and preserve saved rest"
+    );
+    key("Escape")?;
+    wait("Settings popover closed after Top check", || {
+        !visible(&ui, "#popover")
+    })?;
+    println!("PASS Settings in Top mode disables Sidebar row with Left layout only while preserving saved rest.");
+
+    chrome(&ui, "intent('set-chrome-mode', {mode: 'left'})")?;
+    chrome(&ui, "intent('set-column-rest', {rest: 'open'})")?;
+    ui.window.resize(820, 700);
+    wait(
+        "Narrow Left mode with Open saved falls back to rail",
+        || {
+            chrome(
+            &ui,
+            "(() => { const sb = document.getElementById('session-sidebar'); return document.documentElement.dataset.chromeMode === 'left' && window.innerWidth < 900 && sb?.dataset.placement === 'rail' && S.layout?.column?.rest === 'open' && S.layout?.column?.widthForcedRail === true; })()",
+        )
+        .is_ok_and(|v| v == true)
+        },
+    )?;
+    assert!(
+        chrome(
+            &ui,
+            "document.getElementById('session-rail-toggle')?.title ?? ''"
+        )?
+        .as_str()
+        .unwrap_or("")
+        .contains("rail below 900 px"),
+        "Rail toggle button must disclose the 900 px rail threshold when width-forced"
+    );
+    click_chrome(&ui, "#settings-button")?;
+    wait("Settings popover open in narrow Left mode", || {
+        visible(&ui, "#popover #column-detail")
+    })?;
+    assert_eq!(
+        chrome(
+            &ui,
+            "(() => { const row = document.querySelector('#popover [data-key=\"column\"]'); const detail = document.getElementById('column-detail')?.textContent ?? ''; const btns = [...row.querySelectorAll('[data-column-rest]')]; const allEnabled = btns.length === 3 && btns.every((b) => !b.disabled); const openPressed = row.querySelector('[data-column-rest=\"open\"]')?.getAttribute('aria-pressed') === 'true'; return detail === 'Rail below 900 px' && allEnabled && openPressed; })()"
+        )?,
+        json!(true),
+        "Settings in narrow Left mode with Open saved must display Rail below 900 px while keeping Open pressed"
+    );
+    key("Escape")?;
+    wait("Settings popover closed after narrow Left check", || {
+        !visible(&ui, "#popover")
+    })?;
+    println!("PASS Narrow Left mode with Open saved shows Rail below 900 px in Settings and rail toggle.");
+
     ui.window.close();
     Ok(())
 }

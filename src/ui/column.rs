@@ -122,7 +122,7 @@ impl WindowColumn {
                 rest: self.rest,
                 placement: self.placement(),
             },
-            ChromeMode::Top => Arrangement::Top,
+            ChromeMode::Top => Arrangement::Top { rest: self.rest },
         }
     }
 
@@ -340,7 +340,12 @@ mod tests {
         column.reset_for_mode_change();
         assert_ne!(column.rail_session(), before_mode_switch);
         assert_eq!(column.placement(), SidePlacement::Rail);
-        assert_eq!(column.arrangement(ChromeMode::Top), Arrangement::Top);
+        assert_eq!(
+            column.arrangement(ChromeMode::Top),
+            Arrangement::Top {
+                rest: ColumnRest::Rail,
+            }
+        );
     }
 
     #[test]

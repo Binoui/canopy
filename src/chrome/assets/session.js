@@ -253,7 +253,12 @@ const CanopySession = (() => {
         height: `${height}px`,
       });
 
-      const toggleLabel = col.placement === 'docked' ? 'Collapse to rail' : 'Dock sidebar open';
+      const minPx = col.openMinWidth ?? 900;
+      const toggleLabel = col.placement === 'docked'
+        ? 'Collapse to rail'
+        : col.widthForcedRail
+          ? `Dock sidebar open (rail below ${minPx} px)`
+          : 'Dock sidebar open';
       railToggleBtn.title = toggleLabel;
       railToggleBtn.setAttribute('aria-label', toggleLabel);
       railToggleBtn.dataset.nextRest = col.placement === 'docked' ? 'rail' : 'open';

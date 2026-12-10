@@ -314,6 +314,9 @@ pub(super) fn layout_value(layout: WindowLayout, stamp: LayoutStamp) -> Value {
         "content": rect(layout.content()),
         "column": {
             "rest": layout.rest().as_str(),
+            "restShown": layout.rest_shown().as_str(),
+            "widthForcedRail": layout.width_forced_rail(),
+            "openMinWidth": crate::window_layout::OPEN_MIN_WIDTH,
             "placement": layout.placement().name(),
             "rect": layout.column().map(rect),
             "session": stamp.rail_session.to_string(),
@@ -1830,11 +1833,49 @@ mod tests {
         assert_eq!(left["content"], json!([264, 42, 976, 758]));
         assert_eq!(left["column"]["rect"], json!([0, 0, 264, 800]));
 
-        let top = layout_value(WindowLayout::new(size, Arrangement::Top), stamp);
+        assert_eq!(left["column"]["rest"], "open");
+        assert_eq!(left["column"]["restShown"], "open");
+        assert_eq!(left["column"]["widthForcedRail"], false);
+        assert_eq!(
+            left["column"]["openMinWidth"],
+            crate::window_layout::OPEN_MIN_WIDTH
+        );
+
+        let narrow_left = layout_value(
+            WindowLayout::new(
+                Size {
+                    width: 820,
+                    height: 700,
+                },
+                Arrangement::Left {
+                    rest: ColumnRest::Open,
+                    placement: SidePlacement::Rail,
+                },
+            ),
+            stamp,
+        );
+        assert_eq!(narrow_left["column"]["rest"], "open");
+        assert_eq!(narrow_left["column"]["restShown"], "rail");
+        assert_eq!(narrow_left["column"]["widthForcedRail"], true);
+        assert_eq!(narrow_left["band"], json!([0, 0, 820, 42]));
+        assert_eq!(narrow_left["column"]["rect"], json!([0, 42, 44, 658]));
+
+        let top = layout_value(
+            WindowLayout::new(
+                size,
+                Arrangement::Top {
+                    rest: ColumnRest::Rail,
+                },
+            ),
+            stamp,
+        );
         assert_eq!(top["mode"], "top");
         assert_eq!(top["band"], json!([0, 0, 1240, 82]));
         assert_eq!(top["rows"], json!([[0, 0, 1240, 42], [0, 42, 1240, 40]]));
         assert_eq!(top["content"], json!([0, 82, 1240, 718]));
+        assert_eq!(top["column"]["rest"], "rail");
+        assert_eq!(top["column"]["restShown"], "rail");
+        assert_eq!(top["column"]["widthForcedRail"], false);
         assert!(top["column"]["rect"].is_null());
 
         let fs = layout_value(

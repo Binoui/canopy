@@ -13,6 +13,10 @@
 
 /* ---------- Mode-aware top bar (#tabs) ---------- */
 
+#tabs {
+  z-index: 9;
+}
+
 :root[data-chrome-mode="left"] #tabs {
   left: var(--band-x);
   top: var(--band-y);
@@ -476,6 +480,10 @@
   gap: 4px;
   padding: 0 8px 0 10px;
   border-bottom: 1px solid var(--border);
+}
+
+#session-sidebar:is([data-placement="rail"], [data-placement="railOverlay"], [data-placement="hiddenOverlay"]) .session-sidebar-head {
+  height: 36px;
 }
 
 .session-brand {
