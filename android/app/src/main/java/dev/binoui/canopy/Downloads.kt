@@ -12,12 +12,12 @@ import android.webkit.CookieManager
 import android.webkit.URLUtil
 import androidx.annotation.MainThread
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.canopy_android.Decision
@@ -40,44 +40,90 @@ internal enum class CancelResult {
 }
 
 internal class ActiveDownloadTracker {
+    private enum class EntryState {
+        ACTIVE,
+        CANCELLING,
+    }
+
+    private data class TrackedEntry(
+        val download: ActiveDownload,
+        val state: EntryState,
+    )
+
+    private val lock = Any()
+    private val entries = LinkedHashMap<Long, TrackedEntry>()
     private val current = MutableStateFlow<List<ActiveDownload>>(emptyList())
 
     val active: StateFlow<List<ActiveDownload>> = current.asStateFlow()
 
     fun find(downloadId: Long): ActiveDownload? =
-        current.value.firstOrNull { it.downloadId == downloadId }
+        synchronized(lock) { entries[downloadId]?.download }
 
     fun track(download: ActiveDownload) {
-        current.update { list ->
-            (list.filterNot { it.downloadId == download.downloadId } + download)
-                .sortedWith(ACTIVE_ORDER)
+        synchronized(lock) {
+            entries[download.downloadId] = TrackedEntry(download, EntryState.ACTIVE)
+            publishLocked()
         }
     }
 
-    fun take(downloadId: Long): ActiveDownload? {
-        var removed: ActiveDownload? = null
-        current.update { list ->
-            removed = list.firstOrNull { it.downloadId == downloadId }
-            if (removed == null) list else list.filterNot { it.downloadId == downloadId }
+    fun claimForCancel(downloadId: Long): ActiveDownload? =
+        synchronized(lock) {
+            val entry = entries[downloadId] ?: return null
+            if (entry.state != EntryState.ACTIVE) return null
+            entries[downloadId] = entry.copy(state = EntryState.CANCELLING)
+            entry.download
         }
-        return removed
+
+    fun finishCancel(downloadId: Long) {
+        synchronized(lock) {
+            val entry = entries[downloadId] ?: return
+            if (entry.state != EntryState.CANCELLING) return
+            entries.remove(downloadId)
+            publishLocked()
+        }
     }
+
+    fun abortCancel(downloadId: Long) {
+        synchronized(lock) {
+            val entry = entries[downloadId] ?: return
+            if (entry.state != EntryState.CANCELLING) return
+            entries[downloadId] = entry.copy(state = EntryState.ACTIVE)
+        }
+    }
+
+    fun take(downloadId: Long): ActiveDownload? =
+        synchronized(lock) {
+            val entry = entries[downloadId] ?: return null
+            if (entry.state != EntryState.ACTIVE) return null
+            entries.remove(downloadId)
+            publishLocked()
+            entry.download
+        }
 
     fun cancel(downloadId: Long, removeFromSystem: (Long) -> Int): CancelResult {
-        if (find(downloadId) == null) return CancelResult.ALREADY_FINISHED
-        val removedCount = removeFromSystem(downloadId)
-        if (removedCount > 0) {
-            return if (take(downloadId) != null) {
-                CancelResult.CANCELLED
-            } else {
-                CancelResult.ALREADY_FINISHED
-            }
+        if (claimForCancel(downloadId) == null) return CancelResult.ALREADY_FINISHED
+        val removedCount = try {
+            removeFromSystem(downloadId)
+        } catch (e: CancellationException) {
+            abortCancel(downloadId)
+            throw e
+        } catch (_: Exception) {
+            abortCancel(downloadId)
+            return CancelResult.FAILED
         }
-        return if (find(downloadId) == null) {
-            CancelResult.ALREADY_FINISHED
+        return if (removedCount > 0) {
+            finishCancel(downloadId)
+            CancelResult.CANCELLED
         } else {
+            abortCancel(downloadId)
             CancelResult.FAILED
         }
+    }
+
+    private fun publishLocked() {
+        current.value = entries.values
+            .map { it.download }
+            .sortedWith(ACTIVE_ORDER)
     }
 
     private companion object {
