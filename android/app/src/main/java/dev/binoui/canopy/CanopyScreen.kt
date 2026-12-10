@@ -91,6 +91,8 @@ import uniffi.canopy_android.MapRoom
 import uniffi.canopy_android.OmniboxPick
 import uniffi.canopy_android.OmniboxQuery
 import uniffi.canopy_android.PageId
+import uniffi.canopy_android.SearchEngine
+import uniffi.canopy_android.SearchPreset
 import uniffi.canopy_android.Showing
 import uniffi.canopy_android.Status
 import uniffi.canopy_android.Subject
@@ -1010,11 +1012,13 @@ internal fun CanopyScreen(
                         theme = themeMode,
                         blocking = frame?.blocking ?: BlockingState(on = true, detail = null),
                         captureEnabled = frame?.captureEnabled ?: true,
+                        searchEngine = frame?.searchEngine ?: SearchEngine.Preset(SearchPreset.DUCK_DUCK_GO),
                         syncStatus = syncStatus,
                         dismiss = dismiss,
                         onTheme = { mode -> browser.send(BrowserInput.Theme(mode)) },
                         onBlocking = { on -> browser.send(BrowserInput.SetBlocking(on)) },
                         onCaptureEnabled = { enabled -> browser.send(BrowserInput.SetCaptureEnabled(enabled)) },
+                        onSearchEngine = { engine -> browser.send(BrowserInput.SetSearchEngine(engine)) },
                         onSync = { sheet = ChromeSheet.Sync },
                         onPasswords = { sheet = ChromeSheet.Passwords },
                     )

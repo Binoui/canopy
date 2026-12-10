@@ -18,6 +18,7 @@ mod discovery;
 mod lifecycle;
 mod maps;
 mod memory;
+mod search;
 mod sync;
 mod vault;
 
@@ -25,6 +26,7 @@ pub use blocking::*;
 pub use discovery::*;
 pub use lifecycle::*;
 pub use memory::*;
+pub use search::*;
 pub use sync::*;
 pub use vault::*;
 
@@ -105,8 +107,9 @@ impl MobileBrowser {
         let (prefs, blocker, refresher) =
             canopy::blocking::MobileBlocking::open(data_dir).into_parts();
         refresher.load_cached();
+        let search_engine = canopy::address::SearchEngineStore::load(data_dir);
         Arc::new(Self {
-            views: Mutex::new(views.with_blocking(prefs)),
+            views: Mutex::new(views.with_blocking(prefs).with_search_engine(search_engine)),
             blocker,
             refresher,
         })
@@ -352,6 +355,9 @@ pub enum BrowserInput {
     SetCaptureEnabled {
         enabled: bool,
     },
+    SetSearchEngine {
+        engine: SearchEngine,
+    },
     Captured {
         ticket: CaptureTicket,
         raw_json: String,
@@ -539,6 +545,7 @@ pub struct Frame {
     pub theme: ThemeMode,
     pub blocking: BlockingState,
     pub capture_enabled: bool,
+    pub search_engine: SearchEngine,
     pub showing: Option<Showing>,
 }
 
@@ -809,6 +816,7 @@ impl BrowserInput {
             },
             Self::BlockingUpdated => views::Input::BlockingUpdated,
             Self::SetCaptureEnabled { enabled } => views::Input::SetCaptureEnabled(enabled),
+            Self::SetSearchEngine { engine } => views::Input::SetSearchEngine(engine.parse()?),
             Self::Captured { ticket, raw_json } => {
                 let Some(ticket) = ticket.parse()? else {
                     return Ok(None);
@@ -1224,6 +1232,7 @@ impl From<views::Frame> for Frame {
             theme,
             blocking,
             capture_enabled,
+            search_engine,
             showing,
         }: views::Frame,
     ) -> Self {
@@ -1232,6 +1241,7 @@ impl From<views::Frame> for Frame {
             theme: theme.into(),
             blocking: blocking.into(),
             capture_enabled,
+            search_engine: search_engine.into(),
             showing: showing.map(Into::into),
         }
     }
