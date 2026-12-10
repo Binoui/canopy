@@ -837,7 +837,7 @@ pub(crate) fn ago(timestamp_ms: i64) -> String {
     }
 }
 
-fn search_engine_value(engine: &crate::address::SearchEngine) -> Value {
+pub(super) fn search_engine_value(engine: &crate::address::SearchEngine) -> Value {
     let presets: Vec<Value> = crate::address::SearchPreset::ALL
         .into_iter()
         .map(|preset| {

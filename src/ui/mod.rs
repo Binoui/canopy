@@ -1330,15 +1330,19 @@ impl ChromeHost for Ui {
                 result
             }
             ChromeIntent::SetSearchEngine(engine) => {
-                let result = self.search_engine.borrow_mut().set(engine);
-                match &result {
-                    Ok(()) => self.chrome.search_engine_result(true, None),
-                    Err(error) => self
-                        .chrome
-                        .search_engine_result(false, Some(&error.to_string())),
+                match self.search_engine.borrow_mut().set(engine) {
+                    Ok(()) => {
+                        let committed = self.search_engine.borrow().get().clone();
+                        self.chrome
+                            .search_engine_result(true, Some(&committed), None);
+                    }
+                    Err(error) => {
+                        self.chrome
+                            .search_engine_result(false, None, Some(&error.to_string()));
+                    }
                 }
                 self.schedule_refresh();
-                result
+                Ok(())
             }
             ChromeIntent::PlaceTree { tree, to } => {
                 let result = self.pages.place_tree(tree, to);

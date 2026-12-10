@@ -109,14 +109,21 @@ impl CustomSearchTemplate {
         if url_a.scheme() != "https" || url_b.scheme() != "https" {
             bail!("Search URL template must start with https://.");
         }
+        if !url_a.username().is_empty()
+            || url_a.password().is_some()
+            || !url_b.username().is_empty()
+            || url_b.password().is_some()
+        {
+            bail!("Search URL template cannot include credentials.");
+        }
         let Some(host) = url_a.host_str().filter(|host| !host.is_empty()) else {
             bail!("Search URL template must include a valid host.");
         };
-        if url_a.origin() != url_b.origin()
-            || url_a.username() != url_b.username()
-            || url_a.password() != url_b.password()
-        {
+        if url_a.origin() != url_b.origin() {
             bail!("Place %s in the path or query of the search URL, not in the host.");
+        }
+        if url_a == url_b {
+            bail!("Search URL template must preserve %s in the resulting URL.");
         }
         Ok(Self {
             template: normalized,
@@ -168,13 +175,30 @@ impl SearchEngine {
     }
 
     pub fn search_url(&self, query: &str) -> Url {
-        let encoded = percent_encode_query(query.trim());
+        let trimmed = query.trim();
+        let mut encoded = percent_encode_query(trimmed);
+        if matches!(trimmed, "." | "..") && template_has_placeholder_in_path(self.template()) {
+            encoded.push_str("%20");
+        }
         let formatted = self.template().replace("%s", &encoded);
         Url::parse(&formatted).expect("validated search template always yields a valid URL")
     }
 }
 
+fn template_has_placeholder_in_path(template: &str) -> bool {
+    template
+        .split(['?', '#'])
+        .next()
+        .is_some_and(|before_query| before_query.contains("%s"))
+}
+
 fn percent_encode_query(input: &str) -> String {
+    if input == "." {
+        return "%2E".to_owned();
+    }
+    if input == ".." {
+        return "%2E%2E".to_owned();
+    }
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
@@ -475,10 +499,48 @@ mod tests {
             "https://%s/search",
             "https://example.org:%s/search",
             "https://example.org/search?q=%s extra",
+            "https://example.org/%s/../fixed",
+            "https://user:pass@example.org/?q=%s",
+            "https://user@example.org/?q=%s",
         ] {
             let err = CustomSearchTemplate::parse(invalid).expect_err(invalid);
             assert!(!err.to_string().is_empty(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn dot_only_queries_stay_within_path_segment_templates() {
+        let path_template = CustomSearchTemplate::parse("https://example.org/search/%s").unwrap();
+        let engine = SearchEngine::Custom(path_template);
+
+        let double_dot = engine.search_url("..");
+        assert_eq!(double_dot.as_str(), "https://example.org/search/%2E%2E%20");
+        assert!(double_dot.path().starts_with("/search/"));
+
+        let single_dot = engine.search_url(".");
+        assert_eq!(single_dot.as_str(), "https://example.org/search/%2E%20");
+        assert!(single_dot.path().starts_with("/search/"));
+
+        assert_eq!(
+            engine.search_url("rust 1.80").as_str(),
+            "https://example.org/search/rust%201.80"
+        );
+        assert_eq!(
+            engine.search_url("example.org").as_str(),
+            "https://example.org/search/example.org"
+        );
+
+        let query_template =
+            CustomSearchTemplate::parse("https://example.org/search?q=%s").unwrap();
+        let query_engine = SearchEngine::Custom(query_template);
+        assert_eq!(
+            query_engine.search_url("..").as_str(),
+            "https://example.org/search?q=%2E%2E"
+        );
+        assert_eq!(
+            query_engine.search_url(".").as_str(),
+            "https://example.org/search?q=%2E"
+        );
     }
 
     #[test]

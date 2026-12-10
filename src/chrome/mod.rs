@@ -1160,9 +1160,20 @@ impl HtmlChrome {
         );
     }
 
-    pub fn search_engine_result(&self, ok: bool, error: Option<&str>) {
-        self.inner
-            .call("searchEngineResult", &[json!({ "ok": ok, "error": error })]);
+    pub fn search_engine_result(
+        &self,
+        ok: bool,
+        engine: Option<&crate::address::SearchEngine>,
+        error: Option<&str>,
+    ) {
+        self.inner.call(
+            "searchEngineResult",
+            &[json!({
+                "ok": ok,
+                "engine": engine.map(view::search_engine_value),
+                "error": error,
+            })],
+        );
     }
 
     pub fn show_trees_help(&self) {
@@ -1928,7 +1939,7 @@ impl Inner {
             SearchEngineIntentParse::Error(error) => {
                 self.call(
                     "searchEngineResult",
-                    &[json!({ "ok": false, "error": error })],
+                    &[json!({ "ok": false, "engine": null, "error": error })],
                 );
                 None
             }

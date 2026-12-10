@@ -30,6 +30,8 @@ import androidx.compose.ui.unit.dp
 import uniffi.canopy_android.BrowserException
 import uniffi.canopy_android.SearchEngine
 import uniffi.canopy_android.SearchPreset
+import uniffi.canopy_android.SearchPresetInfo
+import uniffi.canopy_android.searchPresets
 import uniffi.canopy_android.validateCustomSearchTemplate
 
 internal data class SearchEngineDraftState(
@@ -38,18 +40,14 @@ internal data class SearchEngineDraftState(
     val error: String? = null,
 )
 
-internal data class SearchEnginePresetChoice(
-    val preset: SearchPreset,
-    val label: String,
-)
+internal fun isPresetChipSelected(committed: SearchEngine, preset: SearchPreset): Boolean =
+    committed == SearchEngine.Preset(preset)
 
-internal val SEARCH_ENGINE_PRESET_CHOICES: List<SearchEnginePresetChoice> = listOf(
-    SearchEnginePresetChoice(SearchPreset.DUCK_DUCK_GO, "DuckDuckGo"),
-    SearchEnginePresetChoice(SearchPreset.GOOGLE, "Google"),
-    SearchEnginePresetChoice(SearchPreset.KAGI, "Kagi"),
-    SearchEnginePresetChoice(SearchPreset.BRAVE, "Brave"),
-    SearchEnginePresetChoice(SearchPreset.STARTPAGE, "Startpage"),
-)
+internal fun isCustomChipSelected(committed: SearchEngine): Boolean =
+    committed is SearchEngine.Custom
+
+internal fun isCustomEditorVisible(committed: SearchEngine, draft: SearchEngineDraftState): Boolean =
+    committed is SearchEngine.Custom || draft.customExpanded
 
 internal fun initialSearchEngineDraft(selected: SearchEngine): SearchEngineDraftState = when (selected) {
     is SearchEngine.Preset -> SearchEngineDraftState()
@@ -113,6 +111,7 @@ internal fun defaultValidateCustomTemplate(raw: String): Result<String> = try {
 internal fun SearchEngineSettingsSection(
     selected: SearchEngine,
     onSelect: (SearchEngine) -> Unit,
+    presets: List<SearchPresetInfo> = remember { searchPresets() },
     validateCustom: (String) -> Result<String> = ::defaultValidateCustomTemplate,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -121,7 +120,7 @@ internal fun SearchEngineSettingsSection(
         draft = initialSearchEngineDraft(selected)
     }
 
-    val isCustomSelected = selected is SearchEngine.Custom || draft.customExpanded
+    val customEditorVisible = isCustomEditorVisible(selected, draft)
 
     Text(
         "Search engine",
@@ -146,10 +145,9 @@ internal fun SearchEngineSettingsSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                SEARCH_ENGINE_PRESET_CHOICES.forEach { choice ->
-                    val active = !draft.customExpanded && selected == SearchEngine.Preset(choice.preset)
+                presets.forEach { choice ->
                     FilterChip(
-                        selected = active,
+                        selected = isPresetChipSelected(selected, choice.preset),
                         onClick = {
                             draft = selectPresetDraft(draft)
                             onSelect(SearchEngine.Preset(choice.preset))
@@ -158,13 +156,13 @@ internal fun SearchEngineSettingsSection(
                     )
                 }
                 FilterChip(
-                    selected = isCustomSelected,
+                    selected = isCustomChipSelected(selected),
                     onClick = { draft = expandCustomDraft(draft) },
                     label = { Text("Custom", maxLines = 1, softWrap = false) },
                 )
             }
 
-            if (isCustomSelected) {
+            if (customEditorVisible) {
                 val saveCustom: () -> Unit = {
                     val outcome = submitCustomSearchDraft(draft, validateCustom)
                     draft = outcome.nextState
