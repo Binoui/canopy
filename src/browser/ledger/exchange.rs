@@ -17,7 +17,7 @@ use super::{Applied, Assertion, Incoming, OutKind, Outgoing, Pass, Stamp, Stream
 use crate::browser::settle::BranchBatch;
 use crate::browser::{
     Browser, DeleteId, Deleted, DeviceId, Move, MoveOutcome, MoveTo, Navigation, NavigationTarget,
-    Slot, SourceContext, TabPlacement, TreeId, Visibility, VisitId, TEST_WALL_MS,
+    SeatMark, Slot, SourceContext, TabPlacement, TreeId, Visibility, VisitId, TEST_WALL_MS,
 };
 
 pub(crate) const HOUR: i64 = 3_600_000;
@@ -378,6 +378,7 @@ pub(crate) struct Page {
     pub created_at: i64,
     pub opened_at: Option<i64>,
     pub later_at: Option<i64>,
+    pub seat: Option<SeatMark>,
     pub dismissed_at: Option<i64>,
     pub settled_at: Option<i64>,
 }
@@ -1000,10 +1001,12 @@ impl Device {
             .connection
             .query_row(
                 "SELECT parent_id, url, title, created_at, opened_at, later_at, dismissed_at,
-                        branch_settled_at
+                        branch_settled_at, seat, seat_at
                  FROM visits WHERE id = ?1",
                 [p.to_string()],
                 |r| {
+                    let seat_kind: Option<String> = r.get(8)?;
+                    let seat_at: Option<i64> = r.get(9)?;
                     Ok(Page {
                         parent: r.get::<_, Option<String>>(0)?.map(|s| s.parse().unwrap()),
                         url: r.get(1)?,
@@ -1011,6 +1014,7 @@ impl Device {
                         created_at: r.get(3)?,
                         opened_at: r.get(4)?,
                         later_at: r.get(5)?,
+                        seat: SeatMark::from_columns(seat_kind, seat_at).unwrap(),
                         dismissed_at: r.get(6)?,
                         settled_at: r.get(7)?,
                     })
@@ -1270,7 +1274,7 @@ pub(crate) fn synced_view(d: &Device) -> Vec<String> {
         (
             "visit",
             "SELECT id, parent_id, url, title, created_at, opened_at, later_at, dismissed_at,
-                    branch_settled_at FROM visits ORDER BY id",
+                    branch_settled_at, seat, seat_at FROM visits ORDER BY id",
         ),
         (
             "tree",

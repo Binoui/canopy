@@ -228,6 +228,7 @@ mod tests {
             dismissed_at: None,
             branch_settled_at: None,
             later_at: None,
+            seat: None,
             id,
             parent,
             url: Url::parse("https://example.org/page").unwrap(),

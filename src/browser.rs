@@ -12,6 +12,7 @@ mod moves;
 mod page_scale;
 pub mod policy;
 mod settle;
+pub mod standing;
 pub use bookmarks::{
     match_bookmarks, AddBookmarkResult, Bookmark, BookmarkAction, BookmarkDraft, BookmarkError,
     BookmarkId, BookmarkMatch, BookmarkMatches, BookmarkOutcome, BookmarkSelection, BookmarkSlot,
@@ -23,6 +24,7 @@ pub(crate) use moves::OwnTreeMove;
 pub use moves::{MoveOutcome, MoveTo, TabPlacement};
 pub use page_scale::PageScale;
 pub use settle::{tidy_page_count, BranchBatch, DormantBatch, PutAway, TidyScope};
+pub use standing::{Seat, SeatMark, Standing};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -280,6 +282,7 @@ pub struct Visit {
     pub created_at: i64,
     pub opened_at: Option<i64>,
     pub later_at: Option<i64>,
+    pub seat: Option<SeatMark>,
     pub state: VisitState,
     pub source: Option<SourceContext>,
 }
@@ -382,7 +385,7 @@ impl Browser {
              INSERT OR IGNORE INTO session(singleton, current_id) VALUES(1, NULL);",
         )?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 19 {
+        if version > 20 {
             bail!("This database comes from a newer version of Canopy.");
         }
         if version == 0 {
@@ -615,6 +618,11 @@ impl Browser {
         if version < 19 {
             let tx = connection.transaction()?;
             places::migrate_19(&tx)?;
+            tx.commit()?;
+        }
+        if version < 20 {
+            let tx = connection.transaction()?;
+            places::migrate_20(&tx)?;
             tx.commit()?;
         }
         Ok(Self {
@@ -1916,14 +1924,16 @@ fn record_selection(
 
 const VISIT_COLUMNS: &str = "v.id, v.parent_id, v.url, v.title, v.created_at, v.opened_at,
     o.source_page_url, o.source_citation_url, o.source_link_text, o.source_excerpt,
-    v.dismissed_at, v.branch_settled_at, v.later_at";
+    v.dismissed_at, v.branch_settled_at, v.later_at, v.seat, v.seat_at";
 
 fn visit_from_row(row: &Row<'_>) -> Result<Visit> {
     let opened_at: Option<i64> = row.get(5)?;
+    let seat = SeatMark::from_columns(row.get(13)?, row.get(14)?)?;
     Ok(Visit {
         dismissed_at: row.get(10)?,
         branch_settled_at: row.get(11)?,
         later_at: row.get(12)?,
+        seat,
         id: row.get::<_, String>(0)?.parse()?,
         parent: row
             .get::<_, Option<String>>(1)?
@@ -2810,7 +2820,7 @@ mod tests {
             b.connection
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            19
+            20
         );
     }
 
@@ -4353,7 +4363,15 @@ mod tests {
         let mut browser = memory();
         let root = follow(&mut browser, "root", NavigationTarget::Root);
         browser.queue_link(root, url("queued"), source("queued"))?;
-        let before = browser.snapshot()?;
+        let mut before = browser.snapshot()?;
+        for visit in &mut before.visits {
+            if visit.id == root {
+                visit.seat = Some(SeatMark {
+                    seat: Seat::Active,
+                    since: visit.opened_at.unwrap(),
+                });
+            }
+        }
         let db = browser.browser.connection;
         places::legacy_18(&db);
         db.execute_batch("ALTER TABLE visits DROP COLUMN later_at; PRAGMA user_version=17;")?;
@@ -4364,7 +4382,7 @@ mod tests {
             browser
                 .connection
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-            19
+            20
         );
         browser.set_later(root, true)?;
         assert!(browser.visit(root)?.later_at.is_some());
@@ -4456,7 +4474,7 @@ mod tests {
         assert_eq!(fts_ids(&db)?, stored);
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-            19
+            20
         );
         Ok(())
     }
@@ -5214,7 +5232,16 @@ mod tests {
             b.queue_link(root, url("waiting"), source("queued"))
                 .unwrap();
             b.rename_tree(TreeId(root), "Seeded tree").unwrap();
-            let snapshot = b.snapshot().unwrap();
+            let mut snapshot = b.snapshot().unwrap();
+            let current = snapshot.current;
+            for visit in &mut snapshot.visits {
+                if Some(visit.id) == current {
+                    visit.seat = Some(SeatMark {
+                        seat: Seat::Active,
+                        since: visit.opened_at.unwrap(),
+                    });
+                }
+            }
             let states = b.tree_states().unwrap();
             places::legacy_14(&b.connection);
             b.connection

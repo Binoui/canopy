@@ -2147,3 +2147,313 @@ fn snapshot_absorbs_retired_peer_rows_and_reports_atomic_covers() {
     b.ledger_acked(&pass, snap.seq).unwrap();
     b.ledger_check().unwrap();
 }
+
+#[test]
+fn baseline_seat_seed_loses_to_remote_explicit_edit() {
+    use super::exchange::{assert_converged, full_exchange, Legacy, LegacyPage, LegacyTree, Sim};
+    use crate::browser::{Seat, SeatMark};
+
+    let sim = Sim::new();
+    let legacy = Legacy::build(
+        &sim,
+        &[
+            LegacyPage {
+                key: "r".into(),
+                parent: None,
+                url: "https://root.test/".into(),
+                title: "Root".into(),
+                created: 1000,
+                opened: Some(1000),
+            },
+            LegacyPage {
+                key: "c".into(),
+                parent: Some("r".into()),
+                url: "https://child.test/".into(),
+                title: "Child".into(),
+                created: 1100,
+                opened: Some(1100),
+            },
+        ],
+        &[LegacyTree {
+            root: "r".into(),
+            place: "tab",
+            at: 1000,
+            name: None,
+        }],
+        &[("r".into(), 1000), ("c".into(), 1100)],
+    );
+    let r = legacy.ids["r"];
+    let c = legacy.ids["c"];
+
+    let mut a = sim.migrate("A", &legacy);
+    let mut b = sim.migrate("B", &legacy);
+    assert_eq!(
+        a.page(r).unwrap().seat,
+        Some(SeatMark {
+            seat: Seat::Active,
+            since: 1000,
+        })
+    );
+    let (_, a_seed_stamp) = a.row(&format!("p:{r}"), "seat").unwrap();
+    assert_eq!((a_seed_stamp.ms, a_seed_stamp.n), (0, 0));
+
+    sim.advance(5_000);
+    b.b.connection
+        .execute(
+            "UPDATE visits SET seat = 'pinned', seat_at = 9000 WHERE id = ?1",
+            [r.to_string()],
+        )
+        .unwrap();
+    b.b.connection
+        .execute(
+            "UPDATE visits SET seat = NULL, seat_at = NULL WHERE id = ?1",
+            [c.to_string()],
+        )
+        .unwrap();
+
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_converged(&[&a, &b]);
+    assert_eq!(
+        a.page(r).unwrap().seat,
+        Some(SeatMark {
+            seat: Seat::Pinned,
+            since: 9000,
+        })
+    );
+    assert_eq!(a.page(c).unwrap().seat, None);
+}
+
+#[test]
+fn two_device_seat_round_trip_and_unknown_seat_kind() {
+    use super::exchange::{assert_converged, full_exchange, pair};
+    use crate::browser::{Seat, SeatMark};
+
+    let (sim, mut a, mut b) = pair((0, 0));
+    let root = a.commit_root("https://seat.test/", "Seat Root");
+    let child = a
+        .commit_child(root, "https://seat.test/child", "Seat Child")
+        .unwrap();
+
+    sim.advance(1_000);
+    a.b.connection
+        .execute(
+            "UPDATE visits SET seat = 'active', seat_at = 2000 WHERE id = ?1",
+            [child.to_string()],
+        )
+        .unwrap();
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_converged(&[&a, &b]);
+    assert_eq!(
+        b.page(child).unwrap().seat,
+        Some(SeatMark {
+            seat: Seat::Active,
+            since: 2000,
+        })
+    );
+
+    sim.advance(1_000);
+    b.b.connection
+        .execute(
+            "UPDATE visits SET seat = 'pinned', seat_at = 3000 WHERE id = ?1",
+            [child.to_string()],
+        )
+        .unwrap();
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_converged(&[&a, &b]);
+    assert_eq!(
+        a.page(child).unwrap().seat,
+        Some(SeatMark {
+            seat: Seat::Pinned,
+            since: 3000,
+        })
+    );
+
+    sim.advance(1_000);
+    a.b.connection
+        .execute(
+            "UPDATE visits SET seat = NULL, seat_at = NULL WHERE id = ?1",
+            [child.to_string()],
+        )
+        .unwrap();
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_converged(&[&a, &b]);
+    assert_eq!(b.page(child).unwrap().seat, None);
+
+    let pass = Pass::for_test();
+    let future_peer = DeviceId(ulid::Ulid::new());
+    let now = b.wall() + 1_000;
+    let body = serde_json::to_vec(&serde_json::json!({
+        "format": 1u32,
+        "min_reader": 1u32,
+        "device": future_peer.to_string(),
+        "seq": 1u64,
+        "kind": "batch",
+        "rows": [[
+            format!("p:{child}"),
+            "seat",
+            [now, 0],
+            ["snoozed", 4000]
+        ]]
+    }))
+    .unwrap();
+    let incoming = Incoming::decode_plain(future_peer, 1, false, &body).unwrap();
+    let applied = b.b.ledger_apply_at(&pass, vec![incoming], now).unwrap();
+    assert!(applied.held.is_empty());
+    assert_eq!(b.page(child).unwrap().seat, None);
+    assert_eq!(
+        b.row(&format!("p:{child}"), "seat").unwrap().0,
+        "[\"snoozed\",4000]"
+    );
+    b.check();
+}
+
+#[test]
+fn held_page_rematerializes_with_synced_seat_and_local_scroll() {
+    use super::exchange::{full_exchange, pair};
+    use crate::browser::{Seat, SeatMark};
+
+    let (sim, mut a, mut b) = pair((0, 0));
+    let root = a.commit_root("https://held.test/", "Held Root");
+    let child = a
+        .commit_child(root, "https://held.test/child", "Held Child")
+        .unwrap();
+    full_exchange(&mut [&mut a, &mut b]);
+
+    b.b.connection
+        .execute(
+            "UPDATE visits SET scroll_y = 240 WHERE id = ?1",
+            [child.to_string()],
+        )
+        .unwrap();
+
+    let missing_parent = VisitId(ulid::Ulid::new());
+    let peer = DeviceId(ulid::Ulid::new());
+    let pass = Pass::for_test();
+    sim.advance(2_000);
+    let t1 = b.wall();
+    b.b.ledger_apply_at(
+        &pass,
+        vec![Incoming {
+            device: peer,
+            seq: 1,
+            snapshot: false,
+            min_reader: 1,
+            assertions: vec![
+                Assertion {
+                    entity: Entity::Page(child),
+                    field: Some(Field::Parent),
+                    raw_field: "parent".to_owned(),
+                    stamp: Stamp {
+                        ms: t1,
+                        n: 1,
+                        device: peer,
+                        cut: false,
+                    },
+                    value: Value::Parent(ParentValue::Child(missing_parent)),
+                },
+                Assertion {
+                    entity: Entity::Page(child),
+                    field: Some(Field::Seat),
+                    raw_field: "seat".to_owned(),
+                    stamp: Stamp {
+                        ms: t1,
+                        n: 2,
+                        device: peer,
+                        cut: false,
+                    },
+                    value: Value::Seat(Some(SeatMark {
+                        seat: Seat::Pinned,
+                        since: 7777,
+                    })),
+                },
+            ],
+        }],
+        t1,
+    )
+    .unwrap();
+    assert!(
+        !b.has(child),
+        "child must wait in sync_held until parent arrives"
+    );
+
+    let t2 = t1 + 1_000;
+    b.b.ledger_apply_at(
+        &pass,
+        vec![Incoming {
+            device: peer,
+            seq: 2,
+            snapshot: false,
+            min_reader: 1,
+            assertions: vec![
+                Assertion {
+                    entity: Entity::Page(missing_parent),
+                    field: Some(Field::Born),
+                    raw_field: "born".to_owned(),
+                    stamp: Stamp {
+                        ms: t2,
+                        n: 1,
+                        device: peer,
+                        cut: false,
+                    },
+                    value: Value::Born(Born { created_at: t2 }),
+                },
+                Assertion {
+                    entity: Entity::Page(missing_parent),
+                    field: Some(Field::Parent),
+                    raw_field: "parent".to_owned(),
+                    stamp: Stamp {
+                        ms: t2,
+                        n: 2,
+                        device: peer,
+                        cut: false,
+                    },
+                    value: Value::Parent(ParentValue::Child(root)),
+                },
+                Assertion {
+                    entity: Entity::Page(missing_parent),
+                    field: Some(Field::Url),
+                    raw_field: "url".to_owned(),
+                    stamp: Stamp {
+                        ms: t2,
+                        n: 3,
+                        device: peer,
+                        cut: false,
+                    },
+                    value: Value::Text("https://held.test/bridge".to_owned()),
+                },
+                Assertion {
+                    entity: Entity::Page(missing_parent),
+                    field: Some(Field::Opened),
+                    raw_field: "opened".to_owned(),
+                    stamp: Stamp {
+                        ms: t2,
+                        n: 4,
+                        device: peer,
+                        cut: false,
+                    },
+                    value: Value::Time(Some(t2)),
+                },
+            ],
+        }],
+        t2,
+    )
+    .unwrap();
+
+    assert_eq!(
+        b.page(child).unwrap().seat,
+        Some(SeatMark {
+            seat: Seat::Pinned,
+            since: 7777,
+        })
+    );
+    let scroll_y: Option<i64> =
+        b.b.connection
+            .query_row(
+                "SELECT scroll_y FROM visits WHERE id = ?1",
+                [child.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(scroll_y, Some(240));
+    b.check();
+}

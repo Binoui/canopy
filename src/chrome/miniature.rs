@@ -281,6 +281,7 @@ mod tests {
                 dismissed_at: None,
                 branch_settled_at: None,
                 later_at: None,
+                seat: None,
                 id: ids[i],
                 parent: p.map(|p| ids[p]),
                 url: url::Url::parse("https://example.org/").unwrap(),

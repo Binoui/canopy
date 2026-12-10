@@ -311,6 +311,7 @@ mod tests {
             dismissed_at: None,
             branch_settled_at: settled.then_some(1),
             later_at,
+            seat: None,
             source: None,
         })
         .collect();

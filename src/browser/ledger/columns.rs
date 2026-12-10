@@ -40,6 +40,8 @@ pub(crate) const COLUMNS: &[Column] = &[
     c("visits", "created_at", Synced(Field::Born)),
     c("visits", "opened_at", Synced(Field::Opened)),
     c("visits", "later_at", Synced(Field::Later)),
+    c("visits", "seat", Synced(Field::Seat)),
+    c("visits", "seat_at", Synced(Field::Seat)),
     c("visits", "dismissed_at", Synced(Field::Dismissed)),
     c("visits", "branch_settled_at", Synced(Field::Settled)),
     c(
@@ -185,6 +187,10 @@ pub(crate) fn codec_expr_for(field: Field, alias: &str, arrival_device_expr: &st
         Field::Title => format!("json_quote({alias}.title)"),
         Field::Opened => format!("json_quote({alias}.opened_at)"),
         Field::Later => format!("json_quote({alias}.later_at)"),
+        Field::Seat => format!(
+            "CASE WHEN {alias}.seat IS NOT NULL AND {alias}.seat_at IS NOT NULL \
+             THEN json_array({alias}.seat, {alias}.seat_at) ELSE 'null' END"
+        ),
         Field::Dismissed => format!("json_quote({alias}.dismissed_at)"),
         Field::Settled => format!("json_quote({alias}.branch_settled_at)"),
         Field::Origin => format!(
@@ -294,15 +300,19 @@ fn upsert_many_sql(rows: &[(String, Field, String)]) -> String {
     )
 }
 
-/// Generates every `CREATE TRIGGER sync_capture_*` SQL statement from `COLUMNS` and `Coupling`.
+/// Generates every `CREATE TRIGGER sync_capture_*` SQL statement for `schema_version`
+/// from `COLUMNS` and `Coupling`.
 #[allow(dead_code)]
-pub(crate) fn capture_triggers() -> Vec<String> {
+pub(crate) fn capture_triggers_for_version(schema_version: u32) -> Vec<String> {
     let mut triggers = Vec::new();
     let mut groups: Vec<(&'static str, Field, Vec<&'static str>)> = Vec::new();
     for col in COLUMNS {
         let Class::Synced(field) = col.class else {
             continue;
         };
+        if field.since_version() > schema_version {
+            continue;
+        }
         if let Some((_, _, cols)) = groups
             .iter_mut()
             .find(|(t, f, _)| *t == col.table && *f == field)
@@ -572,6 +582,12 @@ pub(crate) fn capture_triggers() -> Vec<String> {
     triggers
 }
 
+/// Generates every `CREATE TRIGGER sync_capture_*` SQL statement for the current schema.
+#[allow(dead_code)]
+pub(crate) fn capture_triggers() -> Vec<String> {
+    capture_triggers_for_version(20)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -584,7 +600,7 @@ mod tests {
             Arrival, ArrivalKind, BookmarkValue, Born, DeviceKind, DeviceMeta, LibraryValue,
             Origin, ParentValue, Stamp, TreeLife, Value,
         },
-        Browser, DeviceId, VisitId,
+        Browser, DeviceId, Seat, SeatMark, VisitId,
     };
 
     fn is_fts_shadow(table: &str) -> bool {
@@ -685,8 +701,8 @@ mod tests {
 
         b.connection
             .execute(
-                "INSERT INTO visits(id, parent_id, url, title, created_at, opened_at, later_at, dismissed_at, branch_settled_at) \
-                 VALUES (?1, NULL, 'https://root.test/a?b=1&c=\"q\"', 'Root \"Title\" \\ line\nnext', 1000, 1001, 1002, NULL, 1003)",
+                "INSERT INTO visits(id, parent_id, url, title, created_at, opened_at, later_at, dismissed_at, branch_settled_at, seat, seat_at) \
+                 VALUES (?1, NULL, 'https://root.test/a?b=1&c=\"q\"', 'Root \"Title\" \\ line\nnext', 1000, 1001, 1002, NULL, 1003, 'pinned', 1004)",
                 [root.to_string()],
             )
             .unwrap();
@@ -807,6 +823,25 @@ mod tests {
                     codec_expr_for(Field::Later, "v", "")
                 )),
                 Value::Time(Some(1002)),
+            ),
+            (
+                Field::Seat,
+                eval(&format!(
+                    "SELECT {} FROM visits v WHERE v.id = '{root}'",
+                    codec_expr_for(Field::Seat, "v", "")
+                )),
+                Value::Seat(Some(SeatMark {
+                    seat: Seat::Pinned,
+                    since: 1004,
+                })),
+            ),
+            (
+                Field::Seat,
+                eval(&format!(
+                    "SELECT {} FROM visits v WHERE v.id = '{child}'",
+                    codec_expr_for(Field::Seat, "v", "")
+                )),
+                Value::Seat(None),
             ),
             (
                 Field::Dismissed,
@@ -954,12 +989,23 @@ mod tests {
             (Field::Bookmark, Value::Bookmark(None)),
             (Field::Origin, Value::Origin(None)),
             (Field::Name, Value::Name(None)),
+            (
+                Field::Seat,
+                Value::Seat(Some(SeatMark {
+                    seat: Seat::Active,
+                    since: 42,
+                })),
+            ),
+            (Field::Seat, Value::Seat(None)),
         ] {
             let encoded = val.encode();
             let (df, dv) = Value::decode(field.name(), &encoded).unwrap();
             assert_eq!(df, Some(field));
             assert_eq!(dv, val);
         }
+        let (sf, sv) = Value::decode("seat", "[\"future_kind\",999]").unwrap();
+        assert_eq!(sf, Some(Field::Seat));
+        assert_eq!(sv, Value::Unknown(serde_json::json!(["future_kind", 999])));
         let (uf, uv) = Value::decode("future_field", "{\"x\":1}").unwrap();
         assert_eq!(uf, None);
         assert_eq!(uv, Value::Unknown(serde_json::json!({"x": 1})));
@@ -1113,6 +1159,22 @@ mod tests {
                             )
                             .unwrap();
                             (p_child.clone(), Field::Later)
+                        }
+                        ("visits", "seat") => {
+                            c.execute(
+                                "UPDATE visits SET seat = 'active', seat_at = 670 WHERE id = ?1",
+                                [child.to_string()],
+                            )
+                            .unwrap();
+                            (p_child.clone(), Field::Seat)
+                        }
+                        ("visits", "seat_at") => {
+                            c.execute(
+                                "UPDATE visits SET seat_at = 680 WHERE id = ?1",
+                                [child.to_string()],
+                            )
+                            .unwrap();
+                            (p_child.clone(), Field::Seat)
                         }
                         ("visits", "dismissed_at") => {
                             let q2 = VisitId(ulid::Ulid::new());
@@ -1748,5 +1810,216 @@ mod tests {
         );
         assert_eq!(b.visit(h2).unwrap().branch_settled_at, None);
         assert_eq!(b.visit(h3).unwrap().branch_settled_at, None);
+    }
+
+    #[test]
+    fn every_synced_visit_column_is_projected() {
+        use crate::browser::ledger::{Assertion, Entity, Incoming, Pass};
+
+        let mut b = Browser::with_connection(Connection::open_in_memory().unwrap()).unwrap();
+        let pass = Pass::for_test();
+        let remote = DeviceId(ulid::Ulid::new());
+        let stamp_ms = 1_700_000_010_000_i64;
+
+        let roots = b
+            .add_roots(&[
+                url::Url::parse("https://r1.test/").unwrap(),
+                url::Url::parse("https://r2.test/").unwrap(),
+            ])
+            .unwrap();
+        let opened_page = VisitId(ulid::Ulid::new());
+        let queued_page = VisitId(ulid::Ulid::new());
+        let mut seq = 1u64;
+        let mut n = 0u32;
+        let mut next_stamp = || {
+            n += 1;
+            Stamp {
+                ms: stamp_ms,
+                n,
+                device: remote,
+                cut: false,
+            }
+        };
+
+        let assert_row = |entity: Entity, field: Field, stamp: Stamp, value: Value| Assertion {
+            entity,
+            field: Some(field),
+            raw_field: field.name().to_owned(),
+            stamp,
+            value,
+        };
+
+        let mut assertions = vec![
+            assert_row(
+                Entity::Page(opened_page),
+                Field::Born,
+                next_stamp(),
+                Value::Born(Born { created_at: 4100 }),
+            ),
+            assert_row(
+                Entity::Page(opened_page),
+                Field::Parent,
+                next_stamp(),
+                Value::Parent(ParentValue::Child(roots[1])),
+            ),
+            assert_row(
+                Entity::Page(opened_page),
+                Field::Url,
+                next_stamp(),
+                Value::Text("https://projected.test/opened".to_owned()),
+            ),
+            assert_row(
+                Entity::Page(opened_page),
+                Field::Title,
+                next_stamp(),
+                Value::Text("Projected Title".to_owned()),
+            ),
+            assert_row(
+                Entity::Page(opened_page),
+                Field::Opened,
+                next_stamp(),
+                Value::Time(Some(4200)),
+            ),
+            assert_row(
+                Entity::Page(opened_page),
+                Field::Later,
+                next_stamp(),
+                Value::Time(Some(4300)),
+            ),
+            assert_row(
+                Entity::Page(opened_page),
+                Field::Seat,
+                next_stamp(),
+                Value::Seat(Some(SeatMark {
+                    seat: Seat::Pinned,
+                    since: 4400,
+                })),
+            ),
+            assert_row(
+                Entity::Page(opened_page),
+                Field::Settled,
+                next_stamp(),
+                Value::Time(Some(4500)),
+            ),
+            assert_row(
+                Entity::Page(queued_page),
+                Field::Born,
+                next_stamp(),
+                Value::Born(Born { created_at: 4600 }),
+            ),
+            assert_row(
+                Entity::Page(queued_page),
+                Field::Parent,
+                next_stamp(),
+                Value::Parent(ParentValue::Child(roots[0])),
+            ),
+            assert_row(
+                Entity::Page(queued_page),
+                Field::Url,
+                next_stamp(),
+                Value::Text("https://projected.test/queued".to_owned()),
+            ),
+            assert_row(
+                Entity::Page(queued_page),
+                Field::Title,
+                next_stamp(),
+                Value::Text("Queued Title".to_owned()),
+            ),
+            assert_row(
+                Entity::Page(queued_page),
+                Field::Opened,
+                next_stamp(),
+                Value::Time(None),
+            ),
+            assert_row(
+                Entity::Page(queued_page),
+                Field::Dismissed,
+                next_stamp(),
+                Value::Time(Some(4700)),
+            ),
+        ];
+
+        b.ledger_apply_at(
+            &pass,
+            vec![Incoming {
+                device: remote,
+                seq,
+                snapshot: false,
+                min_reader: 1,
+                assertions: std::mem::take(&mut assertions),
+            }],
+            stamp_ms,
+        )
+        .unwrap();
+        seq += 1;
+
+        for col in COLUMNS {
+            if col.table != "visits" {
+                continue;
+            }
+            let Class::Synced(_) = col.class else {
+                continue;
+            };
+            let cell = |id: VisitId| -> rusqlite::types::Value {
+                b.connection
+                    .query_row(
+                        &format!("SELECT \"{}\" FROM visits WHERE id = ?1", col.column),
+                        [id.to_string()],
+                        |r| r.get(0),
+                    )
+                    .unwrap()
+            };
+            match col.column {
+                "parent_id" => assert_eq!(
+                    cell(opened_page),
+                    rusqlite::types::Value::Text(roots[1].to_string())
+                ),
+                "url" => assert_eq!(
+                    cell(opened_page),
+                    rusqlite::types::Value::Text("https://projected.test/opened".to_owned())
+                ),
+                "title" => assert_eq!(
+                    cell(opened_page),
+                    rusqlite::types::Value::Text("Projected Title".to_owned())
+                ),
+                "created_at" => {
+                    assert_eq!(cell(opened_page), rusqlite::types::Value::Integer(4100))
+                }
+                "opened_at" => assert_eq!(cell(opened_page), rusqlite::types::Value::Integer(4200)),
+                "later_at" => assert_eq!(cell(opened_page), rusqlite::types::Value::Integer(4300)),
+                "seat" => assert_eq!(
+                    cell(opened_page),
+                    rusqlite::types::Value::Text("pinned".to_owned())
+                ),
+                "seat_at" => assert_eq!(cell(opened_page), rusqlite::types::Value::Integer(4400)),
+                "dismissed_at" => {
+                    assert_eq!(cell(queued_page), rusqlite::types::Value::Integer(4700))
+                }
+                "branch_settled_at" => {
+                    assert_eq!(cell(opened_page), rusqlite::types::Value::Integer(4500))
+                }
+                other => panic!("synced visits column not verified in projection: {other}"),
+            }
+        }
+
+        b.ledger_apply_at(
+            &pass,
+            vec![Incoming {
+                device: remote,
+                seq,
+                snapshot: false,
+                min_reader: 1,
+                assertions: vec![assert_row(
+                    Entity::Page(opened_page),
+                    Field::Seat,
+                    next_stamp(),
+                    Value::Seat(None),
+                )],
+            }],
+            stamp_ms,
+        )
+        .unwrap();
+        assert_eq!(b.visit(opened_page).unwrap().seat, None);
+        b.ledger_check().unwrap();
     }
 }

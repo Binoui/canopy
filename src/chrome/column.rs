@@ -161,6 +161,7 @@ mod tests {
             opened_at: (!dismissed).then_some(i as i64),
             dismissed_at: dismissed.then_some(i as i64),
             later_at: None,
+            seat: None,
             branch_settled_at: settled.then_some(i as i64),
             state: if dismissed {
                 VisitState::Queued

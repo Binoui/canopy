@@ -25,6 +25,7 @@ fn page(number: u32, parent: Option<u32>) -> Visit {
         dismissed_at: None,
         branch_settled_at: None,
         later_at: None,
+        seat: None,
         url: Url::parse("https://www.example.org/page").unwrap(),
         title: format!("Page {number}"),
         created_at: i64::from(number),

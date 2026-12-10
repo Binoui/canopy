@@ -799,6 +799,7 @@ mod tests {
                 dismissed_at: None,
                 branch_settled_at: None,
                 later_at: None,
+                seat: None,
                 id,
                 parent: i.checked_sub(1).map(|p| ids[p]),
                 url: url::Url::parse(&format!("https://www.example.org/{i}")).unwrap(),
@@ -861,6 +862,7 @@ mod tests {
             opened_at: (!queued).then_some(i as i64),
             dismissed_at: (i == 2).then_some(2),
             later_at: (i == 7).then_some(7),
+            seat: None,
             branch_settled_at: settled.then_some(1),
             state: if queued {
                 VisitState::Queued
@@ -1134,6 +1136,7 @@ mod tests {
             dismissed_at: None,
             branch_settled_at: None,
             later_at: None,
+            seat: None,
             source: None,
         })
         .collect();
@@ -1233,6 +1236,7 @@ mod tests {
                     dismissed_at: None,
                     branch_settled_at: None,
                     later_at: None,
+                    seat: None,
                     source: None,
                 })
                 .collect();
