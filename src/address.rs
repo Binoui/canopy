@@ -129,6 +129,10 @@ impl WebOrigin {
             .then(|| Self(url.origin().ascii_serialization()))
     }
 
+    pub fn parse(raw: &str) -> Option<Self> {
+        Url::parse(raw).ok().and_then(|url| Self::of(&url))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::{
-    address::web_url,
+    address::{web_url, WebOrigin},
     browser::VisitId,
     chrome::{FaviconSource, Favicons},
     pages::engine::{
@@ -30,6 +30,7 @@ pub(crate) struct WebKitEngine {
     sink: RefCell<Option<Weak<dyn DownloadSink>>>,
     sources: RefCell<Vec<DownloadSource>>,
     session: OnceCell<soup::Session>,
+    notification_permissions: RefCell<(Vec<WebOrigin>, Vec<WebOrigin>)>,
 }
 
 /// WebKit's favicon database, read for `Favicons`.
@@ -85,9 +86,37 @@ impl WebKitEngine {
             sink: RefCell::new(None),
             sources: RefCell::new(Vec::new()),
             session: OnceCell::new(),
+            notification_permissions: RefCell::default(),
         });
         state.connect_downloads();
+        state.connect_notification_permissions();
         Ok(state)
+    }
+
+    fn connect_notification_permissions(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.native
+            .connect_initialize_notification_permissions(move |_| {
+                if let Some(engine) = weak.upgrade() {
+                    engine.apply_notification_permissions();
+                }
+            });
+    }
+
+    fn apply_notification_permissions(&self) {
+        let (allowed, denied) = self.notification_permissions.borrow().clone();
+        let allowed: Vec<_> = allowed
+            .iter()
+            .map(|origin| webkit2gtk::SecurityOrigin::for_uri(origin.as_str()))
+            .collect();
+        let denied: Vec<_> = denied
+            .iter()
+            .map(|origin| webkit2gtk::SecurityOrigin::for_uri(origin.as_str()))
+            .collect();
+        let allowed_refs: Vec<_> = allowed.iter().collect();
+        let denied_refs: Vec<_> = denied.iter().collect();
+        self.native
+            .initialize_notification_permissions(&allowed_refs, &denied_refs);
     }
 
     fn connect_downloads(self: &Rc<Self>) {
@@ -564,5 +593,10 @@ impl Engine for WebKitEngine {
 
     fn open_rule_store(&self, directory: &Path) -> Rc<dyn RuleStore> {
         super::rules::open_store(directory)
+    }
+
+    fn set_notification_permissions(&self, allowed: &[WebOrigin], denied: &[WebOrigin]) {
+        *self.notification_permissions.borrow_mut() = (allowed.to_vec(), denied.to_vec());
+        self.apply_notification_permissions();
     }
 }

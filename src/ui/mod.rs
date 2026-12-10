@@ -230,6 +230,7 @@ impl Ui {
         let weak = Rc::downgrade(&ui);
         ui.window.connect_delete_event(move |_, _| {
             if let Some(ui) = weak.upgrade() {
+                ui.pages.clear_pending_permissions();
                 ui.pages.answer_form_return(false);
             }
             glib::Propagation::Proceed
@@ -308,6 +309,9 @@ impl Ui {
                         .open_palette(PaletteScope::From(visit), PaletteSeed::Empty);
                 }
                 PageEvent::Find(update) => ui.chrome.find(update),
+                PageEvent::PermissionPrompt(prompt) => {
+                    ui.chrome.permission_prompt(prompt.as_ref());
+                }
                 PageEvent::Fullscreen(true) => {
                     ui.dismiss_shortcut_editor();
                     ui.column_event(NativeColumnEvent::Fullscreen(true));
@@ -614,6 +618,7 @@ impl Ui {
                 capture_enabled: browser.capture_enabled()?,
                 agent_writes: self.agent_writes.on(),
                 blocking: self.pages.blocking_view(),
+                permissions: self.pages.permission_entries(),
                 trees_help: browser.trees_help()?,
                 theme: browser.theme_mode()?,
                 declined: browser.declined()?,
@@ -1095,6 +1100,23 @@ impl ChromeHost for Ui {
             self.pages.answer_form_return_for(question, proceed);
             return;
         }
+        if let ChromeIntent::AnswerPermission {
+            id,
+            decision,
+            remember,
+        } = intent
+        {
+            self.report(self.pages.answer_permission(id, decision, remember));
+            return;
+        }
+        if let ChromeIntent::RevokePermission { origin, kind } = intent {
+            self.report(self.pages.revoke_permission(&origin, kind));
+            return;
+        }
+        if let ChromeIntent::RevokeOriginPermissions(origin) = intent {
+            self.report(self.pages.revoke_origin_permissions(&origin));
+            return;
+        }
         if self.pages.has_form_return() {
             self.pages.answer_form_return(false);
             self.pages
@@ -1138,6 +1160,9 @@ impl ChromeHost for Ui {
             ChromeIntent::Column(_)
             | ChromeIntent::Shortcuts(_)
             | ChromeIntent::AnswerFormReturn { .. }
+            | ChromeIntent::AnswerPermission { .. }
+            | ChromeIntent::RevokePermission { .. }
+            | ChromeIntent::RevokeOriginPermissions(_)
             | ChromeIntent::Mail(_)
             | ChromeIntent::MailOpened
             | ChromeIntent::SetMailGrouping(_) => unreachable!(),

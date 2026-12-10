@@ -186,11 +186,19 @@ impl Errands {
                 }
                 true
             }
-            ViewEvent::PermissionRequest(request) | ViewEvent::FileChooser(request) => {
+            ViewEvent::PermissionRequest(request) => {
                 request.refuse();
                 true
             }
-            ViewEvent::ShowNotification | ViewEvent::EnterFullscreen | ViewEvent::Print => true,
+            ViewEvent::FileChooser(request) => {
+                request.refuse();
+                true
+            }
+            ViewEvent::ShowNotification(notification) => {
+                notification.close();
+                true
+            }
+            ViewEvent::EnterFullscreen | ViewEvent::Print => true,
             ViewEvent::Decide(decision, kind) => {
                 if kind == PolicyDecisionType::NewWindowAction {
                     decision.ignore();

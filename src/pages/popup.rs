@@ -130,6 +130,14 @@ pub(super) fn open(
                     shown.describe(&*view);
                 }
             }
+            ViewEvent::PermissionRequest(request) => {
+                request.refuse();
+                return true;
+            }
+            ViewEvent::ShowNotification(notification) => {
+                notification.close();
+                return true;
+            }
             ViewEvent::Close => {
                 if let Some(session) = &session {
                     session.on_script_close();

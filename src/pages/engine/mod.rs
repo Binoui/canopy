@@ -5,6 +5,7 @@
 
 use std::{
     any::Any,
+    cell::Cell,
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
@@ -16,7 +17,9 @@ use std::{
 use anyhow::Result;
 use url::Url;
 
-use crate::{browser::VisitId, chrome::Favicons};
+use crate::{
+    address::WebOrigin, browser::VisitId, chrome::Favicons, permissions::PermissionRequestKind,
+};
 
 pub(crate) mod webkit;
 
@@ -75,6 +78,9 @@ pub trait Engine {
 
     /// The store of compiled content rules kept in `directory`.
     fn open_rule_store(&self, directory: &Path) -> Rc<dyn RuleStore>;
+
+    /// Tells the engine which origins have persisted notification permissions.
+    fn set_notification_permissions(&self, allowed: &[WebOrigin], denied: &[WebOrigin]);
 }
 
 /// Compiled content rules, kept on disk under an identifier each, for blocking requests and
@@ -263,7 +269,7 @@ pub enum ViewEvent {
     /// engine's own dialog away.
     ScriptDialog(Box<dyn ScriptDialog>),
     /// The page asks for a permission. `true` keeps the engine's own question away.
-    PermissionRequest(Box<dyn Responder>),
+    PermissionRequest(PermissionRequest),
     /// The page asks for files. `true` keeps the engine's own chooser away.
     FileChooser(Box<dyn Responder>),
     /// The page asks to print. `true` keeps the engine's print dialog away.
@@ -287,7 +293,7 @@ pub enum ViewEvent {
         size: Option<(i32, i32)>,
     },
     /// The page shows a notification. `true` keeps the engine from showing it.
-    ShowNotification,
+    ShowNotification(WebNotification),
     /// Find found `count` matches.
     FoundText(u32),
     /// Find found nothing.
@@ -317,10 +323,101 @@ pub enum LoadFailureKind {
     Other,
 }
 
-/// An answer to a request the page made: a permission, a file choice or a sign-in.
+/// An answer to a request the page made: a file choice or a sign-in.
 pub trait Responder {
     /// Refuses or cancels the request.
     fn refuse(&self);
+}
+
+/// Engine-side callback for a single site permission request.
+pub trait PermissionAnswer {
+    fn allow(&self);
+    fn refuse(&self);
+}
+
+/// A site permission request that always answers the engine at most once, refusing on drop
+/// if left unanswered.
+pub struct PermissionRequest {
+    kind: PermissionRequestKind,
+    origin_uri: Option<String>,
+    answer: Box<dyn PermissionAnswer>,
+    answered: Cell<bool>,
+}
+
+impl PermissionRequest {
+    pub fn new(
+        kind: PermissionRequestKind,
+        origin_uri: Option<String>,
+        answer: Box<dyn PermissionAnswer>,
+    ) -> Self {
+        Self {
+            kind,
+            origin_uri,
+            answer,
+            answered: Cell::new(false),
+        }
+    }
+
+    pub fn kind(&self) -> &PermissionRequestKind {
+        &self.kind
+    }
+
+    pub fn origin_uri(&self) -> Option<&str> {
+        self.origin_uri.as_deref()
+    }
+
+    pub fn allow(&self) {
+        if !self.answered.replace(true) {
+            self.answer.allow();
+        }
+    }
+
+    pub fn refuse(&self) {
+        if !self.answered.replace(true) {
+            self.answer.refuse();
+        }
+    }
+}
+
+impl Drop for PermissionRequest {
+    fn drop(&mut self) {
+        self.refuse();
+    }
+}
+
+/// Engine-side callback for closing a web notification.
+pub trait NotificationHandle {
+    fn close(&self);
+}
+
+pub struct WebNotification {
+    pub origin_uri: Option<String>,
+    pub title: String,
+    pub body: String,
+    pub tag: Option<String>,
+    handle: Box<dyn NotificationHandle>,
+}
+
+impl WebNotification {
+    pub fn new(
+        origin_uri: Option<String>,
+        title: String,
+        body: String,
+        tag: Option<String>,
+        handle: Box<dyn NotificationHandle>,
+    ) -> Self {
+        Self {
+            origin_uri,
+            title,
+            body,
+            tag,
+            handle,
+        }
+    }
+
+    pub fn close(&self) {
+        self.handle.close();
+    }
 }
 
 /// A page's request for a new window.
@@ -686,5 +783,40 @@ mod tests {
         kept.use_();
         kept.download();
         assert_eq!(*recorder.0.borrow(), vec!["ignore"]);
+    }
+
+    struct PermissionRecorder(Rc<RefCell<Vec<&'static str>>>);
+
+    impl PermissionAnswer for PermissionRecorder {
+        fn allow(&self) {
+            self.0.borrow_mut().push("allow");
+        }
+        fn refuse(&self) {
+            self.0.borrow_mut().push("refuse");
+        }
+    }
+
+    #[test]
+    fn permission_request_answers_once_and_refuses_on_drop_if_unanswered() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let req = PermissionRequest::new(
+            PermissionRequestKind::Camera,
+            Some("https://example.org".into()),
+            Box::new(PermissionRecorder(log.clone())),
+        );
+        req.allow();
+        req.refuse();
+        drop(req);
+        assert_eq!(*log.borrow(), vec!["allow"]);
+
+        let log = Rc::new(RefCell::new(Vec::new()));
+        {
+            let _unanswered = PermissionRequest::new(
+                PermissionRequestKind::Geolocation,
+                None,
+                Box::new(PermissionRecorder(log.clone())),
+            );
+        }
+        assert_eq!(*log.borrow(), vec!["refuse"]);
     }
 }

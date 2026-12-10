@@ -12,19 +12,27 @@ use gtk::prelude::*;
 use glib::SignalHandlerId;
 use javascriptcore::ValueExt;
 use webkit2gtk::{
-    AuthenticationRequest, BackForwardListExt, BackForwardListItem, FileChooserRequest,
-    FileChooserRequestExt, FindControllerExt, NavigationPolicyDecision,
-    NavigationPolicyDecisionExt, NetworkError, PermissionRequest, PermissionRequestExt,
-    PolicyDecisionExt, PolicyError, ResponsePolicyDecision, ResponsePolicyDecisionExt,
-    URIRequestExt, URIResponseExt, UserContentManager, UserContentManagerExt, WebView, WebViewExt,
-    WindowPropertiesExt,
+    AuthenticationRequest, BackForwardListExt, BackForwardListItem, DeviceInfoPermissionRequest,
+    FileChooserRequest, FileChooserRequestExt, FindControllerExt, GeolocationPermissionRequest,
+    MediaKeySystemPermissionRequest, NavigationPolicyDecision, NavigationPolicyDecisionExt,
+    NetworkError, Notification, NotificationExt, NotificationPermissionRequest, PermissionRequest,
+    PermissionRequestExt, PointerLockPermissionRequest, PolicyDecisionExt, PolicyError,
+    ResponsePolicyDecision, ResponsePolicyDecisionExt, URIRequestExt, URIResponseExt,
+    UserContentManager, UserContentManagerExt, UserMediaPermissionRequest,
+    UserMediaPermissionRequestExt, WebView, WebViewExt, WebsiteDataAccessPermissionRequest,
+    WebsiteDataAccessPermissionRequestExt, WindowPropertiesExt,
 };
 
 use super::view::{entry_id, entry_id_of_raw, history_item, WebKitView};
-use crate::pages::engine::{
-    Decide, EngineView, LoadEvent, LoadFailure, LoadFailureKind, NavigationAction, NavigationType,
-    NewWindow, Observer, PolicyDecision, PolicyDecisionType, Request, Responder, Response,
-    ResponseDetails, ScriptDialog, ScriptDialogType, ViewEvent,
+use crate::{
+    pages::engine::{
+        Decide, EngineView, LoadEvent, LoadFailure, LoadFailureKind, NavigationAction,
+        NavigationType, NewWindow, NotificationHandle, Observer, PermissionAnswer,
+        PermissionRequest as EnginePermissionRequest, PolicyDecision, PolicyDecisionType, Request,
+        Responder, Response, ResponseDetails, ScriptDialog, ScriptDialogType, ViewEvent,
+        WebNotification,
+    },
+    permissions::PermissionRequestKind,
 };
 
 pub(super) type ObserverCell = Rc<RefCell<Option<Observer>>>;
@@ -108,6 +116,11 @@ fn emit(observer: &ObserverCell, event: ViewEvent) -> bool {
     current.is_some_and(|observer| observer(event))
 }
 
+fn emit_with(observer: &ObserverCell, build: impl FnOnce() -> ViewEvent) -> bool {
+    let current = observer.borrow().clone();
+    current.is_some_and(|observer| observer(build()))
+}
+
 pub(super) struct Routing<'a> {
     pub(super) view_id: u64,
     pub(super) is_related: bool,
@@ -164,7 +177,11 @@ pub(super) fn connect(
         );
     }));
     let cell = observer.clone();
-    on_view(native.connect_show_notification(move |_, _| emit(&cell, ViewEvent::ShowNotification)));
+    on_view(native.connect_show_notification(move |view, notification| {
+        emit_with(&cell, || {
+            ViewEvent::ShowNotification(web_notification(view, notification))
+        })
+    }));
     let cell = observer.clone();
     on_view(native.connect_script_dialog(move |_, dialog| {
         emit(
@@ -173,11 +190,10 @@ pub(super) fn connect(
         )
     }));
     let cell = observer.clone();
-    on_view(native.connect_permission_request(move |_, request| {
-        emit(
-            &cell,
-            ViewEvent::PermissionRequest(Box::new(Permission(request.clone()))),
-        )
+    on_view(native.connect_permission_request(move |view, request| {
+        emit_with(&cell, || {
+            ViewEvent::PermissionRequest(permission_request(view, request))
+        })
     }));
     let cell = observer.clone();
     on_view(native.connect_run_file_chooser(move |_, request| {
@@ -504,11 +520,88 @@ impl ScriptDialog for Dialog {
     }
 }
 
+fn permission_kind(request: &PermissionRequest) -> PermissionRequestKind {
+    if let Some(media) = request.downcast_ref::<UserMediaPermissionRequest>() {
+        return match (media.is_for_video_device(), media.is_for_audio_device()) {
+            (true, true) => PermissionRequestKind::CameraAndMicrophone,
+            (true, false) => PermissionRequestKind::Camera,
+            (false, true) => PermissionRequestKind::Microphone,
+            (false, false) => PermissionRequestKind::Unknown,
+        };
+    }
+    if request.is::<GeolocationPermissionRequest>() {
+        return PermissionRequestKind::Geolocation;
+    }
+    if request.is::<NotificationPermissionRequest>() {
+        return PermissionRequestKind::Notifications;
+    }
+    if request.is::<DeviceInfoPermissionRequest>() {
+        return PermissionRequestKind::DeviceInfo;
+    }
+    if request.is::<PointerLockPermissionRequest>() {
+        return PermissionRequestKind::PointerLock;
+    }
+    if request.is::<MediaKeySystemPermissionRequest>() {
+        return PermissionRequestKind::MediaKeySystem;
+    }
+    if let Some(data_access) = request.downcast_ref::<WebsiteDataAccessPermissionRequest>() {
+        let Some(requesting_domain) = data_access
+            .requesting_domain()
+            .map(|domain| domain.trim().to_ascii_lowercase())
+            .filter(|domain| !domain.is_empty())
+        else {
+            return PermissionRequestKind::Unknown;
+        };
+        let current_domain = data_access
+            .current_domain()
+            .map(|domain| domain.trim().to_ascii_lowercase())
+            .filter(|domain| !domain.is_empty());
+        return PermissionRequestKind::WebsiteDataAccess {
+            requesting_domain,
+            current_domain,
+        };
+    }
+    if request.type_().name() == "WebKitClipboardPermissionRequest" {
+        return PermissionRequestKind::Clipboard;
+    }
+    PermissionRequestKind::Unknown
+}
+
+fn permission_request(view: &WebView, request: &PermissionRequest) -> EnginePermissionRequest {
+    EnginePermissionRequest::new(
+        permission_kind(request),
+        view.uri().map(Into::into),
+        Box::new(Permission(request.clone())),
+    )
+}
+
+fn web_notification(view: &WebView, notification: &Notification) -> WebNotification {
+    WebNotification::new(
+        view.uri().map(Into::into),
+        notification.title().map(Into::into).unwrap_or_default(),
+        notification.body().map(Into::into).unwrap_or_default(),
+        notification.tag().map(Into::into),
+        Box::new(NativeNotification(notification.clone())),
+    )
+}
+
 struct Permission(PermissionRequest);
 
-impl Responder for Permission {
+impl PermissionAnswer for Permission {
+    fn allow(&self) {
+        self.0.allow();
+    }
+
     fn refuse(&self) {
         self.0.deny();
+    }
+}
+
+struct NativeNotification(Notification);
+
+impl NotificationHandle for NativeNotification {
+    fn close(&self) {
+        self.0.close();
     }
 }
 

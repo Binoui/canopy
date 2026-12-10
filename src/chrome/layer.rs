@@ -11,6 +11,7 @@ pub(super) enum EscapeSurface {
     Palette,
     Popover,
     Overlay,
+    PermissionPrompt,
     TabPreview,
     Start,
 }
@@ -25,6 +26,7 @@ impl EscapeSurface {
             Self::Palette => "palette",
             Self::Popover => "popover",
             Self::Overlay => "overlay",
+            Self::PermissionPrompt => "permissionPrompt",
             Self::TabPreview => "tabPreview",
             Self::Start => "start",
         }
@@ -39,6 +41,7 @@ impl EscapeSurface {
             Self::Palette,
             Self::Popover,
             Self::Overlay,
+            Self::PermissionPrompt,
             Self::TabPreview,
             Self::Start,
         ]

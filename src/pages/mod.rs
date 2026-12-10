@@ -9,12 +9,15 @@ pub use blocking::BlockingView;
 pub use errand::{ErrandEnd, ErrandTicket};
 mod live;
 mod page_area;
+mod permissions;
 mod resting_pictures;
 mod snapshot;
 pub use page_area::PageArea;
 pub(crate) use resting_pictures::{RestImage, RestKey};
 pub(crate) use snapshot::SnapshotSource;
 pub(crate) mod stack;
+#[cfg(feature = "gui-smoke")]
+pub use permissions::NotificationPayload;
 
 use crate::{
     address::WebOrigin,
@@ -170,6 +173,7 @@ pub enum PageEvent {
     },
     Login(LoginEvent),
     Find(FindUpdate),
+    PermissionPrompt(Option<crate::permissions::PermissionPrompt>),
     // The selected page went fullscreen (a video, say) or came back; the chrome steps aside.
     Fullscreen(bool),
     #[cfg(feature = "sync")]
@@ -455,6 +459,7 @@ pub struct Pages {
     me: Weak<Pages>,
     browser: RefCell<Browser>,
     context: Rc<context::PageContext>,
+    permissions: RefCell<permissions::Manager>,
     errands: Rc<errand::Errands>,
     branches: Branches,
     container: gtk::Fixed,
@@ -632,6 +637,10 @@ impl Pages {
         let pages = Rc::new_cyclic(|me| Self {
             me: me.clone(),
             browser: RefCell::new(browser),
+            permissions: RefCell::new(permissions::Manager::new(
+                data_dir,
+                context.engine().clone(),
+            )),
             errands: errand::Errands::new(context.clone()),
             context,
             branches: Branches {
@@ -1237,6 +1246,7 @@ impl Pages {
     }
 
     fn replace_selected_view(&self, incoming: &Rc<LivePage>) -> Option<Rc<LivePage>> {
+        self.clear_pending_permissions();
         let outgoing = self.branches.live.borrow().clone();
         if let Some(outgoing) = &outgoing {
             self.capture_leaving_rest(outgoing, incoming);
@@ -2296,6 +2306,109 @@ impl Pages {
             self.receive(PageEvent::Changed);
         }
         self.go(go)
+    }
+
+    pub fn permission_entries(&self) -> Vec<crate::permissions::SitePermissions> {
+        self.permissions.borrow().entries()
+    }
+
+    pub fn answer_permission(
+        &self,
+        id: u64,
+        decision: crate::permissions::PermissionDecision,
+        remember: bool,
+    ) -> Result<()> {
+        let outcome = self.permissions.borrow_mut().answer(id, decision, remember);
+        if let permissions::PromptChange::Show(prompt) = outcome.prompt {
+            self.receive(PageEvent::PermissionPrompt(prompt));
+        }
+        if outcome.store_changed {
+            self.receive(PageEvent::Changed);
+        }
+        match outcome.save_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    pub fn revoke_permission(
+        &self,
+        origin: &WebOrigin,
+        kind: crate::permissions::PermissionKind,
+    ) -> Result<()> {
+        if self.permissions.borrow_mut().revoke(origin, kind)? {
+            self.receive(PageEvent::Changed);
+        }
+        Ok(())
+    }
+
+    pub fn revoke_origin_permissions(&self, origin: &WebOrigin) -> Result<()> {
+        if self.permissions.borrow_mut().revoke_origin(origin)? {
+            self.receive(PageEvent::Changed);
+        }
+        Ok(())
+    }
+
+    pub fn clear_pending_permissions(&self) {
+        let update = self.permissions.borrow_mut().clear_pending();
+        if let permissions::PromptChange::Show(prompt) = update {
+            self.receive(PageEvent::PermissionPrompt(prompt));
+        }
+    }
+
+    pub(super) fn handle_permission_request(
+        &self,
+        view: crate::browser::ViewId,
+        origin: WebOrigin,
+        request: engine::PermissionRequest,
+    ) {
+        let update = self
+            .permissions
+            .borrow_mut()
+            .handle_request(view, origin, request);
+        if let permissions::PromptChange::Show(prompt) = update {
+            self.receive(PageEvent::PermissionPrompt(prompt));
+        }
+    }
+
+    pub(super) fn handle_web_notification(
+        &self,
+        view: crate::browser::ViewId,
+        notification: engine::WebNotification,
+        fallback_uri: Option<&str>,
+    ) {
+        self.permissions
+            .borrow()
+            .handle_notification(view, notification, fallback_uri);
+    }
+
+    pub(super) fn clear_pending_permissions_for_view(&self, view: crate::browser::ViewId) {
+        let update = self.permissions.borrow_mut().clear_pending_for_view(view);
+        if let permissions::PromptChange::Show(prompt) = update {
+            self.receive(PageEvent::PermissionPrompt(prompt));
+        }
+    }
+
+    pub(super) fn clear_permissions_for_view(&self, view: crate::browser::ViewId) {
+        let update = self.permissions.borrow_mut().clear_view(view);
+        if let permissions::PromptChange::Show(prompt) = update {
+            self.receive(PageEvent::PermissionPrompt(prompt));
+        }
+    }
+
+    #[cfg(feature = "gui-smoke")]
+    pub fn current_permission_prompt(&self) -> Option<crate::permissions::PermissionPrompt> {
+        self.permissions.borrow().current_prompt()
+    }
+
+    #[cfg(feature = "gui-smoke")]
+    pub fn notification_counts(&self) -> (usize, usize) {
+        self.permissions.borrow().notification_counts()
+    }
+
+    #[cfg(feature = "gui-smoke")]
+    pub fn last_notification(&self) -> Option<NotificationPayload> {
+        self.permissions.borrow().last_notification()
     }
 
     pub fn go(&self, go: Go) -> Result<()> {
