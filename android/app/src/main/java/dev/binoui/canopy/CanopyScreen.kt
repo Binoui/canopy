@@ -138,6 +138,7 @@ private sealed interface ChromeSheet {
     data class Rename(val tree: TreeId, val initialName: String) : ChromeSheet
     data object Queue : ChromeSheet
     data object Bookmarks : ChromeSheet
+    data object Downloads : ChromeSheet
     data object Passwords : ChromeSheet
     data object PageMenu : ChromeSheet
     data object Settings : ChromeSheet
@@ -204,6 +205,7 @@ internal fun CanopyScreen(
     val panel by browser.panel.collectAsState()
     val engine by browser.engine.collectAsState()
     val syncStatus by browser.syncStatus.collectAsState()
+    val activeDownloads by browser.activeDownloads.collectAsState()
     val loginSurfaces by browser.passwords.surfaces.collectAsState()
     val handedOffSave by browser.passwords.handedOffSave.collectAsState()
     val passwordsState by browser.passwords.state.collectAsState()
@@ -234,6 +236,7 @@ internal fun CanopyScreen(
 
     val activePanel: Panel? = when {
         sheet is ChromeSheet.SavedText -> (sheet as ChromeSheet.SavedText).let { Panel.SavedText(it.page, it.capture) }
+        sheet is ChromeSheet.Downloads -> Panel.Downloads
         sheet is ChromeSheet.Queue -> Panel.Queue
         sheet is ChromeSheet.Bookmarks -> Panel.Bookmarks(bookmarksQuery)
         level == ZoomLevel.Islands && forestTab == ForestTab.Open && list -> Panel.Trees
@@ -1005,6 +1008,7 @@ internal fun CanopyScreen(
                                 } catch (_: ActivityNotFoundException) {
                                 }
                             },
+                            onDownloads = { sheet = ChromeSheet.Downloads },
                             onPasswords = { sheet = ChromeSheet.Passwords },
                             onSettings = { sheet = ChromeSheet.Settings },
                         )
@@ -1021,6 +1025,7 @@ internal fun CanopyScreen(
                         onCaptureEnabled = { enabled -> browser.send(BrowserInput.SetCaptureEnabled(enabled)) },
                         onSearchEngine = { engine -> browser.send(BrowserInput.SetSearchEngine(engine)) },
                         onSync = { sheet = ChromeSheet.Sync },
+                        onDownloads = { sheet = ChromeSheet.Downloads },
                         onPasswords = { sheet = ChromeSheet.Passwords },
                         onClearBrowsingData = { sheet = ChromeSheet.ClearBrowsingData },
                     )
@@ -1034,6 +1039,28 @@ internal fun CanopyScreen(
                             }
                         },
                     )
+                    ChromeSheet.Downloads -> {
+                        val downloadsPanel = panel as? PanelData.Downloads
+                        DownloadsSheet(
+                            activeDownloads = activeDownloads,
+                            downloads = downloadsPanel?.entries,
+                            dismiss = dismiss,
+                            onCancelActive = browser::cancelDownload,
+                            onOpen = { entry ->
+                                openDownloadFile(context, entry)?.let { message ->
+                                    snackbar.currentSnackbarData?.dismiss()
+                                    scope.launch { snackbar.showSnackbar(message) }
+                                }
+                            },
+                            onShare = { entry ->
+                                shareDownloadFile(context, entry)?.let { message ->
+                                    snackbar.currentSnackbarData?.dismiss()
+                                    scope.launch { snackbar.showSnackbar(message) }
+                                }
+                            },
+                            onRemove = browser::removeDownload,
+                        )
+                    }
                     is ChromeSheet.SavedText -> {
                         val savedPanel = (panel as? PanelData.SavedText)?.takeIf {
                             it.page == openSheet.page && it.requested == openSheet.capture

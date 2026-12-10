@@ -3,6 +3,7 @@ package dev.binoui.canopy
 import android.os.Build
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.canopy_android.Decision
@@ -97,5 +98,39 @@ class DownloadsTest {
             guessFileName = { _, _, _ -> "../../report.pdf" },
         ) as DownloadPlan.Enqueue
         assertTrue(api36.publicDownloads)
+    }
+
+    @Test
+    fun activeDownloadTrackerTracksOrdersAndRemovesInFlightDownloads() {
+        val page = PageId("01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        val tracker = ActiveDownloadTracker()
+        assertTrue(tracker.active.value.isEmpty())
+
+        val older = ActiveDownload(1L, page, "first.pdf", "https://example.org/first.pdf", 1000L)
+        val newer = ActiveDownload(2L, page, "second.pdf", "https://example.org/second.pdf", 2000L)
+        tracker.track(older)
+        tracker.track(newer)
+
+        assertEquals(listOf(newer, older), tracker.active.value)
+        assertEquals(newer, tracker.take(2L))
+        assertNull(tracker.take(2L))
+        assertEquals(listOf(older), tracker.active.value)
+        assertEquals(older, tracker.take(1L))
+        assertTrue(tracker.active.value.isEmpty())
+    }
+
+    @Test
+    fun formatDownloadSizeAndMimeInferenceCoverCommonCases() {
+        assertEquals("0 B", formatDownloadSize(0uL))
+        assertEquals("512 B", formatDownloadSize(512uL))
+        assertEquals("1.5 KB", formatDownloadSize(1536uL))
+        assertEquals("2.0 MB", formatDownloadSize(2uL * 1024uL * 1024uL))
+        assertEquals("1.5 GB", formatDownloadSize(1_610_612_736uL))
+
+        assertEquals("application/pdf", inferDownloadMimeType("report.PDF") { null })
+        assertEquals("text/plain", inferDownloadMimeType("notes.txt") { null })
+        assertEquals("application/x-custom", inferDownloadMimeType("archive.custom") { "application/x-custom" })
+        assertEquals("*/*", inferDownloadMimeType("README") { null })
+        assertEquals("*/*", inferDownloadMimeType("file.unknown") { null })
     }
 }

@@ -15,12 +15,48 @@ import androidx.core.content.ContextCompat
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.canopy_android.Decision
 import uniffi.canopy_android.PageId
 import uniffi.canopy_android.SavedFile
 import uniffi.canopy_android.decide
+
+internal data class ActiveDownload(
+    val downloadId: Long,
+    val page: PageId,
+    val fileName: String,
+    val sourceUrl: String,
+    val startedAtMs: Long,
+)
+
+internal class ActiveDownloadTracker {
+    private val inFlight = ConcurrentHashMap<Long, ActiveDownload>()
+    private val current = MutableStateFlow<List<ActiveDownload>>(emptyList())
+
+    val active: StateFlow<List<ActiveDownload>> = current.asStateFlow()
+
+    fun track(download: ActiveDownload) {
+        inFlight[download.downloadId] = download
+        publish()
+    }
+
+    fun take(downloadId: Long): ActiveDownload? {
+        val removed = inFlight.remove(downloadId) ?: return null
+        publish()
+        return removed
+    }
+
+    private fun publish() {
+        current.value = inFlight.values.sortedWith(
+            compareByDescending<ActiveDownload> { it.startedAtMs }
+                .thenByDescending { it.downloadId },
+        )
+    }
+}
 
 internal data class DownloadOrder(
     val page: PageId,
@@ -95,20 +131,15 @@ internal class Downloads(
     private val onSaved: (PageId, SavedFile) -> Unit,
     private val onNotice: (String) -> Unit,
 ) {
-    private data class PendingDownload(
-        val page: PageId,
-        val sourceUrl: String,
-        val fileName: String,
-    )
-
-    private val inFlight = ConcurrentHashMap<Long, PendingDownload>()
+    private val tracker = ActiveDownloadTracker()
+    val active: StateFlow<List<ActiveDownload>> = tracker.active
 
     private val completionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
             val downloadId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
             if (downloadId < 0L) return
-            val pending = inFlight.remove(downloadId) ?: return
+            val pending = tracker.take(downloadId) ?: return
             handleCompletion(downloadId, pending)
         }
     }
@@ -157,7 +188,15 @@ internal class Downloads(
                     }
                 }
                 val id = manager.enqueue(request)
-                inFlight[id] = PendingDownload(order.page, plan.url, plan.fileName)
+                tracker.track(
+                    ActiveDownload(
+                        downloadId = id,
+                        page = order.page,
+                        fileName = plan.fileName,
+                        sourceUrl = plan.url,
+                        startedAtMs = System.currentTimeMillis(),
+                    ),
+                )
                 withContext(Dispatchers.Main) { onNotice("Downloading ${plan.fileName}") }
             } catch (_: IllegalArgumentException) {
                 withContext(Dispatchers.Main) { onNotice(FAILED_START_MESSAGE) }
@@ -169,7 +208,23 @@ internal class Downloads(
         }
     }
 
-    private fun handleCompletion(downloadId: Long, pending: PendingDownload) {
+    @MainThread
+    fun cancel(downloadId: Long) {
+        val pending = tracker.take(downloadId) ?: return
+        scope.launch(Dispatchers.IO) {
+            val manager = context.getSystemService(DownloadManager::class.java)
+            try {
+                manager?.remove(downloadId)
+            } catch (_: SecurityException) {
+            } catch (_: IllegalArgumentException) {
+            }
+            withContext(Dispatchers.Main) {
+                onNotice("Cancelled ${pending.fileName}")
+            }
+        }
+    }
+
+    private fun handleCompletion(downloadId: Long, pending: ActiveDownload) {
         scope.launch(Dispatchers.IO) {
             val manager = context.getSystemService(DownloadManager::class.java) ?: return@launch
             val query = DownloadManager.Query().setFilterById(downloadId)

@@ -86,6 +86,116 @@ class ExternalLinksTest {
     }
 
     @Test
+    fun extractSharedUrlHandlesBareEmbeddedPunctuatedAndBalancedUrls() {
+        assertEquals(
+            "https://example.org/shared",
+            extractSharedUrl("https://example.org/shared", fakeDecide),
+        )
+        assertEquals(
+            "https://example.org/a",
+            extractSharedUrl("Check this out: (https://example.org/a).", fakeDecide),
+        )
+        assertEquals(
+            "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+            extractSharedUrl("Read https://en.wikipedia.org/wiki/Rust_(programming_language).", fakeDecide),
+        )
+        assertEquals(
+            "http://example.org/first",
+            extractSharedUrl("First http://example.org/first and second https://example.org/second", fakeDecide),
+        )
+        assertEquals(
+            "https://example.org/quoted",
+            extractSharedUrl("Shared \"https://example.org/quoted\"!", fakeDecide),
+        )
+    }
+
+    @Test
+    fun resolveIncomingActionHandlesActionSendAndRejectsUnsafeOrRestored() {
+        assertEquals(
+            IncomingAction.OpenUrl("https://example.org/from-text"),
+            resolveIncomingAction(
+                IncomingFacts(
+                    action = Intent.ACTION_SEND,
+                    data = null,
+                    fromHistory = false,
+                    sharedText = "Great read https://example.org/from-text",
+                    sharedSubject = "https://example.org/from-subject",
+                ),
+                restored = false,
+                decide = fakeDecide,
+            ),
+        )
+        assertEquals(
+            IncomingAction.OpenUrl("https://example.org/from-subject"),
+            resolveIncomingAction(
+                IncomingFacts(
+                    action = Intent.ACTION_SEND,
+                    data = null,
+                    fromHistory = false,
+                    sharedText = "No link in body",
+                    sharedSubject = "https://example.org/from-subject",
+                ),
+                restored = false,
+                decide = fakeDecide,
+            ),
+        )
+
+        for (badText in listOf(
+            null,
+            "",
+            "   ",
+            "just plain notes without a link",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "mailto:hi@example.org",
+            "content://media/external/file/1",
+            "https://",
+        )) {
+            assertEquals(
+                "Expected ignore for $badText",
+                IncomingAction.Ignore,
+                resolveIncomingAction(
+                    IncomingFacts(
+                        action = Intent.ACTION_SEND,
+                        data = null,
+                        fromHistory = false,
+                        sharedText = badText,
+                    ),
+                    restored = false,
+                    decide = fakeDecide,
+                ),
+            )
+        }
+
+        assertEquals(
+            IncomingAction.Ignore,
+            resolveIncomingAction(
+                IncomingFacts(
+                    action = Intent.ACTION_SEND,
+                    data = null,
+                    fromHistory = false,
+                    sharedText = "https://example.org/restored",
+                ),
+                restored = true,
+                decide = fakeDecide,
+            ),
+        )
+        assertEquals(
+            IncomingAction.Ignore,
+            resolveIncomingAction(
+                IncomingFacts(
+                    action = Intent.ACTION_SEND,
+                    data = null,
+                    fromHistory = true,
+                    sharedText = "https://example.org/history",
+                ),
+                restored = false,
+                decide = fakeDecide,
+            ),
+        )
+    }
+
+    @Test
     fun planOutsideLoadsValidFallbackWhenIntentHasNoData() {
         val parsed = ParsedExternalIntent(
             dataUrl = null,

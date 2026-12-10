@@ -13,18 +13,87 @@ internal data class IncomingFacts(
     val action: String?,
     val data: String?,
     val fromHistory: Boolean,
+    val sharedText: String? = null,
+    val sharedSubject: String? = null,
 )
+
+internal sealed interface IncomingAction {
+    data class OpenUrl(val url: String) : IncomingAction
+    data object Ignore : IncomingAction
+}
+
+private val SHARED_URL_PATTERN = Regex(
+    "https?://[^\\s<>\"'\\u201C\\u201D\\u2018\\u2019]+",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun extractSharedUrl(
+    text: String?,
+    decide: (String, Boolean) -> Decision = ::decide,
+): String? {
+    if (text.isNullOrBlank()) return null
+    for (match in SHARED_URL_PATTERN.findAll(text)) {
+        val candidate = trimTrailingUrlPunctuation(match.value)
+        val authority = candidate.substringAfter("://", missingDelimiterValue = "")
+        if (authority.isEmpty() || authority.startsWith("/")) continue
+        if (decide(candidate, true) == Decision.PROCEED) {
+            return candidate
+        }
+    }
+    return null
+}
+
+private fun trimTrailingUrlPunctuation(raw: String): String {
+    var end = raw.length
+    while (end > 0) {
+        val last = raw[end - 1]
+        val shouldStrip = when (last) {
+            '.', ',', ';', ':', '!', '?', '>', '\'', '"', '\u201D', '\u2019' -> true
+            ')' -> countChar(raw, end, ')') > countChar(raw, end, '(')
+            ']' -> countChar(raw, end, ']') > countChar(raw, end, '[')
+            '}' -> countChar(raw, end, '}') > countChar(raw, end, '{')
+            else -> false
+        }
+        if (!shouldStrip) break
+        end--
+    }
+    return raw.substring(0, end)
+}
+
+private fun countChar(value: String, limit: Int, target: Char): Int {
+    var count = 0
+    for (i in 0 until limit) {
+        if (value[i] == target) count++
+    }
+    return count
+}
+
+internal fun resolveIncomingAction(
+    facts: IncomingFacts,
+    restored: Boolean,
+    decide: (String, Boolean) -> Decision = ::decide,
+): IncomingAction {
+    if (restored || facts.fromHistory) return IncomingAction.Ignore
+    return when (facts.action) {
+        Intent.ACTION_VIEW -> {
+            val url = facts.data?.trim()?.takeIf { it.isNotEmpty() }
+                ?.takeIf { decide(it, true) == Decision.PROCEED }
+            if (url != null) IncomingAction.OpenUrl(url) else IncomingAction.Ignore
+        }
+        Intent.ACTION_SEND -> {
+            val url = extractSharedUrl(facts.sharedText, decide)
+                ?: extractSharedUrl(facts.sharedSubject, decide)
+            if (url != null) IncomingAction.OpenUrl(url) else IncomingAction.Ignore
+        }
+        else -> IncomingAction.Ignore
+    }
+}
 
 internal fun incomingUrl(
     facts: IncomingFacts,
     restored: Boolean,
     decide: (String, Boolean) -> Decision = ::decide,
-): String? {
-    if (restored || facts.fromHistory) return null
-    if (facts.action != Intent.ACTION_VIEW) return null
-    val url = facts.data?.takeIf { it.isNotBlank() } ?: return null
-    return url.takeIf { decide(it, true) == Decision.PROCEED }
-}
+): String? = (resolveIncomingAction(facts, restored, decide) as? IncomingAction.OpenUrl)?.url
 
 internal fun extractIncomingUrl(intent: Intent?, restored: Boolean): String? {
     if (intent == null) return null
@@ -34,6 +103,8 @@ internal fun extractIncomingUrl(intent: Intent?, restored: Boolean): String? {
             action = intent.action,
             data = intent.dataString,
             fromHistory = fromHistory,
+            sharedText = intent.getStringExtra(Intent.EXTRA_TEXT),
+            sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
         ),
         restored = restored,
     )
