@@ -56,6 +56,10 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uniffi.canopy_android.VaultLoginEntry
@@ -79,11 +83,31 @@ internal fun PasswordsSheet(
     onDeleted: (ULong) -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val state by passwords.state.collectAsState()
     var revealed by remember { mutableStateOf<RevealedSecret?>(null) }
     var editor by remember { mutableStateOf<PasswordEditor?>(null) }
     var showExportWarning by remember { mutableStateOf(false) }
+    var authNotice by remember { mutableStateOf<String?>(null) }
+    val vaultGate = remember(context) {
+        VaultAuthGate(
+            authenticator = AndroidVaultAuthenticator { context.findActivity() as? FragmentActivity },
+        )
+    }
+
+    fun requireVaultAuth(action: VaultAuthAction, onAuthorized: () -> Unit) {
+        vaultGate.authorize(action) { outcome ->
+            if (outcome is VaultAuthOutcome.Authenticated) {
+                authNotice = null
+                onAuthorized()
+            } else {
+                val message = vaultAuthNotice(outcome)
+                authNotice = message
+                message?.let(onNotice)
+            }
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv"),
@@ -122,8 +146,17 @@ internal fun PasswordsSheet(
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(lifecycleOwner, vaultGate) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                revealed = null
+                vaultGate.onBackground()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            vaultGate.lock()
             revealed = null
             editor = null
         }
@@ -212,7 +245,7 @@ internal fun PasswordsSheet(
                     } else null,
                 )
 
-                state.error?.let { message ->
+                (authNotice ?: state.error)?.let { message ->
                     Text(
                         message,
                         Modifier.padding(horizontal = 4.dp),
@@ -249,24 +282,28 @@ internal fun PasswordsSheet(
                                 pictures = pictures,
                                 revealedPassword = revealed?.takeIf { it.id == entry.id }?.secret,
                                 onCopy = {
-                                    scope.launch {
-                                        passwords.copyPassword(entry.id)
-                                            .onSuccess { onNotice("Password copied") }
-                                            .onFailure { error ->
-                                                onNotice(error.message ?: "Could not copy password.")
-                                            }
+                                    requireVaultAuth(VaultAuthAction.CopyPassword) {
+                                        scope.launch {
+                                            passwords.copyPassword(entry.id)
+                                                .onSuccess { onNotice("Password copied") }
+                                                .onFailure { error ->
+                                                    onNotice(error.message ?: "Could not copy password.")
+                                                }
+                                        }
                                     }
                                 },
                                 onToggleReveal = {
                                     if (revealed?.id == entry.id) {
                                         revealed = null
                                     } else {
-                                        scope.launch {
-                                            passwords.revealPassword(entry.id)
-                                                .onSuccess { secret -> revealed = RevealedSecret(entry.id, secret) }
-                                                .onFailure { error ->
-                                                    onNotice(error.message ?: "Could not reveal password.")
-                                                }
+                                        requireVaultAuth(VaultAuthAction.RevealPassword) {
+                                            scope.launch {
+                                                passwords.revealPassword(entry.id)
+                                                    .onSuccess { secret -> revealed = RevealedSecret(entry.id, secret) }
+                                                    .onFailure { error ->
+                                                        onNotice(error.message ?: "Could not reveal password.")
+                                                    }
+                                            }
                                         }
                                     }
                                 },
@@ -356,7 +393,9 @@ internal fun PasswordsSheet(
                 Button(
                     onClick = {
                         showExportWarning = false
-                        exportLauncher.launch("canopy-passwords.csv")
+                        requireVaultAuth(VaultAuthAction.ExportCsv) {
+                            exportLauncher.launch("canopy-passwords.csv")
+                        }
                     },
                 ) {
                     Text("Export")
