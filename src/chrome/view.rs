@@ -176,8 +176,21 @@ pub(crate) fn frame(
         .into_iter()
         .map(|f| json!({ "name": f.name, "count": f.count }))
         .collect();
+    let current_site_origin = current
+        .and_then(|id| frame.forest.visit(id))
+        .and_then(|visit| crate::address::WebOrigin::of(&visit.url))
+        .and_then(|origin| {
+            let scope = crate::pages::SiteDataScope::Origin(origin.clone());
+            let host = scope.host_label()?;
+            Some(json!({
+                "origin": origin.as_str(),
+                "host": host,
+                "includesDomain": scope.includes_domain(),
+            }))
+        });
     json!({
         "current": current.map(|id| id.to_string()),
+        "siteOrigin": current_site_origin,
         "newTree": new_tree,
         "pageArea": page_area_value(&frame.page_area),
         "tabs": tabs,
