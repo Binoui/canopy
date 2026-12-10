@@ -263,6 +263,7 @@ pub struct ChromeProfile {
     pub bookmarks: Vec<ImportedBookmark>,
     pub name: String,
     pub source: String,
+    pub legacy_source: Option<String>,
     pub pages: Vec<ImportedPage>,
     pub cookies: Section<Cookie>,
     pub logins: Section<Login>,
@@ -307,9 +308,11 @@ pub fn chromium_profile(browser: BrowserKind, profile: &Path) -> Result<ChromePr
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs() as i64;
+    let legacy_source = (browser == BrowserKind::Chrome).then(|| format!("chrome:{name}"));
     Ok(ChromeProfile {
         bookmarks,
         source: profile_source_id(browser, profile),
+        legacy_source,
         name,
         pages,
         cookies: read_cookies(&profile.join("Cookies"), &keys, now),
@@ -377,14 +380,43 @@ pub fn firefox_profile(profile: &Path) -> Result<FirefoxProfile> {
     })
 }
 
-fn create_private_tempdir() -> std::io::Result<tempfile::TempDir> {
-    let dir = tempfile::tempdir()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+struct PrivateTempDir {
+    path: PathBuf,
+}
+
+impl PrivateTempDir {
+    fn create() -> std::io::Result<Self> {
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        for _ in 0..64 {
+            let path = base.join(format!("canopy-import-{pid}-{}", ulid::Ulid::new()));
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "could not allocate a unique temporary directory",
+        ))
     }
-    Ok(dir)
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for PrivateTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
 }
 
 fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
@@ -426,7 +458,7 @@ fn file_stamp(path: &Path) -> std::io::Result<Option<(u64, Option<std::time::Sys
 
 fn open_wal_snapshot(
     path: &Path,
-) -> std::result::Result<(tempfile::TempDir, Connection), ImportError> {
+) -> std::result::Result<(PrivateTempDir, Connection), ImportError> {
     if !path.is_file() {
         return Err(ImportError::Storage);
     }
@@ -439,7 +471,7 @@ fn open_wal_snapshot(
     let shm_src = sidecar("-shm");
 
     for attempt in 0..5 {
-        let snapshot = create_private_tempdir().map_err(|_| ImportError::Storage)?;
+        let snapshot = PrivateTempDir::create().map_err(|_| ImportError::Storage)?;
         let copy = snapshot.path().join("snapshot.sqlite3");
         let before = (
             file_stamp(path).map_err(|_| ImportError::Storage)?,
@@ -560,9 +592,7 @@ fn read_firefox_bookmarks(
 /// The first eight bytes of a SQLite rollback journal that holds an unfinished write.
 const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
 
-fn open_chrome_db(
-    path: &Path,
-) -> std::result::Result<(tempfile::TempDir, Connection), ImportError> {
+fn open_chrome_db(path: &Path) -> std::result::Result<(PrivateTempDir, Connection), ImportError> {
     if !path.is_file() {
         return Err(ImportError::Storage);
     }
@@ -581,7 +611,7 @@ fn open_chrome_db(
         hot_journal || wal
     };
     for attempt in 0..10 {
-        let snapshot = create_private_tempdir().map_err(|_| ImportError::Storage)?;
+        let snapshot = PrivateTempDir::create().map_err(|_| ImportError::Storage)?;
         let copy = snapshot.path().join("snapshot.sqlite3");
         if !busy() && copy_private_file(path, &copy).is_ok() && !busy() {
             if let Ok(connection) =
@@ -1120,11 +1150,19 @@ mod tests {
     #[test]
     fn chromium_and_brave_profiles_use_distinct_sources() {
         let dir = profile();
+        let chrome = chrome_profile(dir.path()).unwrap();
+        let dir_name = dir.path().file_name().unwrap().to_string_lossy();
+        assert_eq!(
+            chrome.legacy_source.as_deref(),
+            Some(format!("chrome:{dir_name}").as_str())
+        );
         let brave = chromium_profile(BrowserKind::Brave, dir.path()).unwrap();
         assert!(brave.source.starts_with("brave:"));
+        assert_eq!(brave.legacy_source, None);
         assert_eq!(brave.bookmarks.len(), 5);
         let chromium = chromium_profile(BrowserKind::Chromium, dir.path()).unwrap();
         assert!(chromium.source.starts_with("chromium:"));
+        assert_eq!(chromium.legacy_source, None);
         assert_eq!(chromium.pages.len(), 2);
     }
 
@@ -1254,9 +1292,38 @@ mod tests {
                 assert_eq!(wal_mode, 0o600);
             }
         }
+        let wal_dir_path = snapshot.path().to_path_buf();
         drop(_db);
         drop(snapshot);
+        assert!(!wal_dir_path.exists());
         drop(conn);
+
+        let chrome_db_path = dir.path().join("History");
+        Connection::open(&chrome_db_path)
+            .unwrap()
+            .execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES(1);")
+            .unwrap();
+        let (chrome_snapshot, chrome_conn) = open_chrome_db(&chrome_db_path).unwrap();
+        let chrome_dir_path = chrome_snapshot.path().to_path_buf();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = std::fs::metadata(chrome_snapshot.path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            let db_mode = std::fs::metadata(chrome_snapshot.path().join("snapshot.sqlite3"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(db_mode, 0o600);
+        }
+        drop(chrome_conn);
+        drop(chrome_snapshot);
+        assert!(!chrome_dir_path.exists());
 
         let broken = tempfile::tempdir().unwrap();
         let broken_places = broken.path().join("places.sqlite");

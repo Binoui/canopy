@@ -299,7 +299,7 @@ For Firefox profiles, Canopy reads `places.sqlite` (including active WAL files) 
 
 - **Search engine.** Open **Settings → Search engine** to pick DuckDuckGo, Google, Kagi, Brave, or Startpage, or enter a custom URL template containing `%s` for the query.
 - **Site permissions.** When a site requests permissions such as camera, microphone, location, or notifications, Canopy prompts you and remembers your choice. Review or revoke grants in **Settings → Site permissions**.
-- **Clear browsing data.** Open **Settings → Clear browsing data…** to remove cookies, cache, site storage, or browsing data across all sites, or choose **Clear site data…** in the page menu to clear data for the current site and any other sites on the same registrable domain listed in the confirmation dialog.
+- **Clear browsing data.** Open **Settings → Clear browsing data…** to remove cookies, cache, site storage, or browsing data across all sites, or choose **Clear site data…** in the page menu for the current site. The confirmation names the current host and warns when clearing it can also clear other sites on the same domain.
 
 ## Open links from other apps
 
@@ -323,7 +323,7 @@ The running window holds a lock on `instance.lock` in its data folder and listen
 
 ## Sync across devices
 
-Sync is off by default and connects Linux and Android through a self-hosted `canopy-sync-server`. Canopy encrypts your trees, bookmarks, Canopy vault logins, and reading memory captures up to 32 KiB on your device before upload, so the server stores only encrypted items and account metadata. Larger saved page captures stay on the device where you read them.
+Sync is off by default and connects Linux and Android through a self-hosted `canopy-sync-server`. Canopy encrypts your trees, bookmarks, Canopy vault logins, and reading memory captures on your device before upload, so the server stores only encrypted items and account metadata. Reading memory sync caps each capture at 32 KiB within a 2 MiB aggregate synced capture budget. Larger captures stay on the device where you read them. When the 2 MiB budget fills, older captures prune from sync while local copies remain searchable on the device that saved them.
 
 1. Open **Settings → Sync**.
 2. Choose **Sign up** to create an account or **Sign in** to connect an existing one.

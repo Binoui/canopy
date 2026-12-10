@@ -795,6 +795,72 @@ fn canopy_tombstone_shadows_chrome_reimport_and_imported_delete_stays_deleted() 
 }
 
 #[test]
+fn chrome_legacy_source_migration_preserves_tombstones_and_isolates_distinct_profiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Logins::with_key(dir.path(), [0x34; 32]);
+    let page = Url::parse("https://upgrade.test/login").unwrap();
+
+    vault
+        .upsert_imported(
+            "chrome:Default",
+            &[
+                login(page.as_str(), "alice", "alice-old"),
+                login(page.as_str(), "bob", "bob-old"),
+            ],
+        )
+        .unwrap();
+    let bob_id = vault.entries("bob").unwrap().into_iter().next().unwrap().id;
+    let _deleted_bob = vault.delete(bob_id).unwrap();
+    assert!(vault.entries("bob").unwrap().is_empty());
+
+    let source_a = "chrome:Default:aaaaaaaaaaaaaaaa";
+    let source_b = "chrome:Default:bbbbbbbbbbbbbbbb";
+
+    let imported = vault
+        .upsert_imported_with_legacy(
+            source_a,
+            Some("chrome:Default"),
+            &[
+                login(page.as_str(), "alice", "alice-new"),
+                login(page.as_str(), "bob", "bob-resurrect"),
+            ],
+        )
+        .unwrap();
+    assert_eq!(imported, 1);
+    assert!(vault.entries("bob").unwrap().is_empty());
+
+    let alice_entries = vault.entries("alice").unwrap();
+    assert_eq!(alice_entries.len(), 1);
+    assert_eq!(
+        alice_entries[0].source,
+        Source::Imported {
+            from: source_a.to_owned()
+        }
+    );
+    assert_eq!(
+        vault.secret(alice_entries[0].id).unwrap().expose(),
+        "alice-new"
+    );
+
+    vault
+        .upsert_imported_with_legacy(
+            source_b,
+            Some("chrome:Default"),
+            &[login(page.as_str(), "carol", "carol-b")],
+        )
+        .unwrap();
+    let carol = vault.entries("carol").unwrap();
+    assert_eq!(carol.len(), 1);
+    assert_eq!(
+        carol[0].source,
+        Source::Imported {
+            from: source_b.to_owned()
+        }
+    );
+    assert_eq!(vault.entries("alice").unwrap().len(), 1);
+}
+
+#[test]
 fn never_save_rules_are_idempotent_and_listed() {
     let dir = tempfile::tempdir().unwrap();
     let vault = Logins::with_key(dir.path(), [0x44; 32]);

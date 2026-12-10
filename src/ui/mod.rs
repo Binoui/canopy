@@ -1670,13 +1670,20 @@ impl Ui {
             | crate::import::BrowserKind::Chromium
             | crate::import::BrowserKind::Brave => {
                 let profile = crate::import::chromium_profile(browser, path)?;
-                let added =
-                    self.pages
-                        .import_pages(&profile.source, &profile.pages, &profile.bookmarks)?;
+                let added = self.pages.import_pages_with_legacy(
+                    &profile.source,
+                    profile.legacy_source.as_deref(),
+                    &profile.pages,
+                    &profile.bookmarks,
+                )?;
                 let logins_result = match profile.logins {
                     Ok(read) => match self.login_sources.vault() {
                         Some(vault) => vault
-                            .upsert_imported(&profile.source, &read.items)
+                            .upsert_imported_with_legacy(
+                                &profile.source,
+                                profile.legacy_source.as_deref(),
+                                &read.items,
+                            )
                             .map(|count| (count, read.skipped))
                             .map_err(|err| err.to_string()),
                         None => Err("Canopy vault is unavailable.".to_owned()),

@@ -5736,6 +5736,71 @@ mod tests {
     }
 
     #[test]
+    fn chrome_legacy_source_reimport_avoids_doubled_visits_and_keeps_same_basename_profiles_isolated(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut browser = TestBrowser::open(&dir.path().join("forest.sqlite3")).unwrap();
+        let page = |url: &str, title: &str, visits| ImportedPage {
+            url: Url::parse(url).unwrap(),
+            title: title.into(),
+            visits,
+            typed: 0,
+            last_visit: Some(1),
+            source: None,
+        };
+
+        browser
+            .import_pages(
+                "chrome:Default",
+                &[
+                    page("https://kept.example/", "Kept page", 5),
+                    page("https://deleted.example/", "Deleted page", 8),
+                ],
+                &[],
+            )
+            .unwrap();
+
+        let source_a = "chrome:Default:1111111111111111";
+        let source_b = "chrome:Default:2222222222222222";
+        browser
+            .import_pages_with_legacy(
+                source_a,
+                Some("chrome:Default"),
+                &[page("https://kept.example/", "Kept page", 5)],
+                &[],
+            )
+            .unwrap();
+
+        let kept = browser.search_imported("kept", 10).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].visits, 5);
+        assert!(browser.search_imported("deleted", 10).unwrap().is_empty());
+
+        browser
+            .import_pages_with_legacy(
+                source_b,
+                Some("chrome:Default"),
+                &[page("https://second.example/", "Second profile", 4)],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(browser.search_imported("kept", 10).unwrap().len(), 1);
+        assert_eq!(browser.search_imported("second", 10).unwrap().len(), 1);
+
+        browser
+            .import_pages_with_legacy(
+                source_a,
+                Some("chrome:Default"),
+                &[page("https://updated.example/", "Updated A", 6)],
+                &[],
+            )
+            .unwrap();
+        assert!(browser.search_imported("kept", 10).unwrap().is_empty());
+        assert_eq!(browser.search_imported("updated", 10).unwrap().len(), 1);
+        assert_eq!(browser.search_imported("second", 10).unwrap().len(), 1);
+    }
+
+    #[test]
     fn a_download_belongs_to_the_page_it_started_from() {
         let mut b = memory();
         assert_eq!(b.download_page(Some(&url("file"))).unwrap(), None);
