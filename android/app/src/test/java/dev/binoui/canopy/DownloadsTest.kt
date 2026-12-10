@@ -5,10 +5,12 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import uniffi.canopy_android.Decision
 import uniffi.canopy_android.PageId
@@ -239,7 +241,10 @@ class DownloadsTest {
 
         var removeCalls = 0
         var duplicateRemoveCalled = false
-        val result = tracker.cancel(20L) {
+        val result = tracker.cancel(
+            downloadId = 20L,
+            onCompleted = { _, _ -> fail("Expected cancel win to discard deferred completion") },
+        ) {
             removeCalls += 1
             assertNull(tracker.take(20L))
             val duplicate = tracker.cancel(20L) {
@@ -263,10 +268,7 @@ class DownloadsTest {
         val first = ActiveDownload(30L, page, "c.pdf", "https://example.org/c.pdf", 3000L)
         tracker.track(first)
 
-        val zeroResult = tracker.cancel(30L) {
-            assertNull(tracker.take(30L))
-            0
-        }
+        val zeroResult = tracker.cancel(30L) { 0 }
         assertEquals(CancelResult.FAILED, zeroResult)
         assertEquals(listOf(first), tracker.active.value)
         assertEquals(first, tracker.take(30L))
@@ -276,7 +278,6 @@ class DownloadsTest {
         tracker.track(second)
 
         val threwResult = tracker.cancel(31L) {
-            assertNull(tracker.take(31L))
             throw SecurityException("denied")
         }
         assertEquals(CancelResult.FAILED, threwResult)
@@ -285,6 +286,61 @@ class DownloadsTest {
         val retryResult = tracker.cancel(31L) { 1 }
         assertEquals(CancelResult.CANCELLED, retryResult)
         assertTrue(tracker.active.value.isEmpty())
+    }
+
+    @Test
+    fun activeDownloadTrackerReplaysDeferredCompletionWhenRemoveFailsOrCancels() {
+        val page = PageId("01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        val tracker = ActiveDownloadTracker()
+
+        val first = ActiveDownload(40L, page, "e.pdf", "https://example.org/e.pdf", 4000L)
+        tracker.track(first)
+        val firstCompleted = mutableListOf<Pair<Long, ActiveDownload>>()
+        val zeroResult = tracker.cancel(
+            downloadId = 40L,
+            onCompleted = { id, entry -> firstCompleted += id to entry },
+        ) {
+            assertNull(tracker.take(40L))
+            assertNull(tracker.take(40L))
+            0
+        }
+        assertEquals(CancelResult.ALREADY_FINISHED, zeroResult)
+        assertEquals(listOf(40L to first), firstCompleted)
+        assertTrue(tracker.active.value.isEmpty())
+        assertNull(tracker.take(40L))
+
+        val second = ActiveDownload(41L, page, "f.pdf", "https://example.org/f.pdf", 4100L)
+        tracker.track(second)
+        val secondCompleted = mutableListOf<Pair<Long, ActiveDownload>>()
+        val threwResult = tracker.cancel(
+            downloadId = 41L,
+            onCompleted = { id, entry -> secondCompleted += id to entry },
+        ) {
+            assertNull(tracker.take(41L))
+            throw SecurityException("denied")
+        }
+        assertEquals(CancelResult.ALREADY_FINISHED, threwResult)
+        assertEquals(listOf(41L to second), secondCompleted)
+        assertTrue(tracker.active.value.isEmpty())
+        assertNull(tracker.take(41L))
+
+        val third = ActiveDownload(42L, page, "g.pdf", "https://example.org/g.pdf", 4200L)
+        tracker.track(third)
+        val thirdCompleted = mutableListOf<Pair<Long, ActiveDownload>>()
+        try {
+            tracker.cancel(
+                downloadId = 42L,
+                onCompleted = { id, entry -> thirdCompleted += id to entry },
+            ) {
+                assertNull(tracker.take(42L))
+                throw CancellationException("cancelled")
+            }
+            fail("Expected CancellationException")
+        } catch (_: CancellationException) {
+        }
+        assertEquals(listOf(42L to third), thirdCompleted)
+        assertTrue(tracker.active.value.isEmpty())
+        assertNull(tracker.take(42L))
     }
 
     @Test

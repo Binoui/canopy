@@ -43,6 +43,7 @@ internal class ActiveDownloadTracker {
     private enum class EntryState {
         ACTIVE,
         CANCELLING,
+        CANCELLING_COMPLETED,
     }
 
     private data class TrackedEntry(
@@ -77,46 +78,76 @@ internal class ActiveDownloadTracker {
     fun finishCancel(downloadId: Long) {
         synchronized(lock) {
             val entry = entries[downloadId] ?: return
-            if (entry.state != EntryState.CANCELLING) return
+            if (entry.state != EntryState.CANCELLING && entry.state != EntryState.CANCELLING_COMPLETED) return
             entries.remove(downloadId)
             publishLocked()
         }
     }
 
-    fun abortCancel(downloadId: Long) {
+    fun abortCancel(downloadId: Long): ActiveDownload? =
         synchronized(lock) {
-            val entry = entries[downloadId] ?: return
-            if (entry.state != EntryState.CANCELLING) return
-            entries[downloadId] = entry.copy(state = EntryState.ACTIVE)
+            val entry = entries[downloadId] ?: return null
+            when (entry.state) {
+                EntryState.ACTIVE -> null
+                EntryState.CANCELLING -> {
+                    entries[downloadId] = entry.copy(state = EntryState.ACTIVE)
+                    null
+                }
+                EntryState.CANCELLING_COMPLETED -> {
+                    entries.remove(downloadId)
+                    publishLocked()
+                    entry.download
+                }
+            }
         }
-    }
 
     fun take(downloadId: Long): ActiveDownload? =
         synchronized(lock) {
             val entry = entries[downloadId] ?: return null
-            if (entry.state != EntryState.ACTIVE) return null
-            entries.remove(downloadId)
-            publishLocked()
-            entry.download
+            when (entry.state) {
+                EntryState.ACTIVE -> {
+                    entries.remove(downloadId)
+                    publishLocked()
+                    entry.download
+                }
+                EntryState.CANCELLING -> {
+                    entries[downloadId] = entry.copy(state = EntryState.CANCELLING_COMPLETED)
+                    null
+                }
+                EntryState.CANCELLING_COMPLETED -> null
+            }
         }
 
-    fun cancel(downloadId: Long, removeFromSystem: (Long) -> Int): CancelResult {
+    fun cancel(
+        downloadId: Long,
+        onCompleted: (Long, ActiveDownload) -> Unit = { _, _ -> },
+        removeFromSystem: (Long) -> Int,
+    ): CancelResult {
         if (claimForCancel(downloadId) == null) return CancelResult.ALREADY_FINISHED
         val removedCount = try {
             removeFromSystem(downloadId)
         } catch (e: CancellationException) {
-            abortCancel(downloadId)
+            abortCancel(downloadId)?.let { deferred -> onCompleted(downloadId, deferred) }
             throw e
         } catch (_: Exception) {
-            abortCancel(downloadId)
+            val deferred = abortCancel(downloadId)
+            if (deferred != null) {
+                onCompleted(downloadId, deferred)
+                return CancelResult.ALREADY_FINISHED
+            }
             return CancelResult.FAILED
         }
         return if (removedCount > 0) {
             finishCancel(downloadId)
             CancelResult.CANCELLED
         } else {
-            abortCancel(downloadId)
-            CancelResult.FAILED
+            val deferred = abortCancel(downloadId)
+            if (deferred != null) {
+                onCompleted(downloadId, deferred)
+                CancelResult.ALREADY_FINISHED
+            } else {
+                CancelResult.FAILED
+            }
         }
     }
 
@@ -288,7 +319,10 @@ internal class Downloads(
         val pending = tracker.find(downloadId) ?: return
         scope.launch(Dispatchers.IO) {
             val manager = context.getSystemService(DownloadManager::class.java)
-            val result = tracker.cancel(downloadId) { id ->
+            val result = tracker.cancel(
+                downloadId = downloadId,
+                onCompleted = ::handleCompletion,
+            ) { id ->
                 try {
                     manager?.remove(id) ?: 0
                 } catch (_: SecurityException) {
