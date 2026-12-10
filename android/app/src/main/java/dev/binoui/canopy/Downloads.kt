@@ -12,12 +12,12 @@ import android.webkit.CookieManager
 import android.webkit.URLUtil
 import androidx.annotation.MainThread
 import androidx.core.content.ContextCompat
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.canopy_android.Decision
@@ -33,28 +33,57 @@ internal data class ActiveDownload(
     val startedAtMs: Long,
 )
 
+internal enum class CancelResult {
+    CANCELLED,
+    ALREADY_FINISHED,
+    FAILED,
+}
+
 internal class ActiveDownloadTracker {
-    private val inFlight = ConcurrentHashMap<Long, ActiveDownload>()
     private val current = MutableStateFlow<List<ActiveDownload>>(emptyList())
 
     val active: StateFlow<List<ActiveDownload>> = current.asStateFlow()
 
+    fun find(downloadId: Long): ActiveDownload? =
+        current.value.firstOrNull { it.downloadId == downloadId }
+
     fun track(download: ActiveDownload) {
-        inFlight[download.downloadId] = download
-        publish()
+        current.update { list ->
+            (list.filterNot { it.downloadId == download.downloadId } + download)
+                .sortedWith(ACTIVE_ORDER)
+        }
     }
 
     fun take(downloadId: Long): ActiveDownload? {
-        val removed = inFlight.remove(downloadId) ?: return null
-        publish()
+        var removed: ActiveDownload? = null
+        current.update { list ->
+            removed = list.firstOrNull { it.downloadId == downloadId }
+            if (removed == null) list else list.filterNot { it.downloadId == downloadId }
+        }
         return removed
     }
 
-    private fun publish() {
-        current.value = inFlight.values.sortedWith(
+    fun cancel(downloadId: Long, removeFromSystem: (Long) -> Int): CancelResult {
+        if (find(downloadId) == null) return CancelResult.ALREADY_FINISHED
+        val removedCount = removeFromSystem(downloadId)
+        if (removedCount > 0) {
+            return if (take(downloadId) != null) {
+                CancelResult.CANCELLED
+            } else {
+                CancelResult.ALREADY_FINISHED
+            }
+        }
+        return if (find(downloadId) == null) {
+            CancelResult.ALREADY_FINISHED
+        } else {
+            CancelResult.FAILED
+        }
+    }
+
+    private companion object {
+        val ACTIVE_ORDER: Comparator<ActiveDownload> =
             compareByDescending<ActiveDownload> { it.startedAtMs }
-                .thenByDescending { it.downloadId },
-        )
+                .thenByDescending { it.downloadId }
     }
 }
 
@@ -121,7 +150,7 @@ internal fun planDownload(
         url = url,
         fileName = fileName,
         mimeType = mimeType,
-        publicDownloads = sdkInt >= Build.VERSION_CODES.Q,
+        publicDownloads = sdkInt >= Build.VERSION_CODES.R,
     )
 }
 
@@ -210,16 +239,27 @@ internal class Downloads(
 
     @MainThread
     fun cancel(downloadId: Long) {
-        val pending = tracker.take(downloadId) ?: return
+        val pending = tracker.find(downloadId) ?: return
         scope.launch(Dispatchers.IO) {
             val manager = context.getSystemService(DownloadManager::class.java)
-            try {
-                manager?.remove(downloadId)
-            } catch (_: SecurityException) {
-            } catch (_: IllegalArgumentException) {
+            val result = tracker.cancel(downloadId) { id ->
+                try {
+                    manager?.remove(id) ?: 0
+                } catch (_: SecurityException) {
+                    0
+                } catch (_: IllegalArgumentException) {
+                    0
+                }
             }
-            withContext(Dispatchers.Main) {
-                onNotice("Cancelled ${pending.fileName}")
+            val notice = when (result) {
+                CancelResult.CANCELLED -> "Cancelled ${pending.fileName}"
+                CancelResult.FAILED -> "Could not cancel ${pending.fileName}."
+                CancelResult.ALREADY_FINISHED -> null
+            }
+            if (notice != null) {
+                withContext(Dispatchers.Main) {
+                    onNotice(notice)
+                }
             }
         }
     }
@@ -240,7 +280,12 @@ internal class Downloads(
                             succeeded = true
                             val uriIdx = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
                             val localUri = if (uriIdx >= 0) cursor.getString(uriIdx) else null
-                            savedPath = resolveSavedPath(localUri, pending.fileName)
+                            val contentUri = try {
+                                manager.getUriForDownloadedFile(downloadId)?.toString()
+                            } catch (_: SecurityException) {
+                                null
+                            }
+                            savedPath = resolveSavedPath(localUri, contentUri, pending.fileName)
                             val totalIdx = cursor.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
                             val soFarIdx = cursor.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
                             val total = if (totalIdx >= 0) cursor.getLong(totalIdx) else -1L
@@ -271,14 +316,22 @@ internal class Downloads(
     }
 }
 
-private fun resolveSavedPath(localUri: String?, fallbackName: String): String {
+internal fun resolveSavedPath(
+    localUri: String?,
+    contentUri: String?,
+    fallbackName: String,
+): String {
     val raw = localUri?.trim().orEmpty()
-    if (raw.isEmpty()) return fallbackName
-    if (raw.startsWith("file://", ignoreCase = true)) {
-        val parsed = Uri.parse(raw).path?.trim()
-        if (!parsed.isNullOrEmpty()) return parsed
+    if (raw.isNotEmpty()) {
+        if (raw.startsWith("file://", ignoreCase = true)) {
+            val parsed = Uri.parse(raw).path?.trim()
+            if (!parsed.isNullOrEmpty()) return parsed
+        }
+        return raw
     }
-    return raw
+    val content = contentUri?.trim().orEmpty()
+    if (content.isNotEmpty()) return content
+    return fallbackName
 }
 
 private fun containsHeaderBreak(value: String): Boolean =

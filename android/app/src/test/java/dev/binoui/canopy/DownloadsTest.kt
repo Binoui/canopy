@@ -1,6 +1,9 @@
 package dev.binoui.canopy
 
 import android.os.Build
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -88,8 +91,17 @@ class DownloadsTest {
             decide = fakeDecide,
             guessFileName = { _, _, _ -> "../../report.pdf" },
         ) as DownloadPlan.Enqueue
-        assertTrue(api29.publicDownloads)
+        assertFalse(api29.publicDownloads)
         assertEquals("report.pdf", api29.fileName)
+
+        val api30 = planDownload(
+            order = order,
+            sdkInt = Build.VERSION_CODES.R,
+            decide = fakeDecide,
+            guessFileName = { _, _, _ -> "../../report.pdf" },
+        ) as DownloadPlan.Enqueue
+        assertTrue(api30.publicDownloads)
+        assertEquals("report.pdf", api30.fileName)
 
         val api36 = planDownload(
             order = order,
@@ -132,5 +144,145 @@ class DownloadsTest {
         assertEquals("application/x-custom", inferDownloadMimeType("archive.custom") { "application/x-custom" })
         assertEquals("*/*", inferDownloadMimeType("README") { null })
         assertEquals("*/*", inferDownloadMimeType("file.unknown") { null })
+    }
+
+    @Test
+    fun downloadPathAvailabilityHandlesContentUrisAndFilesystemPaths() {
+        var fileChecked = false
+        var contentChecked = false
+
+        assertTrue(
+            isDownloadPathAvailable(
+                path = "content://downloads/all_downloads/42",
+                canReadContentUri = {
+                    contentChecked = true
+                    it == "content://downloads/all_downloads/42"
+                },
+                isRegularFile = {
+                    fileChecked = true
+                    false
+                },
+            ),
+        )
+        assertTrue(contentChecked)
+        assertFalse(fileChecked)
+
+        assertFalse(
+            isDownloadPathAvailable(
+                path = "content://downloads/all_downloads/99",
+                canReadContentUri = { false },
+                isRegularFile = { true },
+            ),
+        )
+
+        contentChecked = false
+        assertTrue(
+            isDownloadPathAvailable(
+                path = "/storage/emulated/0/Download/report.pdf",
+                canReadContentUri = {
+                    contentChecked = true
+                    false
+                },
+                isRegularFile = { it == "/storage/emulated/0/Download/report.pdf" },
+            ),
+        )
+        assertFalse(contentChecked)
+
+        assertFalse(
+            isDownloadPathAvailable(
+                path = "   ",
+                canReadContentUri = { true },
+                isRegularFile = { true },
+            ),
+        )
+
+        assertEquals(
+            "content://downloads/all_downloads/7",
+            resolveSavedPath(null, "content://downloads/all_downloads/7", "report.pdf"),
+        )
+        assertEquals(
+            "content://downloads/all_downloads/8",
+            resolveSavedPath("content://downloads/all_downloads/8", "content://downloads/all_downloads/7", "report.pdf"),
+        )
+        assertEquals(
+            "report.pdf",
+            resolveSavedPath(null, null, "report.pdf"),
+        )
+    }
+
+    @Test
+    fun activeDownloadTrackerCancelWaitsForSystemRemovalAndReconcilesRaces() {
+        val page = PageId("01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        val tracker = ActiveDownloadTracker()
+        val first = ActiveDownload(10L, page, "a.pdf", "https://example.org/a.pdf", 1000L)
+        tracker.track(first)
+
+        var seenTrackedDuringRemove = false
+        val failed = tracker.cancel(10L) {
+            seenTrackedDuringRemove = tracker.find(10L) == first
+            0
+        }
+        assertTrue(seenTrackedDuringRemove)
+        assertEquals(CancelResult.FAILED, failed)
+        assertEquals(listOf(first), tracker.active.value)
+
+        val cancelled = tracker.cancel(10L) {
+            assertEquals(first, tracker.find(10L))
+            1
+        }
+        assertEquals(CancelResult.CANCELLED, cancelled)
+        assertTrue(tracker.active.value.isEmpty())
+
+        val second = ActiveDownload(20L, page, "b.pdf", "https://example.org/b.pdf", 2000L)
+        tracker.track(second)
+        val racedZero = tracker.cancel(20L) {
+            assertEquals(second, tracker.take(20L))
+            0
+        }
+        assertEquals(CancelResult.ALREADY_FINISHED, racedZero)
+        assertTrue(tracker.active.value.isEmpty())
+
+        val third = ActiveDownload(30L, page, "c.pdf", "https://example.org/c.pdf", 3000L)
+        tracker.track(third)
+        val racedOne = tracker.cancel(30L) {
+            assertEquals(third, tracker.take(30L))
+            1
+        }
+        assertEquals(CancelResult.ALREADY_FINISHED, racedOne)
+        assertTrue(tracker.active.value.isEmpty())
+    }
+
+    @Test
+    fun activeDownloadTrackerConcurrentTrackAndTakeNeverPublishesStaleRow() {
+        val page = PageId("01ARZ3NDEKTSV4RRFFQ69G5FAV")
+        val tracker = ActiveDownloadTracker()
+        val pool = Executors.newFixedThreadPool(4)
+        val total = 200
+        val latch = CountDownLatch(total * 2)
+        try {
+            for (i in 1..total) {
+                val id = i.toLong()
+                pool.execute {
+                    try {
+                        tracker.track(ActiveDownload(id, page, "f$id.bin", "https://example.org/$id", id))
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+                pool.execute {
+                    try {
+                        while (tracker.take(id) == null) {
+                            Thread.yield()
+                        }
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+            }
+            assertTrue(latch.await(10, TimeUnit.SECONDS))
+            assertTrue(tracker.active.value.isEmpty())
+        } finally {
+            pool.shutdownNow()
+        }
     }
 }

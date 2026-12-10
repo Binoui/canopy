@@ -107,6 +107,50 @@ class ExternalLinksTest {
             "https://example.org/quoted",
             extractSharedUrl("Shared \"https://example.org/quoted\"!", fakeDecide),
         )
+        assertEquals(
+            "https://example.org/balanced[1]{a}",
+            extractSharedUrl("See [https://example.org/balanced[1]{a}]})", fakeDecide),
+        )
+        val manyClosingParens = "https://example.org/fast" + ")".repeat(20_000)
+        assertEquals(
+            "https://example.org/fast",
+            extractSharedUrl(manyClosingParens, fakeDecide),
+        )
+    }
+
+    @Test
+    fun resolveIncomingActionAcceptsStyledCharSequenceShares() {
+        class StyledText(private val delegate: String) : CharSequence by delegate {
+            override fun toString(): String = delegate
+        }
+
+        assertEquals(
+            IncomingAction.OpenUrl("https://example.org/styled-text"),
+            resolveIncomingAction(
+                IncomingFacts(
+                    action = Intent.ACTION_SEND,
+                    data = null,
+                    fromHistory = false,
+                    sharedText = StyledText("Read this: https://example.org/styled-text."),
+                ),
+                restored = false,
+                decide = fakeDecide,
+            ),
+        )
+        assertEquals(
+            IncomingAction.OpenUrl("https://example.org/styled-subject"),
+            resolveIncomingAction(
+                IncomingFacts(
+                    action = Intent.ACTION_SEND,
+                    data = null,
+                    fromHistory = false,
+                    sharedText = StyledText("Notes only"),
+                    sharedSubject = StyledText("https://example.org/styled-subject"),
+                ),
+                restored = false,
+                decide = fakeDecide,
+            ),
+        )
     }
 
     @Test

@@ -13,8 +13,8 @@ internal data class IncomingFacts(
     val action: String?,
     val data: String?,
     val fromHistory: Boolean,
-    val sharedText: String? = null,
-    val sharedSubject: String? = null,
+    val sharedText: CharSequence? = null,
+    val sharedSubject: CharSequence? = null,
 )
 
 internal sealed interface IncomingAction {
@@ -28,11 +28,12 @@ private val SHARED_URL_PATTERN = Regex(
 )
 
 internal fun extractSharedUrl(
-    text: String?,
+    text: CharSequence?,
     decide: (String, Boolean) -> Decision = ::decide,
 ): String? {
-    if (text.isNullOrBlank()) return null
-    for (match in SHARED_URL_PATTERN.findAll(text)) {
+    val raw = text?.toString()
+    if (raw.isNullOrBlank()) return null
+    for (match in SHARED_URL_PATTERN.findAll(raw)) {
         val candidate = trimTrailingUrlPunctuation(match.value)
         val authority = candidate.substringAfter("://", missingDelimiterValue = "")
         if (authority.isEmpty() || authority.startsWith("/")) continue
@@ -44,28 +45,51 @@ internal fun extractSharedUrl(
 }
 
 private fun trimTrailingUrlPunctuation(raw: String): String {
+    var openParens = 0
+    var closeParens = 0
+    var openBrackets = 0
+    var closeBrackets = 0
+    var openBraces = 0
+    var closeBraces = 0
+    for (ch in raw) {
+        when (ch) {
+            '(' -> openParens++
+            ')' -> closeParens++
+            '[' -> openBrackets++
+            ']' -> closeBrackets++
+            '{' -> openBraces++
+            '}' -> closeBraces++
+        }
+    }
     var end = raw.length
     while (end > 0) {
         val last = raw[end - 1]
         val shouldStrip = when (last) {
             '.', ',', ';', ':', '!', '?', '>', '\'', '"', '\u201D', '\u2019' -> true
-            ')' -> countChar(raw, end, ')') > countChar(raw, end, '(')
-            ']' -> countChar(raw, end, ']') > countChar(raw, end, '[')
-            '}' -> countChar(raw, end, '}') > countChar(raw, end, '{')
+            ')' -> if (closeParens > openParens) {
+                closeParens--
+                true
+            } else {
+                false
+            }
+            ']' -> if (closeBrackets > openBrackets) {
+                closeBrackets--
+                true
+            } else {
+                false
+            }
+            '}' -> if (closeBraces > openBraces) {
+                closeBraces--
+                true
+            } else {
+                false
+            }
             else -> false
         }
         if (!shouldStrip) break
         end--
     }
     return raw.substring(0, end)
-}
-
-private fun countChar(value: String, limit: Int, target: Char): Int {
-    var count = 0
-    for (i in 0 until limit) {
-        if (value[i] == target) count++
-    }
-    return count
 }
 
 internal fun resolveIncomingAction(
@@ -103,8 +127,8 @@ internal fun extractIncomingUrl(intent: Intent?, restored: Boolean): String? {
             action = intent.action,
             data = intent.dataString,
             fromHistory = fromHistory,
-            sharedText = intent.getStringExtra(Intent.EXTRA_TEXT),
-            sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT),
+            sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
+            sharedSubject = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString(),
         ),
         restored = restored,
     )

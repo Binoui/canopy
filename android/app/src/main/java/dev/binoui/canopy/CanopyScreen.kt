@@ -1047,15 +1047,19 @@ internal fun CanopyScreen(
                             dismiss = dismiss,
                             onCancelActive = browser::cancelDownload,
                             onOpen = { entry ->
-                                openDownloadFile(context, entry)?.let { message ->
-                                    snackbar.currentSnackbarData?.dismiss()
-                                    scope.launch { snackbar.showSnackbar(message) }
+                                scope.launch {
+                                    openDownloadFile(context, entry)?.let { message ->
+                                        snackbar.currentSnackbarData?.dismiss()
+                                        snackbar.showSnackbar(message)
+                                    }
                                 }
                             },
                             onShare = { entry ->
-                                shareDownloadFile(context, entry)?.let { message ->
-                                    snackbar.currentSnackbarData?.dismiss()
-                                    scope.launch { snackbar.showSnackbar(message) }
+                                scope.launch {
+                                    shareDownloadFile(context, entry)?.let { message ->
+                                        snackbar.currentSnackbarData?.dismiss()
+                                        snackbar.showSnackbar(message)
+                                    }
                                 }
                             },
                             onRemove = browser::removeDownload,

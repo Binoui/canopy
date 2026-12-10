@@ -1,6 +1,7 @@
 package dev.binoui.canopy
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -35,6 +36,8 @@ import java.io.File
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import uniffi.canopy_android.DownloadEntry
 
 internal fun formatDownloadSize(bytes: ULong): String {
@@ -74,11 +77,39 @@ internal fun formatDownloadTimestamp(savedAtMs: Long): String {
         .format(Date(savedAtMs))
 }
 
+internal fun isDownloadPathAvailable(
+    path: String,
+    canReadContentUri: (String) -> Boolean,
+    isRegularFile: (String) -> Boolean,
+): Boolean {
+    val trimmed = path.trim()
+    if (trimmed.isEmpty()) return false
+    if (trimmed.startsWith("content://", ignoreCase = true)) {
+        return canReadContentUri(trimmed)
+    }
+    return isRegularFile(trimmed)
+}
+
+internal fun isDownloadAvailable(context: Context, path: String): Boolean =
+    isDownloadPathAvailable(
+        path = path,
+        canReadContentUri = { uriString ->
+            try {
+                context.contentResolver.openAssetFileDescriptor(Uri.parse(uriString), "r")
+                    ?.use { true }
+                    ?: false
+            } catch (_: Exception) {
+                false
+            }
+        },
+        isRegularFile = { filePath -> File(filePath).isFile },
+    )
+
 internal fun downloadFileUri(context: Context, path: String): Uri? {
     val trimmed = path.trim()
     if (trimmed.isEmpty()) return null
     if (trimmed.startsWith("content://", ignoreCase = true)) {
-        return Uri.parse(trimmed)
+        return if (isDownloadAvailable(context, trimmed)) Uri.parse(trimmed) else null
     }
     val file = File(trimmed)
     if (!file.isFile) return null
@@ -89,9 +120,9 @@ internal fun downloadFileUri(context: Context, path: String): Uri? {
     }
 }
 
-internal fun openDownloadFile(context: Context, entry: DownloadEntry): String? {
+internal suspend fun openDownloadFile(context: Context, entry: DownloadEntry): String? {
     if (!entry.fileExists) return "File is no longer on this device."
-    val uri = downloadFileUri(context, entry.path)
+    val uri = withContext(Dispatchers.IO) { downloadFileUri(context, entry.path) }
         ?: return "Cannot access this file."
     val mimeType = inferDownloadMimeType(entry.filename)
     val intent = Intent(Intent.ACTION_VIEW)
@@ -107,15 +138,16 @@ internal fun openDownloadFile(context: Context, entry: DownloadEntry): String? {
     }
 }
 
-internal fun shareDownloadFile(context: Context, entry: DownloadEntry): String? {
+internal suspend fun shareDownloadFile(context: Context, entry: DownloadEntry): String? {
     if (!entry.fileExists) return "File is no longer on this device."
-    val uri = downloadFileUri(context, entry.path)
+    val uri = withContext(Dispatchers.IO) { downloadFileUri(context, entry.path) }
         ?: return "Cannot access this file."
     val mimeType = inferDownloadMimeType(entry.filename)
     val share = Intent(Intent.ACTION_SEND)
         .setType(mimeType)
         .putExtra(Intent.EXTRA_STREAM, uri)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    share.clipData = ClipData.newRawUri(null, uri)
     return try {
         context.startActivity(Intent.createChooser(share, entry.filename))
         null

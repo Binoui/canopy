@@ -269,19 +269,30 @@ internal class BrowserController(application: Application) {
                         is Message.ReadPanel -> {
                             val owner = message.attachment
                             if (owner == attachment && message.generation == panelGeneration) {
-                                val data = withContext(worker) {
-                                    when (val request = message.panel) {
-                                        Panel.Start -> PanelData.Start(store.start())
-                                        is Panel.Bookmarks -> PanelData.Bookmarks(store.bookmarks(request.query))
-                                        Panel.Trees -> PanelData.Trees(store.trees(), store.elsewhere())
-                                        is Panel.Library -> PanelData.Library(store.library(request.query))
-                                        Panel.Queue -> PanelData.Queue(store.queue())
-                                        is Panel.SavedText -> PanelData.SavedText(
-                                            page = request.page,
-                                            requested = request.capture,
-                                            view = store.savedText(request.page, request.capture),
-                                        )
-                                        Panel.Downloads -> PanelData.Downloads(store.downloads())
+                                val data = when (val request = message.panel) {
+                                    Panel.Downloads -> {
+                                        val entries = withContext(worker) { store.downloads() }
+                                        val resolved = withContext(Dispatchers.IO) {
+                                            entries.map { entry ->
+                                                entry.copy(fileExists = isDownloadAvailable(application, entry.path))
+                                            }
+                                        }
+                                        PanelData.Downloads(resolved)
+                                    }
+                                    else -> withContext(worker) {
+                                        when (request) {
+                                            Panel.Start -> PanelData.Start(store.start())
+                                            is Panel.Bookmarks -> PanelData.Bookmarks(store.bookmarks(request.query))
+                                            Panel.Trees -> PanelData.Trees(store.trees(), store.elsewhere())
+                                            is Panel.Library -> PanelData.Library(store.library(request.query))
+                                            Panel.Queue -> PanelData.Queue(store.queue())
+                                            is Panel.SavedText -> PanelData.SavedText(
+                                                page = request.page,
+                                                requested = request.capture,
+                                                view = store.savedText(request.page, request.capture),
+                                            )
+                                            Panel.Downloads -> error("unreachable")
+                                        }
                                     }
                                 }
                                 if (owner == attachment && message.generation == panelGeneration) {
