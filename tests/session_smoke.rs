@@ -151,7 +151,7 @@ fn main() -> Result<()> {
         chrome(
             &ui,
             &format!(
-                "(() => {{ const saved = S.frame.session; canopy.session({{ trees: saved.trees, open: {{ tree: '{tree_a_id}', pinned: null, list: [] }} }}); const hasErr = document.getElementById('session-top-row').hasAttribute('data-render-error'); const stale = document.querySelectorAll('#session-top-row [data-session-page]').length; const fallback = !!document.querySelector('#session-top-row .session-render-error [data-open-archive=\"{tree_a_id}\"]'); const errCount = sessionUi.renderErrors().length; canopy.session(saved); const recovered = !document.getElementById('session-top-row').hasAttribute('data-render-error') && document.querySelectorAll('#session-top-row [data-session-page]').length > 0; return hasErr && stale === 0 && fallback && errCount === 1 && recovered; }})()"
+                "(() => {{ const saved = S.frame.session; canopy.session({{ open: {{ tree: '{tree_a_id}', pinned: null, list: [] }} }}); const hasErr = document.getElementById('session-top-row').hasAttribute('data-render-error'); const stale = document.querySelectorAll('#session-top-row [data-session-page]').length; const fallback = !!document.querySelector('#session-top-row .session-render-error [data-open-archive=\"{tree_a_id}\"]'); const errCount = sessionUi.renderErrors().length; canopy.session(saved); const recovered = !document.getElementById('session-top-row').hasAttribute('data-render-error') && document.querySelectorAll('#session-top-row [data-session-page]').length > 0; return hasErr && stale === 0 && fallback && errCount === 1 && recovered; }})()"
             ),
         )?,
         json!(true),
@@ -370,7 +370,6 @@ fn main() -> Result<()> {
     )?;
     println!("PASS Top mode roving focus and #session-top-overflow aria-expanded.");
 
-    let _ = a_child3;
     ui.window.resize(1200, 800);
     wait("Top mode resized back to 1200px", || {
         chrome(&ui, "window.innerWidth >= 1100").is_ok_and(|v| v == true)
@@ -387,6 +386,105 @@ fn main() -> Result<()> {
         },
     )?;
     println!("PASS Escape from Start returns focus cleanly to the page.");
+
+    assert_eq!(
+        chrome(
+            &ui,
+            "(() => { const text = document.querySelector('#search-pill span')?.textContent ?? ''; const whole = document.querySelector('#session-top-row .whole-tree-btn.inline-chip'); const rowRect = document.getElementById('session-top-row').getBoundingClientRect(); const chips = [...document.querySelectorAll('#session-top-row .top-page-chip')]; const lastChip = chips.at(-1)?.getBoundingClientRect(); const wholeRect = whole?.getBoundingClientRect(); const badge = Number(whole?.querySelector('.tree-count-badge')?.textContent); const expectedTotal = S.frame.session.open.whole.pages; return text.includes('127.0.0.1') && text.includes('Page alpha') && !!wholeRect && !!lastChip && wholeRect.left >= lastChip.right && Math.abs(rowRect.right - wholeRect.right) <= 16 && badge === expectedTotal && expectedTotal >= 4; })()"
+        )?,
+        json!(true),
+        "Top search pill must show host · title and Whole tree must sit at the trailing edge with total page count"
+    );
+    println!("PASS Top search pill shows host · title and Whole tree sits at trailing edge with total count.");
+
+    ui.pages.plant(
+        Some(a_root),
+        &[web_url(&format!("http://{address}/alpha-waiting"))?],
+    )?;
+    chrome(&ui, &format!("treeAct('{tree_a_id}', 'pin')"))?;
+    ui.pages.go(canopy::pages::Go::Visit(b_root))?;
+    ui.window.resize(520, 800);
+    wait("Top icon-only tab renders visible 7px waiting dot", || {
+        chrome(
+            &ui,
+            &format!(
+                "(() => {{ const tab = document.querySelector('#tab-row .tab[data-id=\"{tree_a_id}\"].icon-only'); const pill = tab?.querySelector(':scope > .wait-pill'); if (!pill) return false; const r = pill.getBoundingClientRect(); return getComputedStyle(pill).display !== 'none' && Math.round(r.width) === 7 && Math.round(r.height) === 7; }})()"
+            ),
+        )
+        .is_ok_and(|v| v == true)
+    })?;
+    println!("PASS Top icon-only tab renders a 7px green waiting dot.");
+
+    chrome(&ui, "intent('set-chrome-mode', {mode: 'left'})")?;
+    chrome(&ui, "intent('set-column-rest', {rest: 'rail'})")?;
+    wait(
+        "Left Rail header renders visible 7px waiting dot without active count",
+        || {
+            chrome(
+            &ui,
+            &format!(
+                "(() => {{ const sb = document.getElementById('session-sidebar'); const pill = sb.querySelector('[data-session-tree=\"{tree_a_id}\"] > .wait-pill'); if (sb.dataset.placement !== 'rail' || !pill) return false; const r = pill.getBoundingClientRect(); return getComputedStyle(pill).display !== 'none' && Math.round(r.width) === 7 && Math.round(r.height) === 7 && sb.querySelectorAll('.tree-active-count').length === 0; }})()"
+            ),
+        )
+        .is_ok_and(|v| v == true)
+        },
+    )?;
+    println!("PASS Left Rail header renders a 7px waiting dot and omits noisy active counts.");
+
+    ui.window.resize(1200, 800);
+    chrome(&ui, "intent('set-column-rest', {rest: 'open'})")?;
+    ui.pages.go(canopy::pages::Go::Visit(a_child3))?;
+    let a_grandchild = open_child(
+        &ui,
+        a_child3,
+        &format!("http://{address}/alpha-grandchild"),
+        "Page alpha-grandchild",
+    )?;
+    ui.pages.session(SessionVerb::Unpin(PageInTree {
+        tree: tree_a,
+        page: a_child2,
+    }))?;
+    wait(
+        "Docked sidebar shows brand icon, full-width odd pinned card, and indented rows",
+        || {
+            chrome(
+            &ui,
+            &format!(
+                "(() => {{ const sb = document.getElementById('session-sidebar'); if (sb.dataset.placement !== 'docked') return false; const brandSvg = !!sb.querySelector('#session-brand-btn svg.icon') && !sb.querySelector('.session-brand-dot'); const grid = sb.querySelector('.pinned-grid'); const cards = [...sb.querySelectorAll('.pinned-grid .grid-card')]; const oddFull = cards.length === 1 && cards[0].getBoundingClientRect().width > grid.getBoundingClientRect().width * 0.85; const r1 = sb.querySelector('[data-session-page=\"{a_child2}\"]')?.dataset.indent; const r2 = sb.querySelector('[data-session-page=\"{a_grandchild}\"]')?.dataset.indent; const noActiveCount = sb.querySelectorAll('.tree-active-count').length === 0; return brandSvg && oddFull && r1 === '1' && r2 === '2' && noActiveCount; }})()"
+            ),
+        )
+        .is_ok_and(|v| v == true)
+        },
+    )?;
+    println!("PASS Left docked sidebar shows Canopy icon, full-width odd pinned card, and indented rows.");
+
+    wait("Back row appears for archived Back target", || {
+        visible(
+            &ui,
+            &format!("#session-sidebar .back-row[data-session-back='{a_child3}']"),
+        )
+    })?;
+    click_chrome(
+        &ui,
+        &format!("#session-sidebar .back-row[data-session-back='{a_child3}']"),
+    )?;
+    wait(
+        "Clicking Back row navigates back to archived parent",
+        || ui.snapshot().is_ok_and(|s| s.current == Some(a_child3)),
+    )?;
+    println!("PASS Back row appears when Back target is archived and navigates back.");
+
+    ui.pages.go(canopy::pages::Go::Visit(b_root))?;
+    wait("Root page in Tree B renders at indent 0", || {
+        chrome(
+            &ui,
+            &format!(
+                "document.querySelector('#session-sidebar [data-session-page=\"{b_root}\"]')?.dataset.indent === '0'"
+            ),
+        )
+        .is_ok_and(|v| v == true)
+    })?;
+    println!("PASS Root page renders at indent 0.");
 
     ui.window.close();
     Ok(())

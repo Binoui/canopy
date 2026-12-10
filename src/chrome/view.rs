@@ -99,6 +99,7 @@ pub(crate) fn frame(
                     .muted
                     .iter()
                     .any(|id| forest.tree_of(*id) == Some(tree.id));
+            let waiting = forest.tree_waiting(tree.id);
             json!({
                 "id": tree.id.root().to_string(),
                 "icon": rest.icon.to_string(),
@@ -106,12 +107,13 @@ pub(crate) fn frame(
                 "line": line,
                 "lineKind": kind,
                 "otherSite": rest.other_site.map(|id| id.to_string()),
-                "name": format!("{}{on_page}, {}{}{}{}", tree.title, plural(tree.page_count, "page"), if tree.dot_count > 0 { format!(", {} waiting", tree.dot_count) } else { String::new() }, if tree.place.pinned() { ", pinned" } else { "" }, if frame.live.contains(&tree.last_visit) { ", still open" } else { "" }),
+                "name": format!("{}{on_page}, {}{}{}{}", tree.title, plural(tree.page_count, "page"), if waiting > 0 { format!(", {} waiting", waiting) } else { String::new() }, if tree.place.pinned() { ", pinned" } else { "" }, if frame.live.contains(&tree.last_visit) { ", still open" } else { "" }),
                 "pages": tree.page_count,
                 "live": frame.live.contains(&tree.last_visit),
                 "playing": tab_playing,
                 "muted": tab_muted,
                 "pending": tree.dot_count,
+                "waiting": waiting,
                 "active": Some(tree.id) == active,
                 "pinned": tree.place.pinned(),
                 "menu": super::tree_card::tab_menu(tree, tab_muted && !tab_playing),
@@ -195,7 +197,7 @@ pub(crate) fn frame(
         .into_iter()
         .map(|f| json!({ "name": f.name, "count": f.count }))
         .collect();
-    let session = super::session::Session::of(frame).value(forest, layout.window().width);
+    let session = super::session::value(frame, layout.window().width);
     let current_site_origin = current
         .and_then(|id| frame.forest.visit(id))
         .and_then(|visit| crate::address::WebOrigin::of(&visit.url))
@@ -1862,7 +1864,8 @@ mod tests {
             Surfaces::default(),
         );
         assert_eq!(out["chromeMode"], "top");
-        assert!(out["session"]["trees"].is_array());
+        assert!(out["session"].get("trees").is_none());
+        assert_eq!(out["tabs"][0]["waiting"], 1);
         assert_eq!(out["session"]["open"]["tree"], ids[0].to_string());
         assert_eq!(out["visits"][ids[0].to_string()]["standing"], "archived");
         assert_eq!(out["visits"][ids[1].to_string()]["standing"], "active");
@@ -1953,6 +1956,110 @@ mod tests {
             .collect();
         assert!(mid_two_tree.iter().any(|k| k == "pop-page-own-tree"));
         assert!(mid_two_tree.iter().any(|k| k == "pop-page-tree"));
+    }
+
+    #[test]
+    fn tabs_waiting_counts_queued_waiting_and_queued_pinned_pages_only() {
+        let ids: Vec<VisitId> = (0..4)
+            .map(|_| ulid::Ulid::new().to_string().parse().unwrap())
+            .collect();
+        let visits = vec![
+            Visit {
+                id: ids[0],
+                parent: None,
+                url: url::Url::parse("https://example.org/root").unwrap(),
+                title: "Root".into(),
+                created_at: 1,
+                opened_at: Some(1),
+                state: VisitState::Opened,
+                dismissed_at: None,
+                branch_settled_at: None,
+                later_at: None,
+                seat: Some(crate::browser::SeatMark {
+                    seat: crate::browser::Seat::Active,
+                    since: 1,
+                }),
+                source: None,
+            },
+            Visit {
+                id: ids[1],
+                parent: Some(ids[0]),
+                url: url::Url::parse("https://example.org/waiting").unwrap(),
+                title: "Waiting".into(),
+                created_at: 2,
+                opened_at: None,
+                state: VisitState::Queued,
+                dismissed_at: None,
+                branch_settled_at: None,
+                later_at: None,
+                seat: None,
+                source: None,
+            },
+            Visit {
+                id: ids[2],
+                parent: Some(ids[0]),
+                url: url::Url::parse("https://example.org/queued-pin").unwrap(),
+                title: "Queued Pin".into(),
+                created_at: 3,
+                opened_at: None,
+                state: VisitState::Queued,
+                dismissed_at: None,
+                branch_settled_at: None,
+                later_at: None,
+                seat: Some(crate::browser::SeatMark {
+                    seat: crate::browser::Seat::Pinned,
+                    since: 3,
+                }),
+                source: None,
+            },
+            Visit {
+                id: ids[3],
+                parent: Some(ids[0]),
+                url: url::Url::parse("https://example.org/opened-pin").unwrap(),
+                title: "Opened Pin".into(),
+                created_at: 4,
+                opened_at: Some(4),
+                state: VisitState::Opened,
+                dismissed_at: None,
+                branch_settled_at: None,
+                later_at: None,
+                seat: Some(crate::browser::SeatMark {
+                    seat: crate::browser::Seat::Pinned,
+                    since: 4,
+                }),
+                source: None,
+            },
+        ];
+        let forest = ForestProjection::from_snapshot(
+            Snapshot {
+                visits,
+                current: Some(ids[0]),
+            },
+            vec![TreeState {
+                root: TreeId(ids[0]),
+                last_visit: ids[0],
+                name: Some("Mixed".into()),
+                spot: Spot::Tab {
+                    pinned: false,
+                    position: 0,
+                },
+                last_event_at: None,
+            }],
+        )
+        .unwrap();
+        assert_eq!(forest.tree_waiting(TreeId(ids[0])), 2);
+        let out = frame(
+            &frame_of(forest),
+            &[],
+            crate::ui::standalone_layout(1240, 800),
+            Surfaces::default(),
+        );
+        assert_eq!(out["tabs"][0]["waiting"], 2);
+        assert_eq!(out["tabs"][0]["pending"], 3);
+        assert!(out["tabs"][0]["name"]
+            .as_str()
+            .unwrap()
+            .contains(", 2 waiting"));
     }
 }
 

@@ -17,15 +17,17 @@ const CanopySession = (() => {
     overflow: 'overflow',
   };
 
-  const SIDEBAR_PRIMARY_SELECTOR = '.tree-header-btn, .page-main, .tree-archive-btn';
-  const TOP_PRIMARY_SELECTOR = '.tree-archive-btn, .page-main, #session-top-overflow';
+  const SIDEBAR_PRIMARY_SELECTOR = '.tree-header-btn, .page-main, .back-row, .whole-tree-btn';
+  const TOP_PRIMARY_SELECTOR = '.back-chip, .page-main, #session-top-overflow, .whole-tree-btn';
 
   function pinSvg(pinned) {
     return `<svg class="icon pin-icon" viewBox="0 0 16 16" fill="${pinned ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5L13.5 6.5L11 9L11.5 11.5L9.5 13.5L6.5 10.5L3 14L6.5 10.5L2.5 6.5L4.5 4.5L7 5L9.5 2.5Z"/></svg>`;
   }
 
   function isWaitingPage(page) {
-    return page.standing === 'waiting' || (page.standing === 'pinned' && page.unread);
+    return typeof page.waiting === 'boolean'
+      ? page.waiting
+      : page.standing === 'waiting' || (page.standing === 'pinned' && page.unread);
   }
 
   function pageAriaLabel(page) {
@@ -34,14 +36,6 @@ const CanopySession = (() => {
     if (page.standing === 'pinned') parts.push('pinned');
     if (isWaitingPage(page)) parts.push(page.loaded ? 'waiting, loaded' : 'waiting, not loaded');
     if (page.playing) parts.push('playing sound');
-    return parts.join(', ');
-  }
-
-  function treeAriaLabel(tree) {
-    const parts = [tree.title];
-    if (tree.waiting > 0) parts.push(`${tree.waiting} waiting`);
-    if (tree.playing) parts.push('playing sound');
-    else if (tree.muted) parts.push('muted');
     return parts.join(', ');
   }
 
@@ -93,9 +87,10 @@ const CanopySession = (() => {
   function mount(sidebar, topRow, host) {
     const {
       esc, icon, fav, playingMark, patchChildren,
+      trees: getTrees, treeMark, brandHtml, goBack,
       intent, activate, treeAct, openTreeMenu,
       openArchive, openOverflow, isOverflowOpen, newTree, toggleForest,
-      reducedMotion, visit, surface,
+      reducedMotion, surface,
     } = host;
 
     const brandBtn = sidebar.querySelector('#session-brand-btn');
@@ -103,6 +98,7 @@ const CanopySession = (() => {
     const railToggleBtn = sidebar.querySelector('#session-rail-toggle');
     const scroll = sidebar.querySelector('.session-sidebar-scroll');
 
+    brandBtn.innerHTML = brandHtml();
     newTreeBtn.innerHTML = icon('plus');
     railToggleBtn.innerHTML = icon('column');
 
@@ -182,9 +178,11 @@ const CanopySession = (() => {
       const mainBody = kind === 'card'
         ? `<span class="grid-card-icons">${favHtml}${dotHtml}</span><span class="page-title">${esc(page.title)}</span>`
         : `${favHtml}${pinBadge}${dotHtml}<span class="page-title">${esc(page.title)}</span>${overflow && pinned ? '<span class="menu-detail">Pinned</span>' : ''}`;
+      const indent = kind === 'row' ? (page.indent ?? 0) : 0;
+      const nested = kind === 'chip' && Boolean(page.nested);
       const wrapAttrs = `class="${ROW_CLASS[kind]}" data-key="${KEY_PREFIX[kind]}-${page.id}"`
         + (overflow ? '' : ` data-session-page="${page.id}" data-drop-page="${page.id}"`)
-        + ` data-tree="${treeId}" data-standing="${page.standing}" data-pinned="${pinned}" data-current="${page.current}" data-page-menu="${page.id}"`;
+        + ` data-tree="${treeId}" data-standing="${page.standing}" data-pinned="${pinned}" data-current="${page.current}" data-indent="${indent}" data-nested="${nested}" data-page-menu="${page.id}"`;
       const btnAttrs = `class="page-main" type="button" data-key="main"`
         + (overflow
           ? ` data-overflow-open="${page.id}" data-tree="${treeId}"`
@@ -194,16 +192,23 @@ const CanopySession = (() => {
       return `<div ${wrapAttrs}><button ${btnAttrs}>${mainBody}</button>${rowActionsHtml(treeId, page, overflow ? 0 : -1)}</div>`;
     }
 
-    function treeIconUrl(tree) {
-      const v = visit(tree.icon);
-      return v?.url ?? '';
+    function backButtonHtml(open, inline) {
+      const back = open.back;
+      if (!back) return '';
+      const cls = inline ? 'back-chip' : 'back-row';
+      return `<button class="${cls}" type="button" data-key="back" tabindex="-1" data-session-back="${back.id}" data-back-from="${back.from}" data-tree="${open.tree}" title="${esc(back.label)}" aria-label="${esc(back.label)}">`
+        + `<span class="back-icon" aria-hidden="true">${icon('back')}</span>`
+        + fav(back.url, true, 14)
+        + `<span class="back-title">${esc(back.title)}</span>`
+        + '</button>';
     }
 
-    function archiveButtonHtml(open, inline) {
-      const cls = `tree-archive-btn${inline ? ' inline-chip' : ''}${pulsingArchive ? ' pulse' : ''}`;
-      return `<button class="${cls}" type="button" data-key="archive" tabindex="-1" data-open-archive="${open.tree}" title="${esc(`${open.archive.label} · Open Canopy tree view`)}" aria-label="${esc(open.archive.label)}">`
-        + `<span class="tree-archive-left">${BRANCH_SVG}<span class="tree-btn-label">Tree archive</span></span>`
-        + `<span class="tree-count-badge">${open.archived}</span>`
+    function wholeTreeButtonHtml(open, inline) {
+      const whole = open.whole;
+      const cls = `whole-tree-btn${inline ? ' inline-chip' : ''}${pulsingArchive ? ' pulse' : ''}`;
+      return `<button class="${cls}" type="button" data-key="whole" tabindex="-1" data-open-archive="${open.tree}" title="${esc(`${whole.label} · Open Canopy tree view`)}" aria-label="${esc(whole.label)}">`
+        + `<span class="tree-archive-left">${BRANCH_SVG}<span class="tree-btn-label">Whole tree</span></span>`
+        + `<span class="tree-count-badge">${whole.pages}</span>`
         + '</button>';
     }
 
@@ -254,7 +259,7 @@ const CanopySession = (() => {
       railToggleBtn.dataset.nextRest = col.placement === 'docked' ? 'rail' : 'open';
 
       const onStart = surface() === 'start';
-      const trees = session?.trees ?? [];
+      const trees = getTrees();
       const open = onStart ? null : session?.open;
 
       if (!trees.length) {
@@ -263,10 +268,14 @@ const CanopySession = (() => {
       }
 
       const html = trees.map((tree) => {
-        const selected = !!tree.selected && !onStart;
-        const iconUrl = treeIconUrl(tree);
+        const selected = !!tree.active && !onStart;
         const expanded = selected && open && open.tree === tree.id;
         const panelId = `session-pages-${tree.id}`;
+        const tabMuted = !tree.playing && !!tree.muted;
+        const playing = tree.playing ? ', playing sound' : tabMuted ? ', muted' : '';
+        const sub = tree.lineKind === 'page' ? tree.line : null;
+        const waiting = tree.waiting ?? 0;
+
         let expandedHtml = '';
         if (expanded) {
           const pinnedHtml = open.pinned.length
@@ -276,22 +285,24 @@ const CanopySession = (() => {
               + '</div>'
             : '';
 
-          const listHtml = '<div class="section-kicker" data-key="k-active">' + esc(`Active (${open.list.length})`) + '</div>'
-            + '<div class="active-list" data-key="active-list">'
+          const backHtml = backButtonHtml(open, false);
+
+          const listHtml = '<div class="section-kicker" data-key="k-active">Pages</div>'
+            + `<div class="active-list" data-key="active-list" role="group" aria-label="${esc(open.listLabel ?? 'Pages')}">`
             + open.list.map((page) => pageRow('row', open.tree, page)).join('')
             + '</div>';
 
-          expandedHtml = `<div class="active-pages-wrap" id="${panelId}" data-key="open-${open.tree}">${pinnedHtml}${listHtml}${archiveButtonHtml(open, false)}</div>`;
+          expandedHtml = `<div class="active-pages-wrap" id="${panelId}" data-key="open-${open.tree}">${pinnedHtml}${backHtml}${listHtml}${wholeTreeButtonHtml(open, false)}</div>`;
         }
 
-        const waitHtml = tree.waiting > 0
-          ? `<span class="wait-pill" aria-hidden="true">${tree.waiting}</span>`
+        const waitHtml = waiting > 0
+          ? `<span class="wait-pill" aria-hidden="true">${waiting}</span>`
           : '';
         return `<div class="tree-block" data-key="tree-${tree.id}" data-tree-id="${tree.id}" data-selected="${selected}">`
-          + `<button class="tree-header-btn" type="button" data-key="header" tabindex="-1" draggable="true" data-session-tree="${tree.id}" title="${esc(tree.title)}" aria-label="${esc(treeAriaLabel(tree))}" aria-expanded="${expanded}"${expanded ? ` aria-controls="${panelId}"` : ''}>`
-          + (iconUrl ? sessionFav(iconUrl, true, 16, tree.playing) : '')
+          + `<button class="tree-header-btn${tree.playing ? ' playing' : ''}${tabMuted ? ' muted' : ''}" type="button" data-key="header" tabindex="-1" draggable="true" data-session-tree="${tree.id}" title="${esc(`${tree.title}${sub ? ` · ${sub}` : ''}`)}" aria-label="${esc(tree.name + playing)}" aria-expanded="${expanded}"${expanded ? ` aria-controls="${panelId}"` : ''}>`
+          + treeMark(tree, { size: 16 })
           + `<span class="tree-name-text">${esc(tree.title)}</span>`
-          + `<span class="tree-meta">${waitHtml}<span class="tree-active-count" title="${tree.activeCount} active">${tree.activeCount}</span></span>`
+          + waitHtml
           + '</button>'
           + expandedHtml
           + '</div>';
@@ -326,13 +337,15 @@ const CanopySession = (() => {
       const overflowCount = open.fit?.overflow ?? Math.max(0, allChips.length - visibleCount);
       const visible = allChips.slice(0, visibleCount);
 
-      let html = archiveButtonHtml(open, true);
+      let html = backButtonHtml(open, true);
       html += visible.map((page) => pageRow('chip', open.tree, page)).join('');
 
       if (overflowCount > 0) {
         const expanded = Boolean(isOverflowOpen?.());
         html += `<button id="session-top-overflow" class="session-overflow-btn" type="button" data-key="overflow" tabindex="-1" aria-haspopup="menu" aria-controls="popover" aria-expanded="${expanded}" title="${overflowCount} more pages in this tree" aria-label="${overflowCount} more pages">+${overflowCount}</button>`;
       }
+
+      html += wholeTreeButtonHtml(open, true);
 
       patchChildren(topRow, html);
       syncRoving(topRow, TOP_PRIMARY_SELECTOR);
@@ -342,12 +355,12 @@ const CanopySession = (() => {
       if (reducedMotion.matches) return;
       clearTimeout(pulseTimer);
       pulsingArchive = true;
-      for (const btn of document.querySelectorAll('.tree-archive-btn')) {
+      for (const btn of document.querySelectorAll('.whole-tree-btn')) {
         btn.classList.add('pulse');
       }
       pulseTimer = setTimeout(() => {
         pulsingArchive = false;
-        for (const btn of document.querySelectorAll('.tree-archive-btn')) {
+        for (const btn of document.querySelectorAll('.whole-tree-btn')) {
           btn.classList.remove('pulse');
         }
       }, 420);
@@ -359,10 +372,11 @@ const CanopySession = (() => {
         archiveTracker = { tree: null, count: 0 };
         return;
       }
-      if (archiveTracker.tree === open.tree && open.archived > archiveTracker.count) {
+      const hidden = open.whole?.hidden ?? 0;
+      if (archiveTracker.tree === open.tree && hidden > archiveTracker.count) {
         triggerArchivePulse();
       }
-      archiveTracker = { tree: open.tree, count: open.archived };
+      archiveTracker = { tree: open.tree, count: hidden };
     }
 
     function render() {
@@ -420,6 +434,15 @@ const CanopySession = (() => {
           tree: archiveBtn.dataset.tree,
           page: archiveBtn.dataset.sessionArchive,
         });
+        return;
+      }
+      const backBtn = event.target.closest('[data-session-back]');
+      if (backBtn) {
+        event.stopPropagation();
+        const back = session?.open?.back;
+        if (!isOpenTree(backBtn) || !back || back.id !== backBtn.dataset.sessionBack || back.from !== backBtn.dataset.backFrom) return;
+        if (inSidebar) intent('column-row-activated');
+        goBack(back.from);
         return;
       }
       const archiveOpen = event.target.closest('[data-open-archive]');

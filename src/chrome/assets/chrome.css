@@ -767,7 +767,7 @@ body[data-find] #search-pill :is(span, kbd) { display: none; }
 .unread-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--danger); pointer-events: none; }
 .tab-title { flex: 1; min-width: 0; }
 :where(#tabs) .tab.icon-only { padding: 0; justify-content: center; }
-:where(#tabs) .tab.icon-only > :not(.mk):not(.unread-dot) { display: none; }
+:where(#tabs) .tab.icon-only > :not(.mk):not(.unread-dot):not(.wait-pill) { display: none; }
 :where(#tabs) .tab.icon-only > .unread-dot { position: absolute; right: 3px; top: 4px; box-shadow: 0 0 0 1.5px var(--chrome); }
 :where(#tabs) .tab[aria-selected="true"] > .unread-dot { position: absolute; right: 5px; top: 5px; width: 6px; height: 6px; box-shadow: 0 0 0 1.5px var(--bg); }
 .overflow-tree { display: flex; align-items: center; }

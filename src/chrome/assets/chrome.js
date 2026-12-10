@@ -280,6 +280,20 @@ function treeAct(tree, act) {
 }
 const openTree = (tree) => treeAct(tree, 'open');
 
+const brandHtml = (label = true) => icon('forest') + (label ? '<span class="brand-label">Canopy</span>' : '');
+function treeMark(tree, { size = 16, audio = null } = {}) {
+  const site = visit(tree.icon);
+  if (!site) return '';
+  const otherSite = visit(tree.otherSite);
+  const tabMuted = !tree.playing && !!tree.muted;
+  return `<span class="mk">${visitFav(site, size)}`
+    + (otherSite ? `<span class="tab-rest-icon" aria-hidden="true">${visitFav(otherSite, Math.round(size * 0.69))}</span>` : '')
+    + `${playingMark(tree.playing, tabMuted, audio)}</span>`;
+}
+function goBack(shown = S.strip?.steps?.current) {
+  if (S.strip?.steps?.previous) intent('back', { shown });
+}
+
 function renderTabs() {
   const start = S.surface === 'start';
   $('new-tree-tab').hidden = !start;
@@ -293,14 +307,11 @@ function renderTabs() {
   motion.change(row, () => {
     const focusedTab = document.hasFocus() && row.contains(document.activeElement) ? document.activeElement.closest('.tab')?.dataset.id : null;
     const trees = S.frame?.tabs ?? [];
-    const sessionTrees = new Map((S.frame?.session?.trees ?? []).map((t) => [t.id, t]));
     const kept = new Map([...row.children].map((tab) => [tab.dataset.id, tab]));
     const nodes = trees.map((tree, index) => {
       const active = tree.active && !start;
       const sub = tree.lineKind === 'page' ? tree.line : null;
-      const site = visit(tree.icon);
-      const otherSite = visit(tree.otherSite);
-      const waiting = sessionTrees.get(tree.id)?.waiting ?? tree.pending;
+      const waiting = tree.waiting ?? 0;
       const pages = `${tree.pages} page${tree.pages === 1 ? '' : 's'}`;
       const pending = waiting ? `, ${waiting} waiting` : '';
       const pinned = tree.pinned ? ', pinned' : '';
@@ -308,7 +319,7 @@ function renderTabs() {
       const playing = tree.playing ? ', playing sound' : tabMuted ? ', muted' : '';
       const key = S.keyboard?.digitLabels[index];
       const html = `<button class="tab${tree.pinned ? ' pinned' : ''}${tree.playing ? ' playing' : ''}${tabMuted ? ' muted' : ''}" draggable="true" role="tab" tabindex="${active ? 0 : -1}" aria-selected="${active}" data-id="${tree.id}" title="${esc(keyTitle(`${tree.title}${sub ? ` · ${sub}` : ''} · ${pages}${pending}${pinned}${playing}`, key))}" aria-label="${esc(tree.name + playing)}">`
-        + (site ? `<span class="mk">${visitFav(site, 16)}${otherSite ? `<span class="tab-rest-icon" aria-hidden="true">${visitFav(otherSite, 11)}</span>` : ''}${playingMark(tree.playing, tabMuted, { kind: 'tree', id: tree.id })}</span>` : '')
+        + treeMark(tree, { size: 16, audio: { kind: 'tree', id: tree.id } })
         + `<span class="tab-title two-line"><span class="tab-name">${esc(tree.title)}</span><span class="tab-sub">${esc(tree.line)}</span></span>`
         + (tree.pinned ? `<span class="tab-pinned-mark" aria-hidden="true">${icon('pinned')}</span>` : '')
         + (waiting ? `<span class="wait-pill" aria-hidden="true">${waiting}</span>` : '')
@@ -440,6 +451,10 @@ const column = CanopyColumn.mount($('tree-column'), {
 
 const sessionUi = CanopySession.mount($('session-sidebar'), $('session-top-row'), {
   esc, icon, fav, playingMark, patchChildren,
+  trees: () => S.frame?.tabs ?? [],
+  treeMark,
+  brandHtml,
+  goBack,
   intent(kind, extra) {
     if (kind !== 'rail-presence') return intent(kind, extra);
     cancelRailDwell?.();
@@ -511,13 +526,16 @@ function renderTopControls() {
   forwardBtn.disabled = !reading || !steps?.next;
   setTooltip(forwardBtn, shortcutTitle(forwardTitle ? `Forward to ${forwardTitle}` : 'Forward', 'forward'));
 
-  const pillSpan = $('search-pill').querySelector('span');
+  const pill = $('search-pill');
+  const pillSpan = pill.querySelector('span');
   const curVisit = reading && current() ? visit(current()) : null;
-  if (mode === 'left' && curVisit) {
+  if (curVisit) {
     const host = hostOf(curVisit.url);
     pillSpan.textContent = host && host !== '?' ? `${host} · ${curVisit.label}` : curVisit.label;
+    setTooltip(pill, shortcutTitle(`${curVisit.label}\n${curVisit.url}`, 'search'));
   } else {
     pillSpan.textContent = 'Search or go…';
+    setTooltip(pill, shortcutTitle('Search your forest or go to an address', 'search'));
   }
 
   const memory = $('memory-dot');
@@ -1141,12 +1159,13 @@ function renderPopover() {
     const rows = TREE_MENUS[data.source](data.id);
     if (!rows) { closePopover(false); return; }
     const treeObj = S.frame?.tabs?.find((t) => t.id === data.id)
-      ?? S.frame?.session?.trees?.find((t) => t.id === data.id)
       ?? S.frame?.start?.shelf?.find((c) => c.id === data.id);
     const treeTitle = treeObj?.title ?? rows[0]?.name ?? '';
-    const iconVisit = (treeObj?.icon && visit(treeObj.icon)) || visit(data.id);
+    const iconHtml = treeObj?.icon
+      ? treeMark(treeObj, { size: 16 })
+      : (visit(data.id) ? visitFav(visit(data.id), 16) : '');
     const titleHtml = treeTitle
-      ? `<div class="node-menu-title" data-key="title" title="${esc(treeTitle)}">${iconVisit ? visitFav(iconVisit, 16) : ''}<span title="${esc(treeTitle)}">${esc(treeTitle)}</span></div>`
+      ? `<div class="node-menu-title" data-key="title" title="${esc(treeTitle)}">${iconHtml}<span title="${esc(treeTitle)}">${esc(treeTitle)}</span></div>`
       : '';
     patchChildren(popover, titleHtml + rows.map((r) => `<button class="menu-row" role="menuitem" data-key="${r.act}" data-tab-action="${r.act}">${esc(r.label)}</button>`).join(''));
     popover.querySelectorAll('[data-tab-action]').forEach((el, i) => { el.onclick = () => {
@@ -1636,7 +1655,7 @@ function renderPopover() {
     act('menu-zoom-out', () => intent('page-scale', { action: 'decrease' }));
     act('menu-zoom-reset', () => intent('page-scale', { action: 'reset' }));
     act('menu-zoom-in', () => intent('page-scale', { action: 'increase' }));
-    act('menu-back', () => { closePopover(false); uncover(); intent('back'); });
+    act('menu-back', () => { closePopover(false); uncover(); goBack(); });
     act('menu-forward', () => { closePopover(false); uncover(); intent('forward'); });
     act('menu-new-tree', () => { closePopover(false); window.canopy.newTree(); });
     act('menu-forest', () => { closePopover(false); window.canopy.toggleForest(); });
@@ -2774,6 +2793,7 @@ function setOverlay(kind) {
   }
   forest.hidden = !kind;
   $('forest-button').setAttribute('aria-pressed', String(!!kind));
+  $('session-brand-btn')?.setAttribute('aria-pressed', String(!!kind));
   renderTopControls();
   setLayer(restingLayer());
   syncLayer();
@@ -2861,7 +2881,7 @@ function miniHtml(mini) {
 
 const TREE_MENUS = {
   forest: (id) => forestMenu(id),
-  tab: (id) => S.frame?.tabs.find((t) => t.id === id)?.menu ?? S.frame?.session?.trees?.find((t) => t.id === id)?.menu,
+  tab: (id) => S.frame?.tabs.find((t) => t.id === id)?.menu,
   start: (id) => S.frame?.start?.shelf.find((c) => c.id === id)?.menu,
 };
 
@@ -4442,7 +4462,7 @@ document.addEventListener('keydown', (event) => {
 $('new-tree').innerHTML = icon('plus');
 $('new-tree-tab').querySelector('.mk').innerHTML = icon('forest');
 $('new-tree-close').innerHTML = icon('close');
-$('forest-button').innerHTML = icon('forest') + '<span>Canopy</span>';
+$('forest-button').innerHTML = brandHtml();
 $('column-toggle').innerHTML = icon('column');
 $('nav-back').innerHTML = icon('back');
 $('nav-forward').innerHTML = icon('forward');
@@ -4540,7 +4560,7 @@ function sidebarTreeDropAt(y, source) {
     return y < r.top + r.height / 2;
   });
   const anchor = before ?? blocks[blocks.length - 1];
-  const trees = S.frame?.session?.trees ?? S.frame?.tabs ?? [];
+  const trees = S.frame?.tabs ?? [];
   const gap = trees.findIndex((t) => t.id === anchor.dataset.treeId) + (before ? 0 : 1);
   return {
     before: trees.slice(gap).find((t) => t.id !== source)?.id ?? null,
@@ -4839,9 +4859,7 @@ $('new-tree-tab').addEventListener('keydown', (event) => {
 });
 $('forest-button').addEventListener('click', () => window.canopy.toggleForest());
 $('column-toggle').addEventListener('click', () => intent('toggle-hidden-column'));
-$('nav-back').addEventListener('click', () => {
-  if (S.strip?.steps?.previous) intent('back', { shown: S.strip.steps.current });
-});
+$('nav-back').addEventListener('click', () => goBack());
 $('nav-forward').addEventListener('click', () => {
   if (S.strip?.steps?.next) intent('forward', { shown: S.strip.steps.current });
 });
