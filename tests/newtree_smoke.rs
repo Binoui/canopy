@@ -94,7 +94,7 @@ fn main() -> Result<()> {
     ready(&ui)?;
     wait("empty page", || visible(&ui, "#start-search"))?;
     assert!(text(&ui, "#start-content")
-        .contains("Save for later in a tab’s menu takes a tree off the bar and keeps it here."));
+        .contains("Save for later in a tree’s menu takes a tree off the bar and keeps it here."));
     assert!(visible(&ui, "#strip-placeholder"));
     assert!(visible(&ui, "#new-tree-tab[aria-selected=true]"));
     assert!(!visible(&ui, "#new-tree-close"));

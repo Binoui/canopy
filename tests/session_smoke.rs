@@ -618,6 +618,31 @@ fn main() -> Result<()> {
     })?;
     println!("PASS Narrow Left mode with Open saved shows Rail below 900 px in Settings and rail toggle.");
 
+    chrome(&ui, "intent('trees-help', {show: true})")?;
+    wait("Start How trees work card visible with Left copy", || {
+        visible(&ui, "#trees-help")
+            && text(&ui, "#trees-help").contains("The sidebar lists your open trees")
+            && chrome(
+                &ui,
+                "document.querySelectorAll('#trees-help .help-legend-mark').length",
+            )
+            .is_ok_and(|v| v == 2)
+    })?;
+    chrome(&ui, "intent('set-chrome-mode', {mode: 'top'})")?;
+    wait("How trees work card updates live to Top copy", || {
+        text(&ui, "#trees-help").contains("Open trees sit along the top bar")
+            && chrome(
+                &ui,
+                "document.querySelectorAll('#trees-help li:first-child .help-drawing svg rect').length === 3",
+            )
+            .is_ok_and(|v| v == true)
+    })?;
+    chrome(&ui, "intent('set-chrome-mode', {mode: 'left'})")?;
+    wait("How trees work card switches back to Left copy", || {
+        text(&ui, "#trees-help").contains("The sidebar lists your open trees")
+    })?;
+    println!("PASS Start How trees work card switches live between Left and Top copy.");
+
     ui.window.close();
     Ok(())
 }

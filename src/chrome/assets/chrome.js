@@ -3132,6 +3132,15 @@ function helpDrawing(kind) {
   if (kind === 'waiting') return markedFav({ ...page, dot: 'queued' }, 16);
   if (kind === 'unread') return markedFav({ ...page, dot: 'queued', loaded: true }, 16);
   if (kind === 'live') return markedFav({ ...page, live: true }, 16);
+  if (kind === 'row') {
+    return '<svg width="62" height="22" viewBox="0 0 62 22" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">'
+      + '<rect x="1" y="5" width="14" height="12" rx="3.5" stroke-width="1.3"/>'
+      + '<path d="M18 9l2.5 2-2.5 2" stroke-width="1.3"/>'
+      + '<rect x="24" y="5" width="14" height="12" rx="3.5" stroke-width="1.3"/>'
+      + '<path d="M41 9l2.5 2-2.5 2" stroke-width="1.3"/>'
+      + '<rect x="47" y="5" width="14" height="12" rx="3.5" stroke="var(--green)" fill="var(--green-soft)" stroke-width="1.3"/>'
+      + '</svg>';
+  }
   if (kind === 'column') return icon('column');
   if (kind === 'menu') return icon('file');
   if (kind === 'settle') return icon('close');
@@ -3143,15 +3152,13 @@ function helpDrawing(kind) {
 function renderHelp() {
   const box = $('trees-help');
   box.hidden = !S.frame?.treesHelp;
-  const help = S.keyboard?.help;
-  if (!help || box.__paint === help) return;
-  if (box.__paint) {
-    box.querySelectorAll('li > span:last-child').forEach((el, index) => {
-      el.textContent = help.lines[index].text;
-    });
-    box.__paint = help;
-    return;
-  }
+  const mode = S.layout?.mode ?? S.frame?.chromeMode ?? 'left';
+  const raw = S.keyboard?.help;
+  const help = raw?.[mode] ?? raw;
+  if (!help) return;
+  const paintKey = `${mode}:${S.keyboard?.revision ?? ''}`;
+  if (box.__paintKey === paintKey && box.__paint === help) return;
+  box.__paintKey = paintKey;
   box.__paint = help;
   box.innerHTML = `<div class="help-head"><h2 id="trees-help-title">${esc(help.title)}</h2><button id="trees-help-dismiss" class="action">Got it</button></div>`
     + '<ol>' + help.lines.map((line) => `<li><span class="help-drawing" aria-hidden="true">${helpDrawing(line.mark)}</span><span>${esc(line.text)}</span></li>`).join('') + '</ol>'
@@ -3714,6 +3721,7 @@ window.canopy = {
         }
         safeRender('session', () => sessionUi.present(S.frame?.session, layout));
         safeRender('top-controls', renderTopControls);
+        if (modeChanged) safeRender('help', renderHelp);
         if (modeChanged && S.popover?.kind === 'session-overflow') safeRender('popover-close', () => closePopover(false));
         if (settingsChanged && S.popover?.kind === 'settings') safeRender('popover', refreshPopover);
         if (layout.mode === 'top') safeRender('tabs-fit', fitTabs);
