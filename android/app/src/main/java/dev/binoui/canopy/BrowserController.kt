@@ -27,6 +27,7 @@ import uniffi.canopy_android.BrowserException
 import uniffi.canopy_android.BrowserInput
 import uniffi.canopy_android.CaptureId
 import uniffi.canopy_android.ChromeEffect
+import uniffi.canopy_android.DownloadEntry
 import uniffi.canopy_android.ElsewhereGroup
 import uniffi.canopy_android.FlowMap
 import uniffi.canopy_android.Frame
@@ -104,6 +105,7 @@ internal sealed interface Panel {
     data class Library(val query: LibraryQuery) : Panel
     data object Queue : Panel
     data class SavedText(val page: PageId, val capture: CaptureId?) : Panel
+    data object Downloads : Panel
 }
 
 internal sealed interface PanelData {
@@ -113,6 +115,7 @@ internal sealed interface PanelData {
     data class Library(val library: uniffi.canopy_android.LibraryList) : PanelData
     data class Queue(val queue: uniffi.canopy_android.Queue?) : PanelData
     data class SavedText(val page: PageId, val requested: CaptureId?, val view: SavedTextView?) : PanelData
+    data class Downloads(val entries: List<DownloadEntry>) : PanelData
 }
 
 @MainThread
@@ -173,6 +176,7 @@ internal class BrowserController(application: Application) {
     val error = currentError.asStateFlow()
     val engine = currentEngine.asStateFlow()
     val syncStatus = currentSyncStatus.asStateFlow()
+    val activeDownloads = downloads.active
     val notices = noticesChannel.receiveAsFlow()
     val chrome = chromeEvents.receiveAsFlow().filter { it.attachment == attachment }.map { it.effect }
 
@@ -265,18 +269,30 @@ internal class BrowserController(application: Application) {
                         is Message.ReadPanel -> {
                             val owner = message.attachment
                             if (owner == attachment && message.generation == panelGeneration) {
-                                val data = withContext(worker) {
-                                    when (val request = message.panel) {
-                                        Panel.Start -> PanelData.Start(store.start())
-                                        is Panel.Bookmarks -> PanelData.Bookmarks(store.bookmarks(request.query))
-                                        Panel.Trees -> PanelData.Trees(store.trees(), store.elsewhere())
-                                        is Panel.Library -> PanelData.Library(store.library(request.query))
-                                        Panel.Queue -> PanelData.Queue(store.queue())
-                                        is Panel.SavedText -> PanelData.SavedText(
-                                            page = request.page,
-                                            requested = request.capture,
-                                            view = store.savedText(request.page, request.capture),
-                                        )
+                                val data = when (val request = message.panel) {
+                                    Panel.Downloads -> {
+                                        val entries = withContext(worker) { store.downloads() }
+                                        val resolved = withContext(Dispatchers.IO) {
+                                            entries.map { entry ->
+                                                entry.copy(fileExists = isDownloadAvailable(application, entry.path))
+                                            }
+                                        }
+                                        PanelData.Downloads(resolved)
+                                    }
+                                    else -> withContext(worker) {
+                                        when (request) {
+                                            Panel.Start -> PanelData.Start(store.start())
+                                            is Panel.Bookmarks -> PanelData.Bookmarks(store.bookmarks(request.query))
+                                            Panel.Trees -> PanelData.Trees(store.trees(), store.elsewhere())
+                                            is Panel.Library -> PanelData.Library(store.library(request.query))
+                                            Panel.Queue -> PanelData.Queue(store.queue())
+                                            is Panel.SavedText -> PanelData.SavedText(
+                                                page = request.page,
+                                                requested = request.capture,
+                                                view = store.savedText(request.page, request.capture),
+                                            )
+                                            Panel.Downloads -> error("unreachable")
+                                        }
                                     }
                                 }
                                 if (owner == attachment && message.generation == panelGeneration) {
@@ -453,6 +469,14 @@ internal class BrowserController(application: Application) {
                 contentLength = -1L,
             ),
         )
+    }
+
+    fun cancelDownload(downloadId: Long) {
+        downloads.cancel(downloadId)
+    }
+
+    fun removeDownload(id: Long) {
+        send(BrowserInput.RemoveDownload(id))
     }
 
     fun back() {

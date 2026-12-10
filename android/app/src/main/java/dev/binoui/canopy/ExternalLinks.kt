@@ -13,18 +13,111 @@ internal data class IncomingFacts(
     val action: String?,
     val data: String?,
     val fromHistory: Boolean,
+    val sharedText: CharSequence? = null,
+    val sharedSubject: CharSequence? = null,
 )
+
+internal sealed interface IncomingAction {
+    data class OpenUrl(val url: String) : IncomingAction
+    data object Ignore : IncomingAction
+}
+
+private val SHARED_URL_PATTERN = Regex(
+    "https?://[^\\s<>\"'\\u201C\\u201D\\u2018\\u2019]+",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun extractSharedUrl(
+    text: CharSequence?,
+    decide: (String, Boolean) -> Decision = ::decide,
+): String? {
+    val raw = text?.toString()
+    if (raw.isNullOrBlank()) return null
+    for (match in SHARED_URL_PATTERN.findAll(raw)) {
+        val candidate = trimTrailingUrlPunctuation(match.value)
+        val authority = candidate.substringAfter("://", missingDelimiterValue = "")
+        if (authority.isEmpty() || authority.startsWith("/")) continue
+        if (decide(candidate, true) == Decision.PROCEED) {
+            return candidate
+        }
+    }
+    return null
+}
+
+private fun trimTrailingUrlPunctuation(raw: String): String {
+    var openParens = 0
+    var closeParens = 0
+    var openBrackets = 0
+    var closeBrackets = 0
+    var openBraces = 0
+    var closeBraces = 0
+    for (ch in raw) {
+        when (ch) {
+            '(' -> openParens++
+            ')' -> closeParens++
+            '[' -> openBrackets++
+            ']' -> closeBrackets++
+            '{' -> openBraces++
+            '}' -> closeBraces++
+        }
+    }
+    var end = raw.length
+    while (end > 0) {
+        val last = raw[end - 1]
+        val shouldStrip = when (last) {
+            '.', ',', ';', ':', '!', '?', '>', '\'', '"', '\u201D', '\u2019' -> true
+            ')' -> if (closeParens > openParens) {
+                closeParens--
+                true
+            } else {
+                false
+            }
+            ']' -> if (closeBrackets > openBrackets) {
+                closeBrackets--
+                true
+            } else {
+                false
+            }
+            '}' -> if (closeBraces > openBraces) {
+                closeBraces--
+                true
+            } else {
+                false
+            }
+            else -> false
+        }
+        if (!shouldStrip) break
+        end--
+    }
+    return raw.substring(0, end)
+}
+
+internal fun resolveIncomingAction(
+    facts: IncomingFacts,
+    restored: Boolean,
+    decide: (String, Boolean) -> Decision = ::decide,
+): IncomingAction {
+    if (restored || facts.fromHistory) return IncomingAction.Ignore
+    return when (facts.action) {
+        Intent.ACTION_VIEW -> {
+            val url = facts.data?.trim()?.takeIf { it.isNotEmpty() }
+                ?.takeIf { decide(it, true) == Decision.PROCEED }
+            if (url != null) IncomingAction.OpenUrl(url) else IncomingAction.Ignore
+        }
+        Intent.ACTION_SEND -> {
+            val url = extractSharedUrl(facts.sharedText, decide)
+                ?: extractSharedUrl(facts.sharedSubject, decide)
+            if (url != null) IncomingAction.OpenUrl(url) else IncomingAction.Ignore
+        }
+        else -> IncomingAction.Ignore
+    }
+}
 
 internal fun incomingUrl(
     facts: IncomingFacts,
     restored: Boolean,
     decide: (String, Boolean) -> Decision = ::decide,
-): String? {
-    if (restored || facts.fromHistory) return null
-    if (facts.action != Intent.ACTION_VIEW) return null
-    val url = facts.data?.takeIf { it.isNotBlank() } ?: return null
-    return url.takeIf { decide(it, true) == Decision.PROCEED }
-}
+): String? = (resolveIncomingAction(facts, restored, decide) as? IncomingAction.OpenUrl)?.url
 
 internal fun extractIncomingUrl(intent: Intent?, restored: Boolean): String? {
     if (intent == null) return null
@@ -34,6 +127,8 @@ internal fun extractIncomingUrl(intent: Intent?, restored: Boolean): String? {
             action = intent.action,
             data = intent.dataString,
             fromHistory = fromHistory,
+            sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
+            sharedSubject = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString(),
         ),
         restored = restored,
     )

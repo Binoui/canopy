@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -94,6 +95,7 @@ internal fun PageMenuSheet(
     onReadSavedText: (PageId) -> Unit,
     onCopy: (String) -> Unit,
     onShare: (String) -> Unit,
+    onDownloads: () -> Unit,
     onPasswords: () -> Unit,
     onSettings: () -> Unit,
 ) {
@@ -102,9 +104,13 @@ internal fun PageMenuSheet(
     val siteBlocking = siteBlockingControl(showing)
     val savedPage = savedTextPage(showing)
 
-    ModalBottomSheet(onDismissRequest = dismiss) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheetState) {
         Column(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
@@ -218,6 +224,11 @@ internal fun PageMenuSheet(
                     },
                 )
             }
+            PageMenuRow(
+                title = "Downloads",
+                enabled = true,
+                onClick = onDownloads,
+            )
             PageMenuRow(
                 title = "Passwords",
                 enabled = true,
@@ -349,6 +360,7 @@ internal fun SettingsSheet(
     onCaptureEnabled: (Boolean) -> Unit,
     onSearchEngine: (SearchEngine) -> Unit,
     onSync: () -> Unit,
+    onDownloads: () -> Unit,
     onPasswords: () -> Unit,
     onClearBrowsingData: () -> Unit,
 ) {
@@ -452,6 +464,11 @@ internal fun SettingsSheet(
                     Text("›", style = MaterialTheme.typography.titleLarge, color = colors.onSurfaceVariant)
                 }
             }
+            PageMenuRow(
+                title = "Downloads",
+                enabled = true,
+                onClick = onDownloads,
+            )
             PageMenuRow(
                 title = "Passwords",
                 enabled = true,

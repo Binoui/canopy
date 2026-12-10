@@ -100,6 +100,16 @@ impl MobileBrowser {
         let mut views = self.lock()?;
         Ok(views.trees()?.into_iter().map(TreeCard::from).collect())
     }
+
+    /// Recorded downloads, newest first.
+    pub fn downloads(&self) -> Result<Vec<DownloadEntry>, BrowserError> {
+        let views = self.lock()?;
+        Ok(views
+            .downloads()?
+            .into_iter()
+            .map(DownloadEntry::from)
+            .collect())
+    }
 }
 
 impl MobileBrowser {
@@ -320,6 +330,9 @@ pub enum BrowserInput {
         page: PageId,
         file: SavedFile,
     },
+    RemoveDownload {
+        id: i64,
+    },
     Observe {
         view: ViewKey,
         at_ms: u64,
@@ -537,6 +550,18 @@ pub struct SavedFile {
     pub path: String,
     pub size: u64,
     pub source: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct DownloadEntry {
+    pub id: i64,
+    pub visit: PageId,
+    pub filename: String,
+    pub path: String,
+    pub size: u64,
+    pub source_url: Option<String>,
+    pub saved_at: i64,
+    pub file_exists: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
@@ -772,6 +797,12 @@ impl BrowserInput {
                         source: file.source.and_then(|s| Url::parse(&s).ok()),
                     },
                 }
+            }
+            Self::RemoveDownload { id } => {
+                if id <= 0 {
+                    return Err(input_error("download id", &id.to_string()));
+                }
+                views::Input::RemoveDownload(id)
             }
             Self::Observe {
                 view,
@@ -1346,6 +1377,32 @@ impl From<views::TreeCard> for TreeCard {
             pages: u32::try_from(pages).unwrap_or(u32::MAX),
             waiting: u32::try_from(waiting).unwrap_or(u32::MAX),
             here,
+        }
+    }
+}
+
+impl From<views::DownloadEntry> for DownloadEntry {
+    fn from(
+        views::DownloadEntry {
+            id,
+            visit,
+            filename,
+            path,
+            size,
+            source,
+            saved_at,
+            file_exists,
+        }: views::DownloadEntry,
+    ) -> Self {
+        Self {
+            id,
+            visit: visit.into(),
+            filename,
+            path: path.to_string_lossy().into_owned(),
+            size,
+            source_url: source.map(|url| url.to_string()),
+            saved_at,
+            file_exists,
         }
     }
 }
@@ -2303,6 +2360,42 @@ mod tests {
             downloads[0].source.as_ref().map(Url::as_str),
             Some("https://example.org/report.pdf")
         );
+
+        let present_path = dir.path().join("local-file.txt");
+        std::fs::write(&present_path, b"content").unwrap();
+        browser
+            .send(BrowserInput::Saved {
+                page: page.clone(),
+                file: SavedFile {
+                    path: present_path.to_string_lossy().into_owned(),
+                    size: 7,
+                    source: Some("https://example.org/local-file.txt".into()),
+                },
+            })
+            .unwrap();
+
+        let listed = browser.downloads().unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].filename, "local-file.txt");
+        assert!(listed[0].file_exists);
+        assert_eq!(listed[1].filename, "report.pdf");
+        assert!(!listed[1].file_exists);
+
+        assert!(matches!(
+            browser.send(BrowserInput::RemoveDownload { id: 0 }),
+            Err(BrowserError::Input(_))
+        ));
+        assert!(matches!(
+            browser.send(BrowserInput::RemoveDownload { id: -5 }),
+            Err(BrowserError::Input(_))
+        ));
+
+        browser
+            .send(BrowserInput::RemoveDownload { id: listed[1].id })
+            .unwrap();
+        let after_remove = browser.downloads().unwrap();
+        assert_eq!(after_remove.len(), 1);
+        assert_eq!(after_remove[0].id, listed[0].id);
     }
 
     #[test]
