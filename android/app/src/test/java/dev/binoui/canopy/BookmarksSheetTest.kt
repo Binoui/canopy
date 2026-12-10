@@ -261,12 +261,37 @@ class BookmarksSheetTest {
         )
         assertEquals(replacementUndo, afterReplacement.undo)
 
-        val afterUnrelatedSuccess = initial.afterMutation(
+        val afterNotice = initial.withNotice("Bookmark updated").afterMutation(
             prior = initial,
             result = Result.success(Unit),
         )
-        assertNull(afterUnrelatedSuccess.undo)
-        assertNull(afterUnrelatedSuccess.notice)
+        assertNull(afterNotice.undo)
+        assertEquals("Bookmark updated", afterNotice.notice)
+
+        val afterQuietMutationWithNotice = afterNotice.afterMutation(
+            prior = afterNotice,
+            result = Result.success(Unit),
+        )
+        assertNull(afterQuietMutationWithNotice.undo)
+        assertNull(afterQuietMutationWithNotice.notice)
+    }
+
+    @Test
+    fun sheetFeedbackPreservesUndoOnUnchangedSaveAndHandsOffOnClose() {
+        val folderUndo = Undo(token = UndoToken(42u), message = "Removed ‘Work’")
+        val afterFolderDelete = BookmarksSheetFeedback().withUndoable(folderUndo)
+
+        val afterUnchangedSave = afterFolderDelete.afterMutation(
+            prior = afterFolderDelete,
+            result = Result.success(Unit),
+        )
+        assertEquals(folderUndo, afterUnchangedSave.undo)
+        assertNull(afterUnchangedSave.notice)
+
+        val (afterClose, handedOff) = afterUnchangedSave.takeForClose()
+        assertEquals(folderUndo, handedOff)
+        assertNull(afterClose.undo)
+        assertNull(afterClose.notice)
     }
 
     @Test

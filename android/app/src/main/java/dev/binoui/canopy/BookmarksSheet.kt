@@ -93,7 +93,7 @@ internal data class BookmarksSheetFeedback(
         result: Result<Unit>,
     ): BookmarksSheetFeedback =
         if (result.isFailure) this
-        else if (this == prior) BookmarksSheetFeedback()
+        else if (this == prior) copy(notice = null)
         else this
 
     fun takeForClose(): Pair<BookmarksSheetFeedback, Undo?> =
