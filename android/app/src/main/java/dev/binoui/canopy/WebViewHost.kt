@@ -295,15 +295,21 @@ internal class WebViewHost(
     fun activeUserAgent(): String? = visible?.let { views[it]?.webView?.settings?.userAgentString }
 
     fun clearCache(): Boolean {
-        var cleared = false
-        views.values.forEach { mounted ->
-            mounted.webView.clearCache(true)
-            cleared = true
+        val live = views.values.firstOrNull()?.webView
+        if (live != null) {
+            live.clearCache(true)
+            return true
         }
         if (popups.clearCache()) {
-            cleared = true
+            return true
         }
-        return cleared
+        val temporary = WebView(container.context)
+        try {
+            temporary.clearCache(true)
+        } finally {
+            temporary.destroy()
+        }
+        return true
     }
 
     fun close() {

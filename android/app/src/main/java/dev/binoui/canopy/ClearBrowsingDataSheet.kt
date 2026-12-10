@@ -32,6 +32,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
+internal enum class BrowsingDataCategory(val label: String) {
+    Cookies("cookies"),
+    SiteStorage("site storage"),
+    Cache("cache"),
+}
+
+internal data class ClearBrowsingDataOutcome(
+    val cleared: List<BrowsingDataCategory>,
+    val failed: List<BrowsingDataCategory>,
+) {
+    val hasFailures: Boolean get() = failed.isNotEmpty()
+}
+
+internal fun formatCategoryList(categories: List<BrowsingDataCategory>): String {
+    val parts = categories.map(BrowsingDataCategory::label)
+    return when (parts.size) {
+        0 -> ""
+        1 -> parts[0]
+        2 -> "${parts[0]} and ${parts[1]}"
+        else -> parts.dropLast(1).joinToString(", ") + ", and " + parts.last()
+    }
+}
+
 internal data class ClearBrowsingDataSelection(
     val cookies: Boolean = true,
     val siteStorage: Boolean = true,
@@ -39,23 +62,27 @@ internal data class ClearBrowsingDataSelection(
 ) {
     val isEmpty: Boolean get() = !cookies && !siteStorage && !cache
 
-    fun summary(): String {
-        val parts = buildList {
-            if (cookies) add("cookies")
-            if (siteStorage) add("site storage")
-            if (cache) add("cache")
-        }
-        return when (parts.size) {
-            0 -> ""
-            1 -> parts[0]
-            2 -> "${parts[0]} and ${parts[1]}"
-            else -> parts.dropLast(1).joinToString(", ") + ", and " + parts.last()
-        }
+    fun categories(): List<BrowsingDataCategory> = buildList {
+        if (cookies) add(BrowsingDataCategory.Cookies)
+        if (siteStorage) add(BrowsingDataCategory.SiteStorage)
+        if (cache) add(BrowsingDataCategory.Cache)
     }
+
+    fun summary(): String = formatCategoryList(categories())
+}
+
+internal fun clearedBrowsingDataNotice(outcome: ClearBrowsingDataOutcome): String = when {
+    outcome.cleared.isNotEmpty() && outcome.failed.isEmpty() ->
+        "Cleared ${formatCategoryList(outcome.cleared)}."
+    outcome.cleared.isNotEmpty() && outcome.failed.isNotEmpty() ->
+        "Cleared ${formatCategoryList(outcome.cleared)}. Could not clear ${formatCategoryList(outcome.failed)}."
+    outcome.failed.isNotEmpty() ->
+        "Could not clear ${formatCategoryList(outcome.failed)}."
+    else -> ""
 }
 
 internal fun clearedBrowsingDataNotice(selection: ClearBrowsingDataSelection): String =
-    "Cleared ${selection.summary()}."
+    clearedBrowsingDataNotice(ClearBrowsingDataOutcome(cleared = selection.categories(), failed = emptyList()))
 
 internal interface BrowsingDataStore {
     fun clearCookies(onComplete: () -> Unit)
@@ -68,20 +95,53 @@ internal class ClearBrowsingDataDispatcher(
 ) {
     fun clear(
         selection: ClearBrowsingDataSelection,
-        onComplete: (String) -> Unit,
+        onComplete: (ClearBrowsingDataOutcome) -> Unit,
     ): Boolean {
         if (selection.isEmpty) return false
-        val notice = clearedBrowsingDataNotice(selection)
+        val cleared = linkedSetOf<BrowsingDataCategory>()
+        val failed = linkedSetOf<BrowsingDataCategory>()
+
         if (selection.siteStorage) {
-            store.clearSiteStorage()
+            try {
+                store.clearSiteStorage()
+                cleared.add(BrowsingDataCategory.SiteStorage)
+            } catch (_: Throwable) {
+                failed.add(BrowsingDataCategory.SiteStorage)
+            }
         }
         if (selection.cache) {
-            store.clearCache()
+            try {
+                store.clearCache()
+                cleared.add(BrowsingDataCategory.Cache)
+            } catch (_: Throwable) {
+                failed.add(BrowsingDataCategory.Cache)
+            }
         }
+
+        fun finish() {
+            val orderedCleared = BrowsingDataCategory.entries.filter { it in cleared }
+            val orderedFailed = BrowsingDataCategory.entries.filter { it in failed }
+            onComplete(ClearBrowsingDataOutcome(orderedCleared, orderedFailed))
+        }
+
         if (selection.cookies) {
-            store.clearCookies { onComplete(notice) }
+            var completed = false
+            try {
+                store.clearCookies {
+                    if (completed) return@clearCookies
+                    completed = true
+                    cleared.add(BrowsingDataCategory.Cookies)
+                    finish()
+                }
+            } catch (_: Throwable) {
+                if (!completed) {
+                    completed = true
+                    failed.add(BrowsingDataCategory.Cookies)
+                    finish()
+                }
+            }
         } else {
-            onComplete(notice)
+            finish()
         }
         return true
     }
@@ -95,7 +155,7 @@ internal class AndroidBrowsingDataStore(
     override fun clearCookies(onComplete: () -> Unit) {
         val manager = CookieManager.getInstance()
         manager.removeAllCookies {
-            manager.flush()
+            runCatching { manager.flush() }
             onComplete()
         }
     }
@@ -138,7 +198,7 @@ internal fun ClearBrowsingDataSheet(
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
             Text(
-                "Remove website data stored on this device. Saved trees, bookmarks, and passwords stay untouched.",
+                "Remove website data stored on this device. Your trees, reading history, and saved passwords stay untouched.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -151,13 +211,13 @@ internal fun ClearBrowsingDataSheet(
             )
             ClearDataCheckboxRow(
                 title = "Site storage",
-                subtitle = "Local storage, databases, and offline site data",
+                subtitle = "WebView site data (localStorage, IndexedDB, WebSQL, and origin storage)",
                 checked = selection.siteStorage,
                 onToggle = { selection = selection.copy(siteStorage = !selection.siteStorage) },
             )
             ClearDataCheckboxRow(
                 title = "Cached images and files",
-                subtitle = "Frees space; pages may reload slower next time",
+                subtitle = "Frees space. Pages may load slower next time.",
                 checked = selection.cache,
                 onToggle = { selection = selection.copy(cache = !selection.cache) },
             )

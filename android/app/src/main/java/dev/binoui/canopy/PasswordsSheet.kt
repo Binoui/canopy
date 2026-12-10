@@ -3,6 +3,8 @@ package dev.binoui.canopy
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.net.Uri
+import android.provider.DocumentsContract
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -60,8 +62,17 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.withResumed
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import uniffi.canopy_android.VaultLoginEntry
 
 private const val REVEAL_TIMEOUT_MS = 30_000L
@@ -90,48 +101,119 @@ internal fun PasswordsSheet(
     var editor by remember { mutableStateOf<PasswordEditor?>(null) }
     var showExportWarning by remember { mutableStateOf(false) }
     var authNotice by remember { mutableStateOf<String?>(null) }
+    var pendingExportUri by remember { mutableStateOf<Uri?>(null) }
+    var activeSecretJob by remember { mutableStateOf<Job?>(null) }
     val vaultGate = remember(context) {
         VaultAuthGate(
             authenticator = AndroidVaultAuthenticator { context.findActivity() as? FragmentActivity },
         )
     }
 
-    fun requireVaultAuth(action: VaultAuthAction, onAuthorized: () -> Unit) {
-        vaultGate.authorize(action) { outcome ->
+    fun cancelSecretWork() {
+        activeSecretJob?.cancel()
+        activeSecretJob = null
+    }
+
+    fun requireVaultAuth(
+        action: VaultAuthAction,
+        requireFreshAuth: Boolean = false,
+        onDenied: ((VaultAuthOutcome) -> Unit)? = null,
+        onAuthorized: (Long) -> Unit,
+    ) {
+        vaultGate.authorize(action, requireFreshAuth = requireFreshAuth) { outcome ->
             if (outcome is VaultAuthOutcome.Authenticated) {
                 authNotice = null
-                onAuthorized()
+                val authorizedGeneration = vaultGate.generation()
+                if (vaultGate.isAuthorized(authorizedGeneration)) {
+                    onAuthorized(authorizedGeneration)
+                }
             } else {
                 val message = vaultAuthNotice(outcome)
                 authNotice = message
                 message?.let(onNotice)
+                onDenied?.invoke(outcome)
             }
         }
     }
+
+    suspend fun awaitVaultAuth(action: VaultAuthAction): VaultAuthOutcome =
+        suspendCancellableCoroutine { continuation ->
+            vaultGate.authorize(action) { outcome ->
+                if (continuation.isActive) {
+                    continuation.resume(outcome)
+                }
+            }
+        }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv"),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val pfd = try {
-                context.contentResolver.openFileDescriptor(uri, "w")
-            } catch (error: Exception) {
-                onNotice(error.message ?: "Could not open export file.")
-                return@launch
-            }
-            if (pfd == null) {
-                onNotice("Could not open export file.")
-                return@launch
-            }
-            passwords.exportCsvToFd(pfd)
-                .onSuccess { count ->
-                    val label = if (count == 1u) "1 password" else "$count passwords"
-                    onNotice("Exported $label.")
+        pendingExportUri = uri
+    }
+
+    LaunchedEffect(pendingExportUri) {
+        val uri = pendingExportUri ?: return@LaunchedEffect
+        lifecycleOwner.withResumed {
+            if (pendingExportUri != uri) return@withResumed
+            pendingExportUri = null
+            requireVaultAuth(
+                action = VaultAuthAction.ExportCsv,
+                requireFreshAuth = true,
+                onDenied = { outcome ->
+                    scope.launch(Dispatchers.IO + NonCancellable) {
+                        deleteEmptyExportDocument(context, uri)
+                    }
+                    if (outcome is VaultAuthOutcome.Cancelled) {
+                        onNotice("Export cancelled.")
+                    }
+                },
+            ) { authorizedGeneration ->
+                cancelSecretWork()
+                activeSecretJob = scope.launch {
+                    if (!isActive || !vaultGate.isAuthorized(authorizedGeneration)) {
+                        withContext(Dispatchers.IO + NonCancellable) {
+                            deleteEmptyExportDocument(context, uri)
+                        }
+                        return@launch
+                    }
+                    val pfd = try {
+                        context.contentResolver.openFileDescriptor(uri, "w")
+                    } catch (error: Exception) {
+                        withContext(Dispatchers.IO + NonCancellable) {
+                            deleteEmptyExportDocument(context, uri)
+                        }
+                        if (isActive) {
+                            onNotice(error.message ?: "Could not open export file.")
+                        }
+                        return@launch
+                    }
+                    if (pfd == null) {
+                        withContext(Dispatchers.IO + NonCancellable) {
+                            deleteEmptyExportDocument(context, uri)
+                        }
+                        if (isActive) {
+                            onNotice("Could not open export file.")
+                        }
+                        return@launch
+                    }
+                    if (!isActive || !vaultGate.isAuthorized(authorizedGeneration)) {
+                        runCatching { pfd.close() }
+                        withContext(Dispatchers.IO + NonCancellable) {
+                            deleteEmptyExportDocument(context, uri)
+                        }
+                        return@launch
+                    }
+                    passwords.exportCsvToFd(pfd)
+                        .onSuccess { count ->
+                            val label = if (count == 1u) "1 password" else "$count passwords"
+                            onNotice("Exported $label.")
+                        }
+                        .onFailure { error ->
+                            onNotice(error.message ?: "Could not export passwords.")
+                        }
                 }
-                .onFailure { error ->
-                    onNotice(error.message ?: "Could not export passwords.")
-                }
+            }
         }
     }
 
@@ -149,6 +231,7 @@ internal fun PasswordsSheet(
     DisposableEffect(lifecycleOwner, vaultGate) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
+                cancelSecretWork()
                 revealed = null
                 vaultGate.onBackground()
             }
@@ -156,6 +239,14 @@ internal fun PasswordsSheet(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            cancelSecretWork()
+            pendingExportUri?.let { orphanUri ->
+                pendingExportUri = null
+                val appContext = context.applicationContext
+                CoroutineScope(Dispatchers.IO).launch {
+                    deleteEmptyExportDocument(appContext, orphanUri)
+                }
+            }
             vaultGate.lock()
             revealed = null
             editor = null
@@ -282,12 +373,22 @@ internal fun PasswordsSheet(
                                 pictures = pictures,
                                 revealedPassword = revealed?.takeIf { it.id == entry.id }?.secret,
                                 onCopy = {
-                                    requireVaultAuth(VaultAuthAction.CopyPassword) {
-                                        scope.launch {
-                                            passwords.copyPassword(entry.id)
-                                                .onSuccess { onNotice("Password copied") }
+                                    requireVaultAuth(VaultAuthAction.CopyPassword) { authorizedGeneration ->
+                                        cancelSecretWork()
+                                        activeSecretJob = scope.launch {
+                                            if (!vaultGate.isAuthorized(authorizedGeneration)) return@launch
+                                            passwords.revealPassword(entry.id)
+                                                .onSuccess { secret ->
+                                                    if (!isActive || !vaultGate.isAuthorized(authorizedGeneration)) {
+                                                        return@launch
+                                                    }
+                                                    passwords.copySecret(secret)
+                                                    onNotice("Password copied")
+                                                }
                                                 .onFailure { error ->
-                                                    onNotice(error.message ?: "Could not copy password.")
+                                                    if (isActive) {
+                                                        onNotice(error.message ?: "Could not copy password.")
+                                                    }
                                                 }
                                         }
                                     }
@@ -296,12 +397,21 @@ internal fun PasswordsSheet(
                                     if (revealed?.id == entry.id) {
                                         revealed = null
                                     } else {
-                                        requireVaultAuth(VaultAuthAction.RevealPassword) {
-                                            scope.launch {
+                                        requireVaultAuth(VaultAuthAction.RevealPassword) { authorizedGeneration ->
+                                            cancelSecretWork()
+                                            activeSecretJob = scope.launch {
+                                                if (!vaultGate.isAuthorized(authorizedGeneration)) return@launch
                                                 passwords.revealPassword(entry.id)
-                                                    .onSuccess { secret -> revealed = RevealedSecret(entry.id, secret) }
+                                                    .onSuccess { secret ->
+                                                        if (!isActive || !vaultGate.isAuthorized(authorizedGeneration)) {
+                                                            return@launch
+                                                        }
+                                                        revealed = RevealedSecret(entry.id, secret)
+                                                    }
                                                     .onFailure { error ->
-                                                        onNotice(error.message ?: "Could not reveal password.")
+                                                        if (isActive) {
+                                                            onNotice(error.message ?: "Could not reveal password.")
+                                                        }
                                                     }
                                             }
                                         }
@@ -361,12 +471,28 @@ internal fun PasswordsSheet(
             onSubmit = { origin, username, password ->
                 val result = when (mode) {
                     PasswordEditor.Add -> passwords.addPassword(origin, username, password)
-                    is PasswordEditor.Edit -> passwords.updatePassword(
-                        id = mode.entry.id,
-                        origin = origin,
-                        username = username,
-                        password = password.ifEmpty { null },
-                    )
+                    is PasswordEditor.Edit -> {
+                        if (editRequiresVaultAuth(mode.entry.origin, origin, password)) {
+                            val outcome = awaitVaultAuth(VaultAuthAction.EditOrigin)
+                            if (outcome !is VaultAuthOutcome.Authenticated) {
+                                val message = vaultAuthNotice(outcome)
+                                authNotice = message
+                                message?.let(onNotice)
+                                return@PasswordEditorDialog message
+                            }
+                            authNotice = null
+                            val authorizedGeneration = vaultGate.generation()
+                            if (!vaultGate.isAuthorized(authorizedGeneration)) {
+                                return@PasswordEditorDialog "Authentication required."
+                            }
+                        }
+                        passwords.updatePassword(
+                            id = mode.entry.id,
+                            origin = origin,
+                            username = username,
+                            password = password.ifEmpty { null },
+                        )
+                    }
                 }
                 result.onSuccess {
                     editor = null
@@ -393,9 +519,7 @@ internal fun PasswordsSheet(
                 Button(
                     onClick = {
                         showExportWarning = false
-                        requireVaultAuth(VaultAuthAction.ExportCsv) {
-                            exportLauncher.launch("canopy-passwords.csv")
-                        }
+                        exportLauncher.launch("canopy-passwords.csv")
                     },
                 ) {
                     Text("Export")
@@ -708,6 +832,15 @@ internal fun ScopedFlagSecure(active: Boolean) {
             },
         )
         onDispose(release)
+    }
+}
+
+private fun deleteEmptyExportDocument(context: Context, uri: Uri) {
+    val deleted = runCatching {
+        DocumentsContract.deleteDocument(context.contentResolver, uri)
+    }.getOrDefault(false)
+    if (!deleted) {
+        runCatching { context.contentResolver.delete(uri, null, null) }
     }
 }
 

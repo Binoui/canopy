@@ -532,7 +532,9 @@ internal class BrowserController(application: Application) {
     fun clearBrowsingData(
         selection: ClearBrowsingDataSelection,
         onComplete: (String) -> Unit = { noticesChannel.trySend(it) },
-    ): Boolean = browsingData.clear(selection, onComplete)
+    ): Boolean = browsingData.clear(selection) { outcome ->
+        onComplete(clearedBrowsingDataNotice(outcome))
+    }
 
     fun clearError() {
         currentError.value = null
