@@ -30,7 +30,7 @@ const post = (message) => window.ipc.postMessage(JSON.stringify(message));
 const NAVIGATES = new Set(['reload', 'back', 'forward', 'stop', 'restore', 'restore-tab-row', 'settle-current', 'open-suggestion', 'open-bookmark', 'open-mail', 'open-inbox', 'open-citation', 'open-saved', 'branch-queued', 'fill-login', 'save-login']);
 const intent = (kind, extra = {}, { keepFocus = false } = {}) => {
   post({ t: 'intent', kind, ...extra });
-  if (!keepFocus && NAVIGATES.has(kind)) post({ t: 'focus', target: 'page' });
+  if (!keepFocus && NAVIGATES.has(kind) && S.surface === 'reading' && !veiled()) post({ t: 'focus', target: 'page' });
 };
 const esc = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const icon = (name) => `<svg class="icon" viewBox="0 0 24 24">${ICONS[name]}</svg>`;
@@ -80,6 +80,9 @@ const S = {
   bookmarkChoice: { kind: 'all' },
   bookmarksExpanded: false,
   bookmarkFoldersExpanded: false,
+  navSeq: 0,
+  leaveStartSeq: 0,
+  veilFocus: false,
 };
 let nextBookmarkToken = 0;
 let pendingBookmarkFocus = null;
@@ -176,7 +179,7 @@ function syncLayer() {
     : S.overlay ? 'overlay' : preview ? 'tabPreview' : S.surface !== 'reading' && current() ? 'start' : null;
   const toast = $('toast');
   if (!toast.hidden && toast.dataset.waiting && laterVisible(toast.dataset.waiting)) toast.hidden = true;
-  const pageInteractive = !S.keyboard?.editor && !S.passwords.open && !S.formReturn && !S.palette && !S.reader && !S.overlay && !S.switcher && S.surface === 'reading';
+  const pageInteractive = !S.keyboard?.editor && !S.passwords.open && !S.formReturn && !S.palette && !S.reader && !S.overlay && !S.switcher && S.surface === 'reading' && !veiled();
   column.setInteractive(pageInteractive, !!S.popover?.anchor.closest('#tree-column'));
   let input = { kind: 'window' };
   if (pageInteractive) {
@@ -250,10 +253,11 @@ function treeAct(tree, act) {
   if (S.overlay === 'forest') { post({t:'forest',do:'act',tree,act}); return; }
   const navigates = act === 'open';
   const lands = ['save','settle','delete'].includes(act) && S.overlay !== 'forest' && S.surface !== 'start';
-  if (navigates) uncover();
+  if (navigates) uncoverForPage();
   post({t:'tree', tree, act});
-  if (navigates || lands) post({t:'focus', target:'page'});
+  if ((navigates && S.surface === 'reading' && !veiled()) || lands) post({t:'focus', target:'page'});
 }
+const openTree = (tree) => treeAct(tree, 'open');
 
 function renderTabs() {
   const start = S.surface === 'start';
@@ -416,8 +420,8 @@ const tabPreview = CanopyTabPreview.mount($('tab-row'), $('tab-preview'), $('tab
   shortcut: tab => S.keyboard?.digitLabels[[...$('tab-row').children].indexOf(tab)],
   dismissStrip: () => strip.dismissPreview(),
   watch: (ticket, tree) => post({ t: 'watch-tab-preview', ticket, tree }),
-  openRow: (tree, page) => intent('restore-tab-row', { tree, page }),
-  openTree: tree => treeAct(tree, 'open'),
+  openRow: (tree, page) => { uncoverForPage(); intent('restore-tab-row', { tree, page }); },
+  openTree: tree => openTree(tree),
   applyPicture: callback => rebuild('tabPreviewPicture', callback, []),
 });
 
@@ -1287,8 +1291,7 @@ function renderPopover() {
         if (settle) row.querySelector('[data-settle]').replaceWith(settle);
         row.querySelector('[data-id]').onclick = () => {
           closePopover();
-          uncover();
-          treeAct(tree.id, 'open');
+          openTree(tree.id);
         };
         row.querySelector('[data-settle]').onclick = () => {
           treeAct(tree.id, 'settle');
@@ -2162,10 +2165,10 @@ function runPalette(index, newTree) {
   const query = $('palette-input').value;
   // Rows still listed for earlier words say nothing about these: Rust runs their own default.
   const row = palette.shown === query ? palette.rows[index] : null;
-  post({ t: 'run', q: query, item: row ? row.item : null, newTree, scope: palette.scope });
   const reading = row?.kind !== 'saved';
   closePalette(reading);
   if (reading) uncoverForPage();
+  post({ t: 'run', q: query, item: row ? row.item : null, newTree, scope: palette.scope });
 }
 
 $('palette-input').addEventListener('input', () => {
@@ -2197,11 +2200,65 @@ $('palette').querySelector('.scrim').addEventListener('mousedown', () => closePa
 // ---------- surfaces ----------
 
 const restingLayer = () => (S.palette || S.overlay || S.surface !== 'reading') ? 'palette' : 'none';
-const pageShows = () => S.surface === 'reading' && !S.overlay;
+const veiled = () => !!S.frame?.pageArea && S.surface === 'reading';
+const modalOpen = () => !!(S.keyboard?.editor || S.passwords.open || S.formReturn || S.palette || S.reader || S.overlay || S.switcher || S.popover);
+const pageShows = () => S.surface === 'reading' && !S.overlay && !veiled();
 const laterVisible = (id) => pageShows() && strip.pulseTarget(id)?.getClientRects().length;
+
+function renderVeil() {
+  const el = $('veil');
+  const wasVisible = !el.hidden;
+  const show = veiled();
+  if (!show) {
+    el.hidden = true;
+    delete el.dataset.key;
+    const hadFocus = S.veilFocus && (document.activeElement === el || document.activeElement === document.body);
+    S.veilFocus = false;
+    if (hadFocus && S.surface === 'reading' && !modalOpen()) {
+      post({ t: 'focus', target: 'page' });
+    }
+    return;
+  }
+  const area = S.frame.pageArea;
+  let key, mark, title, site;
+  if (area.visit) {
+    const v = visit(area.visit);
+    key = `v:${area.visit}:${v?.label ?? ''}:${v?.url ?? ''}`;
+    mark = v ? visitFav(v, 28) : icon('globe');
+    title = v?.label || 'Loading…';
+    site = v?.url ? hostOf(v.url) : '';
+  } else if (area.newTree) {
+    key = `n:${area.newTree.url}`;
+    mark = icon('globe');
+    title = area.newTree.title || area.newTree.url;
+    site = hostOf(area.newTree.url);
+  } else {
+    key = 'empty';
+    mark = icon('globe');
+    title = 'Loading…';
+    site = '';
+  }
+  if (el.dataset.key !== key) {
+    el.dataset.key = key;
+    const card = el.querySelector('.veil-card');
+    card.querySelector('.veil-mark').innerHTML = mark;
+    card.querySelector('.veil-title').textContent = title;
+    card.querySelector('.veil-site').textContent = site;
+    el.setAttribute('aria-label', site && site !== title ? `Loading ${title}, ${site}` : `Loading ${title}`);
+  }
+  el.hidden = false;
+  if (!wasVisible && !modalOpen()) {
+    if (document.activeElement && document.activeElement !== document.body) {
+      document.activeElement.blur();
+    }
+    post({ t: 'focus', target: 'chrome' });
+    S.veilFocus = true;
+  }
+}
 
 function setSurface(surface) {
   if (S.surface === surface) return;
+  const wasStart = S.surface === 'start';
   S.surface = surface;
   S.startForNewTree = false;
   post({ t: 'surface', start: surface === 'start' });
@@ -2211,9 +2268,13 @@ function setSurface(surface) {
     renderBookmarkButton();
     renderPlaceholder();
     $('start').hidden = surface !== 'start';
+    renderVeil();
     setLayer(restingLayer());
     syncLayer();
   });
+  if (wasStart && surface === 'reading' && !veiled() && !modalOpen()) {
+    post({ t: 'focus', target: 'page' });
+  }
 }
 
 function setOverlay(kind) {
@@ -2274,9 +2335,16 @@ function uncover() {
 
 // The new tree page stays up until the next frame says whether the page asked for opens a
 // new tree: then the page stays until it commits, as a browser's new tab page does.
-function uncoverForPage() {
+function uncoverForPage(seq = null) {
+  if (seq !== null) S.navSeq = Math.max(S.navSeq, seq);
   if (S.surface !== 'start') { uncover(); return; }
-  S.leaveStart = true;
+  if (seq === null) {
+    S.navSeq += 1;
+    seq = S.navSeq;
+    post({ t: 'nav-seq', seq });
+  }
+  S.leaveStartSeq = seq;
+  tabPreview.close();
   closePasswords(false);
   closeReader(false);
   closePalette(false);
@@ -2532,8 +2600,8 @@ const START = {
     S.startPaint = null;
     renderStart();
   } },
-  tree: { open: (id) => treeAct(id, 'open'), menu: 'tree' },
-  suggestion: { open: (key) => { intent('open-suggestion', { key }); uncoverForPage(); } },
+  tree: { open: (id) => openTree(id), menu: 'tree' },
+  suggestion: { open: (key) => { uncoverForPage(); intent('open-suggestion', { key }); } },
   keep: { open: (key) => intent('keep-suggestion', { key }) },
   decline: { open: (key) => intent('decline-suggestion', { key }) },
 };
@@ -3062,7 +3130,8 @@ function renderPageScale() {
 let nextMoveRequest = 0;
 
 window.canopy = {
-  navigated() { uncover(); },
+  navigated() { uncoverForPage(); },
+  leaveForPage(seq) { uncoverForPage(seq); },
   pagePress() { tabPreview.close(); closePopover(false); },
   tabPreviewPointerLeftWindow() { tabPreview.leftWindow(); },
   tabPreviewPointerLeftChrome() { tabPreview.leave(); },
@@ -3137,7 +3206,31 @@ window.canopy = {
     }
   },
   present(frame) {
-    motion.frame({ tree: CanopyMotionPlan.treeChange(S.frame, frame, S.surface) }, () => {
+    const wasVeiled = !$('veil').hidden;
+    const nextSurface = (() => {
+      let surface = S.surface;
+      const prev = current();
+      const prevTree = S.frame?.tabs.find((tab) => tab.active)?.id;
+      const prevNewTree = S.frame?.newTree?.url ?? null;
+      if (frame.current !== prev) {
+        const sameTree = prevTree && prevTree === frame.tabs.find((tab) => tab.active)?.id;
+        if (surface !== 'reading' && !(surface === 'start' && sameTree)) surface = 'reading';
+      }
+      if (S.leaveStartSeq && (frame.navSeq ?? 0) >= S.leaveStartSeq && !frame.newTree && surface === 'start') {
+        surface = 'reading';
+      }
+      if (frame.newTree && frame.newTree.url !== prevNewTree && surface !== 'start') {
+        surface = 'start';
+      }
+      if (!frame.newTree && S.startForNewTree && surface === 'start' && frame.current) {
+        surface = 'reading';
+      }
+      if (!frame.tabs.length && surface === 'reading') surface = 'start';
+      return surface;
+    })();
+    const willBeVeiled = !!frame.pageArea && nextSurface === 'reading';
+    const treeMotion = willBeVeiled && !wasVeiled ? null : CanopyMotionPlan.treeChange(S.frame, frame, S.surface);
+    motion.frame({ tree: treeMotion }, () => {
       const previous = current();
       const previousTree = S.frame?.tabs.find((tab) => tab.active)?.id;
       const previousNewTree = S.frame?.newTree?.url ?? null;
@@ -3152,8 +3245,8 @@ window.canopy = {
         if (!sameTree) tabPreview.close();
         if (S.surface !== 'reading' && !(S.surface === 'start' && sameTree)) setSurface('reading');
       }
-      if (S.leaveStart) {
-        S.leaveStart = false;
+      if (S.leaveStartSeq && (frame.navSeq ?? 0) >= S.leaveStartSeq) {
+        S.leaveStartSeq = 0;
         if (!frame.newTree && S.surface === 'start') setSurface('reading');
       }
       // A new tree is shown from the moment it is asked for, on the new tree page. If the
@@ -3173,6 +3266,7 @@ window.canopy = {
       renderPageScale();
       renderStart();
       renderPlaceholder();
+      renderVeil();
       renderForest();
       presentColumn(S.layout, () => column.present(frame.column, S.layout?.column));
       if (S.popover) refreshPopover();
@@ -3559,6 +3653,7 @@ window.canopy = {
       loading: S.loading,
       buttons: refresh.buttons, start: S.frame?.start, deferred: [...refresh.pending.keys()],
       surface: S.surface, overlay: S.overlay, layer: S.layer, palette: !!S.palette,
+      veil: !$('veil').hidden, pageArea: S.frame?.pageArea ?? null,
       pageScale: S.pageScale,
       reader: !!S.reader, popover: S.popover?.kind ?? null, logins: loginNames(), save: S.save, locked: S.locked,
       dark: document.documentElement.classList.contains('dark'),
@@ -4051,8 +4146,7 @@ $('tab-row').addEventListener('click', (event) => {
   }
   const tab = event.target.closest('[data-id]');
   if (!tab) return;
-  uncover();
-  treeAct(tab.dataset.id, 'open');
+  openTree(tab.dataset.id);
 });
 $('tab-row').addEventListener('focusin', (event) => {
   for (const tab of $('tab-row').children) tab.tabIndex = tab === event.target ? 0 : -1;

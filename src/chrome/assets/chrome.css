@@ -355,6 +355,31 @@ body[data-find] #search-pill :is(span, kbd) { display: none; }
   box-shadow: 0 1px 2px var(--shadow), 0 10px 30px var(--shadow);
 }
 .surface { position: absolute; left: 0; right: 0; top: var(--band-height); bottom: 0; background: var(--bg); overflow: hidden; }
+.veil {
+  position: absolute; top: var(--page-y); left: var(--page-x);
+  width: var(--page-width); height: var(--page-height);
+  background: var(--bg); outline: none; overflow: hidden;
+}
+.veil-card {
+  position: absolute; left: 50%; top: 38%; transform: translate(-50%, -50%);
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  max-width: min(440px, calc(100% - 48px)); text-align: center;
+  opacity: 0; animation: veil-in 140ms ease-out 160ms forwards;
+}
+.veil-mark { display: inline-grid; place-items: center; width: 28px; height: 28px; margin-bottom: 4px; color: var(--muted); }
+.veil-mark svg.icon { width: 24px; height: 24px; }
+.veil-title {
+  max-width: 100%; font-size: 14px; font-weight: 600; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.veil-site {
+  max-width: 100%; font-size: 12px; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+@keyframes veil-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .veil-card { animation: none; opacity: 1; }
+}
 .dapple::before {
   content: ""; position: absolute; inset: 0; pointer-events: none;
   background:

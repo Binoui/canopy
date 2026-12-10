@@ -601,6 +601,7 @@ impl Ui {
                 .map(|d| (d.id, d))
                 .collect();
             let mail_popup = self.mail_popup.get();
+            let page_area = self.pages.page_area(&forest);
             Ok(ChromeFrame {
                 shown: browser.showings()?,
                 canopy_layout: self.canopy_layout.get(),
@@ -620,6 +621,7 @@ impl Ui {
                 files,
                 reading,
                 pending,
+                page_area,
                 sync_devices,
             })
         })
@@ -654,17 +656,36 @@ impl Ui {
         self.schedule_refresh();
     }
 
+    fn leave_for_page(&self) {
+        self.chrome.leave_for_page();
+        self.schedule_refresh();
+    }
+
     fn refresh(&self) {
         match self.read_frame() {
             Ok(frame) => {
-                let title = frame
-                    .forest
-                    .current()
-                    .and_then(|id| frame.forest.visit(id))
-                    .map_or_else(
-                        || "Canopy".to_owned(),
-                        |v| format!("{} · Canopy", v.label()),
-                    );
+                let title = match &frame.pending {
+                    Some(crate::browser::PendingTarget::Visit(id)) => frame
+                        .forest
+                        .visit(*id)
+                        .map(|v| format!("{} · Canopy", v.label())),
+                    Some(crate::browser::PendingTarget::NewTree(url)) => Some(format!(
+                        "{} · Canopy",
+                        url.host_str().map_or_else(
+                            || url.to_string(),
+                            |host| host.trim_start_matches("www.").to_owned(),
+                        )
+                    )),
+                    None => None,
+                }
+                .or_else(|| {
+                    frame
+                        .forest
+                        .current()
+                        .and_then(|id| frame.forest.visit(id))
+                        .map(|v| format!("{} · Canopy", v.label()))
+                })
+                .unwrap_or_else(|| "Canopy".to_owned());
                 self.window.set_title(&title);
                 self.column_event(NativeColumnEvent::TreeAvailable(
                     frame.pending.is_some() || frame.forest.current().is_some(),
@@ -971,13 +992,13 @@ impl Ui {
                 }
             }
             Shortcut::Forward => {
-                self.chrome.uncover();
+                self.leave_for_page();
                 self.report(self.pages.go(Go::Forward));
             }
             Shortcut::PreviousSibling => self.report(self.pages.go(Go::Sibling { next: false })),
             Shortcut::NextSibling => self.report(self.pages.go(Go::Sibling { next: true })),
             Shortcut::Back => {
-                self.chrome.uncover();
+                self.leave_for_page();
                 self.report(self.pages.go(Go::Parent));
             }
             Shortcut::TreesHelp => self.dispatch(ChromeIntent::ShowTreesHelp(true)),
@@ -990,7 +1011,9 @@ impl Ui {
                 if self.column_event(NativeColumnEvent::Escape {
                     column_focused: self.chrome.column_focused(),
                 }) => {}
-            Shortcut::Escape if self.pages.stop() => {}
+            Shortcut::Escape if self.pages.stop() => {
+                self.refresh();
+            }
             Shortcut::Escape => return glib::Propagation::Proceed,
         }
         glib::Propagation::Stop
@@ -1091,7 +1114,7 @@ impl ChromeHost for Ui {
                 | ChromeIntent::OpenCitation(_)
                 | ChromeIntent::OpenSaved(_)
         ) {
-            self.chrome.uncover();
+            self.leave_for_page();
         }
         // The chrome waits for the next frame to learn whether a page it asked for opens a
         // new tree, so every navigation answers with one.
@@ -1198,12 +1221,18 @@ impl ChromeHost for Ui {
             ChromeIntent::UndoSettle(id) => {
                 self.pages.undo_settle(crate::pages::UndoTarget::Toast(id))
             }
-            ChromeIntent::SelectTree(tree) => self.pages.go(Go::Tree(tree)),
-            ChromeIntent::SelectTab(tree) => self.pages.go(Go::OpenTab(tree)),
-            ChromeIntent::Restore(visit) => self.pages.go(Go::Visit(visit)),
-            ChromeIntent::RestoreTabRow { tree, page } => {
-                self.pages.go(Go::RestoreTabRow { tree, page })
-            }
+            ChromeIntent::SelectTree(tree) => self
+                .pages
+                .go_deferring_cold_cross_tree(Go::Tree(tree), || self.refresh()),
+            ChromeIntent::SelectTab(tree) => self
+                .pages
+                .go_deferring_cold_cross_tree(Go::OpenTab(tree), || self.refresh()),
+            ChromeIntent::Restore(visit) => self
+                .pages
+                .go_deferring_cold_cross_tree(Go::Visit(visit), || self.refresh()),
+            ChromeIntent::RestoreTabRow { tree, page } => self
+                .pages
+                .go_deferring_cold_cross_tree(Go::RestoreTabRow { tree, page }, || self.refresh()),
             ChromeIntent::RestorePendingStep { shown, target } => {
                 if self.pages.pending_target() == Some(crate::browser::PendingTarget::Visit(shown))
                 {
@@ -1217,6 +1246,7 @@ impl ChromeHost for Ui {
             ChromeIntent::Forward => self.pages.go(Go::Forward),
             ChromeIntent::Stop => {
                 self.pages.stop();
+                self.refresh();
                 Ok(())
             }
             ChromeIntent::BranchFromQueued(visit) => self.pages.branch_from_queued(visit),

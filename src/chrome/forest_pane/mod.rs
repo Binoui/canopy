@@ -466,6 +466,7 @@ mod tests {
             )
             .unwrap(),
             pending: None,
+            page_area: Default::default(),
             mail: Default::default(),
             mail_view: Default::default(),
             loaded: Default::default(),

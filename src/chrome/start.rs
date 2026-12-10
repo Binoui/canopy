@@ -80,6 +80,7 @@ mod tests {
             bookmarks: vec![],
             reading: None,
             pending: None,
+            page_area: Default::default(),
             files: vec![],
             sync_devices: Default::default(),
         };
@@ -135,6 +136,7 @@ mod tests {
             bookmarks: vec![],
             reading: None,
             pending: None,
+            page_area: Default::default(),
             files: vec![],
             sync_devices: Default::default(),
         };

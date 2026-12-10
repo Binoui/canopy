@@ -134,6 +134,7 @@ fn main() -> Result<()> {
             files: vec![],
             reading: None,
             pending: None,
+            page_area: Default::default(),
             capture_enabled: false,
             agent_writes: false,
             blocking: Default::default(),
