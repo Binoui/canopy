@@ -63,7 +63,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.withResumed
-import kotlin.coroutines.resume
+import java.io.InputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -71,7 +71,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import uniffi.canopy_android.VaultLoginEntry
 
@@ -99,6 +98,8 @@ internal fun PasswordsSheet(
     val state by passwords.state.collectAsState()
     var revealed by remember { mutableStateOf<RevealedSecret?>(null) }
     var editor by remember { mutableStateOf<PasswordEditor?>(null) }
+    var editorSaving by remember { mutableStateOf(false) }
+    var editorError by remember { mutableStateOf<String?>(null) }
     var showExportWarning by remember { mutableStateOf(false) }
     var authNotice by remember { mutableStateOf<String?>(null) }
     var pendingExportUri by remember { mutableStateOf<Uri?>(null) }
@@ -126,6 +127,8 @@ internal fun PasswordsSheet(
                 val authorizedGeneration = vaultGate.generation()
                 if (vaultGate.isAuthorized(authorizedGeneration)) {
                     onAuthorized(authorizedGeneration)
+                } else {
+                    onDenied?.invoke(VaultAuthOutcome.Cancelled)
                 }
             } else {
                 val message = vaultAuthNotice(outcome)
@@ -135,15 +138,6 @@ internal fun PasswordsSheet(
             }
         }
     }
-
-    suspend fun awaitVaultAuth(action: VaultAuthAction): VaultAuthOutcome =
-        suspendCancellableCoroutine { continuation ->
-            vaultGate.authorize(action) { outcome ->
-                if (continuation.isActive) {
-                    continuation.resume(outcome)
-                }
-            }
-        }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv"),
@@ -250,6 +244,8 @@ internal fun PasswordsSheet(
             vaultGate.lock()
             revealed = null
             editor = null
+            editorSaving = false
+            editorError = null
         }
     }
 
@@ -289,7 +285,11 @@ internal fun PasswordsSheet(
                             Text("Export CSV")
                         }
                         Button(
-                            onClick = { editor = PasswordEditor.Add },
+                            onClick = {
+                                editorError = null
+                                editorSaving = false
+                                editor = PasswordEditor.Add
+                            },
                             modifier = Modifier.heightIn(min = 44.dp),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         ) {
@@ -419,6 +419,8 @@ internal fun PasswordsSheet(
                                 },
                                 onEdit = {
                                     revealed = null
+                                    editorError = null
+                                    editorSaving = false
                                     editor = PasswordEditor.Edit(entry)
                                 },
                                 onDelete = {
@@ -467,38 +469,96 @@ internal fun PasswordsSheet(
     editor?.let { mode ->
         PasswordEditorDialog(
             mode = mode,
-            onDismiss = { editor = null },
+            saving = editorSaving,
+            error = editorError,
+            onClearError = { editorError = null },
+            onDismiss = {
+                if (!editorSaving) {
+                    editor = null
+                    editorError = null
+                }
+            },
             onSubmit = { origin, username, password ->
-                val result = when (mode) {
-                    PasswordEditor.Add -> passwords.addPassword(origin, username, password)
-                    is PasswordEditor.Edit -> {
-                        if (editRequiresVaultAuth(mode.entry.origin, origin, password)) {
-                            val outcome = awaitVaultAuth(VaultAuthAction.EditOrigin)
-                            if (outcome !is VaultAuthOutcome.Authenticated) {
-                                val message = vaultAuthNotice(outcome)
-                                authNotice = message
-                                message?.let(onNotice)
-                                return@PasswordEditorDialog message
-                            }
-                            authNotice = null
-                            val authorizedGeneration = vaultGate.generation()
-                            if (!vaultGate.isAuthorized(authorizedGeneration)) {
-                                return@PasswordEditorDialog "Authentication required."
+                editorSaving = true
+                editorError = null
+                when (mode) {
+                    PasswordEditor.Add -> {
+                        scope.launch {
+                            try {
+                                val result = passwords.addPassword(origin, username, password)
+                                result.onSuccess {
+                                    editor = null
+                                    editorError = null
+                                    onNotice("Password saved")
+                                }.onFailure { failure ->
+                                    editorError = failure.message ?: "Could not save password."
+                                }
+                            } finally {
+                                editorSaving = false
                             }
                         }
-                        passwords.updatePassword(
-                            id = mode.entry.id,
-                            origin = origin,
-                            username = username,
-                            password = password.ifEmpty { null },
-                        )
+                    }
+                    is PasswordEditor.Edit -> {
+                        if (editRequiresVaultAuth(mode.entry.origin, origin, password)) {
+                            requireVaultAuth(
+                                action = VaultAuthAction.EditOrigin,
+                                onDenied = { outcome ->
+                                    editorSaving = false
+                                    val message = vaultAuthNotice(outcome)
+                                    if (message != null) {
+                                        editorError = message
+                                    }
+                                },
+                            ) { authorizedGeneration ->
+                                cancelSecretWork()
+                                activeSecretJob = scope.launch {
+                                    try {
+                                        if (!isActive || !vaultGate.isAuthorized(authorizedGeneration)) {
+                                            editorError = "Authentication required."
+                                            return@launch
+                                        }
+                                        val result = passwords.updatePassword(
+                                            id = mode.entry.id,
+                                            origin = origin,
+                                            username = username,
+                                            password = password.ifEmpty { null },
+                                        )
+                                        if (!isActive) return@launch
+                                        result.onSuccess {
+                                            editor = null
+                                            editorError = null
+                                            onNotice("Password updated")
+                                        }.onFailure { failure ->
+                                            editorError = failure.message ?: "Could not update password."
+                                        }
+                                    } finally {
+                                        editorSaving = false
+                                    }
+                                }
+                            }
+                        } else {
+                            scope.launch {
+                                try {
+                                    val result = passwords.updatePassword(
+                                        id = mode.entry.id,
+                                        origin = origin,
+                                        username = username,
+                                        password = password.ifEmpty { null },
+                                    )
+                                    result.onSuccess {
+                                        editor = null
+                                        editorError = null
+                                        onNotice("Password updated")
+                                    }.onFailure { failure ->
+                                        editorError = failure.message ?: "Could not update password."
+                                    }
+                                } finally {
+                                    editorSaving = false
+                                }
+                            }
+                        }
                     }
                 }
-                result.onSuccess {
-                    editor = null
-                    onNotice(if (mode is PasswordEditor.Add) "Password saved" else "Password updated")
-                }
-                result.exceptionOrNull()?.message
             },
         )
     }
@@ -670,20 +730,20 @@ private fun NeverSaveRow(
 @Composable
 private fun PasswordEditorDialog(
     mode: PasswordEditor,
+    saving: Boolean,
+    error: String?,
+    onClearError: () -> Unit,
     onDismiss: () -> Unit,
-    onSubmit: suspend (origin: String, username: String, password: String) -> String?,
+    onSubmit: (origin: String, username: String, password: String) -> Unit,
 ) {
     val isEdit = mode is PasswordEditor.Edit
     val initialOrigin = (mode as? PasswordEditor.Edit)?.entry?.origin.orEmpty()
     val initialUsername = (mode as? PasswordEditor.Edit)?.entry?.username.orEmpty()
-    val scope = rememberCoroutineScope()
 
     var origin by remember(mode) { mutableStateOf(initialOrigin) }
     var username by remember(mode) { mutableStateOf(initialUsername) }
     var password by remember(mode) { mutableStateOf("") }
     var showPassword by remember(mode) { mutableStateOf(false) }
-    var error by remember(mode) { mutableStateOf<String?>(null) }
-    var saving by remember(mode) { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = { if (!saving) onDismiss() },
@@ -698,7 +758,7 @@ private fun PasswordEditorDialog(
                     value = origin,
                     onValueChange = {
                         origin = it
-                        error = null
+                        onClearError()
                     },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Site URL") },
@@ -714,7 +774,7 @@ private fun PasswordEditorDialog(
                     value = username,
                     onValueChange = {
                         username = it
-                        error = null
+                        onClearError()
                     },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Username") },
@@ -728,7 +788,7 @@ private fun PasswordEditorDialog(
                     value = password,
                     onValueChange = {
                         password = it
-                        error = null
+                        onClearError()
                     },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(if (isEdit) "New password (optional)" else "Password") },
@@ -767,14 +827,7 @@ private fun PasswordEditorDialog(
             Button(
                 enabled = !saving && origin.isNotBlank() && (isEdit || password.isNotEmpty()),
                 onClick = {
-                    saving = true
-                    scope.launch {
-                        val failure = onSubmit(origin.trim(), username.trim(), password)
-                        saving = false
-                        if (failure != null) {
-                            error = failure
-                        }
-                    }
+                    onSubmit(origin.trim(), username.trim(), password)
                 },
             ) {
                 Text("Save")
@@ -835,13 +888,33 @@ internal fun ScopedFlagSecure(active: Boolean) {
     }
 }
 
-private fun deleteEmptyExportDocument(context: Context, uri: Uri) {
-    val deleted = runCatching {
-        DocumentsContract.deleteDocument(context.contentResolver, uri)
+internal fun isDocumentStreamEmpty(openStream: () -> InputStream?): Boolean =
+    runCatching {
+        openStream()?.use { stream -> stream.read() == -1 } == true
     }.getOrDefault(false)
+
+internal fun deleteEmptyExportDocument(
+    isEmptyDocument: () -> Boolean,
+    deleteDocument: () -> Boolean,
+    fallbackDelete: () -> Unit,
+): Boolean {
+    val isEmpty = runCatching(isEmptyDocument).getOrDefault(false)
+    if (!isEmpty) return false
+    val deleted = runCatching(deleteDocument).getOrDefault(false)
     if (!deleted) {
-        runCatching { context.contentResolver.delete(uri, null, null) }
+        runCatching(fallbackDelete)
     }
+    return true
+}
+
+private fun deleteEmptyExportDocument(context: Context, uri: Uri) {
+    deleteEmptyExportDocument(
+        isEmptyDocument = {
+            isDocumentStreamEmpty { context.contentResolver.openInputStream(uri) }
+        },
+        deleteDocument = { DocumentsContract.deleteDocument(context.contentResolver, uri) },
+        fallbackDelete = { context.contentResolver.delete(uri, null, null) },
+    )
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

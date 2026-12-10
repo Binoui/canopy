@@ -4,6 +4,8 @@ import android.app.Activity
 import android.os.Build
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import java.io.ByteArrayInputStream
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -15,6 +17,7 @@ class VaultAuthGateTest {
         val requests = mutableListOf<VaultAuthAction>()
         var nextOutcome: VaultAuthOutcome? = VaultAuthOutcome.Authenticated
         val pendingCallbacks = mutableListOf<(VaultAuthOutcome) -> Unit>()
+        var cancelCalls = 0
 
         override fun authenticate(action: VaultAuthAction, onOutcome: (VaultAuthOutcome) -> Unit) {
             requests.add(action)
@@ -24,6 +27,10 @@ class VaultAuthGateTest {
             } else {
                 pendingCallbacks.add(onOutcome)
             }
+        }
+
+        override fun cancel() {
+            cancelCalls++
         }
     }
 
@@ -124,6 +131,7 @@ class VaultAuthGateTest {
         assertFalse(gate.isUnlocked())
         assertFalse(gate.isAuthorized(firstGeneration))
         assertTrue(gate.generation() > firstGeneration)
+        assertEquals(1, auth.cancelCalls)
 
         var secondOutcome: VaultAuthOutcome? = null
         gate.authorize(VaultAuthAction.CopyPassword) { secondOutcome = it }
@@ -292,16 +300,70 @@ class VaultAuthGateTest {
     @Test
     fun editRequiresVaultAuthWhenOriginChangesWithoutReplacementPassword() {
         assertFalse(editRequiresVaultAuth("https://example.com", "https://example.com", ""))
-        assertFalse(editRequiresVaultAuth("https://example.com", "HTTPS://EXAMPLE.COM:443/login", ""))
-        assertFalse(editRequiresVaultAuth("https://example.com", "example.com/account", ""))
-        assertFalse(editRequiresVaultAuth("http://localhost:8080", "localhost:8080/signin", ""))
+        assertFalse(editRequiresVaultAuth("https://example.com", "  https://example.com  ", ""))
+        assertFalse(editRequiresVaultAuth("http://localhost:8080", "http://localhost:8080", ""))
 
+        assertTrue(editRequiresVaultAuth("https://example.com", "https://example.com:0", ""))
+        assertTrue(editRequiresVaultAuth("http://localhost:8080", "http://LOCALHOST:8080", ""))
+        assertTrue(editRequiresVaultAuth("http://localhost:8080", "LOCALHOST:8080", ""))
+        assertTrue(editRequiresVaultAuth("https://example.com", "HTTPS://EXAMPLE.COM:443/login", ""))
+        assertTrue(editRequiresVaultAuth("https://example.com", "example.com/account", ""))
         assertTrue(editRequiresVaultAuth("https://example.com", "https://evil.example", ""))
         assertTrue(editRequiresVaultAuth("https://example.com", "http://example.com", ""))
         assertTrue(editRequiresVaultAuth("https://example.com", "https://example.com:8443", ""))
-        assertTrue(editRequiresVaultAuth("https://example.com", "evil.example", ""))
         assertTrue(editRequiresVaultAuth("https://example.com", "not a valid url", ""))
 
         assertFalse(editRequiresVaultAuth("https://example.com", "https://evil.example", "new-secret"))
+        assertFalse(editRequiresVaultAuth("https://example.com", "https://example.com:0", " "))
+    }
+
+    @Test
+    fun deleteEmptyExportDocumentOnlyDeletesConfirmedZeroByteFiles() {
+        assertTrue(isDocumentStreamEmpty { ByteArrayInputStream(ByteArray(0)) })
+        assertFalse(isDocumentStreamEmpty { ByteArrayInputStream(byteArrayOf(0)) })
+        assertFalse(isDocumentStreamEmpty { ByteArrayInputStream("existing,csv".toByteArray()) })
+        assertFalse(isDocumentStreamEmpty { null })
+        assertFalse(isDocumentStreamEmpty { throw IOException("unreadable") })
+
+        var deleteCalls = 0
+        var fallbackCalls = 0
+        assertFalse(
+            deleteEmptyExportDocument(
+                isEmptyDocument = { isDocumentStreamEmpty { ByteArrayInputStream("data".toByteArray()) } },
+                deleteDocument = {
+                    deleteCalls++
+                    true
+                },
+                fallbackDelete = { fallbackCalls++ },
+            ),
+        )
+        assertEquals(0, deleteCalls)
+        assertEquals(0, fallbackCalls)
+
+        assertFalse(
+            deleteEmptyExportDocument(
+                isEmptyDocument = { isDocumentStreamEmpty { null } },
+                deleteDocument = {
+                    deleteCalls++
+                    true
+                },
+                fallbackDelete = { fallbackCalls++ },
+            ),
+        )
+        assertEquals(0, deleteCalls)
+        assertEquals(0, fallbackCalls)
+
+        assertTrue(
+            deleteEmptyExportDocument(
+                isEmptyDocument = { isDocumentStreamEmpty { ByteArrayInputStream(ByteArray(0)) } },
+                deleteDocument = {
+                    deleteCalls++
+                    false
+                },
+                fallbackDelete = { fallbackCalls++ },
+            ),
+        )
+        assertEquals(1, deleteCalls)
+        assertEquals(1, fallbackCalls)
     }
 }
