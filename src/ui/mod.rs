@@ -1,6 +1,7 @@
 mod agent;
 mod appearance;
 mod canopy_layout;
+mod chrome_mode;
 mod clipboard;
 mod column;
 mod logins;
@@ -29,7 +30,7 @@ use crate::{
     logins::DeletedLogin,
     pages::{DownloadEvent, FindAction, FindTarget, Go, PageEvent, Pages},
     shortcuts::{is_modifier_key, EditorKey, EditorUpdate, KeyCombo, Shortcut, ShortcutSettings},
-    window_layout::{LayoutStamp, Size, WindowLayout},
+    window_layout::{Arrangement, ChromeMode, LayoutStamp, SidePlacement, Size, WindowLayout},
 };
 
 pub use crate::window_layout::ColumnRest;
@@ -46,6 +47,7 @@ pub struct Ui {
     /// The desktop's light or dark preference, which `Theme: System` follows.
     desktop: Rc<appearance::Desktop>,
     canopy_layout: canopy_layout::Setting,
+    chrome_mode: chrome_mode::Setting,
     agent_writes: agent::Switch,
     mail_popup: mail_popup::Setting,
     column: RefCell<WindowColumn>,
@@ -118,14 +120,14 @@ impl Ui {
         let fixed = crate::pages::stack::Stack::fixed();
         scroller.add(&fixed);
         window.add(&scroller);
+        let chrome_mode = chrome_mode::Setting::load(data_dir);
         let column = WindowColumn::load(data_dir, fixed.allocated_width());
         let layout = WindowLayout::new(
             Size {
                 width: fixed.allocated_width(),
                 height: fixed.allocated_height(),
             },
-            column.rest(),
-            column.placement(),
+            column.arrangement(chrome_mode.get()),
         );
         #[cfg(feature = "sync")]
         let vault = logins::open_vault(data_dir, &sync_config);
@@ -196,6 +198,7 @@ impl Ui {
                 mail,
                 desktop,
                 canopy_layout: canopy_layout::Setting::load(data_dir),
+                chrome_mode,
                 agent_writes: agent::Switch::load(data_dir),
                 mail_popup: mail_popup::Setting::load(data_dir),
                 window,
@@ -510,11 +513,12 @@ impl Ui {
     }
 
     fn apply_window_layout(&self, size: Size) {
+        let mode = self.chrome_mode.get();
         let (layout, rail_session) = {
             let mut column = self.column.borrow_mut();
             column.resize(size.width);
             (
-                WindowLayout::new(size, column.rest(), column.placement()),
+                WindowLayout::new(size, column.arrangement(mode)),
                 column.rail_session(),
             )
         };
@@ -528,6 +532,14 @@ impl Ui {
             self.pages.set_layout(layout);
             self.chrome.set_layout(layout, stamp);
         }
+    }
+
+    fn set_chrome_mode(&self, mode: ChromeMode) -> Result<()> {
+        self.chrome_mode.save(mode)?;
+        self.column.borrow_mut().reset_for_mode_change();
+        self.apply_window_layout(self.layout.get().window().size());
+        self.schedule_refresh();
+        Ok(())
     }
 
     fn column_command(&self, intent: ColumnIntent) -> Result<()> {
@@ -549,7 +561,11 @@ impl Ui {
         let previous = self.layout.get();
         self.apply_window_layout(previous.window().size());
         match focus {
-            ColumnFocus::CurrentRow { keyboard } if self.layout.get().column().is_some() => {
+            ColumnFocus::CurrentRow { keyboard }
+                if self.layout.get().column().is_some()
+                    || (!self.layout.get().fullscreen()
+                        && self.layout.get().mode() == ChromeMode::Top) =>
+            {
                 self.chrome.focus_column(keyboard)
             }
             ColumnFocus::Page => self.pages.focus(),
@@ -682,6 +698,7 @@ impl Ui {
             Ok(ChromeFrame {
                 shown: browser.showings()?,
                 canopy_layout: self.canopy_layout.get(),
+                chrome_mode: self.chrome_mode.get(),
                 mail: self.mail.mail(),
                 mail_view: MailView::new(mail_popup.look.new_after(), mail_popup.grouping),
                 loaded: self.pages.loaded_visits(),
@@ -1113,8 +1130,10 @@ impl Ui {
 pub(crate) fn standalone_layout(width: i32, height: i32) -> WindowLayout {
     WindowLayout::new(
         Size { width, height },
-        ColumnRest::Rail,
-        crate::window_layout::ColumnPlacement::Unavailable,
+        Arrangement::Left {
+            rest: ColumnRest::Open,
+            placement: SidePlacement::Unavailable,
+        },
     )
 }
 
@@ -1151,6 +1170,10 @@ impl ChromeHost for Ui {
         match intent {
             ChromeIntent::Column(intent) => {
                 self.report(self.column_command(intent));
+                return;
+            }
+            ChromeIntent::SetChromeMode(mode) => {
+                self.report(self.set_chrome_mode(mode));
                 return;
             }
             ChromeIntent::Shortcuts(intent) => {
@@ -1243,6 +1266,7 @@ impl ChromeHost for Ui {
         }
         let result = match intent {
             ChromeIntent::Column(_)
+            | ChromeIntent::SetChromeMode(_)
             | ChromeIntent::Shortcuts(_)
             | ChromeIntent::AnswerFormReturn { .. }
             | ChromeIntent::AnswerPermission { .. }
@@ -1341,7 +1365,15 @@ impl ChromeHost for Ui {
             ChromeIntent::Tidy(scope) => self.pages.tidy(scope),
             ChromeIntent::PutAwayBranch(head) => self.pages.put_away_branch(head),
             ChromeIntent::PutAwayDormant(batch) => self.pages.put_away_dormant(batch),
-            ChromeIntent::MoveBranch { head, to } => self.pages.move_branch(head, to),
+            ChromeIntent::MoveBranch { head, to } => self
+                .pages
+                .move_pages(crate::browser::MoveSet::Branch(head), to),
+            ChromeIntent::Move { what, to } => self.pages.move_pages(what, to),
+            ChromeIntent::Session(verb) => self.pages.session(verb),
+            ChromeIntent::OpenArchive(tree) => {
+                self.chrome.open_archive(tree);
+                Ok(())
+            }
             ChromeIntent::UndoSettle(id) => {
                 self.pages.undo_settle(crate::pages::UndoTarget::Toast(id))
             }

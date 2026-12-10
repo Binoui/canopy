@@ -3,7 +3,7 @@ use super::{
     Level, Unfolded,
 };
 use crate::{
-    browser::{Showings, TreeId, VisitId},
+    browser::{Showings, Standing, TreeId, VisitId},
     chrome::{days::Calendar, view, ChromeFrame},
     forest::{ForestProjection, TreeSummary},
 };
@@ -63,6 +63,7 @@ pub(super) struct Appearance {
     pub previous: bool,
     pub playing: bool,
     pub memory: Memory,
+    pub standing: Standing,
 }
 
 #[derive(Debug)]
@@ -284,6 +285,7 @@ impl<'a> Folder<'a> {
                     previous: false,
                     playing: false,
                     memory: Memory::Visited,
+                    standing: Standing::Archived,
                 },
                 shown: 0,
                 go: id,
@@ -353,6 +355,7 @@ pub(super) fn fold(
     let mut items = folder.items;
 
     for item in &mut items {
+        let standing = item_standing(facts.forest, &item.pages);
         item.appearance = Appearance {
             current: item
                 .pages
@@ -371,6 +374,7 @@ pub(super) fn fold(
             } else {
                 Memory::Visited
             },
+            standing,
         };
         item.shown = item
             .pages
@@ -490,6 +494,13 @@ impl Item {
         } else {
             None
         };
+        let status_label = if self.appearance.standing == Standing::Archived
+            && self.appearance.memory == Memory::Visited
+        {
+            "archived"
+        } else {
+            self.appearance.memory.label()
+        };
         let sub = match level {
             Level::Far => None,
             Level::Middle if run => Some(view::plural(self.pages.len(), "page")),
@@ -499,7 +510,7 @@ impl Item {
                 if self.appearance.playing {
                     "playing sound"
                 } else {
-                    self.appearance.memory.label()
+                    status_label
                 },
                 if self.shown > 1 {
                     format!(" · {}×", self.shown)
@@ -508,11 +519,7 @@ impl Item {
                 }
             )),
         };
-        let mut tip = format!(
-            "{}\n{site} · {}",
-            page.label(),
-            self.appearance.memory.label()
-        );
+        let mut tip = format!("{}\n{site} · {status_label}", page.label());
         if self.appearance.playing {
             tip.push_str(" · playing sound");
         }
@@ -545,6 +552,7 @@ impl Item {
             }.to_string(),
             "pages": self.pages.iter().map(ToString::to_string).collect::<Vec<_>>(),
             "st": self.appearance.memory.name(),
+            "standing": self.appearance.standing.as_str(),
             "current": self.appearance.current,
             "playing": self.appearance.playing,
             "previous": self.appearance.previous,
@@ -565,4 +573,17 @@ impl Item {
         }
         value
     }
+}
+
+fn item_standing(forest: &ForestProjection, pages: &[VisitId]) -> Standing {
+    let mut best = Standing::Archived;
+    for &id in pages {
+        match forest.standing(id).unwrap_or(Standing::Archived) {
+            Standing::Pinned => return Standing::Pinned,
+            Standing::Active => best = Standing::Active,
+            Standing::Waiting if best == Standing::Archived => best = Standing::Waiting,
+            Standing::Waiting | Standing::Archived => {}
+        }
+    }
+    best
 }

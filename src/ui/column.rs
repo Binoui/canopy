@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::window_layout::{ColumnPlacement, ColumnRest};
+use crate::window_layout::{Arrangement, ChromeMode, ColumnRest, SidePlacement};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColumnIntent {
@@ -95,22 +95,39 @@ impl WindowColumn {
         self.rail_session
     }
 
-    pub(super) fn placement(&self) -> ColumnPlacement {
-        if self.fullscreen {
-            return ColumnPlacement::Fullscreen;
-        }
-        if !self.available {
-            return ColumnPlacement::Unavailable;
+    pub(super) fn placement(&self) -> SidePlacement {
+        if !self.available || self.fullscreen {
+            return SidePlacement::Unavailable;
         }
         match self.disclosure {
-            Disclosure::Hidden { open: false } => ColumnPlacement::Hidden,
-            Disclosure::Hidden { open: true } => ColumnPlacement::HiddenOverlay,
+            Disclosure::Hidden { open: false } => SidePlacement::Hidden,
+            Disclosure::Hidden { open: true } => SidePlacement::HiddenOverlay,
             Disclosure::Rail(RailDisclosure::Hovered | RailDisclosure::Requested) => {
-                ColumnPlacement::RailOverlay
+                SidePlacement::RailOverlay
             }
-            Disclosure::Rail(_) => ColumnPlacement::Rail,
-            Disclosure::Docked => ColumnPlacement::Docked,
+            Disclosure::Rail(_) => SidePlacement::Rail,
+            Disclosure::Docked => SidePlacement::Docked,
         }
+    }
+
+    pub(super) fn arrangement(&self, mode: ChromeMode) -> Arrangement {
+        if self.fullscreen {
+            return Arrangement::Fullscreen {
+                mode,
+                rest: self.rest,
+            };
+        }
+        match mode {
+            ChromeMode::Left => Arrangement::Left {
+                rest: self.rest,
+                placement: self.placement(),
+            },
+            ChromeMode::Top => Arrangement::Top,
+        }
+    }
+
+    pub(super) fn reset_for_mode_change(&mut self) {
+        self.reset();
     }
 
     fn reset(&mut self) {
@@ -232,18 +249,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_and_invalid_preferences_default_to_rail() {
+    fn missing_and_invalid_preferences_default_to_open_while_existing_values_hold() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
             WindowColumn::load(dir.path(), 1240).rest(),
-            ColumnRest::Rail
+            ColumnRest::Open
         );
         for contents in [b"unknown".as_slice(), b"\xff"] {
             std::fs::write(dir.path().join("column"), contents).unwrap();
             assert_eq!(
                 WindowColumn::load(dir.path(), 1240).rest(),
-                ColumnRest::Rail
+                ColumnRest::Open
             );
+        }
+        for (raw, expected) in [
+            ("rail\n", ColumnRest::Rail),
+            ("hidden\n", ColumnRest::Hidden),
+            ("open\n", ColumnRest::Open),
+        ] {
+            std::fs::write(dir.path().join("column"), raw).unwrap();
+            assert_eq!(WindowColumn::load(dir.path(), 1240).rest(), expected);
         }
     }
 
@@ -251,10 +276,11 @@ mod tests {
     fn preference_survives_restart_and_a_failed_write_keeps_it() {
         let dir = tempfile::tempdir().unwrap();
         let mut column = WindowColumn::load(dir.path(), 1240);
-        for rest in [ColumnRest::Open, ColumnRest::Hidden, ColumnRest::Rail] {
+        for rest in [ColumnRest::Hidden, ColumnRest::Rail, ColumnRest::Open] {
             column.set_rest(rest).unwrap();
             assert_eq!(WindowColumn::load(dir.path(), 1240).rest(), rest);
         }
+        column.set_rest(ColumnRest::Rail).unwrap();
         std::fs::create_dir(dir.path().join("column.tmp")).unwrap();
         assert!(column.set_rest(ColumnRest::Open).is_err());
         assert_eq!(column.rest(), ColumnRest::Rail);
@@ -268,6 +294,7 @@ mod tests {
     fn a_late_rail_report_cannot_reopen_after_fullscreen_or_mode_change() {
         let dir = tempfile::tempdir().unwrap();
         let mut column = WindowColumn::load(dir.path(), 1240);
+        column.set_rest(ColumnRest::Rail).unwrap();
         column.native_event(NativeColumnEvent::TreeAvailable(true));
         let session = column.rail_session();
         let enter = ColumnIntent::RailPresence {
@@ -275,17 +302,23 @@ mod tests {
             session,
         };
         column.command(enter).unwrap();
-        assert_eq!(column.placement(), ColumnPlacement::RailOverlay);
+        assert_eq!(column.placement(), SidePlacement::RailOverlay);
         column.native_event(NativeColumnEvent::Fullscreen(true));
-        assert_eq!(column.placement(), ColumnPlacement::Fullscreen);
+        assert_eq!(
+            column.arrangement(ChromeMode::Left),
+            Arrangement::Fullscreen {
+                mode: ChromeMode::Left,
+                rest: ColumnRest::Rail,
+            }
+        );
         column.native_event(NativeColumnEvent::Fullscreen(false));
         column.command(enter).unwrap();
-        assert_eq!(column.placement(), ColumnPlacement::Rail);
+        assert_eq!(column.placement(), SidePlacement::Rail);
         let session = column.rail_session();
         column
             .command(ColumnIntent::SetRest(ColumnRest::Open))
             .unwrap();
-        assert_eq!(column.placement(), ColumnPlacement::Docked);
+        assert_eq!(column.placement(), SidePlacement::Docked);
         column
             .command(ColumnIntent::SetRest(ColumnRest::Rail))
             .unwrap();
@@ -295,13 +328,26 @@ mod tests {
                 session,
             })
             .unwrap();
-        assert_eq!(column.placement(), ColumnPlacement::Rail);
+        assert_eq!(column.placement(), SidePlacement::Rail);
+        let before_mode_switch = column.rail_session();
+        column
+            .command(ColumnIntent::RailPresence {
+                inside: true,
+                session: before_mode_switch,
+            })
+            .unwrap();
+        assert_eq!(column.placement(), SidePlacement::RailOverlay);
+        column.reset_for_mode_change();
+        assert_ne!(column.rail_session(), before_mode_switch);
+        assert_eq!(column.placement(), SidePlacement::Rail);
+        assert_eq!(column.arrangement(ChromeMode::Top), Arrangement::Top);
     }
 
     #[test]
     fn page_press_closes_requested_rail_and_hidden_overlays() {
         let dir = tempfile::tempdir().unwrap();
         let mut column = WindowColumn::load(dir.path(), 1240);
+        column.set_rest(ColumnRest::Rail).unwrap();
         column.native_event(NativeColumnEvent::TreeAvailable(true));
         assert!(matches!(
             column
@@ -309,32 +355,33 @@ mod tests {
                 .unwrap(),
             ColumnFocus::CurrentRow { keyboard: true }
         ));
-        assert_eq!(column.placement(), ColumnPlacement::RailOverlay);
+        assert_eq!(column.placement(), SidePlacement::RailOverlay);
         column.native_event(NativeColumnEvent::PagePress);
-        assert_eq!(column.placement(), ColumnPlacement::Rail);
+        assert_eq!(column.placement(), SidePlacement::Rail);
         column
             .command(ColumnIntent::SetRest(ColumnRest::Hidden))
             .unwrap();
         column.command(ColumnIntent::ToggleHidden).unwrap();
-        assert_eq!(column.placement(), ColumnPlacement::HiddenOverlay);
+        assert_eq!(column.placement(), SidePlacement::HiddenOverlay);
         column.native_event(NativeColumnEvent::PagePress);
-        assert_eq!(column.placement(), ColumnPlacement::Hidden);
+        assert_eq!(column.placement(), SidePlacement::Hidden);
     }
 
     #[test]
     fn leaving_the_window_closes_hover_and_discards_late_presence_reports() {
         let dir = tempfile::tempdir().unwrap();
         let mut column = WindowColumn::load(dir.path(), 1240);
+        column.set_rest(ColumnRest::Rail).unwrap();
         column.native_event(NativeColumnEvent::TreeAvailable(true));
         let enter = ColumnIntent::RailPresence {
             inside: true,
             session: column.rail_session(),
         };
         column.command(enter).unwrap();
-        assert_eq!(column.placement(), ColumnPlacement::RailOverlay);
+        assert_eq!(column.placement(), SidePlacement::RailOverlay);
         column.native_event(NativeColumnEvent::PointerLeftColumn);
         column.command(enter).unwrap();
-        assert_eq!(column.placement(), ColumnPlacement::Rail);
+        assert_eq!(column.placement(), SidePlacement::Rail);
     }
 
     #[test]
@@ -342,12 +389,11 @@ mod tests {
         use crate::window_layout::{Size, WindowLayout};
         let dir = tempfile::tempdir().unwrap();
         let mut column = WindowColumn::load(dir.path(), 1240);
-        column.set_rest(ColumnRest::Open).unwrap();
         column.native_event(NativeColumnEvent::TreeAvailable(true));
         for (width, column_width, page_x) in [(899, 44, 44), (900, 264, 264)] {
             column.resize(width);
             let size = Size { width, height: 800 };
-            let layout = WindowLayout::new(size, column.rest(), column.placement());
+            let layout = WindowLayout::new(size, column.arrangement(ChromeMode::Left));
             assert_eq!(layout.rest(), ColumnRest::Open);
             assert_eq!(layout.column().unwrap().width, column_width);
             assert_eq!(
@@ -358,7 +404,7 @@ mod tests {
                 column
                     .command(ColumnIntent::Show { keyboard: true })
                     .unwrap();
-                assert_eq!(column.placement(), ColumnPlacement::RailOverlay);
+                assert_eq!(column.placement(), SidePlacement::RailOverlay);
             }
         }
         assert_eq!(
@@ -371,6 +417,7 @@ mod tests {
     fn activating_a_row_dismisses_the_requested_rail_even_after_pointer_entry() {
         let dir = tempfile::tempdir().unwrap();
         let mut column = WindowColumn::load(dir.path(), 1240);
+        column.set_rest(ColumnRest::Rail).unwrap();
         column.native_event(NativeColumnEvent::TreeAvailable(true));
         let enter = ColumnIntent::RailPresence {
             inside: true,
@@ -381,16 +428,17 @@ mod tests {
             .unwrap();
         column.command(enter).unwrap();
         column.command(ColumnIntent::RowActivated).unwrap();
-        assert_eq!(column.placement(), ColumnPlacement::Rail);
+        assert_eq!(column.placement(), SidePlacement::Rail);
         column.command(enter).unwrap();
         column.command(ColumnIntent::RowActivated).unwrap();
-        assert_eq!(column.placement(), ColumnPlacement::RailOverlay);
+        assert_eq!(column.placement(), SidePlacement::RailOverlay);
     }
 
     #[test]
     fn escape_suppresses_hover_until_the_pointer_leaves() {
         let dir = tempfile::tempdir().unwrap();
         let mut column = WindowColumn::load(dir.path(), 1240);
+        column.set_rest(ColumnRest::Rail).unwrap();
         column.native_event(NativeColumnEvent::TreeAvailable(true));
         let session = column.rail_session();
         let enter = ColumnIntent::RailPresence {
@@ -405,7 +453,7 @@ mod tests {
             Some(ColumnFocus::Page)
         ));
         column.command(enter).unwrap();
-        assert_eq!(column.placement(), ColumnPlacement::Rail);
+        assert_eq!(column.placement(), SidePlacement::Rail);
         column
             .command(ColumnIntent::RailPresence {
                 inside: false,
@@ -413,6 +461,6 @@ mod tests {
             })
             .unwrap();
         column.command(enter).unwrap();
-        assert_eq!(column.placement(), ColumnPlacement::RailOverlay);
+        assert_eq!(column.placement(), SidePlacement::RailOverlay);
     }
 }

@@ -353,7 +353,10 @@ fn main() -> Result<()> {
     wait("back on current tree", || {
         ui.snapshot().is_ok_and(|s| s.current == Some(current))
     })?;
-    ui.pages.move_branch(queued, MoveTo::Page(other))?;
+    ui.pages.move_pages(
+        canopy::browser::MoveSet::Branch(queued),
+        MoveTo::Page(other),
+    )?;
     wait("row moves to another tree", || {
         ui.snapshot().is_ok_and(|s| {
             s.visits

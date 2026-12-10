@@ -1,5 +1,9 @@
 use super::items::Facts;
-use crate::{browser::VisitId, chrome::days::Civil, forest::TreeSummary};
+use crate::{
+    browser::{Standing, VisitId},
+    chrome::days::Civil,
+    forest::TreeSummary,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(super) const RECENT_MS: i64 = 48 * 3_600_000;
@@ -222,4 +226,5 @@ fn protects(facts: &Facts<'_>, id: VisitId) -> bool {
         || facts.playing.contains(&id)
         || facts.forest.is_waiting(id)
         || facts.forest.dot(id).is_some()
+        || facts.forest.standing(id).is_some_and(Standing::in_session)
 }

@@ -6,7 +6,7 @@ pub mod waiting;
 use anyhow::{bail, Context, Result};
 
 use crate::{
-    browser::{Place, Snapshot, TreeId, TreeState, Visit, VisitId, VisitState},
+    browser::{Place, Snapshot, Standing, TreeId, TreeState, Visit, VisitId, VisitState},
     naming::tree_name,
 };
 
@@ -18,6 +18,8 @@ pub struct TreeSummary {
     pub root_host: String,
     pub page_count: usize,
     pub dot_count: usize,
+    pub archived: usize,
+    pub waiting: usize,
     pub last_visit: VisitId,
     pub place: Place,
 }
@@ -43,6 +45,7 @@ struct Node {
     tree: TreeId,
     descendants: usize,
     settled: bool,
+    standing: Standing,
     pending_below: usize,
     dots_below: usize,
     opened_below: usize,
@@ -58,12 +61,20 @@ impl Node {
 }
 
 pub(crate) fn stored_dot(visit: &Visit) -> Option<Dot> {
-    match visit.state {
-        VisitState::Queued if visit.dismissed_at.is_none() => Some(Dot::Queued {
+    if visit.branch_settled_at.is_some() {
+        return None;
+    }
+    match Standing::of(visit) {
+        Standing::Waiting => Some(Dot::Queued {
             since: visit.created_at,
         }),
-        VisitState::Queued => None,
-        VisitState::Opened => visit.later_at.map(|since| Dot::Kept { since }),
+        Standing::Pinned => match visit.state {
+            VisitState::Queued => Some(Dot::Queued {
+                since: visit.created_at,
+            }),
+            VisitState::Opened => visit.seat.map(|mark| Dot::Kept { since: mark.since }),
+        },
+        Standing::Active | Standing::Archived => None,
     }
 }
 
@@ -95,6 +106,7 @@ impl ForestProjection {
                         tree: TreeId(id),
                         descendants: 0,
                         settled: false,
+                        standing: Standing::Archived,
                         pending_below: 0,
                         dots_below: 0,
                         opened_below: 0,
@@ -118,6 +130,8 @@ impl ForestProjection {
             }
         }
         let mut traversal = Vec::with_capacity(nodes.len());
+        let mut stored_archived: HashMap<TreeId, usize> = HashMap::new();
+        let mut waiting_in_tree: HashMap<TreeId, usize> = HashMap::new();
         let mut stack: Vec<_> = roots.iter().rev().map(|&id| (id, TreeId(id))).collect();
         while let Some((id, tree)) = stack.pop() {
             let node = nodes.get_mut(&id).unwrap();
@@ -127,6 +141,16 @@ impl ForestProjection {
                 node.visit.branch_settled_at.is_some() || parent.is_some_and(|p| nodes[&p].settled);
             let node = nodes.get_mut(&id).unwrap();
             node.settled = settled;
+            node.standing = if settled {
+                Standing::Archived
+            } else {
+                Standing::of(&node.visit)
+            };
+            match node.standing {
+                Standing::Archived => *stored_archived.entry(tree).or_default() += 1,
+                Standing::Waiting => *waiting_in_tree.entry(tree).or_default() += 1,
+                Standing::Active | Standing::Pinned => {}
+            }
             traversal.push(id);
             stack.extend(node.children.iter().rev().map(|&child| (child, tree)));
         }
@@ -175,6 +199,24 @@ impl ForestProjection {
             if last.tree != node.tree || last.visit.state != VisitState::Opened {
                 bail!("Tree target must be an opened page in its tree.");
             }
+            let place = spot.place();
+            let mut archived = stored_archived.get(&node.tree).copied().unwrap_or(0);
+            let tab_rest_promoted =
+                place.is_tab() && nodes[&last_visit].standing == Standing::Archived;
+            if tab_rest_promoted {
+                archived -= 1;
+            }
+            if let Some(cur) = snapshot.current {
+                if let Some(cur_node) = nodes.get(&cur) {
+                    if cur_node.tree == node.tree
+                        && cur_node.standing == Standing::Archived
+                        && !(tab_rest_promoted && cur == last_visit)
+                    {
+                        archived -= 1;
+                    }
+                }
+            }
+            let waiting = waiting_in_tree.get(&node.tree).copied().unwrap_or(0);
             trees.push(TreeSummary {
                 last_event_at,
                 id: node.tree,
@@ -187,8 +229,10 @@ impl ForestProjection {
                 root_host: node.visit.url.host_str().unwrap_or_default().to_owned(),
                 page_count: node.descendants + 1,
                 dot_count: node.dots_below + usize::from(node.dot().is_some()),
+                archived,
+                waiting,
                 last_visit,
-                place: spot.place(),
+                place,
             });
         }
         if !states.is_empty() {
@@ -220,6 +264,22 @@ impl ForestProjection {
 
     pub fn is_settled(&self, id: VisitId) -> bool {
         self.nodes.get(&id).is_some_and(|n| n.settled)
+    }
+
+    pub fn standing(&self, id: VisitId) -> Option<Standing> {
+        let node = self.nodes.get(&id)?;
+        if node.standing == Standing::Archived && self.is_locally_active(id, node.tree) {
+            Some(Standing::Active)
+        } else {
+            Some(node.standing)
+        }
+    }
+
+    fn is_locally_active(&self, id: VisitId, tree: TreeId) -> bool {
+        self.current == Some(id)
+            || self
+                .tree(tree)
+                .is_some_and(|t| t.place.is_tab() && t.last_visit == id)
     }
 
     pub fn dot(&self, id: VisitId) -> Option<Dot> {
@@ -280,8 +340,29 @@ impl ForestProjection {
     /// Shows `id` as the current page, for a page that is opening but has not committed.
     /// An id the forest does not hold changes nothing.
     pub fn show_current(&mut self, id: VisitId) {
-        if self.nodes.contains_key(&id) {
-            self.current = Some(id);
+        if !self.nodes.contains_key(&id) || self.current == Some(id) {
+            return;
+        }
+        if let Some(old) = self.current {
+            let old_tree = self.nodes[&old].tree;
+            let old_tab_rest = self
+                .tree(old_tree)
+                .is_some_and(|t| t.place.is_tab() && t.last_visit == old);
+            if self.nodes[&old].standing == Standing::Archived && !old_tab_rest {
+                if let Some(&idx) = self.by_id.get(&old_tree) {
+                    self.trees[idx].archived += 1;
+                }
+            }
+        }
+        self.current = Some(id);
+        let new_tree = self.nodes[&id].tree;
+        let new_tab_rest = self
+            .tree(new_tree)
+            .is_some_and(|t| t.place.is_tab() && t.last_visit == id);
+        if self.nodes[&id].standing == Standing::Archived && !new_tab_rest {
+            if let Some(&idx) = self.by_id.get(&new_tree) {
+                self.trees[idx].archived -= 1;
+            }
         }
     }
 
@@ -399,6 +480,7 @@ mod tests {
             dismissed_at: None,
             branch_settled_at: None,
             later_at: None,
+            seat: None,
             id: Ulid::new().to_string().parse().unwrap(),
             parent,
             url: Url::parse("https://example.org/repeated").unwrap(),
@@ -461,12 +543,18 @@ mod tests {
         let queued = visit(Some(root_id), 2, VisitState::Queued);
         let queued_id = queued.id;
         let mut kept = visit(Some(root_id), 3, VisitState::Opened);
-        kept.later_at = Some(7);
+        kept.seat = Some(crate::browser::SeatMark {
+            seat: crate::browser::Seat::Pinned,
+            since: 7,
+        });
         let kept_id = kept.id;
         let mut settled = visit(Some(root_id), 4, VisitState::Opened);
         settled.branch_settled_at = Some(8);
         let mut hidden = visit(Some(settled.id), 5, VisitState::Opened);
-        hidden.later_at = Some(6);
+        hidden.seat = Some(crate::browser::SeatMark {
+            seat: crate::browser::Seat::Pinned,
+            since: 6,
+        });
         let hidden_id = hidden.id;
         let mut dismissed = visit(Some(root_id), 6, VisitState::Queued);
         dismissed.dismissed_at = Some(8);
@@ -739,5 +827,169 @@ mod tests {
         .unwrap()
         .trees()
         .is_empty());
+    }
+
+    #[test]
+    fn standing_merges_local_foreground_and_tab_rest_and_counts_tree_summaries() {
+        use crate::browser::{Seat, SeatMark};
+
+        let tab_root = visit(None, 1, VisitState::Opened);
+        let tab_root_id = tab_root.id;
+        let mut active = visit(Some(tab_root_id), 2, VisitState::Opened);
+        active.seat = Some(SeatMark {
+            seat: Seat::Active,
+            since: 20,
+        });
+        let active_id = active.id;
+        let mut pinned_opened = visit(Some(tab_root_id), 3, VisitState::Opened);
+        pinned_opened.seat = Some(SeatMark {
+            seat: Seat::Pinned,
+            since: 30,
+        });
+        let pinned_opened_id = pinned_opened.id;
+        let mut pinned_queued = visit(Some(tab_root_id), 4, VisitState::Queued);
+        pinned_queued.seat = Some(SeatMark {
+            seat: Seat::Pinned,
+            since: 40,
+        });
+        let pinned_queued_id = pinned_queued.id;
+        let waiting = visit(Some(tab_root_id), 5, VisitState::Queued);
+        let waiting_id = waiting.id;
+        let mut dismissed = visit(Some(tab_root_id), 6, VisitState::Queued);
+        dismissed.dismissed_at = Some(60);
+        let dismissed_id = dismissed.id;
+        let archived_opened = visit(Some(tab_root_id), 7, VisitState::Opened);
+        let archived_opened_id = archived_opened.id;
+        let mut settled_head = visit(Some(tab_root_id), 8, VisitState::Opened);
+        settled_head.branch_settled_at = Some(80);
+        settled_head.seat = Some(SeatMark {
+            seat: Seat::Pinned,
+            since: 80,
+        });
+        let settled_head_id = settled_head.id;
+        let mut settled_child = visit(Some(settled_head_id), 9, VisitState::Queued);
+        settled_child.seat = Some(SeatMark {
+            seat: Seat::Pinned,
+            since: 90,
+        });
+        let settled_child_id = settled_child.id;
+
+        let tab2_root = visit(None, 10, VisitState::Opened);
+        let tab2_root_id = tab2_root.id;
+        let hist_root = visit(None, 11, VisitState::Opened);
+        let hist_root_id = hist_root.id;
+        let hist_waiting = visit(Some(hist_root_id), 12, VisitState::Queued);
+        let hist_waiting_id = hist_waiting.id;
+
+        let mut forest = ForestProjection::from_snapshot(
+            Snapshot {
+                visits: vec![
+                    tab_root,
+                    active,
+                    pinned_opened,
+                    pinned_queued,
+                    waiting,
+                    dismissed,
+                    archived_opened,
+                    settled_head,
+                    settled_child,
+                    tab2_root,
+                    hist_root,
+                    hist_waiting,
+                ],
+                current: Some(archived_opened_id),
+            },
+            vec![
+                TreeState {
+                    last_event_at: None,
+                    root: TreeId(tab_root_id),
+                    last_visit: tab_root_id,
+                    name: None,
+                    spot: crate::browser::Spot::Tab {
+                        pinned: false,
+                        position: 0,
+                    },
+                },
+                TreeState {
+                    last_event_at: None,
+                    root: TreeId(tab2_root_id),
+                    last_visit: tab2_root_id,
+                    name: None,
+                    spot: crate::browser::Spot::Tab {
+                        pinned: false,
+                        position: 1,
+                    },
+                },
+                TreeState {
+                    last_event_at: None,
+                    root: TreeId(hist_root_id),
+                    last_visit: hist_root_id,
+                    name: None,
+                    spot: crate::browser::Spot::History { settled_at: 100 },
+                },
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(forest.standing(tab_root_id), Some(Standing::Active));
+        assert_eq!(forest.standing(active_id), Some(Standing::Active));
+        assert_eq!(forest.standing(pinned_opened_id), Some(Standing::Pinned));
+        assert_eq!(forest.standing(pinned_queued_id), Some(Standing::Pinned));
+        assert_eq!(forest.standing(waiting_id), Some(Standing::Waiting));
+        assert_eq!(forest.standing(dismissed_id), Some(Standing::Archived));
+        assert_eq!(forest.standing(archived_opened_id), Some(Standing::Active));
+        assert_eq!(forest.standing(settled_head_id), Some(Standing::Archived));
+        assert_eq!(forest.standing(settled_child_id), Some(Standing::Archived));
+        assert_eq!(forest.standing(tab2_root_id), Some(Standing::Active));
+        assert_eq!(forest.standing(hist_root_id), Some(Standing::Archived));
+        assert_eq!(forest.standing(hist_waiting_id), Some(Standing::Waiting));
+        assert_eq!(
+            forest.standing(Ulid::new().to_string().parse().unwrap()),
+            None
+        );
+
+        let verify_tree_counts = |f: &ForestProjection| {
+            for tree in f.trees() {
+                let mut stack = vec![tree.id.root()];
+                let mut archived = 0;
+                let mut waiting = 0;
+                while let Some(id) = stack.pop() {
+                    match f.standing(id).unwrap() {
+                        Standing::Archived => archived += 1,
+                        Standing::Waiting => waiting += 1,
+                        Standing::Active | Standing::Pinned => {}
+                    }
+                    stack.extend(f.children(id).iter().copied());
+                }
+                assert_eq!(
+                    tree.archived, archived,
+                    "archived mismatch for {:?}",
+                    tree.id
+                );
+                assert_eq!(tree.waiting, waiting, "waiting mismatch for {:?}", tree.id);
+            }
+        };
+
+        assert_eq!(forest.tree(TreeId(tab_root_id)).unwrap().archived, 3);
+        assert_eq!(forest.tree(TreeId(tab_root_id)).unwrap().waiting, 1);
+        assert_eq!(forest.tree(TreeId(tab2_root_id)).unwrap().archived, 0);
+        assert_eq!(forest.tree(TreeId(hist_root_id)).unwrap().archived, 1);
+        assert_eq!(forest.tree(TreeId(hist_root_id)).unwrap().waiting, 1);
+        verify_tree_counts(&forest);
+
+        forest.show_current(hist_root_id);
+        assert_eq!(
+            forest.standing(archived_opened_id),
+            Some(Standing::Archived)
+        );
+        assert_eq!(forest.standing(hist_root_id), Some(Standing::Active));
+        assert_eq!(forest.tree(TreeId(tab_root_id)).unwrap().archived, 4);
+        assert_eq!(forest.tree(TreeId(hist_root_id)).unwrap().archived, 0);
+        verify_tree_counts(&forest);
+
+        forest.show_current(pinned_opened_id);
+        assert_eq!(forest.standing(pinned_opened_id), Some(Standing::Pinned));
+        assert_eq!(forest.standing(hist_root_id), Some(Standing::Archived));
+        verify_tree_counts(&forest);
     }
 }

@@ -7,6 +7,20 @@ use super::{forest_on, now_ms, places, Browser, Move, Place, Slot, TreeId, Visit
 use crate::forest::ForestProjection;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MoveSet {
+    Branch(VisitId),
+    Page(VisitId),
+}
+
+impl MoveSet {
+    pub const fn head(self) -> VisitId {
+        match self {
+            Self::Branch(id) | Self::Page(id) => id,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MoveTo {
     Page(VisitId),
     Tree(TreeId),
@@ -29,6 +43,7 @@ pub enum MoveOutcome {
 #[derive(Debug, Eq, PartialEq)]
 enum Refusal {
     Gone,
+    RootHasChildren,
     IntoItself,
     AlreadyThere,
     PutAway,
@@ -85,6 +100,7 @@ pub(crate) enum OwnTreeMove {
 
 struct MoveContext<'a> {
     forest: &'a ForestProjection,
+    what: MoveSet,
     head: VisitId,
     source: TreeId,
     parent: Option<VisitId>,
@@ -92,7 +108,8 @@ struct MoveContext<'a> {
 }
 
 impl<'a> MoveContext<'a> {
-    fn new(forest: &'a ForestProjection, head: VisitId) -> Option<Self> {
+    fn new(forest: &'a ForestProjection, what: MoveSet) -> Option<Self> {
+        let head = what.head();
         let parent = forest.visit(head)?.parent;
         let source = forest.tree_of(head)?;
         let mut branch = HashSet::new();
@@ -103,6 +120,7 @@ impl<'a> MoveContext<'a> {
         }
         Some(Self {
             forest,
+            what,
             head,
             source,
             parent,
@@ -110,11 +128,33 @@ impl<'a> MoveContext<'a> {
         })
     }
 
+    const fn is_single_page(&self) -> bool {
+        matches!(self.what, MoveSet::Page(_))
+    }
+
+    fn leaves_source(&self, id: VisitId) -> bool {
+        match self.what {
+            MoveSet::Branch(_) => self.branch.contains(&id),
+            MoveSet::Page(page) => id == page,
+        }
+    }
+
+    fn opened_leaving(&self) -> usize {
+        match self.what {
+            MoveSet::Branch(head) => opened(self.forest, head),
+            MoveSet::Page(page) => usize::from(
+                self.forest
+                    .visit(page)
+                    .is_some_and(|v| v.state == VisitState::Opened),
+            ),
+        }
+    }
+
     fn surviving_source(&self, destination: Option<TreeId>) -> SurvivingSource {
         let last = self.forest.tree(self.source).unwrap().last_visit;
         SurvivingSource {
             tree: self.source,
-            last: if destination != Some(self.source) && self.branch.contains(&last) {
+            last: if destination != Some(self.source) && self.leaves_source(last) {
                 SourceLast::Retarget
             } else {
                 SourceLast::Keep
@@ -123,6 +163,12 @@ impl<'a> MoveContext<'a> {
     }
 
     fn resolve(&self, to: MoveTo) -> std::result::Result<ResolvedMove, Refusal> {
+        if self.is_single_page()
+            && self.parent.is_none()
+            && !self.forest.children(self.head).is_empty()
+        {
+            return Err(Refusal::RootHasChildren);
+        }
         match to {
             MoveTo::Page(parent) => self.attach(parent),
             MoveTo::Tree(tree) => {
@@ -136,7 +182,18 @@ impl<'a> MoveContext<'a> {
                 if place != TabPlacement::End {
                     return Err(Refusal::BadAnchor);
                 }
-                detach_allowed(self.forest, self.head)?;
+                match self.what {
+                    MoveSet::Branch(head) => detach_allowed(self.forest, head)?,
+                    MoveSet::Page(page) => {
+                        let visit = self.forest.visit(page).ok_or(Refusal::Gone)?;
+                        if visit.state != VisitState::Opened {
+                            return Err(Refusal::NotOpened);
+                        }
+                        if opened(self.forest, self.source.root()) <= 1 {
+                            return Err(Refusal::NothingLeft);
+                        }
+                    }
+                }
                 Ok(ResolvedMove::Detach(self.surviving_source(None)))
             }
             MoveTo::OwnTree(place) => {
@@ -184,8 +241,10 @@ impl<'a> MoveContext<'a> {
         let source = if self.parent.is_none() {
             AttachSource::WholeTree(self.source)
         } else {
-            if destination != self.source {
-                survivor_allowed(self.forest, self.head, self.source)?;
+            if destination != self.source
+                && opened(self.forest, self.source.root()) <= self.opened_leaving()
+            {
+                return Err(Refusal::NothingLeft);
             }
             AttachSource::Remaining(self.surviving_source(Some(destination)))
         };
@@ -234,16 +293,51 @@ impl ForestProjection {
         detach_allowed(self, head).is_ok()
     }
 
-    pub(crate) fn branch_move_choices(&self, head: VisitId) -> BranchMoveChoices {
+    pub(crate) fn can_pop_page(&self, head: VisitId) -> (bool, bool) {
+        let Some(visit) = self.visit(head) else {
+            return (false, false);
+        };
+        if visit.parent.is_none() {
+            return (false, false);
+        }
+        let Some(source) = self.tree_of(head) else {
+            return (false, false);
+        };
+        if !self.tree(source).is_some_and(|tree| tree.place.is_tab()) {
+            return (false, false);
+        }
+        let survivor_ok =
+            opened(self, source.root()) > usize::from(visit.state == VisitState::Opened);
+        if !survivor_ok {
+            return (false, false);
+        }
+        let can_own_tree = visit.state == VisitState::Opened;
+        let can_other_tree = self.tabs().iter().any(|tree| {
+            tree.id != source
+                && !self.is_settled(tree.id.root())
+                && self
+                    .visit(tree.id.root())
+                    .is_some_and(|root| root.state == VisitState::Opened)
+        });
+        (can_own_tree, can_other_tree)
+    }
+
+    pub(crate) fn move_choices(&self, what: MoveSet) -> BranchMoveChoices {
         let mut choices = BranchMoveChoices {
             parents: HashSet::new(),
             trees: Vec::new(),
             own_tree: None,
             warning: None,
         };
-        let Some(context) = MoveContext::new(self, head) else {
+        let Some(context) = MoveContext::new(self, what) else {
             return choices;
         };
+        if context.is_single_page()
+            && context.parent.is_none()
+            && !self.children(context.head).is_empty()
+        {
+            return choices;
+        }
         let mut stack = self
             .current()
             .and_then(|id| self.tree_of(id))
@@ -269,7 +363,10 @@ impl ForestProjection {
                 .any(|t| t.id == context.source)
                 .then_some(OwnTreeMove::Reorder(context.source))
         } else {
-            self.can_detach_branch(head).then_some(OwnTreeMove::Detach)
+            context
+                .resolve(MoveTo::OwnTree(TabPlacement::End))
+                .is_ok()
+                .then_some(OwnTreeMove::Detach)
         };
         if context.parent.is_none() {
             let tree = self.tree(context.source).unwrap();
@@ -290,21 +387,23 @@ impl ForestProjection {
 }
 
 impl Browser {
-    pub fn move_branch(&mut self, head: VisitId, to: MoveTo) -> Result<MoveOutcome> {
+    pub fn move_pages(&mut self, what: MoveSet, to: MoveTo) -> Result<MoveOutcome> {
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let before = forest_on(&tx)?;
-        let Some(context) = MoveContext::new(&before, head) else {
+        let Some(context) = MoveContext::new(&before, what) else {
             return Ok(MoveOutcome::Unchanged);
         };
         let Ok(action) = context.resolve(to) else {
             return Ok(MoveOutcome::Unchanged);
         };
-        let current = before.current().filter(|id| context.branch.contains(id));
+        let head = what.head();
+        let current = before.current().filter(|&id| context.leaves_source(id));
+        let now = now_ms()?;
         let outcome = match action {
             ResolvedMove::Reorder { tree, slot } => {
-                places::place_in(&tx, tree, Move::Tabs(slot), now_ms()?)?;
+                places::place_in(&tx, tree, Move::Tabs(slot), now)?;
                 MoveOutcome::TabReordered
             }
             ResolvedMove::Attach {
@@ -312,10 +411,28 @@ impl Browser {
                 destination,
                 source,
             } => {
-                tx.execute(
-                    "UPDATE visits SET parent_id=?2, branch_settled_at=NULL WHERE id=?1",
-                    params![head.to_string(), parent.to_string()],
-                )?;
+                match what {
+                    MoveSet::Page(page) => {
+                        if let Some(old_parent) = context.parent {
+                            lift_children(&tx, &before, page, old_parent)?;
+                        }
+                        tx.execute(
+                            "UPDATE visits
+                             SET parent_id=?2,
+                                 branch_settled_at=NULL,
+                                 seat=CASE WHEN opened_at IS NOT NULL AND seat IS NULL THEN 'active' ELSE seat END,
+                                 seat_at=CASE WHEN opened_at IS NOT NULL AND seat IS NULL THEN ?3 ELSE seat_at END
+                             WHERE id=?1",
+                            params![page.to_string(), parent.to_string(), now],
+                        )?;
+                    }
+                    MoveSet::Branch(head) => {
+                        tx.execute(
+                            "UPDATE visits SET parent_id=?2, branch_settled_at=NULL WHERE id=?1",
+                            params![head.to_string(), parent.to_string()],
+                        )?;
+                    }
+                }
                 match source {
                     AttachSource::Remaining(source) => repair_source(&tx, source)?,
                     AttachSource::WholeTree(tree) => {
@@ -338,16 +455,35 @@ impl Browser {
                 MoveOutcome::BranchMoved { tree: destination }
             }
             ResolvedMove::Detach(source) => {
-                let last = match current {
-                    Some(id) => id,
-                    None => newest_opened(&tx, head)?,
-                };
-                tx.execute(
-                    "UPDATE visits SET parent_id=NULL, branch_settled_at=NULL WHERE id=?1",
-                    [head.to_string()],
-                )?;
-                repair_source(&tx, source)?;
-                places::append_tab(&tx, head, last, now_ms()?)?;
+                match what {
+                    MoveSet::Page(page) => {
+                        let old_parent = context.parent.expect("detached page had a parent");
+                        lift_children(&tx, &before, page, old_parent)?;
+                        tx.execute(
+                            "UPDATE visits
+                             SET parent_id=NULL,
+                                 branch_settled_at=NULL,
+                                 seat=CASE WHEN opened_at IS NOT NULL AND seat IS NULL THEN 'active' ELSE seat END,
+                                 seat_at=CASE WHEN opened_at IS NOT NULL AND seat IS NULL THEN ?2 ELSE seat_at END
+                             WHERE id=?1",
+                            params![page.to_string(), now],
+                        )?;
+                        repair_source(&tx, source)?;
+                        places::append_tab(&tx, page, page, now)?;
+                    }
+                    MoveSet::Branch(head) => {
+                        let last = match current {
+                            Some(id) => id,
+                            None => newest_opened(&tx, head)?,
+                        };
+                        tx.execute(
+                            "UPDATE visits SET parent_id=NULL, branch_settled_at=NULL WHERE id=?1",
+                            [head.to_string()],
+                        )?;
+                        repair_source(&tx, source)?;
+                        places::append_tab(&tx, head, last, now)?;
+                    }
+                }
                 MoveOutcome::BranchMoved { tree: TreeId(head) }
             }
         };
@@ -356,6 +492,23 @@ impl Browser {
         tx.commit()?;
         Ok(outcome)
     }
+}
+
+fn lift_children(
+    tx: &Transaction<'_>,
+    before: &ForestProjection,
+    page: VisitId,
+    old_parent: VisitId,
+) -> Result<()> {
+    let settled = before.visit(page).and_then(|v| v.branch_settled_at);
+    tx.execute(
+        "UPDATE visits
+         SET parent_id=?2,
+             branch_settled_at=COALESCE(branch_settled_at, ?3)
+         WHERE parent_id=?1",
+        params![page.to_string(), old_parent.to_string(), settled],
+    )?;
+    Ok(())
 }
 
 fn newest_opened(tx: &Transaction<'_>, head: VisitId) -> Result<VisitId> {

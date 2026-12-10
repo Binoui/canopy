@@ -120,7 +120,7 @@ mod tests {
             browser
                 .connection
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?,
-            19
+            20
         );
         assert_eq!(
             browser.connection.query_row(
@@ -168,7 +168,7 @@ mod tests {
             [site.as_str()],
         )?;
         assert!(browser.page_scale(&site).is_err());
-        browser.connection.pragma_update(None, "user_version", 20)?;
+        browser.connection.pragma_update(None, "user_version", 21)?;
         drop(browser);
         assert!(Browser::open(&path)
             .err()

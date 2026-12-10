@@ -310,7 +310,11 @@ mod tests {
             },
             dismissed_at: None,
             branch_settled_at: settled.then_some(1),
-            later_at,
+            later_at: None,
+            seat: later_at.map(|since| crate::browser::SeatMark {
+                seat: crate::browser::Seat::Pinned,
+                since,
+            }),
             source: None,
         })
         .collect();

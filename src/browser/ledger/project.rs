@@ -13,7 +13,7 @@ use super::columns::{Class, COLUMNS};
 use super::merge::{self, PageGraph, Structure};
 use super::{
     places, Arrival, ArrivalKind, BookmarkValue, DeviceId, DeviceMeta, Entity, EventUid, Field,
-    LibraryValue, Origin, ParentValue, Stamp, TreeId, Value, VisitId,
+    LibraryValue, Origin, ParentValue, SeatMark, Stamp, TreeId, Value, VisitId,
 };
 
 /// Every winning row of `sync_ledger`, parsed: the structure's input plus the page columns the
@@ -25,6 +25,7 @@ pub(crate) struct LedgerSnapshot {
     pub title: HashMap<VisitId, String>,
     pub opened: HashMap<VisitId, Option<i64>>,
     pub later: HashMap<VisitId, Option<i64>>,
+    pub seat: HashMap<VisitId, Option<SeatMark>>,
     pub dismissed: HashMap<VisitId, Option<i64>>,
     pub settled: HashMap<VisitId, Option<i64>>,
     pub origins: HashMap<VisitId, Origin>,
@@ -103,6 +104,10 @@ pub(crate) fn load_snapshot(conn: &Connection) -> Result<LedgerSnapshot> {
             (Entity::Page(id), Field::Later, Value::Time(t)) => {
                 snap.later.insert(id, t);
             }
+            (Entity::Page(id), Field::Seat, Value::Seat(s)) => {
+                snap.seat.insert(id, s);
+            }
+            (Entity::Page(_), Field::Seat, Value::Unknown(_)) => {}
             (Entity::Page(id), Field::Dismissed, Value::Time(t)) => {
                 snap.dismissed.insert(id, t);
             }
@@ -291,6 +296,7 @@ struct VisitRow {
     created_at: i64,
     opened_at: Option<i64>,
     later_at: Option<i64>,
+    seat: Option<SeatMark>,
     dismissed_at: Option<i64>,
     branch_settled_at: Option<i64>,
 }
@@ -340,7 +346,7 @@ impl Before {
         let mut visits = HashMap::new();
         let mut stmt = tx.prepare(
             "SELECT id, parent_id, url, title, created_at, opened_at, later_at, dismissed_at,
-                    branch_settled_at
+                    branch_settled_at, seat, seat_at
              FROM visits",
         )?;
         let mut rows = stmt.query([])?;
@@ -359,6 +365,7 @@ impl Before {
                     later_at: row.get(6)?,
                     dismissed_at: row.get(7)?,
                     branch_settled_at: row.get(8)?,
+                    seat: SeatMark::from_columns(row.get(9)?, row.get(10)?)?,
                 },
             );
         }
@@ -448,13 +455,13 @@ fn write_visits(
 ) -> Result<bool> {
     let mut insert = tx.prepare(
         "INSERT INTO visits(id, parent_id, url, title, created_at, opened_at, later_at,
-                            dismissed_at, branch_settled_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                            dismissed_at, branch_settled_at, seat, seat_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )?;
     let mut update = tx.prepare(
         "UPDATE visits
          SET parent_id = ?2, url = ?3, title = ?4, created_at = ?5, opened_at = ?6,
-             later_at = ?7, dismissed_at = ?8, branch_settled_at = ?9
+             later_at = ?7, dismissed_at = ?8, branch_settled_at = ?9, seat = ?10, seat_at = ?11
          WHERE id = ?1",
     )?;
     let mut changed = false;
@@ -472,6 +479,7 @@ fn write_visits(
             created_at: snap.graph.born.get(&id).map_or(0, |b| b.created_at),
             opened_at,
             later_at: snap.later.get(&id).copied().flatten(),
+            seat: snap.seat.get(&id).copied().flatten(),
             // The read-versus-dismiss clamp: an opened page is never dismissed.
             dismissed_at: if opened_at.is_some() {
                 None
@@ -490,6 +498,8 @@ fn write_visits(
             want.later_at,
             want.dismissed_at,
             want.branch_settled_at,
+            want.seat.map(|m| m.seat.as_str()),
+            want.seat.map(|m| m.since),
         ];
         match before.visits.get(&id) {
             Some(have) if *have == want => {}

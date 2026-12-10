@@ -16,8 +16,9 @@ use url::Url;
 use super::{Applied, Assertion, Incoming, OutKind, Outgoing, Pass, Stamp, StreamHold, Value};
 use crate::browser::settle::BranchBatch;
 use crate::browser::{
-    Browser, DeleteId, Deleted, DeviceId, Move, MoveOutcome, MoveTo, Navigation, NavigationTarget,
-    Slot, SourceContext, TabPlacement, TreeId, Visibility, VisitId, TEST_WALL_MS,
+    Browser, DeleteId, Deleted, DeviceId, Move, MoveOutcome, MoveSet, MoveTo, Navigation,
+    NavigationTarget, SeatMark, Slot, SourceContext, TabPlacement, TreeId, Visibility, VisitId,
+    TEST_WALL_MS,
 };
 
 pub(crate) const HOUR: i64 = 3_600_000;
@@ -378,6 +379,7 @@ pub(crate) struct Page {
     pub created_at: i64,
     pub opened_at: Option<i64>,
     pub later_at: Option<i64>,
+    pub seat: Option<SeatMark>,
     pub dismissed_at: Option<i64>,
     pub settled_at: Option<i64>,
 }
@@ -518,7 +520,7 @@ impl Device {
         };
         self.tick();
         self.b.set_later(p, on).unwrap();
-        self.page(p).unwrap().later_at != before.later_at
+        self.page(p).unwrap().seat != before.seat
     }
 
     pub(crate) fn dismiss(&mut self, p: VisitId) -> bool {
@@ -546,7 +548,16 @@ impl Device {
         }
         self.tick();
         matches!(
-            self.b.move_branch(r, MoveTo::Page(x)),
+            self.b.move_pages(MoveSet::Branch(r), MoveTo::Page(x)),
+            Ok(MoveOutcome::BranchMoved { .. })
+        )
+    }
+
+    /// Moves one page only, lifting its direct children to its old parent.
+    pub(crate) fn move_page(&mut self, p: VisitId, to: MoveTo) -> bool {
+        self.tick();
+        matches!(
+            self.b.move_pages(MoveSet::Page(p), to),
             Ok(MoveOutcome::BranchMoved { .. })
         )
     }
@@ -558,7 +569,8 @@ impl Device {
         }
         self.tick();
         matches!(
-            self.b.move_branch(x, MoveTo::OwnTree(TabPlacement::End)),
+            self.b
+                .move_pages(MoveSet::Branch(x), MoveTo::OwnTree(TabPlacement::End)),
             Ok(MoveOutcome::BranchMoved { .. })
         )
     }
@@ -1000,10 +1012,12 @@ impl Device {
             .connection
             .query_row(
                 "SELECT parent_id, url, title, created_at, opened_at, later_at, dismissed_at,
-                        branch_settled_at
+                        branch_settled_at, seat, seat_at
                  FROM visits WHERE id = ?1",
                 [p.to_string()],
                 |r| {
+                    let seat_kind: Option<String> = r.get(8)?;
+                    let seat_at: Option<i64> = r.get(9)?;
                     Ok(Page {
                         parent: r.get::<_, Option<String>>(0)?.map(|s| s.parse().unwrap()),
                         url: r.get(1)?,
@@ -1011,6 +1025,7 @@ impl Device {
                         created_at: r.get(3)?,
                         opened_at: r.get(4)?,
                         later_at: r.get(5)?,
+                        seat: SeatMark::from_columns(seat_kind, seat_at).unwrap(),
                         dismissed_at: r.get(6)?,
                         settled_at: r.get(7)?,
                     })
@@ -1270,7 +1285,7 @@ pub(crate) fn synced_view(d: &Device) -> Vec<String> {
         (
             "visit",
             "SELECT id, parent_id, url, title, created_at, opened_at, later_at, dismissed_at,
-                    branch_settled_at FROM visits ORDER BY id",
+                    branch_settled_at, seat, seat_at FROM visits ORDER BY id",
         ),
         (
             "tree",

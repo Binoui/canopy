@@ -19,7 +19,7 @@ use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::json;
 use url::Url;
 
-use super::{places, Browser, DeviceId, TreeId, VisitId};
+use super::{places, Browser, DeviceId, Seat, SeatMark, TreeId, VisitId};
 
 /// Proof that the caller is the sync engine. A private field keeps `Pages` and `Views` from
 /// touching the ledger directly.
@@ -382,6 +382,7 @@ pub(crate) enum Field {
     Title,
     Opened,
     Later,
+    Seat,
     Dismissed,
     Settled,
     Origin,
@@ -415,6 +416,7 @@ impl Field {
         Self::Title,
         Self::Opened,
         Self::Later,
+        Self::Seat,
         Self::Dismissed,
         Self::Settled,
         Self::Origin,
@@ -439,6 +441,7 @@ impl Field {
             | Self::Url
             | Self::Title
             | Self::Later
+            | Self::Seat
             | Self::Dismissed
             | Self::Settled
             | Self::Origin
@@ -461,6 +464,7 @@ impl Field {
             Self::Title => "title",
             Self::Opened => "opened",
             Self::Later => "later",
+            Self::Seat => "seat",
             Self::Dismissed => "dismissed",
             Self::Settled => "settled",
             Self::Origin => "origin",
@@ -487,6 +491,7 @@ impl Field {
             "title" => Self::Title,
             "opened" => Self::Opened,
             "later" => Self::Later,
+            "seat" => Self::Seat,
             "dismissed" => Self::Dismissed,
             "settled" => Self::Settled,
             "origin" => Self::Origin,
@@ -503,6 +508,13 @@ impl Field {
             _ => return None,
         })
     }
+
+    pub(crate) const fn since_version(self) -> u32 {
+        match self {
+            Self::Seat => 20,
+            _ => 19,
+        }
+    }
 }
 
 #[allow(dead_code)]
@@ -512,6 +524,7 @@ pub(crate) enum Value {
     Parent(ParentValue),
     Text(String),
     Time(Option<i64>),
+    Seat(Option<SeatMark>),
     Origin(Option<Origin>),
     Name(Option<String>),
     Device(DeviceId),
@@ -635,6 +648,8 @@ impl Value {
             }
             Self::Text(s) => json!(s).to_string(),
             Self::Time(t) => json!(t).to_string(),
+            Self::Seat(None) => "null".to_owned(),
+            Self::Seat(Some(mark)) => json!([mark.seat.as_str(), mark.since]).to_string(),
             Self::Origin(None) => "null".to_owned(),
             Self::Origin(Some(o)) => json!({
                 "source_citation_url": o.source_citation_url,
@@ -729,6 +744,25 @@ impl Value {
                     Value::Time(Some(v.as_i64().with_context(|| {
                         format!("Expected integer or null for {field_name}")
                     })?))
+                }
+            }
+            Field::Seat => {
+                if v.is_null() {
+                    Value::Seat(None)
+                } else {
+                    let arr = v.as_array().context("Expected array or null for seat")?;
+                    let kind = arr
+                        .first()
+                        .and_then(serde_json::Value::as_str)
+                        .context("Missing seat kind")?;
+                    match Seat::parse(kind) {
+                        Some(seat) => {
+                            anyhow::ensure!(arr.len() == 2, "Expected 2 elements in seat");
+                            let since = arr[1].as_i64().context("Invalid seat timestamp")?;
+                            Value::Seat(Some(SeatMark { seat, since }))
+                        }
+                        None => Value::Unknown(v),
+                    }
                 }
             }
             Field::Origin => {
@@ -1197,17 +1231,16 @@ pub(super) fn seed(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn install_triggers(tx: &Transaction<'_>) -> Result<()> {
-    for sql in columns::capture_triggers() {
+pub(super) fn install_triggers_for_version(tx: &Transaction<'_>, version: u32) -> Result<()> {
+    for sql in columns::capture_triggers_for_version(version) {
         tx.execute_batch(&sql)?;
     }
     Ok(())
 }
 
-#[cfg(test)]
-pub(super) fn drop_for_legacy_18(c: &Connection) -> Result<()> {
+pub(super) fn drop_capture_triggers(conn: &rusqlite::Connection) -> Result<()> {
     let trigger_names: Vec<String> = {
-        let mut stmt = c.prepare(
+        let mut stmt = conn.prepare(
             "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sync_capture_%'",
         )?;
         let out = stmt
@@ -1216,8 +1249,22 @@ pub(super) fn drop_for_legacy_18(c: &Connection) -> Result<()> {
         out
     };
     for name in trigger_names {
-        c.execute(&format!("DROP TRIGGER \"{name}\""), [])?;
+        conn.execute(&format!("DROP TRIGGER \"{name}\""), [])?;
     }
+    Ok(())
+}
+
+pub(super) fn reinstall_triggers(tx: &Transaction<'_>) -> Result<()> {
+    drop_capture_triggers(tx)?;
+    for sql in columns::capture_triggers() {
+        tx.execute_batch(&sql)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn drop_for_legacy_18(c: &Connection) -> Result<()> {
+    drop_capture_triggers(c)?;
     c.execute_batch(
         "DROP TABLE IF EXISTS sync_former;
          DROP TABLE IF EXISTS sync_ledger;
@@ -2585,7 +2632,7 @@ impl Browser {
         let mut actual_visits: HashSet<VisitId> = HashSet::new();
         {
             let mut stmt = self.connection.prepare(
-                "SELECT id, parent_id, url, title, created_at, opened_at, later_at, dismissed_at, branch_settled_at
+                "SELECT id, parent_id, url, title, created_at, opened_at, later_at, dismissed_at, branch_settled_at, seat, seat_at
                  FROM visits",
             )?;
             let mut rows = stmt.query([])?;
@@ -2610,6 +2657,7 @@ impl Browser {
                 let act_later: Option<i64> = row.get(6)?;
                 let act_dismissed: Option<i64> = row.get(7)?;
                 let act_settled: Option<i64> = row.get(8)?;
+                let act_seat = SeatMark::from_columns(row.get(9)?, row.get(10)?)?;
 
                 ensure!(
                     act_parent == exp_parent,
@@ -2639,6 +2687,11 @@ impl Browser {
                 ensure!(
                     act_settled == exp_settled,
                     "branch_settled_at mismatch on {id}"
+                );
+                let exp_seat = snap.seat.get(&id).copied().flatten();
+                ensure!(
+                    act_seat == exp_seat,
+                    "seat mismatch on {id}: {act_seat:?} vs {exp_seat:?}"
                 );
             }
         }

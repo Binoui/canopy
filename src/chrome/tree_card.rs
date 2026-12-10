@@ -272,6 +272,8 @@ mod tests {
                 root_host: "example.org".into(),
                 page_count: 1,
                 dot_count: 0,
+                archived: 0,
+                waiting: 0,
                 last_visit: ulid::Ulid::new().to_string().parse().unwrap(),
                 last_event_at: None,
                 place,

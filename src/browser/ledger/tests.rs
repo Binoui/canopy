@@ -5,6 +5,7 @@ use url::Url;
 
 use super::*;
 use crate::browser::settle::BranchBatch;
+use crate::browser::MoveSet;
 use crate::browser::{
     Browser, DeleteId, Deleted, DeviceId, Move, MoveTo, Navigation, NavigationTarget, Slot,
     SourceContext, TabPlacement, TreeId, Visibility, VisitId, VisitState,
@@ -96,6 +97,7 @@ fn pages_planted_by_a_command_are_recorded_as_the_owners_own_actions_are() {
                     Value::Parent(ParentValue::Root(_)) => "a first page".into(),
                     Value::Parent(ParentValue::Child(parent)) => address[&parent].clone(),
                     Value::Time(at) => at.map_or("no time", |_| "a time").into(),
+                    Value::Seat(mark) => mark.map_or("no seat", |m| m.seat.as_str()).into(),
                     other => format!("{other:?}"),
                 };
                 format!("{entity} {} = {value}", row.raw_field)
@@ -121,7 +123,7 @@ fn pages_planted_by_a_command_are_recorded_as_the_owners_own_actions_are() {
     link(&mut b, root, "https://a.test/1");
     link(&mut b, root, "https://a.test/2");
     let by_hand = recorded(&mut b);
-    assert!(by_hand.contains(&"https://a.test/ later = a time".to_owned()));
+    assert!(by_hand.contains(&"https://a.test/ seat = pinned".to_owned()));
     assert!(by_hand.contains(&"https://a.test/1 opened = no time".to_owned()));
 
     let root = b.plant(None, &[url("https://a.test/")]).unwrap()[0].id;
@@ -524,7 +526,7 @@ fn property_10000_random_browser_operations_pass_ledger_check() {
                                 .unwrap_or(MoveTo::OwnTree(TabPlacement::End)),
                             _ => MoveTo::OwnTree(TabPlacement::End),
                         };
-                        let _ = b.move_branch(head, to).unwrap();
+                        let _ = b.move_pages(MoveSet::Branch(head), to).unwrap();
                     }
                 }
                 12 => {
@@ -2146,4 +2148,460 @@ fn snapshot_absorbs_retired_peer_rows_and_reports_atomic_covers() {
 
     b.ledger_acked(&pass, snap.seq).unwrap();
     b.ledger_check().unwrap();
+}
+
+#[test]
+fn baseline_seat_seed_loses_to_remote_explicit_edit() {
+    use super::exchange::{assert_converged, full_exchange, Legacy, LegacyPage, LegacyTree, Sim};
+    use crate::browser::{Seat, SeatMark};
+
+    let sim = Sim::new();
+    let legacy = Legacy::build(
+        &sim,
+        &[
+            LegacyPage {
+                key: "r".into(),
+                parent: None,
+                url: "https://root.test/".into(),
+                title: "Root".into(),
+                created: 1000,
+                opened: Some(1000),
+            },
+            LegacyPage {
+                key: "c".into(),
+                parent: Some("r".into()),
+                url: "https://child.test/".into(),
+                title: "Child".into(),
+                created: 1100,
+                opened: Some(1100),
+            },
+        ],
+        &[LegacyTree {
+            root: "r".into(),
+            place: "tab",
+            at: 1000,
+            name: None,
+        }],
+        &[("r".into(), 1000), ("c".into(), 1100)],
+    );
+    let r = legacy.ids["r"];
+    let c = legacy.ids["c"];
+
+    let mut a = sim.migrate("A", &legacy);
+    let mut b = sim.migrate("B", &legacy);
+    assert_eq!(
+        a.page(r).unwrap().seat,
+        Some(SeatMark {
+            seat: Seat::Active,
+            since: 1000,
+        })
+    );
+    let (_, a_seed_stamp) = a.row(&format!("p:{r}"), "seat").unwrap();
+    assert_eq!((a_seed_stamp.ms, a_seed_stamp.n), (0, 0));
+
+    sim.advance(5_000);
+    b.b.connection
+        .execute(
+            "UPDATE visits SET seat = 'pinned', seat_at = 9000 WHERE id = ?1",
+            [r.to_string()],
+        )
+        .unwrap();
+    b.b.connection
+        .execute(
+            "UPDATE visits SET seat = NULL, seat_at = NULL WHERE id = ?1",
+            [c.to_string()],
+        )
+        .unwrap();
+
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_converged(&[&a, &b]);
+    assert_eq!(
+        a.page(r).unwrap().seat,
+        Some(SeatMark {
+            seat: Seat::Pinned,
+            since: 9000,
+        })
+    );
+    assert_eq!(a.page(c).unwrap().seat, None);
+}
+
+#[test]
+fn two_device_seat_round_trip_and_unknown_seat_kind() {
+    use super::exchange::{assert_converged, full_exchange, pair};
+    use crate::browser::{Seat, SeatMark};
+
+    let (sim, mut a, mut b) = pair((0, 0));
+    let root = a.commit_root("https://seat.test/", "Seat Root");
+    let child = a
+        .commit_child(root, "https://seat.test/child", "Seat Child")
+        .unwrap();
+
+    sim.advance(1_000);
+    a.b.connection
+        .execute(
+            "UPDATE visits SET seat = 'active', seat_at = 2000 WHERE id = ?1",
+            [child.to_string()],
+        )
+        .unwrap();
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_converged(&[&a, &b]);
+    assert_eq!(
+        b.page(child).unwrap().seat,
+        Some(SeatMark {
+            seat: Seat::Active,
+            since: 2000,
+        })
+    );
+
+    sim.advance(1_000);
+    b.b.connection
+        .execute(
+            "UPDATE visits SET seat = 'pinned', seat_at = 3000 WHERE id = ?1",
+            [child.to_string()],
+        )
+        .unwrap();
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_converged(&[&a, &b]);
+    assert_eq!(
+        a.page(child).unwrap().seat,
+        Some(SeatMark {
+            seat: Seat::Pinned,
+            since: 3000,
+        })
+    );
+
+    sim.advance(1_000);
+    a.b.connection
+        .execute(
+            "UPDATE visits SET seat = NULL, seat_at = NULL WHERE id = ?1",
+            [child.to_string()],
+        )
+        .unwrap();
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_converged(&[&a, &b]);
+    assert_eq!(b.page(child).unwrap().seat, None);
+
+    let pass = Pass::for_test();
+    let future_peer = DeviceId(ulid::Ulid::new());
+    let now = b.wall() + 1_000;
+    let body = serde_json::to_vec(&serde_json::json!({
+        "format": 1u32,
+        "min_reader": 1u32,
+        "device": future_peer.to_string(),
+        "seq": 1u64,
+        "kind": "batch",
+        "rows": [[
+            format!("p:{child}"),
+            "seat",
+            [now, 0],
+            ["snoozed", 4000]
+        ]]
+    }))
+    .unwrap();
+    let incoming = Incoming::decode_plain(future_peer, 1, false, &body).unwrap();
+    let applied = b.b.ledger_apply_at(&pass, vec![incoming], now).unwrap();
+    assert!(applied.held.is_empty());
+    assert_eq!(b.page(child).unwrap().seat, None);
+    assert_eq!(
+        b.row(&format!("p:{child}"), "seat").unwrap().0,
+        "[\"snoozed\",4000]"
+    );
+    b.check();
+}
+
+#[test]
+fn held_page_rematerializes_with_synced_seat_and_local_scroll() {
+    use super::exchange::{full_exchange, pair};
+    use crate::browser::{Seat, SeatMark};
+
+    let (sim, mut a, mut b) = pair((0, 0));
+    let root = a.commit_root("https://held.test/", "Held Root");
+    let child = a
+        .commit_child(root, "https://held.test/child", "Held Child")
+        .unwrap();
+    full_exchange(&mut [&mut a, &mut b]);
+
+    b.b.connection
+        .execute(
+            "UPDATE visits SET scroll_y = 240 WHERE id = ?1",
+            [child.to_string()],
+        )
+        .unwrap();
+
+    let missing_parent = VisitId(ulid::Ulid::new());
+    let peer = DeviceId(ulid::Ulid::new());
+    let pass = Pass::for_test();
+    sim.advance(2_000);
+    let t1 = b.wall();
+    b.b.ledger_apply_at(
+        &pass,
+        vec![Incoming {
+            device: peer,
+            seq: 1,
+            snapshot: false,
+            min_reader: 1,
+            assertions: vec![
+                Assertion {
+                    entity: Entity::Page(child),
+                    field: Some(Field::Parent),
+                    raw_field: "parent".to_owned(),
+                    stamp: Stamp {
+                        ms: t1,
+                        n: 1,
+                        device: peer,
+                        cut: false,
+                    },
+                    value: Value::Parent(ParentValue::Child(missing_parent)),
+                },
+                Assertion {
+                    entity: Entity::Page(child),
+                    field: Some(Field::Seat),
+                    raw_field: "seat".to_owned(),
+                    stamp: Stamp {
+                        ms: t1,
+                        n: 2,
+                        device: peer,
+                        cut: false,
+                    },
+                    value: Value::Seat(Some(SeatMark {
+                        seat: Seat::Pinned,
+                        since: 7777,
+                    })),
+                },
+            ],
+        }],
+        t1,
+    )
+    .unwrap();
+    assert!(
+        !b.has(child),
+        "child must wait in sync_held until parent arrives"
+    );
+
+    let t2 = t1 + 1_000;
+    b.b.ledger_apply_at(
+        &pass,
+        vec![Incoming {
+            device: peer,
+            seq: 2,
+            snapshot: false,
+            min_reader: 1,
+            assertions: vec![
+                Assertion {
+                    entity: Entity::Page(missing_parent),
+                    field: Some(Field::Born),
+                    raw_field: "born".to_owned(),
+                    stamp: Stamp {
+                        ms: t2,
+                        n: 1,
+                        device: peer,
+                        cut: false,
+                    },
+                    value: Value::Born(Born { created_at: t2 }),
+                },
+                Assertion {
+                    entity: Entity::Page(missing_parent),
+                    field: Some(Field::Parent),
+                    raw_field: "parent".to_owned(),
+                    stamp: Stamp {
+                        ms: t2,
+                        n: 2,
+                        device: peer,
+                        cut: false,
+                    },
+                    value: Value::Parent(ParentValue::Child(root)),
+                },
+                Assertion {
+                    entity: Entity::Page(missing_parent),
+                    field: Some(Field::Url),
+                    raw_field: "url".to_owned(),
+                    stamp: Stamp {
+                        ms: t2,
+                        n: 3,
+                        device: peer,
+                        cut: false,
+                    },
+                    value: Value::Text("https://held.test/bridge".to_owned()),
+                },
+                Assertion {
+                    entity: Entity::Page(missing_parent),
+                    field: Some(Field::Opened),
+                    raw_field: "opened".to_owned(),
+                    stamp: Stamp {
+                        ms: t2,
+                        n: 4,
+                        device: peer,
+                        cut: false,
+                    },
+                    value: Value::Time(Some(t2)),
+                },
+            ],
+        }],
+        t2,
+    )
+    .unwrap();
+
+    assert_eq!(
+        b.page(child).unwrap().seat,
+        Some(SeatMark {
+            seat: Seat::Pinned,
+            since: 7777,
+        })
+    );
+    let scroll_y: Option<i64> =
+        b.b.connection
+            .query_row(
+                "SELECT scroll_y FROM visits WHERE id = ?1",
+                [child.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(scroll_y, Some(240));
+    b.check();
+}
+
+#[test]
+fn single_page_pop_out_sync_converges_head_first_and_children_first_with_zero_cycles() {
+    for detach_to_own_tree in [false, true] {
+        let sim = super::exchange::Sim::new();
+        let mut a = sim.device("A", 0);
+        let mut b_head_first = sim.device("B-head", 1_000);
+        let mut b_children_first = sim.device("B-children", 2_000);
+
+        let root = a.commit_root("https://pop.test/root", "Root");
+        let mid = a.commit_child(root, "https://pop.test/mid", "Mid").unwrap();
+        let child_1 = a
+            .commit_child(mid, "https://pop.test/c1", "Child 1")
+            .unwrap();
+        let grand = a
+            .commit_child(child_1, "https://pop.test/grand", "Grand")
+            .unwrap();
+        let child_2 = a
+            .commit_child(mid, "https://pop.test/c2", "Child 2")
+            .unwrap();
+        let other = a.commit_root("https://other.test/root", "Other");
+        a.push();
+        b_head_first.pull();
+        b_children_first.pull();
+        assert_eq!(
+            super::exchange::synced_view(&a),
+            super::exchange::synced_view(&b_head_first)
+        );
+        assert_eq!(
+            super::exchange::synced_view(&a),
+            super::exchange::synced_view(&b_children_first)
+        );
+
+        let to = if detach_to_own_tree {
+            MoveTo::OwnTree(TabPlacement::End)
+        } else {
+            MoveTo::Page(other)
+        };
+        assert!(a.move_page(mid, to));
+
+        let pass = Pass::for_test();
+        let batch = a.b.ledger_take_batch(&pass).unwrap().unwrap();
+        let seq = batch.seq;
+        a.b.ledger_acked(&pass, seq).unwrap();
+        let (.., rows) = decode_outgoing(&batch).unwrap();
+
+        let (head_rows, child_rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(
+            |row| !matches!(row.entity, Entity::Page(id) if id == child_1 || id == child_2),
+        );
+        assert!(!head_rows.is_empty());
+        assert!(!child_rows.is_empty());
+
+        let sender = a.id();
+        let now = b_children_first.wall() + 5_000;
+
+        // Order 1: head's move arrives BEFORE lifted children's reparenting.
+        let first = b_head_first
+            .b
+            .ledger_apply_at(
+                &pass,
+                vec![Incoming {
+                    device: sender,
+                    seq,
+                    snapshot: false,
+                    min_reader: 1,
+                    assertions: head_rows.clone(),
+                }],
+                now,
+            )
+            .unwrap();
+        assert!(
+            first.cut.is_empty(),
+            "head-first delivery must create zero cycles (detach={detach_to_own_tree})"
+        );
+        let second = b_head_first
+            .b
+            .ledger_apply_at(
+                &pass,
+                vec![Incoming {
+                    device: sender,
+                    seq: seq + 1,
+                    snapshot: false,
+                    min_reader: 1,
+                    assertions: child_rows.clone(),
+                }],
+                now + 1,
+            )
+            .unwrap();
+        assert!(second.cut.is_empty());
+
+        // Order 2: lifted children arrive BEFORE head's move.
+        let first = b_children_first
+            .b
+            .ledger_apply_at(
+                &pass,
+                vec![Incoming {
+                    device: sender,
+                    seq,
+                    snapshot: false,
+                    min_reader: 1,
+                    assertions: child_rows,
+                }],
+                now,
+            )
+            .unwrap();
+        assert!(
+            first.cut.is_empty(),
+            "children-first delivery must create zero cycles (detach={detach_to_own_tree})"
+        );
+        let second = b_children_first
+            .b
+            .ledger_apply_at(
+                &pass,
+                vec![Incoming {
+                    device: sender,
+                    seq: seq + 1,
+                    snapshot: false,
+                    min_reader: 1,
+                    assertions: head_rows,
+                }],
+                now + 1,
+            )
+            .unwrap();
+        assert!(second.cut.is_empty());
+
+        for peer in [&b_head_first, &b_children_first] {
+            assert_eq!(
+                super::exchange::synced_view(peer),
+                super::exchange::synced_view(&a)
+            );
+            assert_eq!(peer.page(child_1).unwrap().parent, Some(root));
+            assert_eq!(peer.page(child_2).unwrap().parent, Some(root));
+            assert_eq!(peer.page(grand).unwrap().parent, Some(child_1));
+            assert_eq!(
+                peer.page(mid).unwrap().parent,
+                if detach_to_own_tree {
+                    None
+                } else {
+                    Some(other)
+                }
+            );
+            peer.check();
+        }
+        a.check();
+    }
 }

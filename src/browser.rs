@@ -12,6 +12,7 @@ mod moves;
 mod page_scale;
 pub mod policy;
 mod settle;
+pub mod standing;
 pub use bookmarks::{
     match_bookmarks, AddBookmarkResult, Bookmark, BookmarkAction, BookmarkDraft, BookmarkError,
     BookmarkId, BookmarkMatch, BookmarkMatches, BookmarkOutcome, BookmarkSelection, BookmarkSlot,
@@ -20,9 +21,13 @@ pub use bookmarks::{
 };
 pub use history::{Arrival, ArrivalKind, LogOrder, Showings};
 pub(crate) use moves::OwnTreeMove;
-pub use moves::{MoveOutcome, MoveTo, TabPlacement};
+pub use moves::{MoveOutcome, MoveSet, MoveTo, TabPlacement};
 pub use page_scale::PageScale;
 pub use settle::{tidy_page_count, BranchBatch, DormantBatch, PutAway, TidyScope};
+pub use standing::{
+    ArchiveLanding, LeftFacts, LinkPlan, PageInTree, Relation, Seat, SeatMark, SeatWrite,
+    SelectFacts, SessionOutcome, SessionVerb, Sound, Standing, Step,
+};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -280,6 +285,7 @@ pub struct Visit {
     pub created_at: i64,
     pub opened_at: Option<i64>,
     pub later_at: Option<i64>,
+    pub seat: Option<SeatMark>,
     pub state: VisitState,
     pub source: Option<SourceContext>,
 }
@@ -382,7 +388,7 @@ impl Browser {
              INSERT OR IGNORE INTO session(singleton, current_id) VALUES(1, NULL);",
         )?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 19 {
+        if version > 20 {
             bail!("This database comes from a newer version of Canopy.");
         }
         if version == 0 {
@@ -617,6 +623,11 @@ impl Browser {
             places::migrate_19(&tx)?;
             tx.commit()?;
         }
+        if version < 20 {
+            let tx = connection.transaction()?;
+            places::migrate_20(&tx)?;
+            tx.commit()?;
+        }
         Ok(Self {
             connection,
             last_branch_mark: 0,
@@ -751,13 +762,163 @@ impl Browser {
     }
 
     pub fn set_later(&mut self, id: VisitId, keep: bool) -> Result<()> {
-        let stamp = keep.then(now_ms).transpose()?;
-        self.connection.execute(
-            "UPDATE visits SET later_at=CASE WHEN ?2 IS NULL THEN NULL ELSE COALESCE(later_at,?2) END
-             WHERE id=?1 AND opened_at IS NOT NULL",
-            params![id.to_string(), stamp],
-        )?;
+        let forest = forest_on(&self.connection)?;
+        let Some(visit) = forest.visit(id) else {
+            return Ok(());
+        };
+        if visit.state != VisitState::Opened {
+            return Ok(());
+        }
+        let Some(tree) = forest.tree_of(id) else {
+            return Ok(());
+        };
+        let target = PageInTree { tree, page: id };
+        let verb = if keep {
+            SessionVerb::Pin(target)
+        } else {
+            SessionVerb::Unpin(target)
+        };
+        self.session(verb)?;
         Ok(())
+    }
+
+    pub fn session(&mut self, verb: SessionVerb) -> Result<SessionOutcome> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let forest = forest_on(&tx)?;
+        let target = verb.target();
+        let Some(visit) = forest.visit(target.page) else {
+            return Ok(SessionOutcome {
+                changed: false,
+                landing: Landing::Unchanged,
+            });
+        };
+        if forest.tree_of(target.page) != Some(target.tree)
+            || !forest
+                .tree(target.tree)
+                .is_some_and(|tree| tree.place.is_tab())
+        {
+            return Ok(SessionOutcome {
+                changed: false,
+                landing: Landing::Unchanged,
+            });
+        }
+        let now = now_ms()?;
+        let outcome = match verb {
+            SessionVerb::Pin(_) => {
+                let already_pinned = matches!(
+                    visit.seat,
+                    Some(SeatMark {
+                        seat: Seat::Pinned,
+                        ..
+                    })
+                ) && !forest.is_settled(target.page)
+                    && visit.dismissed_at.is_none();
+                if already_pinned {
+                    SessionOutcome {
+                        changed: false,
+                        landing: Landing::Unchanged,
+                    }
+                } else {
+                    let unsettled = tx.execute(
+                        "WITH RECURSIVE ancestry(id,parent_id) AS (
+                             SELECT id,parent_id FROM visits WHERE id=?1 UNION ALL
+                             SELECT v.id,v.parent_id FROM visits v JOIN ancestry a ON v.id=a.parent_id
+                         ) UPDATE visits SET branch_settled_at=NULL
+                         WHERE id IN (SELECT id FROM ancestry) AND branch_settled_at IS NOT NULL",
+                        [target.page.to_string()],
+                    )?;
+                    let undismissed = tx.execute(
+                        "UPDATE visits SET dismissed_at=NULL WHERE id=?1 AND dismissed_at IS NOT NULL",
+                        [target.page.to_string()],
+                    )?;
+                    let seated = tx.execute(
+                        "UPDATE visits SET seat='pinned', seat_at=?2
+                         WHERE id=?1 AND (seat IS NULL OR seat <> 'pinned')",
+                        params![target.page.to_string(), now],
+                    )?;
+                    SessionOutcome {
+                        changed: unsettled + undismissed + seated > 0,
+                        landing: Landing::Unchanged,
+                    }
+                }
+            }
+            SessionVerb::Unpin(_) => {
+                let changed = tx.execute(
+                    "UPDATE visits
+                     SET seat = CASE WHEN opened_at IS NULL THEN NULL ELSE 'active' END,
+                         seat_at = CASE WHEN opened_at IS NULL THEN NULL ELSE ?2 END
+                     WHERE id = ?1 AND seat = 'pinned'",
+                    params![target.page.to_string(), now],
+                )?;
+                SessionOutcome {
+                    changed: changed > 0,
+                    landing: Landing::Unchanged,
+                }
+            }
+            SessionVerb::Archive(_) => {
+                let cleared = tx.execute(
+                    "UPDATE visits SET seat=NULL, seat_at=NULL
+                     WHERE id=?1 AND seat IS NOT NULL",
+                    [target.page.to_string()],
+                )?;
+                let dismissed = tx.execute(
+                    "UPDATE visits SET dismissed_at=COALESCE(dismissed_at, ?2)
+                     WHERE id=?1 AND opened_at IS NULL AND dismissed_at IS NULL",
+                    params![target.page.to_string(), now],
+                )?;
+                let is_current = forest.current() == Some(target.page);
+                let is_last_visit = forest
+                    .tree(target.tree)
+                    .is_some_and(|tree| tree.last_visit == target.page);
+                let mut landing = Landing::Unchanged;
+                let mut touched_tree = false;
+                if is_current {
+                    let after = forest_on(&tx)?;
+                    let showings = history::showings_on(&tx)?;
+                    match standing::landing_after_archive(&after, target.page, &showings) {
+                        ArchiveLanding::Select(next) => {
+                            if is_last_visit
+                                && after
+                                    .visit(next)
+                                    .is_some_and(|v| v.state == VisitState::Opened)
+                            {
+                                tx.execute(
+                                    "UPDATE tree_state SET last_visit_id=?2 WHERE root_id=?1",
+                                    params![target.tree.root().to_string(), next.to_string()],
+                                )?;
+                            }
+                            landing = Landing::Restore(next);
+                            touched_tree = true;
+                        }
+                        ArchiveLanding::PutTreeAway(tree) => {
+                            places::place_in(&tx, tree, Move::History, now)?;
+                            landing = places::land(&tx)?;
+                            touched_tree = true;
+                        }
+                    }
+                } else if is_last_visit {
+                    let after = forest_on(&tx)?;
+                    let showings = history::showings_on(&tx)?;
+                    if let Some(survivor) =
+                        opened_survivor_for_last_visit(&after, target.tree, target.page, &showings)
+                    {
+                        tx.execute(
+                            "UPDATE tree_state SET last_visit_id=?2 WHERE root_id=?1",
+                            params![target.tree.root().to_string(), survivor.to_string()],
+                        )?;
+                        touched_tree = true;
+                    }
+                }
+                SessionOutcome {
+                    changed: cleared + dismissed > 0 || touched_tree,
+                    landing,
+                }
+            }
+        };
+        tx.commit()?;
+        Ok(outcome)
     }
 
     pub fn dismiss(&mut self, head: VisitId) -> Result<()> {
@@ -765,7 +926,7 @@ impl Browser {
         self.connection.execute(
             "WITH RECURSIVE branch(id) AS (SELECT ?1 UNION ALL
                 SELECT v.id FROM visits v JOIN branch b ON v.parent_id=b.id)
-             UPDATE visits SET dismissed_at=COALESCE(dismissed_at,?2)
+             UPDATE visits SET dismissed_at=COALESCE(dismissed_at,?2), seat=NULL, seat_at=NULL
              WHERE id IN (SELECT id FROM branch) AND opened_at IS NULL",
             params![head.to_string(), now_ms()?],
         )?;
@@ -954,6 +1115,7 @@ impl Browser {
                 parent,
                 source: None,
                 origin: NewVisitOrigin::Explicit,
+                bypass_dedupe: false,
             },
             url.clone(),
         );
@@ -1032,12 +1194,21 @@ impl Browser {
     }
 
     pub fn restore(&mut self, navigation: &mut Navigation, id: VisitId) -> Result<Url> {
+        self.restore_with_step(navigation, id, Step::Switch)
+    }
+
+    pub fn restore_with_step(
+        &mut self,
+        navigation: &mut Navigation,
+        id: VisitId,
+        step: Step,
+    ) -> Result<Url> {
         let visit = self.visit(id)?;
-        navigation.request(Intent::Restore { visit: id }, visit.url.clone());
+        navigation.request(Intent::Restore { visit: id, step }, visit.url.clone());
         Ok(visit.url)
     }
 
-    pub fn back(&mut self, navigation: &mut Navigation) -> Result<Option<Url>> {
+    pub fn back(&mut self, navigation: &mut Navigation, sound: Sound) -> Result<Option<Url>> {
         let Some(current) = navigation
             .current
             .as_ref()
@@ -1049,14 +1220,19 @@ impl Browser {
         let Some(parent) = self.visit(current)?.parent else {
             return Ok(None);
         };
-        self.restore(navigation, parent).map(Some)
+        self.restore_with_step(navigation, parent, Step::Back { left: sound })
+            .map(Some)
+    }
+
+    pub fn forward_to(&mut self, navigation: &mut Navigation, target: VisitId) -> Result<Url> {
+        self.restore_with_step(navigation, target, Step::Advance)
     }
 
     /// The visit a requested navigation returns to, before its load starts.
     pub fn requested_restore(&self, navigation: &Navigation) -> Option<VisitId> {
         match &navigation.pending {
             Pending::Requested {
-                intent: Intent::Restore { visit },
+                intent: Intent::Restore { visit, .. },
                 ..
             } => Some(*visit),
             _ => None,
@@ -1085,7 +1261,7 @@ impl Browser {
             .as_ref()
             .map(|d| d.visit)
             .or(self.current_id()?)
-            .map(|id| self.restore(navigation, id))
+            .map(|id| self.restore_with_step(navigation, id, Step::Reload))
             .transpose()
     }
 
@@ -1113,10 +1289,15 @@ impl Browser {
         if let Intent::New {
             parent: Some(parent),
             origin,
+            bypass_dedupe,
             ..
         } = intent
         {
-            if visibility == Visibility::Selected && previous == Some(parent) {
+            if !bypass_dedupe
+                && visibility == Visibility::Selected
+                && previous == Some(parent)
+                && !self.visit_is_pinned(parent)?
+            {
                 let matching = match origin {
                     NewVisitOrigin::Page => self.nearest_matching_visit(parent, &url)?,
                     NewVisitOrigin::Explicit => {
@@ -1128,14 +1309,26 @@ impl Browser {
                     NewVisitOrigin::FormPost => None,
                 };
                 if let Some(visit) = matching {
-                    intent = Intent::Restore { visit };
+                    let step = if previous == Some(visit) {
+                        Step::Reload
+                    } else {
+                        Step::Advance
+                    };
+                    intent = Intent::Restore { visit, step };
                 }
             }
         }
-        let kind = match &intent {
-            Intent::New { .. } => "new",
-            Intent::Restore { visit } if previous == Some(*visit) => "reload",
-            Intent::Restore { .. } => "return",
+        let (kind, step) = match &intent {
+            Intent::New { parent, .. } => (
+                "new",
+                if parent.is_some() && *parent == previous {
+                    Step::Advance
+                } else {
+                    Step::Switch
+                },
+            ),
+            Intent::Restore { visit, .. } if previous == Some(*visit) => ("reload", Step::Reload),
+            Intent::Restore { step, .. } => ("return", *step),
         };
         let transaction = self.connection.transaction()?;
         let now = now_ms()?;
@@ -1154,7 +1347,7 @@ impl Browser {
                 }
                 id
             }
-            Intent::Restore { visit } => {
+            Intent::Restore { visit, .. } => {
                 let changed = transaction.execute(
                     "UPDATE visits SET url = ?1, opened_at=CASE WHEN ?4 THEN COALESCE(opened_at, ?3) ELSE opened_at END WHERE id = ?2",
                     params![url.as_str(), visit.to_string(), now, visibility == Visibility::Selected],
@@ -1166,7 +1359,7 @@ impl Browser {
             }
         };
         if visibility == Visibility::Selected {
-            record_selection(&transaction, id, previous, kind, now)?;
+            record_selection(&transaction, id, previous, kind, step, now)?;
         }
         transaction.commit()?;
         navigation.publish(id, url);
@@ -1210,7 +1403,12 @@ impl Browser {
         Ok(())
     }
 
-    pub fn select_document(&mut self, navigation: &Navigation, document: &Document) -> Result<()> {
+    pub fn select_document(
+        &mut self,
+        navigation: &Navigation,
+        document: &Document,
+        step: Step,
+    ) -> Result<()> {
         if navigation.current.as_ref() != Some(document) {
             return Ok(());
         }
@@ -1224,7 +1422,7 @@ impl Browser {
             "UPDATE visits SET opened_at=COALESCE(opened_at, ?1) WHERE id=?2",
             params![now, document.visit.to_string()],
         )?;
-        record_selection(&transaction, document.visit, previous, "return", now)?;
+        record_selection(&transaction, document.visit, previous, "return", step, now)?;
         transaction.commit()?;
         Ok(())
     }
@@ -1348,14 +1546,47 @@ impl Browser {
         Ok(true)
     }
 
+    pub(crate) fn visit_is_pinned(&self, id: VisitId) -> Result<bool> {
+        let pinned: bool = self.connection.query_row(
+            "WITH RECURSIVE ancestry(id, parent_id, branch_settled_at) AS (
+                 SELECT id, parent_id, branch_settled_at FROM visits WHERE id = ?1
+                 UNION ALL
+                 SELECT v.id, v.parent_id, v.branch_settled_at
+                 FROM visits v JOIN ancestry a ON v.id = a.parent_id
+             )
+             SELECT EXISTS(SELECT 1 FROM visits WHERE id = ?1 AND seat = 'pinned')
+                AND NOT EXISTS(SELECT 1 FROM ancestry WHERE branch_settled_at IS NOT NULL)",
+            [id.to_string()],
+            |row| row.get(0),
+        )?;
+        Ok(pinned)
+    }
+
     pub fn follow_link(
         &mut self,
         navigation: &mut Navigation,
         parent: VisitId,
         url: Url,
         source: SourceContext,
-    ) -> Result<Url> {
-        self.request_link(navigation, parent, url, source, NewVisitOrigin::Page)
+    ) -> Result<LinkPlan> {
+        web_url(url.as_str())?;
+        let source = self.checked_source(parent, source)?;
+        if self.visit_is_pinned(parent)? {
+            let transaction = self.connection.transaction()?;
+            let child = insert_waiting(&transaction, parent, &url, &source)?;
+            transaction.commit()?;
+            return Ok(LinkPlan::Beside(child));
+        }
+        navigation.request(
+            Intent::New {
+                parent: Some(parent),
+                source: Some(Box::new(source)),
+                origin: NewVisitOrigin::Page,
+                bypass_dedupe: false,
+            },
+            url.clone(),
+        );
+        Ok(LinkPlan::Navigate(url))
     }
 
     fn request_link(
@@ -1373,6 +1604,7 @@ impl Browser {
                 parent: Some(parent),
                 source: Some(Box::new(source)),
                 origin,
+                bypass_dedupe: false,
             },
             url.clone(),
         );
@@ -1563,7 +1795,7 @@ impl Browser {
             if request == Some(url) {
                 let from = match intent {
                     Intent::New { parent, .. } => *parent,
-                    Intent::Restore { visit } => self
+                    Intent::Restore { visit, .. } => self
                         .connection
                         .query_row(
                             "SELECT parent_id FROM visits WHERE id=?1",
@@ -1761,14 +1993,15 @@ fn write_source(connection: &Connection, visit: VisitId, source: &SourceContext)
 }
 
 /// A new tree at the end of the tabs whose first page is stored opened, though it has not
-/// loaded. `later` keeps that page for later, which gives it a dot.
+/// loaded. `later` pins that page so it carries a dot until unpinned.
 fn insert_root(transaction: &rusqlite::Transaction<'_>, url: &Url, later: bool) -> Result<VisitId> {
     let id = VisitId(Ulid::new());
     let now = now_ms()?;
+    let seat = if later { Seat::Pinned } else { Seat::Active };
     transaction.execute(
-        "INSERT INTO visits(id, parent_id, url, title, created_at, opened_at, later_at)
-         VALUES (?1, NULL, ?2, '', ?3, ?3, ?4)",
-        params![id.to_string(), url.as_str(), now, later.then_some(now)],
+        "INSERT INTO visits(id, parent_id, url, title, created_at, opened_at, seat, seat_at)
+         VALUES (?1, NULL, ?2, '', ?3, ?3, ?4, ?3)",
+        params![id.to_string(), url.as_str(), now, seat.as_str()],
     )?;
     places::append_tab(transaction, id, id, now)?;
     Ok(id)
@@ -1875,24 +2108,197 @@ fn imported_row(row: &Row) -> rusqlite::Result<Option<ImportedPage>> {
     }))
 }
 
+fn root_of_on(transaction: &rusqlite::Transaction<'_>, id: VisitId) -> Result<VisitId> {
+    let root: String = transaction.query_row(
+        "WITH RECURSIVE ancestry(id,parent_id) AS (
+             SELECT id,parent_id FROM visits WHERE id=?1 UNION ALL
+             SELECT v.id,v.parent_id FROM visits v JOIN ancestry a ON v.id=a.parent_id
+         ) SELECT id FROM ancestry WHERE parent_id IS NULL",
+        [id.to_string()],
+        |r| r.get(0),
+    )?;
+    Ok(root.parse()?)
+}
+
+fn stored_standing_on(transaction: &rusqlite::Transaction<'_>, id: VisitId) -> Result<Standing> {
+    let settled: bool = transaction.query_row(
+        "WITH RECURSIVE ancestry(id, parent_id, branch_settled_at) AS (
+             SELECT id, parent_id, branch_settled_at FROM visits WHERE id=?1 UNION ALL
+             SELECT v.id, v.parent_id, v.branch_settled_at
+             FROM visits v JOIN ancestry a ON v.id=a.parent_id
+         ) SELECT EXISTS(SELECT 1 FROM ancestry WHERE branch_settled_at IS NOT NULL)",
+        [id.to_string()],
+        |r| r.get(0),
+    )?;
+    if settled {
+        return Ok(Standing::Archived);
+    }
+    let (opened_at, dismissed_at, seat, seat_at): (
+        Option<i64>,
+        Option<i64>,
+        Option<String>,
+        Option<i64>,
+    ) = transaction.query_row(
+        "SELECT opened_at, dismissed_at, seat, seat_at FROM visits WHERE id=?1",
+        [id.to_string()],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    let seat = SeatMark::from_columns(seat, seat_at)?;
+    if matches!(
+        seat,
+        Some(SeatMark {
+            seat: Seat::Pinned,
+            ..
+        })
+    ) {
+        return Ok(Standing::Pinned);
+    }
+    if opened_at.is_none() {
+        return Ok(if dismissed_at.is_none() {
+            Standing::Waiting
+        } else {
+            Standing::Archived
+        });
+    }
+    Ok(
+        if matches!(
+            seat,
+            Some(SeatMark {
+                seat: Seat::Active,
+                ..
+            })
+        ) {
+            Standing::Active
+        } else {
+            Standing::Archived
+        },
+    )
+}
+
+fn opened_survivor_for_last_visit(
+    forest: &ForestProjection,
+    tree: TreeId,
+    archived: VisitId,
+    recency: &Showings,
+) -> Option<VisitId> {
+    let mut best_seated: Option<(standing::RecencyKey, VisitId)> = None;
+    let mut best_opened: Option<(standing::RecencyKey, VisitId)> = None;
+    let mut stack = vec![tree.root()];
+    while let Some(id) = stack.pop() {
+        stack.extend(forest.children(id).iter().copied());
+        if id == archived {
+            continue;
+        }
+        let Some(visit) = forest.visit(id) else {
+            continue;
+        };
+        if visit.state != VisitState::Opened {
+            continue;
+        }
+        let key = standing::RecencyKey::of(visit, recency);
+        if !forest.is_settled(id)
+            && matches!(Standing::of(visit), Standing::Active | Standing::Pinned)
+            && best_seated.as_ref().is_none_or(|(best, _)| key > *best)
+        {
+            best_seated = Some((key.clone(), id));
+        }
+        if best_opened.as_ref().is_none_or(|(best, _)| key > *best) {
+            best_opened = Some((key, id));
+        }
+    }
+    if let Some((_, id)) = best_seated {
+        return Some(id);
+    }
+    if let Some(ancestor) = forest.path(archived).into_iter().rev().skip(1).find(|&id| {
+        forest
+            .visit(id)
+            .is_some_and(|v| v.state == VisitState::Opened)
+    }) {
+        return Some(ancestor);
+    }
+    best_opened.map(|(_, id)| id)
+}
+
 fn record_selection(
     transaction: &rusqlite::Transaction<'_>,
     id: VisitId,
     previous: Option<VisitId>,
     kind: &str,
+    step: Step,
     now: i64,
 ) -> Result<()> {
     transaction.execute(
-        "UPDATE visits SET dismissed_at=NULL, later_at=CASE WHEN ?2 THEN NULL ELSE later_at END WHERE id=?1",
-        params![id.to_string(), previous != Some(id)],
+        "UPDATE visits SET dismissed_at=NULL WHERE id=?1 AND dismissed_at IS NOT NULL",
+        [id.to_string()],
     )?;
     transaction.execute(
         "WITH RECURSIVE ancestry(id,parent_id) AS (
             SELECT id,parent_id FROM visits WHERE id=?1 UNION ALL
             SELECT v.id,v.parent_id FROM visits v JOIN ancestry a ON v.id=a.parent_id
-        ) UPDATE visits SET branch_settled_at=NULL WHERE id IN (SELECT id FROM ancestry)",
+        ) UPDATE visits SET branch_settled_at=NULL
+        WHERE id IN (SELECT id FROM ancestry) AND branch_settled_at IS NOT NULL",
         [id.to_string()],
     )?;
+    let root = root_of_on(transaction, id)?;
+    let selected_standing = stored_standing_on(transaction, id)?;
+    let left = match previous {
+        Some(prev) => {
+            let prev_standing = stored_standing_on(transaction, prev)?;
+            let id_parent: Option<String> = transaction.query_row(
+                "SELECT parent_id FROM visits WHERE id=?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )?;
+            let relation = if id_parent.as_deref() == Some(prev.to_string().as_str()) {
+                Relation::Child
+            } else if root_of_on(transaction, prev)? == root {
+                Relation::SameTree
+            } else {
+                Relation::OtherTree
+            };
+            let busy_children: bool = transaction.query_row(
+                "SELECT EXISTS(
+                     SELECT 1 FROM visits
+                     WHERE parent_id=?1
+                       AND branch_settled_at IS NULL
+                       AND (seat IN ('active', 'pinned')
+                            OR (opened_at IS NULL AND dismissed_at IS NULL))
+                 )",
+                [prev.to_string()],
+                |r| r.get(0),
+            )?;
+            Some(LeftFacts {
+                id: prev,
+                standing: prev_standing,
+                busy_children,
+                relation,
+            })
+        }
+        None => None,
+    };
+    let facts = SelectFacts {
+        selected: id,
+        selected_standing,
+        left,
+    };
+    for write in standing::on_select(&facts, step) {
+        match write {
+            SeatWrite::Active(page) => {
+                transaction.execute(
+                    "UPDATE visits SET seat='active', seat_at=?2
+                     WHERE id=?1 AND seat IS NULL",
+                    params![page.to_string(), now],
+                )?;
+            }
+            SeatWrite::Archive(page) => {
+                transaction.execute(
+                    "UPDATE visits SET seat=NULL, seat_at=NULL
+                     WHERE id=?1 AND seat='active'",
+                    [page.to_string()],
+                )?;
+            }
+        }
+    }
     transaction.execute(
         "INSERT INTO visit_events(visit_id, from_visit_id, kind, at) VALUES (?1, ?2, ?3, ?4)",
         params![id.to_string(), previous.map(|id| id.to_string()), kind, now],
@@ -1901,10 +2307,6 @@ fn record_selection(
         "UPDATE session SET current_id = ?1 WHERE singleton = 1",
         [id.to_string()],
     )?;
-    let root: String = transaction.query_row(
-        "WITH RECURSIVE ancestry(id,parent_id) AS (SELECT id,parent_id FROM visits WHERE id=?1 UNION ALL SELECT v.id,v.parent_id FROM visits v JOIN ancestry a ON v.id=a.parent_id) SELECT id FROM ancestry WHERE parent_id IS NULL",
-        [id.to_string()], |r|r.get(0))?;
-    let root = root.parse()?;
     places::append_tab(transaction, root, id, now)?;
     transaction.execute(
         "UPDATE tree_state SET last_visit_id=?2 WHERE root_id=?1",
@@ -1916,14 +2318,16 @@ fn record_selection(
 
 const VISIT_COLUMNS: &str = "v.id, v.parent_id, v.url, v.title, v.created_at, v.opened_at,
     o.source_page_url, o.source_citation_url, o.source_link_text, o.source_excerpt,
-    v.dismissed_at, v.branch_settled_at, v.later_at";
+    v.dismissed_at, v.branch_settled_at, v.later_at, v.seat, v.seat_at";
 
 fn visit_from_row(row: &Row<'_>) -> Result<Visit> {
     let opened_at: Option<i64> = row.get(5)?;
+    let seat = SeatMark::from_columns(row.get(13)?, row.get(14)?)?;
     Ok(Visit {
         dismissed_at: row.get(10)?,
         branch_settled_at: row.get(11)?,
         later_at: row.get(12)?,
+        seat,
         id: row.get::<_, String>(0)?.parse()?,
         parent: row
             .get::<_, Option<String>>(1)?
@@ -2095,12 +2499,23 @@ mod tests {
             self.browser.restore(&mut self.navigation, id)
         }
         fn back(&mut self) -> Result<Option<Url>> {
-            self.browser.back(&mut self.navigation)
+            self.browser.back(&mut self.navigation, Sound::Silent)
+        }
+        fn back_with_sound(&mut self, sound: Sound) -> Result<Option<Url>> {
+            self.browser.back(&mut self.navigation, sound)
+        }
+        fn forward_to(&mut self, target: VisitId) -> Result<Url> {
+            self.browser.forward_to(&mut self.navigation, target)
         }
         fn reload(&mut self) -> Result<Option<Url>> {
             self.browser.reload(&mut self.navigation)
         }
-        fn follow_link(&mut self, parent: VisitId, url: Url, source: SourceContext) -> Result<Url> {
+        fn follow_link(
+            &mut self,
+            parent: VisitId,
+            url: Url,
+            source: SourceContext,
+        ) -> Result<LinkPlan> {
             self.browser
                 .follow_link(&mut self.navigation, parent, url, source)
         }
@@ -2810,7 +3225,7 @@ mod tests {
             b.connection
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            19
+            20
         );
     }
 
@@ -2908,7 +3323,11 @@ mod tests {
         assert_eq!(b.tree_states().unwrap(), targets);
         assert_eq!(events(&b.browser), arrivals);
         b.browser
-            .select_document(&background, background.current.as_ref().unwrap())
+            .select_document(
+                &background,
+                background.current.as_ref().unwrap(),
+                Step::Switch,
+            )
             .unwrap();
         assert!(b.visit(q).unwrap().opened_at.is_some());
         assert_eq!(b.current_id().unwrap(), Some(q));
@@ -2984,7 +3403,9 @@ mod tests {
         a.failed(replacement);
         let hidden_load = b.native_request(url("hidden-next"));
         b.started(hidden_load);
-        browser.select_document(&b, &document).unwrap();
+        browser
+            .select_document(&b, &document, Step::Switch)
+            .unwrap();
         assert_eq!(b.pending_ticket(), Some(hidden_load));
         assert_eq!(browser.snapshot().unwrap().current, Some(document.visit));
     }
@@ -3689,7 +4110,13 @@ mod tests {
         for &root in &planted {
             let visit = forest.visit(root).unwrap();
             assert_eq!(visit.state, VisitState::Opened);
-            assert_eq!(visit.opened_at, visit.later_at);
+            assert_eq!(
+                visit.seat,
+                Some(SeatMark {
+                    seat: Seat::Pinned,
+                    since: visit.opened_at.unwrap(),
+                })
+            );
             assert!(matches!(
                 forest.dot(root),
                 Some(crate::forest::Dot::Kept { .. })
@@ -3703,7 +4130,11 @@ mod tests {
         assert!(b.committed(loading).unwrap());
         let forest = projected(&b);
         assert_eq!(forest.current(), Some(planted[1]));
-        assert_eq!(forest.dot(planted[1]), None, "arriving clears the dot");
+        assert_eq!(
+            forest.standing(planted[1]),
+            Some(Standing::Pinned),
+            "arriving at a pinned planted root preserves Pinned standing"
+        );
         assert!(forest.dot(planted[0]).is_some());
     }
 
@@ -4353,7 +4784,15 @@ mod tests {
         let mut browser = memory();
         let root = follow(&mut browser, "root", NavigationTarget::Root);
         browser.queue_link(root, url("queued"), source("queued"))?;
-        let before = browser.snapshot()?;
+        let mut before = browser.snapshot()?;
+        for visit in &mut before.visits {
+            if visit.id == root {
+                visit.seat = Some(SeatMark {
+                    seat: Seat::Active,
+                    since: visit.opened_at.unwrap(),
+                });
+            }
+        }
         let db = browser.browser.connection;
         places::legacy_18(&db);
         db.execute_batch("ALTER TABLE visits DROP COLUMN later_at; PRAGMA user_version=17;")?;
@@ -4364,44 +4803,266 @@ mod tests {
             browser
                 .connection
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-            19
+            20
         );
         browser.set_later(root, true)?;
-        assert!(browser.visit(root)?.later_at.is_some());
+        assert_eq!(
+            browser.visit(root)?.seat.map(|mark| mark.seat),
+            Some(Seat::Pinned)
+        );
         Ok(())
     }
 
     #[test]
-    fn keeping_a_page_survives_reload_and_clears_on_return() -> Result<()> {
-        let mut browser = memory();
-        let root = follow(&mut browser, "root", NavigationTarget::Root);
-        let queued = browser.queue_link(root, url("queued"), source("queued"))?;
-        browser.set_later(queued, true)?;
-        assert_eq!(browser.visit(queued)?.later_at, None);
-        browser.set_later(root, true)?;
-        assert!(browser.visit(root)?.later_at.is_some());
-        browser.connection.execute(
-            "UPDATE visits SET later_at=1 WHERE id=?1",
-            [root.to_string()],
+    fn session_pin_unpin_archive_and_navigation_transitions() -> Result<()> {
+        let mut b = memory();
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let tree = TreeId(root);
+        assert_eq!(
+            b.forest(ForestScope::All)?.standing(root),
+            Some(Standing::Active)
+        );
+
+        // Advancing to a child archives the Active parent and seats the child Active.
+        let child = follow_child(&mut b, "child");
+        assert_eq!(b.visit(root)?.seat, None);
+        assert_eq!(
+            b.forest(ForestScope::All)?.standing(root),
+            Some(Standing::Archived)
+        );
+        assert_eq!(
+            b.forest(ForestScope::All)?.standing(child),
+            Some(Standing::Active)
+        );
+
+        // Silent Back from child with no busy children archives child and seats root Active.
+        let back_url = b.back()?.unwrap();
+        b.started(back_url.clone())?;
+        assert!(b.committed(back_url)?);
+        assert_eq!(b.visit(child)?.seat, None);
+        assert_eq!(
+            b.forest(ForestScope::All)?.standing(root),
+            Some(Standing::Active)
+        );
+
+        // Forward_to advances back to child, archiving root again.
+        let fwd_url = b.forward_to(child)?;
+        b.started(fwd_url.clone())?;
+        assert!(b.committed(fwd_url)?);
+        assert_eq!(b.visit(root)?.seat, None);
+        assert_eq!(
+            b.forest(ForestScope::All)?.standing(child),
+            Some(Standing::Active)
+        );
+
+        // Back while playing keeps child Active.
+        let back_url = b.back_with_sound(Sound::Playing)?.unwrap();
+        b.started(back_url.clone())?;
+        assert!(b.committed(back_url)?);
+        assert_eq!(
+            b.forest(ForestScope::All)?.standing(child),
+            Some(Standing::Active)
+        );
+        assert_eq!(
+            b.forest(ForestScope::All)?.standing(root),
+            Some(Standing::Active)
+        );
+
+        // Silent Back from a page with a waiting child keeps it Active (busy_children).
+        let queued = b.queue_link(child, url("queued"), source("queued"))?;
+        let restore_child = b.restore(child)?;
+        b.started(restore_child.clone())?;
+        assert!(b.committed(restore_child)?);
+        let back_url = b.back_with_sound(Sound::Silent)?.unwrap();
+        b.started(back_url.clone())?;
+        assert!(b.committed(back_url)?);
+        assert_eq!(
+            b.forest(ForestScope::All)?.standing(child),
+            Some(Standing::Active)
+        );
+
+        // Pinning an unread page preserves opened_at = None and never switches current_id.
+        let pin_queued = b.session(SessionVerb::Pin(PageInTree { tree, page: queued }))?;
+        assert!(pin_queued.changed);
+        assert_eq!(pin_queued.landing, Landing::Unchanged);
+        assert_eq!(b.current_id()?, Some(root));
+        let queued_visit = b.visit(queued)?;
+        assert_eq!(queued_visit.state, VisitState::Queued);
+        assert_eq!(queued_visit.seat.map(|m| m.seat), Some(Seat::Pinned));
+        // Pinning again is idempotent.
+        assert!(
+            !b.session(SessionVerb::Pin(PageInTree { tree, page: queued }))?
+                .changed
+        );
+
+        // Unpinning an unread pinned page returns it to Waiting.
+        let unpin_queued = b.session(SessionVerb::Unpin(PageInTree { tree, page: queued }))?;
+        assert!(unpin_queued.changed);
+        assert_eq!(b.visit(queued)?.seat, None);
+        assert_eq!(
+            b.forest(ForestScope::All)?.standing(queued),
+            Some(Standing::Waiting)
+        );
+        // Unpinning again is idempotent.
+        assert!(
+            !b.session(SessionVerb::Unpin(PageInTree { tree, page: queued }))?
+                .changed
+        );
+
+        // Pin survives reload and return, and follow_link from Pinned returns LinkPlan::Beside
+        // even when targeting an ancestor URL.
+        assert!(
+            b.session(SessionVerb::Pin(PageInTree { tree, page: child }))?
+                .changed
+        );
+        let load_child = b.restore(child)?;
+        b.started(load_child.clone())?;
+        assert!(b.committed(load_child)?);
+        assert_eq!(
+            b.forest(ForestScope::All)?.standing(child),
+            Some(Standing::Pinned)
+        );
+        let reload_url = b.reload()?.unwrap();
+        b.started(reload_url.clone())?;
+        assert!(b.committed(reload_url)?);
+        assert_eq!(
+            b.forest(ForestScope::All)?.standing(child),
+            Some(Standing::Pinned)
+        );
+        let beside_plan = b.follow_link(child, url("root"), source("child"))?;
+        let LinkPlan::Beside(beside_child) = beside_plan else {
+            panic!("expected LinkPlan::Beside from pinned parent");
+        };
+        assert_ne!(beside_child, root, "pinned fork bypasses ancestor dedupe");
+        assert_eq!(b.visit(beside_child)?.parent, Some(child));
+        assert_eq!(b.visit(beside_child)?.state, VisitState::Queued);
+        assert_eq!(b.current_id()?, Some(child));
+
+        // Stale tree id is refused cleanly.
+        let other_root = follow(&mut b, "other", NavigationTarget::Root);
+        let stale = b.session(SessionVerb::Pin(PageInTree {
+            tree: TreeId(other_root),
+            page: child,
+        }))?;
+        assert_eq!(
+            stale,
+            SessionOutcome {
+                changed: false,
+                landing: Landing::Unchanged,
+            }
+        );
+
+        // Archiving a page clears its seat and never touches descendants.
+        let archive_child = b.session(SessionVerb::Archive(PageInTree { tree, page: child }))?;
+        assert!(archive_child.changed);
+        assert_eq!(b.visit(child)?.seat, None);
+        assert_eq!(
+            b.forest(ForestScope::All)?.standing(queued),
+            Some(Standing::Waiting),
+            "archiving parent must not dismiss waiting descendant"
+        );
+
+        // Archiving a waiting page dismisses it without touching anything else.
+        let archive_queued = b.session(SessionVerb::Archive(PageInTree { tree, page: queued }))?;
+        assert!(archive_queued.changed);
+        assert!(b.visit(queued)?.dismissed_at.is_some());
+        assert!(
+            !b.session(SessionVerb::Archive(PageInTree { tree, page: queued }))?
+                .changed
+        );
+
+        // Archiving the sole root of the current open tree settles it to History and lands on
+        // the other open tab.
+        let archive_other = b.session(SessionVerb::Archive(PageInTree {
+            tree: TreeId(other_root),
+            page: other_root,
+        }))?;
+        assert!(archive_other.changed);
+        assert!(matches!(archive_other.landing, Landing::Restore(_)));
+        assert!(matches!(
+            b.forest(ForestScope::All)?
+                .tree(TreeId(other_root))
+                .unwrap()
+                .place,
+            Place::History { .. }
+        ));
+
+        // Failed / cancelled / stale loads never mutate seats.
+        let restore_root = b.restore(root)?;
+        b.started(restore_root.clone())?;
+        assert!(b.committed(restore_root)?);
+        let before_seat = b.visit(root)?.seat;
+        let stale_url = b.navigate(url("aborted"), NavigationTarget::ChildOf(root))?;
+        let stale_ticket = b.navigation.pending_ticket().unwrap();
+        b.navigation.started(stale_ticket);
+        b.navigation.failed(stale_ticket);
+        assert!(!b.browser.commit_load(
+            &mut b.navigation,
+            stale_ticket,
+            stale_url,
+            Visibility::Selected,
+        )?);
+        assert_eq!(b.visit(root)?.seat, before_seat);
+        Ok(())
+    }
+
+    #[test]
+    fn put_away_clears_branch_seats_and_undo_restores_when_mine() -> Result<()> {
+        let mut b = memory();
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let branch = follow_child(&mut b, "branch");
+        let leaf = follow_child(&mut b, "leaf");
+        let tree = TreeId(root);
+        b.session(SessionVerb::Pin(PageInTree { tree, page: branch }))?;
+        let back_root = b.restore(root)?;
+        b.started(back_root.clone())?;
+        assert!(b.committed(back_root)?);
+        let branch_seat = b.visit(branch)?.seat.unwrap();
+        assert!(b.visit(leaf)?.seat.is_some());
+
+        let put = b.put_away_branches(&[branch])?.unwrap();
+        assert_eq!(b.visit(branch)?.seat, None);
+        assert_eq!(b.visit(leaf)?.seat, None);
+
+        // Simulate remote edit overwriting leaf's seat ledger row (`mine = 0`).
+        b.connection.execute(
+            "UPDATE sync_ledger SET mine = 0 WHERE entity = 'p:' || ?1 AND field = 'seat'",
+            [leaf.to_string()],
         )?;
-        browser.set_later(root, true)?;
-        assert_eq!(browser.visit(root)?.later_at, Some(1));
-        browser.set_later(root, false)?;
-        assert_eq!(browser.visit(root)?.later_at, None);
-        browser.set_later(root, true)?;
-        let stamp = browser.visit(root)?.later_at.unwrap();
 
-        let request = browser.reload()?.unwrap();
-        browser.started(request.clone())?;
-        assert!(browser.committed(request)?);
-        assert_eq!(browser.visit(root)?.later_at, Some(stamp));
+        let restored = b.undo_put_away(&put.batch)?;
+        assert_eq!(restored, vec![branch]);
+        assert_eq!(b.visit(branch)?.seat, Some(branch_seat));
+        assert_eq!(
+            b.visit(leaf)?.seat,
+            None,
+            "undo_put_away must not overwrite a seat whose ledger row is no longer mine"
+        );
+        Ok(())
+    }
 
-        follow_child(&mut browser, "child");
-        assert_eq!(browser.visit(root)?.later_at, Some(stamp));
-        let request = browser.restore(root)?;
-        browser.started(request.clone())?;
-        assert!(browser.committed(request)?);
-        assert_eq!(browser.visit(root)?.later_at, None);
+    #[test]
+    fn select_document_applies_back_step_for_warm_traversal() -> Result<()> {
+        let mut b = memory();
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let child = follow_child(&mut b, "child");
+        let mut warm = Navigation::default();
+        warm.publish(root, url("root"));
+        let doc = warm.current.clone().unwrap();
+
+        // Warm Back while silent archives child and seats root Active.
+        b.browser.select_document(
+            &warm,
+            &doc,
+            Step::Back {
+                left: Sound::Silent,
+            },
+        )?;
+        assert_eq!(b.visit(child)?.seat, None);
+        assert_eq!(
+            b.forest(ForestScope::All)?.standing(root),
+            Some(Standing::Active)
+        );
         Ok(())
     }
 
@@ -4456,7 +5117,7 @@ mod tests {
         assert_eq!(fts_ids(&db)?, stored);
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-            19
+            20
         );
         Ok(())
     }
@@ -4521,9 +5182,12 @@ mod tests {
         let parent = follow(&mut browser, "thread", NavigationTarget::Root);
         let mut origin = source("one");
         origin.excerpt = "commentcontextneedle from the original source".into();
-        let article = browser
+        let LinkPlan::Navigate(article) = browser
             .follow_link(parent, url("article"), origin.clone())
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("active parent navigates in place");
+        };
         browser.started(article.clone()).unwrap();
         browser.committed(article).unwrap();
         let visit = browser.snapshot().unwrap().current.unwrap();
@@ -5214,7 +5878,16 @@ mod tests {
             b.queue_link(root, url("waiting"), source("queued"))
                 .unwrap();
             b.rename_tree(TreeId(root), "Seeded tree").unwrap();
-            let snapshot = b.snapshot().unwrap();
+            let mut snapshot = b.snapshot().unwrap();
+            let current = snapshot.current;
+            for visit in &mut snapshot.visits {
+                if Some(visit.id) == current {
+                    visit.seat = Some(SeatMark {
+                        seat: Seat::Active,
+                        since: visit.opened_at.unwrap(),
+                    });
+                }
+            }
             let states = b.tree_states().unwrap();
             places::legacy_14(&b.connection);
             b.connection
@@ -5253,7 +5926,7 @@ mod tests {
             .queue_link(root, url("waiting"), source("queued"))
             .unwrap();
         assert_eq!(
-            b.move_branch(head, MoveTo::OwnTree(TabPlacement::End))
+            b.move_pages(MoveSet::Branch(head), MoveTo::OwnTree(TabPlacement::End))
                 .unwrap(),
             MoveOutcome::Unchanged
         );
@@ -5266,7 +5939,7 @@ mod tests {
         let u = b.visit(root).unwrap().url;
         b.started(u.clone()).unwrap();
         b.committed(u).unwrap();
-        b.move_branch(head, MoveTo::OwnTree(TabPlacement::End))
+        b.move_pages(MoveSet::Branch(head), MoveTo::OwnTree(TabPlacement::End))
             .unwrap();
         assert_eq!(b.visit(head).unwrap().parent, None);
         assert_eq!(b.visit(leaf).unwrap().parent, Some(head));
@@ -5499,7 +6172,7 @@ mod tests {
             .unwrap();
         let leaf = VisitId(Ulid::new());
         b.connection.execute("INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,?3,'Seen child',1,1)",params![leaf.to_string(),head.to_string(),url("leaf").as_str()]).unwrap();
-        b.move_branch(head, MoveTo::OwnTree(TabPlacement::End))
+        b.move_pages(MoveSet::Branch(head), MoveTo::OwnTree(TabPlacement::End))
             .unwrap();
         assert_eq!(b.visit(head).unwrap().opened_at, None);
         assert_eq!(b.tree_target(TreeId(head)).unwrap(), leaf);
@@ -5538,7 +6211,8 @@ mod tests {
             .unwrap();
         let sibling = follow(&mut b, "sibling", NavigationTarget::ChildOf(a));
         assert_eq!(
-            b.move_branch(head, MoveTo::Page(sibling)).unwrap(),
+            b.move_pages(MoveSet::Branch(head), MoveTo::Page(sibling))
+                .unwrap(),
             MoveOutcome::BranchMoved { tree: TreeId(a) }
         );
         assert_eq!(b.visit(leaf).unwrap().parent, Some(head));
@@ -5555,7 +6229,8 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            b.move_branch(head, MoveTo::Tree(TreeId(t))).unwrap(),
+            b.move_pages(MoveSet::Branch(head), MoveTo::Tree(TreeId(t)))
+                .unwrap(),
             MoveOutcome::BranchMoved { tree: TreeId(t) }
         );
         assert_eq!(b.current_id().unwrap(), Some(leaf));
@@ -5575,7 +6250,8 @@ mod tests {
         let snapshot = b.snapshot().unwrap();
         let states = b.tree_states().unwrap();
         assert_eq!(
-            b.move_branch(head, MoveTo::Tree(TreeId(t))).unwrap(),
+            b.move_pages(MoveSet::Branch(head), MoveTo::Tree(TreeId(t)))
+                .unwrap(),
             MoveOutcome::Unchanged
         );
         assert_eq!(b.snapshot().unwrap(), snapshot);
@@ -5591,14 +6267,17 @@ mod tests {
         b.rename_tree(TreeId(a), "Source name").unwrap();
         b.place_tree(TreeId(a), Move::Pin(true)).unwrap();
         assert_eq!(
-            b.move_branch(head, MoveTo::OwnTree(TabPlacement::End))
+            b.move_pages(MoveSet::Branch(head), MoveTo::OwnTree(TabPlacement::End))
                 .unwrap(),
             MoveOutcome::BranchMoved { tree: TreeId(head) }
         );
         assert_eq!(tab_roots(&b), [TreeId(a), t, TreeId(head)]);
         assert_eq!(
-            b.move_branch(head, MoveTo::OwnTree(TabPlacement::Before(t)))
-                .unwrap(),
+            b.move_pages(
+                MoveSet::Branch(head),
+                MoveTo::OwnTree(TabPlacement::Before(t)),
+            )
+            .unwrap(),
             MoveOutcome::TabReordered
         );
         assert_eq!(tab_roots(&b), [TreeId(a), TreeId(head), t]);
@@ -5614,7 +6293,8 @@ mod tests {
             .execute("INSERT INTO declined_suggestions VALUES('other key')", [])
             .unwrap();
         assert_eq!(
-            b.move_branch(head, MoveTo::Tree(t)).unwrap(),
+            b.move_pages(MoveSet::Branch(head), MoveTo::Tree(t))
+                .unwrap(),
             MoveOutcome::BranchMoved { tree: t }
         );
         assert!(b
@@ -5631,10 +6311,11 @@ mod tests {
             1
         );
         assert_eq!(
-            b.move_branch(head, MoveTo::Tree(t)).unwrap(),
+            b.move_pages(MoveSet::Branch(head), MoveTo::Tree(t))
+                .unwrap(),
             MoveOutcome::Unchanged
         );
-        b.move_branch(head, MoveTo::OwnTree(TabPlacement::End))
+        b.move_pages(MoveSet::Branch(head), MoveTo::OwnTree(TabPlacement::End))
             .unwrap();
         let state = b
             .tree_states()
@@ -5646,7 +6327,7 @@ mod tests {
         assert_eq!(state.place(), Place::Tab { pinned: false });
         let states = b.tree_states().unwrap();
         assert_eq!(
-            b.move_branch(head, MoveTo::OwnTree(TabPlacement::End))
+            b.move_pages(MoveSet::Branch(head), MoveTo::OwnTree(TabPlacement::End))
                 .unwrap(),
             MoveOutcome::Unchanged
         );
@@ -5686,27 +6367,31 @@ mod tests {
             let before = b.snapshot().unwrap();
             let states = b.tree_states().unwrap();
             assert_eq!(
-                b.move_branch(h, to).unwrap(),
+                b.move_pages(MoveSet::Branch(h), to).unwrap(),
                 MoveOutcome::Unchanged,
                 "{h} {to:?}"
             );
             assert_eq!(b.snapshot().unwrap(), before);
             assert_eq!(b.tree_states().unwrap(), states);
         }
-        let choices = forest_on(&b.connection).unwrap().branch_move_choices(head);
+        let choices = forest_on(&b.connection)
+            .unwrap()
+            .move_choices(MoveSet::Branch(head));
         assert_eq!(
             choices.trees.iter().map(|t| t.tree).collect::<Vec<_>>(),
             [TreeId(t)]
         );
-        b.move_branch(t, MoveTo::Page(a)).unwrap();
+        b.move_pages(MoveSet::Branch(t), MoveTo::Page(a)).unwrap();
         let before = b.snapshot().unwrap();
         assert_eq!(
-            b.move_branch(head, MoveTo::Tree(TreeId(t))).unwrap(),
+            b.move_pages(MoveSet::Branch(head), MoveTo::Tree(TreeId(t)))
+                .unwrap(),
             MoveOutcome::Unchanged
         );
         assert_eq!(b.snapshot().unwrap(), before);
         assert!(matches!(
-            b.move_branch(head, MoveTo::Page(t)).unwrap(),
+            b.move_pages(MoveSet::Branch(head), MoveTo::Page(t))
+                .unwrap(),
             MoveOutcome::BranchMoved { .. }
         ));
     }
@@ -5718,15 +6403,19 @@ mod tests {
         let waiting = b.queue_link(a, url("waiting"), source("waiting")).unwrap();
         let leaf = VisitId(Ulid::new());
         b.connection.execute("INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,?3,'Seen',1,1)", params![leaf.to_string(),waiting.to_string(),url("leaf").as_str()]).unwrap();
-        b.move_branch(waiting, MoveTo::OwnTree(TabPlacement::End))
+        b.move_pages(MoveSet::Branch(waiting), MoveTo::OwnTree(TabPlacement::End))
             .unwrap();
         for to in [MoveTo::Page(a), MoveTo::OwnTree(TabPlacement::End)] {
-            assert_eq!(b.move_branch(leaf, to).unwrap(), MoveOutcome::Unchanged);
+            assert_eq!(
+                b.move_pages(MoveSet::Branch(leaf), to).unwrap(),
+                MoveOutcome::Unchanged
+            );
         }
         assert!(!forest_on(&b.connection).unwrap().can_detach_branch(leaf));
         assert_eq!(b.tree_target(TreeId(waiting)).unwrap(), leaf);
         assert!(matches!(
-            b.move_branch(waiting, MoveTo::Tree(TreeId(a))).unwrap(),
+            b.move_pages(MoveSet::Branch(waiting), MoveTo::Tree(TreeId(a)))
+                .unwrap(),
             MoveOutcome::BranchMoved { .. }
         ));
     }
@@ -5742,14 +6431,18 @@ mod tests {
         let before = b.snapshot().unwrap();
         let states = b.tree_states().unwrap();
         b.connection.execute_batch("CREATE TRIGGER reject_move BEFORE UPDATE ON tree_state BEGIN SELECT RAISE(ABORT, 'forced'); END;").unwrap();
-        assert!(b.move_branch(head, MoveTo::Page(t)).is_err());
+        assert!(b
+            .move_pages(MoveSet::Branch(head), MoveTo::Page(t))
+            .is_err());
         assert_eq!(b.snapshot().unwrap(), before);
         assert_eq!(b.tree_states().unwrap(), states);
         b.connection
             .execute_batch("DROP TRIGGER reject_move")
             .unwrap();
-        b.move_branch(head, MoveTo::Page(t)).unwrap();
-        b.move_branch(a, MoveTo::Page(head)).unwrap();
+        b.move_pages(MoveSet::Branch(head), MoveTo::Page(t))
+            .unwrap();
+        b.move_pages(MoveSet::Branch(a), MoveTo::Page(head))
+            .unwrap();
         let snapshot = b.snapshot().unwrap();
         let states = b.tree_states().unwrap();
         drop(b);
@@ -5779,7 +6472,7 @@ mod tests {
             .unwrap();
         let leaf = VisitId(Ulid::new());
         b.connection.execute("INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,?3,'Seen',1,1)", params![leaf.to_string(),waiting.to_string(),url("leaf").as_str()]).unwrap();
-        b.move_branch(waiting, MoveTo::OwnTree(TabPlacement::End))
+        b.move_pages(MoveSet::Branch(waiting), MoveTo::OwnTree(TabPlacement::End))
             .unwrap();
         ids.extend([waiting, leaf]);
         b.place_tree(TreeId(ids[0]), Move::Pin(true)).unwrap();
@@ -5793,7 +6486,8 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(
-            b.move_branch(ids[1], MoveTo::Tree(TreeId(ids[4]))).unwrap(),
+            b.move_pages(MoveSet::Branch(ids[1]), MoveTo::Tree(TreeId(ids[4])))
+                .unwrap(),
             MoveOutcome::BranchMoved { .. }
         ));
         let mut seed = 0x726f6f74_u64;
@@ -5807,7 +6501,12 @@ mod tests {
                 2 => MoveTo::OwnTree(TabPlacement::End),
                 _ => MoveTo::OwnTree(TabPlacement::Before(TreeId(target))),
             };
-            b.move_branch(head, to).unwrap();
+            let what = if (seed >> 16).is_multiple_of(2) {
+                MoveSet::Branch(head)
+            } else {
+                MoveSet::Page(head)
+            };
+            b.move_pages(what, to).unwrap();
             forest_on(&b.connection).unwrap();
             for (index, state) in b
                 .tree_states()
@@ -5832,7 +6531,10 @@ mod tests {
         let mut origin = source("citation");
         origin.page_url = b.visit(a).unwrap().url;
         origin.citation_url = Some(url("comment"));
-        let request = b.follow_link(a, url("child"), origin.clone()).unwrap();
+        let LinkPlan::Navigate(request) = b.follow_link(a, url("child"), origin.clone()).unwrap()
+        else {
+            panic!("active parent navigates in place");
+        };
         b.started(request.clone()).unwrap();
         b.committed(request).unwrap();
         let child = b.current_id().unwrap().unwrap();
@@ -5840,7 +6542,8 @@ mod tests {
             .unwrap()
             .citation_parent_matches(child));
         let t = follow(&mut b, "t", NavigationTarget::Root);
-        b.move_branch(child, MoveTo::Page(t)).unwrap();
+        b.move_pages(MoveSet::Branch(child), MoveTo::Page(t))
+            .unwrap();
         assert!(!forest_on(&b.connection)
             .unwrap()
             .source_parent_matches(child));
@@ -5861,7 +6564,8 @@ mod tests {
                     .unwrap()
             };
             let ticket = b.navigation.pending_ticket();
-            b.move_branch(head, MoveTo::Tree(TreeId(t))).unwrap();
+            b.move_pages(MoveSet::Branch(head), MoveTo::Tree(TreeId(t)))
+                .unwrap();
             assert_eq!(b.current_id().unwrap(), Some(t));
             assert_eq!(b.tree_target(TreeId(t)).unwrap(), t);
             assert_eq!(b.tree_target(TreeId(a)).unwrap(), a);
@@ -5893,13 +6597,180 @@ mod tests {
         let snapshot = b.snapshot().unwrap();
         let states = b.tree_states().unwrap();
         assert!(b
-            .move_branch(head, MoveTo::Tree(TreeId(t)))
+            .move_pages(MoveSet::Branch(head), MoveTo::Tree(TreeId(t)))
             .unwrap_err()
             .to_string()
             .contains("Missing tree state"));
         assert_eq!(b.snapshot().unwrap(), snapshot);
         assert_eq!(b.tree_states().unwrap(), states);
         assert_eq!(b.visit(head).unwrap().parent, Some(a));
+    }
+
+    #[test]
+    fn move_single_page_lifts_children_carries_settled_fold_and_enforces_refusals() {
+        let mut b = memory();
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let mid = follow_child(&mut b, "mid");
+        let child_a = follow_child(&mut b, "child-a");
+        let child_b = follow(&mut b, "child-b", NavigationTarget::ChildOf(mid));
+        let grand = follow_child(&mut b, "grand");
+        let other = follow(&mut b, "other", NavigationTarget::Root);
+
+        // Roots with >=1 child are refused for every destination, and move_choices is empty.
+        for to in [
+            MoveTo::Page(other),
+            MoveTo::Tree(TreeId(other)),
+            MoveTo::OwnTree(TabPlacement::End),
+        ] {
+            assert_eq!(
+                b.move_pages(MoveSet::Page(root), to).unwrap(),
+                MoveOutcome::Unchanged
+            );
+        }
+        let root_choices = forest_on(&b.connection)
+            .unwrap()
+            .move_choices(MoveSet::Page(root));
+        assert!(root_choices.parents.is_empty());
+        assert!(root_choices.trees.is_empty());
+        assert!(root_choices.own_tree.is_none());
+
+        // Destination inside `mid`'s original subtree is refused (`IntoItself`).
+        for target in [mid, child_a, child_b, grand] {
+            assert_eq!(
+                b.move_pages(MoveSet::Page(mid), MoveTo::Page(target))
+                    .unwrap(),
+                MoveOutcome::Unchanged
+            );
+        }
+
+        // Put away `mid` so it carries `branch_settled_at = Some(mark)`, then pop out `mid` only.
+        // Its lifted children inherit `branch_settled_at` so the settled fold stays intact, while
+        // `mid` itself becomes unsettled and seated Active in the destination tree!
+        let put = b.put_away_branches(&[mid]).unwrap().unwrap();
+        let mark = put.batch.mark();
+        assert_eq!(b.visit(mid).unwrap().seat, None);
+        assert_eq!(
+            b.move_pages(MoveSet::Page(mid), MoveTo::Page(other))
+                .unwrap(),
+            MoveOutcome::BranchMoved {
+                tree: TreeId(other)
+            }
+        );
+        assert_eq!(b.visit(mid).unwrap().parent, Some(other));
+        assert_eq!(b.visit(mid).unwrap().branch_settled_at, None);
+        assert_eq!(
+            b.visit(mid).unwrap().seat.map(|m| m.seat),
+            Some(Seat::Active)
+        );
+        assert_eq!(b.visit(child_a).unwrap().parent, Some(root));
+        assert_eq!(b.visit(child_b).unwrap().parent, Some(root));
+        assert_eq!(b.visit(grand).unwrap().parent, Some(child_b));
+        assert_eq!(b.visit(child_a).unwrap().branch_settled_at, Some(mark));
+        assert_eq!(b.visit(child_b).unwrap().branch_settled_at, Some(mark));
+
+        // Pinned standing is preserved across MoveSet::Page detach to OwnTree, and current follows.
+        b.session(SessionVerb::Pin(PageInTree {
+            tree: TreeId(other),
+            page: mid,
+        }))
+        .unwrap();
+        let pinned_mark = b.visit(mid).unwrap().seat;
+        let load = b.restore(mid).unwrap();
+        b.started(load.clone()).unwrap();
+        assert!(b.committed(load).unwrap());
+        assert_eq!(
+            b.move_pages(MoveSet::Page(mid), MoveTo::OwnTree(TabPlacement::End))
+                .unwrap(),
+            MoveOutcome::BranchMoved { tree: TreeId(mid) }
+        );
+        assert_eq!(b.visit(mid).unwrap().parent, None);
+        assert_eq!(b.visit(mid).unwrap().seat, pinned_mark);
+        assert_eq!(b.current_id().unwrap(), Some(mid));
+        assert_eq!(b.tree_target(TreeId(mid)).unwrap(), mid);
+        assert_eq!(b.tree_target(TreeId(other)).unwrap(), other);
+
+        // A 0-child root can attach into another tree using whole-tree attach semantics.
+        assert_eq!(
+            b.move_pages(MoveSet::Page(mid), MoveTo::Page(other))
+                .unwrap(),
+            MoveOutcome::BranchMoved {
+                tree: TreeId(other)
+            }
+        );
+        assert_eq!(b.visit(mid).unwrap().parent, Some(other));
+        assert!(b
+            .tree_states()
+            .unwrap()
+            .iter()
+            .all(|s| s.root != TreeId(mid)));
+        assert_eq!(b.tree_target(TreeId(other)).unwrap(), mid);
+
+        // Queued page cannot detach to OwnTree (`NotOpened`), but can attach under another opened page.
+        let queued = b.queue_link(other, url("q"), source("other")).unwrap();
+        assert_eq!(
+            b.move_pages(MoveSet::Page(queued), MoveTo::OwnTree(TabPlacement::End))
+                .unwrap(),
+            MoveOutcome::Unchanged
+        );
+        assert_eq!(
+            b.move_pages(MoveSet::Page(queued), MoveTo::Page(root))
+                .unwrap(),
+            MoveOutcome::BranchMoved { tree: TreeId(root) }
+        );
+        assert_eq!(b.visit(queued).unwrap().parent, Some(root));
+        assert_eq!(b.visit(queued).unwrap().state, VisitState::Queued);
+        assert_eq!(b.visit(queued).unwrap().seat, None);
+    }
+
+    #[test]
+    fn move_single_page_counts_lifted_children_as_source_survivors_and_refuses_empty_source() {
+        let mut b = memory();
+        let a = follow(&mut b, "a", NavigationTarget::Root);
+        let waiting = b.queue_link(a, url("waiting"), source("a")).unwrap();
+        let p = VisitId(Ulid::new());
+        let lifted = VisitId(Ulid::new());
+        b.connection
+            .execute(
+                "INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,?3,'P',1,1)",
+                params![p.to_string(), waiting.to_string(), url("p").as_str()],
+            )
+            .unwrap();
+        b.connection
+            .execute(
+                "INSERT INTO visits(id,parent_id,url,title,created_at,opened_at) VALUES(?1,?2,?3,'Lifted',2,2)",
+                params![lifted.to_string(), p.to_string(), url("lifted").as_str()],
+            )
+            .unwrap();
+        // Detach `waiting` as its own tree: root `waiting` is Queued, `p` and `lifted` are Opened.
+        b.move_pages(MoveSet::Branch(waiting), MoveTo::OwnTree(TabPlacement::End))
+            .unwrap();
+        // Branch move of `p` would leave 0 opened pages under `waiting` -> refused!
+        assert_eq!(
+            b.move_pages(MoveSet::Branch(p), MoveTo::OwnTree(TabPlacement::End))
+                .unwrap(),
+            MoveOutcome::Unchanged
+        );
+        // Single-page pop-out of `p` lifts `lifted` under `waiting`, leaving 1 opened survivor -> SUCCEEDS!
+        assert_eq!(
+            b.move_pages(MoveSet::Page(p), MoveTo::OwnTree(TabPlacement::End))
+                .unwrap(),
+            MoveOutcome::BranchMoved { tree: TreeId(p) }
+        );
+        assert_eq!(b.visit(lifted).unwrap().parent, Some(waiting));
+        assert_eq!(b.tree_target(TreeId(waiting)).unwrap(), lifted);
+        assert_eq!(b.tree_target(TreeId(p)).unwrap(), p);
+
+        // Now `lifted` is the sole opened page under `waiting` -> single-page pop-out refused (`NothingLeft`).
+        assert_eq!(
+            b.move_pages(MoveSet::Page(lifted), MoveTo::OwnTree(TabPlacement::End))
+                .unwrap(),
+            MoveOutcome::Unchanged
+        );
+        assert_eq!(
+            b.move_pages(MoveSet::Page(lifted), MoveTo::Page(a))
+                .unwrap(),
+            MoveOutcome::Unchanged
+        );
     }
 
     #[test]

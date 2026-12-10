@@ -47,7 +47,11 @@ impl View {
 }
 #[derive(Debug)]
 pub(super) enum Input {
-    Open { view: View, room: Room },
+    Open {
+        view: View,
+        room: Room,
+        tree: Option<TreeId>,
+    },
     Room(Room),
     Close,
     Show(View),
@@ -56,7 +60,10 @@ pub(super) enum Input {
     History(history::Input),
     Escape,
     Toggle(View),
-    Act { tree: Option<TreeId>, act: Act },
+    Act {
+        tree: Option<TreeId>,
+        act: Act,
+    },
     ContinueHere(TreeId),
     ElsewherePage(crate::browser::VisitId),
     Undo(crate::browser::DeleteId),
@@ -98,6 +105,10 @@ impl Input {
             Some("open") => Self::Open {
                 view: view()?,
                 room: Room::parse(m)?,
+                tree: m["tree"]
+                    .as_str()
+                    .map(|s| s.parse().map(TreeId))
+                    .transpose()?,
             },
             Some("room") => Self::Room(Room::parse(m)?),
             Some("close") => Self::Close,
@@ -133,6 +144,7 @@ pub(super) enum Reply {
 pub(super) struct ForestPane {
     calendar: Box<dyn Calendar>,
     state: State,
+    pending_focus: Option<TreeId>,
 }
 enum State {
     Closed,
@@ -173,10 +185,36 @@ impl Default for ForestPane {
         Self {
             calendar: Box::new(LocalCalendar),
             state: State::Closed,
+            pending_focus: None,
         }
     }
 }
 impl ForestPane {
+    pub fn queue_archive_focus(&mut self, tree: TreeId) {
+        self.pending_focus = Some(tree);
+    }
+
+    pub fn open_archive(&mut self, tree: TreeId, frame: &ChromeFrame) -> Reply {
+        self.pending_focus = None;
+        match &mut self.state {
+            State::Open(open) => {
+                match &mut open.shown {
+                    Shown::Canopy(canopy) => canopy.focus_tree(tree),
+                    Shown::History(_) => {
+                        let mut canopy = Box::<canopy::State>::default();
+                        canopy.focus_tree(tree);
+                        open.shown = Shown::Canopy(canopy);
+                    }
+                }
+                self.present(frame)
+            }
+            State::Closed => {
+                self.pending_focus = Some(tree);
+                Reply::Unchanged
+            }
+        }
+    }
+
     pub fn input(&mut self, input: Input, frame: &ChromeFrame) -> Reply {
         if let Input::Act { tree, act } = input {
             let selected = match &self.state {
@@ -219,11 +257,17 @@ impl ForestPane {
         match input {
             Input::Close => {
                 self.state = State::Closed;
+                self.pending_focus = None;
                 return Reply::Act(super::ChromeIntent::ForgetDeleted);
             }
-            Input::Open { view, room } if matches!(self.state, State::Closed) => {
+            Input::Open { view, room, tree } if matches!(self.state, State::Closed) => {
+                let focus = tree.or_else(|| self.pending_focus.take());
+                let mut shown = Shown::new(view);
+                if let (Shown::Canopy(canopy), Some(tree)) = (&mut shown, focus) {
+                    canopy.focus_tree(tree);
+                }
                 self.state = State::Open(Open {
-                    shown: Shown::new(view),
+                    shown,
                     room,
                     sent: None,
                     undo: None,
@@ -456,6 +500,7 @@ mod tests {
         }
         ChromeFrame {
             canopy_layout: Default::default(),
+            chrome_mode: Default::default(),
             shown: Default::default(),
             forest: ForestProjection::from_snapshot(
                 Snapshot {
@@ -564,6 +609,7 @@ mod tests {
                     width: 1196.,
                     height: 600.,
                 },
+                tree: None,
             },
             &f,
         );
@@ -611,6 +657,7 @@ mod tests {
                     width: 1196.,
                     height: 600.,
                 },
+                tree: None,
             },
             &f,
         ));
@@ -627,5 +674,47 @@ mod tests {
                 to: crate::browser::Move::Continue,
             }) if tree == moved
         ));
+    }
+
+    #[test]
+    fn open_archive_focuses_requested_tree_from_closed_or_history() {
+        let mut f = fixture(2, 2);
+        let second = f.forest.trees()[1].id;
+        change(&mut f, |states| {
+            let s = states.iter_mut().find(|s| s.root == second).unwrap();
+            s.spot = Spot::Tab {
+                pinned: false,
+                position: 1,
+            };
+        });
+        let mut p = ForestPane::default();
+        p.queue_archive_focus(second);
+        let opened = value(p.input(
+            Input::Open {
+                view: View::Canopy,
+                room: Room {
+                    width: 1196.,
+                    height: 600.,
+                },
+                tree: None,
+            },
+            &f,
+        ));
+        assert_eq!(opened["view"], "canopy");
+        assert_eq!(opened["canopy"]["focusedTree"], second.root().to_string());
+        assert_eq!(
+            opened["canopy"]["items"][0]["id"],
+            second.root().to_string()
+        );
+
+        let first = f.forest.tabs()[0].id;
+        p.input(Input::Show(View::History), &f);
+        let switched = value(p.open_archive(first, &f));
+        assert_eq!(switched["view"], "canopy");
+        assert_eq!(switched["canopy"]["focusedTree"], first.root().to_string());
+        assert_eq!(
+            switched["canopy"]["items"][0]["id"],
+            first.root().to_string()
+        );
     }
 }

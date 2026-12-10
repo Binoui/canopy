@@ -6,7 +6,7 @@ use std::{collections::HashSet, fmt::Write};
 use serde_json::{json, Value};
 
 use crate::{
-    browser::{PendingTarget, VisitId},
+    browser::{PendingTarget, Standing, VisitId},
     forest::{stored_dot, Dot, ForestProjection, TreeSummary},
 };
 
@@ -43,6 +43,7 @@ pub fn describe(seen: &Seen) -> Value {
                 "pinned": tree.place.pinned(),
                 "shown": Some(tree.id) == shown_tree,
                 "waiting": tree.dot_count,
+                "archived": tree.archived,
                 "last_page": tree.last_visit.to_string(),
                 "pages": pages(seen, tree, Closed::Hidden),
             })
@@ -120,12 +121,14 @@ pub(crate) fn pages(seen: &Seen, tree: &TreeSummary, closed: Closed) -> Vec<Valu
         if settled {
             marks.push("closed");
         }
+        let standing = forest.standing(id).unwrap_or_else(|| Standing::of(visit));
         pages.push(json!({
             "id": id.to_string(),
             "parent": visit.parent.map(|p| p.to_string()),
             "depth": depth,
             "title": visit.label(),
             "url": visit.url.as_str(),
+            "standing": standing.as_str(),
             "marks": marks,
         }));
         stack.extend(forest.children(id).iter().rev().map(|&c| (c, depth + 1)));
@@ -235,6 +238,7 @@ mod tests {
             dismissed_at: None,
             branch_settled_at: None,
             later_at: None,
+            seat: None,
             id,
             parent,
             url: Url::parse(&format!("https://example.org/{at}")).unwrap(),
@@ -257,7 +261,10 @@ mod tests {
         let mut settled = visit(ids[2], Some(ids[0]), 2, VisitState::Opened);
         settled.branch_settled_at = Some(5);
         let mut kept = visit(ids[0], None, 0, VisitState::Opened);
-        kept.later_at = Some(6);
+        kept.seat = Some(crate::browser::SeatMark {
+            seat: crate::browser::Seat::Pinned,
+            since: 6,
+        });
         let visits = vec![
             kept,
             visit(ids[1], Some(ids[0]), 1, VisitState::Opened),
@@ -319,6 +326,30 @@ mod tests {
         assert_eq!(tab["shown"], true);
         assert_eq!(tab["pinned"], true);
         assert_eq!(tab["waiting"], 2);
+        assert_eq!(tab["archived"], 1);
+        let standings: Vec<&str> = tab["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["standing"].as_str().unwrap())
+            .collect();
+        assert_eq!(standings, ["pinned", "active", "waiting"]);
+        let pages_with_closed = pages(
+            &Seen {
+                forest: &forest,
+                live: &live,
+                loaded: &loaded,
+                pending: None,
+                loading: true,
+            },
+            &forest.tabs()[0],
+            Closed::Shown,
+        );
+        let closed_entry = pages_with_closed
+            .iter()
+            .find(|p| p["id"] == ids[2].to_string())
+            .unwrap();
+        assert_eq!(closed_entry["standing"], "archived");
         let pages: Vec<(String, u64, Vec<String>)> = tab["pages"]
             .as_array()
             .unwrap()

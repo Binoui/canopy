@@ -24,9 +24,9 @@ use crate::{
     address::WebOrigin,
     browser::{
         policy::{startup_choice, StartupPage as StartPage},
-        BranchBatch, Browser, Document, DormantBatch, Landing, LoadTicket, MoveOutcome, MoveTo,
-        NavigationTarget, PendingTarget, PutAway, TabPlacement, ThemeMode, TidyScope, TreeId,
-        VisitId,
+        BranchBatch, Browser, Document, DormantBatch, ForestScope, Landing, LoadTicket,
+        MoveOutcome, MoveSet, MoveTo, NavigationTarget, PageInTree, PendingTarget, PutAway,
+        SessionVerb, Standing, Step, TabPlacement, ThemeMode, TidyScope, TreeId, VisitId,
     },
     chrome::Favicons,
     forest::ForestProjection,
@@ -312,8 +312,10 @@ enum Command {
     Tidy(TidyScope),
     Dismiss(VisitId, Option<DismissCompletion>),
     DropLater(VisitId, Option<DismissCompletion>),
-    MoveBranch {
-        head: VisitId,
+    Session(SessionVerb),
+    OpenBeside(VisitId),
+    MovePages {
+        what: MoveSet,
         to: MoveTo,
     },
     Reload(Option<Document>),
@@ -1098,6 +1100,10 @@ impl Pages {
     }
 
     fn cold_restore(&self, visit: VisitId) -> Result<()> {
+        self.cold_restore_with_step(visit, Step::Switch)
+    }
+
+    fn cold_restore_with_step(&self, visit: VisitId, step: Step) -> Result<()> {
         self.cancel_candidate();
         let selected = self.branches.live.borrow().clone();
         if let Some(selected) = selected {
@@ -1111,14 +1117,18 @@ impl Pages {
         page.native.widget().set_child_visible(false);
 
         *self.branches.candidate.borrow_mut() = Some(page.clone());
-        page.restore(visit)
+        page.restore_with_step(visit, step)
     }
 
     fn route(&self, visit: VisitId) -> Result<()> {
-        self.route_with_retry(visit, Go::Visit(visit))
+        self.route_step(visit, Go::Visit(visit), Step::Switch)
     }
 
     fn route_with_retry(&self, visit: VisitId, retry: Go) -> Result<()> {
+        self.route_step(visit, retry, Step::Switch)
+    }
+
+    pub(super) fn route_step(&self, visit: VisitId, retry: Go, step: Step) -> Result<()> {
         let retiring = self
             .retiring
             .borrow()
@@ -1169,7 +1179,7 @@ impl Pages {
             let hidden = self.branches.background.borrow_mut().remove(index);
             hidden.page.adopt();
             if hidden.page.current_visit().is_some() {
-                hidden.page.select()?;
+                hidden.page.select_with_step(step)?;
                 self.promote_live(hidden.page);
                 self.receive(PageEvent::Changed);
             } else {
@@ -1190,9 +1200,9 @@ impl Pages {
             }
             if self.read(|b| b.visit(visit))?.opened_at.is_some() && page.contains(visit) {
                 return if page.requires_get(visit) {
-                    self.cold_restore(visit)
+                    self.cold_restore_with_step(visit, step)
                 } else {
-                    page.restore(visit)
+                    page.restore_with_step(visit, step)
                 };
             }
         }
@@ -1217,7 +1227,7 @@ impl Pages {
         if let Some(index) = index {
             let hidden = self.branches.hidden.borrow_mut().remove(index);
             if hidden.page.current_visit() == Some(visit) {
-                hidden.page.select()?;
+                hidden.page.select_with_step(step)?;
                 self.promote_live(hidden.page);
                 self.receive(PageEvent::Changed);
                 let loading = self
@@ -1232,9 +1242,10 @@ impl Pages {
             self.branches.candidate_live.set(Some(hidden.last_shown));
             *self.branches.candidate.borrow_mut() = Some(hidden.page.clone());
             self.receive(PageEvent::Changed);
-            return hidden.page.restore(visit);
+            return hidden.page.restore_with_step(visit, step);
         }
-        self.candidate_page(Some(visit))?.restore_revived(visit)
+        self.candidate_page(Some(visit))?
+            .restore_revived_with_step(visit, step)
     }
 
     fn select_candidate(&self, ticket: LoadTicket) {
@@ -1458,7 +1469,9 @@ impl Pages {
                 Command::Tidy(scope) => self.tidy(scope),
                 Command::Dismiss(head, done) => self.dismiss_with(head, done),
                 Command::DropLater(id, done) => self.drop_later(id, done),
-                Command::MoveBranch { head, to } => self.move_branch(head, to),
+                Command::Session(verb) => self.session(verb),
+                Command::OpenBeside(child) => self.open_beside(child),
+                Command::MovePages { what, to } => self.move_pages(what, to),
                 Command::Reload(document) => self.reload_for(document),
                 #[cfg(feature = "sync")]
                 Command::SyncPump => {
@@ -1854,6 +1867,7 @@ impl Pages {
         if self.busy() || self.cooling.get() || errand::budget_busy() {
             return;
         }
+        let forest = self.read(|b| b.forest(ForestScope::All)).ok();
         let mut candidates: Vec<_> = self
             .branches
             .hidden
@@ -1872,6 +1886,11 @@ impl Pages {
                 last_shown: h.last_shown,
                 never_seen: false,
                 audible: h.page.native.is_playing_audio(),
+                standing: h
+                    .page
+                    .current_visit()
+                    .and_then(|v| forest.as_ref().and_then(|f| f.standing(v)))
+                    .unwrap_or(Standing::Archived),
             })
             .collect();
         candidates.extend(self.branches.background.borrow().iter().map(|h| {
@@ -1880,6 +1899,7 @@ impl Pages {
                 last_shown: h.last_shown,
                 never_seen: true,
                 audible: false,
+                standing: Standing::Waiting,
             }
         }));
         if used <= self.budget.bytes() {
@@ -2612,7 +2632,10 @@ impl Pages {
                     None
                 };
                 if let Some(visit) = target {
-                    self.route(visit)
+                    match go {
+                        Go::Forward => self.route_step(visit, Go::Forward, Step::Advance),
+                        _ => self.route(visit),
+                    }
                 } else {
                     Ok(())
                 }
@@ -3004,8 +3027,12 @@ impl Pages {
                 canceled.extend(done.take());
                 false
             }
-            Command::MoveBranch { head, to } => {
-                !holds(*head)
+            Command::Session(verb) => {
+                !holds(verb.target().page) && !holds(verb.target().tree.root())
+            }
+            Command::OpenBeside(child) => !holds(*child),
+            Command::MovePages { what, to } => {
+                !holds(what.head())
                     && match to {
                         MoveTo::Page(v) => !holds(*v),
                         MoveTo::Tree(t) | MoveTo::OwnTree(TabPlacement::Before(t)) => {
@@ -3346,16 +3373,81 @@ impl Pages {
         Ok(())
     }
 
-    pub(crate) fn set_later(&self, id: VisitId, keep: bool) -> Result<()> {
-        self.browser.borrow_mut().set_later(id, keep)?;
+    pub fn session(&self, verb: SessionVerb) -> Result<()> {
+        if self.busy() {
+            self.commands.borrow_mut().push_back(Command::Session(verb));
+            self.end_hold();
+            return Ok(());
+        }
+        let outcome = self.browser.borrow_mut().session(verb)?;
+        if outcome.changed {
+            if let SessionVerb::Archive(target) = verb {
+                self.drop_background_work(|id| id == target.page);
+                let candidate_matches_archived = self
+                    .branches
+                    .candidate
+                    .borrow()
+                    .as_ref()
+                    .and_then(|p| p.pending_anchor())
+                    == Some(target.page);
+                if candidate_matches_archived {
+                    self.cancel_candidate();
+                }
+                let forest = self.read(|b| b.forest(ForestScope::All))?;
+                if forest
+                    .tree(target.tree)
+                    .is_some_and(|tree| !tree.place.is_tab())
+                {
+                    let contains = |id| forest.tree_of(id) == Some(target.tree);
+                    self.clear_settled_work(contains);
+                    let candidate_target = self
+                        .branches
+                        .candidate
+                        .borrow()
+                        .as_ref()
+                        .and_then(|p| p.pending_anchor());
+                    if candidate_target.is_some_and(&contains) {
+                        self.cancel_candidate();
+                    }
+                    self.release_settled_views(contains);
+                }
+            }
+            self.receive(PageEvent::Changed);
+        }
+        self.land(outcome.landing)
+    }
+
+    pub fn open_beside(&self, child: VisitId) -> Result<()> {
+        if self.busy() {
+            self.commands
+                .borrow_mut()
+                .push_back(Command::OpenBeside(child));
+            self.end_hold();
+            return Ok(());
+        }
         self.receive(PageEvent::Changed);
-        Ok(())
+        self.candidate_page(Some(child))?.restore(child)
+    }
+
+    pub(crate) fn set_later(&self, id: VisitId, keep: bool) -> Result<()> {
+        let forest = self.read(|b| b.forest(ForestScope::All))?;
+        let Some(tree) = forest.tree_of(id) else {
+            return Ok(());
+        };
+        let target = PageInTree { tree, page: id };
+        let verb = if keep {
+            SessionVerb::Pin(target)
+        } else {
+            SessionVerb::Unpin(target)
+        };
+        self.session(verb)
     }
 
     pub(crate) fn toggle_later(&self) -> Result<()> {
-        let snapshot = self.read(Browser::snapshot)?;
-        if let Some(visit) = snapshot.current_visit() {
-            self.set_later(visit.id, visit.later_at.is_none())?;
+        let forest = self.read(|b| b.forest(ForestScope::All))?;
+        if let Some(id) = forest.current() {
+            let keep = forest.standing(id) != Some(Standing::Pinned);
+            self.set_later(id, keep)?;
         }
         Ok(())
     }
@@ -3440,15 +3532,15 @@ impl Pages {
         Ok(forest)
     }
 
-    pub fn move_branch(&self, head: VisitId, to: MoveTo) -> Result<()> {
+    pub fn move_pages(&self, what: MoveSet, to: MoveTo) -> Result<()> {
         if self.busy() {
             self.commands
                 .borrow_mut()
-                .push_back(Command::MoveBranch { head, to });
+                .push_back(Command::MovePages { what, to });
             self.end_hold();
             return Ok(());
         }
-        let outcome = self.browser.borrow_mut().move_branch(head, to)?;
+        let outcome = self.browser.borrow_mut().move_pages(what, to)?;
         match outcome {
             MoveOutcome::Unchanged => {}
             MoveOutcome::TabReordered => self.receive(PageEvent::Changed),

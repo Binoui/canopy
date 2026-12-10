@@ -3,13 +3,14 @@ use std::collections::HashSet;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Transaction, TransactionBehavior};
 
-use super::{forest_on, now_ms, Browser, Landing, TreeId, VisitId};
+use super::{forest_on, now_ms, Browser, Landing, SeatMark, TreeId, VisitId};
 use crate::forest::ForestProjection;
 
 #[derive(Debug)]
 pub struct BranchBatch {
     heads: Vec<VisitId>,
     mark: i64,
+    cleared_seats: Vec<(VisitId, SeatMark)>,
 }
 
 impl BranchBatch {
@@ -21,6 +22,11 @@ impl BranchBatch {
         for head in &mut self.heads {
             if let Some(copy) = copies.get(head) {
                 *head = *copy;
+            }
+        }
+        for (page, _) in &mut self.cleared_seats {
+            if let Some(copy) = copies.get(page) {
+                *page = *copy;
             }
         }
     }
@@ -219,6 +225,19 @@ impl Browser {
                 restored.push(head);
             }
         }
+        if !restored.is_empty() && !batch.cleared_seats.is_empty() {
+            let after = forest_on(&tx)?;
+            for &(page, mark) in &batch.cleared_seats {
+                if !after.is_settled(page) {
+                    tx.execute(
+                        "UPDATE visits SET seat=?2, seat_at=?3
+                         WHERE id=?1 AND seat IS NULL
+                           AND (SELECT mine FROM sync_ledger WHERE entity='p:'||?1 AND field='seat')",
+                        params![page.to_string(), mark.seat.as_str(), mark.since],
+                    )?;
+                }
+            }
+        }
         tx.commit()?;
         Ok(restored)
     }
@@ -280,6 +299,18 @@ fn put_away(
             .map_or(Landing::Unchanged, Landing::Restore)
     });
 
+    let mut cleared_seats = Vec::new();
+    let mut affected_ordered: Vec<VisitId> = affected.iter().copied().collect();
+    affected_ordered.sort_by_key(ToString::to_string);
+    for id in affected_ordered {
+        if let Some(seat) = forest.visit(id).and_then(|v| v.seat) {
+            tx.execute(
+                "UPDATE visits SET seat=NULL, seat_at=NULL WHERE id=?1 AND seat IS NOT NULL",
+                [id.to_string()],
+            )?;
+            cleared_seats.push((id, seat));
+        }
+    }
     for head in &heads {
         tx.execute(
             "UPDATE visits SET branch_settled_at=?2 WHERE id=?1",
@@ -294,7 +325,11 @@ fn put_away(
     Ok(Some(PutAway {
         pages,
         dotted,
-        batch: BranchBatch { heads, mark },
+        batch: BranchBatch {
+            heads,
+            mark,
+            cleared_seats,
+        },
         landing,
         affected,
     }))

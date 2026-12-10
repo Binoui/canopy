@@ -27,8 +27,8 @@ use crate::{
     address::{same_resource, web_url, WebOrigin},
     browser::{
         policy::{back_target, same_open_tree, BackEntry, BackFrom, BackTarget},
-        CaptureKind, CapturePayload, Document, ForestScope, LoadTicket, Navigation,
-        NavigationTarget, SourceContext, Visibility, VisitId,
+        CaptureKind, CapturePayload, Document, ForestScope, LinkPlan, LoadTicket, Navigation,
+        NavigationTarget, Sound, SourceContext, Step, Visibility, VisitId,
     },
     chrome::strip::Previous,
     forest::ForestProjection,
@@ -212,6 +212,8 @@ struct NativeState {
     history_cursor: RefCell<Option<EntryId>>,
     /// The history entry this engine asked WebKit for, which the policy check lets through.
     traversal: RefCell<Option<(LoadTicket, EntryId)>>,
+    /// Session step tagged on a history traversal we initiated (`Go::Parent`), consumed on commit or warm jump.
+    pending_history_step: Cell<Option<(EntryId, Step)>>,
     /// Where to scroll once a visit reloaded from the network finishes loading.
     pending_scroll: Cell<Option<(VisitId, i64)>>,
     /// The address of the main frame's last response that has not become a page, and the
@@ -428,6 +430,7 @@ impl LivePage {
         *state.issue.borrow_mut() = draining.map(Issue::Cancelling).unwrap_or(Issue::Idle);
         state.issued.borrow_mut().take();
         state.traversal.borrow_mut().take();
+        state.pending_history_step.set(None);
         state.same_document_request.borrow_mut().take();
         state.reload_candidate.borrow_mut().take();
         state.pending_scroll.set(None);
@@ -474,13 +477,16 @@ impl LivePage {
         self.state.lifecycle.set(Lifecycle::CapturingScroll);
     }
     pub(super) fn select(&self) -> Result<()> {
+        self.select_with_step(Step::Switch)
+    }
+    pub(super) fn select_with_step(&self, step: Step) -> Result<()> {
         let navigation = self.state.navigation.borrow();
         if let Some(document) = navigation.current.as_ref() {
             self.state
                 .owner()
                 .browser
                 .borrow_mut()
-                .select_document(&navigation, document)?;
+                .select_document(&navigation, document, step)?;
         }
         Ok(())
     }
@@ -565,6 +571,12 @@ impl LivePage {
             Ok(forest) if forest.visit(shown).is_some() => forest,
             _ => return pages.read(|browser| browser.visit(shown)).map(|_| ()),
         };
+        let sound = if pages.playing_visits().contains(&shown) {
+            Sound::Playing
+        } else {
+            Sound::Silent
+        };
+        let step = Step::Back { left: sound };
         match self.back_choice(&forest, shown) {
             Some(Back::Traverse { item, .. }) => {
                 pages.cancel_candidate();
@@ -573,10 +585,11 @@ impl LivePage {
                     .context
                     .blocking
                     .loading(&*self.native, target.as_ref());
+                self.state.pending_history_step.set(Some((item.id, step)));
                 self.native.go_to(item.id);
                 Ok(())
             }
-            Some(Back::Restore(visit)) => pages.route(visit),
+            Some(Back::Restore(visit)) => pages.route_step(visit, crate::pages::Go::Parent, step),
             None => Ok(()),
         }
     }
@@ -676,6 +689,7 @@ impl LivePage {
             next_history_document: Cell::new(0),
             history_cursor: RefCell::new(None),
             traversal: RefCell::new(None),
+            pending_history_step: Cell::new(None),
             pending_scroll: Cell::new(None),
             response_page: RefCell::new(None),
             download_handover: Cell::new(None),
@@ -1463,6 +1477,7 @@ impl LivePage {
             .set(state.foreground_generation.get().wrapping_add(1));
         state.same_document_request.borrow_mut().take();
         state.traversal.borrow_mut().take();
+        state.pending_history_step.set(None);
         state.issued.borrow_mut().take();
         self.native.stop_loading();
         if ticket.is_none() {
@@ -1674,6 +1689,7 @@ impl LivePage {
             .set(state.foreground_generation.get().wrapping_add(1));
         state.same_document_request.borrow_mut().take();
         state.traversal.borrow_mut().take();
+        state.pending_history_step.set(None);
         state.issued.borrow_mut().take();
         state.pending_scroll.set(None);
         state.reload_candidate.borrow_mut().take();
@@ -1684,17 +1700,24 @@ impl LivePage {
     }
 
     pub fn restore(&self, id: VisitId) -> Result<()> {
-        let url = self
-            .state
-            .owner()
-            .browser
-            .borrow_mut()
-            .restore(&mut self.state.navigation.borrow_mut(), id)?;
+        self.restore_with_step(id, Step::Switch)
+    }
+
+    pub(super) fn restore_with_step(&self, id: VisitId, step: Step) -> Result<()> {
+        let url = self.state.owner().browser.borrow_mut().restore_with_step(
+            &mut self.state.navigation.borrow_mut(),
+            id,
+            step,
+        )?;
         self.state.load(url);
         Ok(())
     }
 
     pub(super) fn restore_revived(&self, id: VisitId) -> Result<()> {
+        self.restore_revived_with_step(id, Step::Switch)
+    }
+
+    pub(super) fn restore_revived_with_step(&self, id: VisitId, step: Step) -> Result<()> {
         anyhow::ensure!(
             self.state.lifecycle.get() == Lifecycle::Live,
             "Page no longer live."
@@ -1702,7 +1725,7 @@ impl LivePage {
         let url = self.state.owner().browser.borrow().visit(id)?.url;
         let target = self.state.entry(id, &url);
         let was_current = target.is_some() && target == self.native.history().current_id();
-        self.restore(id)?;
+        self.restore_with_step(id, step)?;
         if !was_current {
             return Ok(());
         }
@@ -2521,11 +2544,13 @@ impl NativeState {
                 return false;
             }
             if let Some(visit) = returning {
-                let result = self
-                    .owner()
-                    .browser
-                    .borrow_mut()
-                    .restore(&mut self.navigation.borrow_mut(), visit);
+                let previous = self.navigation.borrow().current.as_ref().map(|d| d.visit);
+                let step = self.history_step_for(visit, previous);
+                let result = self.owner().browser.borrow_mut().restore_with_step(
+                    &mut self.navigation.borrow_mut(),
+                    visit,
+                    step,
+                );
                 if let Some(ticket) = self.navigation.borrow().pending_ticket() {
                     *self.issue.borrow_mut() = Issue::Issued {
                         ticket,
@@ -2536,11 +2561,12 @@ impl NativeState {
                 self.report(result.map(|_| ()));
             } else {
                 decision.ignore();
+                let sound = self.sound_for_current();
                 let result = self
                     .owner()
                     .browser
                     .borrow_mut()
-                    .back(&mut self.navigation.borrow_mut());
+                    .back(&mut self.navigation.borrow_mut(), sound);
                 match result {
                     Ok(Some(url)) => self.load(url),
                     Ok(None) => {}
@@ -2565,7 +2591,24 @@ impl NativeState {
                     decision.ignore();
                     return;
                 }
-                if let Some(source) = context.filter(|source| source.page_url == ticket.page_url) {
+                let matched = context.filter(|source| source.page_url == ticket.page_url);
+                let source = match matched {
+                    Some(source) => Some(source),
+                    None if state
+                        .owner()
+                        .read(|b| b.visit_is_pinned(ticket.visit))
+                        .unwrap_or(false) =>
+                    {
+                        Some(SourceContext {
+                            page_url: ticket.page_url.clone(),
+                            citation_url: None,
+                            link_text: String::new(),
+                            excerpt: String::new(),
+                        })
+                    }
+                    None => None,
+                };
+                if let Some(source) = source {
                     decision.ignore();
                     let request = state.owner().browser.borrow_mut().follow_link(
                         &mut state.navigation.borrow_mut(),
@@ -2574,7 +2617,12 @@ impl NativeState {
                         source,
                     );
                     match request {
-                        Ok(url) => state.load(url),
+                        Ok(LinkPlan::Navigate(url)) => state.load(url),
+                        Ok(LinkPlan::Beside(child)) => {
+                            if let Err(error) = state.owner().open_beside(child) {
+                                state.emit(PageEvent::Error(error.to_string()));
+                            }
+                        }
                         Err(error) => state.emit(PageEvent::Error(error.to_string())),
                     }
                 } else {
@@ -2680,6 +2728,55 @@ impl NativeState {
             .map(|entry| entry.document)
     }
 
+    fn sound_for_visit(&self, visit: VisitId) -> Sound {
+        if self.owner().playing_visits().contains(&visit) {
+            Sound::Playing
+        } else {
+            Sound::Silent
+        }
+    }
+
+    fn sound_for_current(&self) -> Sound {
+        self.navigation
+            .borrow()
+            .current
+            .as_ref()
+            .map_or(Sound::Silent, |d| self.sound_for_visit(d.visit))
+    }
+
+    fn history_step_for(&self, target: VisitId, previous: Option<VisitId>) -> Step {
+        let cursor = *self.history_cursor.borrow();
+        if let Some((entry, step)) = self.pending_history_step.take() {
+            if Some(entry) == cursor {
+                return step;
+            }
+        }
+        let Some(prev) = previous else {
+            return Step::Switch;
+        };
+        if prev == target {
+            return Step::Reload;
+        }
+        let owner = self.owner();
+        let browser = owner.browser.borrow();
+        if browser
+            .visit(prev)
+            .ok()
+            .is_some_and(|v| v.parent == Some(target))
+        {
+            let sound = self.sound_for_visit(prev);
+            return Step::Back { left: sound };
+        }
+        if browser
+            .visit(target)
+            .ok()
+            .is_some_and(|v| v.parent == Some(prev))
+        {
+            return Step::Advance;
+        }
+        Step::Switch
+    }
+
     fn history_changed(self: &Rc<Self>, added: bool) {
         if self.native.is_loading() && self.navigation.borrow().pending_ticket().is_some() {
             return;
@@ -2695,17 +2792,15 @@ impl NativeState {
         let Some(url) = self.native.uri().and_then(|uri| web_url(&uri).ok()) else {
             return;
         };
+        let mut selection_step = Step::Switch;
         if let Some(visit) = self.current_entry_visit() {
             if !self.native_history_allowed(visit) {
                 return;
             }
-            let different = self
-                .navigation
-                .borrow()
-                .current
-                .as_ref()
-                .is_some_and(|d| d.visit != visit);
+            let previous = self.navigation.borrow().current.as_ref().map(|d| d.visit);
+            let different = previous.is_some_and(|prev| prev != visit);
             if different {
+                selection_step = self.history_step_for(visit, previous);
                 let Ok(stored) = self.owner().browser.borrow().visit(visit) else {
                     return;
                 };
@@ -2725,11 +2820,11 @@ impl NativeState {
         if let Some(document) = self.ticket() {
             self.bind_document();
             if is_selected(&self.pages, self.native.widget()) {
-                let result = self
-                    .owner()
-                    .browser
-                    .borrow_mut()
-                    .select_document(&self.navigation.borrow(), &document);
+                let result = self.owner().browser.borrow_mut().select_document(
+                    &self.navigation.borrow(),
+                    &document,
+                    selection_step,
+                );
                 self.report(result);
                 self.owner().publish_page_scale();
             }

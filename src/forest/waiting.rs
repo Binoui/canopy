@@ -119,6 +119,7 @@ mod tests {
                 dismissed_at: (created_at == -2).then_some(54),
                 branch_settled_at: (created_at == -1).then_some(54),
                 later_at: None,
+                seat: None,
                 id: ids[i],
                 parent: parents[i].map(|p| ids[p]),
                 url: url::Url::parse("https://example.org").unwrap(),

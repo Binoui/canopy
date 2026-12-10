@@ -185,8 +185,8 @@ fn main() -> Result<()> {
     f.select(peach)?;
     assert!(f.ui.pages.live_visits().contains(&c));
     let moved_view = f.ui.pages.selected_page().native.clone();
-    f.ui.pages.move_branch(
-        b,
+    f.ui.pages.move_pages(
+        canopy::browser::MoveSet::Branch(b),
         canopy::browser::MoveTo::OwnTree(canopy::browser::TabPlacement::End),
     )?;
     common::wait("moved tree tab selected", || {
@@ -567,8 +567,8 @@ fn main() -> Result<()> {
         || f.ui.snapshot().is_ok_and(|s| s.current == Some(older)),
     )?;
     f.select(nav_root)?;
-    f.ui.pages.move_branch(
-        settled,
+    f.ui.pages.move_pages(
+        canopy::browser::MoveSet::Branch(settled),
         canopy::browser::MoveTo::OwnTree(canopy::browser::TabPlacement::End),
     )?;
     common::wait("moved settled branch is an open tree", || {

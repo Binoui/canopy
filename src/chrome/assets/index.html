@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="forest-canopy.css">
 <link rel="stylesheet" href="forest-history.css">
 <link rel="stylesheet" href="motion.css">
+<link rel="stylesheet" href="session.css">
 
 </head>
 <body>
@@ -25,10 +26,16 @@
   </div>
   <button id="new-tree" class="icon-button" title="New tree" data-shortcut-title="new-tree" aria-label="New tree"></button>
   <div class="spacer"></div>
-  <button id="page-scale" class="label-button" title="Reset page size" data-shortcut-title="page-size-reset" aria-label="Reset page size" hidden></button>
-  <button id="login-chip" class="label-button" hidden></button>
+  <button id="column-toggle" class="icon-button" aria-controls="session-sidebar" aria-expanded="false" title="Show sidebar" aria-label="Show sidebar" hidden></button>
+  <button id="nav-back" class="icon-button" title="Back" data-shortcut-title="back" aria-label="Back" disabled></button>
+  <button id="nav-forward" class="icon-button" title="Forward" data-shortcut-title="forward" aria-label="Forward" disabled></button>
   <button id="search-pill" title="Search your forest or go to an address" data-shortcut-title="search"><span>Search or go…</span><kbd data-shortcut-chip="search"></kbd></button>
+  <button id="memory-dot" class="icon-button" aria-haspopup="menu" aria-expanded="false" title="Saved text" aria-label="Saved text"></button>
+  <button id="login-chip" class="label-button" hidden></button>
+  <button id="blocking-chip" class="icon-button" aria-pressed="false" title="Block on this site" aria-label="Block on this site" hidden></button>
+  <button id="page-scale" class="label-button" title="Reset page size" data-shortcut-title="page-size-reset" aria-label="Reset page size" hidden></button>
   <button id="bookmark-button" class="icon-button" aria-haspopup="dialog" aria-expanded="false" aria-pressed="false" title="Bookmark this page" data-shortcut-title="bookmark" aria-label="Bookmark this page" hidden></button>
+  <div id="pins"><button id="playing-pin" class="pin" data-pin="playing" aria-label="Nothing playing" hidden></button><button id="mail-pin" class="pin" data-pin="mail" aria-haspopup="dialog" aria-expanded="false" aria-label="Unread mail" hidden></button></div>
   <div id="find-bar" role="search" aria-label="Find in page" hidden>
     <input id="find-input" aria-label="Find in page" placeholder="Find in page" spellcheck="false" autocomplete="off">
     <span id="find-count" aria-live="polite"></span>
@@ -39,12 +46,23 @@
   </div>
   <button id="settings-button" aria-haspopup="menu" aria-expanded="false" class="icon-button" title="Settings" aria-label="Settings"></button>
 </header>
+<div id="load-progress" role="progressbar" aria-label="Loading page" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
 
-<section id="strip" aria-label="Page strip">
-  <div id="load-progress" role="progressbar" aria-label="Loading page" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
+<section id="session-top-row" aria-label="Active pages" hidden></section>
+<aside id="session-sidebar" aria-label="Trees and active pages" hidden>
+  <div class="session-sidebar-head">
+    <button id="session-brand-btn" class="session-brand" type="button" title="Canopy" data-shortcut-title="forest" aria-label="Canopy"><span class="session-brand-dot" aria-hidden="true"></span><span class="session-brand-label">Canopy</span></button>
+    <div class="session-head-actions">
+      <button id="session-new-tree" class="session-icon-btn" type="button" title="New tree" data-shortcut-title="new-tree" aria-label="New tree"></button>
+      <button id="session-rail-toggle" class="session-icon-btn" type="button" title="Collapse to rail" aria-label="Collapse to rail"></button>
+    </div>
+  </div>
+  <div class="session-sidebar-scroll" role="region" aria-label="Open trees"></div>
+</aside>
+
+<section id="strip" aria-label="Page strip" hidden>
   <div id="strip-placeholder" hidden>+ <span>A new tree starts here</span></div>
   <div id="strip-track" role="group" aria-label="Pages"></div>
-  <div id="pins"><button id="playing-pin" class="pin" data-pin="playing" aria-label="Nothing playing" hidden></button><button id="mail-pin" class="pin" data-pin="mail" aria-haspopup="dialog" aria-expanded="false" aria-label="Unread mail" hidden></button></div>
 </section>
 <aside id="tree-column" aria-label="This tree" hidden>
   <div class="column-heading">
@@ -234,6 +252,7 @@
 <script src="column-rows.js"></script>
 <script src="column.js"></script>
 <script src="tab-preview.js"></script>
+<script src="session.js"></script>
 <script src="chrome.js"></script>
 <script src="forest.js"></script>
 <script src="forest-canopy.js"></script>

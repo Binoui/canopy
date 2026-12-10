@@ -23,7 +23,7 @@ def ulid(at):
 
 
 db = sqlite3.connect(DB, timeout=5)
-assert db.execute('PRAGMA user_version').fetchone()[0] == 19, 'seed requires schema 19'
+assert db.execute('PRAGMA user_version').fetchone()[0] == 20, 'seed requires schema 20'
 db.execute('PRAGMA foreign_keys = ON')
 device_id = db.execute('SELECT device_id FROM sync_state WHERE singleton = 1').fetchone()[0]
 shelf_serial = [0]

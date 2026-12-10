@@ -627,7 +627,7 @@ pub(super) fn place_in(tx: &Transaction, tree: TreeId, to: Move, now: i64) -> Re
     }
 }
 
-fn land(tx: &Transaction) -> Result<Landing> {
+pub(super) fn land(tx: &Transaction) -> Result<Landing> {
     // A window already resting in a settled tree, after a landing that failed or has not
     // committed, gets a landing again whichever tree is settled now.
     let stranded: Option<bool> = tx.query_row(
@@ -878,12 +878,72 @@ pub(super) fn migrate_19(tx: &Transaction) -> Result<()> {
          saved_at INTEGER NOT NULL",
     )?;
     super::ledger::seed(tx)?;
-    super::ledger::install_triggers(tx)?;
+    super::ledger::install_triggers_for_version(tx, 19)?;
     anyhow::ensure!(
         !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
         "Foreign key violation during forest upgrade."
     );
     tx.execute_batch("PRAGMA user_version = 19;")?;
+    Ok(())
+}
+
+pub(super) fn migrate_20(tx: &Transaction) -> Result<()> {
+    tx.execute("UPDATE sync_state SET applying = 1 WHERE singleton = 1", [])?;
+    tx.execute_batch(
+        "ALTER TABLE visits ADD COLUMN seat TEXT CHECK (seat IS NULL OR seat IN ('active','pinned'));
+         ALTER TABLE visits ADD COLUMN seat_at INTEGER;",
+    )?;
+    let opaque_seats: Vec<(String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT substr(entity, 3), value FROM sync_ledger
+             WHERE entity >= 'p:' AND entity < 'p;' AND field = 'seat'",
+        )?;
+        let out = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        out
+    };
+    {
+        let mut apply_seat =
+            tx.prepare("UPDATE visits SET seat = ?2, seat_at = ?3 WHERE id = ?1")?;
+        for (visit_id, raw) in opaque_seats {
+            if let (_, super::ledger::Value::Seat(Some(mark))) =
+                super::ledger::Value::decode("seat", &raw)?
+            {
+                apply_seat.execute(params![visit_id, mark.seat.as_str(), mark.since])?;
+            }
+        }
+    }
+    tx.execute_batch(
+        "UPDATE visits
+         SET seat = 'active',
+             seat_at = COALESCE(later_at, opened_at)
+         WHERE opened_at IS NOT NULL
+           AND branch_settled_at IS NULL
+           AND (
+               later_at IS NOT NULL
+               OR id = (SELECT current_id FROM session WHERE singleton = 1)
+               OR id IN (SELECT last_visit_id FROM tree_state WHERE place = 'tab')
+           )
+           AND NOT EXISTS (
+               SELECT 1 FROM sync_ledger l
+               WHERE l.entity = 'p:' || visits.id AND l.field = 'seat'
+           );
+         INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+         SELECT 'p:' || v.id, 'seat', json_array(v.seat, v.seat_at), 0, 0, s.device_id, 0, 0, 1
+         FROM visits v, sync_state s
+         WHERE s.singleton = 1
+           AND v.seat IS NOT NULL
+           AND v.seat_at IS NOT NULL
+         ON CONFLICT(entity, field) DO NOTHING;",
+    )?;
+    super::ledger::reinstall_triggers(tx)?;
+    tx.execute("UPDATE sync_state SET applying = 0 WHERE singleton = 1", [])?;
+    anyhow::ensure!(
+        !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
+        "Foreign key violation during forest upgrade."
+    );
+    tx.execute_batch("PRAGMA user_version = 20;")?;
     Ok(())
 }
 
@@ -1444,10 +1504,26 @@ impl Browser {
     }
 }
 #[cfg(test)]
+pub(super) fn legacy_19(c: &rusqlite::Connection) {
+    let tx = c.unchecked_transaction().unwrap();
+    super::ledger::drop_capture_triggers(&tx).unwrap();
+    tx.execute_batch(
+        "DELETE FROM sync_ledger WHERE field = 'seat';
+         ALTER TABLE visits DROP COLUMN seat;
+         ALTER TABLE visits DROP COLUMN seat_at;",
+    )
+    .unwrap();
+    super::ledger::install_triggers_for_version(&tx, 19).unwrap();
+    tx.execute_batch("PRAGMA user_version = 19;").unwrap();
+    tx.commit().unwrap();
+}
+#[cfg(test)]
 pub(super) fn legacy_18(c: &rusqlite::Connection) {
     super::ledger::drop_for_legacy_18(c).unwrap();
     c.execute_batch(
-        "DROP TRIGGER tree_state_validate_INSERT; DROP TRIGGER tree_state_validate_UPDATE;
+        "ALTER TABLE visits DROP COLUMN seat;
+         ALTER TABLE visits DROP COLUMN seat_at;
+         DROP TRIGGER tree_state_validate_INSERT; DROP TRIGGER tree_state_validate_UPDATE;
          ALTER TABLE tree_state RENAME TO places_19;
          CREATE TABLE tree_state (
              root_id TEXT PRIMARY KEY NOT NULL REFERENCES visits(id),
@@ -1583,7 +1659,7 @@ mod tests {
             b.connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            19
+            20
         );
         assert_eq!(
             b.connection
@@ -1629,7 +1705,7 @@ mod tests {
             b.connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            19
+            20
         );
         assert!(!b
             .connection
@@ -2318,11 +2394,14 @@ mod tests {
         let mut b = browser();
         let t = roots(&mut b, 2);
         let original_life = tree_lives(&b)[&t[1]].clone();
-        b.move_branch(t[1].root(), super::super::MoveTo::Page(t[0].root()))
-            .unwrap();
+        b.move_pages(
+            super::super::MoveSet::Branch(t[1].root()),
+            super::super::MoveTo::Page(t[0].root()),
+        )
+        .unwrap();
         assert!(!tree_lives(&b).contains_key(&t[1]));
-        b.move_branch(
-            t[1].root(),
+        b.move_pages(
+            super::super::MoveSet::Branch(t[1].root()),
             super::super::MoveTo::OwnTree(super::super::TabPlacement::End),
         )
         .unwrap();
@@ -2427,7 +2506,7 @@ mod tests {
                 inst.connection
                     .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                     .unwrap(),
-                19
+                20
             );
             assert_eq!(
                 inst.connection
@@ -2904,5 +2983,230 @@ mod tests {
         let arrivals = b.arrivals(&forest, 0).unwrap();
         assert_eq!(arrivals[0].visit, t[2].root());
         assert_eq!(arrivals.last().unwrap().visit, child_b);
+    }
+
+    #[test]
+    fn migration_20_fresh_and_historical_upgrades_succeed() {
+        let fresh = browser();
+        assert_eq!(
+            fresh
+                .connection
+                .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            20
+        );
+        let root = VisitId(ulid::Ulid::new());
+        assert!(fresh
+            .connection
+            .execute(
+                "INSERT INTO visits(id, url, title, created_at, opened_at, seat, seat_at)
+                 VALUES (?1, 'https://bad.test/', 'Bad', 1, 1, 'bogus', 1)",
+                [root.to_string()],
+            )
+            .is_err());
+        fresh.ledger_check().unwrap();
+
+        for (fixture, version_label) in [
+            (include_str!("../../tests/fixtures/schema-v8.sql"), "v8"),
+            (include_str!("../../tests/fixtures/schema-v14.sql"), "v14"),
+        ] {
+            let c = Connection::open_in_memory().unwrap();
+            c.execute_batch(fixture).unwrap();
+            let tab_root = VisitId(ulid::Ulid::new());
+            let settled_root = VisitId(ulid::Ulid::new());
+            c.execute(
+                "INSERT INTO visits(id, url, title, created_at, opened_at) VALUES (?1, 'https://tab.test/', 'Tab', 100, 110)",
+                [tab_root.to_string()],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO visits(id, url, title, created_at, opened_at) VALUES (?1, 'https://hist.test/', 'Hist', 100, 120)",
+                [settled_root.to_string()],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO tree_state(root_id, last_visit_id, settled_at) VALUES (?1, ?1, NULL), (?2, ?2, 200)",
+                params![tab_root.to_string(), settled_root.to_string()],
+            )
+            .unwrap();
+            let b = Browser::with_connection(c).unwrap();
+            assert_eq!(
+                b.connection
+                    .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                20,
+                "{version_label} must upgrade to schema 20"
+            );
+            assert_eq!(
+                b.visit(tab_root).unwrap().seat,
+                Some(super::super::SeatMark {
+                    seat: super::super::Seat::Active,
+                    since: 110,
+                }),
+                "{version_label} tab rest must be seated Active"
+            );
+            assert_eq!(
+                b.visit(settled_root).unwrap().seat,
+                None,
+                "{version_label} settled tree root must not be seated"
+            );
+            b.ledger_check().unwrap();
+        }
+    }
+
+    #[test]
+    fn migration_20_v19_preserves_opaque_seat_and_backfills_without_clearing_later() {
+        use super::super::{Seat, SeatMark};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v19.sqlite3");
+        let mut b = Browser::open(&path).unwrap();
+        let t = roots(&mut b, 4);
+        let tab_root = t[0].root();
+        let shelf_root = t[1].root();
+        let history_root = t[2].root();
+        let opaque_pinned_root = t[3].root();
+
+        let kept_child = page(&mut b, tab_root);
+        let older_opened = page(&mut b, tab_root);
+        let settled_kept = page(&mut b, tab_root);
+        let opaque_archived = page(&mut b, tab_root);
+        let opaque_unknown = page(&mut b, tab_root);
+        let queued = b
+            .queue_link(
+                tab_root,
+                url::Url::parse("https://queued.test/").unwrap(),
+                super::super::SourceContext {
+                    page_url: url::Url::parse("https://example.org/0").unwrap(),
+                    citation_url: None,
+                    link_text: "Queued".to_owned(),
+                    excerpt: String::new(),
+                },
+            )
+            .unwrap();
+
+        b.place_tree(t[1], Move::Shelf(Slot::End)).unwrap();
+        b.place_tree(t[2], Move::History).unwrap();
+        for id in [kept_child, settled_kept, opaque_archived] {
+            b.connection
+                .execute(
+                    "UPDATE visits SET later_at = 2500 WHERE id = ?1",
+                    [id.to_string()],
+                )
+                .unwrap();
+        }
+        b.put_away_branches(&[settled_kept]).unwrap();
+        show(&b, shelf_root);
+
+        let kept_later = b.visit(kept_child).unwrap().later_at.unwrap();
+        let tab_opened = b.visit(tab_root).unwrap().opened_at.unwrap();
+        let shelf_opened = b.visit(shelf_root).unwrap().opened_at.unwrap();
+
+        legacy_19(&b.connection);
+
+        let peer = DeviceId(ulid::Ulid::new());
+        for (visit, val, ms) in [
+            (opaque_pinned_root, "[\"pinned\",5000]", 5000i64),
+            (opaque_archived, "null", 5100),
+            (opaque_unknown, "[\"snoozed\",5200]", 5200),
+        ] {
+            b.connection
+                .execute(
+                    "INSERT INTO sync_ledger(entity, field, value, stamp_ms, stamp_n, stamp_dev, stamp_cut, out_seq, mine)
+                     VALUES (?1, 'seat', ?2, ?3, 0, ?4, 0, NULL, 0)",
+                    params![format!("p:{visit}"), val, ms, peer.to_string()],
+                )
+                .unwrap();
+        }
+        b.connection
+            .execute(
+                "UPDATE sync_state SET hlc_ms = MAX(hlc_ms, 5200) WHERE singleton = 1",
+                [],
+            )
+            .unwrap();
+        drop(b);
+
+        let upgraded = Browser::open(&path).unwrap();
+        assert_eq!(
+            upgraded
+                .connection
+                .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            20
+        );
+        assert_eq!(
+            upgraded.visit(opaque_pinned_root).unwrap().seat,
+            Some(SeatMark {
+                seat: Seat::Pinned,
+                since: 5000,
+            })
+        );
+        assert_eq!(upgraded.visit(opaque_archived).unwrap().seat, None);
+        assert_eq!(upgraded.visit(opaque_unknown).unwrap().seat, None);
+        assert_eq!(
+            upgraded.visit(kept_child).unwrap().seat,
+            Some(SeatMark {
+                seat: Seat::Active,
+                since: kept_later,
+            })
+        );
+        assert_eq!(
+            upgraded.visit(kept_child).unwrap().later_at,
+            Some(kept_later),
+            "passive v20 upgrade must not clear later_at"
+        );
+        assert_eq!(
+            upgraded.visit(tab_root).unwrap().seat,
+            Some(SeatMark {
+                seat: Seat::Active,
+                since: tab_opened,
+            })
+        );
+        assert_eq!(
+            upgraded.visit(shelf_root).unwrap().seat,
+            Some(SeatMark {
+                seat: Seat::Active,
+                since: shelf_opened,
+            }),
+            "session.current_id must be seated Active even in a shelf tree"
+        );
+        assert_eq!(upgraded.visit(older_opened).unwrap().seat, None);
+        assert_eq!(upgraded.visit(settled_kept).unwrap().seat, None);
+        assert_eq!(upgraded.visit(history_root).unwrap().seat, None);
+        assert_eq!(upgraded.visit(queued).unwrap().seat, None);
+
+        let stamp_of = |visit: VisitId| -> Option<(String, i64, u32)> {
+            upgraded
+                .connection
+                .query_row(
+                    "SELECT value, stamp_ms, stamp_n FROM sync_ledger
+                     WHERE entity = ?1 AND field = 'seat'",
+                    [format!("p:{visit}")],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .unwrap()
+        };
+        assert_eq!(
+            stamp_of(opaque_pinned_root),
+            Some(("[\"pinned\",5000]".to_owned(), 5000, 0))
+        );
+        assert_eq!(
+            stamp_of(opaque_archived),
+            Some(("null".to_owned(), 5100, 0))
+        );
+        assert_eq!(
+            stamp_of(opaque_unknown),
+            Some(("[\"snoozed\",5200]".to_owned(), 5200, 0))
+        );
+        assert_eq!(
+            stamp_of(kept_child),
+            Some((format!("[\"active\",{kept_later}]"), 0, 0))
+        );
+        assert_eq!(stamp_of(older_opened), None);
+        assert_eq!(stamp_of(settled_kept), None);
+        assert_eq!(stamp_of(queued), None);
+
+        upgraded.ledger_check().unwrap();
     }
 }
