@@ -1329,16 +1329,21 @@ impl ChromeHost for Ui {
                 self.schedule_refresh();
                 result
             }
-            ChromeIntent::SetSearchEngine(engine) => {
-                match self.search_engine.borrow_mut().set(engine) {
+            ChromeIntent::SetSearchEngine { engine, revision } => {
+                let save_result = self.search_engine.borrow_mut().set(engine);
+                match save_result {
                     Ok(()) => {
                         let committed = self.search_engine.borrow().get().clone();
                         self.chrome
-                            .search_engine_result(true, Some(&committed), None);
+                            .search_engine_result(true, Some(&committed), None, revision);
                     }
                     Err(error) => {
-                        self.chrome
-                            .search_engine_result(false, None, Some(&error.to_string()));
+                        self.chrome.search_engine_result(
+                            false,
+                            None,
+                            Some(&error.to_string()),
+                            revision,
+                        );
                     }
                 }
                 self.schedule_refresh();

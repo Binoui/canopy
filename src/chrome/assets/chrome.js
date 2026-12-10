@@ -1663,6 +1663,8 @@ function renderPopover() {
   }
 }
 
+let searchEngineRevision = 0;
+
 function renderSearchEnginePopover(popover) {
   const current = S.frame?.searchEngine ?? {
     kind: 'preset',
@@ -1709,22 +1711,31 @@ function renderSearchEnginePopover(popover) {
     button.onclick = () => {
       form.error = null;
       form.dirty = false;
-      form.draftRevision += 1;
+      form.draftRevision = ++searchEngineRevision;
       form.submittedRevision = form.draftRevision;
-      intent('search-engine', { mode: 'preset', preset: button.dataset.searchPreset });
+      intent('search-engine', {
+        mode: 'preset',
+        preset: button.dataset.searchPreset,
+        revision: form.submittedRevision,
+      });
     };
   }
   const input = $('search-engine-custom-input');
   const submitCustom = () => {
     form.template = input.value;
     form.dirty = true;
+    form.draftRevision = ++searchEngineRevision;
     form.submittedRevision = form.draftRevision;
-    intent('search-engine', { mode: 'custom', template: input.value });
+    intent('search-engine', {
+      mode: 'custom',
+      template: input.value,
+      revision: form.submittedRevision,
+    });
   };
   input.oninput = () => {
     form.template = input.value;
     form.dirty = true;
-    form.draftRevision += 1;
+    form.draftRevision = ++searchEngineRevision;
     if (form.error) {
       form.error = null;
       $('search-engine-error')?.remove();
@@ -3935,29 +3946,31 @@ window.canopy = {
     }
   },
   searchEngineResult(result) {
-    const form = S.searchEngineForm ??= {
-      template: '',
-      error: null,
-      dirty: false,
-      draftRevision: 0,
-      submittedRevision: null,
-    };
+    const revision = typeof result?.revision === 'number' ? result.revision : 0;
+    const form = S.searchEngineForm;
+    if (form?.submittedRevision != null && revision !== form.submittedRevision) {
+      return;
+    }
     const editedSinceSubmit =
-      form.submittedRevision !== null && form.draftRevision !== form.submittedRevision;
+      form != null
+      && form.submittedRevision != null
+      && form.draftRevision !== revision;
     if (result?.ok) {
       if (result.engine && S.frame) {
         S.frame.searchEngine = result.engine;
       }
-      if (!editedSinceSubmit) {
+      if (form && !editedSinceSubmit) {
         form.error = null;
         form.dirty = false;
         if (result.engine?.kind === 'custom') {
           form.template = result.engine.template;
         }
-        form.submittedRevision = null;
       }
-    } else if (!editedSinceSubmit) {
-      form.error = result?.error || 'Could not save search engine.';
+      if (form) form.submittedRevision = null;
+    } else if (form) {
+      if (!editedSinceSubmit) {
+        form.error = result?.error || 'Could not save search engine.';
+      }
       form.submittedRevision = null;
     }
     if (S.popover?.kind === 'search-engine') {

@@ -219,7 +219,10 @@ pub enum ChromeIntent {
     },
     Decline(crate::suggest::SuggestionKey),
     SetTheme(ThemeMode),
-    SetSearchEngine(crate::address::SearchEngine),
+    SetSearchEngine {
+        engine: crate::address::SearchEngine,
+        revision: u64,
+    },
     SetCanopyLayout(CanopyLayout),
     ShowTreesHelp(bool),
     Shortcuts(crate::shortcuts::EditorIntent),
@@ -1165,6 +1168,7 @@ impl HtmlChrome {
         ok: bool,
         engine: Option<&crate::address::SearchEngine>,
         error: Option<&str>,
+        revision: u64,
     ) {
         self.inner.call(
             "searchEngineResult",
@@ -1172,6 +1176,7 @@ impl HtmlChrome {
                 "ok": ok,
                 "engine": engine.map(view::search_engine_value),
                 "error": error,
+                "revision": revision,
             })],
         );
     }
@@ -1935,11 +1940,18 @@ impl Inner {
 
     fn search_engine_intent(&self, message: &Value) -> Option<ChromeIntent> {
         match parse_search_engine_intent(message) {
-            SearchEngineIntentParse::Intent(engine) => Some(ChromeIntent::SetSearchEngine(engine)),
-            SearchEngineIntentParse::Error(error) => {
+            SearchEngineIntentParse::Intent { engine, revision } => {
+                Some(ChromeIntent::SetSearchEngine { engine, revision })
+            }
+            SearchEngineIntentParse::Error { error, revision } => {
                 self.call(
                     "searchEngineResult",
-                    &[json!({ "ok": false, "engine": null, "error": error })],
+                    &[json!({
+                        "ok": false,
+                        "engine": null,
+                        "error": error,
+                        "revision": revision,
+                    })],
                 );
                 None
             }
@@ -2701,27 +2713,37 @@ fn sync_status_value(status: &crate::sync::Status) -> Value {
 }
 
 enum SearchEngineIntentParse {
-    Intent(crate::address::SearchEngine),
-    Error(String),
+    Intent {
+        engine: crate::address::SearchEngine,
+        revision: u64,
+    },
+    Error {
+        error: String,
+        revision: u64,
+    },
     Ignore,
 }
 
 fn parse_search_engine_intent(message: &Value) -> SearchEngineIntentParse {
+    let revision = message["revision"].as_u64().unwrap_or(0);
     match message["mode"].as_str() {
         Some("preset") => message["preset"]
             .as_str()
             .and_then(crate::address::SearchPreset::parse)
             .map(crate::address::SearchEngine::Preset)
-            .map_or(
-                SearchEngineIntentParse::Ignore,
-                SearchEngineIntentParse::Intent,
-            ),
+            .map_or(SearchEngineIntentParse::Ignore, |engine| {
+                SearchEngineIntentParse::Intent { engine, revision }
+            }),
         Some("custom") => match message["template"].as_str() {
             Some(raw) => match crate::address::CustomSearchTemplate::parse(raw) {
-                Ok(custom) => {
-                    SearchEngineIntentParse::Intent(crate::address::SearchEngine::Custom(custom))
-                }
-                Err(error) => SearchEngineIntentParse::Error(error.to_string()),
+                Ok(custom) => SearchEngineIntentParse::Intent {
+                    engine: crate::address::SearchEngine::Custom(custom),
+                    revision,
+                },
+                Err(error) => SearchEngineIntentParse::Error {
+                    error: error.to_string(),
+                    revision,
+                },
             },
             None => SearchEngineIntentParse::Ignore,
         },
@@ -2977,32 +2999,47 @@ mod forest_asset_tests {
 
     #[test]
     fn search_engine_intent_validates_presets_and_custom_templates() {
-        let SearchEngineIntentParse::Intent(engine) = parse_search_engine_intent(&json!({
-            "mode": "preset",
-            "preset": "kagi",
-        })) else {
+        let SearchEngineIntentParse::Intent { engine, revision } =
+            parse_search_engine_intent(&json!({
+                "mode": "preset",
+                "preset": "kagi",
+                "revision": 4,
+            }))
+        else {
             panic!("expected preset intent");
         };
         assert_eq!(
             engine,
             crate::address::SearchEngine::Preset(crate::address::SearchPreset::Kagi)
         );
+        assert_eq!(revision, 4);
 
-        let SearchEngineIntentParse::Intent(custom) = parse_search_engine_intent(&json!({
+        let SearchEngineIntentParse::Intent {
+            engine: custom,
+            revision: default_revision,
+        } = parse_search_engine_intent(&json!({
             "mode": "custom",
             "template": "https://search.example.org/?q=%s",
-        })) else {
+        }))
+        else {
             panic!("expected custom intent");
         };
         assert_eq!(custom.label(), "search.example.org");
+        assert_eq!(default_revision, 0);
 
-        let SearchEngineIntentParse::Error(err) = parse_search_engine_intent(&json!({
+        let SearchEngineIntentParse::Error {
+            error: err,
+            revision: err_revision,
+        } = parse_search_engine_intent(&json!({
             "mode": "custom",
             "template": "http://insecure.example/?q=%s",
-        })) else {
+            "revision": 7,
+        }))
+        else {
             panic!("expected validation error");
         };
         assert!(err.contains("https://"));
+        assert_eq!(err_revision, 7);
 
         assert!(matches!(
             parse_search_engine_intent(&json!({ "mode": "preset", "preset": "unknown" })),
