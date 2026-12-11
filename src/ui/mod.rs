@@ -6,6 +6,7 @@ mod clipboard;
 mod column;
 mod logins;
 mod mail_popup;
+pub mod mail_settings;
 mod window_state;
 
 use std::{
@@ -51,6 +52,7 @@ pub struct Ui {
     agent_writes: agent::Switch,
     search_engine: RefCell<crate::address::SearchEngineStore>,
     mail_popup: mail_popup::Setting,
+    mail_settings: mail_settings::Setting,
     column: RefCell<WindowColumn>,
     window_state: RefCell<window_state::WindowStateTracker>,
     window_save_timer: Cell<Option<glib::SourceId>>,
@@ -175,19 +177,34 @@ impl Ui {
             .monitor_directory(gio::FileMonitorFlags::NONE, None::<&gio::Cancellable>)?;
         let (login_sources, logins_problem) = LoginSources::from_vault(data_dir, vault);
         let login_sources = Rc::new(login_sources);
+        let mail_settings = mail_settings::Setting::load(data_dir);
+        let initial_mail_settings = mail_settings.get();
         let ui = Rc::new_cyclic(|me: &Weak<Ui>| {
             let host: Weak<dyn ChromeHost> = me.clone();
             chrome.attach(host);
             let bar: Weak<dyn LoginBar> = me.clone();
             let login_driver = LoginDriver::new(login_sources.clone(), bar);
-            let mail = crate::mail::MailWatch::start(pages.clone(), mail_origin, {
-                let me = me.clone();
-                move |signed_out| {
-                    if let Some(ui) = me.upgrade() {
-                        ui.mail_checked(&signed_out);
+            let mail = crate::mail::MailWatch::start(
+                pages.clone(),
+                mail_origin,
+                initial_mail_settings,
+                {
+                    let me = me.clone();
+                    move |signed_out| {
+                        if let Some(ui) = me.upgrade() {
+                            ui.mail_checked(&signed_out);
+                        }
                     }
-                }
-            });
+                },
+                {
+                    let me = me.clone();
+                    move || {
+                        if let Some(ui) = me.upgrade() {
+                            ui.mail_gmail_seen();
+                        }
+                    }
+                },
+            );
             let desktop = appearance::Desktop::watch({
                 let me = me.clone();
                 move || {
@@ -204,6 +221,7 @@ impl Ui {
                 agent_writes: agent::Switch::load(data_dir),
                 search_engine: RefCell::new(crate::address::SearchEngineStore::load(data_dir)),
                 mail_popup: mail_popup::Setting::load(data_dir),
+                mail_settings,
                 window,
                 pages,
                 chrome,
@@ -706,6 +724,7 @@ impl Ui {
                 chrome_mode: self.chrome_mode.get(),
                 mail: self.mail.mail(),
                 mail_view: MailView::new(mail_popup.look.new_after(), mail_popup.grouping),
+                mail_settings: self.mail_settings.get(),
                 loaded: self.pages.loaded_visits(),
                 live: self.pages.hidden_visits(),
                 playing: self.pages.playing_visits(),
@@ -755,6 +774,13 @@ impl Ui {
                 "Signed out of Gmail as {}.",
                 signed_out.join(", ")
             )));
+        }
+        self.schedule_refresh();
+    }
+
+    fn mail_gmail_seen(&self) {
+        if let Err(error) = self.mail_settings.mark_gmail_seen() {
+            self.report_error(&error.to_string());
         }
         self.schedule_refresh();
     }
@@ -1208,6 +1234,19 @@ impl ChromeHost for Ui {
                 self.schedule_refresh();
                 return;
             }
+            ChromeIntent::SetMailGmail(mode) => {
+                match self.mail_settings.set_gmail(mode) {
+                    Ok(settings) => {
+                        self.mail
+                            .set_gmail_mode(settings.gmail, settings.gmail_seen);
+                    }
+                    Err(error) => {
+                        self.report_error(&error.to_string());
+                    }
+                }
+                self.schedule_refresh();
+                return;
+            }
             _ => {}
         }
         if let ChromeIntent::AnswerFormReturn { question, proceed } = intent {
@@ -1280,7 +1319,8 @@ impl ChromeHost for Ui {
             | ChromeIntent::RevokeOriginPermissions(_)
             | ChromeIntent::Mail(_)
             | ChromeIntent::MailOpened
-            | ChromeIntent::SetMailGrouping(_) => unreachable!(),
+            | ChromeIntent::SetMailGrouping(_)
+            | ChromeIntent::SetMailGmail(_) => unreachable!(),
             ChromeIntent::CancelContinuation => Ok(()),
             ChromeIntent::OpenPath { first, second } => self.pages.open_path(first, second),
             ChromeIntent::Bookmark {

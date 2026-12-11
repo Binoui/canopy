@@ -259,6 +259,7 @@ pub(crate) fn frame(
             "folders": bookmark_folders,
         },
         "mail": mail_value(&frame.mail, &frame.mail_view),
+        "mailSettings": mail_settings_value(frame.mail_settings),
         "treesHelp": frame.trees_help,
         "theme": match frame.theme {
             ThemeMode::System => "system",
@@ -267,6 +268,14 @@ pub(crate) fn frame(
         },
         "searchEngine": search_engine_value(&frame.search_engine),
         "start": start,
+    })
+}
+
+fn mail_settings_value(settings: crate::ui::mail_settings::MailSettings) -> Value {
+    json!({
+        "gmail": settings.gmail.name(),
+        "gmailSeen": settings.gmail_seen,
+        "summary": settings.summary(),
     })
 }
 
@@ -925,6 +934,7 @@ mod tests {
             shown: Default::default(),
             mail: Default::default(),
             mail_view: Default::default(),
+            mail_settings: Default::default(),
             loaded: Default::default(),
             live: Default::default(),
             playing: Default::default(),
@@ -1162,6 +1172,7 @@ mod tests {
             shown: Default::default(),
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
+            mail_settings: Default::default(),
             forest: ForestProjection::from_snapshot(
                 browser.snapshot().unwrap(),
                 browser.tree_states().unwrap(),
@@ -1228,6 +1239,7 @@ mod tests {
             shown: Default::default(),
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
+            mail_settings: Default::default(),
             forest,
             loaded: HashSet::new(),
             live: HashSet::new(),
@@ -1491,6 +1503,7 @@ mod tests {
             shown: Default::default(),
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
+            mail_settings: Default::default(),
             loaded: HashSet::new(),
             live: HashSet::new(),
             playing: Default::default(),
@@ -1536,6 +1549,7 @@ mod tests {
             shown: Default::default(),
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
+            mail_settings: Default::default(),
             loaded: HashSet::new(),
             live: HashSet::new(),
             playing: Default::default(),
@@ -1628,6 +1642,7 @@ mod tests {
             shown: Default::default(),
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
+            mail_settings: Default::default(),
             loaded: HashSet::new(),
             live: HashSet::new(),
             playing: Default::default(),
@@ -1743,6 +1758,7 @@ mod tests {
             shown: Default::default(),
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
+            mail_settings: Default::default(),
             forest,
             loaded: ids.iter().copied().collect(),
             live: HashSet::new(),
@@ -2601,5 +2617,31 @@ mod mail_tests {
             .starts_with("No unread mail"));
         assert_eq!(frame["accounts"][0]["count"], "No unread mail");
         assert!(frame["accounts"][0]["more"].is_null());
+    }
+
+    #[test]
+    fn mail_settings_value_serializes_mode_seen_and_summary() {
+        use crate::ui::mail_settings::{GmailMode, MailSettings};
+        assert_eq!(
+            mail_settings_value(MailSettings {
+                gmail: GmailMode::Auto,
+                gmail_seen: false,
+            }),
+            json!({ "gmail": "auto", "gmailSeen": false, "summary": "Auto" })
+        );
+        assert_eq!(
+            mail_settings_value(MailSettings {
+                gmail: GmailMode::On,
+                gmail_seen: true,
+            }),
+            json!({ "gmail": "on", "gmailSeen": true, "summary": "Gmail" })
+        );
+        assert_eq!(
+            mail_settings_value(MailSettings {
+                gmail: GmailMode::Off,
+                gmail_seen: true,
+            }),
+            json!({ "gmail": "off", "gmailSeen": true, "summary": "Off" })
+        );
     }
 }

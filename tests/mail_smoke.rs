@@ -321,6 +321,10 @@ fn fetch(ui: &Ui, url: &Url) -> Result<Fetched> {
 fn main() -> Result<()> {
     let _runtime = private_runtime()?;
     let directory = tempfile::tempdir()?;
+    std::fs::write(
+        directory.path().join("mail-settings"),
+        br#"{"version":1,"gmail":"on","gmailSeen":false}"#,
+    )?;
     start(directory.path())?;
     let fixture = Fixture::serve()?;
     std::env::set_var("CANOPY_GMAIL_ORIGIN", &fixture.origin);
@@ -451,6 +455,7 @@ fn main() -> Result<()> {
     reopened.window.close();
     println!("PASS mail sender grouping persists when the same profile is reopened.");
     sender_logos()?;
+    mail_settings_scenario()?;
     println!("PASS mail first failure: a profile with no successfully read account keeps the button hidden.");
     println!("PASS mail fetch: HttpOnly cookies and page User-Agent match, redirects remain unfollowed, cancellation answers once.");
     Ok(())
@@ -1071,6 +1076,169 @@ fn sender_logos() -> Result<()> {
         assert_eq!(headers.get("user-agent"), Some(page_agent));
     }
     println!("PASS mail logos: trimmed sites load on demand, misses and round tiles show letters, and a second open and restart reuse the cache without sending cookies or a referrer.");
+    Ok(())
+}
+
+fn mail_settings_scenario() -> Result<()> {
+    let fixture = Fixture::serve()?;
+    std::env::set_var("CANOPY_GMAIL_ORIGIN", &fixture.origin);
+
+    let fresh = tempfile::tempdir()?;
+    let ui = Ui::new(fresh.path())?;
+    ui.mail.set_gap(Duration::ZERO);
+    ui.window.show_all();
+    ready(&ui)?;
+    pump(3500);
+    assert_eq!(
+        fixture.feed_hits(),
+        0,
+        "fresh profile in Auto sends zero startup requests"
+    );
+    assert!(!visible(&ui, "#mail-pin"));
+    assert_eq!(
+        chrome(&ui, "canopy.state().mailSettings")?,
+        serde_json::json!({ "gmail": "auto", "gmailSeen": false, "summary": "Auto" })
+    );
+
+    ui.open(&[fixture.url("/signin")])?;
+    wait(
+        "first Gmail visit activates Auto and shows mail pin",
+        || visible(&ui, "#mail-pin"),
+    )?;
+    assert_eq!(
+        chrome(&ui, "canopy.state().mailSettings")?,
+        serde_json::json!({ "gmail": "auto", "gmailSeen": true, "summary": "Auto" })
+    );
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fresh.path().join("mail-settings"))?)?;
+    assert_eq!(
+        stored,
+        serde_json::json!({ "version": 1, "gmail": "auto", "gmailSeen": true })
+    );
+    ui.window.close();
+    drop(ui);
+
+    fixture.seen.lock().unwrap().requests.clear();
+    let restarted = Ui::new(fresh.path())?;
+    restarted.mail.set_gap(Duration::ZERO);
+    restarted.window.show_all();
+    ready(&restarted)?;
+    wait("persisted gmailSeen polls on restart", || {
+        fixture.feed_hits() > 0 && restarted.mail.mail().read_at > 0
+    })?;
+    restarted.open(&[fixture.url("/signin")])?;
+    wait("restarted profile signs in and shows mail pin", || {
+        visible(&restarted, "#mail-pin")
+    })?;
+
+    click_chrome(&restarted, "#settings-button")?;
+    wait("settings popover shows Mail row", || {
+        visible(&restarted, "#menu-mail")
+    })?;
+    assert_eq!(text(&restarted, "#menu-mail .menu-detail"), "Auto");
+    click_chrome(&restarted, "#menu-mail")?;
+    wait("mail settings sub-popover opens", || {
+        chrome(&restarted, "canopy.state().popover").unwrap() == "mail-settings"
+    })?;
+    assert!(visible(&restarted, "#mail-gmail-auto[aria-pressed=true]"));
+
+    click_chrome(&restarted, "#mail-gmail-off")?;
+    wait("Off hides mail pin immediately", || {
+        !visible(&restarted, "#mail-pin")
+            && restarted.mail.mail().accounts.is_empty()
+            && chrome(&restarted, "canopy.state().mailSettings.gmail").unwrap() == "off"
+    })?;
+    let hits_off = fixture.feed_hits();
+    key("Escape")?;
+    wait("Escape returns to Settings with focus on Mail row", || {
+        chrome(&restarted, "canopy.state().popover").unwrap() == "settings"
+            && chrome(&restarted, "document.activeElement.id").unwrap() == "menu-mail"
+    })?;
+    assert_eq!(text(&restarted, "#menu-mail .menu-detail"), "Off");
+    key("Escape")?;
+    wait("second Escape closes Settings", || {
+        chrome(&restarted, "canopy.state().popover")
+            .unwrap()
+            .is_null()
+    })?;
+
+    restarted.open(&[fixture.url("/mail/u/0/")])?;
+    wait("Gmail page loads while Off", || {
+        restarted
+            .snapshot()
+            .ok()
+            .is_some_and(|s| s.visits.iter().any(|v| v.url.path() == "/mail/u/0/"))
+    })?;
+    pump(2500);
+    assert_eq!(
+        fixture.feed_hits(),
+        hits_off,
+        "Off blocks notice_page feed fetches"
+    );
+    assert!(!visible(&restarted, "#mail-pin"));
+
+    click_chrome(&restarted, "#settings-button")?;
+    wait("settings reopens", || visible(&restarted, "#menu-mail"))?;
+    chrome(
+        &restarted,
+        "document.querySelector('#menu-mail').focus(), true",
+    )?;
+    key("Return")?;
+    wait("Enter opens Mail settings", || {
+        chrome(&restarted, "canopy.state().popover").unwrap() == "mail-settings"
+    })?;
+    key("Down")?;
+    assert_eq!(
+        chrome(
+            &restarted,
+            "document.querySelector('#popover').contains(document.activeElement)"
+        )?,
+        true
+    );
+    key("Up")?;
+    assert_eq!(
+        chrome(
+            &restarted,
+            "document.querySelector('#popover').contains(document.activeElement)"
+        )?,
+        true
+    );
+    click_chrome(&restarted, "#mail-gmail-on")?;
+    wait("Always check Gmail resumes polling live", || {
+        fixture.feed_hits() > hits_off && visible(&restarted, "#mail-pin")
+    })?;
+    assert_eq!(
+        chrome(&restarted, "canopy.state().mailSettings")?,
+        serde_json::json!({ "gmail": "on", "gmailSeen": true, "summary": "Gmail" })
+    );
+    key("Escape")?;
+    wait("Escape after On returns focus to #menu-mail", || {
+        chrome(&restarted, "canopy.state().popover").unwrap() == "settings"
+            && chrome(&restarted, "document.activeElement.id").unwrap() == "menu-mail"
+    })?;
+    assert_eq!(text(&restarted, "#menu-mail .menu-detail"), "Gmail");
+    restarted.window.close();
+    drop(restarted);
+
+    let legacy = tempfile::tempdir()?;
+    std::fs::write(
+        legacy.path().join("mail-popup"),
+        br#"{"version":1,"openedAt":160000,"newAfter":100000}"#,
+    )?;
+    fixture.seen.lock().unwrap().requests.clear();
+    let legacy_ui = Ui::new(legacy.path())?;
+    legacy_ui.mail.set_gap(Duration::ZERO);
+    legacy_ui.window.show_all();
+    ready(&legacy_ui)?;
+    wait("legacy mail-popup migrates with startup polling", || {
+        fixture.feed_hits() > 0
+    })?;
+    assert_eq!(
+        chrome(&legacy_ui, "canopy.state().mailSettings")?,
+        serde_json::json!({ "gmail": "auto", "gmailSeen": true, "summary": "Auto" })
+    );
+    legacy_ui.window.close();
+    println!("PASS mail settings: fresh Auto stays quiet, first visit persists, legacy migrates, Off/On toggle live, and keyboard nav returns focus.");
     Ok(())
 }
 

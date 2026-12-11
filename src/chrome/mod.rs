@@ -82,6 +82,7 @@ pub struct ChromeFrame {
     pub shown: crate::browser::Showings,
     pub mail: crate::mail::Mail,
     pub mail_view: MailView,
+    pub mail_settings: crate::ui::mail_settings::MailSettings,
     pub bookmarks: Vec<crate::browser::Bookmark>,
     pub forest: ForestProjection,
     /// Waiting pages that already have a live view. Nothing fills it yet: background
@@ -155,6 +156,7 @@ pub enum ChromeIntent {
     Mail(crate::mail::MailAsk),
     MailOpened,
     SetMailGrouping(Grouping),
+    SetMailGmail(crate::ui::mail_settings::GmailMode),
     PageScale(crate::pages::PageScaleAction),
     AnswerFormReturn {
         question: u64,
@@ -2010,6 +2012,7 @@ impl Inner {
             "mail-grouping" => {
                 ChromeIntent::SetMailGrouping(Grouping::parse(message["grouping"].as_str()?)?)
             }
+            "mail-gmail-mode" => parse_mail_gmail_mode_intent(message)?,
             "check-mail" => ChromeIntent::Mail(crate::mail::MailAsk::Check),
             "mark-mail-read" => ChromeIntent::Mail(crate::mail::MailAsk::MarkRead {
                 address: message["account"].as_str()?.to_owned(),
@@ -2507,6 +2510,12 @@ fn parse_session_chrome_intent(kind: &str, message: &Value) -> Option<ChromeInte
         }
         _ => return None,
     })
+}
+
+fn parse_mail_gmail_mode_intent(message: &Value) -> Option<ChromeIntent> {
+    Some(ChromeIntent::SetMailGmail(
+        crate::ui::mail_settings::GmailMode::parse(message["mode"].as_str()?)?,
+    ))
 }
 
 fn parse_clear_site_data_intent(message: &Value) -> Option<ChromeIntent> {
@@ -3633,5 +3642,27 @@ mod forest_asset_tests {
             })),
             None
         );
+    }
+
+    #[test]
+    fn parse_mail_gmail_mode_intent_accepts_known_modes_and_rejects_others() {
+        use crate::ui::mail_settings::GmailMode;
+        assert_eq!(
+            parse_mail_gmail_mode_intent(&json!({ "mode": "auto" })),
+            Some(ChromeIntent::SetMailGmail(GmailMode::Auto))
+        );
+        assert_eq!(
+            parse_mail_gmail_mode_intent(&json!({ "mode": "on" })),
+            Some(ChromeIntent::SetMailGmail(GmailMode::On))
+        );
+        assert_eq!(
+            parse_mail_gmail_mode_intent(&json!({ "mode": "off" })),
+            Some(ChromeIntent::SetMailGmail(GmailMode::Off))
+        );
+        assert_eq!(
+            parse_mail_gmail_mode_intent(&json!({ "mode": "imap" })),
+            None
+        );
+        assert_eq!(parse_mail_gmail_mode_intent(&json!({})), None);
     }
 }
