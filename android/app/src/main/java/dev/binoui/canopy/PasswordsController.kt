@@ -30,10 +30,17 @@ internal data class PasswordsUiState(
     val entries: List<VaultLoginEntry> = emptyList(),
     val neverSaves: List<String> = emptyList(),
     val query: String = "",
+    val autofillEnabled: Boolean = true,
     val loading: Boolean = true,
     val unavailable: String? = null,
     val error: String? = null,
 )
+
+internal interface LoginBridgeHandle {
+    fun onNewDocument()
+    fun fill(origin: String, username: String, password: String): Boolean
+    fun detach()
+}
 
 internal data class HandedOffSaveOffer(
     val surfaceId: Long,
@@ -42,6 +49,8 @@ internal data class HandedOffSaveOffer(
 
 internal interface VaultBackend {
     val mobileVault: MobileVault? get() = null
+    fun autofillEnabled(): Boolean
+    fun setAutofillEnabled(enabled: Boolean)
     fun loginFieldsScript(): String
     fun entries(query: String): List<VaultLoginEntry>
     fun revealPassword(id: Long): String
@@ -79,6 +88,8 @@ internal interface VaultBackend {
 
 private class MobileVaultBackend(private val vault: MobileVault) : VaultBackend {
     override val mobileVault: MobileVault get() = vault
+    override fun autofillEnabled(): Boolean = vault.autofillEnabled()
+    override fun setAutofillEnabled(enabled: Boolean) = vault.setAutofillEnabled(enabled)
     override fun loginFieldsScript(): String = vault.loginFieldsScript()
     override fun entries(query: String): List<VaultLoginEntry> = vault.entries(query)
     override fun revealPassword(id: Long): String = vault.revealPassword(id)
@@ -136,13 +147,29 @@ internal class PasswordsController internal constructor(
     clipboardPlatform: SecretClipboardPlatform,
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val deliverFillOverride: ((Long, FillPayload) -> Boolean)? = null,
+    private val attachBridgeOverride: (
+        (
+            Long,
+            () -> String?,
+            (LoginBridgeEvent.Fields) -> Unit,
+            (LoginBridgeEvent.Sent) -> Unit,
+        ) -> LoginBridgeHandle
+    )? = null,
     private val attachVault: ((VaultBackend) -> Unit)? = null,
 ) : LoginSurfaceRegistry {
+    private data class OpenedVault(
+        val backend: VaultBackend,
+        val script: String,
+        val entries: List<VaultLoginEntry>,
+        val neverSaves: List<String>,
+        val autofillEnabled: Boolean,
+    )
+
     private data class SurfaceRegistration(
         val surfaceId: Long,
-        val webView: WebView,
+        val webView: WebView?,
         val committedUrl: () -> String?,
-        var handle: WebViewLoginBridge.Handle? = null,
+        var handle: LoginBridgeHandle? = null,
     )
 
     private val surfaceIds = AtomicLong(0L)
@@ -157,6 +184,7 @@ internal class PasswordsController internal constructor(
     private var sweepJob: Job? = null
     private var foreground = false
     private var searchGeneration = 0L
+    private var autofillGeneration = 0L
     private val secretClipboard = SecretClipboard(
         platform = clipboardPlatform,
         isForeground = { foreground },
@@ -195,7 +223,8 @@ internal class PasswordsController internal constructor(
                     val script = backend.loginFieldsScript()
                     val entries = backend.entries("")
                     val neverSaves = backend.neverSaves()
-                    Triple(backend, script, entries to neverSaves)
+                    val autofillEnabled = backend.autofillEnabled()
+                    OpenedVault(backend, script, entries, neverSaves, autofillEnabled)
                 }
             } catch (error: Exception) {
                 currentState.value = PasswordsUiState(
@@ -206,25 +235,27 @@ internal class PasswordsController internal constructor(
                 return@launch
             }
 
-            val (backend, script, initial) = opened
-            bridge = WebViewLoginBridge(script)
-            ready.complete(backend)
+            bridge = WebViewLoginBridge(opened.script)
+            ready.complete(opened.backend)
             currentState.update {
                 it.copy(
-                    entries = initial.first,
-                    neverSaves = initial.second,
+                    entries = opened.entries,
+                    neverSaves = opened.neverSaves,
+                    autofillEnabled = opened.autofillEnabled,
                     loading = false,
                     unavailable = null,
                     error = null,
                 )
             }
-            registrations.values.forEach { registration ->
-                if (registration.handle == null) {
-                    attachRegistration(registration)
+            if (opened.autofillEnabled) {
+                registrations.values.forEach { registration ->
+                    if (registration.handle == null) {
+                        attachRegistration(registration)
+                    }
                 }
             }
             attachVault?.let { hook ->
-                withContext(worker) { hook(backend) }
+                withContext(worker) { hook(opened.backend) }
             }
         }
     }
@@ -241,12 +272,24 @@ internal class PasswordsController internal constructor(
 
     @MainThread
     override fun registerSurface(surfaceId: Long, webView: WebView, committedUrl: () -> String?) {
+        registerSurfaceInternal(surfaceId, webView, committedUrl)
+    }
+
+    internal fun registerSurfaceForTest(surfaceId: Long, committedUrl: () -> String?) {
+        registerSurfaceInternal(surfaceId, null, committedUrl)
+    }
+
+    private fun registerSurfaceInternal(
+        surfaceId: Long,
+        webView: WebView?,
+        committedUrl: () -> String?,
+    ) {
         val existing = registrations.remove(surfaceId)
-        existing?.handle?.detach(existing.webView)
+        existing?.handle?.detach()
         val registration = SurfaceRegistration(surfaceId, webView, committedUrl)
         registrations[surfaceId] = registration
         activeSurfaces.add(surfaceId)
-        if (bridge != null) {
+        if (bridge != null && currentState.value.autofillEnabled) {
             attachRegistration(registration)
         }
     }
@@ -254,18 +297,67 @@ internal class PasswordsController internal constructor(
     @MainThread
     override fun onNewDocument(surfaceId: Long) {
         registrations[surfaceId]?.handle?.onNewDocument()
+        if (!currentState.value.autofillEnabled) return
         scope.launch {
             val backend = ready.await() ?: return@launch
             val state = withContext(worker) { backend.onNewDocument(surfaceId.toULong()) }
-            publishSurfaceState(surfaceId, state)
+            if (currentState.value.autofillEnabled) {
+                publishSurfaceState(surfaceId, state)
+            }
         }
     }
 
     @MainThread
     override fun unregisterSurface(surfaceId: Long, webView: WebView, scriptClosed: Boolean) {
         val registration = registrations.remove(surfaceId)
-        registration?.handle?.detach(webView)
+        registration?.handle?.detach()
         handleSurfaceClosed(surfaceId, scriptClosed)
+    }
+
+    fun setAutofillEnabled(enabled: Boolean) {
+        val generation = ++autofillGeneration
+        scope.launch {
+            val backend = ready.await() ?: return@launch
+            try {
+                withContext(worker) { backend.setAutofillEnabled(enabled) }
+            } catch (error: Exception) {
+                if (generation == autofillGeneration) {
+                    currentState.update {
+                        it.copy(error = error.message ?: "Could not update autofill setting.")
+                    }
+                }
+                return@launch
+            }
+            if (generation != autofillGeneration) return@launch
+            currentState.update { it.copy(autofillEnabled = enabled, error = null) }
+            if (!enabled) {
+                registrations.values.forEach { registration ->
+                    registration.handle?.detach()
+                    registration.handle = null
+                }
+                currentSurfaces.value = emptyMap()
+                currentHandedOffSave.value = null
+                sweepDeadlines.clear()
+                rescheduleSweep()
+            } else {
+                if (bridge != null) {
+                    registrations.values.forEach { registration ->
+                        if (registration.handle == null) {
+                            attachRegistration(registration)
+                        }
+                    }
+                }
+                val refreshed = withContext(worker) { backend.refreshSurfaces() }
+                if (generation == autofillGeneration && currentState.value.autofillEnabled) {
+                    for (state in refreshed) {
+                        val id = state.surfaceId.toLong()
+                        if (activeSurfaces.contains(id) && currentHandedOffSave.value?.surfaceId != id) {
+                            publishSurfaceState(id, state)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     internal fun handleSurfaceClosed(surfaceId: Long, scriptClosed: Boolean) {
@@ -273,9 +365,9 @@ internal class PasswordsController internal constructor(
         currentSurfaces.update { it - surfaceId }
         scope.launch {
             val backend = ready.await() ?: return@launch
-            if (scriptClosed) {
+            if (scriptClosed && currentState.value.autofillEnabled) {
                 val offer = withContext(worker) { backend.onPopupScriptClose(surfaceId.toULong()) }
-                if (offer != null) {
+                if (offer != null && currentState.value.autofillEnabled) {
                     val previous = currentHandedOffSave.value
                     if (previous != null && previous.surfaceId != surfaceId) {
                         sweepDeadlines.remove(previous.surfaceId)
@@ -298,8 +390,10 @@ internal class PasswordsController internal constructor(
 
     internal fun handleBridgeFields(surfaceId: Long, event: LoginBridgeEvent.Fields) {
         activeSurfaces.add(surfaceId)
+        if (!currentState.value.autofillEnabled) return
         scope.launch {
             val backend = ready.await() ?: return@launch
+            if (!currentState.value.autofillEnabled) return@launch
             val state = withContext(worker) {
                 backend.onFields(
                     surfaceId = surfaceId.toULong(),
@@ -309,13 +403,17 @@ internal class PasswordsController internal constructor(
                     asksPassword = event.asksPassword,
                 )
             }
-            publishSurfaceState(surfaceId, state)
+            if (currentState.value.autofillEnabled) {
+                publishSurfaceState(surfaceId, state)
+            }
         }
     }
 
     internal fun handleBridgeSent(surfaceId: Long, event: LoginBridgeEvent.Sent) {
+        if (!currentState.value.autofillEnabled) return
         scope.launch {
             val backend = ready.await() ?: return@launch
+            if (!currentState.value.autofillEnabled) return@launch
             withContext(worker) {
                 backend.onSent(
                     surfaceId = surfaceId.toULong(),
@@ -325,7 +423,9 @@ internal class PasswordsController internal constructor(
                     password = event.password,
                 )
             }
-            noteDeadline(surfaceId, clockMs() + SENT_PATIENCE_SWEEP_MS)
+            if (currentState.value.autofillEnabled) {
+                noteDeadline(surfaceId, clockMs() + SENT_PATIENCE_SWEEP_MS)
+            }
         }
     }
 
@@ -412,11 +512,12 @@ internal class PasswordsController internal constructor(
         scope.launch {
             val backend = ready.await() ?: return@launch
             try {
+                val shouldRefreshSurfaces = currentState.value.autofillEnabled
                 val (entries, neverSaves, refreshed) = withContext(worker) {
                     Triple(
                         backend.entries(query),
                         backend.neverSaves(),
-                        backend.refreshSurfaces(),
+                        if (shouldRefreshSurfaces) backend.refreshSurfaces() else emptyList(),
                     )
                 }
                 if (generation == searchGeneration) {
@@ -429,10 +530,12 @@ internal class PasswordsController internal constructor(
                         )
                     }
                 }
-                for (state in refreshed) {
-                    val id = state.surfaceId.toLong()
-                    if (activeSurfaces.contains(id) && currentHandedOffSave.value?.surfaceId != id) {
-                        publishSurfaceState(id, state)
+                if (currentState.value.autofillEnabled) {
+                    for (state in refreshed) {
+                        val id = state.surfaceId.toLong()
+                        if (activeSurfaces.contains(id) && currentHandedOffSave.value?.surfaceId != id) {
+                            publishSurfaceState(id, state)
+                        }
                     }
                 }
             } catch (error: Exception) {
@@ -603,14 +706,27 @@ internal class PasswordsController internal constructor(
     }
 
     private fun attachRegistration(registration: SurfaceRegistration) {
-        val activeBridge = bridge ?: return
         val surfaceId = registration.surfaceId
-        registration.handle = activeBridge.attach(
-            webView = registration.webView,
+        val onFields: (LoginBridgeEvent.Fields) -> Unit = { event -> handleBridgeFields(surfaceId, event) }
+        val onSent: (LoginBridgeEvent.Sent) -> Unit = { event -> handleBridgeSent(surfaceId, event) }
+        attachBridgeOverride?.let { override ->
+            registration.handle = override(surfaceId, registration.committedUrl, onFields, onSent)
+            return
+        }
+        val activeBridge = bridge ?: return
+        val webView = registration.webView ?: return
+        val handle = activeBridge.attach(
+            webView = webView,
             committedUrl = registration.committedUrl,
-            onFields = { event -> handleBridgeFields(surfaceId, event) },
-            onSent = { event -> handleBridgeSent(surfaceId, event) },
+            onFields = onFields,
+            onSent = onSent,
         )
+        registration.handle = object : LoginBridgeHandle {
+            override fun onNewDocument() = handle.onNewDocument()
+            override fun fill(origin: String, username: String, password: String): Boolean =
+                handle.fill(origin, username, password)
+            override fun detach() = handle.detach(webView)
+        }
     }
 
     private fun publishSurfaceState(surfaceId: Long, state: SurfaceLoginState) {

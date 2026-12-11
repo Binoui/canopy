@@ -59,8 +59,19 @@ class PasswordsControllerTest {
         val neverSaveSet = LinkedHashSet<String>()
         val droppedSurfaces = mutableListOf<ULong>()
         val answeredSaves = mutableListOf<Triple<ULong, ULong, VaultSaveDecision>>()
+        var autofillOn: Boolean = true
+        var refreshSurfacesCalls: Int = 0
         var nextPopupOffer: VaultSaveOffer? = null
         var nextSweepStates: List<SurfaceLoginState> = emptyList()
+
+        override fun autofillEnabled(): Boolean = autofillOn
+
+        override fun setAutofillEnabled(enabled: Boolean) {
+            autofillOn = enabled
+            if (!enabled) {
+                surfaceUrls.clear()
+            }
+        }
 
         override fun loginFieldsScript(): String = "/* script */"
 
@@ -154,6 +165,9 @@ class PasswordsControllerTest {
             password: Boolean,
             asksPassword: Boolean,
         ): SurfaceLoginState {
+            if (!autofillOn) {
+                return SurfaceLoginState(surfaceId, 0uL, emptyList(), null, null)
+            }
             if (!username && !password) {
                 surfaceUrls.remove(surfaceId)
                 return SurfaceLoginState(surfaceId, 0uL, emptyList(), null, null)
@@ -181,7 +195,8 @@ class PasswordsControllerTest {
             password: String,
         ) = Unit
 
-        override fun onPopupScriptClose(surfaceId: ULong): VaultSaveOffer? = nextPopupOffer
+        override fun onPopupScriptClose(surfaceId: ULong): VaultSaveOffer? =
+            if (autofillOn) nextPopupOffer else null
 
         override fun pickLogin(surfaceId: ULong, offerId: ULong, index: UInt): FillPayload {
             val stored = items.values.elementAt(index.toInt())
@@ -202,8 +217,11 @@ class PasswordsControllerTest {
 
         override fun sweep(): List<SurfaceLoginState> = nextSweepStates
 
-        override fun refreshSurfaces(): List<SurfaceLoginState> =
-            surfaceUrls.map { (surfaceId, url) -> offerFor(surfaceId, url) }
+        override fun refreshSurfaces(): List<SurfaceLoginState> {
+            refreshSurfacesCalls++
+            if (!autofillOn) return emptyList()
+            return surfaceUrls.map { (surfaceId, url) -> offerFor(surfaceId, url) }
+        }
 
         override fun dropSurface(surfaceId: ULong) {
             surfaceUrls.remove(surfaceId)
@@ -527,6 +545,157 @@ class PasswordsControllerTest {
             val outcome = controller.importCsv(csv, VaultCsvConflictPolicy.OVERWRITE).getOrThrow()
             assertEquals(1u, outcome.added)
             assertEquals(listOf("csv-user"), controller.state.value.entries.map { it.username })
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun autofillToggleDetachesSkipsNewSurfacesPreservesVaultAndReattaches() = runBlocking {
+        val backend = FakeVaultBackend()
+        backend.add("https://app.example", "alice", "pw-alice")
+        val clipboard = TestClipboardPlatform()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val attached = LinkedHashMap<Long, MutableList<Boolean>>()
+        try {
+            val controller = PasswordsController(
+                scope = scope,
+                worker = Dispatchers.Unconfined,
+                openBackend = { backend },
+                clipboardPlatform = clipboard,
+                attachBridgeOverride = { surfaceId, _, _, _ ->
+                    val handles = attached.getOrPut(surfaceId) { mutableListOf() }
+                    val index = handles.size
+                    handles.add(true)
+                    object : LoginBridgeHandle {
+                        override fun onNewDocument() = Unit
+                        override fun fill(origin: String, username: String, password: String): Boolean = true
+                        override fun detach() {
+                            handles[index] = false
+                        }
+                    }
+                },
+            )
+            awaitUntil { !controller.state.value.loading }
+            assertTrue(controller.state.value.autofillEnabled)
+
+            val mainSurface = controller.allocateSurfaceId()
+            controller.registerSurfaceForTest(mainSurface) { "https://app.example/login" }
+            assertEquals(listOf(true), attached[mainSurface])
+
+            controller.handleBridgeFields(
+                mainSurface,
+                LoginBridgeEvent.Fields(
+                    committedUrl = "https://app.example/login",
+                    username = true,
+                    password = true,
+                    asksPassword = true,
+                ),
+            )
+            awaitUntil { controller.surfaces.value[mainSurface]?.usernames == listOf("alice") }
+
+            val popupSurface = controller.allocateSurfaceId()
+            backend.nextPopupOffer = VaultSaveOffer(
+                id = 77uL,
+                site = "sso.example",
+                username = "alice",
+                update = false,
+                keeper = "Canopy",
+            )
+            controller.handleSurfaceClosed(popupSurface, scriptClosed = true)
+            awaitUntil { controller.handedOffSave.value?.surfaceId == popupSurface }
+
+            controller.setAutofillEnabled(false)
+            awaitUntil { !controller.state.value.autofillEnabled }
+            assertFalse(backend.autofillOn)
+            assertEquals(listOf(false), attached[mainSurface])
+            assertTrue(controller.surfaces.value.isEmpty())
+            assertNull(controller.handedOffSave.value)
+
+            val secondSurface = controller.allocateSurfaceId()
+            controller.registerSurfaceForTest(secondSurface) { "https://app.example/login" }
+            assertNull(attached[secondSurface])
+
+            controller.handleBridgeFields(
+                secondSurface,
+                LoginBridgeEvent.Fields(
+                    committedUrl = "https://app.example/login",
+                    username = true,
+                    password = true,
+                    asksPassword = true,
+                ),
+            )
+            assertTrue(controller.surfaces.value.isEmpty())
+
+            val closedPopup = controller.allocateSurfaceId()
+            controller.handleSurfaceClosed(closedPopup, scriptClosed = true)
+            awaitUntil { backend.droppedSurfaces.contains(closedPopup.toULong()) }
+            assertNull(controller.handedOffSave.value)
+
+            val created = controller.addPassword("https://vault.example", "bob", "pw-bob").getOrThrow()
+            assertEquals("pw-bob", controller.revealPassword(created.id).getOrThrow())
+            val undo = controller.deletePassword(created.id).getOrThrow()
+            controller.undoDelete(undo).getOrThrow()
+
+            val refreshesBeforeSync = backend.refreshSurfacesCalls
+            backend.add("https://synced.example", "sync-user", "sync-pw")
+            backend.neverSaveSet.add("https://skip.example")
+            controller.onSyncedLoginsChanged()
+            awaitUntil {
+                controller.state.value.entries.any { it.username == "sync-user" } &&
+                    controller.state.value.neverSaves == listOf("https://skip.example")
+            }
+            assertEquals(refreshesBeforeSync, backend.refreshSurfacesCalls)
+            assertTrue(controller.surfaces.value.isEmpty())
+
+            controller.setAutofillEnabled(true)
+            awaitUntil { controller.state.value.autofillEnabled }
+            assertTrue(backend.autofillOn)
+            assertEquals(listOf(false, true), attached[mainSurface])
+            assertEquals(listOf(true), attached[secondSurface])
+
+            controller.handleBridgeFields(
+                secondSurface,
+                LoginBridgeEvent.Fields(
+                    committedUrl = "https://app.example/login",
+                    username = true,
+                    password = true,
+                    asksPassword = true,
+                ),
+            )
+            awaitUntil { controller.surfaces.value[secondSurface]?.usernames == listOf("alice") }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun openingWithAutofillDisabledSkipsInitialSurfaceAttachment() = runBlocking {
+        val backend = FakeVaultBackend().apply { autofillOn = false }
+        val clipboard = TestClipboardPlatform()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var attachCount = 0
+        try {
+            val controller = PasswordsController(
+                scope = scope,
+                worker = Dispatchers.Unconfined,
+                openBackend = { backend },
+                clipboardPlatform = clipboard,
+                attachBridgeOverride = { _, _, _, _ ->
+                    attachCount++
+                    object : LoginBridgeHandle {
+                        override fun onNewDocument() = Unit
+                        override fun fill(origin: String, username: String, password: String): Boolean = true
+                        override fun detach() = Unit
+                    }
+                },
+            )
+            awaitUntil { !controller.state.value.loading }
+            assertFalse(controller.state.value.autofillEnabled)
+
+            val surface = controller.allocateSurfaceId()
+            controller.registerSurfaceForTest(surface) { "https://app.example/login" }
+            assertEquals(0, attachCount)
         } finally {
             scope.cancel()
         }
