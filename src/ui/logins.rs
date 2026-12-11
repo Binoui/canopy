@@ -21,12 +21,15 @@ use zeroize::Zeroizing;
 use super::Ui;
 use crate::{
     address::WebOrigin,
-    chrome::{PasswordChoice, PasswordsIntent, SaveAnswer, SaveOffer, Toast},
-    login_helper::{self, LoginHelper},
+    chrome::{
+        PasswordActiveMode, PasswordChoice, PasswordHelperOption, PasswordSettingsView,
+        PasswordsIntent, SaveAnswer, SaveOffer, SelectedPasswordProvider, Toast,
+    },
+    login_helper::{self, ConfiguredProvider, LoginHelper},
     logins::{
         autofill::{self, Autofill, Looked, Seen, Settled, Step},
         Change, CsvImportOutcome, CsvImportPreview, Login, LoginProvider, Logins, LoginsError,
-        Reply, Source, MAX_CSV_IMPORT_BYTES, VAULT_NAME,
+        Reply, Source, MAX_CSV_IMPORT_BYTES,
     },
     pages::LoginEvent,
     secret::Secret,
@@ -38,7 +41,6 @@ pub(super) struct PendingCsvImport {
     preview: CsvImportPreview,
 }
 
-const BITWARDEN: &str = "bitwarden";
 const UNDO_TTL: Duration = Duration::from_secs(10);
 
 pub(super) fn open_vault(
@@ -71,38 +73,48 @@ pub(super) fn open_vault(
     }
 }
 
+enum ActiveProvider {
+    Vault(Rc<dyn LoginProvider>),
+    Helper(Rc<dyn LoginProvider>),
+    Off,
+    Unavailable,
+}
+
 /// Holds both the shared Canopy vault (for management, sync, and never-save rules)
-/// and the active autofill provider (either an external helper or the vault).
+/// and the active autofill provider (vault, external helper, off, or unavailable).
 pub struct LoginSources {
     vault: RefCell<Option<Arc<Logins>>>,
-    provider: RefCell<Option<(Rc<dyn LoginProvider>, bool)>>,
+    provider: RefCell<ActiveProvider>,
+    generation: Cell<u64>,
+    drivers: RefCell<Vec<Weak<LoginDriver>>>,
 }
 
 impl LoginSources {
     pub fn from_vault(data_dir: &Path, vault: Option<Arc<Logins>>) -> (Self, Option<String>) {
         let mut problem = None;
-        let provider: Option<(Rc<dyn LoginProvider>, bool)> =
-            if let Some(name) = login_helper::configured(data_dir) {
-                match LoginHelper::find(&name) {
-                    Ok(helper) => Some((Rc::new(helper), false)),
-                    Err(error) => {
-                        problem = Some(format!(
-                            "{error} Saved logins come from the vault on this computer for now."
-                        ));
-                        vault
-                            .as_ref()
-                            .map(|v| (Rc::new(v.clone()) as Rc<dyn LoginProvider>, true))
-                    }
+        let active_vault = |v: &Option<Arc<Logins>>| match v {
+            Some(v) => ActiveProvider::Vault(Rc::new(v.clone())),
+            None => ActiveProvider::Unavailable,
+        };
+        let provider = match login_helper::configured(data_dir) {
+            ConfiguredProvider::Vault => active_vault(&vault),
+            ConfiguredProvider::Off => ActiveProvider::Off,
+            ConfiguredProvider::Helper(name) => match LoginHelper::find(&name) {
+                Ok(helper) => ActiveProvider::Helper(Rc::new(helper)),
+                Err(error) => {
+                    problem = Some(format!(
+                        "{error} Saved logins come from the vault on this computer for now."
+                    ));
+                    active_vault(&vault)
                 }
-            } else {
-                vault
-                    .as_ref()
-                    .map(|v| (Rc::new(v.clone()) as Rc<dyn LoginProvider>, true))
-            };
+            },
+        };
         (
             Self {
                 vault: RefCell::new(vault),
                 provider: RefCell::new(provider),
+                generation: Cell::new(0),
+                drivers: RefCell::default(),
             },
             problem,
         )
@@ -114,37 +126,84 @@ impl LoginSources {
 
     pub fn set_vault(&self, vault: Arc<Logins>) {
         *self.vault.borrow_mut() = Some(vault.clone());
-        let replace_provider = self
-            .provider
-            .borrow()
-            .as_ref()
-            .is_none_or(|(_, is_vault)| *is_vault);
+        let replace_provider = matches!(
+            *self.provider.borrow(),
+            ActiveProvider::Vault(_) | ActiveProvider::Unavailable
+        );
         if replace_provider {
-            *self.provider.borrow_mut() = Some((Rc::new(vault), true));
+            *self.provider.borrow_mut() = ActiveProvider::Vault(Rc::new(vault));
+            self.bump_generation();
         }
     }
 
     pub fn provider(&self) -> Option<Rc<dyn LoginProvider>> {
-        self.provider
-            .borrow()
-            .as_ref()
-            .map(|(provider, _)| provider.clone())
+        match &*self.provider.borrow() {
+            ActiveProvider::Vault(provider) | ActiveProvider::Helper(provider) => {
+                Some(provider.clone())
+            }
+            ActiveProvider::Off | ActiveProvider::Unavailable => None,
+        }
     }
 
     pub fn set_provider(&self, provider: Rc<dyn LoginProvider>) {
-        *self.provider.borrow_mut() = Some((provider, false));
+        *self.provider.borrow_mut() = ActiveProvider::Helper(provider);
+        self.bump_generation();
     }
 
-    pub fn provider_name(&self) -> String {
-        self.provider()
-            .map_or_else(|| VAULT_NAME.into(), |provider| provider.name())
+    pub fn use_vault(&self) {
+        let next = match self.vault() {
+            Some(vault) => ActiveProvider::Vault(Rc::new(vault)),
+            None => ActiveProvider::Unavailable,
+        };
+        *self.provider.borrow_mut() = next;
+        self.bump_generation();
+    }
+
+    pub fn disable(&self) {
+        *self.provider.borrow_mut() = ActiveProvider::Off;
+        self.bump_generation();
+    }
+
+    pub fn provider_name(&self) -> Option<String> {
+        self.provider().map(|provider| provider.name())
     }
 
     pub fn provider_is_vault(&self) -> bool {
-        self.provider
-            .borrow()
-            .as_ref()
-            .is_some_and(|(_, is_vault)| *is_vault)
+        matches!(*self.provider.borrow(), ActiveProvider::Vault(_))
+    }
+
+    fn active_view(&self) -> (PasswordActiveMode, Option<String>) {
+        match &*self.provider.borrow() {
+            ActiveProvider::Vault(provider) => (PasswordActiveMode::Vault, Some(provider.name())),
+            ActiveProvider::Helper(provider) => (PasswordActiveMode::Helper, Some(provider.name())),
+            ActiveProvider::Off => (PasswordActiveMode::Off, None),
+            ActiveProvider::Unavailable => (PasswordActiveMode::Unavailable, None),
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.get()
+    }
+
+    fn bump_generation(&self) {
+        self.generation.set(self.generation.get().wrapping_add(1));
+    }
+
+    pub fn register_driver(&self, driver: &Rc<LoginDriver>) {
+        let mut drivers = self.drivers.borrow_mut();
+        drivers.retain(|weak| weak.strong_count() > 0);
+        drivers.push(Rc::downgrade(driver));
+    }
+
+    pub fn notify_provider_changed(&self) {
+        let live: Vec<Rc<LoginDriver>> = {
+            let mut drivers = self.drivers.borrow_mut();
+            drivers.retain(|weak| weak.strong_count() > 0);
+            drivers.iter().filter_map(Weak::upgrade).collect()
+        };
+        for driver in live {
+            driver.on_provider_changed();
+        }
     }
 
     pub fn saves_allowed(&self, origin: &WebOrigin) -> bool {
@@ -186,13 +245,15 @@ pub struct LoginDriver {
 
 impl LoginDriver {
     pub fn new(sources: Rc<LoginSources>, bar: Weak<dyn LoginBar>) -> Rc<Self> {
-        let provider_name = sources.provider_name();
-        Rc::new(Self {
-            sources,
+        let provider_name = sources.provider_name().unwrap_or_default();
+        let driver = Rc::new(Self {
+            sources: sources.clone(),
             bar,
             autofill: RefCell::new(Autofill::new(provider_name)),
             sweep_id: Cell::new(0),
-        })
+        });
+        sources.register_driver(&driver);
+        driver
     }
 
     pub fn on_event(self: &Rc<Self>, event: LoginEvent) {
@@ -216,7 +277,7 @@ impl LoginDriver {
     }
 
     pub fn on_provider_changed(self: &Rc<Self>) {
-        let name = self.sources.provider_name();
+        let name = self.sources.provider_name().unwrap_or_default();
         let steps = self.autofill.borrow_mut().provider_changed(name);
         self.apply_steps(steps);
     }
@@ -239,11 +300,15 @@ impl LoginDriver {
         let Some(provider) = self.sources.provider() else {
             return;
         };
+        let generation = self.sources.generation();
         let weak = Rc::downgrade(self);
         provider.unlock(Box::new(move |unlocked| {
             let Some(driver) = weak.upgrade() else {
                 return;
             };
+            if driver.sources.generation() != generation {
+                return;
+            }
             match unlocked {
                 Ok(true) => driver.on_provider_changed(),
                 Ok(false) => {}
@@ -445,7 +510,7 @@ impl Ui {
     /// Reads saved logins from `provider` from now on.
     pub fn set_login_provider(&self, provider: Rc<dyn LoginProvider>) {
         self.login_sources.set_provider(provider);
-        self.login_driver.on_provider_changed();
+        self.login_sources.notify_provider_changed();
         self.show_password_settings();
         self.refresh_passwords_modal();
     }
@@ -453,7 +518,7 @@ impl Ui {
     /// Replaces the local Canopy vault instance (used by tests to avoid system keyring access).
     pub fn set_login_vault(&self, vault: Arc<Logins>) {
         self.login_sources.set_vault(vault);
-        self.login_driver.on_provider_changed();
+        self.login_sources.notify_provider_changed();
         self.show_password_settings();
         self.refresh_passwords_modal();
     }
@@ -487,25 +552,50 @@ impl Ui {
     }
 
     pub(super) fn show_password_settings(&self) {
-        let active = self
-            .login_sources
-            .provider()
-            .map(|provider| provider.name());
-        let next = login_helper::configured(&self.data_dir)
-            .map(|name| LoginHelper::configured_display_name(&name));
-        self.chrome.password_settings(
-            active.as_deref(),
-            next.as_deref().unwrap_or(VAULT_NAME),
-            LoginHelper::find(BITWARDEN).is_ok(),
-        );
+        let (active_mode, active_name) = self.login_sources.active_view();
+        let selected = match login_helper::configured(&self.data_dir) {
+            ConfiguredProvider::Vault => SelectedPasswordProvider::Vault,
+            ConfiguredProvider::Off => SelectedPasswordProvider::Off,
+            ConfiguredProvider::Helper(name) => SelectedPasswordProvider::Helper {
+                display_name: LoginHelper::configured_display_name(&name),
+                name,
+            },
+        };
+        let helpers = LoginHelper::discover()
+            .into_iter()
+            .map(|helper| PasswordHelperOption {
+                name: helper.name,
+                display_name: helper.display_name,
+            })
+            .collect();
+        self.chrome.password_settings(&PasswordSettingsView {
+            active_mode,
+            active_name,
+            selected,
+            helpers,
+        });
     }
 
     pub(super) fn choose_password_provider(&self, choice: PasswordChoice) -> Result<()> {
         let result = match choice {
-            PasswordChoice::Vault => login_helper::configure(&self.data_dir, None),
-            PasswordChoice::Bitwarden => LoginHelper::find(BITWARDEN)
-                .and_then(|_| login_helper::configure(&self.data_dir, Some(BITWARDEN))),
+            PasswordChoice::Vault => {
+                login_helper::configure(&self.data_dir, &ConfiguredProvider::Vault)
+                    .map(|()| self.login_sources.use_vault())
+            }
+            PasswordChoice::Off => {
+                login_helper::configure(&self.data_dir, &ConfiguredProvider::Off)
+                    .map(|()| self.login_sources.disable())
+            }
+            PasswordChoice::Helper(name) => LoginHelper::find(&name).and_then(|helper| {
+                login_helper::configure(&self.data_dir, &ConfiguredProvider::Helper(name))?;
+                self.login_sources.set_provider(Rc::new(helper));
+                Ok(())
+            }),
         };
+        if result.is_ok() {
+            self.login_sources.notify_provider_changed();
+            self.refresh_passwords_modal();
+        }
         self.show_password_settings();
         result
     }
@@ -865,13 +955,14 @@ impl Ui {
 
     fn send_passwords_state(&self) -> Result<()> {
         let query = self.passwords_query.borrow().clone();
-        let provider = self.login_sources.provider_name();
+        let (active_mode, provider) = self.login_sources.active_view();
         let provider_is_vault = self.login_sources.provider_is_vault();
         let Some(vault) = self.login_sources.vault() else {
             self.chrome.passwords_state(json!({
                 "query": query,
                 "entries": [],
                 "neverSave": [],
+                "activeMode": active_mode,
                 "provider": provider,
                 "providerIsVault": provider_is_vault,
                 "held": 0,
@@ -921,6 +1012,7 @@ impl Ui {
             "query": query,
             "entries": rows,
             "neverSave": never_rows,
+            "activeMode": active_mode,
             "provider": provider,
             "providerIsVault": provider_is_vault,
             "held": summary.held,
@@ -1094,5 +1186,48 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(temps.is_empty());
+    }
+
+    #[test]
+    fn login_sources_off_mode_starts_quiet_and_bumps_generation_on_swaps() {
+        let dir = tempfile::tempdir().unwrap();
+        login_helper::configure(dir.path(), &ConfiguredProvider::Off).unwrap();
+        let vault = Arc::new(
+            Logins::open_with(
+                dir.path(),
+                Box::new(FileSecret::new(dir.path(), Purpose::Logins)),
+            )
+            .unwrap(),
+        );
+        let (sources, problem) = LoginSources::from_vault(dir.path(), Some(vault));
+        assert!(problem.is_none());
+        assert!(sources.provider().is_none());
+        assert_eq!(sources.provider_name(), None);
+        assert!(!sources.provider_is_vault());
+        assert_eq!(sources.active_view(), (PasswordActiveMode::Off, None));
+
+        let g0 = sources.generation();
+        sources.use_vault();
+        assert_eq!(sources.generation(), g0 + 1);
+        assert!(sources.provider_is_vault());
+        assert_eq!(sources.provider_name().as_deref(), Some("Canopy vault"));
+
+        sources.disable();
+        assert_eq!(sources.generation(), g0 + 2);
+        assert!(sources.provider().is_none());
+        assert_eq!(sources.provider_name(), None);
+    }
+
+    #[test]
+    fn login_sources_unavailable_vault_does_not_lie_about_provider_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sources, problem) = LoginSources::from_vault(dir.path(), None);
+        assert!(problem.is_none());
+        assert!(sources.provider().is_none());
+        assert_eq!(sources.provider_name(), None);
+        assert_eq!(
+            sources.active_view(),
+            (PasswordActiveMode::Unavailable, None)
+        );
     }
 }

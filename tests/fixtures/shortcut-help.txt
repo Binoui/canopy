@@ -54,7 +54,7 @@ which stay options wherever they stand.
 --login-helper chooses where saved logins are kept, from the next start of Canopy.
 NAME is a password manager's helper, a program called canopy-login-NAME next to
 Canopy or on your PATH, or the path of one. "vault" goes back to the vault on this
-computer.
+computer, and "off" disables autofill and save prompts.
 
 Ctrl+K                 Search your forest or go to an address
 Ctrl+L                 Same, starting from the current address

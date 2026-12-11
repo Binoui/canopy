@@ -452,7 +452,46 @@ pub enum PasswordsIntent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PasswordChoice {
     Vault,
-    Bitwarden,
+    Off,
+    Helper(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PasswordActiveMode {
+    Vault,
+    Off,
+    Helper,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum SelectedPasswordProvider {
+    Vault,
+    Off,
+    Helper {
+        name: String,
+        #[serde(rename = "displayName")]
+        display_name: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PasswordHelperOption {
+    pub name: String,
+    #[serde(rename = "displayName")]
+    pub display_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PasswordSettingsView {
+    #[serde(rename = "activeMode")]
+    pub active_mode: PasswordActiveMode,
+    #[serde(rename = "activeName")]
+    pub active_name: Option<String>,
+    pub selected: SelectedPasswordProvider,
+    pub helpers: Vec<PasswordHelperOption>,
 }
 
 pub use crate::logins::autofill::{Answer as SaveAnswer, SaveOffer};
@@ -1035,11 +1074,8 @@ impl HtmlChrome {
         self.inner.call("loginsLocked", &[json!(keeper)]);
     }
 
-    pub(crate) fn password_settings(&self, active: Option<&str>, next: &str, bitwarden: bool) {
-        self.inner.call(
-            "passwordSettings",
-            &[json!({ "active": active, "next": next, "bitwarden": bitwarden })],
-        );
+    pub(crate) fn password_settings(&self, view: &PasswordSettingsView) {
+        self.inner.call("passwordSettings", &[json!(view)]);
     }
 
     pub(crate) fn passwords_state(&self, value: Value) {
@@ -2177,7 +2213,14 @@ impl Inner {
             "open-file-folder" => ChromeIntent::OpenFileFolder(message["file"].as_i64()?),
             "unlock-logins" => ChromeIntent::UnlockLogins,
             "password-vault" => ChromeIntent::SetPasswordProvider(PasswordChoice::Vault),
-            "password-bitwarden" => ChromeIntent::SetPasswordProvider(PasswordChoice::Bitwarden),
+            "password-off" => ChromeIntent::SetPasswordProvider(PasswordChoice::Off),
+            "password-helper" => {
+                let name = message["name"].as_str()?.trim();
+                if name.is_empty() {
+                    return None;
+                }
+                ChromeIntent::SetPasswordProvider(PasswordChoice::Helper(name.to_owned()))
+            }
             "save-login" => ChromeIntent::AnswerSave {
                 offer: message["offer"].as_u64()?,
                 answer: match message["answer"].as_str() {

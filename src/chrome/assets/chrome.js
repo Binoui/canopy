@@ -1519,21 +1519,43 @@ function renderPopover() {
     $('clear-errors').disabled = !S.errors.recent.length;
     $('clear-errors').onclick = () => post({ t: 'errors', action: 'clear' });
   } else if (kind === 'passwords') {
-    const { active, next, bitwarden } = S.passwordSettings;
-    const choice = (key, name, detail, enabled) =>
-      `<button class="menu-row" id="password-${key}" aria-pressed="${next === name}"${enabled ? '' : ' disabled'}><span class="grow">${name}</span><span class="menu-detail">${detail}</span>${next === name ? '<span aria-hidden="true">✓</span>' : ''}</button>`;
+    const { activeMode, activeName, selected, helpers = [] } = S.passwordSettings;
+    const statusText = activeMode === 'off'
+      ? 'Autofill is off'
+      : activeName
+        ? `Saving logins to ${esc(activeName)}`
+        : 'Saving logins is unavailable';
+    const choice = (id, name, detail, pressed, extraAttr = '') =>
+      `<button class="menu-row"${id ? ` id="${id}"` : ''}${extraAttr} aria-pressed="${pressed}"><span class="grow">${esc(name)}</span><span class="menu-detail">${esc(detail)}</span>${pressed ? '<span aria-hidden="true">✓</span>' : ''}</button>`;
+    const selectedKind = selected?.kind ?? 'vault';
+    const selectedHelperName = selectedKind === 'helper' ? selected.name : null;
+    const selectedListed = selectedHelperName !== null && helpers.some((h) => h.name === selectedHelperName);
     popover.innerHTML = '<div class="menu-heading">Passwords</div>'
-      + `<div class="menu-hint" id="password-active">${active ? `Saving logins to ${esc(active)}` : 'Saving logins is unavailable'}</div>`
+      + `<div class="menu-hint" id="password-active">${statusText}</div>`
       + '<button class="menu-row" id="password-manage"><span class="grow">Manage passwords…</span></button>'
-      + '<div class="menu-heading">Use after restart</div>'
-      + choice('vault', 'Canopy vault', 'This computer', true)
-      + choice('bitwarden', 'Bitwarden', '', bitwarden)
-      + (next && !['Canopy vault', 'Bitwarden'].includes(next) ? `<div class="menu-hint">Configured helper: ${esc(next)}</div>` : '')
-      + (!bitwarden ? '<div class="menu-hint">Install the Canopy Bitwarden helper to use Bitwarden.</div>' : '')
+      + '<div class="menu-heading">Autofill &amp; save</div>'
+      + choice('password-vault', 'Canopy vault', 'This computer', selectedKind === 'vault')
+      + choice('password-off', 'Off', 'No autofill or save prompts', selectedKind === 'off')
+      + helpers.map((h) => choice(
+        '',
+        h.displayName || h.name,
+        '',
+        selectedKind === 'helper' && selectedHelperName === h.name,
+        ` data-password-helper="${esc(h.name)}"`,
+      )).join('')
+      + (selectedKind === 'helper' && !selectedListed
+        ? `<div class="menu-hint">Configured helper: ${esc(selected.displayName || selected.name)}</div>`
+        : '')
+      + (helpers.length === 0
+        ? '<div class="menu-hint">Install a canopy-login-NAME program on PATH to use an external manager.</div>'
+        : '')
       + '<div class="menu-hint">Existing logins stay in their current vault.</div>';
     $('password-manage').onclick = () => openPasswordsModal();
     $('password-vault').onclick = () => intent('password-vault');
-    $('password-bitwarden').onclick = () => intent('password-bitwarden');
+    $('password-off').onclick = () => intent('password-off');
+    popover.querySelectorAll('[data-password-helper]').forEach((button) => {
+      button.onclick = () => intent('password-helper', { name: button.dataset.passwordHelper });
+    });
   } else if (kind === 'sync') {
     renderSyncPopover(popover);
   } else if (kind === 'permissions') {
@@ -1645,7 +1667,7 @@ function renderPopover() {
       + '<div class="menu-separator" data-key="capture-separator"></div>'
       + '<button class="menu-row" role="menuitem" id="menu-shortcuts" data-key="shortcuts" aria-haspopup="dialog"><span class="grow">Keyboard shortcuts</span></button>'
       + `<button class="menu-row" role="menuitem" id="menu-search-engine" data-key="search-engine" aria-haspopup="dialog"><span class="grow">Search engine</span><span class="menu-detail">${esc(searchEngine?.label ?? 'DuckDuckGo')}</span></button>`
-      + `<button class="menu-row" role="menuitem" id="menu-passwords" data-key="passwords" aria-haspopup="dialog"${S.passwordSettings ? '' : ' disabled'}><span class="grow">Passwords</span><span class="menu-detail">${esc(S.passwordSettings?.active ?? 'Unavailable')}</span></button>`
+      + `<button class="menu-row" role="menuitem" id="menu-passwords" data-key="passwords" aria-haspopup="dialog"${S.passwordSettings ? '' : ' disabled'}><span class="grow">Passwords</span><span class="menu-detail">${esc(passwordSummary(S.passwordSettings))}</span></button>`
       + `<button class="menu-row" role="menuitem" id="menu-mail" data-key="mail-settings" aria-haspopup="dialog"><span class="grow">Mail</span><span class="menu-detail">${esc(mailSettings?.summary ?? 'Auto')}</span></button>`
       + '<button class="menu-row" role="menuitem" id="menu-import-export" data-key="import-export" aria-haspopup="dialog"><span class="grow">Import &amp; export…</span></button>'
       + `<button class="menu-row" role="menuitem" id="menu-permissions" data-key="permissions" aria-haspopup="dialog"><span class="grow">Site permissions</span><span class="menu-detail">${esc(permissionsSummary())}</span></button>`
@@ -3587,11 +3609,20 @@ function closePasswordsForm() {
   $('passwords-search').focus();
 }
 
+function passwordSummary(settings) {
+  if (!settings || settings.activeMode === 'unavailable') return 'Unavailable';
+  if (settings.activeMode === 'off') return 'Off';
+  return settings.activeName || 'Unavailable';
+}
+
 function renderPasswordsModal() {
   const st = S.passwords;
   const notice = $('passwords-notice');
   if (!st.available) {
     notice.textContent = 'Canopy vault is unavailable on this computer.';
+    notice.hidden = false;
+  } else if (st.activeMode === 'off' || (!st.providerIsVault && !st.provider)) {
+    notice.textContent = 'This list manages Canopy vault. Autofill is off.';
     notice.hidden = false;
   } else if (!st.providerIsVault && st.provider) {
     notice.textContent = `This list manages Canopy vault. Autofill currently uses ${st.provider}.`;
@@ -4052,8 +4083,9 @@ window.canopy = {
     S.passwords.query = value.query ?? '';
     S.passwords.entries = value.entries ?? [];
     S.passwords.neverSave = value.neverSave ?? [];
+    S.passwords.activeMode = value.activeMode ?? null;
     S.passwords.provider = value.provider ?? '';
-    S.passwords.providerIsVault = value.providerIsVault !== false;
+    S.passwords.providerIsVault = value.providerIsVault === true;
     S.passwords.held = value.held ?? 0;
     S.passwords.available = value.available !== false;
     S.passwords.importPreview = value.importPreview ?? null;

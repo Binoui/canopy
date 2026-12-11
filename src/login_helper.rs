@@ -18,8 +18,9 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     ffi::OsStr,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
@@ -46,21 +47,45 @@ const RECENT: usize = 4;
 /// The most accounts one page is offered.
 const MOST: usize = 20;
 
-/// The helper named in the data folder, if the user chose one.
-pub fn configured(data_dir: &Path) -> Option<String> {
-    let name = std::fs::read_to_string(data_dir.join(SETTING)).ok()?;
-    let name = name.trim();
-    (!name.is_empty()).then(|| name.to_owned())
+/// The password provider recorded in the data folder.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConfiguredProvider {
+    Vault,
+    Off,
+    Helper(String),
 }
 
-/// Chooses the helper Canopy reads logins from at its next start. `None` goes back to the
-/// vault on this computer.
-pub fn configure(data_dir: &Path, name: Option<&str>) -> Result<()> {
+/// An executable `canopy-login-<name>` helper discovered next to Canopy or on PATH.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InstalledHelper {
+    pub name: String,
+    pub display_name: String,
+    pub program: PathBuf,
+}
+
+/// The provider recorded in the data folder.
+pub fn configured(data_dir: &Path) -> ConfiguredProvider {
+    let Ok(raw) = std::fs::read_to_string(data_dir.join(SETTING)) else {
+        return ConfiguredProvider::Vault;
+    };
+    match raw.trim() {
+        "" => ConfiguredProvider::Vault,
+        "off" => ConfiguredProvider::Off,
+        name => ConfiguredProvider::Helper(name.to_owned()),
+    }
+}
+
+/// Records the password provider in the data folder.
+pub fn configure(data_dir: &Path, provider: &ConfiguredProvider) -> Result<()> {
     let path = data_dir.join(SETTING);
-    match name {
-        Some(name) => std::fs::write(path, format!("{name}\n"))?,
-        None if path.exists() => std::fs::remove_file(path)?,
-        None => {}
+    match provider {
+        ConfiguredProvider::Vault => {
+            if path.exists() {
+                std::fs::remove_file(path)?;
+            }
+        }
+        ConfiguredProvider::Off => std::fs::write(path, "off\n")?,
+        ConfiguredProvider::Helper(name) => std::fs::write(path, format!("{name}\n"))?,
     }
     Ok(())
 }
@@ -92,20 +117,15 @@ impl LoginHelper {
         let program = if name.contains('/') {
             command
         } else {
-            let beside = std::env::current_exe()
-                .ok()
-                .and_then(|exe| Some(exe.parent()?.to_owned()));
-            let path = std::env::var_os("PATH").unwrap_or_default();
-            beside
+            Self::search_dirs()
                 .into_iter()
-                .chain(std::env::split_paths(&path))
                 .map(|directory| directory.join(&command))
-                .find(|candidate| candidate.is_file())
+                .find(|candidate| is_executable(candidate))
                 .with_context(|| {
                     format!("The login helper {name} was not found. Canopy looks for a program called {} next to itself and on your PATH.", command.display())
                 })?
         };
-        if !program.is_file() {
+        if !is_executable(&program) {
             bail!("The login helper {} was not found.", program.display());
         }
         Ok(Self {
@@ -117,6 +137,63 @@ impl LoginHelper {
                 next_id: Cell::new(1),
             }),
         })
+    }
+
+    /// Discovers installed `canopy-login-<name>` helpers next to Canopy and on PATH.
+    pub fn discover() -> Vec<InstalledHelper> {
+        Self::discover_in(Self::search_dirs())
+    }
+
+    fn search_dirs() -> Vec<PathBuf> {
+        let beside = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.to_owned()));
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        beside
+            .into_iter()
+            .chain(std::env::split_paths(&path))
+            .collect()
+    }
+
+    fn discover_in(dirs: impl IntoIterator<Item = PathBuf>) -> Vec<InstalledHelper> {
+        let mut seen = HashSet::new();
+        let mut helpers = Vec::new();
+        for dir in dirs {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let file_name = entry.file_name();
+                let Some(file_name) = file_name.to_str() else {
+                    continue;
+                };
+                let Some(name) = file_name.strip_prefix(PREFIX) else {
+                    continue;
+                };
+                if !is_valid_helper_name(name) {
+                    continue;
+                }
+                let program = entry.path();
+                if !is_executable(&program) {
+                    continue;
+                }
+                if !seen.insert(name.to_owned()) {
+                    continue;
+                }
+                helpers.push(InstalledHelper {
+                    name: name.to_owned(),
+                    display_name: Self::display_name(&program),
+                    program,
+                });
+            }
+        }
+        helpers.sort_by(|a, b| {
+            a.display_name
+                .to_lowercase()
+                .cmp(&b.display_name.to_lowercase())
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        helpers
     }
 
     pub(crate) fn configured_display_name(name: &str) -> String {
@@ -346,6 +423,26 @@ fn found(answer: &Value, origin: &WebOrigin, next_id: &Cell<i64>) -> Vec<Found> 
         .collect()
 }
 
+fn is_executable(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
+}
+
+fn is_valid_helper_name(name: &str) -> bool {
+    if name.is_empty() || name.contains('/') || matches!(name, "vault" | "off") {
+        return false;
+    }
+    if name.ends_with('~')
+        || name.ends_with(".bak")
+        || name.ends_with(".orig")
+        || name.ends_with(".rpmnew")
+        || name.contains(".dpkg-")
+    {
+        return false;
+    }
+    true
+}
+
 /// Wipes the passwords and session text a request or an answer carried.
 fn forget(value: &mut Value) {
     match value {
@@ -407,14 +504,90 @@ mod tests {
     }
 
     #[test]
-    fn the_chosen_helper_is_remembered_in_the_data_folder() {
+    fn the_chosen_provider_is_remembered_in_the_data_folder() {
         let directory = tempfile::tempdir().unwrap();
-        assert_eq!(configured(directory.path()), None);
-        configure(directory.path(), Some("bitwarden")).unwrap();
-        assert_eq!(configured(directory.path()).as_deref(), Some("bitwarden"));
-        configure(directory.path(), None).unwrap();
-        assert_eq!(configured(directory.path()), None);
-        configure(directory.path(), None).unwrap();
+        assert_eq!(configured(directory.path()), ConfiguredProvider::Vault);
+
+        configure(directory.path(), &ConfiguredProvider::Helper("pass".into())).unwrap();
+        assert_eq!(
+            configured(directory.path()),
+            ConfiguredProvider::Helper("pass".into())
+        );
+
+        configure(directory.path(), &ConfiguredProvider::Off).unwrap();
+        assert_eq!(configured(directory.path()), ConfiguredProvider::Off);
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join(SETTING)).unwrap(),
+            "off\n"
+        );
+
+        configure(directory.path(), &ConfiguredProvider::Vault).unwrap();
+        assert_eq!(configured(directory.path()), ConfiguredProvider::Vault);
+        assert!(!directory.path().join(SETTING).exists());
+
+        std::fs::write(directory.path().join(SETTING), "  \n").unwrap();
+        assert_eq!(configured(directory.path()), ConfiguredProvider::Vault);
+    }
+
+    #[test]
+    fn discover_filters_deduplicates_follows_symlinks_and_sorts() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        let target_dir = root.path().join("targets");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+
+        let make_file = |path: &Path, mode: u32| {
+            std::fs::write(path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+
+        make_file(&first.join("canopy-login-zeta"), 0o755);
+        make_file(&first.join("canopy-login-notexec"), 0o644);
+        make_file(&first.join("canopy-login-vault"), 0o755);
+        make_file(&first.join("canopy-login-off"), 0o755);
+        make_file(&first.join("canopy-login-"), 0o755);
+        make_file(&first.join("canopy-login-alpha~"), 0o755);
+        make_file(&first.join("canopy-login-alpha.bak"), 0o755);
+        make_file(&first.join("canopy-login-alpha.orig"), 0o755);
+        make_file(&first.join("canopy-login-alpha.rpmnew"), 0o755);
+        make_file(&first.join("canopy-login-alpha.dpkg-old"), 0o755);
+        std::fs::create_dir(first.join("canopy-login-subdir")).unwrap();
+        make_file(&first.join("other-tool"), 0o755);
+
+        let linked_target = target_dir.join("real-helper");
+        make_file(&linked_target, 0o755);
+        std::os::unix::fs::symlink(&linked_target, first.join("canopy-login-alpha")).unwrap();
+        std::os::unix::fs::symlink(
+            target_dir.join("missing"),
+            first.join("canopy-login-broken"),
+        )
+        .unwrap();
+
+        make_file(&second.join("canopy-login-zeta"), 0o755);
+        make_file(&second.join("canopy-login-mid.sh"), 0o755);
+
+        let helpers = LoginHelper::discover_in([first.clone(), second.clone()]);
+        let names: Vec<_> = helpers.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, vec!["alpha", "mid.sh", "zeta"]);
+        assert_eq!(helpers[0].display_name, "Alpha");
+        assert_eq!(helpers[1].display_name, "Mid");
+        assert_eq!(helpers[2].display_name, "Zeta");
+        assert_eq!(helpers[2].program, first.join("canopy-login-zeta"));
+    }
+
+    #[test]
+    fn find_requires_executable_bit() {
+        let dir = tempfile::tempdir().unwrap();
+        let non_exec = dir.path().join("canopy-login-plain");
+        std::fs::write(&non_exec, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(LoginHelper::find(non_exec.to_str().unwrap()).is_err());
+
+        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(LoginHelper::find(non_exec.to_str().unwrap()).is_ok());
     }
 
     #[test]
