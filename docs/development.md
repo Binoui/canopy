@@ -10,7 +10,7 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
-The Bitwarden helper has its own tests, which run it against a stand-in for `bw`:
+The optional Bitwarden reference helper has its own test suite, which runs it against a stand-in for `bw`:
 
 ```sh
 python3 helpers/test_canopy_login_bitwarden.py
@@ -73,7 +73,7 @@ Only `src/pages/engine/webkit/`, `src/chrome/` (the chrome's own WebKit view) an
 | `src/chrome/` | The chrome, drawn in HTML over the page: tabs, strip, column, palette, cards, new-tree page, forest view. |
 | `src/ui/` | The window, the keyboard shortcuts and the glue between pages and chrome. |
 | `src/suggest.rs`, `src/naming.rs` | Suggestions from your history, and automatic tree names. |
-| `src/logins.rs`, `src/login_helper.rs`, `helpers/` | The login vault, and the helpers that reach a password manager. |
+| `src/logins.rs`, `src/login_helper.rs`, `helpers/` | The login vault, external helper discovery and IPC, and reference helpers. |
 | `src/import/` | Bringing history, bookmarks, cookies and passwords from Chrome. |
 | `src/instance.rs` | One Canopy per data folder, and the hand-off of links from a second launch. |
 | `tests/` | The GUI suites, which drive the real window. |

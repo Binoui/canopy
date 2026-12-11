@@ -216,10 +216,10 @@ This choice replaces the GTK and cairo chrome. It costs a second WebKit process,
 
 ## Saved logins are filled on request
 
-A LoginProvider answers which accounts are saved for a page, what an account's password is,
-and keeps a login. The encrypted vault in src/logins.rs is the first provider. Ui owns the
-provider, so a password manager the user already has can stand in for the vault without the
-page or the chrome changing.
+A `LoginProvider` answers which accounts are saved for a page, what an account's password is,
+and keeps a login. The encrypted vault in `src/logins.rs` is the built-in provider. `Ui` owns
+the active provider, so a password manager helper can stand in for the vault, or autofill can
+be turned off, without the page or the chrome changing.
 
 A helper in the page's isolated world, src/login_fields.js, finds the sign-in fields of the
 top frame, including fields inside open shadow roots. It posts an empty message when they
@@ -247,17 +247,31 @@ unanswered offer is dropped after five minutes. In the vault, a login saved in C
 its own source and stands in for imported copies of the same account.
 
 A provider answers through a callback, at once or later on the GTK thread, and can answer
-that it is locked. Ui numbers each lookup and drops an answer that arrives for an earlier
-page. LoginHelper in src/login_helper.rs is the provider for a password manager the user
-already has. It runs a program called canopy-login-NAME once per question, with JSON on its
-input and output, through GIO's asynchronous subprocess calls, so a slow manager never
-blocks the window. The helper decides which accounts match a page, and Canopy asks only
-about HTTPS and loopback pages. The text a helper answers at unlock stays in memory and
-goes back with each request, which lets a helper keep a session without storing it. The
-passwords of the last four lookups stay at hand for the fill that follows. One provider is
-active at a time: the helper named in the data folder's login-helper file, or the vault.
-Canopy links no password manager's code. helpers/canopy-login-bitwarden drives Bitwarden's
-own command-line tool.
+that it is locked. `Ui` numbers each lookup and drops an answer that arrives for an earlier
+page or an earlier provider. `LoginHelper` in `src/login_helper.rs` is the provider for an
+external password manager. It runs an executable named `canopy-login-NAME` once per question,
+with JSON on its input and output, through GIO's asynchronous subprocess calls, so a slow
+manager never blocks the window. `LoginHelper::discover()` scans the directory beside the
+Canopy binary and `PATH` for executable `canopy-login-*` programs, returning `InstalledHelper`
+entries while skipping reserved names (`vault`, `off`), non-executable files, and backup
+suffixes. The helper decides which accounts match a page, and Canopy asks only about HTTPS
+and loopback pages. The text a helper answers at unlock stays in memory and goes back with
+each request, which lets a helper keep a session without storing it. The passwords of the last
+four lookups stay at hand for the fill that follows.
+
+`ConfiguredProvider` (`Vault`, `Off`, `Helper(String)`) records the user's persisted selection
+in the data folder's `login-helper` file, and `ActiveProvider` holds the running provider
+instance. `PasswordSettingsView` renders **Settings → Passwords** from the active choice and
+the discovered `InstalledHelper` list, emitting `PasswordChoice` (`Vault`, `Off`,
+`Helper(String)`) when the user switches providers. Switching updates the active provider
+immediately across the main window and every open sign-in popup. The switch clears in-flight
+`SaveWatch` candidates and pending offers, bumps the lookup and unlock generation guards so
+stale async unlock or lookup responses from the previous provider are ignored, and re-queries
+any open login forms under the new provider. In `Off` mode, Canopy makes no fill or save
+offers while keeping **Manage passwords…** available for Canopy vault CRUD, search,
+never-save management, and CSV import and export. Canopy links no password manager's code.
+`helpers/canopy-login-bitwarden` stays in the repository as an optional reference helper
+driving Bitwarden's `bw` CLI.
 
 ## The MVP1 scope
 
