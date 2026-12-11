@@ -315,10 +315,11 @@ private fun PageMenuRow(
 }
 
 @Composable
-private fun PageMenuToggleRow(
+internal fun PageMenuToggleRow(
     title: String,
     checked: Boolean,
     subtitle: String? = null,
+    subtitleMaxLines: Int = 1,
     onToggle: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -341,12 +342,46 @@ private fun PageMenuToggleRow(
                         subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = subtitleMaxLines,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
             Switch(checked = checked, onCheckedChange = null)
+        }
+    }
+}
+
+@Composable
+private fun SettingsSummaryRow(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+        color = colors.surfaceContainerLow,
+        contentColor = colors.onSurface,
+        shape = RoundedCornerShape(14.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text("›", style = MaterialTheme.typography.titleLarge, color = colors.onSurfaceVariant)
         }
     }
 }
@@ -359,6 +394,7 @@ internal fun SettingsSheet(
     captureEnabled: Boolean,
     searchEngine: SearchEngine,
     syncStatus: SyncStatus,
+    autofillEnabled: Boolean,
     dismiss: () -> Unit,
     onTheme: (ThemeMode) -> Unit,
     onBlocking: (Boolean) -> Unit,
@@ -444,39 +480,19 @@ internal fun SettingsSheet(
                 color = colors.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp, start = 4.dp, end = 4.dp),
             )
-            Surface(
+            SettingsSummaryRow(
+                title = "Sync",
+                subtitle = syncSummaryLine(syncStatus),
                 onClick = onSync,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                color = colors.surfaceContainerLow,
-                contentColor = colors.onSurface,
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Sync", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            syncSummaryLine(syncStatus),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Text("›", style = MaterialTheme.typography.titleLarge, color = colors.onSurfaceVariant)
-                }
-            }
+            )
             PageMenuRow(
                 title = "Downloads",
                 enabled = true,
                 onClick = onDownloads,
             )
-            PageMenuRow(
+            SettingsSummaryRow(
                 title = "Passwords",
-                enabled = true,
+                subtitle = if (autofillEnabled) "Canopy vault" else "Autofill off",
                 onClick = onPasswords,
             )
         }
