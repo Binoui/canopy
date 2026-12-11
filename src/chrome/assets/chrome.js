@@ -1841,7 +1841,7 @@ function renderMailSettingsPopover(popover) {
     + choice('auto', 'Auto', 'Checks Gmail once you visit it')
     + choice('on', 'Always check Gmail', 'Checks Gmail on startup')
     + choice('off', 'Off', 'Does not check Gmail')
-    + '<div class="menu-hint">Uses your signed-in Gmail pages in Canopy. Nothing is saved to disk.</div>';
+    + '<div class="menu-hint">Uses your signed-in Gmail pages in Canopy. Messages are not saved to disk.</div>';
   $('mail-settings-back').onclick = () => closePopover();
   for (const button of popover.querySelectorAll('[data-mail-gmail]')) {
     button.onclick = () => {
