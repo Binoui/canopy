@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+"""Canopy's mail helper for IMAP servers (including Proton Bridge).
+
+Reads non-secret settings from $CANOPY_MAIL_IMAP_CONFIG or
+$XDG_CONFIG_HOME/canopy/mail-imap.json (fallback ~/.config/canopy/mail-imap.json).
+Uses EXAMINE and BODY.PEEK on check so polling never marks mail read.
+Never writes passwords to disk.
+"""
+
+from datetime import timezone
+import email
+from email.header import decode_header, make_header
+from email.utils import parseaddr, parsedate_to_datetime
+import imaplib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import ssl
+import subprocess
+import sys
+
+MESSAGE_LIMIT = 20
+IMAP_TIMEOUT = 20
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+UID_RE = re.compile(rb"\bUID\s+(\d+)\b", re.IGNORECASE)
+
+
+def config_path():
+    override = os.environ.get("CANOPY_MAIL_IMAP_CONFIG", "").strip()
+    if override:
+        return Path(override).expanduser()
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
+    return base / "canopy" / "mail-imap.json"
+
+
+def load_config():
+    path = config_path()
+    if not path.is_file():
+        raise RuntimeError(
+            f"Missing IMAP config at {path}. Create it with host and username or see Canopy's guide."
+        )
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise RuntimeError(f"Could not read IMAP config at {path}: {error}") from error
+    if not isinstance(raw, dict):
+        raise RuntimeError(f"IMAP config at {path} must be a JSON object.")
+
+    host = str(raw.get("host") or "").strip()
+    if not host:
+        raise RuntimeError("IMAP config is missing host.")
+
+    security = str(raw.get("security") or "tls").strip().lower()
+    if security not in ("tls", "starttls", "plain"):
+        raise RuntimeError("IMAP security must be tls, starttls, or plain.")
+    if security == "plain" and host.lower() not in LOOPBACK_HOSTS:
+        raise RuntimeError("IMAP security 'plain' is only allowed for localhost testing.")
+
+    default_port = 993 if security == "tls" else 143
+    port_raw = raw.get("port", default_port)
+    try:
+        port = int(port_raw)
+    except (TypeError, ValueError) as error:
+        raise RuntimeError("IMAP port must be an integer.") from error
+    if not (1 <= port <= 65535):
+        raise RuntimeError("IMAP port must be between 1 and 65535.")
+
+    username = str(raw.get("username") or "").strip()
+    if not username:
+        raise RuntimeError("IMAP config is missing username.")
+
+    address_raw = raw.get("address")
+    address = address_raw.strip() if isinstance(address_raw, str) and address_raw.strip() else username
+
+    provider_raw = raw.get("provider")
+    provider = provider_raw.strip() if isinstance(provider_raw, str) and provider_raw.strip() else "IMAP"
+
+    mailbox_raw = raw.get("mailbox")
+    mailbox = mailbox_raw.strip() if isinstance(mailbox_raw, str) and mailbox_raw.strip() else "INBOX"
+
+    inbox_raw = raw.get("inbox_url")
+    inbox_url = inbox_raw.strip() if isinstance(inbox_raw, str) and inbox_raw.strip() else None
+
+    secret_command = raw.get("secret_command")
+    if secret_command is not None:
+        if (
+            not isinstance(secret_command, list)
+            or not secret_command
+            or not all(isinstance(part, str) and part for part in secret_command)
+        ):
+            raise RuntimeError("IMAP secret_command must be a non-empty list of strings.")
+
+    ca_raw = raw.get("ca_file")
+    ca_file = str(Path(ca_raw).expanduser()) if isinstance(ca_raw, str) and ca_raw.strip() else None
+
+    return {
+        "host": host,
+        "port": port,
+        "security": security,
+        "username": username,
+        "address": address,
+        "provider": provider,
+        "mailbox": mailbox,
+        "inbox_url": inbox_url,
+        "secret_command": secret_command,
+        "ca_file": ca_file,
+    }
+
+
+def resolve_password(request, config):
+    state = request.get("state")
+    if isinstance(state, str) and state:
+        return state
+    command = config.get("secret_command")
+    if command:
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
+        except OSError as error:
+            raise RuntimeError(f"Could not run secret_command: {error}") from error
+        if result.returncode == 0 and result.stdout.rstrip("\r\n"):
+            return result.stdout.rstrip("\r\n")
+    return None
+
+
+def ask_secret(label):
+    prompt = f"Password for {label}"
+    dialogs = {
+        "zenity": ["zenity", "--password", f"--title=Unlock {label}"],
+        "kdialog": ["kdialog", "--title", f"Unlock {label}", "--password", prompt],
+    }
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "")
+    order = ["kdialog", "zenity"] if "KDE" in desktop else ["zenity", "kdialog"]
+    for name in order:
+        if shutil.which(name):
+            result = subprocess.run(dialogs[name], capture_output=True, text=True, check=False)
+            return result.stdout.rstrip("\n") if result.returncode == 0 else None
+    raise RuntimeError("Install zenity or kdialog to enter your IMAP password.")
+
+
+class AuthRejected(Exception):
+    pass
+
+
+def connect_imap(config, password):
+    security = config["security"]
+    context = ssl.create_default_context(cafile=config["ca_file"]) if security != "plain" else None
+    try:
+        if security == "tls":
+            conn = imaplib.IMAP4_SSL(
+                config["host"], config["port"], ssl_context=context, timeout=IMAP_TIMEOUT
+            )
+        elif security == "starttls":
+            conn = imaplib.IMAP4(config["host"], config["port"], timeout=IMAP_TIMEOUT)
+            conn.starttls(ssl_context=context)
+        else:
+            conn = imaplib.IMAP4(config["host"], config["port"], timeout=IMAP_TIMEOUT)
+    except OSError as error:
+        raise RuntimeError(f"Could not connect to IMAP server: {error}") from error
+
+    try:
+        conn.login(config["username"], password)
+    except imaplib.IMAP4.error as error:
+        try:
+            conn.logout()
+        except Exception:
+            pass
+        raise AuthRejected() from error
+    return conn
+
+
+def decode_mime_header(value):
+    if not value:
+        return ""
+    try:
+        return str(make_header(decode_header(value)))
+    except Exception:
+        return str(value)
+
+
+def parse_sender(raw_from):
+    if not raw_from:
+        return "", None
+    name, addr = parseaddr(raw_from)
+    name = decode_mime_header(name).strip()
+    addr = addr.strip() or None
+    if not addr:
+        decoded = decode_mime_header(raw_from)
+        name2, addr2 = parseaddr(decoded)
+        if addr2:
+            name = name2.strip()
+            addr = addr2.strip()
+        elif not name:
+            name = decoded.strip()
+    return name or addr or "", addr
+
+
+def parse_date_ms(raw_date):
+    if not raw_date:
+        return None
+    try:
+        dt = parsedate_to_datetime(raw_date)
+    except Exception:
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return int(dt.astimezone(timezone.utc).timestamp() * 1000)
+
+
+def parse_fetch_items(data):
+    records = {}
+    current_uid = None
+    for entry in data or []:
+        if isinstance(entry, tuple) and len(entry) == 2:
+            meta, payload = entry
+            if not isinstance(meta, (bytes, bytearray)):
+                continue
+            uid_match = UID_RE.search(meta)
+            if uid_match:
+                current_uid = uid_match.group(1).decode("ascii")
+            if current_uid is None:
+                continue
+            rec = records.setdefault(current_uid, {"headers": b"", "body": b""})
+            upper = meta.upper()
+            if b"HEADER" in upper:
+                rec["headers"] = bytes(payload or b"")
+            elif b"TEXT" in upper or b"BODY[1]" in upper:
+                rec["body"] = bytes(payload or b"")
+        elif isinstance(entry, (bytes, bytearray)) and entry.strip() == b")":
+            current_uid = None
+    return records
+
+
+def check(request):
+    config = load_config()
+    label = config["provider"]
+    password = resolve_password(request, config)
+    if not password:
+        return {"locked": True, "provider": label}
+
+    try:
+        conn = connect_imap(config, password)
+    except AuthRejected:
+        return {"locked": True, "provider": label}
+
+    try:
+        typ, _ = conn.select(config["mailbox"], readonly=True)
+        if typ != "OK":
+            raise RuntimeError(f"Could not open mailbox {config['mailbox']}.")
+
+        typ, search_data = conn.uid("SEARCH", None, "UNSEEN")
+        if typ != "OK":
+            raise RuntimeError("IMAP UNSEEN search failed.")
+
+        raw_uids = search_data[0].split() if search_data and search_data[0] else []
+        total = len(raw_uids)
+        uids = sorted(
+            (u.decode("ascii") for u in raw_uids),
+            key=lambda u: int(u) if u.isdigit() else 0,
+            reverse=True,
+        )[:MESSAGE_LIMIT]
+
+        messages = []
+        if uids:
+            uid_set = ",".join(uids)
+            typ, fetch_data = conn.uid(
+                "FETCH",
+                uid_set,
+                "(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)] BODY.PEEK[TEXT]<0.512>)",
+            )
+            if typ != "OK":
+                raise RuntimeError("IMAP FETCH failed.")
+            fetched = parse_fetch_items(fetch_data)
+            for uid in uids:
+                rec = fetched.get(uid)
+                if not rec:
+                    continue
+                msg = email.message_from_bytes(rec["headers"])
+                sender, sender_address = parse_sender(msg.get("From") or "")
+                subject = decode_mime_header(msg.get("Subject") or "").strip() or "(no subject)"
+                issued = parse_date_ms(msg.get("Date") or "")
+                snippet = " ".join(rec["body"].decode("utf-8", errors="replace").split())[:190]
+                messages.append({
+                    "id": uid,
+                    "from": sender,
+                    "fromAddress": sender_address,
+                    "subject": subject,
+                    "snippet": snippet,
+                    "issued": issued,
+                    "link": config["inbox_url"],
+                })
+    finally:
+        try:
+            conn.logout()
+        except Exception:
+            pass
+
+    return {
+        "provider": label,
+        "capabilities": {"markRead": True},
+        "accounts": [{
+            "address": config["address"],
+            "unread": total,
+            "inbox": config["inbox_url"],
+            "messages": messages,
+        }],
+    }
+
+
+def mark_read(request):
+    config = load_config()
+    label = config["provider"]
+    uid = request.get("id")
+    if not isinstance(uid, str) or not uid.strip().isdigit():
+        return {"error": "Missing or invalid IMAP message UID."}
+    uid = uid.strip()
+
+    password = resolve_password(request, config)
+    if not password:
+        return {"locked": True, "provider": label}
+
+    try:
+        conn = connect_imap(config, password)
+    except AuthRejected:
+        return {"locked": True, "provider": label}
+
+    try:
+        typ, _ = conn.select(config["mailbox"], readonly=False)
+        if typ != "OK":
+            return {"error": f"Could not select mailbox {config['mailbox']}."}
+        typ, _ = conn.uid("STORE", uid, "+FLAGS.SILENT", r"(\Seen)")
+        if typ != "OK":
+            return {"error": "IMAP server refused to mark message read."}
+    finally:
+        try:
+            conn.logout()
+        except Exception:
+            pass
+    return {}
+
+
+def unlock(_request):
+    config = load_config()
+    password = ask_secret(config["provider"])
+    if not password:
+        return {"cancelled": True}
+    return {"state": password}
+
+
+def main():
+    verbs = {"check": check, "mark_read": mark_read, "unlock": unlock}
+    try:
+        verb = sys.argv[1]
+        handler = verbs[verb]
+    except (IndexError, KeyError):
+        print(json.dumps({"error": "Run canopy-mail-imap with check, mark_read, or unlock."}))
+        return
+    try:
+        raw = sys.stdin.read().strip()
+        request = json.loads(raw) if raw else {}
+        if not isinstance(request, dict):
+            raise ValueError("Request must be a JSON object.")
+        answer = handler(request)
+    except Exception as error:
+        answer = {"error": str(error) or type(error).__name__}
+    print(json.dumps(answer))
+
+
+if __name__ == "__main__":
+    main()
