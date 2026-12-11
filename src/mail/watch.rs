@@ -17,12 +17,17 @@ use super::{
     marks::{Key, Marks},
     MailAsk, Unmarked, CONFIRM, LINGER, SETTLE, UNCONFIRMED,
 };
-use crate::pages::{ErrandEnd, ErrandTicket, Fetched, Pages};
+use crate::{
+    pages::{ErrandEnd, ErrandTicket, Fetched, Pages},
+    ui::mail_settings::{GmailMode, MailSettings},
+};
 
 pub struct MailWatch {
     me: Weak<Self>,
     pages: Rc<Pages>,
     origin: Option<Origin>,
+    gmail_mode: Cell<GmailMode>,
+    gmail_seen: Cell<bool>,
     mail: RefCell<Mail>,
     marks: RefCell<Marks<ErrandTicket>>,
     linger: Cell<Duration>,
@@ -38,6 +43,7 @@ pub struct MailWatch {
     /// A trigger that arrived while a check ran. It applies once that check ends.
     pending: Cell<Option<Duration>>,
     changed: Box<dyn Fn(Vec<String>)>,
+    on_gmail_seen: Box<dyn Fn()>,
 }
 
 enum Phase {
@@ -57,12 +63,16 @@ impl MailWatch {
     pub fn start(
         pages: Rc<Pages>,
         origin: Option<Origin>,
+        settings: MailSettings,
         changed: impl Fn(Vec<String>) + 'static,
+        on_gmail_seen: impl Fn() + 'static,
     ) -> Rc<Self> {
         let watch = Rc::new_cyclic(|me| Self {
             me: me.clone(),
             pages,
             origin,
+            gmail_mode: Cell::new(settings.gmail),
+            gmail_seen: Cell::new(settings.gmail_seen),
             mail: RefCell::default(),
             marks: RefCell::default(),
             linger: Cell::new(LINGER),
@@ -77,11 +87,42 @@ impl MailWatch {
             gap: Cell::new(GAP),
             pending: Cell::new(None),
             changed: Box::new(changed),
+            on_gmail_seen: Box::new(on_gmail_seen),
         });
-        if watch.origin.is_some() {
+        if watch.origin.is_some() && watch.gmail_active() {
             watch.wait(FIRST);
         }
         watch
+    }
+
+    fn gmail_active(&self) -> bool {
+        MailSettings {
+            gmail: self.gmail_mode.get(),
+            gmail_seen: self.gmail_seen.get(),
+        }
+        .gmail_active()
+    }
+
+    pub fn set_gmail_mode(&self, mode: GmailMode, gmail_seen: bool) {
+        if self.stopped.get() {
+            return;
+        }
+        let was_active = self.gmail_active();
+        self.gmail_mode.set(mode);
+        self.gmail_seen.set(gmail_seen);
+        let now_active = self.gmail_active();
+        if was_active && !now_active {
+            self.cancel_activity();
+            self.pending.set(None);
+            self.failures.set(0);
+            self.ended.set(None);
+            self.page.borrow_mut().take();
+            self.marks.replace(Marks::default());
+            *self.mail.borrow_mut() = Mail::default();
+            (self.changed)(vec![]);
+        } else if !was_active && now_active {
+            self.pull_forward(Duration::ZERO);
+        }
     }
 
     pub fn mail(&self) -> Mail {
@@ -96,7 +137,7 @@ impl MailWatch {
     }
 
     fn mark_read(&self, address: &str, id: &str) {
-        if self.stopped.get() {
+        if self.stopped.get() || !self.gmail_active() {
             return;
         }
         let changed =
@@ -116,7 +157,7 @@ impl MailWatch {
     }
 
     fn page_left(&self, key: Key, end: ErrandEnd) {
-        if self.stopped.get() {
+        if self.stopped.get() || !self.gmail_active() {
             return;
         }
         let result = match end {
@@ -157,13 +198,24 @@ impl MailWatch {
     }
 
     pub fn notice_page(&self, url: &Url, title: &str) {
+        if self.stopped.get() {
+            return;
+        }
         let Some(origin) = &self.origin else { return };
         if !origin.concerns(url) {
             self.page.borrow_mut().take();
             return;
         }
+        if self.gmail_mode.get() == GmailMode::Off {
+            return;
+        }
+        let activated = self.gmail_mode.get() == GmailMode::Auto && !self.gmail_seen.get();
+        if activated {
+            self.gmail_seen.set(true);
+            (self.on_gmail_seen)();
+        }
         let seen = (url.clone(), title.to_owned());
-        if self.page.borrow().as_ref() == Some(&seen) {
+        if !activated && self.page.borrow().as_ref() == Some(&seen) {
             return;
         }
         *self.page.borrow_mut() = Some(seen);
@@ -174,6 +226,10 @@ impl MailWatch {
     pub fn stop(&self) {
         self.stopped.set(true);
         self.marks.replace(Marks::default());
+        self.cancel_activity();
+    }
+
+    fn cancel_activity(&self) {
         match self.phase.replace(Phase::Idle) {
             Phase::Waiting { timer, .. } => timer.remove(),
             Phase::Checking { cancel, .. } => cancel.cancel(),
@@ -187,7 +243,7 @@ impl MailWatch {
     }
 
     fn pull_forward(&self, wanted: Duration) {
-        if self.stopped.get() || self.origin.is_none() {
+        if self.stopped.get() || self.origin.is_none() || !self.gmail_active() {
             return;
         }
         let delay = trigger_delay(
@@ -224,7 +280,7 @@ impl MailWatch {
     }
 
     fn begin(&self) {
-        if self.stopped.get() {
+        if self.stopped.get() || !self.gmail_active() {
             return;
         }
         let known_max = self.mail.borrow().accounts.iter().map(|a| a.number).max();
@@ -253,7 +309,7 @@ impl MailWatch {
     }
 
     fn answered(&self, number: AccountNumber, fetched: anyhow::Result<Fetched>) {
-        if self.stopped.get() {
+        if self.stopped.get() || !self.gmail_active() {
             return;
         }
         let Some(origin) = &self.origin else { return };

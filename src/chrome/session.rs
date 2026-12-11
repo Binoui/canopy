@@ -419,6 +419,7 @@ mod tests {
             shown: Default::default(),
             mail: Default::default(),
             mail_view: Default::default(),
+            mail_settings: Default::default(),
             bookmarks: vec![],
             forest,
             loaded: Default::default(),

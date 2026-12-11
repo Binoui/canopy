@@ -514,6 +514,7 @@ mod tests {
             page_area: Default::default(),
             mail: Default::default(),
             mail_view: Default::default(),
+            mail_settings: Default::default(),
             loaded: Default::default(),
             live: Default::default(),
             playing: Default::default(),

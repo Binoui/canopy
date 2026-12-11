@@ -569,7 +569,8 @@ function applyStrip(value) {
   S.strip = value;
   if (S.frame) S.frame.strip = value;
   renderTopControls();
-  if (S.popover?.anchor && !S.popover.anchor.isConnected) closePopover(false);
+  const liveAnchor = S.popover?.parent?.anchor ?? S.popover?.anchor;
+  if (liveAnchor && !liveAnchor.isConnected) closePopover(false);
   $('pins').toggleAttribute('data-compact', value.fit.compactPins);
   renderPlayingPin();
   renderMailPin();
@@ -834,7 +835,8 @@ function openPopover(kind, anchor, data, below = anchor) {
 
 function positionPopover(anchor, below) {
   const popover = $('popover');
-  const a = anchor.getBoundingClientRect();
+  const posAnchor = anchor.isConnected ? anchor : below;
+  const a = posAnchor.getBoundingClientRect();
   const b = below.getBoundingClientRect();
   const width = popover.offsetWidth;
   popover.style.left = `${clamp(a.left, 8, window.innerWidth - width - 8)}px`;
@@ -848,7 +850,8 @@ function positionPopover(anchor, below) {
 function keepPopoverInside() {
   const popover = $('popover');
   if (!S.popover || popover.hidden) return;
-  const left = S.popover.anchor.getBoundingClientRect().left;
+  const anchor = S.popover.anchor.isConnected ? S.popover.anchor : S.popover.parent?.anchor ?? S.popover.anchor;
+  const left = anchor.getBoundingClientRect().left;
   popover.style.left = `${clamp(left, 8, window.innerWidth - popover.offsetWidth - 8)}px`;
 }
 
@@ -1055,7 +1058,7 @@ function refreshPopover() {
     syncLayer();
     return;
   }
-  if (['sync', 'search-engine'].includes(S.popover.kind)) {
+  if (['sync', 'search-engine', 'mail-settings'].includes(S.popover.kind)) {
     const active = document.activeElement;
     const activeId = active && popover.contains(active) ? active.id : null;
     const selStart = active && 'selectionStart' in active ? active.selectionStart : null;
@@ -1083,15 +1086,16 @@ function refreshPopover() {
 function renderPopover() {
   const popover = $('popover');
   const { kind, data } = S.popover;
-  if (['errors', 'settings', 'tree', 'permissions', 'search-engine', 'import-export'].includes(kind) && popover.dataset.kind !== kind) popover.replaceChildren();
+  if (['errors', 'settings', 'tree', 'permissions', 'search-engine', 'mail-settings', 'import-export'].includes(kind) && popover.dataset.kind !== kind) popover.replaceChildren();
   popover.dataset.kind = kind;
   popover.setAttribute('role', ['node', 'tree', 'bookmark', 'move-tree', 'session-overflow'].includes(kind) ? 'menu' : 'dialog');
-  popover.setAttribute('aria-label', kind === 'node' ? 'Page actions' : kind === 'tree' ? 'Tree actions' : kind === 'memory' ? 'Saved text' : kind === 'errors' ? 'Recent errors' : kind === 'permissions' ? 'Site permissions' : kind === 'session-overflow' ? 'More pages' : kind === 'search-engine' ? 'Search engine' : kind === 'import-export' ? 'Import and export' : kind.replaceAll('-', ' '));
+  popover.setAttribute('aria-label', kind === 'node' ? 'Page actions' : kind === 'tree' ? 'Tree actions' : kind === 'memory' ? 'Saved text' : kind === 'errors' ? 'Recent errors' : kind === 'permissions' ? 'Site permissions' : kind === 'session-overflow' ? 'More pages' : kind === 'search-engine' ? 'Search engine' : kind === 'mail-settings' ? 'Mail settings' : kind === 'import-export' ? 'Import and export' : kind.replaceAll('-', ' '));
   popover.classList.toggle('mail', kind === 'mail');
   popover.classList.toggle('sync', kind === 'sync');
   popover.classList.toggle('permissions', kind === 'permissions');
   popover.classList.toggle('clear-data', kind === 'clear-data');
   popover.classList.toggle('search-engine', kind === 'search-engine');
+  popover.classList.toggle('mail-settings', kind === 'mail-settings');
   if (kind !== 'node') delete popover.dataset.nodeHtml;
   if (kind === 'node') {
     const v = visit(data);
@@ -1567,12 +1571,15 @@ function renderPopover() {
     renderClearDataPopover(popover, data);
   } else if (kind === 'search-engine') {
     renderSearchEnginePopover(popover);
+  } else if (kind === 'mail-settings') {
+    renderMailSettingsPopover(popover);
   } else if (kind === 'import-export') {
     renderImportExportPopover(popover);
   } else if (kind === 'settings') {
     const theme = S.frame?.theme ?? 'dark';
     const chromeMode = S.layout?.mode ?? S.frame?.chromeMode ?? 'left';
     const searchEngine = S.frame?.searchEngine;
+    const mailSettings = S.frame?.mailSettings;
     const col = S.layout?.column ?? {};
     const rest = col.rest ?? 'open';
     const inTop = chromeMode === 'top';
@@ -1639,6 +1646,7 @@ function renderPopover() {
       + '<button class="menu-row" role="menuitem" id="menu-shortcuts" data-key="shortcuts" aria-haspopup="dialog"><span class="grow">Keyboard shortcuts</span></button>'
       + `<button class="menu-row" role="menuitem" id="menu-search-engine" data-key="search-engine" aria-haspopup="dialog"><span class="grow">Search engine</span><span class="menu-detail">${esc(searchEngine?.label ?? 'DuckDuckGo')}</span></button>`
       + `<button class="menu-row" role="menuitem" id="menu-passwords" data-key="passwords" aria-haspopup="dialog"${S.passwordSettings ? '' : ' disabled'}><span class="grow">Passwords</span><span class="menu-detail">${esc(S.passwordSettings?.active ?? 'Unavailable')}</span></button>`
+      + `<button class="menu-row" role="menuitem" id="menu-mail" data-key="mail-settings" aria-haspopup="dialog"><span class="grow">Mail</span><span class="menu-detail">${esc(mailSettings?.summary ?? 'Auto')}</span></button>`
       + '<button class="menu-row" role="menuitem" id="menu-import-export" data-key="import-export" aria-haspopup="dialog"><span class="grow">Import &amp; export…</span></button>'
       + `<button class="menu-row" role="menuitem" id="menu-permissions" data-key="permissions" aria-haspopup="dialog"><span class="grow">Site permissions</span><span class="menu-detail">${esc(permissionsSummary())}</span></button>`
       + (S.sync ? `<button class="menu-row" role="menuitem" id="menu-sync" data-key="sync" aria-haspopup="dialog"><span class="grow">Sync</span><span class="menu-detail">${esc(syncSummary(S.sync))}</span></button>` : '')
@@ -1657,6 +1665,7 @@ function renderPopover() {
       openPopover('search-engine', $('settings-button'));
     });
     act('menu-passwords', () => openPopover('passwords', $('menu-passwords')));
+    act('menu-mail', () => openPopover('mail-settings', $('menu-mail'), undefined, $('settings-button')));
     act('menu-import-export', () => {
       S.importProfiles = null;
       closePopover(false);
@@ -1812,6 +1821,33 @@ function renderSearchEnginePopover(popover) {
     }
   };
   $('search-engine-save').onclick = submitCustom;
+}
+
+function renderMailSettingsPopover(popover) {
+  const settings = S.frame?.mailSettings ?? { gmail: 'auto', gmailSeen: false, summary: 'Auto' };
+  const current = settings.gmail;
+  const choice = (mode, label, detail) => {
+    const selected = current === mode;
+    return `<button class="menu-row mail-settings-choice" id="mail-gmail-${mode}" data-mail-gmail="${mode}" aria-pressed="${selected}">`
+      + `<span class="grow mail-settings-option"><span class="mail-settings-label">${esc(label)}</span><span class="mail-settings-detail">${esc(detail)}</span></span>`
+      + `${selected ? '<span class="mail-settings-check" aria-hidden="true">✓</span>' : ''}`
+      + '</button>';
+  };
+  popover.innerHTML = '<div class="sync-subhead">'
+    + '<button class="sync-back" id="mail-settings-back" aria-label="Back to Settings">← Settings</button>'
+    + '<div class="menu-heading">Mail</div>'
+    + '</div>'
+    + '<div class="menu-heading">Gmail</div>'
+    + choice('auto', 'Auto', 'Checks Gmail once you visit it')
+    + choice('on', 'Always check Gmail', 'Checks Gmail on startup')
+    + choice('off', 'Off', 'Does not check Gmail')
+    + '<div class="menu-hint">Uses your signed-in Gmail pages in Canopy. Messages are not saved to disk.</div>';
+  $('mail-settings-back').onclick = () => closePopover();
+  for (const button of popover.querySelectorAll('[data-mail-gmail]')) {
+    button.onclick = () => {
+      intent('mail-gmail-mode', { mode: button.dataset.mailGmail });
+    };
+  }
 }
 
 function renderImportExportPopover(popover) {
@@ -4394,6 +4430,7 @@ window.canopy = {
   state({ sampleMotion = false } = {}) {
     return {
       mail: S.frame?.mail ?? null,
+      mailSettings: S.frame?.mailSettings ?? null,
       loading: S.loading,
       buttons: refresh.buttons, start: S.frame?.start, deferred: [...refresh.pending.keys()],
       surface: S.surface, overlay: S.overlay, layer: S.layer, palette: !!S.palette,
