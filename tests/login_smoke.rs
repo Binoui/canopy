@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use canopy::{
     address::{web_url, WebOrigin},
     browser::NavigationTarget,
-    login_helper::LoginHelper,
+    login_helper::{ConfiguredProvider, LoginHelper},
     logins::{Done, Login, LoginId, LoginProvider, Reply, SavedLogin},
     secret::Secret,
     ui::Ui,
@@ -130,7 +130,7 @@ fn main() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let fixture_bin = directory.path().join("bin");
     std::fs::create_dir(&fixture_bin)?;
-    std::os::unix::fs::symlink("/bin/false", fixture_bin.join("canopy-login-bitwarden"))?;
+    std::os::unix::fs::symlink("/bin/false", fixture_bin.join("canopy-login-pass"))?;
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::set_var(
         "PATH",
@@ -160,35 +160,60 @@ fn main() -> Result<()> {
     // A configured helper need not be unlocked to see or change the destination.
     let custom = directory.path().join("canopy-login-example");
     std::os::unix::fs::symlink("/bin/false", &custom)?;
-    canopy::login_helper::configure(directory.path(), custom.to_str())?;
+    canopy::login_helper::configure(
+        directory.path(),
+        &ConfiguredProvider::Helper(custom.to_str().context("utf8 path")?.to_owned()),
+    )?;
     let first = Ui::new(directory.path())?;
     first.window.show_all();
     ready(&first)?;
     click_chrome(&first, "#settings-button")?;
     click_chrome(&first, "#menu-passwords")?;
     assert_eq!(text(&first, "#password-active"), "Saving logins to Example");
-    click_chrome(&first, "#password-bitwarden")?;
-    wait("Bitwarden selected for next start", || {
-        visible(&first, "#password-bitwarden[aria-pressed='true']")
-            && canopy::login_helper::configured(directory.path()).as_deref() == Some("bitwarden")
+    assert!(!visible(&first, "#password-bitwarden"));
+    wait("discovered helper appears in Passwords popover", || {
+        visible(&first, "[data-password-helper='pass']")
     })?;
-    assert_eq!(text(&first, "#password-active"), "Saving logins to Example");
-    click_chrome(&first, "#password-vault")?;
-    wait("local vault selected for next start", || {
-        visible(&first, "#password-vault[aria-pressed='true']")
-            && canopy::login_helper::configured(directory.path()).is_none()
+    click_chrome(&first, "[data-password-helper='pass']")?;
+    wait("discovered helper switches live", || {
+        visible(&first, "[data-password-helper='pass'][aria-pressed='true']")
+            && canopy::login_helper::configured(directory.path())
+                == ConfiguredProvider::Helper("pass".into())
+            && text(&first, "#password-active") == "Saving logins to Pass"
     })?;
-    assert_eq!(text(&first, "#password-active"), "Saving logins to Example");
+    click_chrome(&first, "#password-off")?;
+    wait("Off mode switches live", || {
+        visible(&first, "#password-off[aria-pressed='true']")
+            && canopy::login_helper::configured(directory.path()) == ConfiguredProvider::Off
+            && text(&first, "#password-active") == "Autofill is off"
+    })?;
     key("Escape")?;
     wait("Escape returns to the Passwords settings row", || {
         chrome_focused(&first, "#menu-passwords")
     })?;
+    assert_eq!(text(&first, "#menu-passwords .menu-detail"), "Off");
     first.window.close();
     drop(first);
+
     let ui = Ui::new(directory.path())?;
     ui.window.show_all();
     ready(&ui)?;
     click_chrome(&ui, "#settings-button")?;
+    assert_eq!(text(&ui, "#menu-passwords .menu-detail"), "Off");
+    click_chrome(&ui, "#menu-passwords")?;
+    assert_eq!(text(&ui, "#password-active"), "Autofill is off");
+    assert!(visible(&ui, "#password-off[aria-pressed='true']"));
+    click_chrome(&ui, "#password-vault")?;
+    wait("local vault switches live", || {
+        visible(&ui, "#password-vault[aria-pressed='true']")
+            && canopy::login_helper::configured(directory.path()) == ConfiguredProvider::Vault
+            && text(&ui, "#password-active") == "Saving logins to Canopy vault"
+    })?;
+    key("Escape")?;
+    wait(
+        "Escape returns to Passwords row after switching to vault",
+        || chrome_focused(&ui, "#menu-passwords"),
+    )?;
     assert_eq!(text(&ui, "#menu-passwords .menu-detail"), "Canopy vault");
     click_chrome(&ui, "#settings-button")?;
     ui.set_login_provider(Rc::new(Accounts {
@@ -617,5 +642,21 @@ fn helper(ui: &Ui, base: &Url, directory: &std::path::Path) -> Result<()> {
     })?;
     assert_eq!(offered(ui), json!([]));
     println!("PASS a helper's error is shown and offers nothing.");
+
+    open(ui, base, "/login")?;
+    wait(
+        "the helper offers its account before switching to Off",
+        || offered(ui) == json!(["zoe", "yan"]) || offered(ui) == json!(["yan", "zoe"]),
+    )?;
+    click_chrome(ui, "#settings-button")?;
+    click_chrome(ui, "#menu-passwords")?;
+    click_chrome(ui, "#password-off")?;
+    wait(
+        "switching to Off clears the active login offer live",
+        || offered(ui) == json!([]) && !visible(ui, "#login-chip"),
+    )?;
+    key("Escape")?;
+    key("Escape")?;
+    println!("PASS switching to Off clears active offers live.");
     Ok(())
 }

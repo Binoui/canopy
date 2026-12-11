@@ -66,7 +66,7 @@ which stay options wherever they stand.
 --login-helper chooses where saved logins are kept, from the next start of Canopy.
 NAME is a password manager's helper, a program called canopy-login-NAME next to
 Canopy or on your PATH, or the path of one. \"vault\" goes back to the vault on this
-computer.
+computer, and \"off\" disables autofill and save prompts.
 ";
 
 const HELP_PROFILE: &str = "Your profile and browsing are kept in XDG_DATA_HOME/canopy.";
@@ -101,8 +101,7 @@ enum Command {
     },
     ImportBookmarks(PathBuf),
     ExportBookmarks(PathBuf),
-    /// `None` means the vault on this computer.
-    LoginHelper(Option<String>),
+    LoginHelper(canopy::login_helper::ConfiguredProvider),
     /// A `session` line, answered by the running Canopy.
     Ask(Call),
     Browse(Vec<Url>),
@@ -221,8 +220,13 @@ fn launch_command(args: Vec<OsString>) -> Result<Command> {
                     .next()
                     .and_then(|name| name.into_string().ok())
                     .filter(|name| !name.is_empty() && !name.starts_with("--"))
-                    .context("--login-helper expects a helper's name, or vault.")?;
-                set_action(Command::LoginHelper((name != "vault").then_some(name)))?;
+                    .context("--login-helper expects a helper's name, vault, or off.")?;
+                let provider = match name.as_str() {
+                    "vault" => canopy::login_helper::ConfiguredProvider::Vault,
+                    "off" => canopy::login_helper::ConfiguredProvider::Off,
+                    _ => canopy::login_helper::ConfiguredProvider::Helper(name),
+                };
+                set_action(Command::LoginHelper(provider))?;
             }
             Some(option) if option.starts_with('-') => {
                 bail!("Unknown option: {option}. Use --help.")
@@ -282,8 +286,8 @@ fn run() -> Result<()> {
             println!("Exported bookmarks to {}.", path.display());
             return Ok(());
         }
-        Command::LoginHelper(name) => {
-            return choose_login_helper(&prepare_data_dir(data_dir)?, name.as_deref())
+        Command::LoginHelper(provider) => {
+            return choose_login_helper(&prepare_data_dir(data_dir)?, &provider)
         }
         Command::Ask(Call { ask, json }) => {
             let answer = instance::ask(&data_dir_path(data_dir)?, &ask)?;
@@ -355,14 +359,33 @@ fn run() -> Result<()> {
 
 /// Records where saved logins are kept. A helper that cannot be found is refused, so a
 /// typing mistake does not leave Canopy without its logins.
-fn choose_login_helper(data_dir: &std::path::Path, name: Option<&str>) -> Result<()> {
-    use canopy::{login_helper, logins::LoginProvider};
-    let keeper = match name {
-        Some(name) => login_helper::LoginHelper::find(name)?.name(),
-        None => "the vault on this computer".to_owned(),
+fn choose_login_helper(
+    data_dir: &std::path::Path,
+    provider: &canopy::login_helper::ConfiguredProvider,
+) -> Result<()> {
+    use canopy::{
+        login_helper::{self, ConfiguredProvider},
+        logins::LoginProvider,
     };
-    login_helper::configure(data_dir, name)?;
-    println!("Saved logins are kept in {keeper}, from the next start of Canopy.");
+    match provider {
+        ConfiguredProvider::Vault => {
+            login_helper::configure(data_dir, provider)?;
+            println!(
+                "Saved logins are kept in the vault on this computer, from the next start of Canopy."
+            );
+        }
+        ConfiguredProvider::Off => {
+            login_helper::configure(data_dir, provider)?;
+            println!(
+                "Password autofill and save prompts are turned off, from the next start of Canopy."
+            );
+        }
+        ConfiguredProvider::Helper(name) => {
+            let keeper = login_helper::LoginHelper::find(name)?.name();
+            login_helper::configure(data_dir, provider)?;
+            println!("Saved logins are kept in {keeper}, from the next start of Canopy.");
+        }
+    }
     Ok(())
 }
 
@@ -624,19 +647,51 @@ mod tests {
 
     #[test]
     fn login_helper_takes_a_name_and_nothing_else() {
+        use canopy::login_helper::ConfiguredProvider;
         let command = |args: &[&str]| parse(args).map(|invocation| invocation.command);
         assert_eq!(
-            command(&["--login-helper", "bitwarden"]).unwrap(),
-            Command::LoginHelper(Some("bitwarden".into()))
+            command(&["--login-helper", "pass"]).unwrap(),
+            Command::LoginHelper(ConfiguredProvider::Helper("pass".into()))
         );
         assert_eq!(
             command(&["--login-helper", "vault"]).unwrap(),
-            Command::LoginHelper(None)
+            Command::LoginHelper(ConfiguredProvider::Vault)
+        );
+        assert_eq!(
+            command(&["--login-helper", "off"]).unwrap(),
+            Command::LoginHelper(ConfiguredProvider::Off)
         );
         assert!(command(&["--login-helper"]).is_err());
         assert!(command(&["--login-helper", "--data-dir"]).is_err());
-        assert!(command(&["--login-helper", "bitwarden", "example.org"]).is_err());
-        assert!(command(&["--login-helper", "bitwarden", "--import-chrome"]).is_err());
+        assert!(command(&["--login-helper", "pass", "example.org"]).is_err());
+        assert!(command(&["--login-helper", "pass", "--import-chrome"]).is_err());
+    }
+
+    #[test]
+    fn choose_login_helper_persists_off_and_vault_without_finding_helper() {
+        use canopy::login_helper::{self, ConfiguredProvider};
+        let dir = tempfile::tempdir().unwrap();
+        choose_login_helper(dir.path(), &ConfiguredProvider::Off).unwrap();
+        assert_eq!(
+            login_helper::configured(dir.path()),
+            ConfiguredProvider::Off
+        );
+
+        choose_login_helper(dir.path(), &ConfiguredProvider::Vault).unwrap();
+        assert_eq!(
+            login_helper::configured(dir.path()),
+            ConfiguredProvider::Vault
+        );
+
+        assert!(choose_login_helper(
+            dir.path(),
+            &ConfiguredProvider::Helper("no-such-helper-xyz".into())
+        )
+        .is_err());
+        assert_eq!(
+            login_helper::configured(dir.path()),
+            ConfiguredProvider::Vault
+        );
     }
 
     #[test]

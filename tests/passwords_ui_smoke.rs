@@ -24,7 +24,7 @@ struct DummyHelper;
 
 impl LoginProvider for DummyHelper {
     fn name(&self) -> String {
-        "Bitwarden".into()
+        "Pass".into()
     }
 
     fn for_page(&self, _page: &Url, done: Done<Vec<SavedLogin>>) {
@@ -305,9 +305,35 @@ fn main() -> Result<()> {
         "Helper notice banner shown while Canopy vault entries stay visible",
         || {
             visible(&ui, "#passwords-notice")
-                && text(&ui, "#passwords-notice").contains("Bitwarden")
+                && text(&ui, "#passwords-notice").contains("Pass")
                 && chrome(&ui, "document.querySelectorAll('.passwords-row').length")
                     .is_ok_and(|n| n == json!(2))
+        },
+    )?;
+
+    key("Escape")?;
+    wait("Passwords modal closes before switching to Off", || {
+        !visible(&ui, "#passwords-modal")
+    })?;
+    click_chrome(&ui, "#settings-button")?;
+    click_chrome(&ui, "#menu-passwords")?;
+    click_chrome(&ui, "#password-off")?;
+    wait("Off mode active before opening Passwords modal", || {
+        visible(&ui, "#password-off[aria-pressed='true']")
+            && text(&ui, "#password-active") == "Autofill is off"
+    })?;
+    click_chrome(&ui, "#password-manage")?;
+    wait(
+        "Off notice banner shown while Canopy vault entries and actions stay enabled",
+        || {
+            visible(&ui, "#passwords-modal")
+                && visible(&ui, "#passwords-notice")
+                && text(&ui, "#passwords-notice")
+                    == "This list manages Canopy vault. Autofill is off."
+                && chrome(&ui, "document.querySelectorAll('.passwords-row').length")
+                    .is_ok_and(|n| n == json!(2))
+                && chrome(&ui, "document.querySelector('#passwords-add-btn').disabled")
+                    .is_ok_and(|disabled| disabled == json!(false))
         },
     )?;
 
