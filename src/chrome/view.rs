@@ -2245,42 +2245,83 @@ fn sender_site(domain: &str) -> &str {
     &domain[offset..]
 }
 
-fn sender_tile(domain: Option<&str>) -> Value {
+fn sender_tile(domain: Option<&str>, allow_logo: bool) -> Value {
     match domain {
         Some(domain) if PERSONAL_MAIL.contains(&domain) => {
             json!({"shape": "round", "icon": null})
         }
-        Some(domain) => {
+        Some(domain) if allow_logo => {
             json!({"shape": "square", "icon": sender_site(domain)})
         }
         _ => json!({"shape": "square", "icon": null}),
     }
 }
 
+fn mail_account_key(source: &crate::mail::SourceId, address: &str) -> String {
+    format!("{}:{address}", source.as_str())
+}
+
+fn single_source_label(accounts: &[crate::mail::Account]) -> Option<&str> {
+    let first = accounts.first()?.source_label.as_str();
+    (!first.is_empty() && accounts.iter().all(|a| a.source_label == first)).then_some(first)
+}
+
+fn trouble_words(trouble: &crate::mail::SourceTrouble) -> String {
+    let updated = format!("Last update {}", ago(trouble.read_at));
+    let reason = match trouble.trouble {
+        crate::mail::Trouble::Unreachable => format!("Could not reach {}.", trouble.label),
+        crate::mail::Trouble::Unreadable => {
+            if trouble.label == "mail" {
+                "The mail feed changed, and Canopy cannot read it.".to_owned()
+            } else {
+                format!(
+                    "{}'s feed changed, and Canopy cannot read it.",
+                    trouble.label
+                )
+            }
+        }
+    };
+    format!("{reason} {updated}.")
+}
+
 fn mail_value(mail: &crate::mail::Mail, view: &MailView) -> Value {
-    use crate::mail::Trouble;
     let unread = mail.unread();
-    let accounts = plural(mail.accounts.len(), "Gmail account");
+    let account_noun = single_source_label(&mail.accounts).map_or_else(
+        || "mail account".to_owned(),
+        |label| format!("{label} account"),
+    );
+    let accounts = plural(mail.accounts.len(), &account_noun);
     let name = if unread == 0 {
         format!("No unread mail in {accounts}")
     } else {
         format!("{unread} unread in {accounts}")
     };
     let updated = format!("Last update {}", ago(mail.read_at));
-    let notice = mail.trouble.map(|t| {
-        format!(
-            "{} {updated}.",
-            match t {
-                Trouble::Unreachable => "Could not reach Gmail.",
-                Trouble::Unreadable => "Gmail's feed changed, and Canopy cannot read it.",
-            }
+    let stale = !mail.troubles.is_empty() || mail.trouble.is_some();
+    let notice = if !mail.troubles.is_empty() {
+        Some(
+            mail.troubles
+                .iter()
+                .map(trouble_words)
+                .collect::<Vec<_>>()
+                .join(" "),
         )
-    });
+    } else {
+        mail.trouble.map(|trouble| {
+            let label = single_source_label(&mail.accounts).unwrap_or("mail");
+            trouble_words(&crate::mail::SourceTrouble {
+                source: crate::mail::SourceId::new(""),
+                label: label.to_owned(),
+                trouble,
+                read_at: mail.read_at,
+            })
+        })
+    };
     let pin = (!mail.accounts.is_empty()).then(|| {
         json!({
             "count": if unread == 0 { String::new() } else { unread.to_string() },
-            "stale": mail.trouble.is_some(),
-            "name": if mail.trouble.is_some() { format!("{name}. {updated}") } else { name },
+            "stale": stale,
+            "name": if stale { format!("{name}. {updated}") } else { name },
         })
     });
     let mut listed: Vec<_> = mail
@@ -2289,35 +2330,60 @@ fn mail_value(mail: &crate::mail::Mail, view: &MailView) -> Value {
         .flat_map(|a| a.messages.iter().map(move |m| (a, m)))
         .collect();
     listed.sort_by_key(|(_, m)| std::cmp::Reverse(m.issued));
-    let rows: Vec<_> = listed.into_iter().map(|(a, m)| {
-        let (day, when) = m.issued.map_or_else(
-            || ("No date".into(), String::new()),
-            |ms| LocalCalendar.civil(ms).timeline(&view.today),
-        );
-        let ago = m.issued.map(ago).unwrap_or_default();
-        let note = m.unmarked.map(unmarked_words);
-        let fresh = m.issued.zip(view.new_after).is_some_and(|(issued, after)| issued > after);
-        let mut name = format!("{}, {}", m.from, m.subject);
-        if !ago.is_empty() {
-            name.push_str(&format!(", {ago}"));
-        }
-        if let Some(note) = note {
-            name.push_str(&format!(". {note}"));
-        }
-        if fresh {
-            name.insert_str(0, "New. ");
-        }
-        let sender = m.from_address.as_ref().map_or_else(|| m.from.clone(), |s| s.to_lowercase());
-        let domain = sender_domain(m.from_address.as_deref());
-        json!({
-            "fresh": fresh, "sender": sender, "senderSite": domain.as_deref().map(sender_site),
-            "account": a.address, "id": m.id.as_str(), "from": m.from, "subject": m.subject,
-            "snippet": m.snippet, "day": day, "when": when, "ago": ago, "name": name,
-            "tile": sender_tile(domain.as_deref()),
-            "markName": (m.link != a.inbox).then(|| format!("Mark read: {}, {}", m.from, m.subject)),
-            "unmarked": note,
+    let rows: Vec<_> = listed
+        .into_iter()
+        .map(|(a, m)| {
+            let (day, when) = m.issued.map_or_else(
+                || ("No date".into(), String::new()),
+                |ms| LocalCalendar.civil(ms).timeline(&view.today),
+            );
+            let ago = m.issued.map(ago).unwrap_or_default();
+            let note = m.unmarked.map(|why| unmarked_words(&a.source_label, why));
+            let fresh = m
+                .issued
+                .zip(view.new_after)
+                .is_some_and(|(issued, after)| issued > after);
+            let mut name = format!("{}, {}", m.from, m.subject);
+            if !ago.is_empty() {
+                name.push_str(&format!(", {ago}"));
+            }
+            if let Some(note) = &note {
+                name.push_str(&format!(". {note}"));
+            }
+            if fresh {
+                name.insert_str(0, "New. ");
+            }
+            let sender = m
+                .from_address
+                .as_ref()
+                .map_or_else(|| m.from.clone(), |s| s.to_lowercase());
+            let domain = sender_domain(m.from_address.as_deref());
+            let allow_logo = matches!(a.logo_policy, crate::mail::LogoPolicy::ProviderProxy(_));
+            let can_mark_read = a.can_mark_read && m.can_mark_read;
+            let can_open = m.link.is_some() || a.inbox.is_some();
+            json!({
+                "fresh": fresh,
+                "sender": sender,
+                "senderSite": allow_logo.then(|| domain.as_deref().map(sender_site)).flatten(),
+                "source": a.source.as_str(),
+                "account": a.address,
+                "accountKey": mail_account_key(&a.source, &a.address),
+                "id": m.id.as_str(),
+                "from": m.from,
+                "subject": m.subject,
+                "snippet": m.snippet,
+                "day": day,
+                "when": when,
+                "ago": ago,
+                "name": name,
+                "tile": sender_tile(domain.as_deref(), allow_logo),
+                "canMarkRead": can_mark_read,
+                "canOpen": can_open,
+                "markName": can_mark_read.then(|| format!("Mark read: {}, {}", m.from, m.subject)),
+                "unmarked": note,
+            })
         })
-    }).collect();
+        .collect();
     let mut value = json!({
         "pin": pin,
         "notice": notice,
@@ -2327,8 +2393,12 @@ fn mail_value(mail: &crate::mail::Mail, view: &MailView) -> Value {
             let count = if a.unread == 0 { "No unread mail".to_owned() } else { format!("{} unread", a.unread) };
             let more = a.unread.saturating_sub(a.messages.len() as u32);
             json!({
+                "source": a.source.as_str(),
+                "sourceLabel": a.source_label,
+                "key": mail_account_key(&a.source, &a.address),
                 "account": a.address,
                 "address": a.address,
+                "hasInbox": a.inbox.is_some(),
                 "count": count,
                 "name": format!("Open the inbox of {}, {count}", a.address),
                 "more": (more > 0).then(|| format!("{more} more in the inbox")),
@@ -2349,18 +2419,33 @@ fn mail_value(mail: &crate::mail::Mail, view: &MailView) -> Value {
         let mut tabs = vec![tab("all", "All", "All accounts", unread)];
         tabs.extend(mail.accounts.iter().enumerate().map(|(hue, a)| {
             let short = local(&a.address);
-            let shared = mail
+            let same_address = mail
+                .accounts
+                .iter()
+                .filter(|other| other.address == a.address)
+                .count()
+                > 1;
+            let same_short = mail
                 .accounts
                 .iter()
                 .filter(|other| local(&other.address) == short)
                 .count()
                 > 1;
-            let mut value = tab(
-                &a.address,
-                if shared { &a.address } else { &short },
-                &a.address,
-                a.unread,
-            );
+            let label = if same_address {
+                format!("{} ({})", a.address, a.source_label)
+            } else if same_short {
+                a.address.clone()
+            } else {
+                short
+            };
+            let owner = if same_address {
+                format!("{} ({})", a.address, a.source_label)
+            } else {
+                a.address.clone()
+            };
+            let key = mail_account_key(&a.source, &a.address);
+            let mut value = tab(&key, &label, &owner, a.unread);
+            value["source"] = json!(a.source.as_str());
             value["hue"] = json!(hue);
             value
         }));
@@ -2369,12 +2454,25 @@ fn mail_value(mail: &crate::mail::Mail, view: &MailView) -> Value {
     value
 }
 
-fn unmarked_words(why: crate::mail::Unmarked) -> &'static str {
+fn unmarked_words(label: &str, why: crate::mail::Unmarked) -> String {
+    let provider = if label.is_empty() {
+        "the mail provider"
+    } else {
+        label
+    };
     match why {
-        crate::mail::Unmarked::StillUnread => "Not marked read: Gmail still shows it as unread.",
-        crate::mail::Unmarked::SignIn => "Not marked read: Gmail asked to sign in again.",
-        crate::mail::Unmarked::NoAnswer => "Not marked read: Gmail did not answer.",
-        crate::mail::Unmarked::Unconfirmed => "Not marked read: Canopy could not check with Gmail.",
+        crate::mail::Unmarked::StillUnread => {
+            format!("Not marked read: {provider} still shows it as unread.")
+        }
+        crate::mail::Unmarked::SignIn => {
+            format!("Not marked read: {provider} asked to sign in again.")
+        }
+        crate::mail::Unmarked::NoAnswer => {
+            format!("Not marked read: {provider} did not answer.")
+        }
+        crate::mail::Unmarked::Unconfirmed => {
+            format!("Not marked read: Canopy could not check with {provider}.")
+        }
     }
 }
 
@@ -2525,10 +2623,13 @@ mod mail_tests {
     #[test]
     fn marks_name_real_targets_and_explain_each_failure() {
         let mut mail = crate::mail::fixture();
+        assert_eq!(value(&mail)["rows"][0]["canMarkRead"], false);
         assert!(value(&mail)["rows"][0]["markName"].is_null());
         mail.accounts[0].messages[0].link =
-            url::Url::parse("https://mail.google.com/mail/u/0?message_id=111").unwrap();
+            Some(url::Url::parse("https://mail.google.com/mail/u/0?message_id=111").unwrap());
+        mail.accounts[0].messages[0].can_mark_read = true;
         let row = |m: &crate::mail::Mail| value(m)["rows"][0].clone();
+        assert_eq!(row(&mail)["canMarkRead"], true);
         assert_eq!(row(&mail)["markName"], "Mark read: A sender, A subject");
         assert!(row(&mail)["unmarked"].is_null());
         for (why, words) in [
@@ -2553,6 +2654,12 @@ mod mail_tests {
             assert_eq!(row(&mail)["unmarked"], words);
             assert!(row(&mail)["name"].as_str().unwrap().ends_with(words));
         }
+        mail.accounts[0].source_label = "Fastmail".into();
+        mail.accounts[0].messages[0].unmarked = Some(crate::mail::Unmarked::NoAnswer);
+        assert_eq!(
+            row(&mail)["unmarked"],
+            "Not marked read: Fastmail did not answer."
+        );
     }
 
     #[test]
@@ -2568,8 +2675,8 @@ mod mail_tests {
             value(&mail)["tabs"],
             json!([
                 {"key":"all", "label":"All", "count":"3", "name":"All accounts, 3 unread"},
-                {"key":"ana@example.test", "label":"ana", "count":"3", "name":"ana@example.test, 3 unread","hue":0},
-                {"key":"bo@example.test", "label":"bo", "count":"", "name":"bo@example.test, no unread mail","hue":1}
+                {"key":"gmail:ana@example.test", "source":"gmail", "label":"ana", "count":"3", "name":"ana@example.test, 3 unread","hue":0},
+                {"key":"gmail:bo@example.test", "source":"gmail", "label":"bo", "count":"", "name":"bo@example.test, no unread mail","hue":1}
             ])
         );
         mail.accounts[1].address = "ana@work.test".into();
@@ -2579,6 +2686,65 @@ mod mail_tests {
         assert_eq!(frame["tabs"][0]["name"], "All accounts, no unread mail");
         assert_eq!(frame["tabs"][1]["label"], "ana@example.test");
         assert_eq!(frame["tabs"][2]["label"], "ana@work.test");
+        mail.accounts[1].source = crate::mail::SourceId::new("fastmail");
+        mail.accounts[1].source_label = "Fastmail".into();
+        mail.accounts[1].address = "ana@example.test".into();
+        let frame = value(&mail);
+        assert_eq!(frame["tabs"][1]["key"], "gmail:ana@example.test");
+        assert_eq!(frame["tabs"][1]["label"], "ana@example.test (Gmail)");
+        assert_eq!(frame["tabs"][2]["key"], "fastmail:ana@example.test");
+        assert_eq!(frame["tabs"][2]["label"], "ana@example.test (Fastmail)");
+    }
+
+    #[test]
+    fn monogram_only_and_multi_source_remove_gmail_leaks_and_capabilities() {
+        let mut mail = crate::mail::fixture();
+        let non_gmail = crate::mail::Account {
+            source: crate::mail::SourceId::new("imap"),
+            source_label: "IMAP".into(),
+            address: "pat@corp.test".into(),
+            unread: 2,
+            messages: vec![crate::mail::Message {
+                id: crate::mail::MessageId::new("m-1"),
+                from: "Pat".into(),
+                from_address: Some("pat@updates.corp.test".into()),
+                subject: "No links".into(),
+                snippet: "Body".into(),
+                issued: Some(1_794_906_754_000),
+                link: None,
+                can_mark_read: false,
+                unmarked: None,
+            }],
+            inbox: None,
+            logo_policy: crate::mail::LogoPolicy::MonogramOnly,
+            can_mark_read: false,
+        };
+        mail.accounts.push(non_gmail);
+        mail.troubles.push(crate::mail::SourceTrouble {
+            source: crate::mail::SourceId::new("imap"),
+            label: "IMAP".into(),
+            trouble: Trouble::Unreachable,
+            read_at: 1_794_906_753_000,
+        });
+        mail.trouble = Some(Trouble::Unreachable);
+        let frame = value(&mail);
+        assert!(frame["pin"]["name"]
+            .as_str()
+            .unwrap()
+            .starts_with("5 unread in 2 mail accounts."));
+        assert!(frame["notice"]
+            .as_str()
+            .unwrap()
+            .starts_with("Could not reach IMAP."));
+        let row = &frame["rows"][0];
+        assert_eq!(row["source"], "imap");
+        assert!(row["senderSite"].is_null());
+        assert_eq!(row["tile"], json!({"shape": "square", "icon": null}));
+        assert_eq!(row["canMarkRead"], false);
+        assert!(row["markName"].is_null());
+        assert_eq!(row["canOpen"], false);
+        assert_eq!(frame["accounts"][0]["hasInbox"], true);
+        assert_eq!(frame["accounts"][1]["hasInbox"], false);
     }
 
     #[test]

@@ -1,6 +1,9 @@
 //! Gmail's Atom format and the HTTP answers around it.
 
-use super::{Account, AccountNumber, Message, MessageId, Origin, Trouble, SIGN_IN_HOST};
+use super::{
+    gmail::{self, AccountNumber, Origin, SIGN_IN_HOST},
+    Account, LogoPolicy, Message, MessageId, SourceId, Trouble,
+};
 use roxmltree::Node;
 
 /// Gmail's feed lists at most this many unread mails, newest first.
@@ -14,7 +17,7 @@ pub(super) struct Answer<'a> {
 
 #[derive(Debug)]
 pub(super) enum Outcome {
-    Inbox(Account),
+    Inbox(Box<Account>),
     SignedOut,
     Trouble(Trouble),
 }
@@ -28,8 +31,10 @@ pub(super) fn read(answer: Option<&Answer<'_>>, origin: &Origin, number: Account
             let account = (answer.body.len() <= 512 * 1024)
                 .then(|| std::str::from_utf8(answer.body).ok())
                 .flatten()
-                .and_then(|xml| parse(xml, origin, number));
-            account.map_or(Outcome::Trouble(Trouble::Unreadable), Outcome::Inbox)
+                .and_then(|xml| parse(xml, origin));
+            account.map_or(Outcome::Trouble(Trouble::Unreadable), |a| {
+                Outcome::Inbox(Box::new(a))
+            })
         }
         300..=399
             if answer
@@ -70,7 +75,7 @@ fn text<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-fn parse(xml: &str, origin: &Origin, number: AccountNumber) -> Option<Account> {
+fn parse(xml: &str, origin: &Origin) -> Option<Account> {
     let document = roxmltree::Document::parse(xml).ok()?;
     let feed = document.root_element();
     if feed.tag_name().name() != "feed" {
@@ -98,12 +103,13 @@ fn parse(xml: &str, origin: &Origin, number: AccountNumber) -> Option<Account> {
                 .or(from_address)
                 .unwrap_or("Unknown sender")
                 .to_owned();
-            let link = entry
+            let direct_link = entry
                 .children()
                 .filter(|n| n.is_element() && n.tag_name().name() == "link")
                 .filter_map(|n| n.attribute("href").and_then(|s| url::Url::parse(s).ok()))
-                .find(|u| origin.serves(u))
-                .unwrap_or_else(|| inbox.clone());
+                .find(|u| origin.serves(u));
+            let can_mark_read = direct_link.is_some();
+            let link = Some(direct_link.unwrap_or_else(|| inbox.clone()));
             Some(Message {
                 unmarked: None,
                 id: MessageId(id.to_owned()),
@@ -122,16 +128,20 @@ fn parse(xml: &str, origin: &Origin, number: AccountNumber) -> Option<Account> {
                     .and_then(utc_ms)
                     .or_else(|| text(entry, "modified").and_then(utc_ms)),
                 link,
+                can_mark_read,
             })
         })
         .take(PAGE)
         .collect();
     Some(Account {
-        number,
+        source: SourceId::gmail(),
+        source_label: gmail::LABEL.to_owned(),
         address,
         unread,
         messages,
-        inbox,
+        inbox: Some(inbox),
+        logo_policy: LogoPolicy::ProviderProxy(origin.clone()),
+        can_mark_read: true,
     })
 }
 
@@ -219,7 +229,14 @@ mod tests {
 
     #[test]
     fn reads_atom_and_falls_back_per_entry() {
-        let account = parse(FEED, &Origin::gmail(), AccountNumber(0)).unwrap();
+        let account = parse(FEED, &Origin::gmail()).unwrap();
+        assert_eq!(account.source, SourceId::gmail());
+        assert_eq!(account.source_label, "Gmail");
+        assert_eq!(
+            account.logo_policy,
+            LogoPolicy::ProviderProxy(Origin::gmail())
+        );
+        assert!(account.can_mark_read);
         assert_eq!(account.address, "ana@example.test");
         assert_eq!(account.unread, 3);
         assert_eq!(account.messages.len(), 2);
@@ -230,19 +247,26 @@ mod tests {
         assert_eq!(first.from_address.as_deref(), Some("jo@example.test"));
         assert_eq!(first.id.as_str(), "1782938475629384756");
         assert_eq!(first.issued, Some(1_794_906_753_000));
-        assert!(first.link.as_str().contains("message_id=111&view=conv"));
+        assert!(first
+            .link
+            .as_ref()
+            .unwrap()
+            .as_str()
+            .contains("message_id=111&view=conv"));
+        assert!(first.can_mark_read);
         let second = &account.messages[1];
         assert_eq!(second.subject, "(no subject)");
         assert_eq!(second.from, "bo@example.test");
         assert_eq!(second.from_address.as_deref(), Some("bo@example.test"));
         assert_eq!(second.issued, None);
         assert_eq!(second.link, account.inbox);
+        assert!(!second.can_mark_read);
     }
 
     #[test]
     fn requires_count_and_address_but_accepts_empty_inboxes_and_translated_titles() {
         let xml = "<feed><title>Boîte de ana@example.test</title><fullcount>0</fullcount></feed>";
-        let a = parse(xml, &Origin::gmail(), AccountNumber(0)).unwrap();
+        let a = parse(xml, &Origin::gmail()).unwrap();
         assert_eq!(a.unread, 0);
         assert!(a.messages.is_empty());
         for bad in [
@@ -252,13 +276,10 @@ mod tests {
             "<html/>".into(),
             "junk".into(),
         ] {
-            assert!(
-                parse(&bad, &Origin::gmail(), AccountNumber(0)).is_none(),
-                "reject {bad}"
-            );
+            assert!(parse(&bad, &Origin::gmail()).is_none(), "reject {bad}");
         }
         let fallback = xml.replace("</feed>", "<entry><id>x</id></entry></feed>");
-        let a = parse(&fallback, &Origin::gmail(), AccountNumber(0)).unwrap();
+        let a = parse(&fallback, &Origin::gmail()).unwrap();
         assert_eq!(a.messages[0].from, "Unknown sender");
         assert_eq!(a.messages[0].from_address, None);
         assert_eq!(a.messages[0].snippet, "");
@@ -268,7 +289,7 @@ mod tests {
     fn answers_follow_the_outcome_table() {
         let origin = Origin::gmail();
         assert!(matches!(
-            read(None, &origin, AccountNumber(0)),
+            read(None, &origin, AccountNumber::new(0).unwrap()),
             Outcome::Trouble(Trouble::Unreachable)
         ));
         for (status, location, expected) in [
@@ -295,7 +316,7 @@ mod tests {
                     body: FEED.as_bytes(),
                 }),
                 &origin,
-                AccountNumber(0),
+                AccountNumber::new(0).unwrap(),
             );
             let kind = match result {
                 Outcome::Inbox(_) => 0,
@@ -314,7 +335,7 @@ mod tests {
                         body: &body
                     }),
                     &origin,
-                    AccountNumber(0)
+                    AccountNumber::new(0).unwrap()
                 ),
                 Outcome::Trouble(Trouble::Unreadable)
             ));

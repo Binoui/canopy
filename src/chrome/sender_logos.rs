@@ -11,7 +11,7 @@ use std::{
 use gtk::gdk_pixbuf::{prelude::*, Pixbuf, PixbufLoader};
 
 use crate::{
-    mail::Origin,
+    mail::{LogoPolicy, Origin},
     pages::{Fetched, Pages},
 };
 
@@ -141,23 +141,22 @@ fn decode(bytes: &[u8]) -> Option<Pixbuf> {
 
 #[derive(Default)]
 struct Queue {
-    waiting: VecDeque<String>,
+    waiting: VecDeque<(String, Origin)>,
     active: usize,
 }
 
 impl Queue {
-    fn start_next(&mut self) -> Option<String> {
+    fn start_next(&mut self) -> Option<(String, Origin)> {
         if self.active == IN_FLIGHT {
             return None;
         }
-        let site = self.waiting.pop_front()?;
+        let item = self.waiting.pop_front()?;
         self.active += 1;
-        Some(site)
+        Some(item)
     }
 }
 
 pub(super) struct SenderLogos {
-    origin: Origin,
     pages: Weak<Pages>,
     disk: Disk,
     sites: RefCell<HashMap<String, State>>,
@@ -167,9 +166,8 @@ pub(super) struct SenderLogos {
 }
 
 impl SenderLogos {
-    pub(super) fn new(origin: Origin, pages: &Rc<Pages>, data: &Path) -> Rc<Self> {
+    pub(super) fn new(pages: &Rc<Pages>, data: &Path) -> Rc<Self> {
         Rc::new(Self {
-            origin,
             pages: Rc::downgrade(pages),
             disk: Disk(data.join("sender-logos")),
             sites: RefCell::default(),
@@ -183,7 +181,10 @@ impl SenderLogos {
         self.on_change.replace(Some(Box::new(callback)));
     }
 
-    pub(super) fn png(self: &Rc<Self>, site: &str) -> Option<Rc<[u8]>> {
+    pub(super) fn png(self: &Rc<Self>, site: &str, policy: &LogoPolicy) -> Option<Rc<[u8]>> {
+        let LogoPolicy::ProviderProxy(origin) = policy else {
+            return None;
+        };
         if !valid_site(site) {
             return None;
         }
@@ -194,7 +195,10 @@ impl SenderLogos {
             .or_insert_with(|| self.disk.load(site))
             .lookup(SystemTime::now());
         if refresh {
-            self.queue.borrow_mut().waiting.push_back(site.to_owned());
+            self.queue
+                .borrow_mut()
+                .waiting
+                .push_back((site.to_owned(), origin.clone()));
             self.start_waiting();
         }
         png
@@ -204,10 +208,9 @@ impl SenderLogos {
         let Some(pages) = self.pages.upgrade() else {
             return;
         };
-        while let Some(site) = self.queue.borrow_mut().start_next() {
+        while let Some((site, origin)) = self.queue.borrow_mut().start_next() {
             let weak = Rc::downgrade(self);
             let pages = pages.clone();
-            let origin = self.origin.clone();
             glib::MainContext::default().spawn_local(async move {
                 let mut answer = fetch(&pages, &origin, &site).await;
                 if let Some(host) = answer.fallback(&site) {
@@ -399,17 +402,44 @@ mod tests {
 
     #[test]
     fn only_four_sites_fetch_at_once_and_the_queue_keeps_order() {
+        let origin = Origin::gmail();
         let mut queue = Queue {
-            waiting: (0..6).map(|n| format!("site-{n}.test")).collect(),
+            waiting: (0..6)
+                .map(|n| (format!("site-{n}.test"), origin.clone()))
+                .collect(),
             ..Queue::default()
         };
         for n in 0..4 {
-            assert_eq!(queue.start_next(), Some(format!("site-{n}.test")));
+            assert_eq!(
+                queue.start_next().map(|(site, _)| site),
+                Some(format!("site-{n}.test"))
+            );
         }
         assert_eq!(queue.start_next(), None);
         queue.active -= 1;
-        assert_eq!(queue.start_next().as_deref(), Some("site-4.test"));
+        assert_eq!(
+            queue.start_next().map(|(site, _)| site).as_deref(),
+            Some("site-4.test")
+        );
         assert_eq!(queue.start_next(), None);
+    }
+
+    #[test]
+    fn monogram_only_policy_never_reads_cache_or_queues_fetches() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Rc::new(SenderLogos {
+            pages: Weak::new(),
+            disk: Disk(data.path().join("sender-logos")),
+            sites: RefCell::default(),
+            queue: RefCell::default(),
+            changes: RefCell::default(),
+            on_change: RefCell::default(),
+        });
+        assert!(store
+            .png("example.test", &LogoPolicy::MonogramOnly)
+            .is_none());
+        assert!(store.sites.borrow().is_empty());
+        assert!(store.queue.borrow().waiting.is_empty());
     }
 
     #[test]

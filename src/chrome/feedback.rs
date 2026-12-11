@@ -68,7 +68,7 @@ impl ErrorView {
             .with_focused(false)
             .with_bounds(super::rect(0., 0., 1., 1.))
             .with_custom_protocol("canopy".into(), |_, request| {
-                super::serve(&request, &std::rc::Weak::new(), None)
+                super::serve(&request, &std::rc::Weak::new(), None, None)
             })
             .with_ipc_handler(move |request| {
                 let inner = inner.clone();
