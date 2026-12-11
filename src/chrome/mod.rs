@@ -83,6 +83,7 @@ pub struct ChromeFrame {
     pub mail: crate::mail::Mail,
     pub mail_view: MailView,
     pub mail_settings: crate::ui::mail_settings::MailSettings,
+    pub mail_helpers: Vec<crate::mail::helper::DiscoveredHelper>,
     pub bookmarks: Vec<crate::browser::Bookmark>,
     pub forest: ForestProjection,
     /// Waiting pages that already have a live view. Nothing fills it yet: background
@@ -157,6 +158,11 @@ pub enum ChromeIntent {
     MailOpened,
     SetMailGrouping(Grouping),
     SetMailGmail(crate::ui::mail_settings::GmailMode),
+    ToggleMailHelper {
+        name: String,
+        enabled: bool,
+    },
+    RefreshMailHelpers,
     PageScale(crate::pages::PageScaleAction),
     AnswerFormReturn {
         question: u64,
@@ -2049,6 +2055,9 @@ impl Inner {
                 ChromeIntent::SetMailGrouping(Grouping::parse(message["grouping"].as_str()?)?)
             }
             "mail-gmail-mode" => parse_mail_gmail_mode_intent(message)?,
+            "mail-helper-toggle" => parse_mail_helper_toggle_intent(message)?,
+            "mail-helpers-refresh" => ChromeIntent::RefreshMailHelpers,
+            "unlock-mail" => parse_unlock_mail_intent(message)?,
             "check-mail" => ChromeIntent::Mail(crate::mail::MailAsk::Check),
             "mark-mail-read" => ChromeIntent::Mail(crate::mail::MailAsk::MarkRead {
                 source: crate::mail::SourceId::new(message["source"].as_str()?),
@@ -2573,6 +2582,28 @@ fn parse_mail_gmail_mode_intent(message: &Value) -> Option<ChromeIntent> {
     Some(ChromeIntent::SetMailGmail(
         crate::ui::mail_settings::GmailMode::parse(message["mode"].as_str()?)?,
     ))
+}
+
+fn parse_mail_helper_toggle_intent(message: &Value) -> Option<ChromeIntent> {
+    let name = message["name"].as_str()?;
+    if !crate::mail::helper::is_valid_helper_spec(name) {
+        return None;
+    }
+    let enabled = message["enabled"].as_bool()?;
+    Some(ChromeIntent::ToggleMailHelper {
+        name: name.to_owned(),
+        enabled,
+    })
+}
+
+fn parse_unlock_mail_intent(message: &Value) -> Option<ChromeIntent> {
+    let source = message["source"].as_str()?.trim();
+    if source.is_empty() {
+        return None;
+    }
+    Some(ChromeIntent::Mail(crate::mail::MailAsk::Unlock {
+        source: crate::mail::SourceId::new(source),
+    }))
 }
 
 fn parse_clear_site_data_intent(message: &Value) -> Option<ChromeIntent> {
@@ -3721,5 +3752,31 @@ mod forest_asset_tests {
             None
         );
         assert_eq!(parse_mail_gmail_mode_intent(&json!({})), None);
+    }
+
+    #[test]
+    fn parse_mail_helper_and_unlock_intents_validate_inputs() {
+        assert_eq!(
+            parse_mail_helper_toggle_intent(&json!({ "name": "fastmail", "enabled": true })),
+            Some(ChromeIntent::ToggleMailHelper {
+                name: "fastmail".to_owned(),
+                enabled: true,
+            })
+        );
+        assert_eq!(
+            parse_mail_helper_toggle_intent(&json!({ "name": "../bad", "enabled": true })),
+            None
+        );
+        assert_eq!(
+            parse_mail_helper_toggle_intent(&json!({ "name": "fastmail" })),
+            None
+        );
+        assert_eq!(
+            parse_unlock_mail_intent(&json!({ "source": "helper:fastmail" })),
+            Some(ChromeIntent::Mail(crate::mail::MailAsk::Unlock {
+                source: crate::mail::SourceId::new("helper:fastmail"),
+            }))
+        );
+        assert_eq!(parse_unlock_mail_intent(&json!({ "source": "  " })), None);
     }
 }

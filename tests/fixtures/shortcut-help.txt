@@ -8,6 +8,7 @@ Usage: canopy [--data-dir PATH] [ADDRESS...]
        canopy [--data-dir PATH] --import-bookmarks PATH
        canopy [--data-dir PATH] --export-bookmarks PATH
        canopy [--data-dir PATH] --login-helper NAME
+       canopy [--data-dir PATH] --mail-helper NAME
        canopy [--data-dir PATH] session [--json] [--text]
        canopy [--data-dir PATH] session search WORDS... [--json]
        canopy [--data-dir PATH] session read PAGE [--capture ID] [--json]
@@ -55,6 +56,10 @@ which stay options wherever they stand.
 NAME is a password manager's helper, a program called canopy-login-NAME next to
 Canopy or on your PATH, or the path of one. "vault" goes back to the vault on this
 computer, and "off" disables autofill and save prompts.
+
+--mail-helper enables an unread mail helper, from the next start of Canopy. NAME is
+a program called canopy-mail-NAME next to Canopy or on your PATH, or the path of
+one. "off" turns off all mail helpers.
 
 Ctrl+K                 Search your forest or go to an address
 Ctrl+L                 Same, starting from the current address

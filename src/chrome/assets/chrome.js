@@ -966,7 +966,8 @@ function mailNote(row) {
 function mailRow(row, accountDot, when) {
   const tag = row.canOpen ? 'button' : 'div';
   const cls = row.canOpen ? 'mail-row' : 'mail-row mail-row-static';
-  return `<div class="mail-item${row.fresh ? ' fresh' : ''}"><${tag} class="${cls}" data-source="${esc(row.source)}" data-account="${esc(row.account)}" data-id="${esc(row.id)}" data-sender="${esc(row.sender)}" aria-label="${esc(row.name)}">`
+  const roleAttr = row.canOpen ? '' : ' role="listitem"';
+  return `<div class="mail-item${row.fresh ? ' fresh' : ''}"><${tag} class="${cls}"${roleAttr} data-source="${esc(row.source)}" data-account="${esc(row.account)}" data-id="${esc(row.id)}" data-sender="${esc(row.sender)}" aria-label="${esc(row.name)}">`
     + mailTile(row) + '<span class="mail-body">'
     + `<span class="mail-line"><span class="mail-from">${esc(row.from)}</span><span class="mail-when">${esc(when)}</span></span>`
     + `<span class="mail-line mail-preview"><span class="mail-subject">${esc(row.subject)}</span><span class="mail-snippet">${esc(row.snippet)}</span>${accountDot}</span>`
@@ -986,7 +987,8 @@ function mailTimeline(rows, rowDot) {
 function mailChild(row, accountDot, showFrom) {
   const tag = row.canOpen ? 'button' : 'div';
   const cls = row.canOpen ? 'mail-row' : 'mail-row mail-row-static';
-  return `<div class="mail-item mail-kid${row.fresh ? ' fresh' : ''}"><${tag} class="${cls}" data-source="${esc(row.source)}" data-account="${esc(row.account)}" data-id="${esc(row.id)}" data-sender="${esc(row.sender)}" aria-label="${esc(row.name)}">`
+  const roleAttr = row.canOpen ? '' : ' role="listitem"';
+  return `<div class="mail-item mail-kid${row.fresh ? ' fresh' : ''}"><${tag} class="${cls}"${roleAttr} data-source="${esc(row.source)}" data-account="${esc(row.account)}" data-id="${esc(row.id)}" data-sender="${esc(row.sender)}" aria-label="${esc(row.name)}">`
     + '<span class="mail-body"><span class="mail-line mail-preview">'
     + (row.fresh ? '<i class="mail-child-new" aria-hidden="true"></i>' : '')
     + (showFrom ? `<span class="mail-from">${esc(row.from)}</span>` : '')
@@ -1034,9 +1036,9 @@ function refreshPopover() {
     const id = active?.dataset.id;
     const key = active?.dataset.key;
     const sender = active?.dataset.sender ?? active?.closest('.mail-kid')?.querySelector('.mail-row')?.dataset.sender;
-    const role = ['mail-tab', 'mail-row', 'mail-mark', 'mail-inbox', 'mail-group-head', 'mail-group-toggle']
+    const role = ['mail-tab', 'mail-row', 'mail-mark', 'mail-inbox', 'mail-group-head', 'mail-group-toggle', 'mail-unlock']
       .find((c) => active?.classList.contains(c));
-    const ids = address ? [...popover.querySelectorAll('.mail-row')]
+    const ids = address ? [...popover.querySelectorAll('button.mail-row')]
       .filter((row) => row.dataset.source === source && row.dataset.account === address)
       .map((row) => row.dataset.id) : [];
     const index = ids.indexOf(id);
@@ -1048,15 +1050,17 @@ function refreshPopover() {
     keepPopoverInside();
     popover.scrollTop = scrollTop;
     if (hadFocus) {
-      const controls = role ? [...popover.querySelectorAll(`.${role}`)] : [];
+      const selector = role === 'mail-row' ? 'button.mail-row' : `.${role}`;
+      const controls = role ? [...popover.querySelectorAll(selector)] : [];
       const sameAccount = (el) => el.dataset.source === source && el.dataset.account === address;
       const sameMessage = (wanted) => controls.find((el) => sameAccount(el) && el.dataset.id === wanted);
       let row = role === 'mail-row' || role === 'mail-mark' ? sameMessage(id)
         : controls.find((el) => role === 'mail-tab' ? el.dataset.key === key
-          : role === 'mail-group-head' ? el.dataset.sender === sender : sameAccount(el));
+          : role === 'mail-group-head' ? el.dataset.sender === sender
+            : role === 'mail-unlock' ? el.dataset.source === source : sameAccount(el));
       row ||= near.map(sameMessage).find(Boolean);
       if (!row && sender !== undefined && S.frame.mail.grouping === 'sender') {
-        const related = [...popover.querySelectorAll('.mail-group-head, .mail-row')];
+        const related = [...popover.querySelectorAll('.mail-group-head, button.mail-row')];
         row = related.find((el) => el.dataset.sender === sender);
       }
       (row || (role === 'mail-tab' && popover.querySelector('.mail-tab[aria-selected="true"]')) || popover).focus({ preventScroll: true });
@@ -1364,7 +1368,8 @@ function renderPopover() {
     });
   } else if (kind === 'mail') {
     const mail = S.frame.mail;
-    if (!mail.accounts.length) { closePopover(false); return; }
+    const locked = mail.locked ?? [];
+    if (!mail.accounts.length && !locked.length) { closePopover(false); return; }
     popover.setAttribute('aria-label', 'Unread mail');
     const accounts = visibleMailAccounts(mail);
     const byKey = new Map(accounts.map((a) => [a.key, a]));
@@ -1372,7 +1377,9 @@ function renderPopover() {
     const rowDot = (row) => mail.tabs && S.mailTab === 'all' ? mailAccountDot(byKey.get(row.accountKey)) : '';
     const header = mail.tabs ? '<div class="segmented mail-tabs" role="tablist" aria-label="Mail accounts">'
       + mail.tabs.map((tab) => `<button class="mail-tab" role="tab" data-key="${esc(tab.key)}" aria-selected="${tab.key === S.mailTab}" tabindex="${tab.key === S.mailTab ? 0 : -1}" title="${esc(tab.name)}" aria-label="${esc(tab.name)}">${mailAccountDot(tab)}<span class="mail-tab-label">${esc(tab.label)}</span>${tab.count ? `<span class="count">${esc(tab.count)}</span>` : ''}</button>`).join('') + '</div>'
-      : `<div class="mail-heading" role="heading" aria-level="1"><span>${esc(accounts[0].address)}</span><span class="menu-detail">${esc(accounts[0].count)}</span></div>`;
+      : accounts.length
+        ? `<div class="mail-heading" role="heading" aria-level="1"><span>${esc(accounts[0].address)}</span><span class="menu-detail">${esc(accounts[0].count)}</span></div>`
+        : '<div class="mail-heading" role="heading" aria-level="1"><span>Mail</span></div>';
     const bySender = mail.grouping === 'sender';
     const inboxAccounts = accounts.filter((a) => a.hasInbox);
     const footers = inboxAccounts.length
@@ -1381,11 +1388,17 @@ function renderPopover() {
         + (mail.tabs ? mailAccountDot(a) : '')
         + `<span class="grow">${esc(a.address)}</span><span class="menu-detail">${esc(a.more ?? 'Open inbox')}</span></button>`).join('') + '</div>'
       : '';
+    const lockedRows = locked.length
+      ? '<div class="mail-locked-list">' + locked.map((src) =>
+        `<button class="menu-row mail-unlock" data-source="${esc(src.source)}"><span class="grow">Unlock ${esc(src.label)}</span></button>`
+      ).join('') + '</div>'
+      : '';
     popover.innerHTML = '<div class="mail-header">' + header
-      + `<button class="label-button mail-group-toggle" aria-pressed="${bySender}" aria-label="Group by sender" title="Group by sender">${icon('forest')}</button></div>`
+      + (accounts.length ? `<button class="label-button mail-group-toggle" aria-pressed="${bySender}" aria-label="Group by sender" title="Group by sender">${icon('forest')}</button>` : '') + '</div>'
       + (mail.notice ? `<div class="mail-notice" role="status">${esc(mail.notice)}</div>` : '')
+      + lockedRows
       + (rows.length ? (bySender ? mailSenders(rows, rowDot) : mailTimeline(rows, rowDot))
-        : '<div class="mail-empty">No unread mail</div>')
+        : (!locked.length ? '<div class="mail-empty">No unread mail</div>' : ''))
       + footers;
     popover.querySelectorAll('.mail-tab').forEach((tab) => {
       const select = (key) => {
@@ -1404,10 +1417,16 @@ function renderPopover() {
         select(tabs[next].key);
       });
     });
-    popover.querySelector('.mail-group-toggle').onclick = (event) => {
-      event.currentTarget.focus({ preventScroll: true });
-      intent('mail-grouping', { grouping: bySender ? 'day' : 'sender' });
-    };
+    const groupToggle = popover.querySelector('.mail-group-toggle');
+    if (groupToggle) {
+      groupToggle.onclick = (event) => {
+        event.currentTarget.focus({ preventScroll: true });
+        intent('mail-grouping', { grouping: bySender ? 'day' : 'sender' });
+      };
+    }
+    popover.querySelectorAll('.mail-unlock').forEach((button) => button.addEventListener('click', () => {
+      intent('unlock-mail', { source: button.dataset.source });
+    }));
     popover.querySelectorAll('.mail-group-head').forEach((head) => head.onclick = () => {
       head.focus({ preventScroll: true });
       const sender = head.dataset.sender;
@@ -1698,7 +1717,10 @@ function renderPopover() {
       openPopover('search-engine', $('settings-button'));
     });
     act('menu-passwords', () => openPopover('passwords', $('menu-passwords')));
-    act('menu-mail', () => openPopover('mail-settings', $('menu-mail'), undefined, $('settings-button')));
+    act('menu-mail', () => {
+      intent('mail-helpers-refresh');
+      openPopover('mail-settings', $('menu-mail'), undefined, $('settings-button'));
+    });
     act('menu-import-export', () => {
       S.importProfiles = null;
       closePopover(false);
@@ -1857,8 +1879,9 @@ function renderSearchEnginePopover(popover) {
 }
 
 function renderMailSettingsPopover(popover) {
-  const settings = S.frame?.mailSettings ?? { gmail: 'auto', gmailSeen: false, summary: 'Auto' };
+  const settings = S.frame?.mailSettings ?? { gmail: 'auto', gmailSeen: false, summary: 'Auto', helpers: [] };
   const current = settings.gmail;
+  const helpers = settings.helpers ?? [];
   const choice = (mode, label, detail) => {
     const selected = current === mode;
     return `<button class="menu-row mail-settings-choice" id="mail-gmail-${mode}" data-mail-gmail="${mode}" aria-pressed="${selected}">`
@@ -1866,6 +1889,12 @@ function renderMailSettingsPopover(popover) {
       + `${selected ? '<span class="mail-settings-check" aria-hidden="true">✓</span>' : ''}`
       + '</button>';
   };
+  const helperSection = helpers.length
+    ? helpers.map((h) => `<button class="menu-row mail-settings-choice mail-helper-toggle" id="mail-helper-${esc(h.name)}" data-mail-helper="${esc(h.name)}" data-enabled="${h.enabled}" aria-pressed="${h.enabled}">`
+      + `<span class="grow mail-settings-option"><span class="mail-settings-label">${esc(h.label)}</span><span class="mail-settings-detail">${esc('canopy-mail-' + h.name)}</span></span>`
+      + `${h.enabled ? '<span class="mail-settings-check" aria-hidden="true">✓</span>' : ''}`
+      + '</button>').join('')
+    : '<div class="menu-hint">No mail helpers found. Place a canopy-mail-* executable on your PATH to add other mail providers.</div>';
   popover.innerHTML = '<div class="sync-subhead">'
     + '<button class="sync-back" id="mail-settings-back" aria-label="Back to Settings">← Settings</button>'
     + '<div class="menu-heading">Mail</div>'
@@ -1874,11 +1903,22 @@ function renderMailSettingsPopover(popover) {
     + choice('auto', 'Auto', 'Checks Gmail once you visit it')
     + choice('on', 'Always check Gmail', 'Checks Gmail on startup')
     + choice('off', 'Off', 'Does not check Gmail')
-    + '<div class="menu-hint">Uses your signed-in Gmail pages in Canopy. Messages are not saved to disk.</div>';
+    + '<div class="menu-hint">Uses your signed-in Gmail pages in Canopy. Messages are not saved to disk.</div>'
+    + '<div class="menu-separator"></div>'
+    + '<div class="menu-heading">Helpers</div>'
+    + helperSection;
   $('mail-settings-back').onclick = () => closePopover();
   for (const button of popover.querySelectorAll('[data-mail-gmail]')) {
     button.onclick = () => {
       intent('mail-gmail-mode', { mode: button.dataset.mailGmail });
+    };
+  }
+  for (const button of popover.querySelectorAll('[data-mail-helper]')) {
+    button.onclick = () => {
+      intent('mail-helper-toggle', {
+        name: button.dataset.mailHelper,
+        enabled: button.dataset.enabled !== 'true',
+      });
     };
   }
 }

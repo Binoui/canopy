@@ -1,5 +1,5 @@
 use std::{
-    cell::Cell,
+    cell::RefCell,
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -7,6 +7,8 @@ use std::{
 
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
+
+use crate::mail::helper::{is_valid_helper_spec, label_for_spec};
 
 const FILE: &str = "mail-settings";
 const LEGACY_POPUP_FILE: &str = "mail-popup";
@@ -46,20 +48,33 @@ impl GmailMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MailSettings {
     pub gmail: GmailMode,
     pub gmail_seen: bool,
+    pub helpers: Vec<String>,
 }
 
 impl MailSettings {
-    pub fn gmail_active(self) -> bool {
+    pub fn gmail_active(&self) -> bool {
         matches!(self.gmail, GmailMode::On)
             || (matches!(self.gmail, GmailMode::Auto) && self.gmail_seen)
     }
 
-    pub fn summary(self) -> &'static str {
-        self.gmail.summary()
+    pub fn summary(&self) -> String {
+        if self.helpers.is_empty() {
+            return self.gmail.summary().to_owned();
+        }
+        let helper_part = if self.helpers.len() == 1 {
+            label_for_spec(&self.helpers[0])
+        } else {
+            format!("{} helpers", self.helpers.len())
+        };
+        if self.gmail == GmailMode::Off {
+            helper_part
+        } else {
+            format!("{} + {helper_part}", self.gmail.summary())
+        }
     }
 
     fn parse(value: Value) -> Option<Self> {
@@ -68,13 +83,37 @@ impl MailSettings {
         }
         let gmail = GmailMode::parse(value.get("gmail")?.as_str()?)?;
         let gmail_seen = value.get("gmailSeen")?.as_bool()?;
-        Some(Self { gmail, gmail_seen })
+        let mut helpers = Vec::new();
+        if let Some(raw_helpers) = value.get("helpers") {
+            let items = raw_helpers.as_array()?;
+            for item in items {
+                let name = item.as_str()?;
+                if is_valid_helper_spec(name) {
+                    helpers.push(name.to_owned());
+                }
+            }
+            helpers.sort();
+            helpers.dedup();
+        }
+        Some(Self {
+            gmail,
+            gmail_seen,
+            helpers,
+        })
+    }
+}
+
+pub fn configure_helpers(directory: &Path, name: Option<&str>) -> Result<MailSettings> {
+    let setting = Setting::load(directory);
+    match name {
+        Some(name) => setting.set_helper_enabled(name, true),
+        None => setting.clear_helpers(),
     }
 }
 
 pub(super) struct Setting {
     path: PathBuf,
-    settings: Cell<MailSettings>,
+    settings: RefCell<MailSettings>,
 }
 
 impl Setting {
@@ -90,6 +129,7 @@ impl Setting {
                     MailSettings {
                         gmail: GmailMode::Auto,
                         gmail_seen: true,
+                        helpers: vec![],
                     }
                 } else {
                     MailSettings::default()
@@ -99,40 +139,73 @@ impl Setting {
         };
         Self {
             path,
-            settings: Cell::new(settings),
+            settings: RefCell::new(settings),
         }
     }
 
     pub fn get(&self) -> MailSettings {
-        self.settings.get()
+        self.settings.borrow().clone()
     }
 
     pub fn set_gmail(&self, gmail: GmailMode) -> Result<MailSettings> {
-        let mut next = self.settings.get();
+        let mut next = self.settings.borrow().clone();
         if next.gmail != gmail {
             next.gmail = gmail;
-            self.save(next).context("Could not save mail settings.")?;
-            self.settings.set(next);
+            self.save(&next).context("Could not save mail settings.")?;
+            *self.settings.borrow_mut() = next.clone();
+        }
+        Ok(next)
+    }
+
+    pub fn set_helper_enabled(&self, name: &str, enabled: bool) -> Result<MailSettings> {
+        let mut next = self.settings.borrow().clone();
+        let changed = if enabled {
+            if is_valid_helper_spec(name) && !next.helpers.iter().any(|h| h == name) {
+                next.helpers.push(name.to_owned());
+                next.helpers.sort();
+                true
+            } else {
+                false
+            }
+        } else {
+            let before = next.helpers.len();
+            next.helpers.retain(|h| h != name);
+            next.helpers.len() != before
+        };
+        if changed {
+            self.save(&next).context("Could not save mail settings.")?;
+            *self.settings.borrow_mut() = next.clone();
+        }
+        Ok(next)
+    }
+
+    pub fn clear_helpers(&self) -> Result<MailSettings> {
+        let mut next = self.settings.borrow().clone();
+        if !next.helpers.is_empty() {
+            next.helpers.clear();
+            self.save(&next).context("Could not save mail settings.")?;
+            *self.settings.borrow_mut() = next.clone();
         }
         Ok(next)
     }
 
     pub fn mark_gmail_seen(&self) -> Result<bool> {
-        let mut next = self.settings.get();
+        let mut next = self.settings.borrow().clone();
         if next.gmail_seen {
             return Ok(false);
         }
         next.gmail_seen = true;
-        self.save(next).context("Could not save mail settings.")?;
-        self.settings.set(next);
+        self.save(&next).context("Could not save mail settings.")?;
+        *self.settings.borrow_mut() = next;
         Ok(true)
     }
 
-    fn save(&self, settings: MailSettings) -> std::io::Result<()> {
+    fn save(&self, settings: &MailSettings) -> std::io::Result<()> {
         let value = json!({
             "version": 1,
             "gmail": settings.gmail.name(),
             "gmailSeen": settings.gmail_seen,
+            "helpers": settings.helpers,
         });
         crate::atomic_file::write(&self.path, value.to_string())
     }
@@ -151,6 +224,7 @@ mod tests {
             MailSettings {
                 gmail: GmailMode::Auto,
                 gmail_seen: false,
+                helpers: vec![],
             }
         );
         assert!(!setting.get().gmail_active());
@@ -171,6 +245,7 @@ mod tests {
             MailSettings {
                 gmail: GmailMode::Auto,
                 gmail_seen: true,
+                helpers: vec![],
             }
         );
         assert!(setting.get().gmail_active());
@@ -202,6 +277,7 @@ mod tests {
             MailSettings {
                 gmail: GmailMode::Auto,
                 gmail_seen: true,
+                helpers: vec![],
             }
         );
 
@@ -260,6 +336,7 @@ mod tests {
             MailSettings {
                 gmail: GmailMode::On,
                 gmail_seen: false,
+                helpers: vec![],
             }
         );
         assert_eq!(
@@ -267,7 +344,46 @@ mod tests {
             MailSettings {
                 gmail: GmailMode::On,
                 gmail_seen: false,
+                helpers: vec![],
             }
         );
+    }
+
+    #[test]
+    fn helpers_persist_load_legacy_v1_and_format_summary() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join(FILE),
+            br#"{"version":1,"gmail":"on","gmailSeen":true}"#,
+        )
+        .unwrap();
+        let setting = Setting::load(directory.path());
+        assert_eq!(setting.get().helpers, Vec::<String>::new());
+
+        let with_one = setting.set_helper_enabled("fastmail", true).unwrap();
+        assert_eq!(with_one.helpers, vec!["fastmail".to_owned()]);
+        assert_eq!(with_one.summary(), "Gmail + Fastmail");
+
+        let with_two = setting.set_helper_enabled("demo", true).unwrap();
+        assert_eq!(
+            with_two.helpers,
+            vec!["demo".to_owned(), "fastmail".to_owned()]
+        );
+        assert_eq!(with_two.summary(), "Gmail + 2 helpers");
+
+        let gmail_off = setting.set_gmail(GmailMode::Off).unwrap();
+        assert_eq!(gmail_off.summary(), "2 helpers");
+
+        let one_left = setting.set_helper_enabled("demo", false).unwrap();
+        assert_eq!(one_left.helpers, vec!["fastmail".to_owned()]);
+        assert_eq!(one_left.summary(), "Fastmail");
+        assert_eq!(Setting::load(directory.path()).get(), one_left);
+
+        let cleared = configure_helpers(directory.path(), None).unwrap();
+        assert!(cleared.helpers.is_empty());
+        assert_eq!(cleared.summary(), "Off");
+
+        let added = configure_helpers(directory.path(), Some("jmap")).unwrap();
+        assert_eq!(added.helpers, vec!["jmap".to_owned()]);
     }
 }

@@ -515,6 +515,7 @@ mod tests {
             mail: Default::default(),
             mail_view: Default::default(),
             mail_settings: Default::default(),
+            mail_helpers: vec![],
             loaded: Default::default(),
             live: Default::default(),
             playing: Default::default(),

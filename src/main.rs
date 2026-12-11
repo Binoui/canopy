@@ -20,6 +20,7 @@ Usage: canopy [--data-dir PATH] [ADDRESS...]
        canopy [--data-dir PATH] --import-bookmarks PATH
        canopy [--data-dir PATH] --export-bookmarks PATH
        canopy [--data-dir PATH] --login-helper NAME
+       canopy [--data-dir PATH] --mail-helper NAME
        canopy [--data-dir PATH] session [--json] [--text]
        canopy [--data-dir PATH] session search WORDS... [--json]
        canopy [--data-dir PATH] session read PAGE [--capture ID] [--json]
@@ -67,6 +68,10 @@ which stay options wherever they stand.
 NAME is a password manager's helper, a program called canopy-login-NAME next to
 Canopy or on your PATH, or the path of one. \"vault\" goes back to the vault on this
 computer, and \"off\" disables autofill and save prompts.
+
+--mail-helper enables an unread mail helper, from the next start of Canopy. NAME is
+a program called canopy-mail-NAME next to Canopy or on your PATH, or the path of
+one. \"off\" turns off all mail helpers.
 ";
 
 const HELP_PROFILE: &str = "Your profile and browsing are kept in XDG_DATA_HOME/canopy.";
@@ -102,6 +107,8 @@ enum Command {
     ImportBookmarks(PathBuf),
     ExportBookmarks(PathBuf),
     LoginHelper(canopy::login_helper::ConfiguredProvider),
+    /// `None` turns off all mail helpers.
+    MailHelper(Option<String>),
     /// A `session` line, answered by the running Canopy.
     Ask(Call),
     Browse(Vec<Url>),
@@ -178,7 +185,7 @@ fn launch_command(args: Vec<OsString>) -> Result<Command> {
     let mut args = args.into_iter().peekable();
     let mut set_action = |cmd: Command| -> Result<()> {
         if action.is_some() {
-            bail!("Use one import, export, or --login-helper option at a time.");
+            bail!("Use one import, export, --login-helper, or --mail-helper option at a time.");
         }
         action = Some(cmd);
         Ok(())
@@ -228,6 +235,14 @@ fn launch_command(args: Vec<OsString>) -> Result<Command> {
                 };
                 set_action(Command::LoginHelper(provider))?;
             }
+            Some("--mail-helper") => {
+                let name = args
+                    .next()
+                    .and_then(|name| name.into_string().ok())
+                    .filter(|name| !name.is_empty() && !name.starts_with("--"))
+                    .context("--mail-helper expects a helper's name, or off.")?;
+                set_action(Command::MailHelper((name != "off").then_some(name)))?;
+            }
             Some(option) if option.starts_with('-') => {
                 bail!("Unknown option: {option}. Use --help.")
             }
@@ -240,7 +255,7 @@ fn launch_command(args: Vec<OsString>) -> Result<Command> {
     }
     match action {
         Some(_) if !urls.is_empty() => {
-            bail!("Import, export, and --login-helper do not open addresses.")
+            bail!("Import, export, --login-helper, and --mail-helper do not open addresses.")
         }
         Some(cmd) => Ok(cmd),
         None => Ok(Command::Browse(urls)),
@@ -288,6 +303,9 @@ fn run() -> Result<()> {
         }
         Command::LoginHelper(provider) => {
             return choose_login_helper(&prepare_data_dir(data_dir)?, &provider)
+        }
+        Command::MailHelper(name) => {
+            return choose_mail_helper(&prepare_data_dir(data_dir)?, name.as_deref())
         }
         Command::Ask(Call { ask, json }) => {
             let answer = instance::ask(&data_dir_path(data_dir)?, &ask)?;
@@ -384,6 +402,24 @@ fn choose_login_helper(
             let keeper = login_helper::LoginHelper::find(name)?.name();
             login_helper::configure(data_dir, provider)?;
             println!("Saved logins are kept in {keeper}, from the next start of Canopy.");
+        }
+    }
+    Ok(())
+}
+
+fn choose_mail_helper(data_dir: &std::path::Path, name: Option<&str>) -> Result<()> {
+    match name {
+        Some(name) => {
+            let found = canopy::mail::helper::find_helper(name)?;
+            canopy::ui::mail_settings::configure_helpers(data_dir, Some(&found.name))?;
+            println!(
+                "Mail helper {} is enabled, from the next start of Canopy.",
+                found.label
+            );
+        }
+        None => {
+            canopy::ui::mail_settings::configure_helpers(data_dir, None)?;
+            println!("Mail helpers are turned off, from the next start of Canopy.");
         }
     }
     Ok(())
@@ -692,6 +728,25 @@ mod tests {
             login_helper::configured(dir.path()),
             ConfiguredProvider::Vault
         );
+    }
+
+    #[test]
+    fn mail_helper_takes_a_name_or_off_and_conflicts_with_other_actions() {
+        let command = |args: &[&str]| parse(args).map(|invocation| invocation.command);
+        assert_eq!(
+            command(&["--mail-helper", "fastmail"]).unwrap(),
+            Command::MailHelper(Some("fastmail".into()))
+        );
+        assert_eq!(
+            command(&["--mail-helper", "off"]).unwrap(),
+            Command::MailHelper(None)
+        );
+        assert!(command(&["--mail-helper"]).is_err());
+        assert!(command(&["--mail-helper", ""]).is_err());
+        assert!(command(&["--mail-helper", "--data-dir"]).is_err());
+        assert!(command(&["--mail-helper", "fastmail", "example.org"]).is_err());
+        assert!(command(&["--mail-helper", "fastmail", "--import-chrome"]).is_err());
+        assert!(command(&["--mail-helper", "fastmail", "--login-helper", "vault"]).is_err());
     }
 
     #[test]

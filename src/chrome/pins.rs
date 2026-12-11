@@ -31,7 +31,8 @@ impl PinSlots {
         });
         Self {
             playing,
-            unread_mail: (!frame.mail.accounts.is_empty()).then(|| frame.mail.unread()),
+            unread_mail: (!frame.mail.accounts.is_empty() || !frame.mail.locked_sources.is_empty())
+                .then(|| frame.mail.unread()),
         }
     }
 

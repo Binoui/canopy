@@ -127,6 +127,7 @@ fn main() -> Result<()> {
             mail: canopy::mail::Mail::default(),
             mail_view: Default::default(),
             mail_settings: Default::default(),
+            mail_helpers: vec![],
             forest: ForestProjection::from_snapshot(b.snapshot()?, b.tree_states()?)?,
             bookmarks: b.bookmarks()?,
             declined: b.declined()?,

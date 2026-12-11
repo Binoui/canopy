@@ -53,6 +53,7 @@ pub struct Ui {
     search_engine: RefCell<crate::address::SearchEngineStore>,
     mail_popup: mail_popup::Setting,
     mail_settings: mail_settings::Setting,
+    mail_helpers: RefCell<Vec<crate::mail::helper::DiscoveredHelper>>,
     column: RefCell<WindowColumn>,
     window_state: RefCell<window_state::WindowStateTracker>,
     window_save_timer: Cell<Option<glib::SourceId>>,
@@ -215,6 +216,7 @@ impl Ui {
                 search_engine: RefCell::new(crate::address::SearchEngineStore::load(data_dir)),
                 mail_popup: mail_popup::Setting::load(data_dir),
                 mail_settings,
+                mail_helpers: RefCell::new(crate::mail::helper::discover_helpers()),
                 window,
                 pages,
                 chrome,
@@ -718,6 +720,7 @@ impl Ui {
                 mail: self.mail.mail(),
                 mail_view: MailView::new(mail_popup.look.new_after(), mail_popup.grouping),
                 mail_settings: self.mail_settings.get(),
+                mail_helpers: self.mail_helpers.borrow().clone(),
                 loaded: self.pages.loaded_visits(),
                 live: self.pages.hidden_visits(),
                 playing: self.pages.playing_visits(),
@@ -1237,6 +1240,24 @@ impl ChromeHost for Ui {
                 self.schedule_refresh();
                 return;
             }
+            ChromeIntent::ToggleMailHelper { name, enabled } => {
+                *self.mail_helpers.borrow_mut() = crate::mail::helper::discover_helpers();
+                match self.mail_settings.set_helper_enabled(&name, enabled) {
+                    Ok(settings) => {
+                        self.mail.set_helpers(&settings.helpers);
+                    }
+                    Err(error) => {
+                        self.report_error(&error.to_string());
+                    }
+                }
+                self.schedule_refresh();
+                return;
+            }
+            ChromeIntent::RefreshMailHelpers => {
+                *self.mail_helpers.borrow_mut() = crate::mail::helper::discover_helpers();
+                self.schedule_refresh();
+                return;
+            }
             _ => {}
         }
         if let ChromeIntent::AnswerFormReturn { question, proceed } = intent {
@@ -1310,7 +1331,9 @@ impl ChromeHost for Ui {
             | ChromeIntent::Mail(_)
             | ChromeIntent::MailOpened
             | ChromeIntent::SetMailGrouping(_)
-            | ChromeIntent::SetMailGmail(_) => unreachable!(),
+            | ChromeIntent::SetMailGmail(_)
+            | ChromeIntent::ToggleMailHelper { .. }
+            | ChromeIntent::RefreshMailHelpers => unreachable!(),
             ChromeIntent::CancelContinuation => Ok(()),
             ChromeIntent::OpenPath { first, second } => self.pages.open_path(first, second),
             ChromeIntent::Bookmark {

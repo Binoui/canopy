@@ -457,6 +457,7 @@ fn main() -> Result<()> {
     sender_logos()?;
     mail_settings_scenario()?;
     synthetic_source_scenario()?;
+    mail_helper_scenario()?;
     println!("PASS mail first failure: a profile with no successfully read account keeps the button hidden.");
     println!("PASS mail fetch: HttpOnly cookies and page User-Agent match, redirects remain unfollowed, cancellation answers once.");
     Ok(())
@@ -1098,7 +1099,7 @@ fn mail_settings_scenario() -> Result<()> {
     assert!(!visible(&ui, "#mail-pin"));
     assert_eq!(
         chrome(&ui, "canopy.state().mailSettings")?,
-        serde_json::json!({ "gmail": "auto", "gmailSeen": false, "summary": "Auto" })
+        serde_json::json!({ "gmail": "auto", "gmailSeen": false, "summary": "Auto", "helpers": [] })
     );
 
     ui.open(&[fixture.url("/signin")])?;
@@ -1108,13 +1109,13 @@ fn mail_settings_scenario() -> Result<()> {
     )?;
     assert_eq!(
         chrome(&ui, "canopy.state().mailSettings")?,
-        serde_json::json!({ "gmail": "auto", "gmailSeen": true, "summary": "Auto" })
+        serde_json::json!({ "gmail": "auto", "gmailSeen": true, "summary": "Auto", "helpers": [] })
     );
     let stored: serde_json::Value =
         serde_json::from_slice(&std::fs::read(fresh.path().join("mail-settings"))?)?;
     assert_eq!(
         stored,
-        serde_json::json!({ "version": 1, "gmail": "auto", "gmailSeen": true })
+        serde_json::json!({ "version": 1, "gmail": "auto", "gmailSeen": true, "helpers": [] })
     );
     ui.window.close();
     drop(ui);
@@ -1210,7 +1211,7 @@ fn mail_settings_scenario() -> Result<()> {
     })?;
     assert_eq!(
         chrome(&restarted, "canopy.state().mailSettings")?,
-        serde_json::json!({ "gmail": "on", "gmailSeen": true, "summary": "Gmail" })
+        serde_json::json!({ "gmail": "on", "gmailSeen": true, "summary": "Gmail", "helpers": [] })
     );
     key("Escape")?;
     wait("Escape after On returns focus to #menu-mail", || {
@@ -1236,7 +1237,7 @@ fn mail_settings_scenario() -> Result<()> {
     })?;
     assert_eq!(
         chrome(&legacy_ui, "canopy.state().mailSettings")?,
-        serde_json::json!({ "gmail": "auto", "gmailSeen": true, "summary": "Auto" })
+        serde_json::json!({ "gmail": "auto", "gmailSeen": true, "summary": "Auto", "helpers": [] })
     );
     legacy_ui.window.close();
     println!("PASS mail settings: fresh Auto stays quiet, first visit persists, legacy migrates, Off/On toggle live, and keyboard nav returns focus.");
@@ -1736,6 +1737,7 @@ fn synthetic_source_scenario() -> Result<()> {
                     link: None,
                     can_mark_read: false,
                     unmarked: None,
+                    unmarked_detail: None,
                 }],
                 inbox: None,
                 logo_policy: LogoPolicy::MonogramOnly,
@@ -1743,6 +1745,8 @@ fn synthetic_source_scenario() -> Result<()> {
             }],
             read_at: today_at_noon(45).to_unix() * 1000,
             trouble: None,
+            trouble_detail: None,
+            locked: false,
         },
         changed: RefCell::default(),
     });
@@ -1831,6 +1835,407 @@ fn synthetic_source_scenario() -> Result<()> {
     ui.window.close();
     println!("PASS mail synthetic source: merged tabs, monogram tile, zero faviconV2 leak, hidden mark-read, inert no-link click, and omitted inbox footer.");
     Ok(())
+}
+
+const DEMO_MAIL_HELPER: &str = r#"#!/usr/bin/env python3
+import json, os, sys, time
+
+verb = sys.argv[1]
+req = json.load(sys.stdin)
+cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "demo-config.json")
+with open(cfg_path, "r", encoding="utf-8") as f:
+    cfg = json.load(f)
+
+mode = cfg.get("mode", "normal")
+state = req.get("state")
+
+if verb == "unlock":
+    if cfg.get("unlock") == "cancel":
+        print(json.dumps({"cancelled": True}))
+    else:
+        print(json.dumps({"state": "tok-1"}))
+    sys.exit(0)
+
+if mode == "slow":
+    time.sleep(5)
+    print(json.dumps({"accounts": []}))
+    sys.exit(0)
+
+if mode == "oversized":
+    sys.stdout.write(" " * (600 * 1024))
+    sys.stdout.flush()
+    sys.exit(0)
+
+if mode == "invalid_utf8":
+    sys.stdout.buffer.write(b"\xff\xfe\xfa")
+    sys.stdout.buffer.flush()
+    sys.exit(0)
+
+if cfg.get("require_unlock") and state != "tok-1":
+    print(json.dumps({"locked": True, "provider": "Demo"}))
+    sys.exit(0)
+
+if verb == "mark_read":
+    mid = req.get("id")
+    if mid == "m2":
+        print(json.dumps({"error": "offline"}))
+    else:
+        read = set(cfg.get("read", []))
+        read.add(mid)
+        cfg["read"] = sorted(read)
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        print(json.dumps({}))
+    sys.exit(0)
+
+now_ms = int(cfg.get("now_ms", 1794906753000))
+if mode == "readonly":
+    print(json.dumps({
+        "provider": "Demo",
+        "capabilities": {"markRead": False},
+        "accounts": [{
+            "address": "demo@fastmail.test",
+            "unread": 1,
+            "inbox": None,
+            "messages": [{
+                "id": "ro-1",
+                "from": "Read Only",
+                "fromAddress": "ro@helper-only.test",
+                "subject": "No mark or link",
+                "snippet": "Read only body",
+                "issued": now_ms,
+                "link": None,
+            }],
+        }],
+    }))
+    sys.exit(0)
+
+if mode == "malicious":
+    print(json.dumps({
+        "provider": "Demo",
+        "capabilities": {"markRead": False},
+        "accounts": [{
+            "address": "demo@fastmail.test",
+            "unread": 1,
+            "inbox": "file:///etc/passwd",
+            "messages": [{
+                "id": "bad-1",
+                "from": "Mallory",
+                "fromAddress": "mallory@helper-only.test",
+                "subject": "Bad URL",
+                "snippet": "Should not navigate",
+                "issued": now_ms,
+                "link": "javascript:alert(1)",
+            }],
+        }],
+    }))
+    sys.exit(0)
+
+read = set(cfg.get("read", []))
+messages = []
+for mid, subj, offset in [("m1", "First helper mail", 2000), ("m2", "Second helper mail", 1000)]:
+    if mid not in read:
+        messages.append({
+            "id": mid,
+            "from": "Demo Sender",
+            "fromAddress": "boss@helper-only.test",
+            "subject": subj,
+            "snippet": "Helper preview",
+            "issued": now_ms + offset,
+            "link": f"https://demo.example/mail/{mid}",
+        })
+
+print(json.dumps({
+    "provider": "Demo",
+    "capabilities": {"markRead": True},
+    "accounts": [{
+        "address": "demo@fastmail.test",
+        "unread": len(messages),
+        "inbox": "https://demo.example/inbox",
+        "messages": messages,
+    }],
+}))
+"#;
+
+fn mail_helper_scenario() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin_dir = tempfile::tempdir()?;
+    let helper_path = bin_dir.path().join("canopy-mail-demo");
+    let cfg_path = bin_dir.path().join("demo-config.json");
+    std::fs::write(&helper_path, DEMO_MAIL_HELPER)?;
+    std::fs::set_permissions(&helper_path, std::fs::Permissions::from_mode(0o700))?;
+
+    let now_ms = today_at_noon(50).to_unix() * 1000;
+    let write_cfg = |value: serde_json::Value| -> Result<()> {
+        std::fs::write(&cfg_path, value.to_string())?;
+        Ok(())
+    };
+    write_cfg(serde_json::json!({
+        "mode": "normal",
+        "require_unlock": true,
+        "unlock": "cancel",
+        "read": [],
+        "now_ms": now_ms,
+    }))?;
+
+    let prev_path = std::env::var_os("PATH");
+    let mut new_path = std::ffi::OsString::from(bin_dir.path().as_os_str());
+    if let Some(prev) = &prev_path {
+        new_path.push(":");
+        new_path.push(prev);
+    }
+    std::env::set_var("PATH", &new_path);
+
+    let result = (|| -> Result<()> {
+        let data = tempfile::tempdir()?;
+        std::fs::write(
+            data.path().join("mail-settings"),
+            br#"{"version":1,"gmail":"on","gmailSeen":true}"#,
+        )?;
+        let fixture = Fixture::serve()?;
+        fixture.set(Mode::Logos);
+        std::env::set_var("CANOPY_GMAIL_ORIGIN", &fixture.origin);
+
+        let ui = Ui::new(data.path())?;
+        ui.mail.set_gap(Duration::ZERO);
+        ui.window.show_all();
+        ready(&ui)?;
+        ui.open(&[fixture.url("/signin")])?;
+        wait("gmail fixture ready before helper enable", || {
+            visible(&ui, "#mail-pin") && ui.mail.mail().accounts.len() == 2
+        })?;
+
+        click_chrome(&ui, "#settings-button")?;
+        wait("settings menu opens", || visible(&ui, "#menu-mail"))?;
+        click_chrome(&ui, "#menu-mail")?;
+        wait("discovered demo helper appears in Settings -> Mail", || {
+            visible(&ui, "#mail-helper-demo")
+        })?;
+        assert_eq!(
+            chrome(
+                &ui,
+                "document.querySelector('#mail-helper-demo').getAttribute('aria-pressed')"
+            )?,
+            "false"
+        );
+        click_chrome(&ui, "#mail-helper-demo")?;
+        wait("demo helper toggles on and reports locked", || {
+            mail(&ui)["locked"].as_array().is_some_and(|l| {
+                l.iter()
+                    .any(|s| s["source"] == "helper:demo" && s["label"] == "Demo")
+            })
+        })?;
+        key("Escape")?;
+        wait("mail settings returns to settings menu", || {
+            visible(&ui, "#menu-mail")
+        })?;
+        key("Escape")?;
+        wait("settings popover closes", || {
+            chrome(&ui, "canopy.state().popover").is_ok_and(|p| p.is_null())
+        })?;
+
+        click_chrome(&ui, "#mail-pin")?;
+        wait("Unlock Demo button renders in mail popup", || {
+            visible(&ui, ".mail-unlock[data-source='helper:demo']")
+        })?;
+        assert_eq!(
+            text(&ui, ".mail-unlock[data-source='helper:demo']"),
+            "Unlock Demo"
+        );
+        click_chrome(&ui, ".mail-unlock[data-source='helper:demo']")?;
+        pump(350);
+        assert!(
+            visible(&ui, ".mail-unlock[data-source='helper:demo']"),
+            "cancelled unlock keeps helper locked"
+        );
+        assert!(
+            !visible(&ui, ".mail-notice"),
+            "cancelled unlock shows no error notice"
+        );
+
+        write_cfg(serde_json::json!({
+            "mode": "normal",
+            "require_unlock": true,
+            "unlock": "ok",
+            "read": [],
+            "now_ms": now_ms,
+        }))?;
+        click_chrome(&ui, ".mail-unlock[data-source='helper:demo']")?;
+        wait(
+            "unlocked helper loads unread rows into merged timeline",
+            || {
+                visible(&ui, ".mail-row[data-source='helper:demo'][data-id='m1']")
+                    && visible(&ui, ".mail-row[data-source='helper:demo'][data-id='m2']")
+                    && !visible(&ui, ".mail-unlock[data-source='helper:demo']")
+            },
+        )?;
+        assert!(
+            !mentions(data.path(), &["tok-1"])?,
+            "unlock state must never be written to data_dir"
+        );
+        assert!(
+            !fixture
+                .seen
+                .lock()
+                .unwrap()
+                .logos
+                .iter()
+                .any(|(site, _)| site.contains("helper-only.test")),
+            "helper sender domains must never hit faviconV2"
+        );
+
+        click_chrome(&ui, ".mail-mark[data-source='helper:demo'][data-id='m1']")?;
+        wait("helper mark_read removes m1", || {
+            !visible(&ui, ".mail-row[data-source='helper:demo'][data-id='m1']")
+                && visible(&ui, ".mail-row[data-source='helper:demo'][data-id='m2']")
+        })?;
+        // Wait past X11's double-click window since m2 shifts into m1's coordinates.
+        pump(500);
+        click_chrome(&ui, ".mail-mark[data-source='helper:demo'][data-id='m2']")?;
+        wait(
+            "failed helper mark_read rolls back m2 with error note",
+            || {
+                visible(&ui, ".mail-row[data-source='helper:demo'][data-id='m2']")
+                    && visible(
+                        &ui,
+                        ".mail-row[data-source='helper:demo'][data-id='m2'] .mail-unmarked",
+                    )
+            },
+        )?;
+        assert!(text(
+            &ui,
+            ".mail-row[data-source='helper:demo'][data-id='m2'] .mail-unmarked"
+        )
+        .contains("offline"));
+
+        write_cfg(serde_json::json!({
+            "mode": "readonly",
+            "require_unlock": true,
+            "unlock": "ok",
+            "read": [],
+            "now_ms": now_ms,
+        }))?;
+        ui.mail.check_soon();
+        wait(
+            "read-only helper renders static row without mark button",
+            || visible(&ui, ".mail-row[data-source='helper:demo'][data-id='ro-1']"),
+        )?;
+        assert_eq!(
+            chrome(
+                &ui,
+                "document.querySelector(\".mail-row[data-source='helper:demo'][data-id='ro-1']\").tagName"
+            )?,
+            "DIV"
+        );
+        assert_eq!(
+            chrome(
+                &ui,
+                "document.querySelector(\".mail-row[data-source='helper:demo'][data-id='ro-1']\").getAttribute('role')"
+            )?,
+            "listitem"
+        );
+        assert!(!visible(&ui, ".mail-mark[data-source='helper:demo']"));
+
+        write_cfg(serde_json::json!({
+            "mode": "malicious",
+            "require_unlock": true,
+            "unlock": "ok",
+            "read": [],
+            "now_ms": now_ms,
+        }))?;
+        ui.mail.check_soon();
+        wait(
+            "malicious javascript: link is dropped to static row",
+            || visible(&ui, ".mail-row[data-source='helper:demo'][data-id='bad-1']"),
+        )?;
+        assert_eq!(
+            chrome(
+                &ui,
+                "document.querySelector(\".mail-row[data-source='helper:demo'][data-id='bad-1']\").tagName"
+            )?,
+            "DIV"
+        );
+
+        write_cfg(serde_json::json!({
+            "mode": "oversized",
+            "require_unlock": true,
+            "unlock": "ok",
+            "read": [],
+            "now_ms": now_ms,
+        }))?;
+        ui.mail.check_soon();
+        wait("oversized helper output surfaces unreadable notice", || {
+            visible(&ui, ".mail-notice") && text(&ui, ".mail-notice").contains("cannot read it")
+        })?;
+
+        write_cfg(serde_json::json!({
+            "mode": "invalid_utf8",
+            "require_unlock": true,
+            "unlock": "ok",
+            "read": [],
+            "now_ms": now_ms,
+        }))?;
+        ui.mail.check_soon();
+        wait(
+            "invalid UTF-8 helper output surfaces unreadable notice",
+            || visible(&ui, ".mail-notice") && text(&ui, ".mail-notice").contains("cannot read it"),
+        )?;
+
+        ui.mail.set_helper_timeouts(
+            Duration::from_millis(350),
+            Duration::from_millis(350),
+            Duration::from_millis(350),
+        );
+        write_cfg(serde_json::json!({
+            "mode": "slow",
+            "require_unlock": true,
+            "unlock": "ok",
+            "read": [],
+            "now_ms": now_ms,
+        }))?;
+        ui.mail.check_soon();
+        wait("slow helper times out with clear notice", || {
+            visible(&ui, ".mail-notice") && text(&ui, ".mail-notice").contains("took too long")
+        })?;
+
+        key("Escape")?;
+        wait("mail popover closes before reopening settings", || {
+            chrome(&ui, "canopy.state().popover").is_ok_and(|p| p.is_null())
+        })?;
+        click_chrome(&ui, "#settings-button")?;
+        wait("settings menu reopens for live disable", || {
+            visible(&ui, "#menu-mail")
+        })?;
+        click_chrome(&ui, "#menu-mail")?;
+        wait("demo helper row ready to disable", || {
+            visible(&ui, "#mail-helper-demo")
+        })?;
+        click_chrome(&ui, "#mail-helper-demo")?;
+        wait("disabling helper removes its accounts immediately", || {
+            !ui.mail
+                .mail()
+                .accounts
+                .iter()
+                .any(|a| a.source.as_str() == "helper:demo")
+                && !ui
+                    .mail
+                    .mail()
+                    .locked_sources
+                    .iter()
+                    .any(|s| s.source.as_str() == "helper:demo")
+        })?;
+
+        ui.window.close();
+        println!("PASS mail helper: discovery, live toggle, cancelled and successful unlock with zero secret on disk, merged timeline with zero faviconV2 leak, mark_read success and error rollback, read-only degradation, malicious/oversized/UTF-8 safety, and timeout + live disable.");
+        Ok(())
+    })();
+
+    match prev_path {
+        Some(prev) => std::env::set_var("PATH", prev),
+        None => std::env::remove_var("PATH"),
+    }
+    result
 }
 
 fn mail_tabs_shot(ui: &Ui, name: &str) -> Result<()> {

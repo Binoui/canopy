@@ -112,6 +112,7 @@ fn parse(xml: &str, origin: &Origin) -> Option<Account> {
             let link = Some(direct_link.unwrap_or_else(|| inbox.clone()));
             Some(Message {
                 unmarked: None,
+                unmarked_detail: None,
                 id: MessageId(id.to_owned()),
                 from,
                 from_address: from_address.map(str::to_owned),
