@@ -182,13 +182,15 @@ Canopy has no list of all downloads yet, and it cannot pause or resume one.
 
 ## Read unread mail
 
-When Canopy finds a signed-in Gmail account, the mail button shows the total unread count. Open it to see the newest messages first, under day headings. For multiple accounts, choose **All** or an account tab. The colored dots identify each account. A green dot on a sender tile marks mail that arrived since you last opened the list.
+Open **Settings → Mail** to control how Canopy checks unread mail. By default, Gmail starts in **Auto** mode and checks only after you visit Gmail in Canopy; switch to **Always check Gmail** to poll on startup or **Off** to disable Gmail. You can also enable external `canopy-mail-*` helpers in **Settings → Mail** or with `canopy --mail-helper NAME` (`canopy --mail-helper off` disables all helpers).
 
-Canopy gets site sender logos from Google's favicon service when you open the list. It sends only the sender's site name. Canopy stores each logo on disk and checks for an update after 30 days. A letter appears when a logo is unavailable or the sender uses a personal mailbox provider.
+When an active source finds unread mail, the mail button shows the total unread count. Open it to see the newest messages first, under day headings. For multiple accounts, choose **All** or an account tab. The colored dots identify each account. A green dot on a sender tile marks mail that arrived since you last opened the list. If a helper reports that it is locked, open the mail popup and select **Unlock** for that provider.
+
+Canopy gets site sender logos from Google's favicon service for Gmail accounts when you open the list, sending only the sender's site name and caching each logo for 30 days. External mail helpers never contact Google's favicon service and always display letter monograms.
 
 Turn on **Group by sender** to put messages from the same sender together. Select a sender with several messages to expand or fold the group. Canopy remembers your grouping after a restart.
 
-Select a message to open it. Hover over a message or focus it with Tab to reveal **Mark read**. Select an account at the bottom to open its inbox.
+Select a message to open it when the source provides a link. Hover over a message or focus it with Tab to reveal **Mark read** when the source supports it. Select an account at the bottom to open its inbox.
 
 ## Sign in with a saved login
 
@@ -259,6 +261,18 @@ A helper is run once per question, with the question as its only argument. It re
 | `unlock` | `state` | `{"state": "…"}` or `{"cancelled": true}` |
 
 Any answer can instead be `{"locked": true}` or `{"error": "why"}`. `state` is the text the last `unlock` answered, or null. Canopy keeps it in memory only and sends it back with every request, so a helper can hold an unlocked session without writing it to disk. `get` has 30 seconds to answer, `store` 60 seconds, and `unlock` five minutes.
+
+#### Write a mail helper
+
+A mail helper is an executable named `canopy-mail-NAME` next to Canopy or on your `PATH`. Enable it in **Settings → Mail** or with `canopy --mail-helper NAME` (`canopy --mail-helper off` disables all helpers). Canopy runs the helper once per verb, with the verb as its only argument, a JSON request on stdin, and a JSON answer on stdout.
+
+| Verb | Request | Answer |
+| --- | --- | --- |
+| `check` | `{"state": "…" \| null}` | `{"provider": "Fastmail", "capabilities": {"markRead": true}, "accounts": [{"address": "…", "unread": 3, "inbox": "https://…" \| null, "messages": [{"id": "…", "from": "…", "fromAddress": "…" \| null, "subject": "…", "snippet": "…", "issued": 1794906753000 \| null, "link": "https://…" \| null}]}]}` |
+| `mark_read` | `{"address": "…", "id": "…", "state": "…" \| null}` | `{}` |
+| `unlock` | `{"state": "…" \| null}` | `{"state": "…"}` or `{"cancelled": true}` |
+
+Any verb may instead answer `{"locked": true}` (with an optional `"provider"` label) or `{"error": "why"}`. `state` stays in Canopy's memory only and is wiped when the helper stops or Canopy exits. `check` and `mark_read` have 30 seconds to answer; `unlock` has five minutes. Canopy accepts only `http` and `https` links, caps output at 512 KiB (up to 10 accounts and 50 messages per account), and uses letter monograms for helper senders so sender domains never leave the machine.
 
 ## Sign in through a popup
 

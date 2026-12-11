@@ -74,6 +74,7 @@ Only `src/pages/engine/webkit/`, `src/chrome/` (the chrome's own WebKit view) an
 | `src/ui/` | The window, the keyboard shortcuts and the glue between pages and chrome. |
 | `src/suggest.rs`, `src/naming.rs` | Suggestions from your history, and automatic tree names. |
 | `src/logins.rs`, `src/login_helper.rs`, `helpers/` | The login vault, external helper discovery and IPC, and reference helpers. |
+| `src/mail/` | Memory-only unread mail sources (`GmailSource`, `HelperSource`), mark-read tracking, and `MailWatch`. |
 | `src/import/` | Bringing history, bookmarks, cookies and passwords from Chrome. |
 | `src/instance.rs` | One Canopy per data folder, and the hand-off of links from a second launch. |
 | `tests/` | The GUI suites, which drive the real window. |

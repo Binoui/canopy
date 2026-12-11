@@ -222,6 +222,8 @@ fn apply_check(
                     accounts,
                     read_at: now_ms,
                     trouble: None,
+                    trouble_detail: None,
+                    locked: false,
                 },
                 gone,
                 max_number,
@@ -344,6 +346,7 @@ mod desktop {
             MailSettings {
                 gmail: self.gmail_mode.get(),
                 gmail_seen: self.gmail_seen.get(),
+                helpers: vec![],
             }
             .gmail_active()
         }
@@ -748,6 +751,8 @@ mod tests {
             accounts: vec![*account(0), *account(1)],
             read_at: 100,
             trouble: None,
+            trouble_detail: None,
+            locked: false,
         };
         let (failed, gone, _) = apply_check(&snapshot, Check::Failed(Trouble::Unreadable), 200);
         assert_eq!(failed.accounts, snapshot.accounts);

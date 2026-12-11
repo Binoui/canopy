@@ -259,7 +259,7 @@ pub(crate) fn frame(
             "folders": bookmark_folders,
         },
         "mail": mail_value(&frame.mail, &frame.mail_view),
-        "mailSettings": mail_settings_value(frame.mail_settings),
+        "mailSettings": mail_settings_value(&frame.mail_settings, &frame.mail_helpers),
         "treesHelp": frame.trees_help,
         "theme": match frame.theme {
             ThemeMode::System => "system",
@@ -271,11 +271,34 @@ pub(crate) fn frame(
     })
 }
 
-fn mail_settings_value(settings: crate::ui::mail_settings::MailSettings) -> Value {
+fn mail_settings_value(
+    settings: &crate::ui::mail_settings::MailSettings,
+    available: &[crate::mail::helper::DiscoveredHelper],
+) -> Value {
+    let mut helpers: Vec<Value> = available
+        .iter()
+        .map(|helper| {
+            json!({
+                "name": helper.name,
+                "label": helper.label,
+                "enabled": settings.helpers.iter().any(|name| name == &helper.name),
+            })
+        })
+        .collect();
+    for enabled in &settings.helpers {
+        if !available.iter().any(|helper| &helper.name == enabled) {
+            helpers.push(json!({
+                "name": enabled,
+                "label": crate::mail::helper::display_label(enabled),
+                "enabled": true,
+            }));
+        }
+    }
     json!({
         "gmail": settings.gmail.name(),
         "gmailSeen": settings.gmail_seen,
         "summary": settings.summary(),
+        "helpers": helpers,
     })
 }
 
@@ -935,6 +958,7 @@ mod tests {
             mail: Default::default(),
             mail_view: Default::default(),
             mail_settings: Default::default(),
+            mail_helpers: vec![],
             loaded: Default::default(),
             live: Default::default(),
             playing: Default::default(),
@@ -1173,6 +1197,7 @@ mod tests {
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
             mail_settings: Default::default(),
+            mail_helpers: vec![],
             forest: ForestProjection::from_snapshot(
                 browser.snapshot().unwrap(),
                 browser.tree_states().unwrap(),
@@ -1240,6 +1265,7 @@ mod tests {
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
             mail_settings: Default::default(),
+            mail_helpers: vec![],
             forest,
             loaded: HashSet::new(),
             live: HashSet::new(),
@@ -1504,6 +1530,7 @@ mod tests {
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
             mail_settings: Default::default(),
+            mail_helpers: vec![],
             loaded: HashSet::new(),
             live: HashSet::new(),
             playing: Default::default(),
@@ -1550,6 +1577,7 @@ mod tests {
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
             mail_settings: Default::default(),
+            mail_helpers: vec![],
             loaded: HashSet::new(),
             live: HashSet::new(),
             playing: Default::default(),
@@ -1643,6 +1671,7 @@ mod tests {
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
             mail_settings: Default::default(),
+            mail_helpers: vec![],
             loaded: HashSet::new(),
             live: HashSet::new(),
             playing: Default::default(),
@@ -1759,6 +1788,7 @@ mod tests {
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
             mail_settings: Default::default(),
+            mail_helpers: vec![],
             forest,
             loaded: ids.iter().copied().collect(),
             live: HashSet::new(),
@@ -2267,21 +2297,28 @@ fn single_source_label(accounts: &[crate::mail::Account]) -> Option<&str> {
 }
 
 fn trouble_words(trouble: &crate::mail::SourceTrouble) -> String {
-    let updated = format!("Last update {}", ago(trouble.read_at));
-    let reason = match trouble.trouble {
-        crate::mail::Trouble::Unreachable => format!("Could not reach {}.", trouble.label),
-        crate::mail::Trouble::Unreadable => {
-            if trouble.label == "mail" {
-                "The mail feed changed, and Canopy cannot read it.".to_owned()
-            } else {
-                format!(
-                    "{}'s feed changed, and Canopy cannot read it.",
-                    trouble.label
-                )
+    let updated = (trouble.read_at > 0).then(|| format!("Last update {}.", ago(trouble.read_at)));
+    let reason = if let Some(detail) = &trouble.detail {
+        detail.clone()
+    } else {
+        match trouble.trouble {
+            crate::mail::Trouble::Unreachable => format!("Could not reach {}.", trouble.label),
+            crate::mail::Trouble::Unreadable => {
+                if trouble.label == "mail" {
+                    "The mail feed changed, and Canopy cannot read it.".to_owned()
+                } else {
+                    format!(
+                        "{}'s feed changed, and Canopy cannot read it.",
+                        trouble.label
+                    )
+                }
             }
         }
     };
-    format!("{reason} {updated}.")
+    match updated {
+        Some(updated) => format!("{reason} {updated}"),
+        None => reason,
+    }
 }
 
 fn mail_value(mail: &crate::mail::Mail, view: &MailView) -> Value {
@@ -2291,10 +2328,27 @@ fn mail_value(mail: &crate::mail::Mail, view: &MailView) -> Value {
         |label| format!("{label} account"),
     );
     let accounts = plural(mail.accounts.len(), &account_noun);
-    let name = if unread == 0 {
-        format!("No unread mail in {accounts}")
-    } else {
-        format!("{unread} unread in {accounts}")
+    let locked_note = match mail.locked_sources.as_slice() {
+        [] => None,
+        [one] => Some(format!("{} locked", one.label)),
+        many => Some(format!("{} mail sources locked", many.len())),
+    };
+    let name = match (mail.accounts.is_empty(), locked_note) {
+        (true, Some(locked)) => locked,
+        (false, Some(locked)) => {
+            if unread == 0 {
+                format!("No unread mail in {accounts}. {locked}")
+            } else {
+                format!("{unread} unread in {accounts}. {locked}")
+            }
+        }
+        (_, None) => {
+            if unread == 0 {
+                format!("No unread mail in {accounts}")
+            } else {
+                format!("{unread} unread in {accounts}")
+            }
+        }
     };
     let updated = format!("Last update {}", ago(mail.read_at));
     let stale = !mail.troubles.is_empty() || mail.trouble.is_some();
@@ -2314,14 +2368,15 @@ fn mail_value(mail: &crate::mail::Mail, view: &MailView) -> Value {
                 label: label.to_owned(),
                 trouble,
                 read_at: mail.read_at,
+                detail: None,
             })
         })
     };
-    let pin = (!mail.accounts.is_empty()).then(|| {
+    let pin = (!mail.accounts.is_empty() || !mail.locked_sources.is_empty()).then(|| {
         json!({
             "count": if unread == 0 { String::new() } else { unread.to_string() },
             "stale": stale,
-            "name": if stale { format!("{name}. {updated}") } else { name },
+            "name": if stale && mail.read_at > 0 { format!("{name}. {updated}") } else { name },
         })
     });
     let mut listed: Vec<_> = mail
@@ -2338,7 +2393,13 @@ fn mail_value(mail: &crate::mail::Mail, view: &MailView) -> Value {
                 |ms| LocalCalendar.civil(ms).timeline(&view.today),
             );
             let ago = m.issued.map(ago).unwrap_or_default();
-            let note = m.unmarked.map(|why| unmarked_words(&a.source_label, why));
+            let note = m.unmarked.map(|why| {
+                if let Some(detail) = &m.unmarked_detail {
+                    format!("Not marked read: {detail}")
+                } else {
+                    unmarked_words(&a.source_label, why)
+                }
+            });
             let fresh = m
                 .issued
                 .zip(view.new_after)
@@ -2389,6 +2450,10 @@ fn mail_value(mail: &crate::mail::Mail, view: &MailView) -> Value {
         "notice": notice,
         "rows": rows,
         "grouping": view.grouping.name(),
+        "locked": mail.locked_sources.iter().map(|source| json!({
+            "source": source.source.as_str(),
+            "label": source.label,
+        })).collect::<Vec<_>>(),
         "accounts": mail.accounts.iter().enumerate().map(|(hue, a)| {
             let count = if a.unread == 0 { "No unread mail".to_owned() } else { format!("{} unread", a.unread) };
             let more = a.unread.saturating_sub(a.messages.len() as u32);
@@ -2714,6 +2779,7 @@ mod mail_tests {
                 link: None,
                 can_mark_read: false,
                 unmarked: None,
+                unmarked_detail: None,
             }],
             inbox: None,
             logo_policy: crate::mail::LogoPolicy::MonogramOnly,
@@ -2725,6 +2791,7 @@ mod mail_tests {
             label: "IMAP".into(),
             trouble: Trouble::Unreachable,
             read_at: 1_794_906_753_000,
+            detail: None,
         });
         mail.trouble = Some(Trouble::Unreachable);
         let frame = value(&mail);
@@ -2786,28 +2853,79 @@ mod mail_tests {
     }
 
     #[test]
-    fn mail_settings_value_serializes_mode_seen_and_summary() {
-        use crate::ui::mail_settings::{GmailMode, MailSettings};
+    fn mail_settings_value_serializes_mode_seen_helpers_and_summary() {
+        use crate::{
+            mail::helper::DiscoveredHelper,
+            ui::mail_settings::{GmailMode, MailSettings},
+        };
         assert_eq!(
-            mail_settings_value(MailSettings {
-                gmail: GmailMode::Auto,
-                gmail_seen: false,
-            }),
-            json!({ "gmail": "auto", "gmailSeen": false, "summary": "Auto" })
+            mail_settings_value(
+                &MailSettings {
+                    gmail: GmailMode::Auto,
+                    gmail_seen: false,
+                    helpers: vec![],
+                },
+                &[],
+            ),
+            json!({ "gmail": "auto", "gmailSeen": false, "summary": "Auto", "helpers": [] })
+        );
+        let discovered = vec![
+            DiscoveredHelper {
+                name: "demo".into(),
+                label: "Demo".into(),
+                program: "/usr/bin/canopy-mail-demo".into(),
+            },
+            DiscoveredHelper {
+                name: "fastmail".into(),
+                label: "Fastmail".into(),
+                program: "/usr/bin/canopy-mail-fastmail".into(),
+            },
+        ];
+        assert_eq!(
+            mail_settings_value(
+                &MailSettings {
+                    gmail: GmailMode::On,
+                    gmail_seen: true,
+                    helpers: vec!["fastmail".into()],
+                },
+                &discovered,
+            ),
+            json!({
+                "gmail": "on",
+                "gmailSeen": true,
+                "summary": "Gmail + Fastmail",
+                "helpers": [
+                    { "name": "demo", "label": "Demo", "enabled": false },
+                    { "name": "fastmail", "label": "Fastmail", "enabled": true },
+                ]
+            })
         );
         assert_eq!(
-            mail_settings_value(MailSettings {
-                gmail: GmailMode::On,
-                gmail_seen: true,
-            }),
-            json!({ "gmail": "on", "gmailSeen": true, "summary": "Gmail" })
+            mail_settings_value(
+                &MailSettings {
+                    gmail: GmailMode::Off,
+                    gmail_seen: true,
+                    helpers: vec![],
+                },
+                &[],
+            ),
+            json!({ "gmail": "off", "gmailSeen": true, "summary": "Off", "helpers": [] })
         );
+    }
+
+    #[test]
+    fn locked_source_shows_pin_and_serializes_unlock_entry() {
+        let mut mail = Mail::default();
+        mail.locked_sources.push(crate::mail::LockedSource {
+            source: crate::mail::SourceId::new("helper:demo"),
+            label: "Demo".into(),
+        });
+        let frame = value(&mail);
+        assert_eq!(frame["pin"]["count"], "");
+        assert_eq!(frame["pin"]["name"], "Demo locked");
         assert_eq!(
-            mail_settings_value(MailSettings {
-                gmail: GmailMode::Off,
-                gmail_seen: true,
-            }),
-            json!({ "gmail": "off", "gmailSeen": true, "summary": "Off" })
+            frame["locked"],
+            json!([{ "source": "helper:demo", "label": "Demo" }])
         );
     }
 }

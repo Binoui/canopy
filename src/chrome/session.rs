@@ -420,6 +420,7 @@ mod tests {
             mail: Default::default(),
             mail_view: Default::default(),
             mail_settings: Default::default(),
+            mail_helpers: vec![],
             bookmarks: vec![],
             forest,
             loaded: Default::default(),

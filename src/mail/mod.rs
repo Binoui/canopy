@@ -2,6 +2,7 @@
 
 mod feed;
 mod gmail;
+pub mod helper;
 mod marks;
 #[cfg(feature = "desktop")]
 mod watch;
@@ -30,10 +31,10 @@ impl SourceId {
     }
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct AccountKey {
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LockedSource {
     pub source: SourceId,
-    pub address: String,
+    pub label: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -62,6 +63,9 @@ pub enum MailAsk {
         address: String,
         id: String,
     },
+    Unlock {
+        source: SourceId,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -89,6 +93,7 @@ pub struct SourceTrouble {
     pub label: String,
     pub trouble: Trouble,
     pub read_at: i64,
+    pub detail: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -98,6 +103,8 @@ pub struct SourceSnapshot {
     pub accounts: Vec<Account>,
     pub read_at: i64,
     pub trouble: Option<Trouble>,
+    pub trouble_detail: Option<String>,
+    pub locked: bool,
 }
 
 impl SourceSnapshot {
@@ -108,6 +115,8 @@ impl SourceSnapshot {
             accounts: vec![],
             read_at: 0,
             trouble: None,
+            trouble_detail: None,
+            locked: false,
         }
     }
 }
@@ -115,6 +124,7 @@ impl SourceSnapshot {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mail {
     pub accounts: Vec<Account>,
+    pub locked_sources: Vec<LockedSource>,
     pub read_at: i64,
     pub trouble: Option<Trouble>,
     pub troubles: Vec<SourceTrouble>,
@@ -143,6 +153,7 @@ pub struct Message {
     pub link: Option<Url>,
     pub can_mark_read: bool,
     pub unmarked: Option<Unmarked>,
+    pub unmarked_detail: Option<String>,
 }
 
 #[cfg(feature = "desktop")]
@@ -153,6 +164,7 @@ pub trait MailSource {
     fn connect_changed(&self, callback: Box<dyn Fn(Vec<SignedOut>)>);
     fn check_soon(&self);
     fn mark_read(&self, address: &str, id: &str);
+    fn unlock(&self) {}
     fn notice_page(&self, _url: &Url, _title: &str) {}
     fn stop(&self);
 }
@@ -160,10 +172,17 @@ pub trait MailSource {
 impl Mail {
     pub fn merge(snapshots: &[SourceSnapshot]) -> Self {
         let mut accounts = Vec::new();
+        let mut locked_sources = Vec::new();
         let mut read_at = 0;
         let mut troubles = Vec::new();
         for snapshot in snapshots {
             accounts.extend(snapshot.accounts.iter().cloned());
+            if snapshot.locked {
+                locked_sources.push(LockedSource {
+                    source: snapshot.source.clone(),
+                    label: snapshot.label.clone(),
+                });
+            }
             read_at = read_at.max(snapshot.read_at);
             if let Some(trouble) = snapshot.trouble {
                 troubles.push(SourceTrouble {
@@ -171,12 +190,14 @@ impl Mail {
                     label: snapshot.label.clone(),
                     trouble,
                     read_at: snapshot.read_at,
+                    detail: snapshot.trouble_detail.clone(),
                 });
             }
         }
         let trouble = troubles.first().map(|t| t.trouble);
         Self {
             accounts,
+            locked_sources,
             read_at,
             trouble,
             troubles,
@@ -237,6 +258,8 @@ pub(crate) fn fixture_snapshot() -> SourceSnapshot {
         accounts: vec![*account],
         read_at: 1_794_906_753_000,
         trouble: None,
+        trouble_detail: None,
+        locked: false,
     }
 }
 
@@ -271,6 +294,7 @@ mod tests {
                 link: link.map(|u| Url::parse(u).unwrap()),
                 can_mark_read: false,
                 unmarked: None,
+                unmarked_detail: None,
             }],
             inbox: inbox.map(|u| Url::parse(u).unwrap()),
             logo_policy: LogoPolicy::MonogramOnly,
@@ -292,6 +316,8 @@ mod tests {
             )],
             read_at: 100,
             trouble: None,
+            trouble_detail: None,
+            locked: false,
         };
         let fastmail_snap = SourceSnapshot {
             source: SourceId::new("fastmail"),
@@ -305,6 +331,8 @@ mod tests {
             )],
             read_at: 250,
             trouble: Some(Trouble::Unreachable),
+            trouble_detail: None,
+            locked: false,
         };
         let imap_snap = SourceSnapshot {
             source: SourceId::new("imap"),
@@ -318,10 +346,19 @@ mod tests {
             )],
             read_at: 200,
             trouble: None,
+            trouble_detail: None,
+            locked: true,
         };
 
         let mail = Mail::merge(&[gmail_snap, fastmail_snap, imap_snap]);
         assert_eq!(mail.accounts.len(), 3);
+        assert_eq!(
+            mail.locked_sources,
+            vec![LockedSource {
+                source: SourceId::new("imap"),
+                label: "IMAP".to_owned(),
+            }]
+        );
         assert_eq!(mail.unread(), 3);
         assert_eq!(mail.read_at, 250);
         assert_eq!(mail.trouble, Some(Trouble::Unreachable));
@@ -332,6 +369,7 @@ mod tests {
                 label: "Fastmail".to_owned(),
                 trouble: Trouble::Unreachable,
                 read_at: 250,
+                detail: None,
             }]
         );
         assert_eq!(

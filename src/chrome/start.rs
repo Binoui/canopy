@@ -65,6 +65,7 @@ mod tests {
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
             mail_settings: Default::default(),
+            mail_helpers: vec![],
             forest: ForestProjection::from_snapshot(
                 browser.snapshot().unwrap(),
                 browser.tree_states().unwrap(),
@@ -127,6 +128,7 @@ mod tests {
             mail: crate::mail::Mail::default(),
             mail_view: Default::default(),
             mail_settings: Default::default(),
+            mail_helpers: vec![],
             forest: ForestProjection::from_snapshot(
                 browser.snapshot().unwrap(),
                 browser.tree_states().unwrap(),

@@ -273,6 +273,13 @@ never-save management, and CSV import and export. Canopy links no password manag
 `helpers/canopy-login-bitwarden` stays in the repository as an optional reference helper
 driving Bitwarden's `bw` CLI.
 
+Unread mail uses the same process boundary. MailWatch in src/mail/watch.rs merges snapshots
+from MailSource implementations: the built-in GmailSource in src/mail/gmail.rs and any
+enabled HelperSource in src/mail/helper.rs. Each mail helper is an executable named
+canopy-mail-NAME driven over JSON stdin/stdout via GIO's asynchronous subprocess APIs with
+bounded stdout reads, per-verb timeouts, and memory-only unlock state. Helper accounts use
+LogoPolicy::MonogramOnly so sender domains never hit external favicon services.
+
 ## The MVP1 scope
 
 The first milestone checks navigation, forks and resuming after a restart.
