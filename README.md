@@ -209,7 +209,7 @@ Each heading links to its part of the [guide](docs/guide.md).
 - Nothing is filled until you ask, with the key button or **Ctrl+Shift+L**, and only on the exact site the login was saved for. Sign-in popups support filling and saving too.
 - Once a site lets you in, Canopy offers to save the login and names the vault that will receive it, or lets you pick **Never for this site**.
 - Open **Settings → Passwords → Manage passwords…** to search, add, edit, reveal, copy, or delete saved logins, manage the never-save list, import RFC 4180 password CSV files with conflict handling, or export the vault as CSV.
-- Open **Settings → Passwords** to see the active vault or choose Bitwarden for your next session. Bitwarden uses its `bw` tool. A [helper for another manager](docs/guide.md#write-a-helper) is a small program that answers three questions in JSON.
+- Open **Settings → Passwords** to switch immediately between **Canopy vault**, **Off**, and any executable `canopy-login-*` helper on `PATH` or next to Canopy. A [login helper](docs/guide.md#write-a-helper) is a small program that answers three questions in JSON.
 
 ### [Sync across devices](docs/guide.md#sync-across-devices)
 
@@ -287,7 +287,6 @@ To build an optimized binary into `~/.local/bin` and add Canopy to rofi, wofi or
 
 ```sh
 cargo install --path . --locked --root ~/.local
-install -Dm755 helpers/canopy-login-bitwarden ~/.local/bin/canopy-login-bitwarden
 install -Dm644 packaging/canopy.desktop ~/.local/share/applications/canopy.desktop
 install -Dm644 assets/logo/canopy.svg ~/.local/share/icons/hicolor/scalable/apps/canopy.svg
 for size in 16 22 24 32; do
@@ -296,6 +295,12 @@ done
 ```
 
 Run the first command again after pulling changes. The binary embeds its font, so it does not need the project folder. The simpler `canopy-small.svg` replaces the icon at 32 pixels and below, where the full drawing blurs.
+
+To install an optional external password manager helper, place an executable `canopy-login-NAME` binary on `PATH` or next to Canopy. This repository includes `helpers/canopy-login-bitwarden` as a reference helper example:
+
+```sh
+install -Dm755 helpers/canopy-login-bitwarden ~/.local/bin/canopy-login-bitwarden
+```
 
 To make Canopy your default browser, so links clicked in other apps open in it:
 

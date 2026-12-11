@@ -200,7 +200,7 @@ The keyring may ask you to unlock it the first time a login is filled. Sign-up a
 
 ### Save a login
 
-When you sign in or sign up with a login the vault does not hold, the key button names the destination once the site has let you in, for example **Save to Canopy vault?** or **Save to Bitwarden?**. For a saved account with a different password, it offers to update the password in that provider. Click the button and confirm the destination to keep the login, choose **Never for this site** to stop Canopy from asking on that origin, or choose **Not now** to let it go. Nothing is saved until you choose. An offer you do not answer goes away after five minutes.
+When you sign in or sign up with a login the active provider does not hold, the key button names the destination once the site has let you in, for example **Save to Canopy vault?** or the active helper's name. For a saved account with a different password, it offers to update the password in that provider. Click the button and confirm the destination to keep the login, choose **Never for this site** to stop Canopy from asking on that origin, or choose **Not now** to let it go. Nothing is saved until you choose. An offer you do not answer goes away after five minutes.
 
 Canopy waits for the page to stop asking for a password before it offers. If the site sends you back to its sign-in page, or nothing happens for a minute, there is no offer. A site that keeps its sign-in form on screen after letting you in gets no offer either.
 
@@ -218,30 +218,33 @@ Click **Import CSV…** to import standard RFC 4180 password exports from Chrome
 
 ### Keep logins in your password manager
 
-Open **Settings → Passwords** to see where Canopy currently saves logins. Choose **Canopy vault** for encrypted storage on this computer or **Bitwarden** if its helper is installed. Restart Canopy to use your choice. Existing logins stay with their original provider.
+Open **Settings → Passwords** to choose how Canopy handles logins. Canopy lists **Canopy vault** for encrypted storage on this computer, **Off** to stop autofill and save offers, and every executable `canopy-login-NAME` helper found next to Canopy or on `PATH`. Reserved names `vault` and `off`, non-executable files, and backup file suffixes are skipped during discovery.
 
-Canopy reaches an external manager through a helper, a small program called `canopy-login-NAME`. To select a helper from the command line, run:
+Switching in **Settings → Passwords** takes effect immediately across the main window and open sign-in popups, with no restart needed. Choosing **Off** stops autofill and save offers while keeping **Manage passwords…** available for Canopy vault entries, the never-save list, and CSV import and export. Existing logins stay with their original provider.
+
+To select a provider from the command line, run:
 
 ```sh
 canopy --login-helper NAME
 ```
 
-The choice takes effect the next time Canopy starts. `canopy --login-helper vault` goes back to the vault on this computer. Canopy uses one or the other, not both: with a helper chosen, the vault's logins are not offered.
+Pass a helper name or path, `vault` for the built-in vault, or `off` to disable autofill and save offers. The command-line choice takes effect the next time Canopy starts. Canopy uses one active provider at a time. When a helper is active, Canopy vault logins are not offered.
 
-When the manager is locked, the key button reads **Unlock** with the manager's name. Click it, or press **Ctrl+Shift+L**, and the manager asks for what it needs. The manager decides which of its logins match a page. Canopy asks it only about pages loaded over HTTPS, or from this computer.
+When the external manager is locked, the key button reads **Unlock** with the helper's name. Click it, or press **Ctrl+Shift+L**, and the helper asks for what it needs. The helper decides which of its logins match a page. Canopy asks it only about pages loaded over HTTPS, or from this computer.
 
-#### Bitwarden
+#### Bitwarden reference helper
 
-The Bitwarden helper comes with Canopy and uses `bw`, Bitwarden's own command-line tool. Set it up once:
+This repository includes `helpers/canopy-login-bitwarden` as an optional reference helper that wraps `bw`, Bitwarden's command-line tool. Install it manually if you want `bw` integration:
 
 ```sh
 sudo pacman -S bitwarden-cli   # or your system's package for bw
 bw login
 install -Dm755 helpers/canopy-login-bitwarden ~/.local/bin/canopy-login-bitwarden
-canopy --login-helper bitwarden
 ```
 
-Your master password is asked for in a small window once each time Canopy runs, the first time you unlock. The helper needs `zenity` or `kdialog` for that window, and Python 3. The session stays in Canopy's memory, so the vault locks again when Canopy quits. Logins you save in Canopy go to your Bitwarden vault and reach your other devices from there. Changes made on other devices arrive at the next unlock.
+Once the script is executable on `PATH` or next to Canopy, select **bitwarden** in **Settings → Passwords**, or run `canopy --login-helper bitwarden` for your next session.
+
+The helper asks for your master password in a dialog the first time you unlock in a session. It needs `zenity` or `kdialog` for that dialog, and Python 3. Canopy keeps the session in memory only, so the vault locks again when Canopy quits. Logins you save go to your Bitwarden vault and reach your other devices from there. Changes made on other devices arrive at the next unlock.
 
 `bw` is slow to start. The key button appears about four seconds after a sign-in page has loaded, and unlocking takes about six seconds after you type your password. Logins that ask for the master password again are not offered, because `bw` cannot ask for it.
 
