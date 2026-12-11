@@ -49,6 +49,12 @@ jobs:
       - name: Test Bitwarden login helper
         run: python3 helpers/test_canopy_login_bitwarden.py
 
+      - name: Test JMAP mail helper
+        run: python3 helpers/test_canopy_mail_jmap.py
+
+      - name: Test IMAP mail helper
+        run: python3 helpers/test_canopy_mail_imap.py
+
       - name: Run Projections
         if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'push') }}
         uses: githubnext/projections@v0

@@ -200,8 +200,8 @@ Each heading links to its part of the [guide](docs/guide.md).
 
 ### [Unread mail at a glance](docs/guide.md#read-unread-mail)
 
-- When you are signed in to Gmail, the mail button shows your unread count. Open it for the newest messages under day headings, with sender logos and a green mark on mail that is new since you last looked.
-- Switch between accounts, group messages by sender, and mark a message read without leaving your page.
+- Open **Settings → Mail** to choose how Canopy checks Gmail (**Auto**, **Always check Gmail**, or **Off**) and to enable external `canopy-mail-*` helpers. Bundled Python helpers support [Fastmail (JMAP)](docs/guide.md#fastmail-jmap) and [IMAP / Proton Bridge](docs/guide.md#imap-and-proton-bridge), keeping tokens and passwords in memory only.
+- When an active source finds unread mail, the mail button shows your unread count. Open it for the newest messages under day headings, switch between accounts, group messages by sender, and mark a message read without leaving your page.
 
 ### [Logins, yours or your password manager's](docs/guide.md#sign-in-with-a-saved-login)
 

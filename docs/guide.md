@@ -182,7 +182,7 @@ Canopy has no list of all downloads yet, and it cannot pause or resume one.
 
 ## Read unread mail
 
-Open **Settings → Mail** to control how Canopy checks unread mail. By default, Gmail starts in **Auto** mode and checks only after you visit Gmail in Canopy; switch to **Always check Gmail** to poll on startup or **Off** to disable Gmail. You can also enable external `canopy-mail-*` helpers in **Settings → Mail** or with `canopy --mail-helper NAME` (`canopy --mail-helper off` disables all helpers).
+Open **Settings → Mail** to control how Canopy checks unread mail. By default, Gmail starts in **Auto** mode and checks only after you visit Gmail in Canopy; switch to **Always check Gmail** to poll on startup or **Off** to disable Gmail. You can also enable external `canopy-mail-*` helpers in **Settings → Mail** or with `canopy --mail-helper NAME` (`canopy --mail-helper off` disables all helpers). Canopy ships reference helpers for [Fastmail (JMAP)](#fastmail-jmap) and [IMAP and Proton Bridge](#imap-and-proton-bridge).
 
 When an active source finds unread mail, the mail button shows the total unread count. Open it to see the newest messages first, under day headings. For multiple accounts, choose **All** or an account tab. The colored dots identify each account. A green dot on a sender tile marks mail that arrived since you last opened the list. If a helper reports that it is locked, open the mail popup and select **Unlock** for that provider.
 
@@ -261,6 +261,44 @@ A helper is run once per question, with the question as its only argument. It re
 | `unlock` | `state` | `{"state": "…"}` or `{"cancelled": true}` |
 
 Any answer can instead be `{"locked": true}` or `{"error": "why"}`. `state` is the text the last `unlock` answered, or null. Canopy keeps it in memory only and sends it back with every request, so a helper can hold an unlocked session without writing it to disk. `get` has 30 seconds to answer, `store` 60 seconds, and `unlock` five minutes.
+
+#### Fastmail (JMAP)
+
+`helpers/canopy-mail-jmap` talks to any JMAP server using Python 3's standard library. Install it on your `PATH` and create `$XDG_CONFIG_HOME/canopy/mail-jmap.json` (or `~/.config/canopy/mail-jmap.json`) with non-secret settings:
+
+```sh
+install -Dm755 helpers/canopy-mail-jmap ~/.local/bin/canopy-mail-jmap
+mkdir -p ~/.config/canopy
+cat > ~/.config/canopy/mail-jmap.json <<'EOF'
+{
+  "session_url": "https://api.fastmail.com/jmap/session",
+  "provider": "Fastmail"
+}
+EOF
+```
+
+Enable **Jmap** in **Settings → Mail** or run `canopy --mail-helper jmap`. Open the mail popup and select **Unlock Fastmail** to enter your JMAP API token via `zenity` or `kdialog`. Canopy keeps the token in memory only and never writes it to disk. To supply the token from your keyring without prompting, add `"secret_command": ["secret-tool", "lookup", "service", "fastmail-jmap"]` to `mail-jmap.json`. For non-Fastmail JMAP servers, set `"session_url"`, optional `"inbox_url"`, and optional `"ca_file"` for a custom PEM certificate authority.
+
+#### IMAP and Proton Bridge
+
+`helpers/canopy-mail-imap` talks to any IMAP server using Python 3's standard library. It opens mailboxes read-only with `EXAMINE` and fetches headers and snippets with `BODY.PEEK`, so checking mail never marks unread messages read. Install it on your `PATH` and create `$XDG_CONFIG_HOME/canopy/mail-imap.json` (or `~/.config/canopy/mail-imap.json`):
+
+```sh
+install -Dm755 helpers/canopy-mail-imap ~/.local/bin/canopy-mail-imap
+mkdir -p ~/.config/canopy
+cat > ~/.config/canopy/mail-imap.json <<'EOF'
+{
+  "host": "imap.example.com",
+  "port": 993,
+  "security": "tls",
+  "username": "you@example.com",
+  "provider": "Work IMAP",
+  "inbox_url": "https://webmail.example.com/"
+}
+EOF
+```
+
+For Proton Bridge, set `"host": "127.0.0.1"`, `"port": 1143`, `"security": "starttls"`, `"provider": "Proton"`, and `"ca_file"` to the Bridge certificate exported from Proton Bridge's settings. Leave `"inbox_url"` unset if you have no webmail URL; unread rows remain readable and mark-read still works. Enable **Imap** in **Settings → Mail** or run `canopy --mail-helper imap`. Passwords come from **Unlock** (`zenity` or `kdialog`) or an optional `"secret_command"` array and are never written to disk.
 
 #### Write a mail helper
 

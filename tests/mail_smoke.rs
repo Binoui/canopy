@@ -458,6 +458,7 @@ fn main() -> Result<()> {
     mail_settings_scenario()?;
     synthetic_source_scenario()?;
     mail_helper_scenario()?;
+    reference_mail_helpers_scenario()?;
     println!("PASS mail first failure: a profile with no successfully read account keeps the button hidden.");
     println!("PASS mail fetch: HttpOnly cookies and page User-Agent match, redirects remain unfollowed, cancellation answers once.");
     Ok(())
@@ -2235,6 +2236,510 @@ fn mail_helper_scenario() -> Result<()> {
         Some(prev) => std::env::set_var("PATH", prev),
         None => std::env::remove_var("PATH"),
     }
+    result
+}
+
+struct MockJmapServerState {
+    seen_ids: HashSet<String>,
+    marked_ids: Vec<String>,
+}
+
+struct MockImapServerState {
+    seen_uids: HashSet<String>,
+    marked_uids: Vec<String>,
+    implicit_seen: usize,
+}
+
+fn spawn_mock_jmap(received_at: String) -> Result<(u16, Arc<Mutex<MockJmapServerState>>)> {
+    use std::io::Read;
+
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let state = Arc::new(Mutex::new(MockJmapServerState {
+        seen_ids: HashSet::new(),
+        marked_ids: Vec::new(),
+    }));
+    let shared = state.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let state = shared.clone();
+            let received_at = received_at.clone();
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stream);
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).is_err() || req_line.is_empty() {
+                    return;
+                }
+                let mut parts = req_line.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let path = parts.next().unwrap_or("");
+                let mut auth = String::new();
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.eq_ignore_ascii_case("authorization") {
+                            auth = v.trim().to_owned();
+                        } else if k.eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 && reader.read_exact(&mut body).is_err() {
+                    return;
+                }
+                let mut stream = reader.into_inner();
+                let send = |stream: &mut std::net::TcpStream, status: &str, payload: &str| {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                        payload.len()
+                    );
+                };
+                if auth != "Bearer jmap-live-token" {
+                    send(
+                        &mut stream,
+                        "401 Unauthorized",
+                        r#"{"error":"unauthorized"}"#,
+                    );
+                    return;
+                }
+                if method == "GET" && path == "/jmap/session" {
+                    let session = serde_json::json!({
+                        "username": "jmap@fastmail.example",
+                        "apiUrl": format!("http://127.0.0.1:{port}/jmap/api"),
+                        "primaryAccounts": {"urn:ietf:params:jmap:mail": "acc-1"},
+                        "accounts": {"acc-1": {"name": "jmap@fastmail.example"}},
+                    });
+                    send(&mut stream, "200 OK", &session.to_string());
+                    return;
+                }
+                if method == "POST" && path == "/jmap/api" {
+                    let req: serde_json::Value =
+                        serde_json::from_slice(&body).unwrap_or_else(|_| serde_json::json!({}));
+                    let mut responses = Vec::new();
+                    let mut last_ids: Vec<String> = Vec::new();
+                    for call in req["methodCalls"].as_array().into_iter().flatten() {
+                        let name = call[0].as_str().unwrap_or("");
+                        let args = &call[1];
+                        let call_id = call[2].as_str().unwrap_or("c");
+                        match name {
+                            "Mailbox/get" => {
+                                responses.push(serde_json::json!([
+                                    "Mailbox/get",
+                                    {
+                                        "accountId": "acc-1",
+                                        "list": [{"id": "mb-inbox", "name": "Inbox", "role": "inbox"}],
+                                    },
+                                    call_id,
+                                ]));
+                            }
+                            "Email/query" => {
+                                let guard = state.lock().unwrap();
+                                last_ids = if guard.seen_ids.contains("jmap-1") {
+                                    Vec::new()
+                                } else {
+                                    vec!["jmap-1".to_owned()]
+                                };
+                                responses.push(serde_json::json!([
+                                    "Email/query",
+                                    {
+                                        "accountId": "acc-1",
+                                        "ids": last_ids,
+                                        "total": last_ids.len(),
+                                    },
+                                    call_id,
+                                ]));
+                            }
+                            "Email/get" => {
+                                let items = if last_ids.iter().any(|id| id == "jmap-1") {
+                                    vec![serde_json::json!({
+                                        "id": "jmap-1",
+                                        "threadId": "thr-j1",
+                                        "from": [{"name": "JMAP Sender", "email": "sender@jmap-only.test"}],
+                                        "subject": "JMAP hello",
+                                        "preview": "Fresh via JMAP",
+                                        "receivedAt": received_at,
+                                    })]
+                                } else {
+                                    Vec::new()
+                                };
+                                responses.push(serde_json::json!([
+                                    "Email/get",
+                                    {"accountId": "acc-1", "list": items},
+                                    call_id,
+                                ]));
+                            }
+                            "Email/set" => {
+                                let mut updated = serde_json::Map::new();
+                                let mut guard = state.lock().unwrap();
+                                if let Some(map) = args["update"].as_object() {
+                                    for (id, patch) in map {
+                                        if patch["keywords/$seen"] == true {
+                                            guard.seen_ids.insert(id.clone());
+                                            guard.marked_ids.push(id.clone());
+                                            updated.insert(id.clone(), serde_json::Value::Null);
+                                        }
+                                    }
+                                }
+                                responses.push(serde_json::json!([
+                                    "Email/set",
+                                    {"accountId": "acc-1", "updated": updated, "notUpdated": {}},
+                                    call_id,
+                                ]));
+                            }
+                            _ => {}
+                        }
+                    }
+                    let reply = serde_json::json!({"methodResponses": responses});
+                    send(&mut stream, "200 OK", &reply.to_string());
+                    return;
+                }
+                send(&mut stream, "404 Not Found", r#"{"error":"not found"}"#);
+            });
+        }
+    });
+    Ok((port, state))
+}
+
+fn spawn_mock_imap(rfc2822_date: String) -> Result<(u16, Arc<Mutex<MockImapServerState>>)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let state = Arc::new(Mutex::new(MockImapServerState {
+        seen_uids: HashSet::new(),
+        marked_uids: Vec::new(),
+        implicit_seen: 0,
+    }));
+    let shared = state.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let state = shared.clone();
+            let rfc2822_date = rfc2822_date.clone();
+            thread::spawn(move || {
+                let mut writer = match stream.try_clone() {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+                let mut reader = BufReader::new(stream);
+                if writer.write_all(b"* OK Mock IMAP ready\r\n").is_err() {
+                    return;
+                }
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    let trimmed = line.trim().to_owned();
+                    line.clear();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let mut parts = trimmed.splitn(3, ' ');
+                    let tag = parts.next().unwrap_or("");
+                    let cmd = parts.next().unwrap_or("").to_ascii_uppercase();
+                    let rest = parts.next().unwrap_or("");
+                    match cmd.as_str() {
+                        "CAPABILITY" => {
+                            let _ = write!(
+                                writer,
+                                "* CAPABILITY IMAP4rev1\r\n{tag} OK CAPABILITY completed\r\n"
+                            );
+                        }
+                        "LOGIN" => {
+                            let mut creds = rest.splitn(2, ' ');
+                            let user = creds.next().unwrap_or("").trim_matches('"');
+                            let pass = creds.next().unwrap_or("").trim_matches('"');
+                            if user == "sam@imap.example" && pass == "imap-live-pass" {
+                                let _ = write!(writer, "{tag} OK LOGIN completed\r\n");
+                            } else {
+                                let _ = write!(writer, "{tag} NO Invalid credentials\r\n");
+                            }
+                        }
+                        "EXAMINE" => {
+                            let _ = write!(
+                                writer,
+                                "* 1 EXISTS\r\n{tag} OK [READ-ONLY] EXAMINE completed\r\n"
+                            );
+                        }
+                        "SELECT" => {
+                            let _ = write!(
+                                writer,
+                                "* 1 EXISTS\r\n{tag} OK [READ-WRITE] SELECT completed\r\n"
+                            );
+                        }
+                        "UID" => {
+                            let mut sub = rest.splitn(2, ' ');
+                            let subcmd = sub.next().unwrap_or("").to_ascii_uppercase();
+                            let subrest = sub.next().unwrap_or("");
+                            match subcmd.as_str() {
+                                "SEARCH" => {
+                                    let guard = state.lock().unwrap();
+                                    let ids = if guard.seen_uids.contains("42") {
+                                        ""
+                                    } else {
+                                        "42"
+                                    };
+                                    let _ = write!(
+                                        writer,
+                                        "* SEARCH {ids}\r\n{tag} OK UID SEARCH completed\r\n"
+                                    );
+                                }
+                                "FETCH" => {
+                                    let upper = subrest.to_ascii_uppercase();
+                                    if upper.contains("BODY[") && !upper.contains("BODY.PEEK[") {
+                                        state.lock().unwrap().implicit_seen += 1;
+                                    }
+                                    let headers = format!(
+                                        "From: =?UTF-8?B?Q2xhcmEgS8O2aGxlcg==?= <clara@imap-only.test>\r\nSubject: =?UTF-8?Q?Caf=C3=A9_via_IMAP?=\r\nDate: {rfc2822_date}\r\nContent-Type: multipart/alternative; boundary=\"b\"\r\n\r\n"
+                                    );
+                                    let part_mime = "Content-Type: text/plain; charset=\"UTF-8\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n";
+                                    let body = "Hello=20from=20IMAP";
+                                    let _ = write!(
+                                        writer,
+                                        "* 1 FETCH (UID 42 BODY[HEADER.FIELDS (FROM SUBJECT DATE CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] {{{}}}\r\n{headers} BODY[1.MIME] {{{}}}\r\n{part_mime} BODY[1]<0> {{{}}}\r\n{body})\r\n{tag} OK UID FETCH completed\r\n",
+                                        headers.len(),
+                                        part_mime.len(),
+                                        body.len()
+                                    );
+                                }
+                                "STORE" => {
+                                    let uid = subrest.split_whitespace().next().unwrap_or("");
+                                    let mut guard = state.lock().unwrap();
+                                    guard.seen_uids.insert(uid.to_owned());
+                                    guard.marked_uids.push(uid.to_owned());
+                                    let _ = write!(writer, "{tag} OK UID STORE completed\r\n");
+                                }
+                                _ => {
+                                    let _ = write!(writer, "{tag} BAD Unsupported UID\r\n");
+                                }
+                            }
+                        }
+                        "LOGOUT" => {
+                            let _ =
+                                write!(writer, "* BYE closing\r\n{tag} OK LOGOUT completed\r\n");
+                            break;
+                        }
+                        _ => {
+                            let _ = write!(writer, "{tag} BAD Unsupported\r\n");
+                        }
+                    }
+                    let _ = writer.flush();
+                }
+            });
+        }
+    });
+    Ok((port, state))
+}
+
+fn reference_mail_helpers_scenario() -> Result<()> {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let now = today_at_noon(55);
+    let iso_now = now
+        .format_iso8601()
+        .map(|s| s.to_string())
+        .unwrap_or_else(|_| "2026-11-15T12:55:00Z".to_owned());
+    let rfc2822_now = now
+        .format("%a, %d %b %Y %H:%M:%S %z")
+        .map(|s| s.to_string())
+        .unwrap_or_else(|_| "Sun, 15 Nov 2026 12:55:00 +0000".to_owned());
+
+    let (jmap_port, jmap_state) = spawn_mock_jmap(iso_now)?;
+    let (imap_port, imap_state) = spawn_mock_imap(rfc2822_now)?;
+
+    let bin_dir = tempfile::tempdir()?;
+    let cfg_dir = tempfile::tempdir()?;
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    symlink(
+        manifest_dir.join("helpers/canopy-mail-jmap"),
+        bin_dir.path().join("canopy-mail-jmap"),
+    )?;
+    symlink(
+        manifest_dir.join("helpers/canopy-mail-imap"),
+        bin_dir.path().join("canopy-mail-imap"),
+    )?;
+    let zenity_path = bin_dir.path().join("zenity");
+    std::fs::write(
+        &zenity_path,
+        "#!/bin/sh\ncase \"$*\" in\n  *Fastmail*) printf 'jmap-live-token\\n' ;;\n  *) printf 'imap-live-pass\\n' ;;\nesac\n",
+    )?;
+    std::fs::set_permissions(&zenity_path, std::fs::Permissions::from_mode(0o700))?;
+
+    let jmap_cfg = cfg_dir.path().join("mail-jmap.json");
+    std::fs::write(
+        &jmap_cfg,
+        serde_json::json!({
+            "session_url": format!("http://127.0.0.1:{jmap_port}/jmap/session"),
+            "provider": "Fastmail",
+            "inbox_url": "https://mail.jmap-only.test/inbox",
+        })
+        .to_string(),
+    )?;
+    let imap_cfg = cfg_dir.path().join("mail-imap.json");
+    std::fs::write(
+        &imap_cfg,
+        serde_json::json!({
+            "host": "127.0.0.1",
+            "port": imap_port,
+            "security": "plain",
+            "username": "sam@imap.example",
+            "provider": "Proton",
+        })
+        .to_string(),
+    )?;
+
+    let prev_path = std::env::var_os("PATH");
+    let prev_jmap = std::env::var_os("CANOPY_MAIL_JMAP_CONFIG");
+    let prev_imap = std::env::var_os("CANOPY_MAIL_IMAP_CONFIG");
+    let prev_desktop = std::env::var_os("XDG_CURRENT_DESKTOP");
+
+    let mut new_path = std::ffi::OsString::from(bin_dir.path().as_os_str());
+    if let Some(prev) = &prev_path {
+        new_path.push(":");
+        new_path.push(prev);
+    }
+    std::env::set_var("PATH", &new_path);
+    std::env::set_var("CANOPY_MAIL_JMAP_CONFIG", &jmap_cfg);
+    std::env::set_var("CANOPY_MAIL_IMAP_CONFIG", &imap_cfg);
+    std::env::set_var("XDG_CURRENT_DESKTOP", "GNOME");
+
+    let result = (|| -> Result<()> {
+        let data = tempfile::tempdir()?;
+        std::fs::write(
+            data.path().join("mail-settings"),
+            br#"{"version":1,"gmail":"on","gmailSeen":true}"#,
+        )?;
+        let fixture = Fixture::serve()?;
+        fixture.set(Mode::Logos);
+        std::env::set_var("CANOPY_GMAIL_ORIGIN", &fixture.origin);
+
+        let ui = Ui::new(data.path())?;
+        ui.mail.set_gap(Duration::ZERO);
+        ui.window.show_all();
+        ready(&ui)?;
+        ui.open(&[fixture.url("/signin")])?;
+        wait("gmail fixture ready before reference helpers", || {
+            visible(&ui, "#mail-pin") && ui.mail.mail().accounts.len() == 2
+        })?;
+
+        click_chrome(&ui, "#settings-button")?;
+        wait("settings menu opens", || visible(&ui, "#menu-mail"))?;
+        click_chrome(&ui, "#menu-mail")?;
+        wait("reference jmap and imap helpers discovered", || {
+            visible(&ui, "#mail-helper-jmap") && visible(&ui, "#mail-helper-imap")
+        })?;
+        click_chrome(&ui, "#mail-helper-jmap")?;
+        pump(350);
+        click_chrome(&ui, "#mail-helper-imap")?;
+        wait("both reference helpers report locked", || {
+            let locked = mail(&ui)["locked"].as_array().cloned().unwrap_or_default();
+            locked
+                .iter()
+                .any(|s| s["source"] == "helper:jmap" && s["label"] == "Fastmail")
+                && locked
+                    .iter()
+                    .any(|s| s["source"] == "helper:imap" && s["label"] == "Proton")
+        })?;
+        key("Escape")?;
+        wait("mail settings returns to settings menu", || {
+            visible(&ui, "#menu-mail")
+        })?;
+        key("Escape")?;
+        wait("settings popover closes", || {
+            chrome(&ui, "canopy.state().popover").is_ok_and(|p| p.is_null())
+        })?;
+
+        click_chrome(&ui, "#mail-pin")?;
+        wait("unlock buttons render for Fastmail and Proton", || {
+            visible(&ui, ".mail-unlock[data-source='helper:jmap']")
+                && visible(&ui, ".mail-unlock[data-source='helper:imap']")
+        })?;
+        click_chrome(&ui, ".mail-unlock[data-source='helper:jmap']")?;
+        wait("unlocked JMAP message appears", || {
+            visible(
+                &ui,
+                ".mail-row[data-source='helper:jmap'][data-id='jmap-1']",
+            )
+        })?;
+        click_chrome(&ui, ".mail-unlock[data-source='helper:imap']")?;
+        wait("unlocked IMAP message appears", || {
+            visible(&ui, ".mail-row[data-source='helper:imap'][data-id='42']")
+        })?;
+        assert!(
+            text(
+                &ui,
+                ".mail-row[data-source='helper:imap'][data-id='42'] .mail-subject"
+            )
+            .contains("Café via IMAP"),
+            "RFC 2047 UTF-8 subject decodes in live UI"
+        );
+        assert_eq!(
+            ui.mail.mail().accounts.len(),
+            4,
+            "Gmail (2) + JMAP (1) + IMAP (1) merge into one mail state"
+        );
+        assert_eq!(
+            imap_state.lock().unwrap().implicit_seen,
+            0,
+            "IMAP polling must use BODY.PEEK with zero implicit \\Seen writes"
+        );
+        assert!(
+            !fixture.seen.lock().unwrap().logos.iter().any(|(site, _)| {
+                site.contains("jmap-only.test") || site.contains("imap-only.test")
+            }),
+            "JMAP and IMAP sender domains must never contact faviconV2"
+        );
+
+        click_chrome(
+            &ui,
+            ".mail-mark[data-source='helper:jmap'][data-id='jmap-1']",
+        )?;
+        wait("JMAP mark_read removes row and updates mock server", || {
+            !visible(
+                &ui,
+                ".mail-row[data-source='helper:jmap'][data-id='jmap-1']",
+            ) && jmap_state
+                .lock()
+                .unwrap()
+                .marked_ids
+                .iter()
+                .any(|id| id == "jmap-1")
+        })?;
+        pump(500);
+        click_chrome(&ui, ".mail-mark[data-source='helper:imap'][data-id='42']")?;
+        wait("IMAP mark_read removes row and updates mock server", || {
+            !visible(&ui, ".mail-row[data-source='helper:imap'][data-id='42']")
+                && imap_state
+                    .lock()
+                    .unwrap()
+                    .marked_uids
+                    .iter()
+                    .any(|id| id == "42")
+        })?;
+
+        assert!(
+            !mentions(data.path(), &["jmap-live-token", "imap-live-pass"])?,
+            "helper secrets must never be written to data_dir"
+        );
+        assert!(
+            !mentions(cfg_dir.path(), &["jmap-live-token", "imap-live-pass"])?,
+            "helper secrets must never be written to config dir"
+        );
+
+        ui.window.close();
+        println!("PASS mail reference helpers: real canopy-mail-jmap and canopy-mail-imap enable, unlock via zenity, merge with Gmail with zero faviconV2 leak and zero implicit \\Seen, mark_read cleanly, and write zero secrets to disk.");
+        Ok(())
+    })();
+
+    let restore = |key: &str, prev: Option<std::ffi::OsString>| match prev {
+        Some(v) => std::env::set_var(key, v),
+        None => std::env::remove_var(key),
+    };
+    restore("PATH", prev_path);
+    restore("CANOPY_MAIL_JMAP_CONFIG", prev_jmap);
+    restore("CANOPY_MAIL_IMAP_CONFIG", prev_imap);
+    restore("XDG_CURRENT_DESKTOP", prev_desktop);
     result
 }
 

@@ -1,0 +1,453 @@
+#!/usr/bin/env python3
+"""Canopy's mail helper for JMAP servers (including Fastmail).
+
+Reads non-secret settings from $CANOPY_MAIL_JMAP_CONFIG or
+$XDG_CONFIG_HOME/canopy/mail-jmap.json (fallback ~/.config/canopy/mail-jmap.json).
+Never writes API tokens to disk.
+"""
+
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import shutil
+import ssl
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+DEFAULT_SESSION_URL = "https://api.fastmail.com/jmap/session"
+FASTMAIL_INBOX_URL = "https://app.fastmail.com/mail/Inbox"
+JMAP_USING = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"]
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+MESSAGE_LIMIT = 20
+HTTP_TIMEOUT = 20
+
+
+def config_path():
+    override = os.environ.get("CANOPY_MAIL_JMAP_CONFIG", "").strip()
+    if override:
+        return Path(override).expanduser()
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
+    return base / "canopy" / "mail-jmap.json"
+
+
+def is_fastmail_host(url):
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    return host == "fastmail.com" or host.endswith(".fastmail.com")
+
+
+def validate_endpoint_url(url, field_name, require_https=False):
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise RuntimeError(f"JMAP {field_name} must be an https URL.")
+    host = parsed.hostname.lower()
+    if parsed.scheme == "http" and (require_https or host not in LOOPBACK_HOSTS):
+        raise RuntimeError(f"JMAP {field_name} must use https outside localhost.")
+    return parsed
+
+
+def load_config():
+    path = config_path()
+    if not path.is_file():
+        raise RuntimeError(
+            f"Missing JMAP config at {path}. Create it with session_url or see Canopy's guide."
+        )
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise RuntimeError(f"Could not read JMAP config at {path}: {error}") from error
+    if not isinstance(raw, dict):
+        raise RuntimeError(f"JMAP config at {path} must be a JSON object.")
+
+    session_url = str(raw.get("session_url") or DEFAULT_SESSION_URL).strip()
+    validate_endpoint_url(session_url, "session_url")
+
+    fastmail = is_fastmail_host(session_url)
+    provider_raw = raw.get("provider")
+    if isinstance(provider_raw, str) and provider_raw.strip():
+        provider = provider_raw.strip()
+    else:
+        provider = "Fastmail" if fastmail else "JMAP"
+
+    inbox_raw = raw.get("inbox_url")
+    inbox_url = inbox_raw.strip() if isinstance(inbox_raw, str) and inbox_raw.strip() else None
+
+    secret_command = raw.get("secret_command")
+    if secret_command is not None:
+        if (
+            not isinstance(secret_command, list)
+            or not secret_command
+            or not all(isinstance(part, str) and part for part in secret_command)
+        ):
+            raise RuntimeError("JMAP secret_command must be a non-empty list of strings.")
+
+    ca_raw = raw.get("ca_file")
+    ca_file = str(Path(ca_raw).expanduser()) if isinstance(ca_raw, str) and ca_raw.strip() else None
+
+    return {
+        "session_url": session_url,
+        "provider": provider,
+        "fastmail": fastmail,
+        "inbox_url": inbox_url,
+        "secret_command": secret_command,
+        "ca_file": ca_file,
+    }
+
+
+def resolve_token(request, config):
+    state = request.get("state")
+    if isinstance(state, str) and state.strip():
+        return state.strip()
+    command = config.get("secret_command")
+    if command:
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
+        except OSError as error:
+            raise RuntimeError(f"Could not run secret_command: {error}") from error
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip()
+    return None
+
+
+def ask_secret(label):
+    prompt = f"API token for {label}"
+    dialogs = {
+        "zenity": ["zenity", "--password", f"--title=Unlock {label}"],
+        "kdialog": ["kdialog", "--title", f"Unlock {label}", "--password", prompt],
+    }
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "")
+    order = ["kdialog", "zenity"] if "KDE" in desktop else ["zenity", "kdialog"]
+    for name in order:
+        if shutil.which(name):
+            result = subprocess.run(dialogs[name], capture_output=True, text=True, check=False)
+            return result.stdout.rstrip("\n") if result.returncode == 0 else None
+    raise RuntimeError("Install zenity or kdialog to enter your JMAP API token.")
+
+
+def ssl_context_for(url, ca_file):
+    if urllib.parse.urlsplit(url).scheme != "https":
+        return None
+    return ssl.create_default_context(cafile=ca_file)
+
+
+class AuthRejected(Exception):
+    pass
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            "JMAP server returned an unexpected redirect.",
+            headers,
+            fp,
+        )
+
+
+def http_json(url, token, ca_file, payload=None):
+    headers = {"Accept": "application/json"}
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers)
+    req.add_unredirected_header("Authorization", f"Bearer {token}")
+    context = ssl_context_for(url, ca_file)
+    opener = urllib.request.build_opener(
+        NoRedirect(),
+        urllib.request.HTTPSHandler(context=context),
+    )
+    try:
+        with opener.open(req, timeout=HTTP_TIMEOUT) as response:
+            body = response.read()
+    except urllib.error.HTTPError as error:
+        if error.code in (401, 403):
+            raise AuthRejected() from error
+        if 300 <= error.code < 400:
+            raise RuntimeError(f"JMAP server refused with redirect HTTP {error.code}.") from error
+        raise RuntimeError(f"JMAP server returned HTTP {error.code}.") from error
+    except urllib.error.URLError as error:
+        raise RuntimeError(f"Could not reach JMAP server: {error.reason}") from error
+    try:
+        parsed = json.loads(body.decode("utf-8"))
+    except ValueError as error:
+        raise RuntimeError("JMAP server returned invalid JSON.") from error
+    if not isinstance(parsed, dict):
+        raise RuntimeError("JMAP server returned an unexpected JSON response.")
+    return parsed
+
+
+def discover_session(config, token):
+    session = http_json(config["session_url"], token, config["ca_file"])
+    api_url = session.get("apiUrl")
+    if not isinstance(api_url, str) or not api_url.strip():
+        raise RuntimeError("JMAP session is missing apiUrl.")
+    api_url = api_url.strip()
+    session_is_https = urllib.parse.urlsplit(config["session_url"]).scheme == "https"
+    validate_endpoint_url(api_url, "apiUrl", require_https=session_is_https)
+    primary = session.get("primaryAccounts")
+    account_id = None
+    if isinstance(primary, dict):
+        candidate = primary.get("urn:ietf:params:jmap:mail")
+        if isinstance(candidate, str) and candidate:
+            account_id = candidate
+    accounts = session.get("accounts")
+    if not account_id and isinstance(accounts, dict) and accounts:
+        account_id = next(iter(accounts.keys()))
+    if not account_id:
+        raise RuntimeError("JMAP session has no mail account.")
+    account_info = accounts.get(account_id) if isinstance(accounts, dict) else None
+    address = None
+    if isinstance(account_info, dict):
+        name = account_info.get("name")
+        if isinstance(name, str) and name.strip():
+            address = name.strip()
+    if not address:
+        username = session.get("username")
+        if isinstance(username, str) and username.strip():
+            address = username.strip()
+    if not address:
+        address = account_id
+    return api_url.strip(), account_id, address
+
+
+def jmap_call(api_url, token, ca_file, method_calls):
+    body = http_json(
+        api_url,
+        token,
+        ca_file,
+        payload={"using": JMAP_USING, "methodCalls": method_calls},
+    )
+    responses = body.get("methodResponses")
+    if not isinstance(responses, list):
+        raise RuntimeError("JMAP response is missing methodResponses.")
+    return responses
+
+
+def find_method_response(responses, call_id):
+    for entry in responses:
+        if isinstance(entry, list) and len(entry) >= 3 and entry[2] == call_id:
+            if entry[0] == "error":
+                detail = entry[1] if isinstance(entry[1], dict) else {}
+                reason = detail.get("description") or detail.get("type") or "JMAP method error"
+                raise RuntimeError(str(reason))
+            if isinstance(entry[1], dict):
+                return entry[1]
+    raise RuntimeError(f"JMAP response is missing call {call_id}.")
+
+
+def parse_received_at(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return int(dt.astimezone(timezone.utc).timestamp() * 1000)
+
+
+def extract_sender(email_obj):
+    senders = email_obj.get("from")
+    if not isinstance(senders, list) or not senders:
+        return "", None
+    first = senders[0]
+    if not isinstance(first, dict):
+        return "", None
+    name = str(first.get("name") or "").strip()
+    addr = str(first.get("email") or "").strip() or None
+    return name or addr or "", addr
+
+
+def check(request):
+    config = load_config()
+    label = config["provider"]
+    token = resolve_token(request, config)
+    if not token:
+        return {"locked": True, "provider": label}
+
+    try:
+        api_url, account_id, address = discover_session(config, token)
+        mb_responses = jmap_call(
+            api_url,
+            token,
+            config["ca_file"],
+            [[
+                "Mailbox/get",
+                {"accountId": account_id, "properties": ["id", "name", "role"]},
+                "mb",
+            ]],
+        )
+        mb_list = find_method_response(mb_responses, "mb").get("list") or []
+        inbox = next(
+            (m for m in mb_list if isinstance(m, dict) and str(m.get("role") or "").lower() == "inbox"),
+            None,
+        )
+        if inbox is None:
+            inbox = next(
+                (m for m in mb_list if isinstance(m, dict) and str(m.get("name") or "").lower() == "inbox"),
+                None,
+            )
+
+        inbox_link = config["inbox_url"] or (FASTMAIL_INBOX_URL if config["fastmail"] else None)
+        if inbox is None or not isinstance(inbox.get("id"), str):
+            return {
+                "provider": label,
+                "capabilities": {"markRead": True},
+                "accounts": [{"address": address, "unread": 0, "inbox": inbox_link, "messages": []}],
+            }
+
+        inbox_id = inbox["id"]
+        responses = jmap_call(
+            api_url,
+            token,
+            config["ca_file"],
+            [
+                [
+                    "Email/query",
+                    {
+                        "accountId": account_id,
+                        "filter": {"inMailbox": inbox_id, "notKeyword": "$seen"},
+                        "sort": [{"property": "receivedAt", "isAscending": False}],
+                        "limit": MESSAGE_LIMIT,
+                        "calculateTotal": True,
+                    },
+                    "q",
+                ],
+                [
+                    "Email/get",
+                    {
+                        "accountId": account_id,
+                        "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"},
+                        "properties": ["id", "threadId", "from", "subject", "preview", "receivedAt"],
+                    },
+                    "g",
+                ],
+            ],
+        )
+    except AuthRejected:
+        return {"locked": True, "provider": label}
+
+    query_res = find_method_response(responses, "q")
+    get_res = find_method_response(responses, "g")
+    ids = [i for i in (query_res.get("ids") or []) if isinstance(i, str)]
+    total = query_res.get("total")
+    unread = int(total) if isinstance(total, int) and total >= 0 else len(ids)
+
+    by_id = {}
+    for item in get_res.get("list") or []:
+        if isinstance(item, dict) and isinstance(item.get("id"), str):
+            by_id[item["id"]] = item
+
+    ordered = [by_id[i] for i in ids if i in by_id] if ids else list(by_id.values())
+    messages = []
+    for item in ordered:
+        sender, sender_address = extract_sender(item)
+        subject = str(item.get("subject") or "").strip() or "(no subject)"
+        snippet = " ".join(str(item.get("preview") or "").split())
+        thread_id = str(item.get("threadId") or "").strip()
+        if config["fastmail"] and thread_id:
+            link = f"{FASTMAIL_INBOX_URL}/{urllib.parse.quote(thread_id, safe='')}"
+        else:
+            link = inbox_link
+        messages.append({
+            "id": item["id"],
+            "from": sender,
+            "fromAddress": sender_address,
+            "subject": subject,
+            "snippet": snippet,
+            "issued": parse_received_at(item.get("receivedAt")),
+            "link": link,
+        })
+
+    return {
+        "provider": label,
+        "capabilities": {"markRead": True},
+        "accounts": [{
+            "address": address,
+            "unread": unread,
+            "inbox": inbox_link,
+            "messages": messages,
+        }],
+    }
+
+
+def mark_read(request):
+    config = load_config()
+    label = config["provider"]
+    email_id = request.get("id")
+    if not isinstance(email_id, str) or not email_id.strip():
+        return {"error": "Missing message id."}
+    email_id = email_id.strip()
+
+    token = resolve_token(request, config)
+    if not token:
+        return {"locked": True, "provider": label}
+
+    try:
+        api_url, account_id, _address = discover_session(config, token)
+        responses = jmap_call(
+            api_url,
+            token,
+            config["ca_file"],
+            [[
+                "Email/set",
+                {
+                    "accountId": account_id,
+                    "update": {email_id: {"keywords/$seen": True}},
+                },
+                "s",
+            ]],
+        )
+    except AuthRejected:
+        return {"locked": True, "provider": label}
+
+    set_res = find_method_response(responses, "s")
+    not_updated = set_res.get("notUpdated")
+    if isinstance(not_updated, dict) and email_id in not_updated:
+        detail = not_updated[email_id]
+        if isinstance(detail, dict):
+            reason = detail.get("description") or detail.get("type") or "Could not mark message read."
+            return {"error": str(reason)}
+        return {"error": "Could not mark message read."}
+    return {}
+
+
+def unlock(_request):
+    config = load_config()
+    token = ask_secret(config["provider"])
+    if not token or not token.strip():
+        return {"cancelled": True}
+    return {"state": token.strip()}
+
+
+def main():
+    verbs = {"check": check, "mark_read": mark_read, "unlock": unlock}
+    try:
+        verb = sys.argv[1]
+        handler = verbs[verb]
+    except (IndexError, KeyError):
+        print(json.dumps({"error": "Run canopy-mail-jmap with check, mark_read, or unlock."}))
+        return
+    try:
+        raw = sys.stdin.read().strip()
+        request = json.loads(raw) if raw else {}
+        if not isinstance(request, dict):
+            raise ValueError("Request must be a JSON object.")
+        answer = handler(request)
+    except Exception as error:
+        answer = {"error": str(error) or type(error).__name__}
+    print(json.dumps(answer))
+
+
+if __name__ == "__main__":
+    main()
