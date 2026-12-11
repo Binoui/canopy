@@ -318,6 +318,7 @@ impl Autofill {
         self.provider = provider;
         self.offer_lookup = None;
         self.save_lookup = None;
+        self.watch = SaveWatch::default();
         let mut steps = Vec::new();
         self.apply_offer(Vec::new(), false, &mut steps);
         if self.asking.take().is_some() {
@@ -376,5 +377,41 @@ impl Autofill {
             offer: self.offer.0,
             usernames,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secret::Secret;
+
+    #[test]
+    fn provider_changed_clears_pending_save_watch() {
+        let now = Instant::now();
+        let origin = WebOrigin::of(&Url::parse("https://example.test/login").unwrap()).unwrap();
+        let mut af = Autofill::new("Canopy vault".into());
+        af.seen(
+            Seen::Sent(Login {
+                origin,
+                username: "alice".into(),
+                password: Secret::new("fake-pass".into()),
+                last_used: 0,
+            }),
+            now,
+        );
+        af.provider_changed("External".into());
+        let steps = af.seen(
+            Seen::Fields {
+                page: Url::parse("https://example.test/welcome").unwrap(),
+                username: false,
+                password: false,
+                asks: false,
+            },
+            now + Duration::from_secs(1),
+        );
+        assert!(
+            !steps.iter().any(|step| matches!(step, Step::LookUp { .. })),
+            "switching providers must drop pending save candidates: {steps:?}"
+        );
     }
 }
