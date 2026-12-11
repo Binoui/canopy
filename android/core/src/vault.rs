@@ -1,13 +1,14 @@
 use std::{
     collections::HashMap,
     fmt,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use canopy::{
     address::{destination, web_url, Destination, WebOrigin},
+    atomic_file,
     logins::{
         autofill::{Answer, Autofill, Looked, SaveOffer, Seen, Settled, Step},
         Change, CsvConflictPolicy, CsvImportError, CsvImportOutcome, CsvImportPreview,
@@ -22,6 +23,8 @@ use zeroize::{Zeroize, Zeroizing};
 
 const FIELD_LIMIT: usize = 4096;
 const MAX_UNDO_TOKENS: usize = 8;
+const AUTOFILL_PREF_FILE: &str = "autofill.json";
+const AUTOFILL_PREF_VERSION: u64 = 1;
 
 #[derive(Debug, uniffi::Error)]
 #[uniffi(flat_error)]
@@ -345,6 +348,13 @@ impl SurfaceSession {
         }
     }
 
+    fn clear(&mut self) {
+        let surface_id = self.state.surface_id;
+        self.autofill = Autofill::new(VAULT_NAME.to_owned());
+        self.current_origin = None;
+        self.state = SurfaceLoginState::empty(surface_id);
+    }
+
     fn apply_direct_steps(&mut self, steps: Vec<Step>) {
         for step in steps {
             match step {
@@ -387,14 +397,24 @@ impl SurfaceSession {
     }
 }
 
-#[derive(Default)]
 struct VaultSession {
+    data_dir: PathBuf,
+    autofill_enabled: bool,
     surfaces: HashMap<u64, SurfaceSession>,
     undo: HashMap<u64, DeletedLogin>,
     next_undo: u64,
 }
 
 impl VaultSession {
+    fn new(data_dir: PathBuf, autofill_enabled: bool) -> Self {
+        Self {
+            data_dir,
+            autofill_enabled,
+            surfaces: HashMap::new(),
+            undo: HashMap::new(),
+            next_undo: 0,
+        }
+    }
     fn surface_mut(&mut self, surface_id: u64) -> &mut SurfaceSession {
         self.surfaces
             .entry(surface_id)
@@ -459,12 +479,30 @@ impl MobileVault {
         data_dir: String,
         secrets: Box<dyn PlatformSecrets>,
     ) -> Result<Arc<Self>, VaultError> {
+        let data_path = PathBuf::from(&data_dir);
         let slot = PlatformSecretSlot::new(Arc::from(secrets), Purpose::Logins);
-        let logins = Logins::open_with(Path::new(&data_dir), Box::new(slot))?;
+        let logins = Logins::open_with(&data_path, Box::new(slot))?;
+        let autofill_enabled = load_autofill_enabled(&data_path);
         Ok(Arc::new(Self {
             logins: Arc::new(logins),
-            session: Mutex::new(VaultSession::default()),
+            session: Mutex::new(VaultSession::new(data_path, autofill_enabled)),
         }))
+    }
+
+    pub fn autofill_enabled(&self) -> bool {
+        self.lock_session().autofill_enabled
+    }
+
+    pub fn set_autofill_enabled(&self, enabled: bool) -> Result<(), VaultError> {
+        let mut session = self.lock_session();
+        save_autofill_enabled(&session.data_dir, enabled)?;
+        session.autofill_enabled = enabled;
+        if !enabled {
+            for surface in session.surfaces.values_mut() {
+                surface.clear();
+            }
+        }
+        Ok(())
     }
 
     pub fn login_fields_script(&self) -> String {
@@ -653,6 +691,9 @@ impl MobileVault {
     ) -> SurfaceLoginState {
         let now = Instant::now();
         let mut session = self.lock_session();
+        if !session.autofill_enabled {
+            return SurfaceLoginState::empty(surface_id);
+        }
         let surface = session.surface_mut(surface_id);
         let parsed = Url::parse(&committed_url)
             .ok()
@@ -685,6 +726,12 @@ impl MobileVault {
         username: String,
         mut password: String,
     ) {
+        let now = Instant::now();
+        let mut session = self.lock_session();
+        if !session.autofill_enabled {
+            password.zeroize();
+            return;
+        }
         let valid =
             !password.is_empty() && password.len() <= FIELD_LIMIT && username.len() <= FIELD_LIMIT;
         let committed_origin = valid
@@ -702,8 +749,6 @@ impl MobileVault {
             password: Secret::new(password),
             last_used: now_ms(),
         };
-        let now = Instant::now();
-        let mut session = self.lock_session();
         let surface = session.surface_mut(surface_id);
         let steps = surface.autofill.seen(Seen::Sent(login), now);
         surface.apply_direct_steps(steps);
@@ -712,6 +757,9 @@ impl MobileVault {
     pub fn on_popup_script_close(&self, surface_id: u64) -> Option<VaultSaveOffer> {
         let now = Instant::now();
         let mut session = self.lock_session();
+        if !session.autofill_enabled {
+            return None;
+        }
         let surface = session.surfaces.get_mut(&surface_id)?;
         surface.current_origin = None;
         let steps = surface.autofill.seen(Seen::ScriptClosed, now);
@@ -786,6 +834,13 @@ impl MobileVault {
     pub fn refresh_surfaces(&self) -> Vec<SurfaceLoginState> {
         let now = Instant::now();
         let mut session = self.lock_session();
+        if !session.autofill_enabled {
+            return session
+                .surfaces
+                .keys()
+                .map(|&surface_id| SurfaceLoginState::empty(surface_id))
+                .collect();
+        }
         let mut changed = Vec::new();
         for surface in session.surfaces.values_mut() {
             let steps = surface.autofill.refresh();
@@ -831,6 +886,83 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)
+}
+
+fn load_autofill_enabled(data_dir: &Path) -> bool {
+    std::fs::read_to_string(data_dir.join(AUTOFILL_PREF_FILE))
+        .ok()
+        .and_then(|raw| parse_autofill_pref(&raw))
+        .unwrap_or(true)
+}
+
+fn save_autofill_enabled(data_dir: &Path, enabled: bool) -> Result<(), VaultError> {
+    std::fs::create_dir_all(data_dir)
+        .map_err(|_| VaultError::Storage("Could not save autofill preference.".into()))?;
+    let payload = format!("{{\"version\":{AUTOFILL_PREF_VERSION},\"enabled\":{enabled}}}");
+    atomic_file::write(&data_dir.join(AUTOFILL_PREF_FILE), payload.as_bytes())
+        .map_err(|_| VaultError::Storage("Could not save autofill preference.".into()))
+}
+
+fn parse_autofill_pref(raw: &str) -> Option<bool> {
+    let mut rest = raw.trim();
+    rest = rest.strip_prefix('{')?.trim_start();
+    let mut version: Option<u64> = None;
+    let mut enabled: Option<bool> = None;
+
+    if rest.starts_with('}') {
+        return None;
+    }
+
+    loop {
+        rest = rest.strip_prefix('"')?;
+        let key_end = rest.find('"')?;
+        let key = &rest[..key_end];
+        rest = rest[key_end + 1..]
+            .trim_start()
+            .strip_prefix(':')?
+            .trim_start();
+
+        let next = match key {
+            "version" => {
+                let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+                if digits == 0 {
+                    return None;
+                }
+                version = rest[..digits].parse::<u64>().ok();
+                version?;
+                &rest[digits..]
+            }
+            "enabled" => {
+                if let Some(after) = rest.strip_prefix("true") {
+                    enabled = Some(true);
+                    after
+                } else if let Some(after) = rest.strip_prefix("false") {
+                    enabled = Some(false);
+                    after
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        };
+
+        rest = next.trim_start();
+        if let Some(after) = rest.strip_prefix(',') {
+            rest = after.trim_start();
+        } else if let Some(after) = rest.strip_prefix('}') {
+            if !after.trim().is_empty() {
+                return None;
+            }
+            break;
+        } else {
+            return None;
+        }
+    }
+
+    if version != Some(AUTOFILL_PREF_VERSION) {
+        return None;
+    }
+    enabled
 }
 
 #[cfg(test)]
@@ -1384,5 +1516,123 @@ mod tests {
         assert_eq!(cleared.len(), 1);
         assert_eq!(cleared[0].surface_id, 7);
         assert!(cleared[0].usernames.is_empty());
+    }
+
+    #[test]
+    fn autofill_preference_persists_and_falls_back_on_corrupt_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = MemorySecrets::new();
+
+        {
+            let vault = open_vault(dir.path(), &secrets);
+            assert!(vault.autofill_enabled());
+            vault.set_autofill_enabled(false).unwrap();
+            assert!(!vault.autofill_enabled());
+        }
+
+        let raw = std::fs::read_to_string(dir.path().join(AUTOFILL_PREF_FILE)).unwrap();
+        assert_eq!(raw, r#"{"version":1,"enabled":false}"#);
+
+        {
+            let reopened = open_vault(dir.path(), &secrets);
+            assert!(!reopened.autofill_enabled());
+            reopened.set_autofill_enabled(true).unwrap();
+            assert!(reopened.autofill_enabled());
+        }
+
+        {
+            let reopened = open_vault(dir.path(), &secrets);
+            assert!(reopened.autofill_enabled());
+        }
+
+        std::fs::write(dir.path().join(AUTOFILL_PREF_FILE), b"{not valid json").unwrap();
+        let corrupt = open_vault(dir.path(), &secrets);
+        assert!(corrupt.autofill_enabled());
+
+        std::fs::write(
+            dir.path().join(AUTOFILL_PREF_FILE),
+            br#"{"version":99,"enabled":false}"#,
+        )
+        .unwrap();
+        let wrong_version = open_vault(dir.path(), &secrets);
+        assert!(wrong_version.autofill_enabled());
+    }
+
+    #[test]
+    fn disabling_autofill_suppresses_prompts_and_preserves_vault_crud() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = MemorySecrets::new();
+        let vault = open_vault(dir.path(), &secrets);
+
+        let existing = vault
+            .add(
+                "https://app.example.test".into(),
+                "alice".into(),
+                "s3cr3t".into(),
+            )
+            .unwrap();
+
+        let offered = vault.on_fields(1, "https://app.example.test/login".into(), true, true, true);
+        assert_eq!(offered.usernames, vec!["alice".to_owned()]);
+        assert!(offered.offer_id > 0);
+
+        vault.on_sent(
+            2,
+            "https://sso.example.test/auth".into(),
+            "https://sso.example.test".into(),
+            "sso-user".into(),
+            "sso-pass".into(),
+        );
+
+        vault.set_autofill_enabled(false).unwrap();
+
+        assert!(matches!(
+            vault.pick_login(1, offered.offer_id, 0),
+            Err(VaultError::NotFound(_))
+        ));
+        assert!(vault.on_popup_script_close(2).is_none());
+
+        let suppressed_fields =
+            vault.on_fields(1, "https://app.example.test/login".into(), true, true, true);
+        assert_eq!(suppressed_fields, SurfaceLoginState::empty(1));
+
+        vault.on_sent(
+            3,
+            "https://new.example.test/login".into(),
+            "https://new.example.test".into(),
+            "bob".into(),
+            "bob-pass".into(),
+        );
+        let after_sent = vault.on_fields(
+            3,
+            "https://new.example.test/home".into(),
+            false,
+            false,
+            false,
+        );
+        assert!(after_sent.save_offer.is_none());
+        assert!(vault.on_popup_script_close(3).is_none());
+
+        let refreshed = vault.refresh_surfaces();
+        assert!(refreshed
+            .iter()
+            .all(|s| s.usernames.is_empty() && s.save_offer.is_none() && s.locked.is_none()));
+
+        assert_eq!(vault.reveal_password(existing.id).unwrap(), "s3cr3t");
+        let created = vault
+            .add(
+                "https://manual.example.test".into(),
+                "carol".into(),
+                "carol-pw".into(),
+            )
+            .unwrap();
+        assert_eq!(vault.entries("".into()).unwrap().len(), 2);
+        let undo_token = vault.delete(created.id).unwrap();
+        vault.restore(undo_token).unwrap();
+
+        vault.set_autofill_enabled(true).unwrap();
+        let resumed = vault.on_fields(1, "https://app.example.test/login".into(), true, true, true);
+        assert_eq!(resumed.usernames, vec!["alice".to_owned()]);
+        assert!(resumed.offer_id > 0);
     }
 }
