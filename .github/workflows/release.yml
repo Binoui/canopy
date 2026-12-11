@@ -82,7 +82,6 @@ jobs:
           rm -rf "${stage}" "${stage}.tar.gz"
           mkdir -p "${stage}"
           install -Dm755 target/release/canopy "${stage}/canopy"
-          install -Dm755 helpers/canopy-login-bitwarden "${stage}/canopy-login-bitwarden"
           install -Dm644 packaging/canopy.desktop "${stage}/canopy.desktop"
           install -Dm644 assets/logo/canopy.svg "${stage}/canopy.svg"
           install -Dm644 assets/logo/canopy-small.svg "${stage}/canopy-small.svg"

@@ -8,10 +8,6 @@ url='https://canopy.binoui.dev'
 license=('MIT' 'OFL-1.1')
 depends=('gtk3' 'webkit2gtk-4.1' 'libsoup3' 'sqlite' 'bubblewrap' 'xdg-dbus-proxy')
 makedepends=('cargo' 'pkgconf')
-optdepends=(
-  'bitwarden-cli: sign in with Bitwarden via canopy-login-bitwarden'
-  'python: run the Bitwarden login helper'
-)
 provides=('canopy-browser')
 conflicts=('canopy-browser-bin' 'canopy-bin')
 source=("${pkgname}-${pkgver}.tar.gz::https://github.com/Binoui/canopy/archive/refs/tags/v${pkgver}.tar.gz")
@@ -34,7 +30,6 @@ build() {
 package() {
   cd "canopy-${pkgver}"
   install -Dm755 target/release/canopy "${pkgdir}/usr/bin/canopy"
-  install -Dm755 helpers/canopy-login-bitwarden "${pkgdir}/usr/bin/canopy-login-bitwarden"
   install -Dm644 packaging/canopy.desktop "${pkgdir}/usr/share/applications/canopy.desktop"
   install -Dm644 assets/logo/canopy.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/canopy.svg"
   for size in 16 22 24 32; do
