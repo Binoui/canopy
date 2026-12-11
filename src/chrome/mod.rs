@@ -2586,7 +2586,7 @@ fn parse_mail_gmail_mode_intent(message: &Value) -> Option<ChromeIntent> {
 
 fn parse_mail_helper_toggle_intent(message: &Value) -> Option<ChromeIntent> {
     let name = message["name"].as_str()?;
-    if !crate::mail::helper::is_valid_helper_name(name) {
+    if !crate::mail::helper::is_valid_helper_spec(name) {
         return None;
     }
     let enabled = message["enabled"].as_bool()?;

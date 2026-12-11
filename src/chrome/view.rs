@@ -289,7 +289,7 @@ fn mail_settings_value(
         if !available.iter().any(|helper| &helper.name == enabled) {
             helpers.push(json!({
                 "name": enabled,
-                "label": crate::mail::helper::display_label(enabled),
+                "label": crate::mail::helper::label_for_spec(enabled),
                 "enabled": true,
             }));
         }

@@ -70,12 +70,45 @@ pub fn is_valid_helper_name(name: &str) -> bool {
             .all(|c| !c.is_whitespace() && !c.is_control() && c != '/' && c != '\\')
 }
 
+pub fn is_valid_helper_spec(spec: &str) -> bool {
+    if spec.starts_with('/') {
+        if spec.chars().any(char::is_control) {
+            return false;
+        }
+        let path = Path::new(spec);
+        if path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return false;
+        }
+        let Some(stem) = path.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        let short = stem.strip_prefix(PREFIX).unwrap_or(stem);
+        return is_valid_helper_name(short);
+    }
+    is_valid_helper_name(spec)
+}
+
 pub fn display_label(name: &str) -> String {
     let mut chars = name.chars();
     chars
         .next()
         .map(|first| first.to_uppercase().chain(chars).collect())
         .unwrap_or_else(|| "Mail helper".to_owned())
+}
+
+pub fn label_for_spec(spec: &str) -> String {
+    if spec.contains('/') {
+        let stem = Path::new(spec)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let short = stem.strip_prefix(PREFIX).unwrap_or(stem);
+        return display_label(short);
+    }
+    display_label(spec)
 }
 
 fn search_dirs() -> Vec<PathBuf> {
@@ -155,11 +188,15 @@ pub fn find_helper_in(
     dirs: impl IntoIterator<Item = PathBuf>,
 ) -> Result<DiscoveredHelper> {
     if name.contains('/') {
+        if name.starts_with('-') || name.chars().any(char::is_control) {
+            bail!("The mail helper path {name:?} is not valid.");
+        }
         let program = PathBuf::from(name);
         if !is_executable_file(&program) {
             bail!("The mail helper {} was not found.", program.display());
         }
-        let stem = program
+        let resolved = fs::canonicalize(&program).unwrap_or(program);
+        let stem = resolved
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or_default();
@@ -167,10 +204,11 @@ pub fn find_helper_in(
         if !is_valid_helper_name(short) {
             bail!("The mail helper name {short:?} is not valid.");
         }
+        let spec = resolved.to_str().unwrap_or(name).to_owned();
         return Ok(DiscoveredHelper {
-            name: short.to_owned(),
+            name: spec,
             label: display_label(short),
-            program,
+            program: resolved,
         });
     }
     if !is_valid_helper_name(name) {
@@ -621,9 +659,8 @@ mod desktop {
 
             let stdin_close = stdin.clone();
             let cancel_write = cancel.clone();
-            let bytes = glib::Bytes::from_owned(input.to_vec());
-            stdin.write_bytes_async(
-                &bytes,
+            stdin.write_all_async(
+                input.to_vec(),
                 glib::Priority::DEFAULT,
                 Some(&cancel_write),
                 move |res| {
@@ -710,6 +747,7 @@ mod desktop {
                         if let Some(provider) = provider {
                             *self.label.borrow_mut() = provider;
                         }
+                        *self.state.borrow_mut() = None;
                         let label = self.label.borrow().clone();
                         self.failures.set(0);
                         let mut snapshot = self.snapshot.borrow_mut();
@@ -1188,6 +1226,18 @@ mod tests {
         .unwrap();
         assert_eq!(direct.program, exe_dir.path().join("canopy-mail-fastmail"));
         assert!(find_helper_in("missing", [exe_dir.path().to_path_buf()]).is_err());
+
+        let custom_dir = tempfile::tempdir().unwrap();
+        let custom_path = custom_dir.path().join("canopy-mail-custom");
+        write_exec(&custom_path, true);
+        let by_path = find_helper_in(custom_path.to_str().unwrap(), []).unwrap();
+        assert_eq!(by_path.label, "Custom");
+        assert_eq!(by_path.program, fs::canonicalize(&custom_path).unwrap());
+        assert_eq!(by_path.name, by_path.program.to_str().unwrap());
+        assert!(is_valid_helper_spec(&by_path.name));
+        assert_eq!(label_for_spec(&by_path.name), "Custom");
+        let reloaded = find_helper_in(&by_path.name, []).unwrap();
+        assert_eq!(reloaded, by_path);
         assert!(find_helper_in("../escape", [exe_dir.path().to_path_buf()]).is_err());
     }
 

@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
-use crate::mail::helper::{display_label, is_valid_helper_name};
+use crate::mail::helper::{is_valid_helper_spec, label_for_spec};
 
 const FILE: &str = "mail-settings";
 const LEGACY_POPUP_FILE: &str = "mail-popup";
@@ -66,7 +66,7 @@ impl MailSettings {
             return self.gmail.summary().to_owned();
         }
         let helper_part = if self.helpers.len() == 1 {
-            display_label(&self.helpers[0])
+            label_for_spec(&self.helpers[0])
         } else {
             format!("{} helpers", self.helpers.len())
         };
@@ -88,7 +88,7 @@ impl MailSettings {
             let items = raw_helpers.as_array()?;
             for item in items {
                 let name = item.as_str()?;
-                if is_valid_helper_name(name) {
+                if is_valid_helper_spec(name) {
                     helpers.push(name.to_owned());
                 }
             }
@@ -160,7 +160,7 @@ impl Setting {
     pub fn set_helper_enabled(&self, name: &str, enabled: bool) -> Result<MailSettings> {
         let mut next = self.settings.borrow().clone();
         let changed = if enabled {
-            if is_valid_helper_name(name) && !next.helpers.iter().any(|h| h == name) {
+            if is_valid_helper_spec(name) && !next.helpers.iter().any(|h| h == name) {
                 next.helpers.push(name.to_owned());
                 next.helpers.sort();
                 true
