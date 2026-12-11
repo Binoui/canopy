@@ -31,16 +31,29 @@ class MockImapState:
         self.commands = []
         self.implicit_seen_mutations = 0
         self.explicit_seen_uids = []
+        self.uid_last = False
 
-    def add_message(self, uid, from_header, subject_header, date_header, body, seen=False):
+    def add_message(
+        self,
+        uid,
+        from_header,
+        subject_header,
+        date_header,
+        body,
+        seen=False,
+        extra_headers="",
+        part_mime="",
+    ):
         self.messages[str(uid)] = {
             "uid": str(uid),
             "headers": (
                 f"From: {from_header}\r\n"
                 f"Subject: {subject_header}\r\n"
                 f"Date: {date_header}\r\n"
+                f"{extra_headers}"
                 "\r\n"
             ).encode("utf-8"),
+            "mime": part_mime.encode("utf-8"),
             "body": body.encode("utf-8"),
             "seen": seen,
         }
@@ -148,20 +161,29 @@ class MockImapServer:
                         wfile.flush()
                     elif subcmd == "FETCH":
                         uid_list_str, fetch_spec = subrest.split(" ", 1)
-                        if "BODY[" in fetch_spec.upper() and "BODY.PEEK[" not in fetch_spec.upper():
+                        upper_spec = fetch_spec.upper()
+                        if "BODY[" in upper_spec and "BODY.PEEK[" not in upper_spec:
                             self.state.implicit_seen_mutations += 1
+                        if "BODY.PEEK[TEXT]" in upper_spec:
+                            raise AssertionError("Helper must fetch BODY.PEEK[1], not raw BODY.PEEK[TEXT]")
                         requested = [u for u in uid_list_str.split(",") if u in self.state.messages]
                         for seq, uid in enumerate(requested, start=1):
                             msg = self.state.messages[uid]
                             headers = msg["headers"]
+                            mime = msg["mime"]
                             body = msg["body"][:512]
-                            chunk = (
-                                f"* {seq} FETCH (UID {uid} BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {{{len(headers)}}}\r\n".encode("ascii")
+                            parts = (
+                                f"BODY[HEADER.FIELDS (FROM SUBJECT DATE CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] {{{len(headers)}}}\r\n".encode("ascii")
                                 + headers
-                                + f" BODY[TEXT]<0> {{{len(body)}}}\r\n".encode("ascii")
+                                + f" BODY[1.MIME] {{{len(mime)}}}\r\n".encode("ascii")
+                                + mime
+                                + f" BODY[1]<0> {{{len(body)}}}\r\n".encode("ascii")
                                 + body
-                                + b")\r\n"
                             )
+                            if self.state.uid_last:
+                                chunk = f"* {seq} FETCH (".encode("ascii") + parts + f" UID {uid})\r\n".encode("ascii")
+                            else:
+                                chunk = f"* {seq} FETCH (UID {uid} ".encode("ascii") + parts + b")\r\n"
                             wfile.write(chunk)
                         wfile.write(f"{tag} OK UID FETCH completed\r\n".encode("ascii"))
                         wfile.flush()
@@ -423,6 +445,34 @@ class ImapHelperTests(unittest.TestCase):
         })
         starttls_answer = self.run_helper("check", {"state": self.state.password})
         self.assertEqual(starttls_answer["accounts"][0]["unread"], 2)
+
+    def test_decodes_multipart_quoted_printable_base64_and_trailing_uid(self):
+        import base64
+
+        self.state.messages.clear()
+        self.state.uid_last = True
+        self.state.add_message(
+            50,
+            "Alice <alice@example.test>",
+            "Multipart QP",
+            "Sun, 15 Nov 2026 12:00:00 +0000",
+            "Caf=C3=A9 meeting =\r\nat noon",
+            extra_headers='Content-Type: multipart/alternative; boundary="b1"\r\n',
+            part_mime='Content-Type: text/plain; charset="utf-8"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n',
+        )
+        self.state.add_message(
+            51,
+            "Bob <bob@example.test>",
+            "Base64 HTML",
+            "Sun, 15 Nov 2026 12:05:00 +0000",
+            base64.b64encode("<p>Hello &amp; welcome</p>".encode("utf-8")).decode("ascii"),
+            part_mime="Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n",
+        )
+        answer = self.run_helper("check", {"state": self.state.password})
+        msgs = answer["accounts"][0]["messages"]
+        self.assertEqual([m["id"] for m in msgs], ["51", "50"])
+        self.assertEqual(msgs[0]["snippet"], "Hello & welcome")
+        self.assertEqual(msgs[1]["snippet"], "Café meeting at noon")
 
 
 if __name__ == "__main__":

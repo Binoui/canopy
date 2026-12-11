@@ -2491,13 +2491,15 @@ fn spawn_mock_imap(rfc2822_date: String) -> Result<(u16, Arc<Mutex<MockImapServe
                                         state.lock().unwrap().implicit_seen += 1;
                                     }
                                     let headers = format!(
-                                        "From: =?UTF-8?B?Q2xhcmEgS8O2aGxlcg==?= <clara@imap-only.test>\r\nSubject: =?UTF-8?Q?Caf=C3=A9_via_IMAP?=\r\nDate: {rfc2822_date}\r\n\r\n"
+                                        "From: =?UTF-8?B?Q2xhcmEgS8O2aGxlcg==?= <clara@imap-only.test>\r\nSubject: =?UTF-8?Q?Caf=C3=A9_via_IMAP?=\r\nDate: {rfc2822_date}\r\nContent-Type: multipart/alternative; boundary=\"b\"\r\n\r\n"
                                     );
-                                    let body = "Hello from IMAP";
+                                    let part_mime = "Content-Type: text/plain; charset=\"UTF-8\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n";
+                                    let body = "Hello=20from=20IMAP";
                                     let _ = write!(
                                         writer,
-                                        "* 1 FETCH (UID 42 BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {{{}}}\r\n{headers} BODY[TEXT]<0> {{{}}}\r\n{body})\r\n{tag} OK UID FETCH completed\r\n",
+                                        "* 1 FETCH (UID 42 BODY[HEADER.FIELDS (FROM SUBJECT DATE CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] {{{}}}\r\n{headers} BODY[1.MIME] {{{}}}\r\n{part_mime} BODY[1]<0> {{{}}}\r\n{body})\r\n{tag} OK UID FETCH completed\r\n",
                                         headers.len(),
+                                        part_mime.len(),
                                         body.len()
                                     );
                                 }

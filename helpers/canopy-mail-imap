@@ -7,14 +7,17 @@ Uses EXAMINE and BODY.PEEK on check so polling never marks mail read.
 Never writes passwords to disk.
 """
 
+import base64
 from datetime import timezone
 import email
 from email.header import decode_header, make_header
 from email.utils import parseaddr, parsedate_to_datetime
+import html
 import imaplib
 import json
 import os
 from pathlib import Path
+import quopri
 import re
 import shutil
 import ssl
@@ -25,6 +28,8 @@ MESSAGE_LIMIT = 20
 IMAP_TIMEOUT = 20
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 UID_RE = re.compile(rb"\bUID\s+(\d+)\b", re.IGNORECASE)
+STRIP_BLOCKS_RE = re.compile(r"<(script|style)\b[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
+STRIP_TAGS_RE = re.compile(r"<[^>]+>")
 
 
 def config_path():
@@ -144,9 +149,19 @@ class AuthRejected(Exception):
     pass
 
 
+def quote_mailbox(name):
+    if len(name) >= 2 and name[0] == '"' and name[-1] == '"':
+        return name
+    if any(ch in name for ch in (' ', '"', '\\', '(', ')', '{', '}')):
+        escaped = name.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return name
+
+
 def connect_imap(config, password):
     security = config["security"]
     context = ssl.create_default_context(cafile=config["ca_file"]) if security != "plain" else None
+    conn = None
     try:
         if security == "tls":
             conn = imaplib.IMAP4_SSL(
@@ -157,11 +172,18 @@ def connect_imap(config, password):
             conn.starttls(ssl_context=context)
         else:
             conn = imaplib.IMAP4(config["host"], config["port"], timeout=IMAP_TIMEOUT)
-    except OSError as error:
+    except (OSError, imaplib.IMAP4.error) as error:
+        if conn is not None:
+            try:
+                conn.logout()
+            except Exception:
+                pass
         raise RuntimeError(f"Could not connect to IMAP server: {error}") from error
 
     try:
         conn.login(config["username"], password)
+    except imaplib.IMAP4.abort as error:
+        raise RuntimeError(f"IMAP connection aborted during sign-in: {error}") from error
     except imaplib.IMAP4.error as error:
         try:
             conn.logout()
@@ -214,25 +236,100 @@ def parse_date_ms(raw_date):
 def parse_fetch_items(data):
     records = {}
     current_uid = None
+    current = None
+
+    def flush():
+        nonlocal current_uid, current
+        if current_uid is not None and current is not None:
+            target = records.setdefault(current_uid, {"headers": b"", "mime": b"", "body": b""})
+            for key in ("headers", "mime", "body"):
+                if current[key]:
+                    target[key] = current[key]
+        current_uid = None
+        current = None
+
     for entry in data or []:
         if isinstance(entry, tuple) and len(entry) == 2:
             meta, payload = entry
             if not isinstance(meta, (bytes, bytearray)):
                 continue
+            if current is None:
+                current = {"headers": b"", "mime": b"", "body": b""}
             uid_match = UID_RE.search(meta)
             if uid_match:
-                current_uid = uid_match.group(1).decode("ascii")
-            if current_uid is None:
-                continue
-            rec = records.setdefault(current_uid, {"headers": b"", "body": b""})
+                found_uid = uid_match.group(1).decode("ascii")
+                if current_uid is not None and current_uid != found_uid:
+                    flush()
+                    current = {"headers": b"", "mime": b"", "body": b""}
+                current_uid = found_uid
             upper = meta.upper()
             if b"HEADER" in upper:
-                rec["headers"] = bytes(payload or b"")
-            elif b"TEXT" in upper or b"BODY[1]" in upper:
-                rec["body"] = bytes(payload or b"")
-        elif isinstance(entry, (bytes, bytearray)) and entry.strip() == b")":
-            current_uid = None
+                current["headers"] = bytes(payload or b"")
+            elif b"1.MIME" in upper:
+                current["mime"] = bytes(payload or b"")
+            elif b"BODY[1]" in upper or b"TEXT" in upper:
+                current["body"] = bytes(payload or b"")
+        elif isinstance(entry, (bytes, bytearray)):
+            uid_match = UID_RE.search(entry)
+            if uid_match and current is not None:
+                current_uid = uid_match.group(1).decode("ascii")
+            if b")" in entry:
+                flush()
+    flush()
     return records
+
+
+def decode_preview(raw_body, part_mime, top_msg):
+    if not raw_body:
+        return ""
+    part_msg = email.message_from_bytes(part_mime) if part_mime else None
+    encoding = ""
+    if part_msg is not None and part_msg.get("Content-Transfer-Encoding"):
+        encoding = part_msg.get("Content-Transfer-Encoding", "").strip().lower()
+    elif top_msg.get("Content-Transfer-Encoding"):
+        encoding = top_msg.get("Content-Transfer-Encoding", "").strip().lower()
+
+    decoded_bytes = raw_body
+    if encoding == "quoted-printable":
+        try:
+            decoded_bytes = quopri.decodestring(raw_body)
+        except Exception:
+            decoded_bytes = raw_body
+    elif encoding == "base64":
+        cleaned = re.sub(rb"[^A-Za-z0-9+/=]", b"", raw_body)
+        if len(cleaned) % 4 != 0:
+            cleaned = cleaned.rstrip(b"=")
+            rem = len(cleaned) % 4
+            if rem == 1:
+                cleaned = cleaned[:-1]
+            elif rem in (2, 3):
+                cleaned += b"=" * (4 - rem)
+        if cleaned:
+            try:
+                decoded_bytes = base64.b64decode(cleaned)
+            except Exception:
+                decoded_bytes = raw_body
+
+    charset = (
+        (part_msg.get_content_charset() if part_msg is not None else None)
+        or top_msg.get_content_charset()
+        or "utf-8"
+    )
+    try:
+        text = decoded_bytes.decode(charset, errors="replace")
+    except LookupError:
+        text = decoded_bytes.decode("utf-8", errors="replace")
+
+    content_type = (
+        part_msg.get_content_type()
+        if part_msg is not None and part_msg.get("Content-Type")
+        else top_msg.get_content_type()
+    ).lower()
+    if content_type == "text/html":
+        text = STRIP_BLOCKS_RE.sub(" ", text)
+        text = STRIP_TAGS_RE.sub(" ", text)
+        text = html.unescape(text)
+    return " ".join(text.split())[:190]
 
 
 def check(request):
@@ -248,7 +345,7 @@ def check(request):
         return {"locked": True, "provider": label}
 
     try:
-        typ, _ = conn.select(config["mailbox"], readonly=True)
+        typ, _ = conn.select(quote_mailbox(config["mailbox"]), readonly=True)
         if typ != "OK":
             raise RuntimeError(f"Could not open mailbox {config['mailbox']}.")
 
@@ -270,7 +367,7 @@ def check(request):
             typ, fetch_data = conn.uid(
                 "FETCH",
                 uid_set,
-                "(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)] BODY.PEEK[TEXT]<0.512>)",
+                "(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[1.MIME] BODY.PEEK[1]<0.512>)",
             )
             if typ != "OK":
                 raise RuntimeError("IMAP FETCH failed.")
@@ -283,7 +380,7 @@ def check(request):
                 sender, sender_address = parse_sender(msg.get("From") or "")
                 subject = decode_mime_header(msg.get("Subject") or "").strip() or "(no subject)"
                 issued = parse_date_ms(msg.get("Date") or "")
-                snippet = " ".join(rec["body"].decode("utf-8", errors="replace").split())[:190]
+                snippet = decode_preview(rec["body"], rec["mime"], msg)
                 messages.append({
                     "id": uid,
                     "from": sender,
@@ -329,7 +426,7 @@ def mark_read(request):
         return {"locked": True, "provider": label}
 
     try:
-        typ, _ = conn.select(config["mailbox"], readonly=False)
+        typ, _ = conn.select(quote_mailbox(config["mailbox"]), readonly=False)
         if typ != "OK":
             return {"error": f"Could not select mailbox {config['mailbox']}."}
         typ, _ = conn.uid("STORE", uid, "+FLAGS.SILENT", r"(\Seen)")

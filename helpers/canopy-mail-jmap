@@ -21,6 +21,7 @@ import urllib.request
 DEFAULT_SESSION_URL = "https://api.fastmail.com/jmap/session"
 FASTMAIL_INBOX_URL = "https://app.fastmail.com/mail/Inbox"
 JMAP_USING = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"]
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 MESSAGE_LIMIT = 20
 HTTP_TIMEOUT = 20
 
@@ -39,6 +40,16 @@ def is_fastmail_host(url):
     return host == "fastmail.com" or host.endswith(".fastmail.com")
 
 
+def validate_endpoint_url(url, field_name, require_https=False):
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise RuntimeError(f"JMAP {field_name} must be an https URL.")
+    host = parsed.hostname.lower()
+    if parsed.scheme == "http" and (require_https or host not in LOOPBACK_HOSTS):
+        raise RuntimeError(f"JMAP {field_name} must use https outside localhost.")
+    return parsed
+
+
 def load_config():
     path = config_path()
     if not path.is_file():
@@ -53,9 +64,7 @@ def load_config():
         raise RuntimeError(f"JMAP config at {path} must be a JSON object.")
 
     session_url = str(raw.get("session_url") or DEFAULT_SESSION_URL).strip()
-    parsed = urllib.parse.urlsplit(session_url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise RuntimeError("JMAP session_url must be an http or https URL.")
+    validate_endpoint_url(session_url, "session_url")
 
     fastmail = is_fastmail_host(session_url)
     provider_raw = raw.get("provider")
@@ -129,23 +138,38 @@ class AuthRejected(Exception):
     pass
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            "JMAP server returned an unexpected redirect.",
+            headers,
+            fp,
+        )
+
+
 def http_json(url, token, ca_file, payload=None):
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Accept": "application/json",
-    }
+    headers = {"Accept": "application/json"}
     data = None
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers)
+    req.add_unredirected_header("Authorization", f"Bearer {token}")
     context = ssl_context_for(url, ca_file)
+    opener = urllib.request.build_opener(
+        NoRedirect(),
+        urllib.request.HTTPSHandler(context=context),
+    )
     try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT, context=context) as response:
+        with opener.open(req, timeout=HTTP_TIMEOUT) as response:
             body = response.read()
     except urllib.error.HTTPError as error:
         if error.code in (401, 403):
             raise AuthRejected() from error
+        if 300 <= error.code < 400:
+            raise RuntimeError(f"JMAP server refused with redirect HTTP {error.code}.") from error
         raise RuntimeError(f"JMAP server returned HTTP {error.code}.") from error
     except urllib.error.URLError as error:
         raise RuntimeError(f"Could not reach JMAP server: {error.reason}") from error
@@ -163,6 +187,9 @@ def discover_session(config, token):
     api_url = session.get("apiUrl")
     if not isinstance(api_url, str) or not api_url.strip():
         raise RuntimeError("JMAP session is missing apiUrl.")
+    api_url = api_url.strip()
+    session_is_https = urllib.parse.urlsplit(config["session_url"]).scheme == "https"
+    validate_endpoint_url(api_url, "apiUrl", require_https=session_is_https)
     primary = session.get("primaryAccounts")
     account_id = None
     if isinstance(primary, dict):

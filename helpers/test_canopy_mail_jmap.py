@@ -46,6 +46,9 @@ class MockJmapState:
         ]
         self.updates = []
         self.fail_update_ids = set()
+        self.override_api_url = None
+        self.redirect_session_to = None
+        self.leaked_auth = []
 
 
 class MockJmapServer:
@@ -69,15 +72,26 @@ class MockJmapServer:
                 return self.headers.get("Authorization") == f"Bearer {outer.state.token}"
 
             def do_GET(self):
+                if self.path == "/redirect-sink":
+                    if self.headers.get("Authorization"):
+                        outer.state.leaked_auth.append(self.headers.get("Authorization"))
+                    self.send_json(200, {})
+                    return
                 if not self.authorized():
                     self.send_json(401, {"error": "unauthorized"})
                     return
                 if self.path == "/jmap/session":
+                    if outer.state.redirect_session_to:
+                        self.send_response(302)
+                        self.send_header("Location", outer.state.redirect_session_to)
+                        self.end_headers()
+                        return
                     self.send_json(
                         200,
                         {
                             "username": outer.state.address,
-                            "apiUrl": f"http://127.0.0.1:{outer.port}/jmap/api",
+                            "apiUrl": outer.state.override_api_url
+                            or f"http://127.0.0.1:{outer.port}/jmap/api",
                             "primaryAccounts": {"urn:ietf:params:jmap:mail": "acc-1"},
                             "accounts": {"acc-1": {"name": outer.state.address}},
                         },
@@ -338,6 +352,28 @@ class JmapHelperTests(unittest.TestCase):
     def test_missing_config_returns_clear_error(self):
         answer = self.run_helper("check", {"state": None}, config_path=self.home / "missing.json")
         self.assertIn("Missing JMAP config", answer["error"])
+
+    def test_rejects_unencrypted_remote_urls_and_redirects(self):
+        self.write_config({
+            "session_url": "http://jmap.example.com/jmap/session",
+            "provider": "Example",
+        })
+        answer = self.run_helper("check", {"state": self.state.token})
+        self.assertIn("https", answer["error"])
+
+        self.write_config({
+            "session_url": self.mock.session_url,
+            "provider": "Fastmail",
+        })
+        self.state.override_api_url = "http://evil.example.com/jmap/api"
+        bad_api = self.run_helper("check", {"state": self.state.token})
+        self.assertIn("https", bad_api["error"])
+        self.state.override_api_url = None
+
+        self.state.redirect_session_to = f"http://127.0.0.1:{self.mock.port}/redirect-sink"
+        redirected = self.run_helper("check", {"state": self.state.token})
+        self.assertIn("redirect", redirected["error"].lower())
+        self.assertEqual(self.state.leaked_auth, [])
 
 
 if __name__ == "__main__":
