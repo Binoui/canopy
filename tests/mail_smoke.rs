@@ -456,6 +456,7 @@ fn main() -> Result<()> {
     println!("PASS mail sender grouping persists when the same profile is reopened.");
     sender_logos()?;
     mail_settings_scenario()?;
+    synthetic_source_scenario()?;
     println!("PASS mail first failure: a profile with no successfully read account keeps the button hidden.");
     println!("PASS mail fetch: HttpOnly cookies and page User-Agent match, redirects remain unfollowed, cancellation answers once.");
     Ok(())
@@ -539,7 +540,7 @@ fn mark_scenario(ui: &Ui, fixture: &Fixture, data: &std::path::Path) -> Result<(
     let before = ui.snapshot()?;
     let events = visit_events(data)?;
     let live = ui.pages.live_visits();
-    click_chrome(ui, ".mail-tab[data-key=\"ana@example.test\"]")?;
+    click_chrome(ui, ".mail-tab[data-key=\"gmail:ana@example.test\"]")?;
     chrome(ui, "document.querySelector('.mail-mark').focus(), true")?;
     fixture.seen.lock().unwrap().allow_mark = false;
     key("Return")?;
@@ -548,14 +549,14 @@ fn mark_scenario(ui: &Ui, fixture: &Fixture, data: &std::path::Path) -> Result<(
             && text(ui, "#mail-pin .count") == "2"
             && text(ui, ".mail-inbox .menu-detail") == "1 more in the inbox"
             && text(ui, ".mail-tab[data-key=all] .count") == "2"
-            && text(ui, ".mail-tab[data-key=\"ana@example.test\"] .count") == "2"
+            && text(ui, ".mail-tab[data-key=\"gmail:ana@example.test\"] .count") == "2"
     })?;
     assert!(
         fixture.seen.lock().unwrap().marked.is_empty(),
         "counts move before the remote write"
     );
     assert_eq!(chrome(ui, "document.activeElement.dataset.id")?, "222");
-    chrome(ui, "document.querySelector('.mail-mark[data-id=\"222\"]').dispatchEvent(new MouseEvent('click', {bubbles:true, detail:2})), window.ipc.postMessage(JSON.stringify({t:'intent',kind:'mark-mail-read',account:'ana@example.test',id:'111'})), true")?;
+    chrome(ui, "document.querySelector('.mail-mark[data-id=\"222\"]').dispatchEvent(new MouseEvent('click', {bubbles:true, detail:2})), window.ipc.postMessage(JSON.stringify({t:'intent',kind:'mark-mail-read',source:'gmail',account:'ana@example.test',id:'111'})), true")?;
     pump(80);
     assert!(
         visible(ui, ".mail-row[data-id=\"222\"]"),
@@ -1370,7 +1371,7 @@ fn scenario(ui: &Ui, fixture: &Fixture, data: &std::path::Path) -> Result<()> {
         text(ui, ".mail-tab[aria-selected=true] .mail-tab-label"),
         "All"
     );
-    click_chrome(ui, ".mail-tab[data-key=\"bo@example.test\"]")?;
+    click_chrome(ui, ".mail-tab[data-key=\"gmail:bo@example.test\"]")?;
     assert_eq!(text(ui, ".mail-inbox .grow"), "bo@example.test");
     assert!(
         !visible(ui, ".mail-row"),
@@ -1387,7 +1388,7 @@ fn scenario(ui: &Ui, fixture: &Fixture, data: &std::path::Path) -> Result<()> {
         text(ui, ".mail-tab[aria-selected=true] .mail-tab-label"),
         "bo"
     );
-    click_chrome(ui, ".mail-tab[data-key=\"ana@example.test\"]")?;
+    click_chrome(ui, ".mail-tab[data-key=\"gmail:ana@example.test\"]")?;
     recheck(ui)?;
     assert_eq!(
         chrome(ui, "document.activeElement.getAttribute('aria-selected')")?,
@@ -1395,7 +1396,7 @@ fn scenario(ui: &Ui, fixture: &Fixture, data: &std::path::Path) -> Result<()> {
     );
     assert_eq!(
         chrome(ui, "document.activeElement.dataset.key")?,
-        "ana@example.test"
+        "gmail:ana@example.test"
     );
     mail_tabs_shot(ui, "account")?;
     key("Home")?;
@@ -1542,7 +1543,7 @@ fn scenario(ui: &Ui, fixture: &Fixture, data: &std::path::Path) -> Result<()> {
         "bo@example.test",
         "inbox footer focus follows the address"
     );
-    click_chrome(ui, ".mail-tab[data-key=\"bo@example.test\"]")?;
+    click_chrome(ui, ".mail-tab[data-key=\"gmail:bo@example.test\"]")?;
     chrome(ui, "document.querySelector('.mail-inbox').focus(), true")?;
     fixture.set(Mode::Gap);
     recheck(ui)?;
@@ -1570,7 +1571,7 @@ fn scenario(ui: &Ui, fixture: &Fixture, data: &std::path::Path) -> Result<()> {
     ));
     assert!(visible(ui, ".mail-inbox[data-account=\"cy@example.test\"]"));
     let before = ui.snapshot()?.visits.len();
-    chrome(ui, "window.ipc.postMessage(JSON.stringify({t:'intent',kind:'open-inbox',account:'bo@example.test'})), true")?;
+    chrome(ui, "window.ipc.postMessage(JSON.stringify({t:'intent',kind:'open-inbox',source:'gmail',account:'bo@example.test'})), true")?;
     pump(200);
     assert_eq!(
         ui.snapshot()?.visits.len(),
@@ -1661,6 +1662,175 @@ fn mentions(path: &std::path::Path, needles: &[&str]) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+fn synthetic_source_scenario() -> Result<()> {
+    use canopy::mail::{
+        Account, LogoPolicy, MailSource, Message, MessageId, SignedOut, SourceId, SourceSnapshot,
+    };
+
+    struct SyntheticSource {
+        id: SourceId,
+        snapshot: SourceSnapshot,
+        changed: RefCell<Option<Box<dyn Fn(Vec<SignedOut>)>>>,
+    }
+
+    impl MailSource for SyntheticSource {
+        fn id(&self) -> &SourceId {
+            &self.id
+        }
+
+        fn label(&self) -> &str {
+            &self.snapshot.label
+        }
+
+        fn snapshot(&self) -> SourceSnapshot {
+            self.snapshot.clone()
+        }
+
+        fn connect_changed(&self, callback: Box<dyn Fn(Vec<SignedOut>)>) {
+            *self.changed.borrow_mut() = Some(callback);
+        }
+
+        fn check_soon(&self) {}
+        fn mark_read(&self, _address: &str, _id: &str) {}
+        fn stop(&self) {}
+    }
+
+    let data = tempfile::tempdir()?;
+    std::fs::write(
+        data.path().join("mail-settings"),
+        br#"{"version":1,"gmail":"on","gmailSeen":true}"#,
+    )?;
+    let fixture = Fixture::serve()?;
+    fixture.set(Mode::Logos);
+    std::env::set_var("CANOPY_GMAIL_ORIGIN", &fixture.origin);
+
+    let ui = Ui::new(data.path())?;
+    ui.mail.set_gap(Duration::ZERO);
+    ui.window.show_all();
+    ready(&ui)?;
+    ui.open(&[fixture.url("/signin")])?;
+    wait("gmail accounts ready for multi-source check", || {
+        visible(&ui, "#mail-pin") && ui.mail.mail().accounts.len() == 2
+    })?;
+
+    let imap_id = SourceId::new("imap");
+    let synthetic = Rc::new(SyntheticSource {
+        id: imap_id.clone(),
+        snapshot: SourceSnapshot {
+            source: imap_id.clone(),
+            label: "IMAP".to_owned(),
+            accounts: vec![Account {
+                source: imap_id,
+                source_label: "IMAP".to_owned(),
+                address: "ana@example.test".to_owned(),
+                unread: 1,
+                messages: vec![Message {
+                    id: MessageId::new("imap-1"),
+                    from: "Pat Sender".to_owned(),
+                    from_address: Some("pat@private-corp.test".to_owned()),
+                    subject: "Read-only mail".to_owned(),
+                    snippet: "No web link".to_owned(),
+                    issued: Some(today_at_noon(45).to_unix() * 1000),
+                    link: None,
+                    can_mark_read: false,
+                    unmarked: None,
+                }],
+                inbox: None,
+                logo_policy: LogoPolicy::MonogramOnly,
+                can_mark_read: false,
+            }],
+            read_at: today_at_noon(45).to_unix() * 1000,
+            trouble: None,
+        },
+        changed: RefCell::default(),
+    });
+    ui.mail.add_source(synthetic);
+    wait("synthetic source merges into chrome frame", || {
+        mail(&ui)["accounts"].as_array().map(Vec::len) == Some(3)
+    })?;
+    assert!(
+        mail(&ui)["pin"]["name"]
+            .as_str()
+            .unwrap()
+            .contains("3 mail accounts"),
+        "multi-source pin uses neutral wording"
+    );
+
+    click_chrome(&ui, "#mail-pin")?;
+    wait("synthetic row renders in merged mail popover", || {
+        visible(&ui, ".mail-row[data-source='imap'][data-id='imap-1']")
+    })?;
+    pump(400);
+
+    assert!(visible(&ui, ".mail-tab[data-key='gmail:ana@example.test']"));
+    assert!(visible(&ui, ".mail-tab[data-key='imap:ana@example.test']"));
+    assert_eq!(
+        text(
+            &ui,
+            ".mail-tab[data-key='gmail:ana@example.test'] .mail-tab-label"
+        ),
+        "ana@example.test (Gmail)"
+    );
+    assert_eq!(
+        text(
+            &ui,
+            ".mail-tab[data-key='imap:ana@example.test'] .mail-tab-label"
+        ),
+        "ana@example.test (IMAP)"
+    );
+    assert_eq!(
+        chrome(
+            &ui,
+            "document.querySelector(\".mail-row[data-source='imap'][data-id='imap-1']\").tagName"
+        )?,
+        "DIV",
+        "no-link row renders as a non-clickable element"
+    );
+    assert!(visible(
+        &ui,
+        ".mail-row[data-source='imap'][data-id='imap-1'] .mail-tile:not(.has-icon) b"
+    ));
+    assert!(!visible(
+        &ui,
+        ".mail-row[data-source='imap'][data-id='imap-1'] .mail-tile img"
+    ));
+    assert!(!visible(&ui, ".mail-mark[data-source='imap']"));
+    assert!(
+        !fixture
+            .seen
+            .lock()
+            .unwrap()
+            .logos
+            .iter()
+            .any(|(site, _)| site.contains("private-corp.test")),
+        "MonogramOnly source never queries faviconV2"
+    );
+
+    let visits_before = ui.snapshot()?.visits.len();
+    click_chrome(&ui, ".mail-row[data-source='imap'][data-id='imap-1']")?;
+    pump(200);
+    assert_eq!(
+        ui.snapshot()?.visits.len(),
+        visits_before,
+        "clicking a no-link row dispatches no navigation"
+    );
+    assert_eq!(chrome(&ui, "canopy.state().popover")?, "mail");
+
+    click_chrome(&ui, ".mail-tab[data-key='imap:ana@example.test']")?;
+    wait(
+        "synthetic tab isolates its account and omits inbox footer",
+        || {
+            visible(&ui, ".mail-row[data-source='imap'][data-id='imap-1']")
+                && !visible(&ui, ".mail-row[data-source='gmail']")
+                && !visible(&ui, ".mail-inbox")
+        },
+    )?;
+
+    ui.window.close();
+    println!("PASS mail synthetic source: merged tabs, monogram tile, zero faviconV2 leak, hidden mark-read, inert no-link click, and omitted inbox footer.");
+    Ok(())
 }
 
 fn mail_tabs_shot(ui: &Ui, name: &str) -> Result<()> {

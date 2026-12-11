@@ -534,12 +534,11 @@ impl HtmlChrome {
     pub(crate) fn mount_with_mail(
         container: &gtk::Fixed,
         pages: &Rc<crate::pages::Pages>,
-        origin: Option<crate::mail::Origin>,
         data: &std::path::Path,
         shortcuts: &ShortcutSettings,
         layout: WindowLayout,
     ) -> Result<Self> {
-        let logos = origin.map(|origin| SenderLogos::new(origin, pages, data));
+        let logos = Some(SenderLogos::new(pages, data));
         Self::mount_inner(
             container,
             pages.favicons(),
@@ -588,7 +587,8 @@ impl HtmlChrome {
                     return tab_preview::image_response(&request, pages.as_deref());
                 }
                 let (favicons, logos) = icons.lock().unwrap().get_ref().clone();
-                serve(&request, &favicons, logos.as_ref())
+                let inner = pictures.lock().unwrap().get_ref().borrow().upgrade();
+                serve(&request, &favicons, logos.as_ref(), inner.as_deref())
             })
             .with_ipc_handler(move |request: Request<String>| {
                 let weak = messages.borrow().clone();
@@ -2015,18 +2015,26 @@ impl Inner {
             "mail-gmail-mode" => parse_mail_gmail_mode_intent(message)?,
             "check-mail" => ChromeIntent::Mail(crate::mail::MailAsk::Check),
             "mark-mail-read" => ChromeIntent::Mail(crate::mail::MailAsk::MarkRead {
+                source: crate::mail::SourceId::new(message["source"].as_str()?),
                 address: message["account"].as_str()?.to_owned(),
                 id: message["id"].as_str()?.to_owned(),
             }),
             "open-mail" => ChromeIntent::Navigate {
                 url: frame
                     .mail
-                    .link_for(message["account"].as_str()?, message["id"].as_str()?)?
+                    .link_for(
+                        message["source"].as_str()?,
+                        message["account"].as_str()?,
+                        message["id"].as_str()?,
+                    )?
                     .clone(),
                 target: NavigationTarget::Root,
             },
             "open-inbox" => ChromeIntent::Navigate {
-                url: frame.mail.inbox(message["account"].as_str()?)?.clone(),
+                url: frame
+                    .mail
+                    .inbox(message["source"].as_str()?, message["account"].as_str()?)?
+                    .clone(),
                 target: NavigationTarget::Root,
             },
             "stop" => ChromeIntent::Stop,
@@ -2330,6 +2338,7 @@ fn serve(
     request: &Request<Vec<u8>>,
     favicons: &Weak<Favicons>,
     logos: Option<&Weak<SenderLogos>>,
+    inner: Option<&Inner>,
 ) -> Response<Cow<'static, [u8]>> {
     let respond = |kind: &str, body: Cow<'static, [u8]>| {
         Response::builder()
@@ -2381,17 +2390,22 @@ fn serve(
             let mut target = None;
             let mut opened = false;
             let mut sender = false;
+            let mut source = None;
             for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
                 match &*key {
                     "u" => target = Some(value),
                     "o" => opened = value == "1",
                     "sender" => sender = value == "1",
+                    "s" => source = Some(value),
                     _ => {}
                 }
             }
             let png = target.and_then(|target| {
                 if sender {
-                    logos?.upgrade()?.png(&target)
+                    let source = source?;
+                    let frame = inner?.frame.borrow();
+                    let policy = frame.as_ref()?.mail.logo_policy_for(&source)?;
+                    logos?.upgrade()?.png(&target, policy)
                 } else {
                     let url = Url::parse(&target).ok()?;
                     favicons.upgrade()?.png(&url, opened)
