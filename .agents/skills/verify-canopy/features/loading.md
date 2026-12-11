@@ -16,7 +16,7 @@ Open a slow page and watch the line below the strip. Press Escape to stop it. Ri
 
 ## Driving it with canopy-verify
 
-Preconditions: Run `$V launch` and `$V doctor`. Set `V=.claude/skills/verify-canopy/scripts/canopy-verify`.
+Preconditions: Run `$V launch` and `$V doctor`. Set `V=.agents/skills/verify-canopy/scripts/canopy-verify`.
 
 1. Run `$V shot 01-rest` to capture the idle strip.
 2. Read the fixture port from the active run's `run.env`. Run `$V open "http://wiki.localhost:PORT/slow/Slow_page"`. The fixture waits 12 seconds before sending headers.

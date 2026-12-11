@@ -40,13 +40,37 @@ emulator_minutes() {
   [ -n "$pid" ] && echo $(($(ps -o etimes= -p "$pid") / 60))
 }
 
-cmd_target() {
-  local want=${1:-$DEFAULT_AVD} serial="" s
+find_avd_serial() {
+  local want=$1 s
   for s in $("$ADB" devices | awk 'NR > 1 && $2 == "device" { print $1 }'); do
-    if [ "$s" = "$want" ]; then serial=$s; break; fi
-    case $s in emulator-*) [ "$(avd_name "$s")" = "$want" ] && { serial=$s; break; } ;; esac
+    if [ "$s" = "$want" ]; then echo "$s"; return 0; fi
+    case $s in emulator-*) [ "$(avd_name "$s")" = "$want" ] && { echo "$s"; return 0; } ;; esac
   done
-  [ -n "$serial" ] || die "no online device or running emulator named $want. Boot it with device_open (SKILL.md, Boot), then rerun"
+  return 1
+}
+
+cmd_boot() {
+  local want=${1:-$DEFAULT_AVD} serial="" emu="$ANDROID_HOME/emulator/emulator" deadline
+  mkdir -p "$STATE"
+  serial=$(find_avd_serial "$want" || true)
+  if [ -z "$serial" ]; then
+    [ -x "$emu" ] || die "no emulator binary at $emu"
+    nohup "$emu" -avd "$want" >"$STATE/boot-$want.log" 2>&1 </dev/null &
+    deadline=$((SECONDS + 120))
+    until serial=$(find_avd_serial "$want"); do
+      [ $SECONDS -lt $deadline ] || die "AVD $want did not come online within 120 s (see $STATE/boot-$want.log)"
+      sleep 2
+    done
+  fi
+  cmd_target "$want"
+  cmd_wait
+  echo "ready: call device_open with hostId local and deviceId $serial"
+}
+
+cmd_target() {
+  local want=${1:-$DEFAULT_AVD} serial=""
+  serial=$(find_avd_serial "$want" || true)
+  [ -n "$serial" ] || die "no online device or running emulator named $want. Boot it with: canopy-android-verify boot $want"
   local id physical=1
   id=$(date +%Y%m%d-%H%M%S)
   case $serial in emulator-*) physical=0 ;; esac
@@ -121,7 +145,7 @@ cmd_log() {
 cmd_fixture() {
   load
   [ -n "${FIXTURE_PORT:-}" ] && kill -0 "${FIXTURE_PID:-0}" 2>/dev/null && { echo "fixture already on port $FIXTURE_PORT"; return; }
-  python3 -I "$REPO/.claude/skills/verify-canopy/fixtures/server.py" 0 >"$EVIDENCE/fixture.out" 2>"$EVIDENCE/fixture.log" &
+  python3 -I "$REPO/.agents/skills/verify-canopy/fixtures/server.py" 0 >"$EVIDENCE/fixture.out" 2>"$EVIDENCE/fixture.log" &
   local pid=$! deadline=$((SECONDS + 10)) port
   until [ -s "$EVIDENCE/fixture.out" ]; do
     [ $SECONDS -lt $deadline ] || die "the fixture server did not start"
@@ -185,6 +209,6 @@ cmd_cleanup() {
 cmd=${1:-}
 shift || true
 case $cmd in
-  target | wait | build | install | db | log | fixture | url | doctor | cleanup) "cmd_$cmd" "$@" ;;
-  *) die "usage: canopy-android-verify target|wait|build|install|db|log|fixture|url|doctor|cleanup" ;;
+  boot | target | wait | build | install | db | log | fixture | url | doctor | cleanup) "cmd_$cmd" "$@" ;;
+  *) die "usage: canopy-android-verify boot|target|wait|build|install|db|log|fixture|url|doctor|cleanup" ;;
 esac

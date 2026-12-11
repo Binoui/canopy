@@ -266,6 +266,47 @@ cmd_cleanup() {
   echo "evidence kept in $EVIDENCE: $(ls "$EVIDENCE" | wc -l) files"
 }
 
+cmd_prune() {
+  local removed_runs=0 kept_live=0 removed_crt=0 cur="" d pid is_live
+  cur=$(cat "$POINTER" 2>/dev/null || true)
+  if [ -d "$RUNS" ]; then
+    for d in "$RUNS"/v-* "$RUNS"/sp-*; do
+      [ -d "$d" ] || continue
+      is_live=0
+      if [ -f "$d/run.env" ]; then
+        local SERVER_PID="" XVFB_PID="" cp_pid=""
+        # shellcheck disable=SC1091
+        . "$d/run.env"
+        cp_pid=$(cat "$d/canopy.pid" 2>/dev/null || true)
+        for pid in "$cp_pid" "$SERVER_PID" "$XVFB_PID"; do
+          alive "$pid" && { is_live=1; break; }
+        done
+      else
+        if [ -z "$(find "$d" -maxdepth 0 -mmin +60 2>/dev/null)" ] || grep -qlF "$d" /proc/[0-9]*/environ 2>/dev/null; then
+          is_live=1
+        fi
+      fi
+      if [ "$is_live" = 1 ]; then
+        kept_live=$((kept_live + 1))
+      else
+        rm -rf "$d"
+        [ "$cur" = "$d" ] && rm -f "$POINTER"
+        removed_runs=$((removed_runs + 1))
+      fi
+    done
+  fi
+  if [ -d "$HOME/.cache/crt" ]; then
+    for d in "$HOME/.cache/crt"/*; do
+      [ -d "$d" ] || continue
+      [ -n "$(find "$d" -maxdepth 0 -mmin +60 2>/dev/null)" ] || continue
+      grep -qlF "$d" /proc/[0-9]*/environ 2>/dev/null && continue
+      rm -rf "$d"
+      removed_crt=$((removed_crt + 1))
+    done
+  fi
+  echo "pruned $removed_runs stale runs in $RUNS ($kept_live live kept) and $removed_crt stale dirs in $HOME/.cache/crt"
+}
+
 cmd_sync_pair() {
   local bin="" server_bin=""
   while [ $# -gt 0 ]; do
@@ -659,7 +700,7 @@ PY
 cmd=${1:-help}
 shift || true
 case $cmd in
-  launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|cli|session|quit|start|log|env|cleanup) "cmd_$cmd" "$@" ;;
+  launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|cli|session|quit|start|log|env|cleanup|prune) "cmd_$cmd" "$@" ;;
   sync-pair) cmd_sync_pair "$@" ;;
-  *) echo "usage: canopy-verify launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|cli|session|quit|start|log|env|cleanup|sync-pair. See $SKILL/SKILL.md" >&2; exit 2 ;;
+  *) echo "usage: canopy-verify launch|doctor|key|keydown|keyup|type|hover|click|drag|wheel|resize|shot|db|url|open|cli|session|quit|start|log|env|cleanup|prune|sync-pair. See $SKILL/SKILL.md" >&2; exit 2 ;;
 esac

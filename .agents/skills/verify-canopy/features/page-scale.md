@@ -21,7 +21,7 @@ Page size changes text, images and links together. Canopy remembers it per site 
 Preconditions:
 
 - A fresh stress launch and a clean doctor.
-- The Tokio page is loaded. `$V` is `.claude/skills/verify-canopy/scripts/canopy-verify`.
+- The Tokio page is loaded. `$V` is `.agents/skills/verify-canopy/scripts/canopy-verify`.
 
 1. Run `$V key ctrl+equal` three times, then `$V shot scale-150-dark`. The header reads 150%, and the page is larger while chrome stays the same size.
 2. Run `$V db "SELECT origin,percent FROM site_page_scale" scale-policy`. The displayed site's row reads 150.

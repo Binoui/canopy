@@ -4,7 +4,7 @@ The maintained list of user-facing features and how to prove each one in the rea
 
 ## Baseline
 
-- `$V launch` with the default stress seed, then `$V doctor` with every line `ok`. `$V` is `.claude/skills/verify-canopy/scripts/canopy-verify`.
+- `$V launch` with the default stress seed, then `$V doctor` with every line `ok`. `$V` is `.agents/skills/verify-canopy/scripts/canopy-verify`.
 - Start each recipe from a fresh launch unless it says otherwise. Recipes change the forest (new pages, settled trees), so a second recipe on the same run must not assume the seed is untouched.
 - Positions are for the default 1240x800 window. Take a screenshot before trusting one.
 

@@ -10,7 +10,7 @@ Canopy is a GTK and WebKitGTK desktop browser. Its chrome (tabs, strip, column, 
 Every command below goes through one script. Run it from the repository root:
 
 ```sh
-V=.claude/skills/verify-canopy/scripts/canopy-verify
+V=.agents/skills/verify-canopy/scripts/canopy-verify
 ```
 
 Shell variables do not survive between tool calls in most agent harnesses, so either repeat the `V=` assignment in each call or type the full path.
@@ -82,20 +82,21 @@ $V cli WORD ARGS...                         # any canopy command line, on the ru
 
 `cli` runs the run's binary with the words you give it, and always adds the run's `--data-dir` and runtime folder, so it can only reach the run's Canopy. `$V cli session --json` is the same as `$V session --json`. Use it for every command line you test, in place of the binary.
 
-The forest schema is version 18. Tables you will read most: `visits(id, parent_id, url, title, created_at, opened_at, later_at)`. Queued pages have a NULL `opened_at`. Opened pages kept for later have a `later_at` timestamp. Other tables include `tree_state(root_id, last_visit_id, name, place, position, pinned, placed_at)`, `session(current_id)`.
+The forest schema is version 20. Tables you will read most: `visits(id, parent_id, url, title, created_at, opened_at, later_at)`. Queued pages have a NULL `opened_at`. Opened pages kept for later have a `later_at` timestamp. Other tables include `tree_state(root_id, last_visit_id, name, place, position, pinned, placed_at)`, `session(current_id)`.
 
 ## Cleanup
 
 ```sh
 $V cleanup
+$V prune                  # removes stale dead run folders in ~/.cache/canopy-test-rt and ~/.cache/crt
 ```
 
-Kills only the Canopy, fixture site and Xvfb processes this run started (by recorded pid), copies `canopy.log` and any fixture log into the evidence folder, and deletes the run folder. Run it after every run, failed ones included. Evidence stays in `.cache/verify/<run id>/`.
+`cleanup` kills only the Canopy, fixture site and Xvfb processes this run started (by recorded pid), copies `canopy.log` and any fixture log into the evidence folder, and deletes the run folder. Run it after every run, failed ones included. Evidence stays in `.cache/verify/<run id>/`. `prune` removes leftover folders from interrupted runs while skipping any live run.
 
 ## Full check
 
 ```sh
-.claude/skills/verify-canopy/scripts/check.sh [CHECKOUT]
+.agents/skills/verify-canopy/scripts/check.sh [CHECKOUT]
 ```
 
 Runs `cargo fmt --check`, clippy with `gui-smoke`, the unit tests, every `*_smoke` suite in `Cargo.toml` one at a time under `xvfb-run`, and a clean-worktree check, with one line per check. It takes about 15 minutes. Pass the checkout path followed by a suite name to rerun that suite alone. Run the full check once before a merge that touches `src/chrome/`, `src/ui/` or the store. When a suite fails, run the same suite on the base commit before calling it a regression, and rerun a lone timeout once.

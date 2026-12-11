@@ -353,7 +353,7 @@ canopy session tree PAGE                  # every page of the tree PAGE is in
 
 `PAGE` is a page id, as `canopy session --json` and `search` print them. `search` covers open trees, trees saved for later and History. `read` gives the page's text as it is now when Canopy still holds the page, shown or in the background. Otherwise it gives the text saved when you read the page, which exists only for pages read while Settings → Remember pages was on. `tree` also lists the pages of closed branches, marked `closed`.
 
-All of them go through `instance.sock`, so they answer only for a running Canopy on the same data folder and never start one. A window started before a command existed says so, and needs one restart. Only processes running as you can reach the socket. `--text` and `read` give page text, mail included, so give them only to tools you would show those pages to. Coding agents learn the commands from the `canopy-session` skill in `.claude/skills`.
+All of them go through `instance.sock`, so they answer only for a running Canopy on the same data folder and never start one. A window started before a command existed says so, and needs one restart. Only processes running as you can reach the socket. `--text` and `read` give page text, mail included, so give them only to tools you would show those pages to. Coding agents learn the commands from the `canopy-session` skill in `.agents/skills`.
 
 ### Let agents open pages and name trees
 
