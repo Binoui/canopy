@@ -1131,6 +1131,7 @@ internal fun CanopyScreen(
                         captureEnabled = frame?.captureEnabled ?: true,
                         searchEngine = frame?.searchEngine ?: SearchEngine.Preset(SearchPreset.DUCK_DUCK_GO),
                         syncStatus = syncStatus,
+                        autofillEnabled = passwordsState.autofillEnabled,
                         dismiss = dismiss,
                         onTheme = { mode -> browser.send(BrowserInput.Theme(mode)) },
                         onBlocking = { on -> browser.send(BrowserInput.SetBlocking(on)) },

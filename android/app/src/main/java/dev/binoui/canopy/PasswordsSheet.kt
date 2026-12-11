@@ -362,6 +362,14 @@ internal fun PasswordsSheet(
                     )
                 }
             } else {
+                PageMenuToggleRow(
+                    title = "Autofill passwords",
+                    checked = state.autofillEnabled,
+                    subtitle = "Fill and save logins with Canopy vault. Turn off to use Android autofill.",
+                    subtitleMaxLines = 2,
+                    onToggle = { passwords.setAutofillEnabled(!state.autofillEnabled) },
+                )
+
                 OutlinedTextField(
                     value = state.query,
                     onValueChange = passwords::searchPasswords,
