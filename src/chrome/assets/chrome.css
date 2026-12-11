@@ -821,7 +821,7 @@ body[data-find] #search-pill :is(span, kbd) { display: none; }
 .mail-day::after { content: ""; flex: 1; height: 1px; background: var(--border); }
 .mail-footers { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 4px; }
 .mail-locked-list { display: flex; flex-direction: column; gap: 4px; margin: 4px 2px 6px; }
-.mail-unlock { justify-content: center; font-weight: 500; background: var(--plate); box-shadow: inset 0 0 0 1px var(--border); }
+.mail-unlock { justify-content: center; font-weight: 500; color: var(--text); background: var(--tile); box-shadow: inset 0 0 0 1px var(--tile-border); }
 .mail-unlock:hover { background: var(--hover); }
 .mail-footers .mail-inbox { padding: 6px 8px 6px 18px; gap: 8px; font-size: 11.5px; color: var(--muted); }
 .mail-inbox:hover { color: var(--text); }
