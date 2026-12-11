@@ -936,7 +936,7 @@ function visitRow(v) {
 
 function visibleMailAccounts(mail) {
   if (!mail.tabs?.some((tab) => tab.key === S.mailTab)) S.mailTab = 'all';
-  return mail.accounts.filter((account) => S.mailTab === 'all' || account.address === S.mailTab);
+  return mail.accounts.filter((account) => S.mailTab === 'all' || account.key === S.mailTab);
 }
 
 const MAIL_HUES = ['#3b7ad6', '#d9962e', '#d1547a', '#49a888', '#8f6ed0'];
@@ -950,13 +950,13 @@ function mailTile(row) {
   const { shape, icon } = row.tile;
   const letter = esc((Array.from(row.from)[0] || '?').toUpperCase());
   const image = icon
-    ? `<img src="icon?sender=1&u=${encodeURIComponent(icon)}&r=${S.mailIconRevision}" alt="" onload="this.parentElement.classList.add('has-icon')" onerror="this.parentElement.classList.remove('has-icon')">` : '';
+    ? `<img src="icon?sender=1&u=${encodeURIComponent(icon)}&s=${encodeURIComponent(row.source)}&r=${S.mailIconRevision}" alt="" onload="this.parentElement.classList.add('has-icon')" onerror="this.parentElement.classList.remove('has-icon')">` : '';
   const dot = row.fresh ? '<i class="mail-new"></i>' : '';
   return `<span class="mail-tile ${shape}" style="--sender-color:${monogramColor(row.from)}" aria-hidden="true"><b>${letter}</b>${image}${dot}</span>`;
 }
 
 function mailMark(row) {
-  return row.markName ? `<button class="icon-button mail-mark" data-account="${esc(row.account)}" data-id="${esc(row.id)}" title="Mark read" aria-label="${esc(row.markName)}">${icon('read')}</button>` : '';
+  return row.canMarkRead && row.markName ? `<button class="icon-button mail-mark" data-source="${esc(row.source)}" data-account="${esc(row.account)}" data-id="${esc(row.id)}" title="Mark read" aria-label="${esc(row.markName)}">${icon('read')}</button>` : '';
 }
 
 function mailNote(row) {
@@ -964,12 +964,14 @@ function mailNote(row) {
 }
 
 function mailRow(row, accountDot, when) {
-  return `<div class="mail-item${row.fresh ? ' fresh' : ''}"><button class="mail-row" data-account="${esc(row.account)}" data-id="${esc(row.id)}" data-sender="${esc(row.sender)}" aria-label="${esc(row.name)}">`
+  const tag = row.canOpen ? 'button' : 'div';
+  const cls = row.canOpen ? 'mail-row' : 'mail-row mail-row-static';
+  return `<div class="mail-item${row.fresh ? ' fresh' : ''}"><${tag} class="${cls}" data-source="${esc(row.source)}" data-account="${esc(row.account)}" data-id="${esc(row.id)}" data-sender="${esc(row.sender)}" aria-label="${esc(row.name)}">`
     + mailTile(row) + '<span class="mail-body">'
     + `<span class="mail-line"><span class="mail-from">${esc(row.from)}</span><span class="mail-when">${esc(when)}</span></span>`
     + `<span class="mail-line mail-preview"><span class="mail-subject">${esc(row.subject)}</span><span class="mail-snippet">${esc(row.snippet)}</span>${accountDot}</span>`
     + mailNote(row)
-    + '</span></button>' + mailMark(row) + '</div>';
+    + `</span></${tag}>` + mailMark(row) + '</div>';
 }
 
 function mailTimeline(rows, rowDot) {
@@ -982,12 +984,14 @@ function mailTimeline(rows, rowDot) {
 }
 
 function mailChild(row, accountDot, showFrom) {
-  return `<div class="mail-item mail-kid${row.fresh ? ' fresh' : ''}"><button class="mail-row" data-account="${esc(row.account)}" data-id="${esc(row.id)}" data-sender="${esc(row.sender)}" aria-label="${esc(row.name)}">`
+  const tag = row.canOpen ? 'button' : 'div';
+  const cls = row.canOpen ? 'mail-row' : 'mail-row mail-row-static';
+  return `<div class="mail-item mail-kid${row.fresh ? ' fresh' : ''}"><${tag} class="${cls}" data-source="${esc(row.source)}" data-account="${esc(row.account)}" data-id="${esc(row.id)}" data-sender="${esc(row.sender)}" aria-label="${esc(row.name)}">`
     + '<span class="mail-body"><span class="mail-line mail-preview">'
     + (row.fresh ? '<i class="mail-child-new" aria-hidden="true"></i>' : '')
     + (showFrom ? `<span class="mail-from">${esc(row.from)}</span>` : '')
     + `<span class="mail-subject">${esc(row.subject)}</span><span class="mail-snippet">${esc(row.snippet)}</span>${accountDot}<span class="mail-when">${esc(row.ago)}</span></span>`
-    + mailNote(row) + '</span></button>' + mailMark(row) + '</div>';
+    + mailNote(row) + `</span></${tag}>` + mailMark(row) + '</div>';
 }
 
 function mailSenders(rows, rowDot) {
@@ -1025,13 +1029,15 @@ function refreshPopover() {
   const popover = $('popover');
   if (S.popover.kind === 'mail') {
     const active = document.activeElement;
+    const source = active?.dataset.source;
     const address = active?.dataset.account;
     const id = active?.dataset.id;
     const key = active?.dataset.key;
     const sender = active?.dataset.sender ?? active?.closest('.mail-kid')?.querySelector('.mail-row')?.dataset.sender;
     const role = ['mail-tab', 'mail-row', 'mail-mark', 'mail-inbox', 'mail-group-head', 'mail-group-toggle']
       .find((c) => active?.classList.contains(c));
-    const ids = address ? [...popover.querySelectorAll('.mail-row')].filter((row) => row.dataset.account === address)
+    const ids = address ? [...popover.querySelectorAll('.mail-row')]
+      .filter((row) => row.dataset.source === source && row.dataset.account === address)
       .map((row) => row.dataset.id) : [];
     const index = ids.indexOf(id);
     const near = index < 0 ? [] : [...ids.slice(index + 1), ...ids.slice(0, index).reverse()];
@@ -1043,10 +1049,11 @@ function refreshPopover() {
     popover.scrollTop = scrollTop;
     if (hadFocus) {
       const controls = role ? [...popover.querySelectorAll(`.${role}`)] : [];
-      const sameMessage = (wanted) => controls.find((el) => el.dataset.account === address && el.dataset.id === wanted);
+      const sameAccount = (el) => el.dataset.source === source && el.dataset.account === address;
+      const sameMessage = (wanted) => controls.find((el) => sameAccount(el) && el.dataset.id === wanted);
       let row = role === 'mail-row' || role === 'mail-mark' ? sameMessage(id)
         : controls.find((el) => role === 'mail-tab' ? el.dataset.key === key
-          : role === 'mail-group-head' ? el.dataset.sender === sender : el.dataset.account === address);
+          : role === 'mail-group-head' ? el.dataset.sender === sender : sameAccount(el));
       row ||= near.map(sameMessage).find(Boolean);
       if (!row && sender !== undefined && S.frame.mail.grouping === 'sender') {
         const related = [...popover.querySelectorAll('.mail-group-head, .mail-row')];
@@ -1360,22 +1367,26 @@ function renderPopover() {
     if (!mail.accounts.length) { closePopover(false); return; }
     popover.setAttribute('aria-label', 'Unread mail');
     const accounts = visibleMailAccounts(mail);
-    const byAddress = new Map(accounts.map((a) => [a.address, a]));
-    const rows = mail.rows.filter((row) => byAddress.has(row.account));
-    const rowDot = (row) => mail.tabs && S.mailTab === 'all' ? mailAccountDot(byAddress.get(row.account)) : '';
+    const byKey = new Map(accounts.map((a) => [a.key, a]));
+    const rows = mail.rows.filter((row) => byKey.has(row.accountKey));
+    const rowDot = (row) => mail.tabs && S.mailTab === 'all' ? mailAccountDot(byKey.get(row.accountKey)) : '';
     const header = mail.tabs ? '<div class="segmented mail-tabs" role="tablist" aria-label="Mail accounts">'
       + mail.tabs.map((tab) => `<button class="mail-tab" role="tab" data-key="${esc(tab.key)}" aria-selected="${tab.key === S.mailTab}" tabindex="${tab.key === S.mailTab ? 0 : -1}" title="${esc(tab.name)}" aria-label="${esc(tab.name)}">${mailAccountDot(tab)}<span class="mail-tab-label">${esc(tab.label)}</span>${tab.count ? `<span class="count">${esc(tab.count)}</span>` : ''}</button>`).join('') + '</div>'
       : `<div class="mail-heading" role="heading" aria-level="1"><span>${esc(accounts[0].address)}</span><span class="menu-detail">${esc(accounts[0].count)}</span></div>`;
     const bySender = mail.grouping === 'sender';
+    const inboxAccounts = accounts.filter((a) => a.hasInbox);
+    const footers = inboxAccounts.length
+      ? '<div class="mail-footers">' + inboxAccounts.map((a) =>
+        `<button class="menu-row mail-inbox" data-source="${esc(a.source)}" data-account="${esc(a.account)}" aria-label="${esc(a.name + (a.more ? '. ' + a.more : ''))}">`
+        + (mail.tabs ? mailAccountDot(a) : '')
+        + `<span class="grow">${esc(a.address)}</span><span class="menu-detail">${esc(a.more ?? 'Open inbox')}</span></button>`).join('') + '</div>'
+      : '';
     popover.innerHTML = '<div class="mail-header">' + header
       + `<button class="label-button mail-group-toggle" aria-pressed="${bySender}" aria-label="Group by sender" title="Group by sender">${icon('forest')}</button></div>`
       + (mail.notice ? `<div class="mail-notice" role="status">${esc(mail.notice)}</div>` : '')
       + (rows.length ? (bySender ? mailSenders(rows, rowDot) : mailTimeline(rows, rowDot))
         : '<div class="mail-empty">No unread mail</div>')
-      + '<div class="mail-footers">' + accounts.map((a) =>
-        `<button class="menu-row mail-inbox" data-account="${esc(a.account)}" aria-label="${esc(a.name + (a.more ? '. ' + a.more : ''))}">`
-        + (mail.tabs ? mailAccountDot(a) : '')
-        + `<span class="grow">${esc(a.address)}</span><span class="menu-detail">${esc(a.more ?? 'Open inbox')}</span></button>`).join('') + '</div>';
+      + footers;
     popover.querySelectorAll('.mail-tab').forEach((tab) => {
       const select = (key) => {
         S.mailTab = key;
@@ -1407,15 +1418,15 @@ function renderPopover() {
     popover.querySelectorAll('.mail-mark').forEach((button) => button.addEventListener('click', (event) => {
       // Reflow can put the next mail under the second click of a double click.
       if (event.detail > 1) return;
-      intent('mark-mail-read', { account: button.dataset.account, id: button.dataset.id });
+      intent('mark-mail-read', { source: button.dataset.source, account: button.dataset.account, id: button.dataset.id });
     }));
-    popover.querySelectorAll('.mail-row').forEach((row) => row.addEventListener('click', () => {
+    popover.querySelectorAll('button.mail-row').forEach((row) => row.addEventListener('click', () => {
       closePopover(false);
-      intent('open-mail', { account: row.dataset.account, id: row.dataset.id });
+      intent('open-mail', { source: row.dataset.source, account: row.dataset.account, id: row.dataset.id });
     }));
     popover.querySelectorAll('.mail-inbox').forEach((row) => row.addEventListener('click', () => {
       closePopover(false);
-      intent('open-inbox', { account: row.dataset.account });
+      intent('open-inbox', { source: row.dataset.source, account: row.dataset.account });
     }));
   } else if (kind === 'save-login') {
     const save = S.save;

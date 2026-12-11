@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 use url::Url;
 
-use super::{feed, Account, Mail, MessageId};
+use super::{feed, Account, MessageId, SourceSnapshot};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Key {
@@ -42,7 +42,7 @@ impl<T> Default for Marks<T> {
 impl<T> Marks<T> {
     pub fn mark(
         &mut self,
-        checked: &Mail,
+        checked: &SourceSnapshot,
         address: &str,
         id: &str,
         send: impl FnOnce(Key, &Url) -> T,
@@ -50,10 +50,19 @@ impl<T> Marks<T> {
         let Some(account) = checked.accounts.iter().find(|a| a.address == address) else {
             return false;
         };
+        if !account.can_mark_read {
+            return false;
+        }
         let Some(message) = account.messages.iter().find(|m| m.id.as_str() == id) else {
             return false;
         };
-        if message.link == account.inbox {
+        if !message.can_mark_read {
+            return false;
+        }
+        let Some(link) = message.link.as_ref() else {
+            return false;
+        };
+        if account.inbox.as_ref() == Some(link) {
             return false;
         }
         let index = self
@@ -72,7 +81,7 @@ impl<T> Marks<T> {
             address: address.to_owned(),
             id: message.id.clone(),
         };
-        let ticket = send(key.clone(), &message.link);
+        let ticket = send(key.clone(), link);
         let entry = Entry {
             key,
             issued: message.issued,
@@ -102,7 +111,7 @@ impl<T> Marks<T> {
 
     pub fn checked(
         &mut self,
-        check: &Mail,
+        check: &SourceSnapshot,
         began: Instant,
         settle: Duration,
         now: Instant,
@@ -150,9 +159,9 @@ impl<T> Marks<T> {
         }
     }
 
-    pub fn shown(&self, checked: &Mail) -> Mail {
-        let mut mail = checked.clone();
-        for account in &mut mail.accounts {
+    pub fn shown(&self, checked: &SourceSnapshot) -> SourceSnapshot {
+        let mut snapshot = checked.clone();
+        for account in &mut snapshot.accounts {
             let before = account.messages.len();
             account.messages.retain_mut(|message| {
                 match self
@@ -175,7 +184,7 @@ impl<T> Marks<T> {
                 .unread
                 .saturating_sub((before - account.messages.len()) as u32);
         }
-        mail
+        snapshot
     }
 }
 
@@ -205,17 +214,18 @@ mod tests {
         }
     }
 
-    fn fixture() -> Mail {
-        let mut mail = super::super::fixture();
-        let row = &mut mail.accounts[0].messages[0];
-        row.link = Url::parse("https://mail.google.com/mail/u/0?message_id=111").unwrap();
+    fn fixture() -> SourceSnapshot {
+        let mut snapshot = super::super::fixture_snapshot();
+        let row = &mut snapshot.accounts[0].messages[0];
+        row.link = Some(Url::parse("https://mail.google.com/mail/u/0?message_id=111").unwrap());
+        row.can_mark_read = true;
         let mut second = row.clone();
         second.id = MessageId("222".into());
-        mail.accounts[0].messages.push(second);
-        mail
+        snapshot.accounts[0].messages.push(second);
+        snapshot
     }
 
-    fn mark(book: &mut Marks<Ticket>, mail: &Mail, dropped: &Rc<Cell<usize>>) -> Key {
+    fn mark(book: &mut Marks<Ticket>, mail: &SourceSnapshot, dropped: &Rc<Cell<usize>>) -> Key {
         let mut key = None;
         assert!(book.mark(mail, "ana@example.test", "111", |k, _| {
             key = Some(k);
@@ -232,7 +242,6 @@ mod tests {
         let dropped = Rc::default();
         mark(&mut book, &mail, &dropped);
         let shown = book.shown(&mail);
-        assert_eq!(shown.unread(), 2);
         assert_eq!(shown.accounts[0].unread, 2);
         assert_eq!(shown.accounts[0].messages.len(), 1);
         assert_eq!(
@@ -264,7 +273,7 @@ mod tests {
             book.checked(&mail, now, Duration::from_secs(15), now),
             Some(Duration::from_secs(15))
         );
-        assert_eq!(book.shown(&mail).unread(), 2);
+        assert_eq!(book.shown(&mail).accounts[0].unread, 2);
         assert_eq!(
             book.checked(
                 &mail,
@@ -286,7 +295,7 @@ mod tests {
                 book.shown(&mail).accounts[0].messages[0].unmarked,
                 Some(why)
             );
-            assert_eq!(book.shown(&mail).unread(), 3);
+            assert_eq!(book.shown(&mail).accounts[0].unread, 3);
         }
     }
 
@@ -331,7 +340,7 @@ mod tests {
         let now = Instant::now();
         book.page_left(&key, Ok(()), now);
         book.expire(now + Duration::from_secs(59), Duration::from_secs(60));
-        assert_eq!(book.shown(&mail).unread(), 2);
+        assert_eq!(book.shown(&mail).accounts[0].unread, 2);
         book.expire(now + Duration::from_secs(60), Duration::from_secs(60));
         assert_eq!(
             book.shown(&mail).accounts[0].messages[0].unmarked,
@@ -352,7 +361,7 @@ mod tests {
     }
 
     /// A full page: 20 listed of 25 unread, newest first, with 111 the oldest listed.
-    fn full_page() -> Mail {
+    fn full_page() -> SourceSnapshot {
         let mut mail = fixture();
         let account = &mut mail.accounts[0];
         let first = account.messages[0].clone();

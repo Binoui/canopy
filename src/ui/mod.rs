@@ -153,14 +153,7 @@ impl Ui {
         let shortcut_clicks = gtk::GestureMultiPress::new(&window);
         shortcut_clicks.set_button(0);
         shortcut_clicks.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let chrome = HtmlChrome::mount_with_mail(
-            &fixed,
-            &pages,
-            mail_origin.clone(),
-            data_dir,
-            &shortcuts,
-            layout,
-        )?;
+        let chrome = HtmlChrome::mount_with_mail(&fixed, &pages, data_dir, &shortcuts, layout)?;
         pages.set_chrome(chrome.native().upcast_ref());
         {
             let confined = pages.sandbox_enabled() && chrome.sandbox_enabled();
@@ -768,12 +761,9 @@ impl Ui {
         self.mail_popup.set_now_ms(now_ms);
     }
 
-    fn mail_checked(&self, signed_out: &[String]) {
-        if !signed_out.is_empty() {
-            self.chrome.toast(Toast::Info(format!(
-                "Signed out of Gmail as {}.",
-                signed_out.join(", ")
-            )));
+    fn mail_checked(&self, signed_out: &[crate::mail::SignedOut]) {
+        if let Some(message) = signed_out_toast(signed_out) {
+            self.chrome.toast(Toast::Info(message));
         }
         self.schedule_refresh();
     }
@@ -1863,11 +1853,70 @@ fn chromium_import_toast(
     }
 }
 
+fn signed_out_toast(signed_out: &[crate::mail::SignedOut]) -> Option<String> {
+    let first = signed_out.first()?;
+    if signed_out.iter().all(|item| item.label == first.label) {
+        let addresses = signed_out
+            .iter()
+            .map(|item| item.address.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!("Signed out of {} as {addresses}.", first.label))
+    } else {
+        let entries = signed_out
+            .iter()
+            .map(|item| format!("{} ({})", item.address, item.label))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!("Signed out of mail as {entries}."))
+    }
+}
+
 #[cfg(test)]
 mod import_toast_tests {
     use super::*;
     use crate::import::{BrowserKind, SkipReason};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn signed_out_toast_uses_source_labels() {
+        use crate::mail::{SignedOut, SourceId};
+        assert_eq!(signed_out_toast(&[]), None);
+        assert_eq!(
+            signed_out_toast(&[SignedOut {
+                source: SourceId::gmail(),
+                label: "Gmail".to_owned(),
+                address: "ana@example.test".to_owned(),
+            }])
+            .as_deref(),
+            Some("Signed out of Gmail as ana@example.test.")
+        );
+        assert_eq!(
+            signed_out_toast(&[SignedOut {
+                source: SourceId::new("fastmail"),
+                label: "Fastmail".to_owned(),
+                address: "ana@fastmail.test".to_owned(),
+            }])
+            .as_deref(),
+            Some("Signed out of Fastmail as ana@fastmail.test.")
+        );
+        assert_eq!(
+            signed_out_toast(&[
+                SignedOut {
+                    source: SourceId::gmail(),
+                    label: "Gmail".to_owned(),
+                    address: "ana@example.test".to_owned(),
+                },
+                SignedOut {
+                    source: SourceId::new("fastmail"),
+                    label: "Fastmail".to_owned(),
+                    address: "ana@fastmail.test".to_owned(),
+                },
+            ])
+            .as_deref(),
+            Some("Signed out of mail as ana@example.test (Gmail), ana@fastmail.test (Fastmail).")
+        );
+    }
 
     #[test]
     fn chromium_import_toast_surfaces_section_errors_and_skipped_counts() {

@@ -825,7 +825,9 @@ body[data-find] #search-pill :is(span, kbd) { display: none; }
 .mail-inbox .mail-account-dot { margin-right: 13px; }
 .mail-item { position: relative; display: flex; border-radius: 10px; }
 .mail-item:is(:hover, :has(:focus-visible)) { background: var(--hover); }
+.mail-item:has(> .mail-row-static):not(:has(> .mail-mark)):hover { background: none; }
 .mail-row, .mail-group-head { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 10px; text-align: left; }
+.mail-row-static { cursor: default; }
 .mail-row:focus-visible, .mail-group-head:focus-visible, .mail-mark:focus-visible { outline-offset: -2px; }
 .mail-tile { position: relative; flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; background: var(--sender-color); }
 .mail-tile.round { border-radius: 50%; }
