@@ -1163,7 +1163,7 @@ pub(crate) fn standalone_layout(width: i32, height: i32) -> WindowLayout {
 }
 
 impl ChromeHost for Ui {
-    fn suggestions(&self, forest: &ForestProjection) -> Result<Vec<crate::suggest::Suggestion>> {
+    fn start_content(&self, forest: &ForestProjection) -> Result<crate::chrome::StartContent> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_millis() as i64;
@@ -1176,7 +1176,7 @@ impl ChromeHost for Ui {
                 .current()
                 .and_then(|v| forest.tree_of(v))
                 .or(b.last_event_tree(forest)?);
-            Ok(crate::suggest::rank(
+            let suggestions = crate::suggest::rank(
                 &crate::suggest::Inputs {
                     forest,
                     bookmarks: &bookmarks,
@@ -1186,7 +1186,11 @@ impl ChromeHost for Ui {
                     left,
                 },
                 now,
-            ))
+            );
+            Ok(crate::chrome::StartContent {
+                bookmarks,
+                suggestions,
+            })
         })
     }
 
@@ -1600,7 +1604,7 @@ impl ChromeHost for Ui {
     }
 
     fn search(&self, query: &str) -> Result<Vec<SearchHit>> {
-        self.pages.read(|b| b.search(query))
+        self.pages.read(|b| b.search_pages_and_captures(query))
     }
 
     fn search_imported(&self, query: &str) -> Result<Vec<ImportedPage>> {

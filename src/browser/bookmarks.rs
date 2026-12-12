@@ -158,6 +158,8 @@ pub struct Bookmark {
     pub url: Url,
     pub title: String,
     pub folder: Option<String>,
+    /// Milliseconds since the epoch. Editor snapshots only carry the editable fields.
+    pub added_at: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -190,7 +192,7 @@ pub fn match_bookmarks<'a>(
         .iter()
         .filter_map(|b| Some((b.match_query(&needle)?, b)))
         .collect();
-    matched.sort_by_key(|(rank, _)| *rank);
+    matched.sort_by_key(|(rank, b)| (*rank, std::cmp::Reverse(b.added_at)));
     matched.truncate(limit);
     let single_word = !query.contains(char::is_whitespace);
     let opens_first_in_new_tree = matched.first().is_some_and(|(rank, _)| match rank {
@@ -225,7 +227,13 @@ impl Bookmark {
             || crate::naming::site_key(&self.url).starts_with(needle)
         {
             Some(BookmarkMatch::Starts)
-        } else if title.contains(needle) || self.url.as_str().to_lowercase().contains(needle) {
+        } else if title.contains(needle)
+            || self.url.as_str().to_lowercase().contains(needle)
+            || self
+                .folder
+                .as_ref()
+                .is_some_and(|folder| folder.to_lowercase().contains(needle))
+        {
             Some(BookmarkMatch::Mentions)
         } else {
             None
@@ -421,32 +429,18 @@ pub struct ImportedBookmark {
     pub title: String,
     pub folder: String,
     pub visits: usize,
+    /// Time saved in the source browser, in Unix milliseconds when available.
+    pub added_at: Option<i64>,
 }
 
 impl Browser {
     pub fn bookmarks(&self) -> Result<Vec<Bookmark>> {
         let mut stmt = self.connection.prepare(
-            "SELECT id,url,title,folder FROM bookmarks
+            "SELECT id,url,title,folder,added_at FROM bookmarks
              ORDER BY folder IS NOT NULL,folder,position,id",
         )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get(2)?,
-                r.get(3)?,
-            ))
-        })?;
-        rows.map(|row| {
-            let (id, url, title, folder) = row?;
-            Ok(Bookmark {
-                id: BookmarkId(id),
-                url: Url::parse(&url)?,
-                title,
-                folder,
-            })
-        })
-        .collect()
+        let rows = stmt.query_map([], bookmark_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn bookmark(&self, id: BookmarkId) -> Result<Option<Bookmark>> {
@@ -524,6 +518,7 @@ impl Browser {
                 url: current.url,
                 title: current.title,
                 folder: current.folder,
+                added_at: Some(current.added_at),
             }));
         }
         if same_url {
@@ -573,6 +568,7 @@ impl Browser {
             url: new_url,
             title: draft.title,
             folder: new_folder,
+            added_at: Some(current.added_at),
         }))
     }
 
@@ -990,59 +986,41 @@ fn insert_at_end(
         url,
         title,
         folder,
+        added_at: Some(now),
+    })
+}
+
+fn bookmark_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bookmark> {
+    let url = Url::parse(&row.get::<_, String>(1)?).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(error))
+    })?;
+    Ok(Bookmark {
+        id: BookmarkId(row.get(0)?),
+        url,
+        title: row.get(2)?,
+        folder: row.get(3)?,
+        added_at: row.get(4)?,
     })
 }
 
 fn load_by_url(tx: &Transaction<'_>, url: &str) -> Result<Option<Bookmark>> {
-    let row = tx
+    Ok(tx
         .query_row(
-            "SELECT id,url,title,folder FROM bookmarks WHERE url=?1",
+            "SELECT id,url,title,folder,added_at FROM bookmarks WHERE url=?1",
             [url],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                ))
-            },
+            bookmark_row,
         )
-        .optional()?;
-    row.map(|(id, url, title, folder)| {
-        Ok(Bookmark {
-            id: BookmarkId(id),
-            url: Url::parse(&url)?,
-            title,
-            folder,
-        })
-    })
-    .transpose()
+        .optional()?)
 }
 
 fn load_by_id(conn: &Connection, id: BookmarkId) -> Result<Option<Bookmark>> {
-    let row = conn
+    Ok(conn
         .query_row(
-            "SELECT id,url,title,folder FROM bookmarks WHERE id=?1",
+            "SELECT id,url,title,folder,added_at FROM bookmarks WHERE id=?1",
             [id.0],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                ))
-            },
+            bookmark_row,
         )
-        .optional()?;
-    row.map(|(id, url, title, folder)| {
-        Ok(Bookmark {
-            id: BookmarkId(id),
-            url: Url::parse(&url)?,
-            title,
-            folder,
-        })
-    })
-    .transpose()
+        .optional()?)
 }
 
 fn load_full_by_id(tx: &Transaction<'_>, id: BookmarkId) -> Result<Option<RemovedRow>> {
@@ -1163,7 +1141,7 @@ fn append_imported(
             &b.url,
             &b.title,
             folder_from_chrome(&b.folder).as_deref(),
-            now,
+            b.added_at.unwrap_or(now),
         )?);
     }
     Ok(added)
@@ -1244,6 +1222,7 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
                 title,
                 folder,
                 visits: visits.max(0) as usize,
+                added_at: None,
             });
         }
     }
@@ -1419,6 +1398,7 @@ mod tests {
         };
         assert_eq!(renamed.id, first.id);
         assert_eq!(renamed.title, "A Renamed");
+        assert_eq!(renamed.added_at, first.added_at);
 
         let UpdateBookmarkResult::Updated(moved) = b
             .update_bookmark(
@@ -1431,6 +1411,7 @@ mod tests {
             panic!("expected Updated");
         };
         assert_eq!(moved.folder.as_deref(), Some("Work"));
+        assert_eq!(moved.added_at, second.added_at);
         assert_eq!(b.bookmarks().unwrap(), vec![renamed, moved]);
         b.ledger_check().unwrap();
     }
@@ -1469,6 +1450,7 @@ mod tests {
             panic!("expected Updated");
         };
         assert_eq!(edited.id, a.id);
+        assert_eq!(edited.added_at, a.added_at);
         assert_eq!(edited.url.as_str(), "https://a2.test/");
         assert_eq!(b.bookmarks().unwrap(), vec![edited, second]);
         b.ledger_check().unwrap();
@@ -1804,7 +1786,12 @@ mod tests {
         let site_start = add(&mut b, "Documentation", "https://www.rust-lang.org/learn");
         let title_start = add(&mut b, "Rust Book", "https://doc.example.org/book");
         let exact = add(&mut b, "Rust", "https://elsewhere.example/");
-        let all = b.bookmarks().unwrap();
+        let mut all = b.bookmarks().unwrap();
+        for bookmark in &mut all {
+            bookmark.added_at = Some(100);
+        }
+        all[1].added_at = Some(200);
+        all[1].folder = Some("Reference".into());
 
         let single = match_bookmarks(&all, "rust", 8);
         let ids: Vec<_> = single.rows.iter().map(|bm| bm.id).collect();
@@ -1814,8 +1801,8 @@ mod tests {
                 exact.id,
                 site_start.id,
                 title_start.id,
-                mention_first.id,
                 mention_second.id,
+                mention_first.id,
             ]
         );
         assert!(single.opens_first_in_new_tree);
@@ -1835,6 +1822,10 @@ mod tests {
         let mention_only = match_bookmarks(&all, "links", 8);
         assert_eq!(mention_only.rows[0].id, mention_second.id);
         assert!(!mention_only.opens_first_in_new_tree);
+
+        let folder = match_bookmarks(&all, "reference", 8);
+        assert_eq!(folder.rows, [&all[1]]);
+        assert!(!folder.opens_first_in_new_tree);
 
         assert_eq!(
             match_bookmarks(&all, "   ", 8),

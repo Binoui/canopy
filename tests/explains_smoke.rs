@@ -16,6 +16,9 @@ fn main() -> Result<()> {
     ui.window.show_all();
     ready(&ui)?;
     wait("first-run help", || visible(&ui, "#trees-help"))?;
+    assert!(!visible(&ui, "#trees-help-body"));
+    click_chrome(&ui, "#trees-help-title")?;
+    wait("help expanded", || visible(&ui, "#trees-help-body"))?;
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
         ui.dispatch(ChromeIntent::SetTheme(mode));
         pump(200);
@@ -33,7 +36,7 @@ fn main() -> Result<()> {
         );
         assert_eq!(chrome(&ui, "(() => { const r=$('trees-help').getBoundingClientRect(); return r.bottom < $('start-content').getBoundingClientRect().top; })()")?, true);
     }
-    assert_eq!(chrome(&ui, "(() => { const r=$('trees-help').getBoundingClientRect(), s=$('start-search').getBoundingClientRect(); return r.x === s.x && r.width === s.width; })()")?, true);
+    assert_eq!(chrome(&ui, "(() => { const r=$('trees-help').getBoundingClientRect(), s=$('start-bar').getBoundingClientRect(); return r.x === s.x && r.width === s.width; })()")?, true);
     assert!(text(&ui, ".help-legend").contains("waiting, loaded"));
     assert!(text(&ui, ".help-legend").contains("waiting, not loaded"));
     click_chrome(&ui, "#trees-help-dismiss")?;
@@ -51,8 +54,8 @@ fn main() -> Result<()> {
     wait("Settings reopens help", || visible(&ui, "#trees-help"))?;
     click_chrome(&ui, "#trees-help-dismiss")?;
     key("F1")?;
-    wait("F1 reopens help", || visible(&ui, "#trees-help"))?;
-    println!("PASS fresh data shows help above pins and plain and waiting branch counts in both themes; dismissal survives restart; Settings and F1 reopen it.");
+    wait("F1 expands help", || visible(&ui, "#trees-help-body"))?;
+    println!("PASS fresh data offers expandable tree help and waiting marks in both themes; dismissal survives restart; Settings and F1 reopen it.");
     ui.window.close();
     Ok(())
 }

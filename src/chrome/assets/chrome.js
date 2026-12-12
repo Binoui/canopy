@@ -12,6 +12,7 @@ const ICONS = {
   muted: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" stroke-width="1.6"/><path d="M15.5 9.5l5 5M20.5 9.5l-5 5" stroke-width="2"/>',
   pinned: '<path d="M9 3h6l-1 7 4 4v2H6v-2l4-4zM12 16v6" stroke-width="1.6"/>',
   plus: '<path d="M12 5v14M5 12h14" stroke-width="1.9"/>',
+  sort: '<path d="M4 5h10M4 10h7M4 15h4M17 7v13m-4-4 4 4 4-4" stroke-width="1.8"/>',
   search: '<circle cx="11" cy="11" r="6.5" stroke-width="1.9"/><path d="M20 20l-4.2-4.2" stroke-width="1.9"/>',
   spark: '<path d="M11 2.5l1.9 5.6 5.6 1.9-5.6 1.9L11 17.5l-1.9-5.6L3.5 10l5.6-1.9z" fill="currentColor" stroke="none"/><path d="M18.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9z" fill="currentColor" stroke="none" opacity=".7"/>',
   column: '<rect x="3" y="4" width="18" height="16" rx="2" stroke-width="1.8"/><path d="M10 4v16" stroke-width="1.8"/>',
@@ -78,6 +79,7 @@ const S = {
   mailTab: 'all',
   mailIconRevision: 0,
   openMailSenders: new Set(),
+  startContext: null,
   palette: null,
   reader: null,
   find: null,
@@ -86,7 +88,7 @@ const S = {
   forestWants: 'canopy',
   layout: null,
   bookmarkChoice: { kind: 'all' },
-  bookmarksExpanded: false,
+  bookmarkManual: false,
   bookmarkFoldersExpanded: false,
   navSeq: 0,
   leaveStartSeq: 0,
@@ -148,14 +150,14 @@ function monogramColor(name) {
 
 /// A page icon from Rust's cache, over the host's monogram, which shows until (or unless)
 /// the icon loads.
-function fav(url, opened, size) {
+function fav(url, opened, size, lazy = false) {
   const host = hostOf(url);
   const color = monogramColor(host);
   const letter = esc((host[0] || '?').toUpperCase());
   const src = `icon?u=${encodeURIComponent(url)}&o=${opened ? 1 : 0}&r=${S.revisions.get(iconSite(url)) ?? 0}`;
   return `<span class="fav" style="width:${size}px;height:${size}px;background:var(--monogram-color, ${color});border-radius:${Math.min(3, size / 4)}px">`
     + `<b aria-hidden="true" style="font-size:${Math.round(size * 0.62)}px">${letter}</b>`
-    + `<img src="${src}" alt="" onload="this.style.visibility='';this.parentNode.style.background='none';this.previousSibling.style.visibility='hidden'" onerror="this.style.visibility='hidden'"></span>`;
+    + `<img${lazy ? ' loading="lazy"' : ''} src="${src}" alt="" onload="this.style.visibility='';this.parentNode.style.background='none';this.previousSibling.style.visibility='hidden'" onerror="this.style.visibility='hidden'"></span>`;
 }
 const waitState = (v) => v.dot === 'queued' ? (v.loaded ? 'loaded' : 'unloaded') : null;
 const visitFav = (v, size) => fav(v.url, waitState(v) !== 'unloaded', size);
@@ -193,12 +195,12 @@ function syncLayer() {
   const preview = tabPreview.reconcile();
   const escape = S.formReturn ? 'formReturn' : S.keyboard?.editor ? 'shortcuts'
     : S.passwords.open ? 'passwords'
-    : S.reader ? 'reader' : S.palette ? 'palette' : S.popover ? 'popover'
+    : S.reader ? 'reader' : S.popover ? 'popover' : S.palette ? 'palette'
     : S.overlay ? 'overlay' : S.permissionPrompt ? 'permissionPrompt'
     : preview ? 'tabPreview' : S.surface !== 'reading' && current() ? 'start' : null;
   const toast = $('toast');
   if (!toast.hidden && toast.dataset.waiting && laterVisible(toast.dataset.waiting)) toast.hidden = true;
-  const sidebarInteractive = !S.keyboard?.editor && !S.passwords.open && !S.formReturn && !S.palette && !S.reader && !S.overlay && !S.switcher;
+  const sidebarInteractive = !S.keyboard?.editor && !S.passwords.open && !S.formReturn && !S.reader && !S.overlay && !S.switcher;
   const pageInteractive = sidebarInteractive && S.surface === 'reading' && !veiled();
   sessionUi.setInteractive(sidebarInteractive, !!S.popover?.anchor.closest('#session-sidebar'));
   let input = { kind: 'window' };
@@ -296,14 +298,20 @@ function goBack(shown = S.strip?.steps?.current) {
   if (S.strip?.steps?.previous) intent('back', { shown });
 }
 
+function startLabel() {
+  return S.startContext ? 'Search' : 'New tree';
+}
+
 function renderTabs() {
   const start = S.surface === 'start';
   $('new-tree-tab').hidden = !start;
+  for (const id of ['nav-back', 'nav-forward', 'search-pill']) $(id).hidden = start;
   $('new-tree-tab').setAttribute('aria-selected', String(start));
   // A new tree that is still loading shows its site on the tab it will replace.
   const opening = S.frame?.newTree?.title;
-  $('new-tree-tab').querySelector('.tab-title').textContent = opening ?? 'New tree';
-  $('new-tree-tab').setAttribute('aria-label', opening ? `${opening}, loading` : 'New tree');
+  $('new-tree-tab').querySelector('.tab-title').textContent = opening ?? startLabel();
+  $('new-tree-tab').setAttribute('aria-label', opening ? `${opening}, loading` : startLabel());
+  $('new-tree-close').setAttribute('aria-label', `Close ${startLabel().toLowerCase()}`);
   $('new-tree-close').hidden = !current();
   const row = $('tab-row');
   motion.change(row, () => {
@@ -454,7 +462,7 @@ const column = CanopyColumn.mount($('tree-column'), {
 const sessionUi = CanopySession.mount($('session-sidebar'), $('session-top-row'), {
   esc, icon, fav, playingMark, patchChildren,
   trees: () => S.frame?.tabs ?? [],
-  treeMark,
+  treeMark, startLabel,
   brandHtml,
   goBack,
   intent(kind, extra) {
@@ -842,6 +850,14 @@ function positionPopover(anchor, below) {
   popover.style.left = `${clamp(a.left, 8, window.innerWidth - width - 8)}px`;
   const windowHeight = S.windowHeight ?? window.innerHeight;
   const belowRoom = windowHeight - b.bottom - 14;
+  if (S.popover?.kind === 'bookmark-editor') {
+    // Keep Save in reach when the card sits halfway down a short window.
+    popover.style.maxHeight = `${windowHeight - 16}px`;
+    const height = popover.offsetHeight;
+    const top = height > belowRoom && height <= a.top - 14 ? a.top - height - 6 : b.bottom + 6;
+    popover.style.top = `${clamp(top, 8, windowHeight - height - 8)}px`;
+    return;
+  }
   const above = belowRoom < 200 && a.top > belowRoom;
   popover.style.maxHeight = `${Math.max(40, above ? a.top - 20 : belowRoom - 14)}px`;
   popover.style.top = `${above ? Math.max(8, a.top - popover.offsetHeight - 6) : b.bottom + 6}px`;
@@ -1212,7 +1228,7 @@ function renderPopover() {
       + '<div class="menu-separator"></div>'
       + '<button class="menu-row" role="menuitem" data-remove-bookmark><span class="grow">Remove bookmark</span></button>';
     popover.querySelector('[data-bm-menu="open"]').onclick = () => {
-      closePopover(false); uncoverForPage(); intent('open-bookmark', { id: bm.id });
+      openStartItem('open-bookmark', { id: bm.id });
     };
     popover.querySelector('[data-bm-menu="edit"]').onclick = () => {
       const anchor = S.popover.anchor;
@@ -1291,7 +1307,7 @@ function renderPopover() {
   } else if (kind === 'bookmark-editor') {
     S.popover.form = true;
     popover.setAttribute('aria-label', data.mode === 'add' ? 'Add bookmark' : 'Edit bookmark');
-    const folders = S.frame?.bookmark?.folders ?? [];
+    const folders = S.frame?.start?.bookmarks?.folders ?? S.frame?.bookmark?.folders ?? [];
     const currentFolder = data.folder.trim();
     const picks = [{ name: '', label: 'None' }, ...folders.map((f) => ({ name: f.name, label: f.name }))];
     popover.innerHTML = `<form class="bm-editor" id="bm-editor-form" novalidate>`
@@ -2769,33 +2785,81 @@ function wireCaptureRow() {
 
 let paletteSeq = 0, paletteTimer = 0;
 
-function openPalette({ scope, text, typed = false, fromChrome = true }) {
-  intent('cancel');
-  if (S.surface === 'start') scope = null;
-  closePopover(false);
-  rememberFocus('palette', fromChrome ? document.activeElement : document.body);
-  post({ t: 'paletteScope', id: scope });
-  S.palette = { scope, rows: [], selected: 0, seq: 0 };
-  setLayer('palette');
+function setStartContext(context) {
+  S.startContext = context;
+  post({ t: 'paletteScope', id: context?.scope ?? null });
   renderPaletteContext();
-  $('palette-icon').innerHTML = icon('search');
-  $('palette').hidden = false;
-  const input = $('palette-input');
-  input.value = text;
-  input.focus();
-  if (typed) input.setSelectionRange(text.length, text.length);
-  else input.select();
-  queryPalette();
+}
+
+function showStart(context = null) {
+  const toast = $('toast');
+  const keepUndo = !toast.hidden && !toast.classList.contains('leaving')
+    && ['settled', 'deleted', 'bookmark-removed', 'login-removed'].some((k) => toast.classList.contains(k));
+  if (!keepUndo) {
+    clearTimeout(timers.toast);
+    toast.hidden = true;
+  }
+  intent('cancel');
+  closeReader(false);
+  closePopover(false);
+  closePalette(false);
+  setOverlay(null);
+  setStartContext(context);
+  if (S.surface === 'start') {
+    renderTabs();
+    renderPlaceholder();
+    sessionUi.present(S.frame?.session, S.layout);
+    resetBookmarks();
+    renderStart();
+    focusStart();
+    post({ t: 'suggestions' });
+  } else setSurface('start');
   syncLayer();
 }
 
+function openPalette({ scope = null, text = '', typed = false, fromChrome = true }) {
+  // Refocusing the field keeps the destination selected on the start page.
+  if (S.surface !== 'start') {
+    rememberFocus('palette', fromChrome ? document.activeElement : document.body);
+    showStart(scope ? { scope } : null);
+  } else {
+    closeReader(false);
+    closePopover(false);
+    setOverlay(null);
+    focusStart();
+  }
+  const input = $('start-search');
+  if (text) input.value = text;
+  if (typed) input.setSelectionRange(text.length, text.length);
+  else input.select();
+  if (text) beginSearch();
+  else if (!S.palette && S.frame?.newTree) {
+    // Dismiss the focused search before stopping the pending page.
+    S.palette = { rows: [], selected: 0 };
+    syncLayer();
+  }
+}
+
+function beginSearch() {
+  const input = $('start-search');
+  clearTimeout(paletteTimer);
+  S.palette = { rows: [], selected: 0 };
+  $('start').scrollTop = 0;
+  $('start-clear').hidden = false;
+  $('start-google').hidden = !input.value.trim();
+  input.setAttribute('aria-expanded', 'true');
+  setLayer('palette');
+  queryPalette();
+}
+
 function renderPaletteContext() {
-  if (!S.palette) return;
-  const v = S.palette.scope && visit(S.palette.scope);
+  const anchor = $('palette-context');
+  anchor.hidden = !S.startContext;
+  if (!S.startContext) return;
+  const v = S.startContext.scope && visit(S.startContext.scope);
   const content = v
     ? `From ${visitFav(v, 12)}<span></span>`
-    : '<span class="tag">New tree</span>';
-  const anchor = $('palette-context');
+    : '<span>From selected page</span>';
   if (anchor.__content !== content) {
     anchor.innerHTML = content;
     anchor.__content = content;
@@ -2809,77 +2873,127 @@ function closePalette(restoreFocus = true) {
   if (!S.palette) return;
   clearTimeout(paletteTimer);
   S.palette = null;
-  post({ t: 'paletteScope', id: null });
-  $('palette').hidden = true;
-  $('palette-results').innerHTML = '';
-  $('palette-input').removeAttribute('aria-activedescendant');
+  $('start-results').replaceChildren();
+  const input = $('start-search');
+  input.removeAttribute('aria-activedescendant');
+  input.value = '';
+  input.setAttribute('aria-expanded', 'false');
+  $('start-matches').hidden = true;
+  $('start-clear').hidden = true;
+  $('start-google').hidden = true;
+  $('start-status').textContent = '';
+  $('start').scrollTop = 0;
   setLayer(restingLayer());
-  if (restoreFocus) returnFocus('palette');
-  syncLayer();
+  if (restoreFocus) focusStart();
 }
 
 function queryPalette() {
   if (!S.palette) return;
   paletteSeq += 1;
   S.palette.seq = paletteSeq;
-  S.palette.asked = $('palette-input').value;
+  S.palette.asked = $('start-search').value;
   post({ t: 'palette', q: S.palette.asked, seq: paletteSeq });
 }
 
 function renderPalette() {
-  const { rows, selected } = S.palette;
+  const { rows, selected, shown } = S.palette;
+  const results = $('start-results');
   let group = null;
-  $('palette-results').innerHTML = rows.map((row, i) => {
-    const heading = row.group !== group ? `<div class="palette-group">${esc(row.group)}</div>` : '';
+  results.innerHTML = rows.map((row, i) => {
+    const web = row.kind === 'go' || row.kind === 'search';
+    const heading = row.group !== group && !web ? `<div class="palette-group">${esc(row.group)}</div>` : '';
     group = row.group;
-    const glyph = typeof row.icon === 'string' ? icon(row.icon) : fav(row.icon.url, row.icon.opened, 16);
+    const glyph = typeof row.icon === 'string' ? icon(row.icon) : fav(row.icon.url, row.icon.opened, 16, true);
     return heading + `<button class="palette-item" role="option" id="palette-option-${i}" aria-selected="${i === selected}" tabindex="-1" data-row="${i}" data-kind="${row.kind}">${glyph}`
       + `<span class="palette-title">${esc(row.title)}</span>`
-      + (row.detail ? `<span class="palette-detail">${esc(row.detail)}</span>` : '') + '</button>';
+      + (row.detail ? `<span class="palette-detail">${esc(row.detail)}</span>` : '')
+      + '<kbd aria-hidden="true">Enter ↵</kbd></button>';
   }).join('');
-  const active = $('palette-results').querySelector('[aria-selected="true"]');
-  if (active) $('palette-input').setAttribute('aria-activedescendant', active.id);
-  else $('palette-input').removeAttribute('aria-activedescendant');
+  if (!rows.length && !shown) return closePalette();
+  $('start-matches').hidden = false;
+  $('start').scrollTop = 0;
+  const webOnly = rows.length === 1 && rows[0].kind === 'search';
+  $('start-status').textContent = webOnly ? 'No matches in Canopy' : '';
+  selectPaletteRow(selected);
+}
+
+function selectPaletteRow(index) {
+  const input = $('start-search');
+  const results = $('start-results');
+  results.querySelector('[aria-selected="true"]')?.setAttribute('aria-selected', 'false');
+  S.palette.selected = index;
+  const active = $(`palette-option-${index}`);
+  active?.setAttribute('aria-selected', 'true');
+  if (active) input.setAttribute('aria-activedescendant', active.id);
+  else input.removeAttribute('aria-activedescendant');
   active?.scrollIntoView({ block: 'nearest' });
 }
 
 function runPalette(index, newTree) {
   const palette = S.palette;
   if (!palette) return;
-  const query = $('palette-input').value;
-  // Rows still listed for earlier words say nothing about these: Rust runs their own default.
+  const query = $('start-search').value;
+  // Before the latest results arrive, Rust chooses the default for the current text.
   const row = palette.shown === query ? palette.rows[index] : null;
-  const reading = row?.kind !== 'saved';
-  closePalette(reading);
-  if (reading) uncoverForPage();
-  post({ t: 'run', q: query, item: row ? row.item : null, newTree, scope: palette.scope });
+  if (!row && (palette.shown === query || !query.trim())) return;
+  const context = S.startContext;
+  if (row?.kind !== 'saved') uncoverForPage();
+  else if (context) uncover();
+  else closePalette();
+  post({ t: 'run', q: query, seq: palette.seq, item: row?.item, newTree, ...context });
 }
 
-$('palette-input').addEventListener('input', () => {
+function searchInput(event) {
+  const input = event.target;
+  if (!input.value) return closePalette();
+  if (!S.palette?.seq) return beginSearch();
+  $('start-google').hidden = !input.value.trim();
   clearTimeout(paletteTimer);
   paletteTimer = setTimeout(queryPalette, 40);
-});
-$('palette-input').addEventListener('keydown', (event) => {
+}
+
+function openStartItem(kind, data) {
+  const context = S.startContext;
+  uncoverForPage();
+  intent(kind, { ...data, ...context });
+}
+
+function searchGoogle() {
+  const q = $('start-search').value.trim();
+  if (q) openStartItem('search-google', { q });
+}
+
+function searchKey(event) {
+  if (event.isComposing) return;
   const palette = S.palette;
+  if (!palette?.seq && event.key === 'ArrowDown') {
+    event.preventDefault();
+    beginSearch();
+    return;
+  }
   if (!palette) return;
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     const delta = event.key === 'ArrowDown' ? 1 : -1;
-    palette.selected = clamp(palette.selected + delta, 0, Math.max(palette.rows.length - 1, 0));
-    renderPalette();
+    selectPaletteRow(clamp(palette.selected + delta, 0, Math.max(palette.rows.length - 1, 0)));
+  } else if (event.key === 'Enter' && event.shiftKey) {
+    searchGoogle();
   } else if (event.key === 'Enter') {
     runPalette(palette.selected, event.altKey);
   } else if (event.key === 'Escape') {
-    closePalette();
+    window.canopy.escape('palette');
   } else {
     return;
   }
   event.preventDefault();
-});
-$('palette-results').addEventListener('click', (event) => {
+}
+$('start-search').addEventListener('input', searchInput);
+$('start-search').addEventListener('keydown', searchKey);
+$('start-results').addEventListener('click', (event) => {
   const row = event.target.closest('[data-row]');
   if (row) runPalette(Number(row.dataset.row), event.altKey);
 });
-$('palette').querySelector('.scrim').addEventListener('mousedown', () => closePalette());
+$('start-google').onclick = searchGoogle;
+$('start-clear').onclick = () => closePalette();
 
 // ---------- surfaces ----------
 
@@ -2946,7 +3060,15 @@ function setSurface(surface) {
   S.surface = surface;
   S.startForNewTree = false;
   post({ t: 'surface', start: surface === 'start' });
-  if (surface === 'start') { if (S.frame) S.frame.start = null; S.startPaint = null; $('start-content').replaceChildren(); if (S.overlay !== 'forest') focusStart(); }
+  if (surface === 'start') {
+    if (S.frame) S.frame.start = null;
+    S.startPaint = null;
+    resetBookmarks();
+    $('start-content').replaceChildren();
+  } else {
+    closePalette(false);
+    if (S.startContext) setStartContext(null);
+  }
   motion.frame({ tree: null }, () => {
     renderTabs();
     renderBookmarkButton();
@@ -2954,6 +3076,7 @@ function setSurface(surface) {
     sessionUi.present(S.frame?.session, S.layout);
     renderTopControls();
     $('start').hidden = surface !== 'start';
+    if (surface === 'start' && S.overlay !== 'forest') focusStart();
     renderVeil();
     setLayer(restingLayer());
     syncLayer();
@@ -3032,6 +3155,7 @@ function uncoverForPage(seq = null) {
     post({ t: 'nav-seq', seq });
   }
   S.leaveStartSeq = seq;
+  if (S.startContext) setStartContext(null);
   tabPreview.close();
   closePasswords(false);
   closeReader(false);
@@ -3039,6 +3163,12 @@ function uncoverForPage(seq = null) {
   closePopover(false);
   strip.dismissPreview();
   setOverlay(null);
+}
+
+function resetBookmarks() {
+  S.bookmarkChoice = { kind: 'all' };
+  S.bookmarkManual = false;
+  S.bookmarkFoldersExpanded = false;
 }
 
 function focusStart() {
@@ -3050,6 +3180,7 @@ function focusStart() {
 function renderPlaceholder() {
   const start = S.surface === 'start';
   $('strip-placeholder').hidden = !start;
+  $('strip-placeholder').querySelector('span').textContent = startLabel();
   $('strip-track').hidden = start;
 }
 
@@ -3079,15 +3210,16 @@ function treeCard(t, attrs) {
 }
 
 function shelfBand(start) {
-  return '<section>' + bandHead(start.shelfTitle, start.shelfHint)
-    + (start.shelf.length ? '<div class="shelf-row">' + start.shelf.map((t) =>
-      treeCard(t, 'data-start="tree"')).join('') + '</div>'
-      : `<div class="hint-line">${esc(start.shelfHint)}</div>`) + '</section>';
+  if (!start.shelf.length) return '';
+  return '<section>' + bandHead('Saved for later', '', 'forest')
+    + '<div class="shelf-row">' + start.shelf.map((t) =>
+      treeCard(t, 'data-start="tree"')).join('') + '</div></section>';
 }
 
 function suggestedBand(start) {
-  if (!start.suggested.length) return '';
-  return '<section>' + bandHead('Suggested', 'From your history', 'spark') + '<div class="sg-row">' + start.suggested.map((s) => {
+  const suggested = start.suggested;
+  if (!suggested.length) return '';
+  return '<section>' + bandHead('Suggested', 'From your history', 'spark') + '<div class="sg-row">' + suggested.map((s) => {
     const g = s.glyph;
     const glyph = s.kind === 'tree' ? miniHtml(g.mini) : s.kind === 'path' ? fav(g.first, true, 14) + '<i>→</i>' + fav(g.second, true, 14) : fav(g.url, true, 16);
     return `<div class="sg" style="grid-column:${s.slot + 1}"><button class="sg-main" data-start="suggestion" data-id="${esc(s.key)}" title="${esc(s.tip)}"><span class="sg-glyph ${s.kind}">${glyph}</span><span class="sg-text"><span class="sg-title">${esc(s.title)}</span><span class="sg-why">${esc(s.why)}</span></span></button><span class="sg-actions"><button class="sg-act" data-start="keep" data-id="${esc(s.key)}" title="Keep" aria-label="Keep">${icon('bookmark')}</button><button class="sg-act" data-start="decline" data-id="${esc(s.key)}" title="Stop suggesting this" aria-label="Stop suggesting this">${icon('close')}</button></span></div>`;
@@ -3192,18 +3324,21 @@ function bookmarkFilter(b) {
 function bookmarksBand(start) {
   const b = start.bookmarks;
   const filter = bookmarkFilter(b);
-  const count = b.total > 0 ? `<span class="bm-count">${b.total}</span>` : '';
+  const manual = S.bookmarkManual;
+  const count = b.total > 0 && !b.folders.length ? `<span class="bm-count">${b.total}</span>` : '';
+  const sort = b.total > 1
+    ? `<button class="bm-sort" data-start="sort-bookmarks" title="${manual ? 'Show newest bookmarks first' : 'Use your drag-and-drop order'}">${icon('sort')}${manual ? 'Custom order' : 'Newest first'}</button>`
+    : '';
   const activeFolder = filter.kind === 'folder' ? b.folders.find((f) => f.name === filter.name) : null;
   const folderControls = activeFolder
     ? `<button class="bm-folder-btn" data-start="rename-folder" data-id="${esc(activeFolder.name)}" title="Rename folder" aria-label="Rename folder ${esc(activeFolder.name)}">${icon('pencil')}<span>Rename</span></button>`
       + `<button class="bm-folder-btn bm-folder-delete" data-start="delete-folder" data-id="${esc(activeFolder.name)}" title="Delete folder" aria-label="Delete folder ${esc(activeFolder.name)} and its ${bookmarkCountLabel(activeFolder.count)}">${icon('close')}<span>Delete folder</span></button>`
     : '';
-  const head = `<div class="band-head"><span>Bookmarks</span>${count}<span class="grow"></span>${folderControls}`
-    + (b.empty ? '' : '<button class="bm-add-btn" data-start="add-bookmark">+ Add</button>') + '</div>';
+  const head = `<div class="band-head">${icon('bookmark')}<span>Bookmarks</span>${count}<span class="grow"></span>${folderControls}${sort}`
+    + `<button class="bm-add-btn" data-start="add-bookmark" aria-label="Add bookmark">${icon('plus')} Add</button></div>`;
   if (b.empty) {
     return '<section class="bm-band">' + head
-      + `<div class="bm-empty"><div class="hint-line bookmark-hint">${esc(S.keyboard?.bookmarkHint)}</div>`
-      + '<button class="bm-empty-add" data-start="add-bookmark">+ Add bookmark</button></div></section>';
+      + `<div class="bookmark-hint">${esc(S.keyboard?.bookmarkHint)}</div></section>`;
   }
   let tabsHtml = '';
   if (b.folders.length > 0) {
@@ -3229,19 +3364,18 @@ function bookmarksBand(start) {
         : '')
       + '</div>';
   }
-  const filtered = filter.kind === 'all' ? b.items
+  const filtered = filter.kind === 'all' ? [...b.items]
     : filter.kind === 'unfiled' ? b.items.filter((r) => r.folder === null)
     : b.items.filter((r) => r.folder === filter.name);
   if (filter.kind === 'unfiled' && filtered.length === 0) {
     return `<section class="bm-band">${head}${tabsHtml}<div class="bm-folder-empty"><div class="hint-line">No unfiled bookmarks yet. Drag a bookmark here or click + Add.</div></div></section>`;
   }
-  const limit = 12;
-  const visible = (!S.bookmarksExpanded && filtered.length > limit) ? filtered.slice(0, limit) : filtered;
-  const cards = visible.map((r) => {
+  if (manual) filtered.sort((a, b) => a.order - b.order);
+  const cards = filtered.map((r) => {
     const meta = filter.kind === 'all' && r.folder ? `${r.host} · ${r.folder}` : r.host;
     return `<div class="bm-card" data-bm-id="${r.id}">`
       + `<button class="bm-main" draggable="true" data-start="bookmark" data-id="${r.id}" title="${esc(r.label + '\n' + r.url)}">`
-      + `<span class="bm-fav">${fav(r.url, true, 16)}</span>`
+      + `<span class="bm-fav">${fav(r.url, true, 20, true)}</span>`
       + `<span class="bm-text"><span class="bm-title">${esc(r.label)}</span><span class="bm-meta">${esc(meta)}</span></span>`
       + '</button>'
       + '<span class="bm-actions">'
@@ -3249,15 +3383,12 @@ function bookmarksBand(start) {
       + `<button class="bm-act" data-start="remove-bookmark" data-id="${r.id}" title="Remove bookmark" aria-label="Remove ${esc(r.label)}">${icon('close')}</button>`
       + '</span></div>';
   }).join('');
-  const expand = filtered.length > limit
-    ? `<button class="bm-expand" data-start="toggle-bookmarks-expand">${S.bookmarksExpanded ? 'Show fewer' : `Show all ${filtered.length} bookmarks`}</button>`
-    : '';
-  return `<section class="bm-band">${head}${tabsHtml}<div class="bm-grid">${cards}</div>${expand}</section>`;
+  return `<section class="bm-band">${head}${tabsHtml}<div class="bm-grid" data-order="${manual ? 'manual' : 'recent'}">${cards}</div></section>`;
 }
 
 const BANDS = [bookmarksBand, shelfBand, suggestedBand];
 const START = {
-  bookmark: { open: (id) => { closePopover(false); uncoverForPage(); intent('open-bookmark', { id: Number(id) }); }, menu: 'bookmark' },
+  bookmark: { open: (id) => { openStartItem('open-bookmark', { id: Number(id) }); }, menu: 'bookmark' },
   'add-bookmark': { open: (_, el) => {
     const filter = S.frame?.start?.bookmarks ? bookmarkFilter(S.frame.start.bookmarks) : { kind: 'all' };
     const defaultFolder = filter.kind === 'folder' ? filter.name : '';
@@ -3278,8 +3409,8 @@ const START = {
     scheduleBookmarkFocusAfterRemove(Number(id));
     intent('bookmark', { action: 'remove', id: Number(id) });
   } },
-  'toggle-bookmarks-expand': { open: () => {
-    S.bookmarksExpanded = !S.bookmarksExpanded;
+  'sort-bookmarks': { open: () => {
+    S.bookmarkManual = !S.bookmarkManual;
     S.startPaint = null;
     renderStart();
   } },
@@ -3289,7 +3420,7 @@ const START = {
     renderStart();
   } },
   tree: { open: (id) => openTree(id), menu: 'tree' },
-  suggestion: { open: (key) => { uncoverForPage(); intent('open-suggestion', { key }); } },
+  suggestion: { open: (key) => { openStartItem('open-suggestion', { key }); } },
   keep: { open: (key) => intent('keep-suggestion', { key }) },
   decline: { open: (key) => intent('decline-suggestion', { key }) },
 };
@@ -3327,9 +3458,14 @@ function renderHelp() {
   if (box.__paintKey === paintKey && box.__paint === help) return;
   box.__paintKey = paintKey;
   box.__paint = help;
-  box.innerHTML = `<div class="help-head"><h2 id="trees-help-title">${esc(help.title)}</h2><button id="trees-help-dismiss" class="action">Got it</button></div>`
-    + '<ol>' + help.lines.map((line) => `<li><span class="help-drawing" aria-hidden="true">${helpDrawing(line.mark)}</span><span>${esc(line.text)}</span></li>`).join('') + '</ol>'
-    + '<div class="help-legend" aria-label="Page marks">' + help.legend.map((group) => `<span class="help-legend-group">${group.map((item) => `<span class="help-legend-mark"><i aria-hidden="true">${helpDrawing(item.mark)}</i>${esc(item.text)}</span>`).join('')}</span>`).join('') + '</div>';
+  const expanded = $('trees-help-title')?.getAttribute('aria-expanded') === 'true';
+  box.innerHTML = `<div class="help-head"><button id="trees-help-title" aria-expanded="${expanded}" aria-controls="trees-help-body">${icon('chevron')}${esc(help.title)}</button><button id="trees-help-dismiss" aria-label="Dismiss tree help" title="Dismiss tree help">${icon('close')}</button></div>`
+    + '<div id="trees-help-body"><ol>' + help.lines.map((line) => `<li><span class="help-drawing" aria-hidden="true">${helpDrawing(line.mark)}</span><span>${esc(line.text)}</span></li>`).join('') + '</ol>'
+    + '<div class="help-legend" aria-label="Page marks">' + help.legend.map((group) => `<span class="help-legend-group">${group.map((item) => `<span class="help-legend-mark"><i aria-hidden="true">${helpDrawing(item.mark)}</i>${esc(item.text)}</span>`).join('')}</span>`).join('') + '</div></div>';
+  $('trees-help-title').onclick = (event) => {
+    const button = event.currentTarget;
+    button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true'));
+  };
   $('trees-help-dismiss').onclick = () => { intent('trees-help', { show: false }); focusStart(); };
 }
 
@@ -3339,7 +3475,7 @@ function renderStart() {
   const paint = JSON.stringify({
     start: S.frame.start,
     effectiveFilter: bookmarkFilter(S.frame.start.bookmarks),
-    expanded: S.bookmarksExpanded,
+    manual: S.bookmarkManual,
     foldersExpanded: S.bookmarkFoldersExpanded,
   });
   if (S.startPaint === paint) return;
@@ -3948,6 +4084,11 @@ window.canopy = {
   start(value, initial = false) {
     if (!S.frame || S.surface !== 'start') return;
     S.frame.start = value.start;
+    const source = S.startContext?.scope;
+    if (source && value.visits?.[source]) {
+      S.frame.visits[source] = value.visits[source];
+      renderPaletteContext();
+    }
     renderStart();
     if (initial) requestAnimationFrame(() => requestAnimationFrame(() => { if (S.surface === 'start') post({ t: 'suggestions' }); }));
   },
@@ -3978,6 +4119,9 @@ window.canopy = {
   },
   present(frame) {
     const wasVeiled = !$('veil').hidden;
+    // A background load can commit while the user is editing. Explicit navigation
+    // clears the search and its source in uncoverForPage before its frame arrives.
+    const keepSearch = S.startContext?.scope ? !!frame.visits[S.startContext.scope] : !!S.palette?.asked;
     const nextSurface = (() => {
       let surface = S.surface;
       const prev = current();
@@ -3985,7 +4129,7 @@ window.canopy = {
       const prevNewTree = S.frame?.newTree?.url ?? null;
       if (frame.current !== prev) {
         const sameTree = prevTree && prevTree === frame.tabs.find((tab) => tab.active)?.id;
-        if (surface !== 'reading' && !(surface === 'start' && sameTree)) surface = 'reading';
+        if (surface !== 'reading' && !(surface === 'start' && (sameTree || keepSearch))) surface = 'reading';
       }
       if (S.leaveStartSeq && (frame.navSeq ?? 0) >= S.leaveStartSeq && !frame.newTree && surface === 'start') {
         surface = 'reading';
@@ -3993,7 +4137,7 @@ window.canopy = {
       if (frame.newTree && frame.newTree.url !== prevNewTree && surface !== 'start') {
         surface = 'start';
       }
-      if (!frame.newTree && S.startForNewTree && surface === 'start' && frame.current) {
+      if (!frame.newTree && S.startForNewTree && !keepSearch && surface === 'start' && frame.current) {
         surface = 'reading';
       }
       if (!frame.tabs.length && surface === 'reading') surface = 'start';
@@ -4015,7 +4159,7 @@ window.canopy = {
           strip.dismissPreview();
           const sameTree = previousTree && previousTree === frame.tabs.find((tab) => tab.active)?.id;
           if (!sameTree) tabPreview.close();
-          if (S.surface !== 'reading' && !(S.surface === 'start' && sameTree)) setSurface('reading');
+          if (S.surface !== 'reading' && !(S.surface === 'start' && (sameTree || keepSearch))) setSurface('reading');
         }
         if (S.leaveStartSeq && (frame.navSeq ?? 0) >= S.leaveStartSeq) {
           S.leaveStartSeq = 0;
@@ -4027,7 +4171,7 @@ window.canopy = {
         }
         if (!frame.newTree && S.startForNewTree) {
           S.startForNewTree = false;
-          if (S.surface === 'start' && current()) setSurface('reading');
+          if (!keepSearch && S.surface === 'start' && current()) setSurface('reading');
         }
         if (!frame.tabs.length && S.surface === 'reading') setSurface('start');
         if (S.popover?.kind === 'rename' && !TREE_MENUS[S.popover.data.source](S.popover.data.id)) closePopover();
@@ -4224,22 +4368,15 @@ window.canopy = {
     }
   },
   openErrors() { openPopover('errors', $('settings-button')); },
-  showTreesHelp() { closeReader(false); closePopover(false); strip.dismissPreview(); this.newTree(); renderHelp(); },
-  newTree() {
-    const toast = $('toast');
-    const keepUndo = !toast.hidden && !toast.classList.contains('leaving')
-      && ['settled', 'deleted', 'bookmark-removed', 'login-removed'].some((k) => toast.classList.contains(k));
-    if (!keepUndo) {
-      clearTimeout(timers.toast);
-      toast.hidden = true;
-    }
-    intent('cancel');
-    closePalette(false);
-    setOverlay(null);
-    setSurface('start');
-    focusStart();
-    syncLayer();
+  showTreesHelp() {
+    closeReader(false);
+    closePopover(false);
+    strip.dismissPreview();
+    this.newTree();
+    renderHelp();
+    $('trees-help-title')?.setAttribute('aria-expanded', 'true');
   },
+  newTree() { showStart(); },
   toggleForest(view = 'canopy', fromChrome = true) { toggleForest(view, fromChrome); },
   tabSelected() { closePopover(false); setOverlay(null); },
   errors(value) {
@@ -4311,7 +4448,6 @@ window.canopy = {
     if (S.popover.kind === 'folder-rename') {
       if (reply.ok) {
         S.bookmarkChoice = reply.folder == null ? { kind: 'unfiled' } : { kind: 'folder', name: reply.folder };
-        S.bookmarksExpanded = false;
         S.startPaint = null;
         closePopover();
         renderStart();
@@ -4393,7 +4529,10 @@ window.canopy = {
       return;
     }
     post({ t: 'focus', target: 'chrome' });
-    if (!sessionUi.focusCurrent(true)) $('search-pill')?.focus();
+    if (!sessionUi.focusCurrent(true)) {
+      if (S.surface === 'start') focusStart();
+      else $('search-pill').focus();
+    }
   },
   /// Closes the topmost chrome layer.
   formReturn(open) {
@@ -4418,7 +4557,10 @@ window.canopy = {
         else closePasswords(true);
         break;
       case 'reader': closeReader(); break;
-      case 'palette': closePalette(); break;
+      case 'palette':
+        if (S.startContext) this.escape('start');
+        else closePalette();
+        break;
       case 'popover':
         if (S.popover?.kind === 'sync' && cancelSyncStep()) break;
         if (S.popover?.kind === 'clear-data' && cancelClearDataStep()) break;
@@ -4437,7 +4579,9 @@ window.canopy = {
           intent('stop');
         }
         if (S.surface === 'start') {
+          const restore = !!S.startContext;
           setSurface('reading');
+          if (restore) returnFocus('palette');
         } else if (!veiled() && !modalOpen()) {
           post({ t: 'focus', target: 'page' });
         }
@@ -4445,7 +4589,7 @@ window.canopy = {
     }
   },
   paletteResults(seq, { rows, first }) {
-    if (!S.palette || seq !== S.palette.seq) return;
+    if (!S.palette || seq !== S.palette.seq || S.palette.asked !== $('start-search').value) return;
     S.palette.shown = S.palette.asked;
     S.palette.rows = rows;
     S.palette.selected = Math.max(rows.findIndex((row) => row.item === first), 0);
@@ -4619,15 +4763,17 @@ document.addEventListener('visibilitychange', () => {
 
 // ---------- static wiring ----------
 
-$('start-search').insertAdjacentHTML('afterbegin', icon('search'));
-$('start-search').addEventListener('click', () => openPalette({ scope: null, text: '' }));
+$('start-icon').innerHTML = icon('search');
+$('start-clear').innerHTML = icon('close');
+document.addEventListener('mousedown', (event) => {
+  if (S.palette && !event.target.closest('#start-bar, #start-matches, #palette-context')) closePalette(false);
+}, true);
 for (const container of [$('start-content'), $('popover')]) {
   container.addEventListener('click', (event) => {
     const filterTab = event.target.closest('[data-bm-filter]');
     if (filterTab) {
       const kind = filterTab.dataset.bmFilter;
       S.bookmarkChoice = kind === 'folder' ? { kind: 'folder', name: filterTab.dataset.bmFolder } : { kind };
-      S.bookmarksExpanded = false;
       S.startPaint = null;
       renderStart();
       return;
@@ -4666,7 +4812,6 @@ $('start-content').addEventListener('keydown', (event) => {
     const next = tabs[nextIdx];
     const kind = next.dataset.bmFilter;
     S.bookmarkChoice = kind === 'folder' ? { kind: 'folder', name: next.dataset.bmFolder } : { kind };
-    S.bookmarksExpanded = false;
     S.startPaint = null;
     renderStart();
     const focused = $('start-content').querySelector('[role="tab"][aria-selected="true"]');
@@ -4702,7 +4847,7 @@ $('start-content').addEventListener('keydown', (event) => {
   }
 });
 document.addEventListener('keydown', (event) => {
-  if (S.surface !== 'start' || S.palette || S.popover || S.reader || S.overlay
+  if (event.defaultPrevented || S.surface !== 'start' || S.palette || S.popover || S.reader || S.overlay
       || event.ctrlKey || event.altKey || event.metaKey || event.isComposing
       || event.target.closest('input, textarea, [contenteditable]') || [...event.key].length !== 1 || event.key === ' ') return;
   event.preventDefault();
@@ -4864,6 +5009,8 @@ function bookmarkDropAt(event) {
     drag.last = drop;
     return drop;
   }
+  // A chronological list has no manual insertion points. Folder drops still work.
+  if (event.target.closest('.bm-grid[data-order="recent"]')) return null;
   const card = event.target.closest('.bm-card[data-bm-id]');
   if (card) {
     const id = Number(card.dataset.bmId);
@@ -5255,7 +5402,7 @@ document.addEventListener('keydown', (event) => {
     event.target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     return;
   }
-  const root = S.popover ? $('popover') : S.reader ? $('reader') : S.palette ? $('palette') : S.overlay === 'forest' ? $('forest') : null;
+  const root = S.popover ? $('popover') : S.reader ? $('reader') : S.overlay === 'forest' ? $('forest') : null;
   if (!root) return;
   const rows = controlsIn(root);
   let index = rows.indexOf(document.activeElement);

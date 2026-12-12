@@ -38,7 +38,9 @@ fn start_page(ui: &Ui) -> Result<()> {
     pump(200);
     settle(ui)?;
     key("ctrl+t")?;
-    wait("start page focused", || chrome_focused(ui, "#start-search"))
+    wait("start page focused and bookmarks rendered", || {
+        chrome_focused(ui, "#start-search") && visible(ui, ".bm-band")
+    })
 }
 
 /// The kind of row Enter runs, once the palette lists the rows for `words` with a page or
@@ -93,9 +95,18 @@ fn main() -> Result<()> {
     ui.window.show_all();
     ready(&ui)?;
     wait("empty page", || visible(&ui, "#start-search"))?;
-    assert!(text(&ui, "#start-content")
-        .contains("Save for later in a tree’s menu takes a tree off the bar and keeps it here."));
-    assert!(visible(&ui, "#strip-placeholder"));
+    assert!(!text(&ui, "#start-content").contains("Saved for later"));
+    assert!(chrome_focused(&ui, "input#start-search"));
+    assert!(!visible(&ui, "#start-matches"));
+    assert!(!visible(&ui, "#search-pill"));
+    key("ctrl+k")?;
+    wait("empty search keeps bookmarks in view", || {
+        chrome_focused(&ui, "#start-search") && visible(&ui, ".bm-band")
+    })?;
+    chrome(&ui, "intent('set-chrome-mode', {mode: 'top'})")?;
+    wait("Top mode shows the new tree placeholder", || {
+        visible(&ui, ".session-top-placeholder")
+    })?;
     assert!(visible(&ui, "#new-tree-tab[aria-selected=true]"));
     assert!(!visible(&ui, "#new-tree-close"));
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
@@ -267,12 +278,12 @@ fn main() -> Result<()> {
     wait("reopened tab", || {
         visible(&ui, &format!(".tab[data-id='{root}']"))
     })?;
-    assert!(!visible(&ui, "#strip-placeholder"));
+    assert!(!visible(&ui, ".session-top-placeholder"));
     pump(200);
     settle(&ui)?;
     key("ctrl+k")?;
     wait("palette from a page", || {
-        chrome_focused(&ui, "#palette-input")
+        chrome_focused(&ui, "#start-search")
     })?;
     type_text("Recipes")?;
     assert_ne!(
@@ -282,38 +293,53 @@ fn main() -> Result<()> {
     );
     start_page(&ui)?;
     type_text("q")?;
-    wait("typed palette", || visible(&ui, "#palette"))?;
+    wait("inline search", || visible(&ui, "#start-matches"))?;
     assert_eq!(
-        chrome(&ui, "document.getElementById('palette-input').value")?,
+        chrome(&ui, "document.getElementById('start-search').value")?,
         "q"
     );
     type_text("uokka")?;
     assert_eq!(
-        chrome(&ui, "document.getElementById('palette-input').value")?,
+        chrome(&ui, "document.getElementById('start-search').value")?,
         "quokka"
     );
-    assert!(text(&ui, "#palette-context").contains("New tree"));
+    assert!(!visible(&ui, "[role=dialog][aria-label=Search]"));
+    assert!(visible(&ui, "#start-google"));
+    assert!(!visible(&ui, "#start-content"));
+    wait("no local matches", || {
+        text(&ui, "#start-status").contains("No matches")
+    })?;
     key("Escape")?;
+    wait("Escape clears the query and returns bookmarks", || {
+        chrome_focused(&ui, "#start-search")
+            && visible(&ui, "#start-content")
+            && chrome(&ui, "$('start-search').value").is_ok_and(|v| v == "")
+    })?;
     for (words, kind) in [("Recipes", "search"), ("Weekend", "bookmark")] {
         wait("start page focused again", || {
             chrome_focused(&ui, "#start-search")
         })?;
         type_text(&words[..1])?;
-        wait("typed palette", || visible(&ui, "#palette"))?;
+        wait("inline search", || visible(&ui, "#start-matches"))?;
         type_text(&words[1..])?;
         assert_eq!(enter_kind(&ui, words)?, kind);
     }
     println!("PASS in a new tree Enter searches the web for words and opens the bookmark they name; from a page it opens the first result.");
     click_chrome(&ui, "#start-search")?;
-    wait("search click palette", || visible(&ui, "#palette"))?;
-    key("Escape")?;
+    assert!(chrome_focused(&ui, "#start-search"));
+    assert!(!visible(&ui, "[role=dialog][aria-label=Search]"));
     key("ctrl+k")?;
-    wait("Ctrl K palette", || visible(&ui, "#palette"))?;
+    wait("Ctrl K uses the same search field", || {
+        chrome_focused(&ui, "#start-search") && visible(&ui, ".bm-band")
+    })?;
     key("Escape")?;
+    wait("empty search returns to reading", || {
+        visible(&ui, "#search-pill")
+    })?;
     start_page(&ui)?;
     key("ctrl+alt+x")?;
     key("ctrl+x")?;
-    assert!(!visible(&ui, "#palette"));
+    assert!(!visible(&ui, "[role=dialog][aria-label=Search]"));
     key("Tab")?;
     assert!(chrome_focused(&ui, "[data-start=add-bookmark]"));
     chrome(
@@ -328,8 +354,9 @@ fn main() -> Result<()> {
     start_page(&ui)?;
     chrome(
         &ui,
-        "(() => { document.querySelector('.tree-card')?.focus(); return true; })()",
+        "(() => { document.querySelector('.tree-card').focus(); return true; })()",
     )?;
+    assert!(chrome_focused(&ui, ".tree-card"));
     key("Return")?;
     wait("Enter activates card", || {
         chrome(&ui, "canopy.state().surface").is_ok_and(|s| s == "reading")
@@ -440,15 +467,63 @@ fn main() -> Result<()> {
         pump(150);
     }
     wait("placeholder with trees on the shelf", || {
-        visible(&ui, "#strip-placeholder")
+        visible(&ui, ".session-top-placeholder")
     })?;
     chrome(&ui, "document.getElementById('start').scrollTop=0")?;
     pump(100);
     click_chrome(&ui, ".tree-card")?;
-    wait("placeholder leaves", || !visible(&ui, "#strip-placeholder"))?;
+    wait("placeholder leaves", || {
+        !visible(&ui, ".session-top-placeholder")
+    })?;
     println!("PASS all-settled placeholder clears on card click.");
     chrome_fill(&ui, directory.path())?;
+    google_actions(&ui)?;
     ui.window.close();
+    Ok(())
+}
+
+fn google_actions(ui: &Ui) -> Result<()> {
+    use webkit2gtk::{NetworkProxyMode, NetworkProxySettings, WebsiteDataManagerExt};
+    // Hold each HTTPS connection locally, before WebKit can send the query.
+    let proxy = TcpListener::bind("127.0.0.1:0")?;
+    proxy.set_nonblocking(true)?;
+    let url = format!("http://{}", proxy.local_addr()?);
+    let mut settings = NetworkProxySettings::new(Some(&url), &[]);
+    let manager = ui
+        .pages
+        .selected_page()
+        .native
+        .website_data_manager()
+        .unwrap();
+    manager.set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut settings));
+    for shortcut in [false, true] {
+        start_page(ui)?;
+        type_text("example.org")?;
+        wait("Enter still opens the address", || {
+            visible(ui, "#start-results [data-kind=go][aria-selected=true]")
+        })?;
+        if shortcut {
+            key("shift+Return")?;
+        } else {
+            click_chrome(ui, "#start-google")?;
+        }
+        let connection = std::cell::OnceCell::new();
+        wait("explicit Google search", || {
+            if let Ok((stream, _)) = proxy.accept() {
+                connection.set(stream).unwrap();
+                return true;
+            }
+            false
+        })?;
+        let mut stream = connection.into_inner().unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
+        let mut request = [0; 512];
+        let count = stream.read(&mut request)?;
+        assert!(request[..count].starts_with(b"CONNECT www.google.com:443 "));
+        assert!(ui.pages.stop());
+    }
+    manager.set_network_proxy_settings(NetworkProxyMode::Default, None);
+    println!("PASS Google button and Shift+Enter search even for a typed address.");
     Ok(())
 }
 
@@ -483,8 +558,8 @@ fn new_tree_tab(ui: &Ui, data: &std::path::Path) -> Result<()> {
             )?,
             0
         );
-        assert!(visible(ui, "#strip-placeholder"));
-        assert!(!visible(ui, "#strip-track"));
+        assert!(visible(ui, ".session-top-placeholder"));
+        assert!(!visible(ui, "#session-top-row .page-main"));
         assert!(visible(ui, "#new-tree-close"));
         assert_eq!(chrome(ui, "(() => { const tabs=[...document.querySelectorAll('#tab-row .tab')]; return tabs.filter(t=>!t.hidden && t.tabIndex===0).length===1; })()")?, true);
         assert_eq!(stored()?, original);
@@ -500,9 +575,9 @@ fn new_tree_tab(ui: &Ui, data: &std::path::Path) -> Result<()> {
             _ => key("Escape")?,
         }
         wait("previous tree restored", || {
-            !visible(ui, "#new-tree-tab") && visible(ui, "#strip-track [data-strip-tab]")
+            !visible(ui, "#new-tree-tab") && visible(ui, "#session-top-row .page-main")
         })?;
-        assert!(!visible(ui, "#strip-placeholder"));
+        assert!(!visible(ui, ".session-top-placeholder"));
         assert_eq!(
             chrome(
                 ui,
@@ -521,7 +596,7 @@ fn new_tree_tab(ui: &Ui, data: &std::path::Path) -> Result<()> {
     key("ctrl+shift+k")?;
     key("Escape")?;
     wait("previous tree restored after Keep for later", || {
-        !visible(ui, "#new-tree-tab") && visible(ui, "#strip-track [data-strip-tab]")
+        !visible(ui, "#new-tree-tab") && visible(ui, "#session-top-row .page-main")
     })?;
     assert_eq!(
         ui.snapshot()?.current_visit().unwrap().later_at,
@@ -620,6 +695,7 @@ fn bookmarks(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
     let mut browser = Browser::open(&data.join("forest.sqlite3"))?;
     let make = |path: &str, title: &str, folder: &str, visits| -> Result<ImportedBookmark> {
         Ok(ImportedBookmark {
+            added_at: None,
             url: web_url(&format!("{base}/{path}"))?,
             title: title.into(),
             folder: folder.into(),
@@ -636,7 +712,6 @@ fn bookmarks(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
             1,
         )?],
     )?;
-    ui.dispatch(ChromeIntent::SetTheme(ThemeMode::Dark));
     start_page(ui)?;
     wait("folder-only bookmark renders immediately", || {
         chrome(ui, "document.querySelectorAll('.bm-card').length").is_ok_and(|v| v == 1)
@@ -667,19 +742,59 @@ fn bookmarks(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
         )?);
     }
     browser.import_pages("test", &[], &imported)?;
-    ui.dispatch(ChromeIntent::SetTheme(ThemeMode::Dark));
     start_page(ui)?;
-    wait("bookmarks rendered", || {
-        chrome(ui, "canopy.state().start.bookmarks.total").is_ok_and(|v| v == 20)
-    })?;
+    wait(
+        "repeated Ctrl+T picks up an external bookmark import",
+        || chrome(ui, "canopy.state().start.bookmarks.total").is_ok_and(|v| v == 20),
+    )?;
     assert_eq!(
         chrome(ui, "document.querySelectorAll('.bm-card').length")?,
-        12
+        20
     );
     assert!(text(ui, "[data-start=bookmark] .bm-title").contains("127.0.0.1"));
-    assert_eq!(
-        text(ui, "[data-start=toggle-bookmarks-expand]"),
-        "Show all 20 bookmarks"
+    assert_eq!(text(ui, "[data-start=sort-bookmarks]"), "Newest first");
+    let page = ui.snapshot()?.current.unwrap();
+    chrome(ui, "(window.startField = document.activeElement, true)")?;
+    for action in ["ctrl+k", "ctrl+l", "#search-pill"] {
+        key("Escape")?;
+        wait("reading again", || visible(ui, "#search-pill"))?;
+        if action.starts_with('#') {
+            click_chrome(ui, action)?;
+        } else {
+            key(action)?;
+        }
+        wait("same start field as Ctrl+T", || {
+            chrome_focused(ui, "#start-search")
+                && chrome(ui, "document.activeElement === window.startField")
+                    .is_ok_and(|v| v == true)
+                && visible(ui, "#palette-context")
+        })?;
+        if action == "ctrl+l" {
+            assert_eq!(chrome(ui, "startField.value.substring(startField.selectionStart, startField.selectionEnd)")?, ui.snapshot()?.current_visit().unwrap().url.as_str());
+            click_chrome(ui, "#start-clear")?;
+        }
+        wait("same full bookmark grid", || {
+            visible(ui, ".bm-grid[data-order=recent]")
+                && chrome(ui, "document.querySelectorAll('.bm-card').length").is_ok_and(|n| n == 20)
+        })?;
+        if action == "ctrl+k" {
+            type_text("bookmark-")?;
+            wait("all folders from a page too", || {
+                chrome(
+                    ui,
+                    "document.querySelectorAll('#start-results [data-kind=bookmark]').length",
+                )
+                .is_ok_and(|n| n == 17)
+            })?;
+        }
+        assert_eq!(ui.snapshot()?.current, Some(page));
+    }
+    start_page(ui)?;
+    wait("Ctrl+T resets the destination", || {
+        !visible(ui, "#palette-context")
+    })?;
+    println!(
+        "PASS Ctrl+T, Ctrl+K, Ctrl+L and the address bar share one field and all 20 bookmarks."
     );
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
         ui.dispatch(ChromeIntent::SetTheme(mode));
@@ -694,26 +809,30 @@ fn bookmarks(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
         )?;
     }
     ui.dispatch(ChromeIntent::SetTheme(ThemeMode::Dark));
-    click_chrome(ui, "[data-start=toggle-bookmarks-expand]")?;
-    assert_eq!(
-        chrome(ui, "document.querySelectorAll('.bm-card').length")?,
-        20
-    );
-    assert_eq!(
-        text(ui, "[data-start=toggle-bookmarks-expand]"),
-        "Show fewer"
-    );
-    click_chrome(ui, "[data-start=toggle-bookmarks-expand]")?;
-    assert_eq!(
-        chrome(ui, "document.querySelectorAll('.bm-card').length")?,
-        12
-    );
+    click_chrome(ui, "[data-start=sort-bookmarks]")?;
+    assert!(visible(ui, ".bm-grid[data-order=manual]"));
+    assert_eq!(text(ui, "[data-start=sort-bookmarks]"), "Custom order");
+    click_chrome(ui, "[data-start=sort-bookmarks]")?;
+    assert!(visible(ui, ".bm-grid[data-order=recent]"));
 
     click_chrome(ui, "[data-bm-filter=folder][data-bm-folder=Work]")?;
     assert_eq!(
         chrome(ui, "document.querySelectorAll('.bm-card').length")?,
         1
     );
+    assert_eq!(text(ui, "[data-start=bookmark] .bm-title"), "Work");
+    type_text("bookmark-")?;
+    wait(
+        "all matches outside the selected folder, including those past the old limit",
+        || {
+            chrome(
+                ui,
+                "document.querySelectorAll('#start-results [data-kind=bookmark]').length",
+            )
+            .is_ok_and(|v| v == 17)
+        },
+    )?;
+    click_chrome(ui, "#start-clear")?;
     assert_eq!(text(ui, "[data-start=bookmark] .bm-title"), "Work");
 
     let before_tile = ui.snapshot()?.visits.len();
@@ -725,6 +844,10 @@ fn bookmarks(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
     let chosen = ui.snapshot()?.current_visit().unwrap().url.clone();
     assert!(ui.snapshot()?.current_visit().unwrap().parent.is_none());
     start_page(ui)?;
+    wait("a fresh page returns to all bookmarks", || {
+        visible(ui, "[data-bm-filter=all][aria-selected=true]")
+            && chrome(ui, "document.querySelectorAll('.bm-card').length").is_ok_and(|n| n == 20)
+    })?;
     click_chrome(ui, "[data-bm-filter=folder][data-bm-folder=Work]")?;
     click_chrome(ui, "[data-start=bookmark]")?;
     wait("existing address still plants root", || {
@@ -767,7 +890,14 @@ fn bookmarks(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
         !visible(ui, "#bm-editor-form") && browser.bookmarks().unwrap().len() == 21
     })?;
 
+    wait(
+        "newly saved bookmark appears first, even inside a folder",
+        || text(ui, "[data-start=bookmark] .bm-title") == "Added New",
+    )?;
     click_chrome(ui, "[data-bm-filter=folder][data-bm-folder=Reading]")?;
+    assert_eq!(text(ui, "[data-start=bookmark] .bm-title"), "Added New");
+    click_chrome(ui, "[data-start=sort-bookmarks]")?;
+    assert_eq!(text(ui, "[data-start=bookmark] .bm-title"), "Reading");
     click_chrome(ui, "[data-start=edit-bookmark]")?;
     wait("edit bookmark editor opens", || {
         visible(ui, "#bm-editor-form")
@@ -818,11 +948,11 @@ fn bookmarks(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
     wait("bookmark palette group", || {
         chrome(
             ui,
-            "S.palette?.shown === 'folder-Weekend' && document.querySelectorAll('#palette [data-kind=bookmark]').length === 1",
+            "S.palette?.shown === 'folder-Weekend' && document.querySelectorAll('#start-results [data-kind=bookmark]').length === 1",
         )
         .is_ok_and(|v| v == true)
     })?;
-    assert!(text(ui, "#palette-results").contains("Bookmarks"));
+    assert!(text(ui, "#start-results").contains("Bookmarks"));
     key("Escape")?;
 
     for i in 0..10 {
@@ -855,11 +985,17 @@ fn bookmarks(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
             browser.remove_bookmarks(&canopy::browser::BookmarkSelection::One(bm.id))?;
         }
     }
-    println!("PASS bookmark grid, folder-only render, folder tabs, inline expand, + Add validation, edit, remove+Undo, Delete/F2, palette, and dark/light shots.");
+    println!("PASS bookmark grid, folder-only render, folder tabs, all bookmarks, save dates, inline search, + Add validation, edit, remove+Undo, Delete/F2, palette, and dark/light shots.");
     Ok(())
 }
 
 fn suggested(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
+    let show_suggestions = || {
+        chrome(
+            ui,
+            "document.querySelector('.sg-row').scrollIntoView({block:'nearest'})",
+        )
+    };
     key("Escape")?;
     use canopy::browser::{Browser, VisitId};
     use rusqlite::{params, Connection};
@@ -946,6 +1082,7 @@ fn suggested(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
         ui.dispatch(ChromeIntent::SetTheme(mode));
         pump(250);
+        show_suggestions()?;
         hover_chrome(ui, ".sg-main")?;
         pump(100);
         assert_eq!(
@@ -969,8 +1106,14 @@ fn suggested(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
         }
     }
     key("ctrl+k")?;
+    wait("Ctrl+K keeps bookmarks in view", || {
+        chrome_focused(ui, "#start-search")
+            && visible(ui, ".bm-band")
+            && !visible(ui, "#start-matches")
+    })?;
+    key("Down")?;
     wait("suggestions in palette", || {
-        visible(ui, "#palette [data-kind=suggestion]")
+        visible(ui, "#start-results [data-kind=suggestion]")
     })?;
     assert_eq!(
         chrome(
@@ -1001,6 +1144,7 @@ fn suggested(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
             keys
         );
     }
+    show_suggestions()?;
     click_chrome(ui, "[data-start=suggestion]")?;
     wait("painted page opens", || {
         ui.snapshot()
@@ -1018,6 +1162,7 @@ fn suggested(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
     let lefts =
         "[...document.querySelectorAll('.sg')].map(e=>Math.round(e.getBoundingClientRect().left))";
     let before = chrome(ui, lefts)?;
+    show_suggestions()?;
     hover_chrome(ui, ".sg-main")?;
     click_chrome(ui, "[data-start=keep]")?;
     wait("Keep page bookmarks", || {
@@ -1040,6 +1185,7 @@ fn suggested(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
         !visible(ui, "#toast"),
         "opening a new tree dismisses the previous page toast"
     );
+    show_suggestions()?;
     hover_chrome(ui, ".sg-main")?;
     click_chrome(ui, "[data-start=decline]")?;
     wait("cross persists", || {
@@ -1059,6 +1205,7 @@ fn suggested(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
     })?;
     let tree_key = format!("tree {waiting}");
     let selector = format!("[data-start=keep][data-id='{tree_key}']");
+    show_suggestions()?;
     hover_chrome(
         ui,
         &format!("[data-start=suggestion][data-id='{tree_key}']"),
@@ -1075,6 +1222,7 @@ fn suggested(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
         .unwrap()
         .contains(&serde_json::json!(declined.to_string())));
     let path_key = "path localhost 127.0.0.1";
+    show_suggestions()?;
     click_chrome(
         ui,
         &format!("[data-start=suggestion][data-id='{path_key}']"),
@@ -1112,6 +1260,7 @@ fn suggested(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
             &format!("[data-start=suggestion][data-id='{path_key}']"),
         )
     })?;
+    show_suggestions()?;
     hover_chrome(
         ui,
         &format!("[data-start=suggestion][data-id='{path_key}']"),
@@ -1142,6 +1291,7 @@ fn suggested(ui: &Ui, data: &std::path::Path, base: &str) -> Result<()> {
             &format!("[data-start=suggestion][data-id='{tree_key}']"),
         )
     })?;
+    show_suggestions()?;
     click_chrome(
         ui,
         &format!("[data-start=suggestion][data-id='{tree_key}']"),

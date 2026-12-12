@@ -20,7 +20,16 @@ pub(super) fn value(frame: &ChromeFrame, frozen: &[crate::suggest::Suggestion]) 
             super::tree_card::shelf_card(&frame.forest, tree, open_on)
         })
         .collect();
-    json!({"shelfTitle":"Saved for later","shelfHint":"Save for later in a tree’s menu takes a tree off the bar and keeps it here.","shelf": shelf, "bookmarks": bookmarks(&frame.bookmarks), "suggested": suggested(frame, frozen)})
+    json!({"shelf": shelf, "bookmarks": bookmarks(&frame.bookmarks), "suggested": suggested(frame, frozen)})
+}
+
+pub(super) fn google(query: &str) -> Option<super::PaletteItem> {
+    use crate::address::{SearchEngine, SearchPreset};
+    let query = query.trim();
+    (!query.is_empty()).then(|| super::PaletteItem::WebSearch {
+        url: SearchEngine::Preset(SearchPreset::Google).search_url(query),
+        query: query.to_owned(),
+    })
 }
 
 /// The chips still on offer, each in the place it had when the band was ranked, so the
@@ -47,6 +56,17 @@ mod tests {
         browser::{Browser, ThemeMode},
         forest::ForestProjection,
     };
+
+    #[test]
+    fn google_search_keeps_the_query_intact_even_for_an_address() {
+        assert!(google("  ").is_none());
+        let query = "https://example.org/a?q=red&lang=fr#résumé";
+        let Some(super::super::PaletteItem::WebSearch { url, .. }) = google(query) else {
+            panic!("expected a Google search");
+        };
+        assert_eq!(url.host_str(), Some("www.google.com"));
+        assert_eq!(url.query_pairs().next().unwrap().1, query);
+    }
 
     #[test]
     fn a_chip_that_leaves_does_not_move_the_ones_that_stay() {
@@ -201,12 +221,23 @@ pub(super) fn bookmark_folders(bookmarks: &[crate::browser::Bookmark]) -> Vec<Fo
 fn bookmarks(bookmarks: &[crate::browser::Bookmark]) -> Value {
     let folders = bookmark_folders(bookmarks);
     let unfiled_count = bookmarks.iter().filter(|b| b.folder.is_none()).count();
+    // Keep the user's order within folders, including for imports with identical dates.
+    let mut recent: Vec<_> = bookmarks.iter().enumerate().collect();
+    recent.sort_by_key(|(_, b)| std::cmp::Reverse(b.added_at));
+    let items: Vec<_> = recent
+        .into_iter()
+        .map(|(order, bookmark)| {
+            let mut item = super::view::bookmark_value(bookmark);
+            item["order"] = json!(order);
+            item
+        })
+        .collect();
     json!({
         "empty": bookmarks.is_empty(),
         "total": bookmarks.len(),
         "unfiledCount": unfiled_count,
         "folders": folders.iter().map(|f| json!({"name": f.name, "count": f.count})).collect::<Vec<_>>(),
-        "items": bookmarks.iter().map(super::view::bookmark_value).collect::<Vec<_>>(),
+        "items": items,
     })
 }
 
@@ -214,6 +245,33 @@ fn bookmarks(bookmarks: &[crate::browser::Bookmark]) -> Value {
 mod bookmark_tests {
     use super::*;
     use crate::browser::{Browser, ImportedBookmark};
+
+    #[test]
+    fn newest_saved_first_across_folders_without_reordering_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut browser = Browser::open(&dir.path().join("db")).unwrap();
+        browser
+            .import_bookmarks_html(
+                r#"<DL><p>
+            <DT><A HREF="https://middle.example/" ADD_DATE="1600000000">Middle</A>
+            <DT><A HREF="https://old.example/" ADD_DATE="1500000000">Old</A>
+            <DT><H3>Notes</H3>
+            <DL><p>
+                <DT><A HREF="https://new.example/" ADD_DATE="1700000000">New</A>
+            </DL><p>
+        </DL><p>"#,
+            )
+            .unwrap();
+        let rows = browser.bookmarks().unwrap();
+        let band = bookmarks(&rows);
+        assert_eq!(band["items"][0]["label"], "New");
+        assert_eq!(band["items"][0]["folder"], "Notes");
+        assert_eq!(band["items"][1]["label"], "Middle");
+        assert_eq!(band["items"][2]["label"], "Old");
+        assert_eq!(band["items"][2]["order"], 1);
+        assert_eq!(rows[0].title, "Middle");
+    }
+
     #[test]
     fn bookmark_band_returns_flat_items_and_sorted_folder_counts() {
         let dir = tempfile::tempdir().unwrap();
@@ -221,6 +279,7 @@ mod bookmark_tests {
         let mut input = Vec::new();
         for i in 0..17 {
             input.push(ImportedBookmark {
+                added_at: None,
                 url: url::Url::parse(&format!("https://example.org/{i}")).unwrap(),
                 title: String::new(),
                 folder: "Bookmarks bar".into(),
@@ -229,6 +288,7 @@ mod bookmark_tests {
         }
         for i in 0..3 {
             input.push(ImportedBookmark {
+                added_at: None,
                 url: url::Url::parse(&format!("https://docs.example.org/{i}")).unwrap(),
                 title: format!("Doc {i}"),
                 folder: "Bookmarks bar › Docs".into(),
@@ -236,6 +296,7 @@ mod bookmark_tests {
             });
         }
         input.push(ImportedBookmark {
+            added_at: None,
             url: url::Url::parse("https://work.example.org/0").unwrap(),
             title: "Work".into(),
             folder: "Bookmarks bar › Work".into(),
@@ -270,6 +331,7 @@ mod bookmark_tests {
             "test",
             &[],
             &[ImportedBookmark {
+                added_at: None,
                 url: url::Url::parse("https://rust-lang.org/").unwrap(),
                 title: "Rust".into(),
                 folder: "Other bookmarks › Reading".into(),

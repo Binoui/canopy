@@ -474,6 +474,7 @@ impl BookmarkSnapshot {
             folder,
         } = self;
         Ok(views::Bookmark {
+            added_at: None,
             id: id.parse()?,
             url: parse_web_url(&url)?,
             title,

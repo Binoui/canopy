@@ -934,6 +934,7 @@ fn bookmark_actions_cover_crud_folders_reorder_and_undo() {
     let gamma_id = list.sections[0].rows[0].id;
 
     let stale_expected = Bookmark {
+        added_at: None,
         id: alpha_id,
         url: url::Url::parse("https://alpha.example.org/").unwrap(),
         title: "Wrong Title".into(),
@@ -947,6 +948,7 @@ fn bookmark_actions_cover_crud_folders_reorder_and_undo() {
     assert!(matches!(conflict, Err(crate::views::Error::Input(_))));
 
     let expected = Bookmark {
+        added_at: None,
         id: alpha_id,
         url: url::Url::parse("https://alpha.example.org/").unwrap(),
         title: "Alpha".into(),

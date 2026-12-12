@@ -29,8 +29,10 @@ fn refresh(ui: &Ui) -> Result<()> {
 
 fn open(ui: &Ui, query: &str) -> Result<()> {
     key("ctrl+k")?;
-    wait("palette focused", || chrome_focused(ui, "#palette-input"))?;
-    if !query.is_empty() {
+    wait("palette focused", || chrome_focused(ui, "#start-search"))?;
+    if query.is_empty() {
+        key("Down")?;
+    } else {
         type_text(query)?;
     }
     wait("three palette rows", || {
@@ -135,7 +137,7 @@ fn main() -> Result<()> {
     ui.dispatch(ChromeIntent::RenameTree(tree, "Renamed tree".into()));
     refresh(&ui)?;
     open(&ui, "Reading")?;
-    assert!(text(&ui, "#palette-results").contains("Renamed tree"));
+    assert!(text(&ui, "#start-results").contains("Renamed tree"));
     key("Escape")?;
     ui.dispatch(ChromeIntent::Bookmark {
         action: canopy::browser::BookmarkAction::Add(canopy::browser::BookmarkDraft::new(
@@ -149,7 +151,7 @@ fn main() -> Result<()> {
     });
     refresh(&ui)?;
     open(&ui, "Reading")?;
-    assert!(text(&ui, "#palette-results").contains("Reading bookmark"));
+    assert!(text(&ui, "#start-results").contains("Reading bookmark"));
     key("Escape")?;
     println!("PASS reopening the same query shows renamed trees and added bookmarks.");
 
@@ -184,6 +186,7 @@ fn main() -> Result<()> {
                     .current_visit()
                     .is_some_and(|v| v.url.as_str() == url)
                 && !ui.pages.selected_page().native.is_loading()
+                && chrome(&ui, "canopy.state().surface").is_ok_and(|s| s == "reading")
         })?;
         assert!(ui.snapshot()?.current_visit().unwrap().parent.is_none());
         println!("PASS frozen empty-query suggestion refresh={refreshed} mouse={mouse} opens {chosen:?}.");

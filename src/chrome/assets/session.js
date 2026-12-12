@@ -90,7 +90,7 @@ const CanopySession = (() => {
       trees: getTrees, treeMark, brandHtml, goBack,
       intent, activate, treeAct, openTreeMenu,
       openArchive, openOverflow, isOverflowOpen, newTree, toggleForest,
-      reducedMotion, surface,
+      reducedMotion, surface, startLabel,
     } = host;
 
     const brandBtn = sidebar.querySelector('#session-brand-btn');
@@ -333,7 +333,7 @@ const CanopySession = (() => {
       const onStart = surface() === 'start';
       const open = onStart ? null : session?.open;
       if (!open) {
-        patchChildren(topRow, '<div class="session-top-placeholder" data-key="placeholder">+ <span>A new tree starts here</span></div>');
+        patchChildren(topRow, `<div class="session-top-placeholder" data-key="placeholder">+ <span>${startLabel()}</span></div>`);
         return;
       }
 

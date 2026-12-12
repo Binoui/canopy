@@ -5,7 +5,9 @@ use url::Url;
 use super::{ChromeIntent, PaletteScope};
 use crate::{
     address::{destination_with, Destination, SearchEngine},
-    browser::{match_bookmarks, Bookmark, ImportedPage, NavigationTarget, SearchHit, VisitId},
+    browser::{
+        match_bookmarks, Bookmark, ImportedPage, NavigationTarget, SearchHit, TreeId, VisitId,
+    },
     forest::ForestProjection,
 };
 
@@ -14,6 +16,7 @@ const GROUP_LIMIT: usize = 8;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PaletteItem {
     Page(VisitId),
+    Tree(TreeId),
     Saved {
         capture: i64,
         title: String,
@@ -94,6 +97,7 @@ pub(crate) enum Group {
     Suggested,
     Pending,
     Web,
+    Trees,
     Forest,
     Bookmarks,
     Saved,
@@ -107,7 +111,8 @@ impl Group {
             Group::Suggested => "Suggested",
             Group::Pending => "Waiting in this tree",
             Group::Web => "On the web",
-            Group::Forest => "In your forest",
+            Group::Trees => "Trees",
+            Group::Forest => "Pages",
             Group::Bookmarks => "Bookmarks",
             Group::Saved => "Saved text",
             Group::Imported(source) => source.group_title(),
@@ -154,19 +159,36 @@ pub(crate) fn results(
             .take(GROUP_LIMIT)
             .map(|hit| (Group::Forest, PaletteItem::Page(hit.visit))),
     );
-    let shown: std::collections::HashSet<&Url> = items
+    let mut shown: std::collections::HashSet<&Url> = items
         .iter()
         .filter_map(|(_, item)| match item {
             PaletteItem::Page(id) => forest.visit(*id).map(|visit| &visit.url),
             _ => None,
         })
         .collect();
-    let matched = match_bookmarks(bookmarks, query, GROUP_LIMIT);
+    let matched = match_bookmarks(bookmarks, query, bookmarks.len());
     let named = matched.opens_first_in_new_tree;
+    shown.extend(matched.rows.iter().map(|b| &b.url));
     let history: Vec<_> = imported
         .into_iter()
-        .filter(|p| !shown.contains(&p.url) && !matched.rows.iter().any(|b| b.url == p.url))
+        .filter(|p| !shown.contains(&p.url))
         .collect();
+    let needle = query.to_lowercase();
+    // A named tree can match even when none of its pages contain the words.
+    let trees: Vec<_> = forest
+        .trees()
+        .iter()
+        .filter(|tree| tree.title.to_lowercase().contains(&needle))
+        .filter(|tree| {
+            !items.contains(&(Group::Forest, PaletteItem::Page(tree.last_visit)))
+                || forest
+                    .visit(tree.last_visit)
+                    .is_some_and(|v| v.label() != tree.title)
+        })
+        .take(GROUP_LIMIT)
+        .map(|tree| (Group::Trees, PaletteItem::Tree(tree.id)))
+        .collect();
+    items.extend(trees);
     items.extend(
         matched
             .rows
@@ -195,6 +217,7 @@ pub(crate) fn results(
             [
                 Group::Web,
                 Group::Bookmarks,
+                Group::Trees,
                 Group::Forest,
                 Group::Saved,
                 imported_group,
@@ -205,6 +228,7 @@ pub(crate) fn results(
             [
                 Group::Forest,
                 Group::Bookmarks,
+                Group::Trees,
                 Group::Saved,
                 imported_group,
                 Group::Elsewhere,
@@ -260,6 +284,11 @@ pub(crate) fn intent(
             url: b.url.clone(),
             target: NavigationTarget::Root,
         },
+        PaletteItem::Tree(tree) if new_tree => ChromeIntent::Navigate {
+            url: forest.visit(forest.tree(*tree)?.last_visit)?.url.clone(),
+            target: NavigationTarget::Root,
+        },
+        PaletteItem::Tree(tree) => ChromeIntent::SelectTree(*tree),
         PaletteItem::Page(visit) if new_tree => ChromeIntent::Navigate {
             url: forest.visit(*visit)?.url.clone(),
             target: NavigationTarget::Root,
@@ -500,11 +529,12 @@ mod tests {
 
     #[test]
     fn a_new_tree_opens_the_bookmark_the_words_name() {
-        let saved = bookmarks(&[
+        let mut saved = bookmarks(&[
             ("A list of assets", "https://assets.example/reddit"),
             ("All of it", "https://www.reddit.example/r/all"),
             ("reddit", "https://elsewhere.example/"),
         ]);
+        saved[1].added_at = Some(i64::MAX);
         let title = |query: &str| match new_tree(query, &saved).0 {
             PaletteItem::Bookmark(b) => b.title,
             PaletteItem::WebSearch { .. } => "a web search".into(),
@@ -514,7 +544,7 @@ mod tests {
         assert_eq!(
             title("redd"),
             "All of it",
-            "one word starts a site, and that outranks an earlier mention"
+            "the most recently saved prefix wins over another prefix and a mention"
         );
         assert_eq!(title("a list"), "a web search", "a few words are a search");
         assert_eq!(title("a list of assets"), "A list of assets");
@@ -544,7 +574,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bookmark_the_words_name_survives_the_cap_on_listed_bookmarks() {
+    fn new_tree_search_lists_every_matching_bookmark_and_selects_the_name() {
         let mut pages: Vec<_> = (0..GROUP_LIMIT + 1)
             .map(|i| {
                 (
@@ -571,8 +601,35 @@ mod tests {
             .iter()
             .filter(|(group, _)| *group == Group::Bookmarks)
             .count();
-        assert_eq!(listed, GROUP_LIMIT);
+        assert_eq!(listed, pages.len());
         assert!(matches!(&items[first].1, PaletteItem::Bookmark(b) if b.title == "reddit"));
+    }
+
+    #[test]
+    fn a_tree_name_can_be_found_without_a_page_hit() {
+        let (forest, root, _) = forest();
+        let tree = forest.tree(TreeId(root)).unwrap();
+        for scope in [PaletteScope::NewTree, PaletteScope::From(root)] {
+            let (items, _) = results(
+                &tree.title,
+                vec![],
+                vec![],
+                &[],
+                &forest,
+                scope,
+                &SearchEngine::default(),
+            );
+            assert!(items.contains(&(Group::Trees, PaletteItem::Tree(tree.id))));
+        }
+        assert_eq!(
+            intent(
+                &PaletteItem::Tree(tree.id),
+                PaletteScope::NewTree,
+                false,
+                &forest
+            ),
+            Some(ChromeIntent::SelectTree(tree.id))
+        );
     }
 
     #[test]

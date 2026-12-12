@@ -172,6 +172,8 @@ fn idle(ui: &Ui) -> Result<()> {
             && !visible(ui, "#load-progress")
     })
 }
+const CURRENT_PAGE: &str = "#session-top-row [aria-current=page]";
+
 fn main() -> Result<()> {
     let _runtime = private_runtime()?;
     let directory = tempfile::tempdir()?;
@@ -183,6 +185,7 @@ fn main() -> Result<()> {
     let ui = Ui::new(directory.path())?;
     ui.window.show_all();
     ready(&ui)?;
+    chrome(&ui, "intent('set-chrome-mode', {mode: 'top'})")?;
     idle(&ui)?;
     ui.pages.go(Go::Address {
         url: site.url("/source"),
@@ -310,7 +313,7 @@ fn main() -> Result<()> {
         target: NavigationTarget::ChildOf(source),
     })?;
     let busy_visit = arrived(&ui, "/busy")?;
-    let shown = format!("canopy.state().loading.page === '{busy_visit}' && document.querySelector('#strip-track [aria-current=page]')?.dataset.id === '{busy_visit}'");
+    let shown = format!("canopy.state().loading.page === '{busy_visit}' && document.querySelector('{CURRENT_PAGE}')?.dataset.sessionPageMain === '{busy_visit}'");
     wait("committed page and loading resource are shown", || {
         site.hit("/resource-busy")
             && ui.pages.selected_page().native.is_loading()
@@ -322,10 +325,10 @@ fn main() -> Result<()> {
             "native URI {:?}, loading {}, expected {busy_visit}, chrome {:?}",
             ui.pages.selected_page().native.uri(),
             ui.pages.selected_page().native.is_loading(),
-            chrome(&ui, "({loading:canopy.state().loading,pills:[...document.querySelectorAll('#strip-track [aria-current=page]')].map(e=>e.dataset.id),buttons:canopy.state().buttons})")
+            chrome(&ui, "({loading:canopy.state().loading,pills:[...document.querySelectorAll('#session-top-row [aria-current=page]')].map(e=>e.dataset.sessionPageMain),buttons:canopy.state().buttons})")
         )
     })?;
-    page_menu(&ui, CURRENT_TAB)?;
+    page_menu(&ui, CURRENT_PAGE)?;
     assert_eq!(
         text(&ui, "#popover [data-node-action=stop]"),
         "Stop loading"
@@ -353,7 +356,7 @@ fn main() -> Result<()> {
     pump(400);
     assert!(!ui.pages.selected_page().native.is_loading());
     assert_eq!(site.count("/busy"), 1, "releasing Stop must not reload");
-    page_menu(&ui, CURRENT_TAB)?;
+    page_menu(&ui, CURRENT_PAGE)?;
     assert_eq!(text(&ui, "#popover [data-node-action=reload]"), "Reload");
     println!("PASS In-place commits retain progress; a pressed Stop keeps its DOM key and meaning through completion.");
     key("Escape")?;
@@ -499,10 +502,12 @@ fn new_tab_commit_before_paint(site: &Site) -> Result<()> {
         chrome_focused(&ui, "#start-search")
     })?;
     click_chrome(&ui, "#start-search")?;
-    wait("palette focused", || chrome_focused(&ui, "#palette-input"))?;
+    wait("start input focused", || {
+        chrome_focused(&ui, "#start-search")
+    })?;
     type_text(site.url("/paint-later").as_str())?;
-    wait("palette has paint-later URL", || {
-        chrome(&ui, "document.getElementById('palette-input').value")
+    wait("new tree input has paint-later URL", || {
+        chrome(&ui, "document.getElementById('start-search').value")
             .is_ok_and(|v| v.as_str().is_some_and(|s| s.ends_with("/paint-later")))
     })?;
     key("Return")?;
@@ -542,6 +547,7 @@ fn cold_tree_switch_and_no_veil_cases(site: &Site) -> Result<()> {
     ui.window.resize(1100, 760);
     ui.window.show_all();
     ready(&ui)?;
+    chrome(&ui, "intent('set-chrome-mode', {mode: 'top'})")?;
     idle(&ui)?;
 
     ui.pages.go(Go::Address {
@@ -587,7 +593,7 @@ fn cold_tree_switch_and_no_veil_cases(site: &Site) -> Result<()> {
             chrome(
             &ui,
             &format!(
-                "document.querySelector(\"#tab-row [data-id='{cold_root}']\")?.getAttribute('aria-selected') === 'true' && document.querySelector('#strip-track [aria-current=page]')?.dataset.id === '{cold_root}'"
+                "document.querySelector(\"#tab-row [data-id='{cold_root}']\")?.getAttribute('aria-selected') === 'true' && document.querySelector('{CURRENT_PAGE}')?.dataset.sessionPageMain === '{cold_root}'"
             ),
         )
         .is_ok_and(|v| v == true)
@@ -618,7 +624,7 @@ fn cold_tree_switch_and_no_veil_cases(site: &Site) -> Result<()> {
             && chrome(
                 &ui,
                 &format!(
-                    "document.querySelector(\"#tab-row [data-id='{red_root}']\")?.getAttribute('aria-selected') === 'true' && document.querySelector('#strip-track [aria-current=page]')?.dataset.id === '{red_root}'"
+                    "document.querySelector(\"#tab-row [data-id='{red_root}']\")?.getAttribute('aria-selected') === 'true' && document.querySelector('{CURRENT_PAGE}')?.dataset.sessionPageMain === '{red_root}'"
                 ),
             )
             .is_ok_and(|v| v == true)

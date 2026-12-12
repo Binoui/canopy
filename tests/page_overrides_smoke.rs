@@ -200,7 +200,7 @@ fn paste(ui: &Ui, clipboard: &gtk::Clipboard) -> Result<()> {
 
 fn chrome_paste(ui: &Ui) -> Result<()> {
     let before = eval(ui, "JSON.stringify(events)")?;
-    for (shortcut, input) in [("ctrl+k", "#palette-input"), ("ctrl+f", "#find-input")] {
+    for (shortcut, input) in [("ctrl+k", "#start-search"), ("ctrl+f", "#find-input")] {
         key(shortcut)?;
         wait(input, || chrome_focused(ui, input))?;
         key(PASTE)?;

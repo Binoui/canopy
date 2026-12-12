@@ -735,11 +735,23 @@ pub(crate) fn palette_rows(
         .enumerate()
         .filter_map(|(index, (group, item))| {
             let (kind, title, detail, icon) = match item {
+                PaletteItem::Tree(id) => {
+                    use crate::browser::Place;
+                    let tree = forest.tree(*id)?;
+                    let place = match tree.place {
+                        Place::Tab { .. } => "Open",
+                        Place::Shelf { .. } => "Saved for later",
+                        Place::History { .. } => "History",
+                        Place::Elsewhere { .. } => "On another device",
+                    };
+                    let detail = format!("{place} · {}", plural(tree.page_count, "page"));
+                    ("tree", tree.title.clone(), detail, json!("forest"))
+                }
                 PaletteItem::Page(id) => {
                     let visit = forest.visit(*id)?;
                     let tree = forest
                         .tree_of(*id)
-                        .and_then(|tree| forest.trees().iter().find(|t| t.id == tree))
+                        .and_then(|tree| forest.tree(tree))
                         .map(|tree| tree.title.clone())
                         .unwrap_or_default();
                     let pending = match forest.dot(*id) {
@@ -749,7 +761,8 @@ pub(crate) fn palette_rows(
                         None => "",
                     };
                     let icon = json!({ "url": visit.url.as_str(), "opened": visit.state == VisitState::Opened });
-                    ("page", visit.label().to_owned(), format!("{tree}{pending}"), icon)
+                    let detail = if tree == visit.label() { short_host(&visit.url) } else { &tree };
+                    ("page", visit.label().to_owned(), format!("{detail}{pending}"), icon)
                 }
                 PaletteItem::Saved { title, excerpt, .. } => {
                     let excerpt = excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -791,7 +804,11 @@ pub(crate) fn palette_rows(
                         json!({ "url": page.url.as_str(), "opened": true }),
                     )
                 }
-                PaletteItem::Bookmark(b) => ("bookmark", super::start::bookmark_label(b).to_owned(), b.folder.clone().unwrap_or_else(|| "Bookmarks".into()), json!({"url": b.url.as_str(), "opened":true})),
+                PaletteItem::Bookmark(b) => {
+                    let host = short_host(&b.url);
+                    let detail = b.folder.as_ref().map_or_else(|| host.to_owned(), |f| format!("{host} · {f}"));
+                    ("bookmark", super::start::bookmark_label(b).to_owned(), detail, json!({"url": b.url.as_str(), "opened":true}))
+                }
                 PaletteItem::Go(url) => ("go", format!("Go to {url}"), String::new(), json!("globe")),
                 PaletteItem::WebSearch { query, .. } => (
                     "search",

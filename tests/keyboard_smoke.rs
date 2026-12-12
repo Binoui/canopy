@@ -296,17 +296,18 @@ fn main() -> Result<()> {
         key("F6")?;
         focus(&ui, "#search-pill")?;
         key("Return")?;
+        key("Down")?;
         wait("palette options", || {
             chrome(
                 &ui,
-                "!!document.querySelector('#palette-results [role=option]')",
+                "!!document.querySelector('#start-results [role=option]')",
             )
             .is_ok_and(|v| v == true)
         })?;
         check(&ui, "document.activeElement.getAttribute('role') === 'combobox' && document.getElementById(document.activeElement.getAttribute('aria-activedescendant')).getAttribute('aria-selected') === 'true'")?;
         check(
             &ui,
-            "getComputedStyle(document.getElementById('palette-input')).outlineStyle === 'none'",
+            "getComputedStyle(document.getElementById('start-search')).outlineStyle === 'none'",
         )?;
         key("Down")?;
         capture(&shots, "palette", theme)?;

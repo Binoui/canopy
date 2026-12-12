@@ -267,6 +267,8 @@ fn main() -> Result<()> {
     wait("Projects cards rendered", || {
         chrome(&ui, "document.querySelectorAll('.bm-card').length").is_ok_and(|v| v == 5)
     })?;
+    click_chrome(&ui, "[data-start=sort-bookmarks]")?;
+    assert!(visible(&ui, ".bm-grid[data-order=manual]"));
 
     let projects_before = db_bookmarks(&db_path)?;
     let first_id = projects_before[0].0;
@@ -320,16 +322,26 @@ fn main() -> Result<()> {
                 && chrome(&ui, "S.frame?.theme").is_ok_and(|v| v == "light")
         },
     )?;
+    assert!(sync_clock(&db_path)? > clock_before);
+    let stamps_after = ledger_bookmark_stamps(&db_path)?;
+    assert_eq!(stamps_after.len(), stamps_before.len());
+    let changes: Vec<_> = stamps_after
+        .iter()
+        .zip(&stamps_before)
+        .filter(|(a, b)| a != b)
+        .collect();
     assert_eq!(
-        sync_clock(&db_path)?,
-        clock_before,
-        "same-folder reorder must not bump sync HLC"
+        changes.len(),
+        1,
+        "only the moved bookmark gets a new order key"
     );
-    assert_eq!(
-        ledger_bookmark_stamps(&db_path)?,
-        stamps_before,
-        "same-folder reorder must emit zero sync ledger writes"
-    );
+    let (after, before) = changes[0];
+    assert_eq!(after.0, before.0);
+    let mut value: serde_json::Value = serde_json::from_str(&before.1)?;
+    let updated: serde_json::Value = serde_json::from_str(&after.1)?;
+    assert_ne!(value["key"], updated["key"]);
+    value["key"] = updated["key"].clone();
+    assert_eq!(value, updated);
 
     let unfiled_tab_point = chrome_point(&ui, "[data-bm-filter='unfiled']")?;
     native_drag(

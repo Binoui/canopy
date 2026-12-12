@@ -89,7 +89,7 @@ fn main() -> Result<()> {
         shot("forest")?;
         key("Escape")?;
         key("ctrl+k")?;
-        wait("palette", || chrome_focused(&ui, "#palette-input"))?;
+        wait("palette", || chrome_focused(&ui, "#start-search"))?;
         type_text("akadama")?;
         pump(700);
         shot("palette")?;

@@ -36,6 +36,7 @@ fn main() -> Result<()> {
         "chrome:Default",
         &[],
         &[canopy::browser::ImportedBookmark {
+            added_at: None,
             url: web_url(&fixture.url("/imported-bookmark"))?,
             title: "Quokka atlas".into(),
             folder: "Bookmarks bar".into(),
@@ -47,7 +48,8 @@ fn main() -> Result<()> {
     ready(&ui)?;
     assert!(visible(&ui, "#start"));
     assert!(ui.snapshot()?.visits.is_empty());
-    assert!(text(&ui, "#start").contains("Save for later in a tree’s menu"));
+    assert!(text(&ui, "#start").contains("Quokka atlas"));
+    assert!(!text(&ui, "#start").contains("Saved for later"));
     assert_eq!(
         chrome(&ui, "canopy.state().dark")?,
         true,
@@ -111,12 +113,14 @@ fn main() -> Result<()> {
     }
 
     key("ctrl+k")?;
-    wait("palette focus", || chrome_focused(&ui, "#palette-input"))?;
+    wait("new tree search focused", || {
+        chrome_focused(&ui, "#start-search")
+    })?;
     type_text(&fixture.url("/a"))?;
     key("Return")?;
     loaded(&ui, "/a", 1)?;
     let a = ui.snapshot()?.current.unwrap();
-    assert!(!visible(&ui, "#palette"));
+    assert!(!visible(&ui, "#start"));
     assert!(ui.snapshot()?.current_visit().unwrap().parent.is_none());
     link(&ui, "b")?;
     loaded(&ui, "/b", 2)?;
@@ -167,17 +171,17 @@ fn main() -> Result<()> {
     pump(100);
     key("ctrl+l")?;
     wait("Ctrl+L from the focused web view", || {
-        chrome_focused(&ui, "#palette-input")
+        chrome_focused(&ui, "#start-search")
     })?;
     let field = chrome(
         &ui,
-        "(() => { const i = document.getElementById('palette-input'); return [i.value, i.selectionStart, i.selectionEnd]; })()",
+        "(() => { const i = document.getElementById('start-search'); return [i.value, i.selectionStart, i.selectionEnd]; })()",
     )?;
     assert_eq!(field[0], fixture.url("/c"));
     assert_eq!(field[1], 0);
     assert_eq!(field[2], fixture.url("/c").chars().count());
     key("Escape")?;
-    wait("palette closed", || !visible(&ui, "#palette"))?;
+    wait("palette closed", || !visible(&ui, "#start"))?;
     wait("page focus", || ui.pages.selected_page().native.has_focus())?;
     println!("PASS Ctrl+L opens the palette on the current address from the focused web view; Escape returns to the page.");
 
@@ -186,7 +190,7 @@ fn main() -> Result<()> {
     type_text("alpha")?;
     key("ctrl+k")?;
     wait("palette over a focused input", || {
-        chrome_focused(&ui, "#palette-input")
+        chrome_focused(&ui, "#start-search")
     })?;
     type_text("zzz")?;
     key("Escape")?;
@@ -311,12 +315,12 @@ fn main() -> Result<()> {
         .toast(canopy::chrome::Toast::Error("Error while settling".into()));
     key("ctrl+k")?;
     wait("palette allocated before Ctrl+W", || {
-        visible(&ui, "#palette")
+        visible(&ui, "#start")
             && ui.chrome.native().allocated_height() == ui.window.allocated_height()
     })?;
     key("ctrl+w")?;
     wait("Ctrl+W closes palette", || {
-        !visible(&ui, "#palette") && !chrome_input(&ui).contains(300, 95)
+        !visible(&ui, "#start") && !chrome_input(&ui).contains(300, 95)
     })?;
     assert!(visible(&ui, "#error-toast"));
     key("ctrl+w")?;
@@ -424,7 +428,7 @@ fn main() -> Result<()> {
     })?;
     click_chrome(&ui, "[data-node-action=branch]")?;
     wait("palette anchored after the commit", || {
-        visible(&ui, "#palette") && chrome_focused(&ui, "#palette-input")
+        visible(&ui, "#start") && chrome_focused(&ui, "#start-search")
     })?;
     wait("palette context has the loaded page title", || {
         text(&ui, "#palette-context").contains("Link opened in another window")
@@ -599,8 +603,8 @@ fn main() -> Result<()> {
     key("Escape")?;
     wait("forest closed", || !visible(&ui, "#forest"))?;
     key("ctrl+t")?;
-    wait("new-tree page", || visible(&ui, "#start"))?;
-    assert!(!visible(&ui, "#palette"));
+    wait("new-tree page", || chrome_focused(&ui, "#start-search"))?;
+    assert!(!visible(&ui, "#palette-context"));
     key("Escape")?;
     wait("new-tree page closed", || !visible(&ui, "#start"))?;
     assert_eq!(ui.snapshot()?.current, Some(first));
@@ -624,19 +628,19 @@ fn main() -> Result<()> {
     }
     let count = ui.snapshot()?.visits.len();
     key("ctrl+k")?;
-    wait("palette focus", || chrome_focused(&ui, "#palette-input"))?;
+    wait("palette focus", || chrome_focused(&ui, "#start-search"))?;
     type_text("quokka")?;
     wait("imported results", || {
-        visible(&ui, "#palette [data-kind=bookmark]")
-            && visible(&ui, "#palette [data-kind=imported]")
+        visible(&ui, "#start-results [data-kind=bookmark]")
+            && visible(&ui, "#start-results [data-kind=imported]")
     })?;
-    assert!(text(&ui, "#palette-results").contains("From Chrome"));
+    assert!(text(&ui, "#start-results").contains("From Chrome"));
     assert_eq!(
         ui.snapshot()?.visits.len(),
         count,
         "imported pages plant nothing by themselves"
     );
-    click_chrome(&ui, "#palette [data-kind=imported]")?;
+    click_chrome(&ui, "#start-results [data-kind=imported]")?;
     loaded(&ui, "/imported-history", count + 1)?;
     println!("PASS imported Chrome history and bookmarks show in the palette, and opening one loads it as a visit.");
 

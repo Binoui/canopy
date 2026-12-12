@@ -77,9 +77,22 @@
 <div id="veil" class="veil" tabindex="-1" role="status" aria-live="polite" hidden>
   <div class="veil-card"><span class="veil-mark"></span><span class="veil-title"></span><span class="veil-site"></span></div>
 </div>
-<div id="start" class="surface dapple" hidden>
+<div id="start" class="surface" hidden>
   <div id="start-column">
-    <button id="start-search"> <i class="caret"></i><span>An address, a search, or anything on this page</span><kbd data-shortcut-chip="search"></kbd></button>
+    <div id="start-bar" role="search">
+      <div class="start-field">
+        <label for="start-search" id="start-icon"></label>
+        <input id="start-search" role="combobox" aria-label="Search bookmarks, trees, pages, saved text and history or enter a URL" aria-controls="start-results" aria-expanded="false" aria-autocomplete="list" spellcheck="false" autocomplete="off" placeholder="Search everything or enter a URL">
+        <kbd data-shortcut-chip="search"></kbd>
+        <button id="start-clear" title="Clear search" aria-label="Clear search" hidden></button>
+        <button id="start-google" title="Search Google (Shift+Enter)" aria-label="Search Google" aria-keyshortcuts="Shift+Enter" hidden>Google <kbd>Shift ↵</kbd></button>
+      </div>
+    </div>
+    <div class="palette-context" id="palette-context" hidden></div>
+    <div id="start-matches" hidden>
+      <div id="start-results" role="listbox" aria-label="Results"></div>
+      <div id="start-status" role="status"></div>
+    </div>
     <section id="trees-help" aria-labelledby="trees-help-title" hidden></section>
     <div id="start-content"></div>
   </div>
@@ -143,16 +156,6 @@
     <span>Release <kbd data-switcher-key="hold"></kbd> or click to open</span>
     <span><kbd>Delete</kbd> dismiss</span>
     <span><kbd data-shortcut-chip="escape"></kbd> cancel</span>
-  </div>
-</div>
-
-<div id="palette" role="dialog" aria-modal="true" aria-label="Search" hidden>
-  <div class="scrim"></div>
-  <div class="palette-box">
-    <div class="palette-context" id="palette-context"></div>
-    <div class="palette-field"><span id="palette-icon"></span><input id="palette-input" role="combobox" aria-label="Search your forest or type an address" aria-expanded="true" aria-autocomplete="list" aria-controls="palette-results" spellcheck="false" autocomplete="off" placeholder="Search your forest or type an address"></div>
-    <div id="palette-results" role="listbox" aria-label="Results"></div>
-    <div class="palette-foot">↑↓ choose · Enter open · Alt+Enter in a new tree · <span data-shortcut-text="escape"></span> close</div>
   </div>
 </div>
 

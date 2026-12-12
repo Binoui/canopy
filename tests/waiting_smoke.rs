@@ -262,7 +262,7 @@ fn main() -> Result<()> {
             }
             "palette" => {
                 key("ctrl+k")?;
-                wait("palette focus", || chrome_focused(&ui, "#palette-input"))?;
+                wait("palette focus", || chrome_focused(&ui, "#start-search"))?;
             }
             "start" => {
                 key("ctrl+t")?;
@@ -792,7 +792,7 @@ fn prove_delivery(ui: &Ui) -> Result<()> {
             }
             _ => {
                 key("ctrl+k")?;
-                wait("palette focus", || chrome_focused(ui, "#palette-input"))?;
+                wait("palette focus", || chrome_focused(ui, "#start-search"))?;
             }
         }
         let focused = ui.window.focused_widget();

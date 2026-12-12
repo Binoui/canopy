@@ -146,7 +146,7 @@ fn main() -> Result<()> {
         ui.snapshot().unwrap().current == Some(source_id) && !visible(&ui, "#reader")
     })?;
     loaded(&ui, "/discussion")?;
-    assert!(!visible(&ui, "#palette"));
+    assert!(!visible(&ui, "#start"));
     assert_eq!(queued(&ui), 2);
     for sibling in ui
         .snapshot()?
@@ -323,13 +323,13 @@ fn loaded(ui: &Ui, path: &str) -> Result<()> {
 /// Types `query` into the palette and clicks its first saved-text result.
 fn search_saved_text(ui: &Ui, query: &str) -> Result<()> {
     key("ctrl+k")?;
-    wait("palette focus", || chrome_focused(ui, "#palette-input"))?;
+    wait("palette focus", || chrome_focused(ui, "#start-search"))?;
     type_text(query)?;
     wait("saved text result", || {
-        visible(ui, "#palette [data-kind=saved]")
+        visible(ui, "#start-results [data-kind=saved]")
     })?;
     pump(150);
-    click_chrome(ui, "#palette [data-kind=saved]")
+    click_chrome(ui, "#start-results [data-kind=saved]")
 }
 
 fn set_remember_pages(ui: &Ui, on: bool) -> Result<()> {

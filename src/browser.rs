@@ -1152,16 +1152,24 @@ impl Browser {
     }
 
     pub fn search(&self, query: &str) -> Result<Vec<SearchHit>> {
+        let mut hits = self.search_pages_and_captures(query)?;
+        let captured: HashSet<_> = hits
+            .iter()
+            .filter(|hit| hit.capture_id.is_some())
+            .map(|hit| hit.visit)
+            .collect();
+        hits.retain(|hit| hit.capture_id.is_some() || !captured.contains(&hit.visit));
+        Ok(hits)
+    }
+
+    /// Opening a page and reading its saved text are separate choices in the palette.
+    pub(crate) fn search_pages_and_captures(&self, query: &str) -> Result<Vec<SearchHit>> {
         let query = query.trim();
         if query.is_empty() {
             return Ok(Vec::new());
         }
         let mut hits = self.search_captures(query, 100)?;
-        let captured_visits: HashSet<VisitId> = hits.iter().map(|hit| hit.visit).collect();
         for visit in self.matching_visits(query, 100)? {
-            if captured_visits.contains(&visit.id) {
-                continue;
-            }
             hits.push(SearchHit {
                 visit: visit.id,
                 capture_id: None,
@@ -3286,6 +3294,7 @@ mod tests {
             title: String::new(),
             folder: "Bookmarks bar".into(),
             visits: 0,
+            added_at: None,
         };
         assert!(b.import_pages("chrome", &[], &[bookmark]).is_err());
         assert_eq!(b.search_imported("history", 10).unwrap(), [history]);
@@ -3300,6 +3309,7 @@ mod tests {
             title: path.into(),
             folder: folder.into(),
             visits,
+            added_at: Some(1_600_000_000_000),
         };
         b.import_pages(
             "chrome",
@@ -3312,6 +3322,7 @@ mod tests {
         )
         .unwrap();
         let original = b.bookmarks().unwrap();
+        assert_eq!(original[0].added_at, Some(1_600_000_000_000));
         b.remove_bookmarks(&BookmarkSelection::One(original[1].id))
             .unwrap();
         b.import_pages(
@@ -7243,6 +7254,13 @@ mod tests {
         assert_eq!(visits[0].id, both);
 
         let search_hits = b.search("amber").unwrap();
+        let palette_hits = b.search_pages_and_captures("amber").unwrap();
+        assert!(palette_hits
+            .iter()
+            .any(|h| h.visit == both && h.capture_id.is_none()));
+        assert!(palette_hits
+            .iter()
+            .any(|h| h.visit == both && h.capture_id.is_some()));
         assert!(search_hits
             .iter()
             .any(|h| h.visit == both && h.capture_id.is_some()));

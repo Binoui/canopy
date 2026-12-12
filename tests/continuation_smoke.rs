@@ -162,7 +162,7 @@ fn main() -> Result<()> {
         }
         if case.starts_with("branch") && !case.ends_with("replaced") {
             wait("own attempt opens branch palette", || {
-                visible(&ui, "#palette")
+                visible(&ui, "#palette-context")
             })?;
             assert_eq!(ui.snapshot()?.current, Some(root));
         } else if case == "path_own" || case == "path_meta_refresh" {
@@ -209,7 +209,7 @@ fn main() -> Result<()> {
         pump(1600);
         if !case.starts_with("branch") || case.ends_with("replaced") {
             assert!(
-                !visible(&ui, "#palette"),
+                !visible(&ui, "#palette-context"),
                 "{case} must not open the branch palette"
             );
         }

@@ -68,8 +68,8 @@ const CSS: &str = include_str!("assets/chrome.css");
 const SCRIPT: &str = include_str!("assets/chrome.js");
 const INTER: &[u8] = include_bytes!("../../assets/fonts/InterVariable.ttf");
 
-/// The query and rows last sent to the view, and their default row.
-type ShownPalette = (String, Vec<(Group, PaletteItem)>, usize);
+/// The request sequence and rows last sent to the start page.
+type ShownPalette = (u64, Vec<(Group, PaletteItem)>);
 
 pub use forest_pane::CanopyLayout;
 pub use strip::Reading;
@@ -507,10 +507,18 @@ pub enum Toast {
     Error(String),
 }
 
+pub struct StartContent {
+    pub bookmarks: Vec<crate::browser::Bookmark>,
+    pub suggestions: Vec<crate::suggest::Suggestion>,
+}
+
 /// The side of the browser the chrome talks to: commands, and read-only queries.
 pub trait ChromeHost {
     fn dispatch(&self, intent: ChromeIntent);
-    fn suggestions(&self, forest: &ForestProjection) -> Result<Vec<crate::suggest::Suggestion>>;
+    fn start_content(&self, forest: &ForestProjection) -> Result<StartContent>;
+    fn suggestions(&self, forest: &ForestProjection) -> Result<Vec<crate::suggest::Suggestion>> {
+        Ok(self.start_content(forest)?.suggestions)
+    }
     fn search(&self, query: &str) -> Result<Vec<SearchHit>>;
     /// Pages from imported browser history.
     fn search_imported(&self, query: &str) -> Result<Vec<ImportedPage>>;
@@ -1653,12 +1661,15 @@ impl Inner {
             }
             "suggestions" => {
                 if self.start.get() {
-                    let frame = self.frame.borrow();
-                    if let Some(frame) = frame.as_ref() {
-                        *self.suggested.borrow_mut() = self
+                    let mut frame = self.frame.borrow_mut();
+                    if let Some(frame) = frame.as_mut() {
+                        let content = self
                             .host()
                             .context("The browser closed.")?
-                            .suggestions(&frame.forest)?;
+                            .start_content(&frame.forest)?;
+                        // A separate import may have added bookmarks since the last frame.
+                        frame.bookmarks = content.bookmarks;
+                        *self.suggested.borrow_mut() = content.suggestions;
                         self.call(
                             "start",
                             &[json!({"start": start::value(frame, &self.suggested.borrow())})],
@@ -1841,41 +1852,34 @@ impl Inner {
                         "rows": view::palette_rows(&items, &frame.forest, &frame.search_engine),
                         "first": first,
                     });
-                    *self.palette.borrow_mut() = Some((query.to_owned(), items, first));
+                    *self.palette.borrow_mut() = Some((
+                        message["seq"].as_u64().context("Missing search sequence")?,
+                        items,
+                    ));
                     rows
                 };
                 self.call("paletteResults", &[message["seq"].clone(), rows]);
             }
             "run" => {
                 let query = message["q"].as_str().unwrap_or_default();
-                let shown = self
-                    .palette
-                    .borrow()
-                    .as_ref()
-                    .filter(|(q, _, _)| q == query)
-                    .cloned();
-                let scope = match message["scope"].as_str() {
-                    Some(id) => PaletteScope::From(id.parse()?),
-                    None => PaletteScope::NewTree,
-                };
-                let (items, index) = match shown {
-                    Some((_, items, first)) => (
-                        items,
-                        message["item"].as_u64().map_or(first, |i| i as usize),
-                    ),
-                    None => self.palette_items(query, scope),
-                };
-                let new_tree = message["newTree"].as_bool().unwrap_or(false);
-                let intent = {
-                    let frame = self.frame.borrow();
-                    let forest = &frame
+                let scope = search_scope(&message).context("Invalid search scope")?;
+                let item = match (message["seq"].as_u64(), message["item"].as_u64()) {
+                    (Some(seq), Some(index)) => self
+                        .palette
+                        .borrow()
                         .as_ref()
-                        .context("The chrome has no forest yet.")?
-                        .forest;
-                    items
-                        .get(index)
-                        .and_then(|(_, item)| palette::intent(item, scope, new_tree, forest))
+                        .filter(|(shown, _)| *shown == seq)
+                        .and_then(|(_, items)| items.get(index as usize))
+                        .map(|(_, item)| item.clone()),
+                    _ => {
+                        let (items, first) = self.palette_items(query, scope);
+                        items.into_iter().nth(first).map(|(_, item)| item)
+                    }
                 };
+                let intent = item.and_then(|item| {
+                    let frame = self.frame.borrow();
+                    search_intent(&message, &item, &frame.as_ref()?.forest)
+                });
                 if let (Some(intent), Some(host)) = (intent, self.host()) {
                     host.dispatch(intent);
                 }
@@ -2258,17 +2262,21 @@ impl Inner {
                 offer: message["offer"].as_u64()?,
                 index: index()?,
             },
-            "open-bookmark" => ChromeIntent::Navigate {
-                url: frame
-                    .bookmarks
-                    .iter()
-                    .find(|b| Some(b.id.get()) == message["id"].as_i64())?
-                    .url
-                    .clone(),
-                target: NavigationTarget::Root,
-            },
+            "search-google" | "open-bookmark" | "open-suggestion" => {
+                let item = match kind {
+                    "search-google" => start::google(message["q"].as_str()?)?,
+                    "open-bookmark" => PaletteItem::Bookmark(
+                        frame
+                            .bookmarks
+                            .iter()
+                            .find(|b| Some(b.id.get()) == message["id"].as_i64())?
+                            .clone(),
+                    ),
+                    _ => PaletteItem::Suggestion(self.chip(message)?),
+                };
+                search_intent(message, &item, &frame.forest)?
+            }
             "cancel" => ChromeIntent::CancelContinuation,
-            "open-suggestion" => start::open(&self.chip(message)?),
             "keep-suggestion" => start::keep(&self.chip(message)?)?,
             "decline-suggestion" => ChromeIntent::Decline(self.chip(message)?.key()),
             "find" => find::intent(message)?,
@@ -2533,6 +2541,24 @@ fn move_choices_reply(forest: &ForestProjection, request: u64, what: MoveSet) ->
         "ownTree": own_tree,
         "warning": choices.warning,
     })
+}
+
+fn search_scope(message: &Value) -> Option<PaletteScope> {
+    match message["scope"].as_str() {
+        Some(id) => Some(PaletteScope::From(id.parse().ok()?)),
+        None => Some(PaletteScope::NewTree),
+    }
+}
+
+/// Grid clicks, Google and result rows use the same destination rules.
+fn search_intent(
+    message: &Value,
+    item: &PaletteItem,
+    forest: &crate::forest::ForestProjection,
+) -> Option<ChromeIntent> {
+    let scope = search_scope(message)?;
+    let new_tree = message["newTree"].as_bool().unwrap_or(false);
+    palette::intent(item, scope, new_tree, forest)
 }
 
 fn parse_session_chrome_intent(kind: &str, message: &Value) -> Option<ChromeIntent> {
@@ -2969,6 +2995,7 @@ fn parse_bookmark_intent(message: &Value) -> BookmarkIntentParse {
                     .and_then(|v| v.as_str())
                     .map(str::to_owned);
                 Some(Bookmark {
+                    added_at: None,
                     id,
                     url,
                     title,
@@ -3068,7 +3095,12 @@ mod forest_asset_tests {
             (
                 "index.html",
                 INDEX,
-                &["Previous match · Shift+Enter", "Alt+Enter in a new tree"][..],
+                &[
+                    "Previous match · Shift+Enter",
+                    "Search Google (Shift+Enter)",
+                    "aria-keyshortcuts=\"Shift+Enter\"",
+                    "Shift ↵",
+                ][..],
             ),
             (
                 "chrome.js",

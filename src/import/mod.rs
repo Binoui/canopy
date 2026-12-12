@@ -109,11 +109,18 @@ fn read_bookmarks(path: &Path, pages: &[ImportedPage]) -> Result<Vec<ImportedBoo
                     let title = node["name"].as_str().unwrap_or_default().to_owned();
                     let visits = visits.get(&url).copied().unwrap_or(0);
                     if seen.insert(url.clone()) {
+                        let date = &node["date_added"];
+                        let added_at = date
+                            .as_i64()
+                            .or_else(|| date.as_str()?.parse().ok())
+                            .map(chrome_ms)
+                            .filter(|&ms| ms > 0);
                         bookmarks.push(ImportedBookmark {
                             url,
                             title,
                             visits,
                             folder,
+                            added_at,
                         });
                     }
                 }
@@ -585,7 +592,7 @@ fn read_firefox_bookmarks(
     let mut bookmarks = Vec::new();
     let mut seen = HashSet::new();
     let mut stmt = db.prepare(
-        "SELECT b.parent, b.title, p.id, p.url, p.title
+        "SELECT b.parent, b.title, p.id, p.url, p.title, b.dateAdded
          FROM moz_bookmarks b
          JOIN moz_places p ON p.id = b.fk
          WHERE b.type = 1
@@ -614,6 +621,10 @@ fn read_firefox_bookmarks(
             title,
             visits: visit_counts.get(&place_id).copied().unwrap_or(0),
             folder: resolve_folder(parent),
+            added_at: row
+                .get::<_, Option<i64>>(5)?
+                .map(|us| us / 1000)
+                .filter(|&ms| ms > 0),
         });
     }
     Ok(bookmarks)
@@ -1079,7 +1090,7 @@ mod tests {
             dir.path().join("Bookmarks"),
             r#"{"roots":{
                 "bookmark_bar":{"type":"folder","name":"Bookmarks bar","children":[
-                    {"type":"url","name":"Rust docs: wry","url":"https://docs.rs/wry"},
+                    {"type":"url","name":"Rust docs: wry","url":"https://docs.rs/wry","date_added":"13344473600000000"},
                     {"type":"folder","name":"Reading","children":[
                         {"type":"url","name":"Servo","url":"https://servo.org/"},
                         {"type":"url","name":"Bad","url":"javascript:alert(1)"}]},
@@ -1105,6 +1116,8 @@ mod tests {
         );
         let wry = &pages[0];
         assert_eq!(bookmarks[0].title, "Rust docs: wry");
+        assert_eq!(bookmarks[0].added_at, Some(1_700_000_000_000));
+        assert_eq!(bookmarks[1].added_at, None);
         assert_eq!((wry.visits, wry.typed), (12, 3));
         assert_eq!(bookmarks[0].folder, "Bookmarks bar");
         assert_eq!(wry.last_visit, Some(1_794_517_910_813));
@@ -1145,6 +1158,7 @@ mod tests {
                     fk INTEGER,
                     parent INTEGER,
                     position INTEGER,
+                    dateAdded INTEGER,
                     title LONGVARCHAR
                  );
                  INSERT INTO moz_places(id, url, title, visit_count, hidden, typed, last_visit_date) VALUES
@@ -1158,7 +1172,8 @@ mod tests {
                     (3, 2, NULL, 2, 0, 'Dev'),
                     (4, 1, 1, 2, 0, 'Mozilla Home'),
                     (5, 1, 2, 3, 0, ''),
-                    (6, 1, 3, 2, 1, 'Prefs');",
+                    (6, 1, 3, 2, 1, 'Prefs');
+                 UPDATE moz_bookmarks SET dateAdded = 1600000000123456 WHERE id = 4;",
             )
             .unwrap();
         let imported = firefox_profile(dir.path()).unwrap();
@@ -1172,6 +1187,8 @@ mod tests {
         assert_eq!(imported.bookmarks[0].title, "Mozilla Home");
         assert_eq!(imported.bookmarks[0].folder, "Bookmarks bar");
         assert_eq!(imported.bookmarks[0].visits, 7);
+        assert_eq!(imported.bookmarks[0].added_at, Some(1_600_000_000_123));
+        assert_eq!(imported.bookmarks[1].added_at, None);
         assert_eq!(imported.bookmarks[1].title, "Rust");
         assert_eq!(imported.bookmarks[1].folder, "Bookmarks bar › Dev");
         drop(places);

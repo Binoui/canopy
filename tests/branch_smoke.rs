@@ -875,7 +875,7 @@ fn chrome_after_switch() -> Result<()> {
         common::key("Escape")?;
         common::key("ctrl+l")?;
         wait("palette keyboard", || {
-            common::chrome_focused(&ui, "#palette-input")
+            common::chrome_focused(&ui, "#start-search")
         })?;
         common::key("Escape")?;
     }
@@ -884,7 +884,7 @@ fn chrome_after_switch() -> Result<()> {
     wait("hidden candidate", || server.hits("/slow") > 0)?;
     common::key("ctrl+l")?;
     wait("editing palette", || {
-        common::chrome_focused(&ui, "#palette-input")
+        common::chrome_focused(&ui, "#start-search")
     })?;
     server.held.store(false, Ordering::Relaxed);
     wait("candidate shown", || {
@@ -895,7 +895,7 @@ fn chrome_after_switch() -> Result<()> {
             && !ui.pages.selected_page().native.is_loading()
     })?;
     assert!(
-        common::chrome_focused(&ui, "#palette-input"),
+        common::chrome_focused(&ui, "#start-search"),
         "switch must preserve an active chrome editor"
     );
     ui.window.close();

@@ -345,7 +345,7 @@ fn main() -> Result<()> {
     common::key("ctrl+k")?;
     common::type_text("unread")?;
     common::wait("palette result", || {
-        common::text(&f.ui, "#palette-results").contains("/unread")
+        common::text(&f.ui, "#start-results").contains("/unread")
     })?;
     common::key("Return")?;
     common::wait("palette opens settled descendant", || {
@@ -457,9 +457,7 @@ fn main() -> Result<()> {
     f.menu("#strip-track [aria-current=page]")?;
     let anchor = f.ui.snapshot()?.current.unwrap();
     common::click_chrome(&f.ui, "[data-node-action='branch']")?;
-    common::wait("branch palette", || {
-        common::visible(&f.ui, "#palette-input")
-    })?;
+    common::wait("branch palette", || common::visible(&f.ui, "#start-search"))?;
     common::type_text(&format!("{}/new-branch", f.origin))?;
     common::key("Return")?;
     common::wait("new branch attached to menu page", || {

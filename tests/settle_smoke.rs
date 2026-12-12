@@ -235,11 +235,11 @@ fn main() -> Result<()> {
 
     key("ctrl+k")?;
     let palette_focus = wait("palette input has focus", || {
-        chrome_focused(&ui, "#palette-input")
+        chrome_focused(&ui, "#start-search")
     });
     if palette_focus.is_err() {
         eprintln!("palette active={:?} visible={} page_focus={} chrome_focus={} page_sensitive={} page_uri={:?}",
-            chrome(&ui, "document.activeElement?.id"), visible(&ui, "#palette"), ui.pages.selected_page().native.is_focus(), ui.chrome.native().is_focus(), ui.pages.selected_page().native.is_sensitive(), ui.pages.selected_page().native.uri());
+            chrome(&ui, "document.activeElement?.id"), visible(&ui, "#start"), ui.pages.selected_page().native.is_focus(), ui.chrome.native().is_focus(), ui.pages.selected_page().native.is_sensitive(), ui.pages.selected_page().native.uri());
     }
     palette_focus?;
     type_text("Gamma")?;

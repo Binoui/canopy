@@ -195,9 +195,11 @@ fn open_and_type(ui: &Ui) -> Result<()> {
     );
     assert!(x >= pill + pill_width, "the bar follows the search pill");
     let input = chrome_input(ui);
-    assert!(input.contains(300, 93));
+    let page = ui.pages.selected_page().native.allocation();
+    let center = page.x() + page.width() / 2;
+    assert!(input.contains(center, page.y() - 1));
     assert!(
-        !input.contains(300, 94),
+        !input.contains(center, page.y()),
         "the find bar leaves page input alone"
     );
     println!("PASS Ctrl+F opens the bar in the header, the first letters land in it, and the first match shows as 1 of 12.");
@@ -356,14 +358,10 @@ fn surfaces_close_first(ui: &Ui) -> Result<()> {
     type_text("forest")?;
     shows(ui, "1 of 5", "f1")?;
     key("ctrl+k")?;
-    wait("palette open", || {
-        chrome(ui, "canopy.state().palette").is_ok_and(|v| v == true)
-    })?;
+    wait("search open", || chrome_focused(ui, "#start-search"))?;
     assert!(!find_state(ui).is_null());
     key("Escape")?;
-    wait("Escape closes the palette first", || {
-        chrome(ui, "canopy.state().palette").is_ok_and(|v| v == false)
-    })?;
+    wait("Escape closes search first", || !visible(ui, "#start"))?;
     pump(200);
     assert!(
         !find_state(ui).is_null(),

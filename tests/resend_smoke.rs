@@ -287,7 +287,7 @@ fn main() -> Result<()> {
     type_text("abc")?;
     pump(150);
     assert_eq!(
-        chrome(&ui, "document.getElementById('palette-input').value")?,
+        chrome(&ui, "document.getElementById('start-search').value")?,
         json!("abc")
     );
     assert!(!visible(&ui, "#form-return"));

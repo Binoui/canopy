@@ -770,14 +770,7 @@ fn redirect_loop_commands() -> Result<()> {
                     "ctrl+k"
                 })?;
                 common::wait("address editor focused", || {
-                    common::chrome_focused(
-                        &f.ui,
-                        if command == "new-tree" {
-                            "#start-search"
-                        } else {
-                            "#palette-input"
-                        },
-                    )
+                    common::chrome_focused(&f.ui, "#start-search")
                 })?;
                 common::type_text(f.url("/slow-new").as_str())?;
                 common::key(if command == "palette" {

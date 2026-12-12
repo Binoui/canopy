@@ -544,7 +544,7 @@ fn geometry(u: &U) -> Result<()> {
         "chrome must be above page immediately after showing it"
     );
     click_chrome(&u.ui, "#search-pill")?;
-    wait("chrome responds immediately", || visible(&u.ui, "#palette"))?;
+    wait("chrome responds immediately", || visible(&u.ui, "#start"))?;
     key("Escape")?;
     if let Some(original) = u.cursor() {
         eval(&u.ui, "scrollTo(0,0);document.getElementById('fork').href='/d';document.getElementById('fork').style.cssText='display:block;margin-top:150px;height:60px';JSON.stringify(true)")?;
@@ -770,7 +770,7 @@ fn overlay_check(ui: &Ui, state: &str, surface: &str) -> Result<()> {
     let selector = if surface == "forest" {
         ".forest-pop"
     } else {
-        ".palette-box"
+        ".start-field"
     };
     let (x, y, w, h) = rect(ui, selector)?;
     anyhow::ensure!(
@@ -800,7 +800,12 @@ fn overlay_check(ui: &Ui, state: &str, surface: &str) -> Result<()> {
         pop.iter().max().unwrap() - pop.iter().min().unwrap() < 30 && pop[1] < 100,
         "{state} {surface}: composed pop-in is covered: {pop:?}"
     );
-    if !shows_neutral_surface(state) {
+    if surface == "palette" {
+        anyhow::ensure!(
+            dim == NEUTRAL_BG,
+            "{state}: search must cover the page with the start background: {dim:?}"
+        );
+    } else if !shows_neutral_surface(state) {
         anyhow::ensure!(
             dim[1] > dim[0] + 10 && dim[1] > dim[2] + 10 && dim[1] < 160,
             "{state} {surface}: dimming must preserve the green page: {dim:?}"
@@ -822,7 +827,7 @@ fn overlays(u: &U, state: &str) -> Result<()> {
                 if surface == "forest" {
                     ".forest-pop"
                 } else {
-                    ".palette-box"
+                    ".start-field"
                 },
             )
             .is_ok_and(|(_, y, w, h)| y >= 0. && w > 40. && h > 40.)
@@ -893,7 +898,7 @@ fn overlay_pixels() -> Result<()> {
             if surface == "forest" {
                 "#forest"
             } else {
-                "#palette"
+                "#start"
             },
         ) {
             key(keyname)?;
@@ -953,7 +958,7 @@ fn palette_anchor_stable() -> Result<()> {
     let u = U::new()?;
     u.root("/a")?;
     key("ctrl+k")?;
-    wait("palette", || visible(&u.ui, "#palette"))?;
+    wait("palette", || visible(&u.ui, "#start"))?;
     chrome(
         &u.ui,
         "(window.__anchor=document.querySelector('#palette-context .fav'),true)",

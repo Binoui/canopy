@@ -75,7 +75,7 @@ Good to know:
 
 ## What it is
 
-A tab bar is a flat list. It forgets which page led to which, and going back to try another link throws away where you had been. Canopy keeps that shape. Each visit records its parent, and the tabs at the top are whole trees. An address or search in the current page's palette grows a child. **Ctrl+T** opens a selected **New tree** tab with an empty strip. An address or search there, or **Alt+Enter** in the palette, starts a new tree.
+A tab bar is a flat list. It forgets which page led to which, and going back to try another link throws away where you had been. Canopy keeps that shape. Each visit records its parent, and the tabs at the top are whole trees. Open the start page with **Ctrl+K** to grow a child from the page you’re reading, or **Ctrl+T** to start a new tree. **Alt+Enter** opens a result in a new tree.
 
 The strip under the tree tabs shows Previous, Current, Next, and pages marked for Later. The column on the left shows the whole tree. Close a branch to put it away and keep your place. Open it again from the column when you need it.
 
@@ -143,14 +143,14 @@ Every picture here is the real window, taken by the test suite while it browses 
         <source media="(prefers-color-scheme: dark)" srcset="docs/assets/shots/palette-dark.webp">
         <img src="docs/assets/shots/palette-light.webp" width="418" alt="The palette searching for akadama: results from saved text, each with the passage that matched, and a web search below">
       </picture>
-      <br><sub><b>Search what you read.</b> The palette finds words inside pages you visited, not only titles.</sub>
+      <br><sub><b>Search what you read.</b> Search finds passages inside pages you visited.</sub>
     </td>
     <td width="50%" align="center">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/assets/shots/start-dark.webp">
         <img src="docs/assets/shots/start-light.webp" width="418" alt="The new-tree page: a search field, two saved trees drawn as small trees, twelve bookmarks, and suggestions from history with the reason under each">
       </picture>
-      <br><sub><b>A new tree.</b> Saved trees reopen where you left them, above bookmarks and suggestions from your habits.</sub>
+      <br><sub><b>A new tree.</b> Search across your trees and bookmarks, reopen saved trees or pick up a suggestion from your history.</sub>
     </td>
   </tr>
 </table>
@@ -178,9 +178,9 @@ Each heading links to its part of the [guide](docs/guide.md).
 
 ### [A new-tree page that knows your habits](docs/guide.md#find-your-way-around)
 
-- **Ctrl+T** opens the **New tree** tab with pinned trees, bookmarks and up to three suggestions from your own history, each with the reason it is there.
+- **Ctrl+T**, **Ctrl+K** and the address bar share a start page with all your bookmarks, newest saved first. Search across folders, trees, pages, saved text and imported history in one field. Paste an address to go directly, or press **Shift+Enter** to search Google.
 - Add, edit, and remove bookmarks, organize them into folders, rename or delete folders, and drag bookmarks to reorder or move them between folders.
-- Keep a suggestion as a bookmark or a pinned tree, or dismiss it for good.
+- Keep a suggestion as a bookmark, save a tree for later or dismiss the suggestion for good.
 - Until Canopy has history of its own, your busiest Chrome sites fill in.
 
 ### [Downloads that stay in context](docs/guide.md#download-files)
@@ -238,7 +238,7 @@ These are the defaults. Change most of them in **Settings → Keyboard shortcuts
 | --- | --- |
 | **Ctrl+K**, **Ctrl+L** | Open the palette: search your forest and saved text, or go to an address. **Ctrl+L** selects the current address. |
 | **Enter**, **Alt+Enter** | In the palette, open the result here, or in a new tree. |
-| **Ctrl+T** | Open the New tree tab. Type words and press **Enter** to search the web in a new tree. Type a bookmark's name to open that bookmark. |
+| **Ctrl+T** | Open **New tree**. Type an address or search, then press **Enter** to open the highlighted result. **Shift+Enter** searches Google. |
 | **Ctrl+1** to **Ctrl+9** | Switch to a tree. |
 | **Ctrl+Shift+PageUp**, **Ctrl+Shift+PageDown** | Move the active tab left or right. |
 | **Ctrl+W** | Close the New tree tab, or settle the current tree while reading. |
