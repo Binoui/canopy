@@ -171,12 +171,19 @@ pub trait MailSource {
 
 impl Mail {
     pub fn merge(snapshots: &[SourceSnapshot]) -> Self {
-        let mut accounts = Vec::new();
+        let mut accounts: Vec<Account> = Vec::new();
         let mut locked_sources = Vec::new();
         let mut read_at = 0;
         let mut troubles = Vec::new();
         for snapshot in snapshots {
-            accounts.extend(snapshot.accounts.iter().cloned());
+            for account in &snapshot.accounts {
+                if !accounts.iter().any(|seen| {
+                    seen.source == account.source
+                        && seen.address.eq_ignore_ascii_case(&account.address)
+                }) {
+                    accounts.push(account.clone());
+                }
+            }
             if snapshot.locked {
                 locked_sources.push(LockedSource {
                     source: snapshot.source.clone(),
@@ -394,5 +401,42 @@ mod tests {
             Some("https://app.fastmail.com/mail/Inbox")
         );
         assert_eq!(mail.link_for("other", "ana@example.test", "m1"), None);
+    }
+
+    #[test]
+    fn merge_deduplicates_same_source_and_address_case_insensitively() {
+        let dup_gmail = SourceSnapshot {
+            source: SourceId::gmail(),
+            label: "Gmail".to_owned(),
+            accounts: vec![
+                synthetic_account("gmail", "Gmail", "ana@example.test", None, None),
+                synthetic_account("gmail", "Gmail", "ANA@example.test", None, None),
+            ],
+            read_at: 100,
+            trouble: None,
+            trouble_detail: None,
+            locked: false,
+        };
+        let fastmail = SourceSnapshot {
+            source: SourceId::new("fastmail"),
+            label: "Fastmail".to_owned(),
+            accounts: vec![synthetic_account(
+                "fastmail",
+                "Fastmail",
+                "ana@example.test",
+                None,
+                None,
+            )],
+            read_at: 100,
+            trouble: None,
+            trouble_detail: None,
+            locked: false,
+        };
+        let mail = Mail::merge(&[dup_gmail, fastmail]);
+        assert_eq!(mail.accounts.len(), 2);
+        assert_eq!(mail.accounts[0].source, SourceId::gmail());
+        assert_eq!(mail.accounts[0].address, "ana@example.test");
+        assert_eq!(mail.accounts[1].source, SourceId::new("fastmail"));
+        assert_eq!(mail.unread(), 2);
     }
 }

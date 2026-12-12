@@ -288,7 +288,7 @@ pub fn parse_check_output(
             .unwrap_or(false),
     };
     let source_label = provider.as_deref().unwrap_or(default_label);
-    let mut accounts = Vec::with_capacity(accounts_raw.len().min(MAX_ACCOUNTS));
+    let mut accounts: Vec<Account> = Vec::with_capacity(accounts_raw.len().min(MAX_ACCOUNTS));
     for account_val in accounts_raw.iter().take(MAX_ACCOUNTS) {
         let Some(obj) = account_val.as_object() else {
             return Err(Trouble::Unreadable);
@@ -368,6 +368,12 @@ pub fn parse_check_output(
             .and_then(Value::as_u64)
             .map(|n| n.min(u64::from(u32::MAX)) as u32)
             .unwrap_or(messages.len() as u32);
+        if accounts
+            .iter()
+            .any(|seen| seen.address.eq_ignore_ascii_case(&address))
+        {
+            continue;
+        }
         accounts.push(Account {
             source: source.clone(),
             source_label: source_label.to_owned(),
@@ -1314,6 +1320,32 @@ mod tests {
         assert_eq!(
             accounts[0].messages[0].snippet.chars().count(),
             MAX_SNIPPET_CHARS
+        );
+    }
+
+    #[test]
+    fn parse_check_output_deduplicates_addresses_case_insensitively() {
+        let source = source_id("demo");
+        let payload = json!({
+            "provider": "Demo",
+            "accounts": [
+                { "address": "ana@example.test", "unread": 2, "messages": [] },
+                { "address": "ANA@example.test", "unread": 2, "messages": [] },
+                { "address": "bo@example.test", "unread": 1, "messages": [] }
+            ]
+        })
+        .to_string();
+        let CheckResponse::Ok { accounts, .. } =
+            parse_check_output(&source, "Demo", payload.as_bytes()).unwrap()
+        else {
+            panic!("expected Ok");
+        };
+        assert_eq!(
+            accounts
+                .iter()
+                .map(|a| a.address.as_str())
+                .collect::<Vec<_>>(),
+            ["ana@example.test", "bo@example.test"]
         );
     }
 

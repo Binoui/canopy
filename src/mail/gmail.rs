@@ -155,6 +155,19 @@ impl Walk {
     }
 
     fn take(&mut self, outcome: feed::Outcome) -> Step {
+        // Gmail can serve an already-seen account (typically u/0) directly with HTTP 200
+        // for an unoccupied slot instead of redirecting to u/0/feed/atom.
+        let outcome = match outcome {
+            feed::Outcome::Inbox(account)
+                if self
+                    .read
+                    .iter()
+                    .any(|seen| seen.address.eq_ignore_ascii_case(&account.address)) =>
+            {
+                feed::Outcome::SignedOut
+            }
+            other => other,
+        };
         match outcome {
             feed::Outcome::Inbox(account) => {
                 self.max_seen = Some(self.max_seen.map_or(self.number, |m| m.max(self.number)));
@@ -692,6 +705,47 @@ mod tests {
         let (empty, max_empty) = read_accounts(Walk::start(None).0.take(Outcome::SignedOut));
         assert!(empty.is_empty());
         assert_eq!(max_empty, None);
+    }
+
+    #[test]
+    fn treats_duplicate_address_responses_as_unoccupied_slots() {
+        // Single-account Gmail can return HTTP 200 with u/0's feed for u/1..u/9 instead of 302.
+        let (mut walk, _) = Walk::start(None);
+        assert!(matches!(
+            walk.take(Outcome::Inbox(account(0))),
+            Step::Fetch(AccountNumber(1))
+        ));
+        let mut upper = account(0);
+        upper.address = upper.address.to_ascii_uppercase();
+        let (accounts, max_number) = read_accounts(walk.take(Outcome::Inbox(upper)));
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].address, "a0@example.test");
+        assert_eq!(max_number, Some(AccountNumber(0)));
+
+        // When walking past a known hole at u/1, a fallback copy of u/0 skips the hole and
+        // still discovers u/2, then stops once u/3 repeats u/0 past known_max.
+        let (mut walk, _) = Walk::start(Some(AccountNumber(2)));
+        assert!(matches!(
+            walk.take(Outcome::Inbox(account(0))),
+            Step::Fetch(AccountNumber(1))
+        ));
+        assert!(matches!(
+            walk.take(Outcome::Inbox(account(0))),
+            Step::Fetch(AccountNumber(2))
+        ));
+        assert!(matches!(
+            walk.take(Outcome::Inbox(account(2))),
+            Step::Fetch(AccountNumber(3))
+        ));
+        let (accounts, max_number) = read_accounts(walk.take(Outcome::Inbox(account(0))));
+        assert_eq!(
+            accounts
+                .iter()
+                .map(|a| a.address.as_str())
+                .collect::<Vec<_>>(),
+            ["a0@example.test", "a2@example.test"]
+        );
+        assert_eq!(max_number, Some(AccountNumber(2)));
     }
 
     #[test]
