@@ -1671,10 +1671,12 @@ fn synthetic_source_scenario() -> Result<()> {
         Account, LogoPolicy, MailSource, Message, MessageId, SignedOut, SourceId, SourceSnapshot,
     };
 
+    type ChangedCallback = Box<dyn Fn(Vec<SignedOut>)>;
+
     struct SyntheticSource {
         id: SourceId,
         snapshot: SourceSnapshot,
-        changed: RefCell<Option<Box<dyn Fn(Vec<SignedOut>)>>>,
+        changed: RefCell<Option<ChangedCallback>>,
     }
 
     impl MailSource for SyntheticSource {
