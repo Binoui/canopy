@@ -95,6 +95,14 @@ internal fun PageMenuSheet(
     dismiss: () -> Unit,
     onViewAct: (ViewAct) -> Unit,
     onSiteBlocking: (DocumentKey, Boolean) -> Unit,
+    onNewBranch: () -> Unit,
+    onCloseBranch: () -> Unit,
+    onTree: () -> Unit,
+    onMap: () -> Unit,
+    onLibrary: () -> Unit,
+    onBookmarks: () -> Unit,
+    onQueue: () -> Unit,
+    onPutAway: () -> Unit,
     onFind: () -> Unit,
     onRememberSelection: () -> Unit,
     onReadSavedText: (PageId) -> Unit,
@@ -180,6 +188,16 @@ internal fun PageMenuSheet(
                 )
             }
 
+            showing.tree?.let { tree ->
+                PageMenuRow("Pages in ${tree.name}", true, onTree)
+                PageMenuRow("New branch", true, onNewBranch)
+                if (showing.canCloseBranch) PageMenuRow("Close branch", true, onCloseBranch)
+                if (showing.next != null) PageMenuRow("Waiting pages", true, onQueue)
+                PageMenuRow("Flow map", true, onMap)
+                PageMenuRow("Put away tree", true, onPutAway)
+            }
+            PageMenuRow("Islands, shelf and history", true, onLibrary)
+            PageMenuRow("Bookmarks", true, onBookmarks)
             PageMenuRow(
                 title = "Find in page",
                 enabled = showing.document != null,

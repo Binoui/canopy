@@ -10,7 +10,7 @@ use super::{
 impl MobileBrowser {
     pub fn omnibox(&self, query: OmniboxQuery) -> Result<Omnibox, BrowserError> {
         let mut views = self.lock()?;
-        Ok(views.omnibox(query.into())?.into())
+        Ok(views.omnibox(query.try_into()?)?.into())
     }
 
     pub fn start(&self) -> Result<StartScreenData, BrowserError> {
@@ -213,7 +213,41 @@ pub struct SuggestionCard {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct ResumeCard {
+    pub tree: TreeBadge,
+    pub device: Option<String>,
+    pub when_label: String,
+    pub note: Option<String>,
+    pub resume: super::PageBadge,
+    pub source: Option<super::PageBadge>,
+    pub excerpt: Option<String>,
+    pub related: Vec<super::PageBadge>,
+    pub other: Vec<super::PageBadge>,
+    pub waiting: u32,
+}
+
+impl From<views::Continuation> for ResumeCard {
+    fn from(card: views::Continuation) -> Self {
+        Self {
+            tree: card.tree.into(),
+            device: card.device,
+            when_label: card.when,
+            note: card.note,
+            resume: card.resume.into(),
+            source: card.source.map(Into::into),
+            excerpt: card.excerpt,
+            related: card.related.into_iter().map(Into::into).collect(),
+            other: card.other.into_iter().map(Into::into).collect(),
+            waiting: card.waiting as u32,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
 pub struct StartScreenData {
+    pub continuations: Vec<ResumeCard>,
+    pub recent: Vec<super::PageBadge>,
+    pub pins: Vec<super::PageBadge>,
     pub shelf: Vec<ShelfCard>,
     pub elsewhere: Vec<ElsewhereGroup>,
     pub bookmarks: Vec<BookmarkRow>,
@@ -246,7 +280,7 @@ impl OmniboxPick {
         Ok(match self {
             Self::Navigate { url, scope } => views::OmniboxPick::Navigate {
                 url: parse_web_url(&url)?,
-                scope: scope.into(),
+                scope: scope.parse()?,
             },
             Self::Waiting { page } => views::OmniboxPick::Waiting(page.parse()?),
             Self::Visit { page } => views::OmniboxPick::Visit(page.parse()?),
@@ -327,12 +361,13 @@ impl From<views::OmniboxIcon> for OmniboxIcon {
     }
 }
 
-impl From<OmniboxQuery> for views::OmniboxQuery {
-    fn from(OmniboxQuery { text, scope }: OmniboxQuery) -> Self {
-        Self {
+impl TryFrom<OmniboxQuery> for views::OmniboxQuery {
+    type Error = BrowserError;
+    fn try_from(OmniboxQuery { text, scope }: OmniboxQuery) -> Result<Self, BrowserError> {
+        Ok(Self {
             text,
-            scope: scope.into(),
-        }
+            scope: scope.parse()?,
+        })
     }
 }
 
@@ -641,6 +676,9 @@ impl From<views::SuggestionCard> for SuggestionCard {
 impl From<views::Start> for StartScreenData {
     fn from(
         views::Start {
+            continuations,
+            recent,
+            pins,
             shelf,
             elsewhere,
             bookmarks,
@@ -648,6 +686,9 @@ impl From<views::Start> for StartScreenData {
         }: views::Start,
     ) -> Self {
         Self {
+            continuations: continuations.into_iter().map(Into::into).collect(),
+            recent: recent.into_iter().map(Into::into).collect(),
+            pins: pins.into_iter().map(Into::into).collect(),
             shelf: shelf.into_iter().map(Into::into).collect(),
             elsewhere: elsewhere.into_iter().map(Into::into).collect(),
             bookmarks: bookmarks.into_iter().map(Into::into).collect(),

@@ -640,7 +640,7 @@ impl Device {
         self.place(r, Move::Shelf(slot))
     }
 
-    /// Close, Ctrl+W, settle: releases if held here, and the library says Settled.
+    /// Putting away a whole tree releases it if held here and marks it Settled in the library.
     pub(crate) fn settle(&mut self, r: VisitId) -> bool {
         self.place(r, Move::History)
     }
@@ -1334,7 +1334,7 @@ pub(crate) fn synced_view(d: &Device) -> Vec<String> {
         ),
         (
             "tree",
-            "SELECT root_id, life, name, holder, library,
+            "SELECT root_id, life, name, note, holder, library,
                     CASE WHEN library = 'ordinary' THEN NULL ELSE library_at END, shelf_key
              FROM tree_state ORDER BY root_id",
         ),

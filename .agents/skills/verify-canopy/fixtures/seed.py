@@ -23,7 +23,7 @@ def ulid(at):
 
 
 db = sqlite3.connect(DB, timeout=5)
-assert db.execute('PRAGMA user_version').fetchone()[0] == 20, 'seed requires schema 20'
+assert db.execute('PRAGMA user_version').fetchone()[0] == 23, 'seed requires schema 23'
 db.execute('PRAGMA foreign_keys = ON')
 device_id = db.execute('SELECT device_id FROM sync_state WHERE singleton = 1').fetchone()[0]
 shelf_serial = [0]
@@ -57,8 +57,8 @@ def tree(root, last, name=None, settled=False, pin=None):
     else:
         position = db.execute('SELECT COALESCE(MAX(position),-1)+1 FROM tree_state WHERE place=?', (place,)).fetchone()[0]
     db.execute(
-        'INSERT INTO tree_state(root_id,last_visit_id,name,holder,library,library_at,shelf_key,place,position,pinned) VALUES(?,?,?,?,?,?,?,?,?,?)',
-        (root, last, name, holder, library, clock[0], shelf_key, place, position, int(place == 'tab' and pin is not None)),
+        'INSERT INTO tree_state(root_id,life,last_visit_id,name,holder,library,library_at,shelf_key,place,position,pinned) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+        (root, ulid(clock[0]), last, name, holder, library, clock[0], shelf_key, place, position, int(place == 'tab' and pin is not None)),
     )
     trees.append((root, last))
 
@@ -135,6 +135,7 @@ tree(d0, d0, pin=1)
 
 # ---- Filler trees, so the tab row overflows ----
 for i, (host, title) in enumerate([
+        ('design', 'Design systems'), ('code', 'Rust book'), ('bike', 'Bike commute'), ('alps', 'Alpine weekends'),
         ('mail', 'Inbox'), ('calendar', 'Week 47'), ('github', 'canopy · Pull requests'),
         ('crates', 'wry 0.48 · crates.io'), ('weather', 'Lyon · 10 day forecast'),
         ('maps', 'Train to Annecy'), ('wikipedia', 'Canopy (biology) · Wikipedia'),
@@ -142,11 +143,14 @@ for i, (host, title) in enumerate([
         ('recipes', 'Tarte tatin, the slow way'), ('docs', 'GTK 3 reference · GtkFixed')]):
     root = page(None, host, title, step=600_000)
     last = page(root, host, f'{title} · detail') if i % 3 == 0 else root
-    tree(root, last, pin=2 if i == 2 else None)
+    tree(root, last, pin=2 if i == 6 else None)
 for host, title in [('shop', 'Desk lamp search'), ('travel', 'Kyoto in November'), ('forum', 'Repotting the juniper')]:
     root = page(None, host, title, step=900_000)
     tree(root, page(root, host, f'{title} · notes'), settled=True)
 
+db.execute("UPDATE visits SET seat='active', seat_at=opened_at WHERE opened_at IS NOT NULL AND id NOT IN (SELECT parent_id FROM visits WHERE parent_id IS NOT NULL)")
+for anchor in [a[0], a[3], r1, r2, r3]:
+    db.execute("UPDATE visits SET seat='pinned', seat_at=opened_at WHERE id=?", (anchor,))
 db.execute('UPDATE session SET current_id=? WHERE singleton=1', (trees[0][1],))
 db.commit()
 print(db.execute('SELECT count(*) FROM visits').fetchone()[0], 'visits,', len(trees), 'trees')

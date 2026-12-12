@@ -867,6 +867,65 @@ fn clone_is_a_new_device() {
 /// A drags R into S; B, later, renames R. The name lands on a life no page names, and a later
 /// detach gives R's old root a fresh life with no name.
 #[test]
+fn remote_preview_and_continue_use_the_latest_arrival_not_the_local_cursor() {
+    let (sim, mut desktop, mut phone) = pair((0, 0));
+    let root = desktop.commit_root("https://reading.test/", "Reading");
+    full_exchange(&mut [&mut desktop, &mut phone]);
+    sim.advance(1000);
+    assert!(phone.continue_here(root));
+    let child = phone
+        .commit_child(root, "https://reading.test/next", "Next")
+        .unwrap();
+    full_exchange(&mut [&mut desktop, &mut phone]);
+    let tree = TreeId(root);
+    assert_eq!(desktop.b.tree_target(tree).unwrap(), root);
+    let forest = desktop.b.forest(ForestScope::All).unwrap();
+    let cards = crate::views::continuations(&forest, &Default::default(), 0);
+    assert!(cards[0].device.is_some());
+    assert_eq!(cards[0].resume.id, child);
+    assert_eq!(cards[0].source.as_ref().unwrap().id, root);
+    assert!(desktop.continue_here(root));
+    assert_eq!(desktop.b.tree_target(tree).unwrap(), child);
+}
+
+#[test]
+fn undoing_tree_deletion_keeps_the_note_on_the_new_tree() {
+    let (_sim, mut a, mut b) = pair((0, 0));
+    let root = a.commit_root("https://trip.test/", "Trip");
+    a.b.set_tree_note(TreeId(root), "Verify dates").unwrap();
+    full_exchange(&mut [&mut a, &mut b]);
+    assert!(a.delete(root));
+    assert!(a.undo());
+    full_exchange(&mut [&mut a, &mut b]);
+    let copy = b.b.tree_states().unwrap().pop().unwrap();
+    assert_ne!(copy.root, TreeId(root));
+    assert_eq!(copy.note.as_deref(), Some("Verify dates"));
+    assert_converged(&[&a, &b]);
+}
+
+#[test]
+fn tree_note_syncs_independently_of_rename_and_can_be_cleared() {
+    let (_sim, mut a, mut b) = pair((0, 0));
+    let root = a.commit_root("https://root.test/", "Root");
+    let tree = TreeId(root);
+    full_exchange(&mut [&mut a, &mut b]);
+    a.b.set_tree_note(tree, "  Compare\n the  return fares ")
+        .unwrap();
+    assert!(b.rename(root, Some("Weekend")));
+    full_exchange(&mut [&mut a, &mut b]);
+    for d in [&a, &b] {
+        let state = d.b.tree_states().unwrap().pop().unwrap();
+        assert_eq!(state.note.as_deref(), Some("Compare the return fares"));
+        assert_eq!(state.name.as_deref(), Some("Weekend"));
+    }
+    assert_converged(&[&a, &b]);
+    b.b.set_tree_note(tree, "  ").unwrap();
+    full_exchange(&mut [&mut a, &mut b]);
+    assert_eq!(a.b.tree_states().unwrap()[0].note, None);
+    assert_converged(&[&a, &b]);
+}
+
+#[test]
 fn rename_vs_attach() {
     let (sim, mut a, mut b) = pair((0, 0));
     let r = a.commit_root("https://r.test/", "");

@@ -13,6 +13,7 @@ use crate::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TreeSummary {
     pub last_event_at: Option<i64>,
+    pub note: Option<String>,
     pub id: TreeId,
     pub title: String,
     pub root_host: String,
@@ -22,6 +23,14 @@ pub struct TreeSummary {
     pub waiting: usize,
     pub last_visit: VisitId,
     pub place: Place,
+}
+
+impl TreeSummary {
+    pub fn matches_note(&self, needle: &str) -> bool {
+        self.note
+            .as_ref()
+            .is_some_and(|note| note.to_lowercase().contains(needle))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,9 +58,16 @@ struct Node {
     pending_below: usize,
     dots_below: usize,
     opened_below: usize,
+    drawn_below: usize,
 }
 
 impl Node {
+    fn is_drawn(&self) -> bool {
+        !self.settled
+            && (self.visit.state == VisitState::Opened
+                || matches!(self.dot(), Some(Dot::Queued { .. })))
+    }
+
     fn dot(&self) -> Option<Dot> {
         if self.settled {
             return None;
@@ -110,6 +126,7 @@ impl ForestProjection {
                         pending_below: 0,
                         dots_below: 0,
                         opened_below: 0,
+                        drawn_below: 0,
                     },
                 )
                 .is_some()
@@ -167,7 +184,9 @@ impl ForestProjection {
                 let dots = node.dots_below + usize::from(dot.is_some());
                 let opened =
                     node.opened_below + usize::from(node.visit.state == VisitState::Opened);
+                let drawn = node.drawn_below + usize::from(node.is_drawn());
                 let parent = nodes.get_mut(&parent).unwrap();
+                parent.drawn_below += drawn;
                 parent.descendants += descendants;
                 parent.opened_below += opened;
                 parent.pending_below += pending;
@@ -193,6 +212,7 @@ impl ForestProjection {
                 name,
                 spot,
                 last_event_at,
+                note,
                 ..
             } = states.remove(&node.tree).context("Missing tree state.")?;
             let last = nodes.get(&last_visit).context("Missing tree target.")?;
@@ -219,6 +239,7 @@ impl ForestProjection {
             let waiting = waiting_in_tree.get(&node.tree).copied().unwrap_or(0);
             trees.push(TreeSummary {
                 last_event_at,
+                note,
                 id: node.tree,
                 title: name.unwrap_or_else(|| {
                     tree_name(
@@ -288,10 +309,13 @@ impl ForestProjection {
 
     /// Whether a map draws this page as opened or waiting.
     pub fn is_drawn(&self, id: VisitId) -> bool {
-        !self.is_settled(id)
-            && self
-                .visit(id)
-                .is_some_and(|visit| visit.state == VisitState::Opened || self.is_waiting(id))
+        self.nodes.get(&id).is_some_and(Node::is_drawn)
+    }
+
+    pub fn drawn_pages(&self, tree: TreeId) -> usize {
+        self.nodes
+            .get(&tree.root())
+            .map_or(0, |root| root.drawn_below + usize::from(root.is_drawn()))
     }
 
     pub fn is_waiting(&self, id: VisitId) -> bool {
@@ -303,10 +327,28 @@ impl ForestProjection {
     }
 
     pub fn siblings(&self, id: VisitId) -> Vec<VisitId> {
-        let mut siblings = self
-            .visit(id)
-            .and_then(|v| v.parent)
-            .map_or_else(Vec::new, |p| self.children(p).to_vec());
+        let Some(visit) = self.visit(id) else {
+            return vec![];
+        };
+        let mut siblings: Vec<_> = if let Some(parent) = visit.navigation_parent() {
+            self.children(parent)
+                .iter()
+                .copied()
+                .filter(|&child| self.visit(child).is_some_and(|v| !v.branch_start))
+                .collect()
+        } else {
+            let root = visit.parent.unwrap_or(id);
+            let mut starts: Vec<_> = self
+                .children(root)
+                .iter()
+                .copied()
+                .filter(|&child| self.visit(child).is_some_and(|v| v.branch_start))
+                .collect();
+            if !starts.is_empty() {
+                starts.push(root);
+            }
+            starts
+        };
         siblings.sort_by_key(|id| {
             std::cmp::Reverse((self.visit(*id).unwrap().created_at, id.to_string()))
         });
@@ -446,6 +488,21 @@ pub fn resting_visit<'a>(
 /// The page whose icon stands for a tree: the site holding most of the tree's read pages
 /// (searches left out), its newest page, or `rest` itself when `rest` is on that site.
 pub fn site_icon<'a>(forest: &'a ForestProjection, root: &'a Visit, rest: &'a Visit) -> &'a Visit {
+    tree_icons(forest, root, rest).primary
+}
+
+pub(crate) struct TreeIcons<'a> {
+    pub primary: &'a Visit,
+    pub companions: [Option<&'a Visit>; 2],
+}
+
+/// Collect the dominant site and up to two other sites beside the resume
+/// page in one pass. Sites with pinned pages take priority among the companions.
+pub(crate) fn tree_icons<'a>(
+    forest: &'a ForestProjection,
+    root: &'a Visit,
+    rest: &'a Visit,
+) -> TreeIcons<'a> {
     let rest_host = crate::naming::site_key(&rest.url);
     let recency = |page: &Visit| (page.opened_at.unwrap_or(page.created_at), page.created_at);
     let mut sites = HashMap::new();
@@ -456,21 +513,33 @@ pub fn site_icon<'a>(forest: &'a ForestProjection, root: &'a Visit, rest: &'a Vi
         if page.state != VisitState::Opened || crate::naming::search_query(&page.url).is_some() {
             continue;
         }
-        let (count, newest) = sites
+        let (count, newest, pinned) = sites
             .entry(crate::naming::site_key(&page.url))
-            .or_insert((0, page));
+            .or_insert((0, page, false));
         *count += 1;
+        *pinned |= Standing::of(page) == Standing::Pinned;
         if recency(page) > recency(newest) {
             *newest = page;
         }
     }
-    match sites
-        .into_iter()
-        .max_by_key(|&(host, (count, newest))| (count, host == rest_host, recency(newest), host))
-    {
-        Some((host, _)) if host == rest_host => rest,
-        Some((_, (_, newest))) => newest,
+    let primary = match sites.iter().max_by_key(|&(&host, &(count, newest, _))| {
+        (count, host == rest_host, recency(newest), host)
+    }) {
+        Some((&host, _)) if host == rest_host => rest,
+        Some((_, &(_, newest, _))) => newest,
         None => root,
+    };
+    sites.remove(rest_host);
+    let companions = std::array::from_fn(|_| {
+        let host = sites
+            .iter()
+            .max_by_key(|&(&host, &(count, newest, pinned))| (pinned, count, recency(newest), host))
+            .map(|(&host, _)| host)?;
+        sites.remove(host).map(|(_, newest, _)| newest)
+    });
+    TreeIcons {
+        primary,
+        companions,
     }
 }
 
@@ -484,6 +553,7 @@ mod tests {
         Visit {
             dismissed_at: None,
             branch_settled_at: None,
+            branch_start: false,
             later_at: None,
             seat: None,
             id: Ulid::new().to_string().parse().unwrap(),
@@ -519,6 +589,7 @@ mod tests {
                 .enumerate()
                 .map(|(position, (root, last_visit))| TreeState {
                     last_event_at: None,
+                    note: None,
                     root: TreeId(root),
                     last_visit,
                     name: None,
@@ -536,9 +607,67 @@ mod tests {
         let rest = resting_visit(&forest, tab, Some(outside_id));
         assert_eq!(rest.id, other_site_id);
         assert_eq!(site_icon(&forest, root, rest).id, same_site_id);
+        assert_eq!(
+            tree_icons(&forest, root, rest)
+                .companions
+                .map(|page| page.map(|p| p.id)),
+            [Some(same_site_id), None]
+        );
         let rest = resting_visit(&forest, tab, Some(root_id));
         assert_eq!(rest.id, root_id);
         assert_eq!(site_icon(&forest, root, rest).id, root_id);
+    }
+
+    #[test]
+    fn companion_sites_favor_pins_and_skip_searches_and_queued_pages() {
+        let root = visit(None, 1, VisitState::Opened);
+        let id = root.id;
+        let mut visits = vec![root];
+        for (i, url) in [
+            "https://pin.example/",
+            "https://old.example/",
+            "https://recent.example/",
+            "https://www.google.com/search?q=canopy",
+            "https://queued.example/",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let state = if i == 4 {
+                VisitState::Queued
+            } else {
+                VisitState::Opened
+            };
+            let mut page = visit(Some(id), 2 + i as i64, state);
+            page.url = Url::parse(url).unwrap();
+            visits.push(page);
+        }
+        visits[1].seat = Some(crate::browser::SeatMark {
+            seat: crate::browser::Seat::Pinned,
+            since: 2,
+        });
+        let expected = [Some(visits[1].id), Some(visits[3].id)];
+        let forest = ForestProjection::from_snapshot(
+            Snapshot {
+                visits,
+                current: Some(id),
+            },
+            vec![TreeState {
+                root: TreeId(id),
+                last_visit: id,
+                spot: crate::browser::Spot::Tab {
+                    pinned: false,
+                    position: 0,
+                },
+                last_event_at: None,
+                note: None,
+                name: None,
+            }],
+        )
+        .unwrap();
+        let root = forest.visit(id).unwrap();
+        let icons = tree_icons(&forest, root, root);
+        assert_eq!(icons.companions.map(|page| page.map(|p| p.id)), expected);
     }
 
     #[test]
@@ -571,6 +700,7 @@ mod tests {
             },
             vec![TreeState {
                 last_event_at: None,
+                note: None,
                 root: TreeId(root_id),
                 last_visit: root_id,
                 name: None,
@@ -615,6 +745,7 @@ mod tests {
             },
             vec![TreeState {
                 last_event_at: None,
+                note: None,
                 root: TreeId(id),
                 last_visit: id,
                 name: None,
@@ -640,6 +771,7 @@ mod tests {
                 let id = ids[i];
                 TreeState {
                     last_event_at: None,
+                    note: None,
                     root: TreeId(id),
                     last_visit: id,
                     name: None,
@@ -698,6 +830,7 @@ mod tests {
             },
             vec![TreeState {
                 last_event_at: None,
+                note: None,
                 spot: crate::browser::Spot::Tab {
                     pinned: false,
                     position: 0,
@@ -730,6 +863,7 @@ mod tests {
             visits.extend([first, second]);
             states.push(TreeState {
                 last_event_at: None,
+                note: None,
                 spot: crate::browser::Spot::Tab {
                     pinned: false,
                     position: 0,
@@ -773,6 +907,7 @@ mod tests {
         let child = visit(Some(root.id), 1, VisitState::Queued);
         let state = TreeState {
             last_event_at: None,
+            note: None,
             spot: crate::browser::Spot::Tab {
                 pinned: false,
                 position: 0,
@@ -795,6 +930,7 @@ mod tests {
             snapshot,
             vec![TreeState {
                 last_event_at: None,
+                note: None,
                 spot: crate::browser::Spot::Tab {
                     pinned: false,
                     position: 0
@@ -907,6 +1043,7 @@ mod tests {
             vec![
                 TreeState {
                     last_event_at: None,
+                    note: None,
                     root: TreeId(tab_root_id),
                     last_visit: tab_root_id,
                     name: None,
@@ -917,6 +1054,7 @@ mod tests {
                 },
                 TreeState {
                     last_event_at: None,
+                    note: None,
                     root: TreeId(tab2_root_id),
                     last_visit: tab2_root_id,
                     name: None,
@@ -927,6 +1065,7 @@ mod tests {
                 },
                 TreeState {
                     last_event_at: None,
+                    note: None,
                     root: TreeId(hist_root_id),
                     last_visit: hist_root_id,
                     name: None,

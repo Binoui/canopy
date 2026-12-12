@@ -161,12 +161,12 @@ Each heading links to its part of the [guide](docs/guide.md).
 
 ### [Trees instead of tabs](docs/guide.md#find-your-way-around)
 
-- One tab per tree, named after what you searched for or after its first page. Right-click to rename it.
-- Hover over a strip tab for its title, site, and any saved excerpt.
-- **New branch here** starts from a page in the strip or column. Right-click a page, or press **Shift+F10** to open its page and branch actions.
+- The sidebar shows the current tree. **Pin page** keeps a starting point in the outline, and **+N** reveals the steps along a folded path.
+- **New branch** starts a separate path inside the tree. You can also start from the current page or a pin.
+- **Open trees** shows where you left off in each tree. Click a row to resume, hover to pick a page, or click the heading to search across trees.
 - **Ctrl+Shift+E** shows the tree column and focuses the current row. Choose Left or Top layout in **Settings → Layout**, and Rail, Hidden, or Open for the sidebar.
 - **Ctrl+E** opens Canopy, a map of every open tree. Choose Flow or Islands, fold dormant branches onto a dated timeline rail, and zoom from whole trees to single pages.
-- **Ctrl+W** settles the current tree. It leaves the tabs for History and keeps every page. **Ctrl+H** opens History to find and reopen it. On the **New tree** tab, **Ctrl+W** closes that tab and returns to your page. **Undo** or **Ctrl+Shift+T** reopens it.
+- **Ctrl+W** closes the branch you followed and opens the next unread page in that tree. If nothing is waiting, you return to the fork, pin or starting page. **Ctrl+Shift+W** puts the whole tree in History. **Ctrl+Shift+T** undoes either action.
 - **Delete page**, **Delete branch** or **Delete tree** in a page menu or in History removes visits and their saved text for good. **Undo** brings back the last deletion.
 
 ### [Read now, read later](docs/guide.md#resume-reading)
@@ -178,7 +178,7 @@ Each heading links to its part of the [guide](docs/guide.md).
 
 ### [A new-tree page that knows your habits](docs/guide.md#find-your-way-around)
 
-- **Ctrl+T**, **Ctrl+K** and the address bar share a start page with all your bookmarks, newest saved first. Search across folders, trees, pages, saved text and imported history in one field. Paste an address to go directly, or press **Shift+Enter** to search Google.
+- **Ctrl+T**, **New branch** and the address bar share a start page with all your bookmarks, newest saved first. Search across folders, trees, pages, saved text and imported history in one field. Paste an address to go directly, or press **Shift+Enter** to search Google.
 - Add, edit, and remove bookmarks, organize them into folders, rename or delete folders, and drag bookmarks to reorder or move them between folders.
 - Keep a suggestion as a bookmark, save a tree for later or dismiss the suggestion for good.
 - Until Canopy has history of its own, your busiest Chrome sites fill in.
@@ -241,7 +241,8 @@ These are the defaults. Change most of them in **Settings → Keyboard shortcuts
 | **Ctrl+T** | Open **New tree**. Type an address or search, then press **Enter** to open the highlighted result. **Shift+Enter** searches Google. |
 | **Ctrl+1** to **Ctrl+9** | Switch to a tree. |
 | **Ctrl+Shift+PageUp**, **Ctrl+Shift+PageDown** | Move the active tab left or right. |
-| **Ctrl+W** | Close the New tree tab, or settle the current tree while reading. |
+| **Ctrl+W** | Close the open overlay or New tree tab. While reading, close the current branch and open the next waiting page. |
+| **Ctrl+Shift+W** | Put the whole tree in History. |
 | **Ctrl+E** | Canopy, the map of open trees. |
 | **Ctrl+H** | History: settled trees, to find and reopen. |
 | **Ctrl+Shift+E** | Show the tree column and focus its current row. |

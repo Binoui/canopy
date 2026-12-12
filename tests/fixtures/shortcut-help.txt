@@ -66,7 +66,8 @@ Ctrl+L                 Same, starting from the current address
 Ctrl+E                 Forest view
 Ctrl+Shift+E           Show the tree
 Ctrl+T                 New tree
-Ctrl+W                 Put away the tree, or close the open overlay
+Ctrl+W                 Close the branch and open the next waiting page
+Ctrl+Shift+W           Put away the whole tree
 Ctrl+Shift+T           Undo put away
 Ctrl+1…9               Switch to a tree
 Ctrl+Shift+Tab         Switch to the previously shown open tree

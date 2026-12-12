@@ -22,7 +22,7 @@
   <button id="tab-overflow" aria-haspopup="menu" aria-expanded="false" class="icon-button" title="More trees" aria-label="More trees" hidden></button>
   <div id="new-tree-tab" class="tab" role="tab" tabindex="0" aria-selected="false" aria-label="New tree" title="New tree" data-shortcut-title="new-tree" hidden>
     <span class="mk"></span><span class="tab-title">New tree</span>
-    <button id="new-tree-close" class="tab-settle" title="Close" data-shortcut-title="settle-tree" aria-label="Close new tree" hidden></button>
+    <button id="new-tree-close" class="tab-settle" title="Close" data-shortcut-title="close-branch" aria-label="Close new tree" hidden></button>
   </div>
   <button id="new-tree" class="icon-button" title="New tree" data-shortcut-title="new-tree" aria-label="New tree"></button>
   <div class="spacer"></div>
@@ -30,6 +30,7 @@
   <button id="nav-back" class="icon-button" title="Back" data-shortcut-title="back" aria-label="Back" disabled></button>
   <button id="nav-forward" class="icon-button" title="Forward" data-shortcut-title="forward" aria-label="Forward" disabled></button>
   <button id="search-pill" title="Search your forest or go to an address" data-shortcut-title="search"><span>Search or go…</span><kbd data-shortcut-chip="search"></kbd></button>
+  <button id="session-page-pin" class="icon-button" title="Pin page" aria-label="Pin page" hidden></button>
   <button id="memory-dot" class="icon-button" aria-haspopup="menu" aria-expanded="false" title="Saved text" aria-label="Saved text"></button>
   <button id="login-chip" class="label-button" hidden></button>
   <button id="blocking-chip" class="icon-button" aria-pressed="false" title="Block on this site" aria-label="Block on this site" hidden></button>
@@ -57,8 +58,15 @@
       <button id="session-rail-toggle" class="session-icon-btn" type="button" title="Collapse to rail" aria-label="Collapse to rail"></button>
     </div>
   </div>
+  <div class="tree-rail" role="group" aria-label="Tree shortcuts" hidden></div>
+  <div id="directory-head" hidden>
+    <button id="directory-back" aria-label="Back to current tree" title="Back to current tree"></button>
+    <input id="directory-search" type="search" aria-label="Find a tree or page" placeholder="Find a tree or page" spellcheck="false" autocomplete="off">
+  </div>
   <div class="session-sidebar-scroll" role="region" aria-label="Open trees"></div>
 </aside>
+
+<aside id="session-preview" aria-label="Tree preview" hidden></aside>
 
 <section id="strip" aria-label="Page strip" hidden>
   <div id="strip-placeholder" hidden>+ <span>A new tree starts here</span></div>

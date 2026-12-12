@@ -214,9 +214,15 @@ pub enum ChromeIntent {
     OpenArchive(TreeId),
     SetChromeMode(ChromeMode),
     UndoSettle(crate::pages::SettleUndoId),
+    CloseCurrentBranch,
     SettleCurrent,
     /// Name a tree; an empty name goes back to the automatic one.
     RenameTree(TreeId, String),
+    SetTreeNote(TreeId, String),
+    ContinuePage {
+        tree: TreeId,
+        page: VisitId,
+    },
     OpenPath {
         first: Url,
         second: Url,
@@ -904,6 +910,10 @@ impl HtmlChrome {
             .map(|t| t.id)
     }
 
+    pub(crate) fn current_page(&self) -> Option<VisitId> {
+        self.inner.frame.borrow().as_ref()?.forest.current()
+    }
+
     pub fn current_tree(&self) -> Option<TreeId> {
         let frame = self.inner.frame.borrow();
         let forest = &frame.as_ref()?.forest;
@@ -973,12 +983,12 @@ impl HtmlChrome {
             self.inner.palette.borrow_mut().take();
         }
     }
-    pub fn settle_current(&self) {
+    pub(crate) fn close_current(&self, intent: ChromeIntent) {
         let surface = self.inner.layer.borrow().escape;
         match surface {
             None => {
                 if let Some(host) = self.inner.host() {
-                    host.dispatch(ChromeIntent::SettleCurrent);
+                    host.dispatch(intent);
                     host.focus_page();
                 }
             }
@@ -1000,7 +1010,7 @@ impl HtmlChrome {
     pub(crate) fn page_press(&self) {
         if matches!(
             self.inner.layer.borrow().escape,
-            Some(EscapeSurface::Popover | EscapeSurface::TabPreview)
+            Some(EscapeSurface::Popover | EscapeSurface::TabPreview | EscapeSurface::Sidebar)
         ) || self
             .inner
             .tab_preview_watch
@@ -1845,7 +1855,8 @@ impl Inner {
                     .get()
                     .map_or(PaletteScope::NewTree, PaletteScope::From);
                 let rows = {
-                    let (items, first) = self.palette_items(query, scope);
+                    let (items, first) =
+                        self.palette_items(query, scope, message["branchTree"].is_string());
                     let frame = self.frame.borrow();
                     let frame = frame.as_ref().context("The chrome has no forest yet.")?;
                     let rows = json!({
@@ -1872,7 +1883,8 @@ impl Inner {
                         .and_then(|(_, items)| items.get(index as usize))
                         .map(|(_, item)| item.clone()),
                     _ => {
-                        let (items, first) = self.palette_items(query, scope);
+                        let (items, first) =
+                            self.palette_items(query, scope, message["branchTree"].is_string());
                         items.into_iter().nth(first).map(|(_, item)| item)
                     }
                 };
@@ -1882,6 +1894,16 @@ impl Inner {
                 });
                 if let (Some(intent), Some(host)) = (intent, self.host()) {
                     host.dispatch(intent);
+                }
+            }
+            "directory" => {
+                if let Some(frame) = self.frame.borrow().as_ref() {
+                    let pages = session::directory(
+                        &frame.forest,
+                        message["tree"].as_str(),
+                        message["q"].as_str().unwrap_or_default(),
+                    );
+                    self.call("directoryResults", &[message["seq"].clone(), pages]);
                 }
             }
             "watch-tab-preview" => {
@@ -1923,6 +1945,7 @@ impl Inner {
         &self,
         query: &str,
         scope: PaletteScope,
+        branch: bool,
     ) -> (Vec<(Group, PaletteItem)>, usize) {
         let (hits, imported) = match self.host() {
             Some(host) if !query.trim().is_empty() => (
@@ -1960,6 +1983,24 @@ impl Inner {
                     })
                     .map(|s| (Group::Suggested, PaletteItem::Suggestion(s))),
             );
+        }
+        if branch {
+            // A branch needs a destination URL. Saved text, suggested paths
+            // and entire trees have their own non-navigation actions.
+            let eligible = |(_, item): &(Group, PaletteItem)| {
+                !matches!(
+                    item,
+                    PaletteItem::Saved { .. }
+                        | PaletteItem::Suggestion(
+                            crate::suggest::Suggestion::Tree { .. }
+                                | crate::suggest::Suggestion::Path { .. }
+                        )
+                )
+            };
+            let first = items[..first].iter().filter(|row| eligible(row)).count();
+            items.retain(eligible);
+            let first = first.min(items.len().saturating_sub(1));
+            return (items, first);
         }
         (items, first)
     }
@@ -2147,6 +2188,13 @@ impl Inner {
                 },
             },
             "settle-current" => ChromeIntent::SettleCurrent,
+            "tree-note" => {
+                ChromeIntent::SetTreeNote(TreeId(id("id")?), message["text"].as_str()?.to_owned())
+            }
+            "continue-page" => ChromeIntent::ContinuePage {
+                tree: TreeId(id("tree")?),
+                page: id("page")?,
+            },
             "rename-tree" => {
                 ChromeIntent::RenameTree(TreeId(id("id")?), message["name"].as_str()?.to_owned())
             }
@@ -2558,7 +2606,10 @@ fn search_intent(
 ) -> Option<ChromeIntent> {
     let scope = search_scope(message)?;
     let new_tree = message["newTree"].as_bool().unwrap_or(false);
-    palette::intent(item, scope, new_tree, forest)
+    match message["branchTree"].as_str() {
+        Some(tree) if !new_tree => palette::branch_intent(item, tree.parse().ok()?, scope, forest),
+        _ => palette::intent(item, scope, new_tree, forest),
+    }
 }
 
 fn parse_session_chrome_intent(kind: &str, message: &Value) -> Option<ChromeIntent> {

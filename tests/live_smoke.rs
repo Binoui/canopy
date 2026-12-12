@@ -789,7 +789,7 @@ fn redirect_loop_commands() -> Result<()> {
                 )?;
                 common::click_at(x, y)?;
             }
-            "settle" => common::key("ctrl+w")?,
+            "settle" => common::key("ctrl+shift+w")?,
             "middle" => {
                 let (x, y) = common::element_point(&f.ui, "link")?;
                 common::move_to(x, y)?;

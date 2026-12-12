@@ -60,6 +60,8 @@ fn main() -> Result<()> {
     ui.window.resize(1240, 800);
     ui.window.show_all();
     ready(&ui)?;
+    chrome(&ui, "intent('set-chrome-mode', {mode: 'top'})")?;
+    settle(&ui)?;
     key("ctrl+1")?;
     wait("numbered shortcut follows stored order", || {
         ui.snapshot().is_ok_and(|s| s.current == Some(ids[2]))
@@ -73,7 +75,7 @@ fn main() -> Result<()> {
             &ui,
             "[...document.querySelectorAll('#popover [data-tab-action]')].map((el) => el.textContent).join('\\n')"
         )?,
-        "Pin tree\nSave for later\nRename\nMute tree\nPut away tree\nDelete tree"
+        "Pin tree\nSave for later\nRename\nAdd a note\nMute tree\nPut away tree\nDelete tree"
     );
     click_chrome(&ui, "[data-tab-action=pin]")?;
     // Three trees in a wide window: the pin keeps its name and shows the pin mark.
@@ -176,8 +178,8 @@ fn main() -> Result<()> {
     hover_chrome(&ui, &tab)?;
     xdo(&["click", "3"])?;
     click_chrome(&ui, "[data-tab-action=pin]")?;
-    key("ctrl+w")?;
-    wait("Ctrl W settles pinned tab", || !visible(&ui, &tab))?;
+    key("ctrl+shift+w")?;
+    wait("Ctrl+Shift+W settles pinned tab", || !visible(&ui, &tab))?;
     key("ctrl+h")?;
     wait("History", || visible(&ui, ".forest-row"))?;
     let row = format!(".forest-row[data-id='{}']", ids[4]);
@@ -284,7 +286,7 @@ fn main() -> Result<()> {
     println!(
         "PASS Delete drops the settled tree’s native checkpoint; Undo reopens its last page cold."
     );
-    println!("PASS stored order and Ctrl+1, tab Pin/Unpin, Save with landing and info, shelf Open, pinned Ctrl+W, History Delete/Undo, capture removal/restoration, bookmark and download file retention, dark/light chrome.");
+    println!("PASS stored order and Ctrl+1, tab Pin/Unpin, Save with landing and info, shelf Open, pinned Ctrl+Shift+W, History Delete/Undo, capture removal/restoration, bookmark and download file retention, dark/light chrome.");
     ui.window.close();
     Ok(())
 }

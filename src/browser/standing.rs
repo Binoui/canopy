@@ -361,6 +361,7 @@ mod tests {
         Visit {
             dismissed_at,
             branch_settled_at,
+            branch_start: false,
             id: VisitId(Ulid::new()),
             parent: None,
             url: Url::parse("https://example.org/").unwrap(),
@@ -383,6 +384,7 @@ mod tests {
         Visit {
             dismissed_at: None,
             branch_settled_at: None,
+            branch_start: false,
             id: VisitId(Ulid::new()),
             parent,
             url: Url::parse("https://example.org/").unwrap(),
@@ -409,6 +411,7 @@ mod tests {
             },
             vec![TreeState {
                 last_event_at: None,
+                note: None,
                 root: TreeId(root),
                 last_visit: current,
                 name: None,

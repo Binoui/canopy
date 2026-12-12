@@ -280,6 +280,7 @@ mod tests {
             .map(|(i, p)| Visit {
                 dismissed_at: None,
                 branch_settled_at: None,
+                branch_start: false,
                 later_at: None,
                 seat: None,
                 id: ids[i],
@@ -304,6 +305,7 @@ mod tests {
                 },
                 vec![TreeState {
                     last_event_at: None,
+                    note: None,
                     root: TreeId(ids[0]),
                     last_visit: ids[current],
                     spot: crate::browser::Spot::Tab {

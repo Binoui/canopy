@@ -24,7 +24,7 @@ $V launch --seed empty    # first-run state, no trees
 
 `launch` creates a run folder `~/.cache/canopy-test-rt/v-<id>/` with a private `XDG_RUNTIME_DIR` (`rt/`) and data folder (`data/`), picks a free X display from `:200` up, starts the fixture site on a free port, and starts Canopy. With `--seed stress` (the default) it starts Canopy once to create the database, quits it with Ctrl+Q, runs `fixtures/seed.py`, and starts it again. Ready means the Canopy window is visible on the run's display, 2 s after it first appears. The run is recorded in `.cache/verify/current`, so later commands find it without arguments. Set `CANOPY_RUN=<run folder>` to address a different run.
 
-The stress seed is 129 pages in 16 Tabs and 3 History trees. The pinned Ask HN and Canopy pull-request tabs come first. Ctrl+3 is Tokio tutorial, Ctrl+4 is the keyboard research tree with 9 waiting pages, and Ctrl+5 is Bonsai with a 46-page trail. Ask HN has 14 waiting pages under its root. Other tabs fill the row so it overflows. Canopy starts on Tokio.
+The stress seed is 135 pages in 20 Tabs and 3 History trees. The pinned Ask HN and Canopy pull-request tabs come first. Ctrl+3 is Tokio tutorial, Ctrl+4 is the keyboard research tree with 9 waiting pages, and Ctrl+5 is Bonsai with a 46-page trail. Ask HN has 14 waiting pages under its root. The Tokio and keyboard trees have pinned pages. All trees lists the 20 open trees. Canopy starts on Tokio.
 
 
 ## Doctor
@@ -82,7 +82,7 @@ $V cli WORD ARGS...                         # any canopy command line, on the ru
 
 `cli` runs the run's binary with the words you give it, and always adds the run's `--data-dir` and runtime folder, so it can only reach the run's Canopy. `$V cli session --json` is the same as `$V session --json`. Use it for every command line you test, in place of the binary.
 
-The forest schema is version 20. Tables you will read most: `visits(id, parent_id, url, title, created_at, opened_at, later_at)`. Queued pages have a NULL `opened_at`. Opened pages kept for later have a `later_at` timestamp. Other tables include `tree_state(root_id, last_visit_id, name, place, position, pinned, placed_at)`, `session(current_id)`.
+The forest schema is version 23. Tables you will read most: `visits(id, parent_id, url, title, created_at, opened_at, later_at, branch_start)`. Queued pages have a NULL `opened_at`. Opened pages kept for later have a `later_at` timestamp. Other tables include `tree_state(root_id, last_visit_id, name, note, place, position, pinned, placed_at)`, `session(current_id)`.
 
 ## Cleanup
 

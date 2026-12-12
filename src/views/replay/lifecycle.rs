@@ -90,7 +90,7 @@ fn settle_shown_tree_with_warm_sibling_retires_shows_and_undoes_once() {
     assert_eq!(phone.showing().view, v1);
     assert_eq!(place_of(&phone, tree_b.root()), "history");
     let undo = undo_of(&settle);
-    assert!(undo.message.starts_with("Settled "));
+    assert!(undo.message.starts_with("Put away "));
 
     let restored = phone.send(Input::Undo(undo.token));
     assert_eq!(reading_of(&restored), Some(phone.id(B)));
@@ -410,7 +410,7 @@ fn keep_unkeep_dismiss_and_show_actions_match_eligibility() {
             PageAct::Delete
         ]
     );
-    assert_eq!(choices[0].label, "Keep for later");
+    assert_eq!(choices[0].label, "Pin page");
     assert_eq!(choices[1].label, "Dismiss 1 waiting");
     assert_eq!(choices[2].detail.as_deref(), Some("And 1 page under it"));
     assert_eq!(choices[3].label, "Delete branch");
@@ -425,7 +425,7 @@ fn keep_unkeep_dismiss_and_show_actions_match_eligibility() {
         panic!("expected Page sheet");
     };
     assert_eq!(choices[0].act, PageAct::Unkeep);
-    assert_eq!(choices[0].label, "Remove keep");
+    assert_eq!(choices[0].label, "Unpin page");
 
     phone.send(Input::PageAct {
         page: page_a1,
@@ -913,7 +913,13 @@ fn tree_action_sheets_and_ineligible_acts_match_each_place() {
     assert_eq!(place, "Open");
     assert_eq!(
         choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
-        ["Save for later", "Settle tree", "Rename", "Delete tree"]
+        [
+            "Save for later",
+            "Put away tree",
+            "Rename",
+            "Add a note",
+            "Delete tree"
+        ]
     );
     assert_eq!(
         choices[2].act,
@@ -934,7 +940,7 @@ fn tree_action_sheets_and_ineligible_acts_match_each_place() {
     assert_eq!(place, "Saved for later");
     assert_eq!(
         choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
-        ["Settle tree", "Rename", "Delete tree"]
+        ["Put away tree", "Rename", "Add a note", "Delete tree"]
     );
     let noop_shelve = phone.send(Input::TreeAct {
         tree: tree_a,
@@ -954,7 +960,7 @@ fn tree_action_sheets_and_ineligible_acts_match_each_place() {
     assert_eq!(place, "History");
     assert_eq!(
         choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
-        ["Save for later", "Rename", "Delete"]
+        ["Save for later", "Rename", "Add a note", "Delete"]
     );
     let noop_settle = phone.send(Input::TreeAct {
         tree: tree_a,

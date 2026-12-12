@@ -144,11 +144,11 @@ fn main() -> Result<()> {
     assert!(shown(&ui, ids[2]));
     println!("PASS Ctrl+T then Ctrl+W returns to the page without settling.");
 
-    key("ctrl+w")?;
-    wait("Ctrl+W removes Gamma and shows Beta", || {
+    key("ctrl+shift+w")?;
+    wait("Ctrl+Shift+W removes Gamma and shows Beta", || {
         tabs(&ui) == 2 && shown(&ui, ids[1])
     })?;
-    println!("PASS Ctrl+W removes the tab and shows the tree used last.");
+    println!("PASS Ctrl+Shift+W removes the tab and shows the tree used last.");
 
     let alpha = format!("#tab-row [data-id='{}']", ids[0]);
     hover_chrome(&ui, &alpha)?;
@@ -165,7 +165,7 @@ fn main() -> Result<()> {
     assert_eq!(text(&ui, "#tab-row .tab-name"), "Settling /Beta");
     println!("PASS Ctrl+1 selects the first open tab after Alpha is settled.");
 
-    key("ctrl+w")?;
+    key("ctrl+shift+w")?;
     wait("last tree clears the cursor", || {
         ui.snapshot().unwrap().current.is_none()
             && tabs(&ui) == 0
@@ -183,7 +183,7 @@ fn main() -> Result<()> {
         "The last settle replaces the live page"
     );
     assert_eq!(ui.snapshot()?.visits.len(), 3, "Settling deletes nothing");
-    println!("PASS Ctrl+W on the last tree shows the new-tree surface over a blank page.");
+    println!("PASS Ctrl+Shift+W on the last tree shows the new-tree surface over a blank page.");
 
     key("ctrl+e")?;
     wait("forest", || visible(&ui, "#forest"))?;
@@ -206,7 +206,7 @@ fn main() -> Result<()> {
             .is_some_and(|v| v.title == "Settling /Alpha-child")
             && !ui.pages.selected_page().native.is_loading()
     })?;
-    key("ctrl+w")?;
+    key("ctrl+shift+w")?;
     wait("settle again", || tabs(&ui) == 0)?;
     key("ctrl+e")?;
     wait("forest again", || visible(&ui, "#forest"))?;

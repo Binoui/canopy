@@ -260,8 +260,11 @@ fn main() -> Result<()> {
     wait("History for menu", || visible(&ui, ".forest-row"))?;
     key("Menu")?;
     assert_eq!(
-        text(&ui, "#popover"),
-        "Reopen\nSave for later\nRename\nDelete"
+        chrome(
+            &ui,
+            "[...document.querySelectorAll('#popover [data-tab-action]')].map(el => el.textContent).join('\\n')"
+        )?,
+        "Reopen\nSave for later\nRename\nAdd a note\nDelete"
     );
     key("Escape")?;
     ui.window.resize(390, 800);

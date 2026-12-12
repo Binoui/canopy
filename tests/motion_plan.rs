@@ -18,7 +18,7 @@ fn plan(script: &str) -> Value {
         const tabs = {reorder: 'slide', travel: 'mark'};
         const cause = {tree: {direction: 1}};
         const panel = (placement, extra) => {
-          const width = {rail: 44, railOverlay: 264, hiddenOverlay: 264, docked: 264}[placement] ?? 0;
+          const width = {rail: 44, railOverlay: 308, hiddenOverlay: 264, docked: 264}[placement] ?? 0;
           return {placement, rest: 'rail', visible: width > 0, edge: null,
             box: {left: 0, right: width, width, height: 706}, ...extra};
         };
@@ -47,9 +47,9 @@ fn panel_placement_pairs() {
     assert_eq!(pairs.as_object().unwrap().len(), 36);
     for (pair, result) in pairs.as_object().unwrap() {
         let expected = match pair.as_str() {
-            "rail -> railOverlay" => json!({"kind":"unfold","edge":[44,264],"icons":true}),
+            "rail -> railOverlay" => json!({"kind":"unfold","edge":[44,308],"icons":true}),
             "hidden -> hiddenOverlay" => json!({"kind":"unfold","edge":[0,264],"icons":false}),
-            "railOverlay -> rail" => json!({"kind":"fold","edge":[264,44]}),
+            "railOverlay -> rail" => json!({"kind":"fold","edge":[308,44]}),
             _ => json!({"kind":"still"}),
         };
         assert_eq!(*result, expected, "{pair}");
@@ -76,7 +76,7 @@ fn panel_reverses_from_screen_and_skips_suppressed_transitions() {
             })()"#,
         ),
         json!([
-            {"kind":"unfold","edge":[148,264],"icons":true},
+            {"kind":"unfold","edge":[148,308],"icons":true},
             {"kind":"fold","edge":[160,44]},
             {"kind":"still"}, {"kind":"still"}, {"kind":"still"}, {"kind":"still"},
             {"kind":"still"}, {"kind":"still"}, {"kind":"still"},

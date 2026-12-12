@@ -125,6 +125,8 @@ pub enum ForestScope {
 pub enum NavigationTarget {
     Root,
     ChildOf(VisitId),
+    /// A separate starting page in an existing tree.
+    Branch(TreeId),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -161,6 +163,7 @@ pub enum Landing {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TreeState {
     pub last_event_at: Option<i64>,
+    pub note: Option<String>,
     pub root: TreeId,
     pub last_visit: VisitId,
     /// The name the user gave the tree. Without one, the tree is named after its pages.
@@ -287,6 +290,8 @@ pub struct Planted {
 pub struct Visit {
     pub dismissed_at: Option<i64>,
     pub branch_settled_at: Option<i64>,
+    /// The stored parent anchors tree membership only, not browsing history.
+    pub branch_start: bool,
     pub id: VisitId,
     pub parent: Option<VisitId>,
     pub url: Url,
@@ -300,6 +305,10 @@ pub struct Visit {
 }
 
 impl Visit {
+    pub fn navigation_parent(&self) -> Option<VisitId> {
+        self.parent.filter(|_| !self.branch_start)
+    }
+
     pub fn label(&self) -> &str {
         if self.title.trim().is_empty() {
             self.url.host_str().unwrap_or(self.url.as_str())
@@ -329,7 +338,7 @@ impl Snapshot {
                 break;
             };
             result.push(visit);
-            cursor = visit.parent;
+            cursor = visit.navigation_parent();
         }
         result.reverse();
         result
@@ -397,7 +406,7 @@ impl Browser {
              INSERT OR IGNORE INTO session(singleton, current_id) VALUES(1, NULL);",
         )?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > 21 {
+        if version > 23 {
             bail!("This database comes from a newer version of Canopy.");
         }
         if version == 0 {
@@ -640,6 +649,34 @@ impl Browser {
         if version < 21 {
             let tx = connection.transaction()?;
             places::migrate_21(&tx)?;
+            tx.commit()?;
+        }
+        if version < 22 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "ALTER TABLE visits ADD COLUMN branch_start INTEGER NOT NULL DEFAULT 0
+                     CHECK(branch_start IN (0,1));
+                 CREATE TRIGGER clear_branch_start AFTER UPDATE OF parent_id ON visits
+                 WHEN OLD.parent_id IS NOT NEW.parent_id AND NEW.branch_start=1
+                 BEGIN
+                     UPDATE visits SET branch_start=0 WHERE id=NEW.id;
+                 END;
+                 PRAGMA user_version=22;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 23 {
+            let tx = connection.transaction()?;
+            // Older clients retain unknown registers. Restore notes received before upgrade.
+            tx.execute_batch(
+                "ALTER TABLE tree_state ADD COLUMN note TEXT;
+                 UPDATE tree_state SET note=(
+                     SELECT json_extract(value, '$') FROM sync_ledger
+                     WHERE entity='t:' || tree_state.life AND field='note' AND json_type(value)='text'
+                 );
+                 PRAGMA user_version=23;",
+            )?;
+            ledger::reinstall_triggers(&tx)?;
             tx.commit()?;
         }
         Ok(Self {
@@ -1057,7 +1094,7 @@ impl Browser {
             .connection
             .query_row(
                 "SELECT v.id FROM visits v JOIN visit_events e ON e.visit_id=v.id
-                 WHERE v.parent_id=?1 AND v.opened_at IS NOT NULL AND v.dismissed_at IS NULL
+                 WHERE v.parent_id=?1 AND NOT v.branch_start AND v.opened_at IS NOT NULL AND v.dismissed_at IS NULL
                  AND v.branch_settled_at IS NULL AND e.device IS NULL ORDER BY e.id DESC LIMIT 1",
                 [current.to_string()],
                 |r| r.get(0),
@@ -1076,6 +1113,19 @@ impl Browser {
             params![(!name.is_empty()).then_some(name), tree.0.to_string()],
         )?;
         if renamed == 0 {
+            bail!("This tree no longer exists.");
+        }
+        Ok(())
+    }
+
+    pub fn set_tree_note(&mut self, tree: TreeId, text: &str) -> Result<()> {
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let note: String = line.chars().take(160).collect();
+        if self.connection.execute(
+            "UPDATE tree_state SET note=?1 WHERE root_id=?2",
+            params![(!note.is_empty()).then_some(note), tree.root().to_string()],
+        )? == 0
+        {
             bail!("This tree no longer exists.");
         }
         Ok(())
@@ -1219,6 +1269,10 @@ impl Browser {
         web_url(url.as_str())?;
         let parent = match target {
             NavigationTarget::Root => None,
+            NavigationTarget::Branch(tree) => {
+                require_open_tree(&self.connection, tree.root())?;
+                Some(tree.root())
+            }
             NavigationTarget::ChildOf(parent) => {
                 let opened: bool = self
                     .connection
@@ -1238,7 +1292,11 @@ impl Browser {
             Intent::New {
                 parent,
                 source: None,
-                origin: NewVisitOrigin::Explicit,
+                origin: if matches!(target, NavigationTarget::Branch(_)) {
+                    NewVisitOrigin::Branch
+                } else {
+                    NewVisitOrigin::Explicit
+                },
                 bypass_dedupe: false,
             },
             url.clone(),
@@ -1341,7 +1399,7 @@ impl Browser {
         else {
             return Ok(None);
         };
-        let Some(parent) = self.visit(current)?.parent else {
+        let Some(parent) = self.visit(current)?.navigation_parent() else {
             return Ok(None);
         };
         self.restore_with_step(navigation, parent, Step::Back { left: sound })
@@ -1430,7 +1488,7 @@ impl Browser {
                         (shown.url == url && crate::naming::is_error_page(&shown.title, &shown.url))
                             .then_some(parent)
                     }
-                    NewVisitOrigin::FormPost => None,
+                    NewVisitOrigin::Branch | NewVisitOrigin::FormPost => None,
                 };
                 if let Some(visit) = matching {
                     let step = if previous == Some(visit) {
@@ -1443,6 +1501,10 @@ impl Browser {
             }
         }
         let (kind, step) = match &intent {
+            Intent::New {
+                origin: NewVisitOrigin::Branch,
+                ..
+            } => ("new", Step::Switch),
             Intent::New { parent, .. } => (
                 "new",
                 if parent.is_some() && *parent == previous {
@@ -1457,11 +1519,21 @@ impl Browser {
         let transaction = self.connection.transaction()?;
         let now = now_ms()?;
         let id = match intent {
-            Intent::New { parent, source, .. } => {
+            Intent::New {
+                parent,
+                source,
+                origin,
+                ..
+            } => {
                 let id = VisitId(Ulid::new());
+                let branch = matches!(origin, NewVisitOrigin::Branch);
+                if branch {
+                    require_open_tree(&transaction, parent.context("Missing tree for branch")?)?;
+                }
                 transaction.execute(
-                    "INSERT INTO visits(id, parent_id, url, title, created_at, opened_at) VALUES (?1, ?2, ?3, '', ?4, ?4)",
-                    params![id.to_string(), parent.map(|id| id.to_string()), url.as_str(), now],
+                    "INSERT INTO visits(id, parent_id, url, title, created_at, opened_at, branch_start)
+                     VALUES (?1, ?2, ?3, '', ?4, ?4, ?5)",
+                    params![id.to_string(), parent.map(|id| id.to_string()), url.as_str(), now, branch],
                 )?;
                 if let Some(source) = source {
                     write_source(&transaction, id, &source)?;
@@ -1493,9 +1565,9 @@ impl Browser {
     fn nearest_matching_visit(&self, from: VisitId, url: &Url) -> Result<Option<VisitId>> {
         let mut statement = self.connection.prepare_cached(
             "WITH RECURSIVE path(id, parent_id, url, depth) AS (
-                 SELECT id, parent_id, url, 0 FROM visits WHERE id=?1
+                 SELECT id, CASE WHEN NOT branch_start THEN parent_id END, url, 0 FROM visits WHERE id=?1
                  UNION ALL
-                 SELECT v.id, v.parent_id, v.url, p.depth+1 FROM visits v JOIN path p ON v.id=p.parent_id
+                 SELECT v.id, CASE WHEN NOT v.branch_start THEN v.parent_id END, v.url, p.depth+1 FROM visits v JOIN path p ON v.id=p.parent_id
              ) SELECT id, url FROM path ORDER BY depth",
         )?;
         let mut rows = statement.query([from.to_string()])?;
@@ -2456,7 +2528,7 @@ fn record_selection(
 
 const VISIT_COLUMNS: &str = "v.id, v.parent_id, v.url, v.title, v.created_at, v.opened_at,
     o.source_page_url, o.source_citation_url, o.source_link_text, o.source_excerpt,
-    v.dismissed_at, v.branch_settled_at, v.later_at, v.seat, v.seat_at";
+    v.dismissed_at, v.branch_settled_at, v.later_at, v.seat, v.seat_at, v.branch_start";
 
 fn visit_from_row(row: &Row<'_>) -> Result<Visit> {
     let opened_at: Option<i64> = row.get(5)?;
@@ -2464,6 +2536,7 @@ fn visit_from_row(row: &Row<'_>) -> Result<Visit> {
     Ok(Visit {
         dismissed_at: row.get(10)?,
         branch_settled_at: row.get(11)?,
+        branch_start: row.get(15)?,
         later_at: row.get(12)?,
         seat,
         id: row.get::<_, String>(0)?.parse()?,
@@ -2535,14 +2608,24 @@ fn tree_states_on(connection: &Connection, scope: ForestScope) -> Result<Vec<Tre
     };
     let members = members_sql(roots);
     let order = places::ORDER.replace("root_id", "t.root_id");
+    // Keep this device's resting page in storage. Elsewhere previews follow Move::Continue,
+    // breaking ties at the latest event time by uid, using the same membership walk.
     let mut statement = connection.prepare_cached(&format!(
         "{members}, activity(root_id, latest_event_at) AS (
              SELECT m.root_id, MAX(e.at)
              FROM members m LEFT JOIN visit_events e ON e.visit_id=m.visit_id
              GROUP BY m.root_id
          )
-         SELECT t.root_id, t.last_visit_id, t.name, t.place, t.position,
-                a.latest_event_at, t.pinned, t.holder, t.shelf_key, t.library_at
+         SELECT t.root_id,
+                COALESCE(CASE WHEN t.place='elsewhere' THEN (
+                    SELECT e.visit_id FROM visit_events e
+                    JOIN members m ON m.visit_id=e.visit_id AND m.root_id=t.root_id
+                    JOIN visits v ON v.id=e.visit_id
+                    WHERE e.at=a.latest_event_at AND v.opened_at IS NOT NULL
+                    ORDER BY e.uid DESC LIMIT 1
+                ) END, t.last_visit_id),
+                t.name, t.place, t.position,
+                a.latest_event_at, t.pinned, t.holder, t.shelf_key, t.library_at, t.note
          FROM {trees}
          ORDER BY {order}",
     ))?;
@@ -2561,6 +2644,7 @@ fn tree_states_on(connection: &Connection, scope: ForestScope) -> Result<Vec<Tre
         let holder: Option<String> = row.get(7)?;
         states.push(TreeState {
             last_event_at: row.get(5)?,
+            note: row.get(10)?,
             root: TreeId(row.get::<_, String>(0)?.parse()?),
             last_visit: row.get::<_, String>(1)?.parse()?,
             name: row.get(2)?,
@@ -2576,6 +2660,16 @@ fn tree_states_on(connection: &Connection, scope: ForestScope) -> Result<Vec<Tre
         });
     }
     Ok(states)
+}
+
+fn require_open_tree(connection: &Connection, root: VisitId) -> Result<()> {
+    if !connection
+        .prepare_cached("SELECT 1 FROM tree_state WHERE root_id=?1 AND place='tab'")?
+        .exists([root.to_string()])?
+    {
+        bail!("The selected tree is no longer open.");
+    }
+    Ok(())
 }
 
 fn current_id_on(connection: &Connection) -> Result<Option<VisitId>> {
@@ -3368,7 +3462,7 @@ mod tests {
             b.connection
                 .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            21
+            23
         );
     }
 
@@ -4805,6 +4899,88 @@ mod tests {
     }
 
     #[test]
+    fn continue_leads_with_the_latest_trail_and_caps_the_list_at_three() {
+        let mut b = memory();
+        for i in 0..4 {
+            let root = follow(&mut b, &format!("old-{i}"), NavigationTarget::Root);
+            b.set_tree_note(TreeId(root), "Revisit").unwrap();
+        }
+        follow(&mut b, "latest", NavigationTarget::Root);
+        let page = follow_child(&mut b, "article");
+        b.connection
+            .execute(
+                "UPDATE visit_events SET at=1 WHERE visit_id<>?1",
+                [page.to_string()],
+            )
+            .unwrap();
+        let forest = b.forest(ForestScope::All).unwrap();
+        let cards = crate::views::continuations(&forest, &Default::default(), 0);
+        assert_eq!(cards.len(), 3);
+        assert_eq!(cards[0].resume.id, page);
+        assert!(cards[1..].iter().all(|c| c.note.is_some()));
+    }
+
+    #[test]
+    fn continue_preview_keeps_the_fork_and_waiting_count_honest() {
+        let mut b = memory();
+        let previews = |b: &TestBrowser| {
+            let forest = b.forest(ForestScope::All).unwrap();
+            crate::views::continuations(&forest, &Default::default(), 0)
+        };
+        let root = follow(&mut b, "thread", NavigationTarget::Root);
+        assert!(previews(&b).is_empty());
+        let link = b.queue_link(root, url("article"), source("42")).unwrap();
+        let first = previews(&b).pop().unwrap();
+        assert_eq!(first.resume.id, root);
+        assert_eq!(first.related[0].id, link);
+        assert_eq!(first.excerpt, Some(source("42").excerpt));
+        let branch = follow(&mut b, "branch", NavigationTarget::Branch(TreeId(root)));
+        let second = previews(&b).pop().unwrap();
+        assert!(second.source.is_none() && second.excerpt.is_none());
+        assert_eq!(second.resume.id, branch);
+        assert!(second.related.is_empty());
+        assert_eq!(second.other[0].id, link);
+        for i in 0..3 {
+            b.queue_link(root, url(&format!("extra{i}")), source("42"))
+                .unwrap();
+        }
+        let more = previews(&b).pop().unwrap();
+        assert_eq!(more.waiting, 4);
+        assert_eq!(more.other.len(), 2);
+        b.place_tree(TreeId(root), Move::History).unwrap();
+        assert!(previews(&b).is_empty());
+    }
+
+    #[test]
+    fn upgrade_from_22_recovers_synced_notes_and_records_edits() {
+        let mut b = memory();
+        let tree = TreeId(follow(&mut b, "thread", NavigationTarget::Root));
+        b.set_tree_note(tree, "A note from another device").unwrap();
+        // Simulate v22 with an unrecognized note register already in its ledger.
+        let mut db = b.browser.connection;
+        let tx = db.transaction().unwrap();
+        ledger::reinstall_triggers_for_version(&tx, 22).unwrap();
+        tx.execute_batch("ALTER TABLE tree_state DROP COLUMN note; PRAGMA user_version=22;")
+            .unwrap();
+        tx.commit().unwrap();
+        let mut upgraded = Browser::with_connection(db).unwrap();
+        assert_eq!(
+            upgraded.tree_states().unwrap()[0].note.as_deref(),
+            Some("A note from another device")
+        );
+        upgraded.set_tree_note(tree, &"é".repeat(165)).unwrap();
+        let value: String = upgraded
+            .connection
+            .query_row(
+                "SELECT json_extract(value, '$') FROM sync_ledger WHERE field='note'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(value, "é".repeat(160));
+    }
+
+    #[test]
     fn later_uses_the_offering_document_and_rejects_stale_offers() {
         let mut b = memory();
         let parent = follow(&mut b, "parent", NavigationTarget::Root);
@@ -4946,7 +5122,7 @@ mod tests {
             browser
                 .connection
                 .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-            21
+            23
         );
         browser.set_later(root, true)?;
         assert_eq!(
@@ -5342,6 +5518,60 @@ mod tests {
     }
 
     #[test]
+    fn quick_close_stops_at_forks_pins_and_playing_pages() -> Result<()> {
+        let mut b = memory();
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let head = |b: &TestBrowser| -> Result<_> {
+            Ok(b.forest(ForestScope::Open)?
+                .closable_branch(&HashSet::new()))
+        };
+        assert_eq!(head(&b)?, None);
+        let pivot = follow_child(&mut b, "pivot");
+        let middle = follow_child(&mut b, "middle");
+        let leaf = follow_child(&mut b, "leaf");
+        assert_eq!(head(&b)?, Some(pivot));
+        assert_eq!(
+            b.forest(ForestScope::Open)?
+                .closable_branch(&HashSet::from([middle])),
+            Some(leaf)
+        );
+
+        let other = b.queue_link(pivot, url("other"), source("queued"))?;
+        assert_eq!(head(&b)?, Some(middle));
+        b.dismiss(other)?;
+        assert_eq!(head(&b)?, Some(pivot));
+        let tree = TreeId(root);
+        b.session(SessionVerb::Pin(PageInTree { tree, page: pivot }))?;
+        assert_eq!(head(&b)?, Some(middle));
+        b.session(SessionVerb::Pin(PageInTree { tree, page: leaf }))?;
+        assert_eq!(head(&b)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn quick_close_preserves_nested_work_and_stops_at_a_new_branch() -> Result<()> {
+        let mut b = memory();
+        let tree = TreeId(follow(&mut b, "root", NavigationTarget::Root));
+        let start = follow(&mut b, "start", NavigationTarget::Branch(tree));
+        let here = follow_child(&mut b, "here");
+        let child = follow_child(&mut b, "child");
+        let back = b.restore(here)?;
+        b.started(back.clone())?;
+        assert!(b.committed(back)?);
+        b.session(SessionVerb::Pin(PageInTree { tree, page: child }))?;
+        let head = |b: &TestBrowser| -> Result<_> {
+            Ok(b.forest(ForestScope::Open)?
+                .closable_branch(&HashSet::new()))
+        };
+        assert_eq!(head(&b)?, None);
+        b.put_away_branches(&[child])?;
+        assert_eq!(head(&b)?, Some(start));
+        b.queue_link(here, url("unread"), source("queued"))?;
+        assert_eq!(head(&b)?, None);
+        Ok(())
+    }
+
+    #[test]
     fn put_away_clears_branch_seats_and_undo_restores_when_mine() -> Result<()> {
         let mut b = memory();
         let root = follow(&mut b, "root", NavigationTarget::Root);
@@ -5452,7 +5682,7 @@ mod tests {
         assert_eq!(fts_ids(&db)?, stored);
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?,
-            21
+            23
         );
         Ok(())
     }
@@ -5794,6 +6024,38 @@ mod tests {
             assert_eq!(visit.source, Some(source("comment-one")));
         }
     }
+    #[test]
+    fn independent_branch_keeps_its_tree_but_starts_its_own_history() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("forest.db");
+        let mut b = TestBrowser::open(&path)?;
+        let root = follow(&mut b, "root", NavigationTarget::Root);
+        let child = follow_child(&mut b, "link");
+        let tree = TreeId(root);
+        let branch = follow(&mut b, "independent", NavigationTarget::Branch(tree));
+        assert!(b.back()?.is_none());
+        assert_eq!(b.tree_target(tree)?, branch);
+        assert!(b.nearest_matching_visit(branch, &url("root"))?.is_none());
+        let next = follow_child(&mut b, "link");
+        assert_ne!(next, child);
+        assert_eq!(b.visit(next)?.navigation_parent(), Some(branch));
+        drop(b);
+
+        let mut b = TestBrowser::open(&path)?;
+        let forest = b.forest(ForestScope::Open)?;
+        assert_eq!(forest.tabs().len(), 1);
+        assert_eq!(forest.tree_of(branch), Some(tree));
+        assert_eq!(forest.siblings(child), vec![child]);
+        assert!(forest.siblings(root).contains(&branch));
+        assert_eq!(b.forward(&forest, root)?, Some(child));
+        assert_eq!(b.forward(&forest, branch)?, Some(next));
+        assert_eq!(b.visit(branch)?.navigation_parent(), None);
+        b.move_pages(MoveSet::Branch(branch), MoveTo::Page(child))?;
+        assert_eq!(b.visit(branch)?.navigation_parent(), Some(child));
+        assert_eq!(b.visit(next)?.navigation_parent(), Some(branch));
+        Ok(())
+    }
+
     #[test]
     fn tree_targets_survive_queue_failure_selection_and_restart() {
         let dir = tempfile::tempdir().unwrap();

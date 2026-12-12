@@ -2762,7 +2762,7 @@ impl NativeState {
         if browser
             .visit(prev)
             .ok()
-            .is_some_and(|v| v.parent == Some(target))
+            .is_some_and(|v| v.navigation_parent() == Some(target))
         {
             let sound = self.sound_for_visit(prev);
             return Step::Back { left: sound };
@@ -2770,7 +2770,7 @@ impl NativeState {
         if browser
             .visit(target)
             .ok()
-            .is_some_and(|v| v.parent == Some(prev))
+            .is_some_and(|v| v.navigation_parent() == Some(prev))
         {
             return Step::Advance;
         }

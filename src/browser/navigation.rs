@@ -55,6 +55,7 @@ pub enum Visibility {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum NewVisitOrigin {
     Explicit,
+    Branch,
     Page,
     FormPost,
 }

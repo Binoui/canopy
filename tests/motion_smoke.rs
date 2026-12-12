@@ -371,7 +371,7 @@ fn rail(ui: &Ui, proof: bool) -> Result<()> {
         .as_f64()
         .context("rail hover to open time")?;
     ensure!(
-        opened["columnWidth"] == 264,
+        opened["columnWidth"] == 308,
         "the live column must open at once: {opened}"
     );
     ensure!(
@@ -408,7 +408,7 @@ fn rail(ui: &Ui, proof: bool) -> Result<()> {
         "state.placement === 'railOverlay'",
     )?;
     ensure!(
-        shortcut["columnWidth"] == 264 && shortcut["panelEdge"].is_number() == proof,
+        shortcut["columnWidth"] == 308 && shortcut["panelEdge"].is_number() == proof,
         "unexpected shortcut handover: {shortcut}",
     );
     landed(ui, "rail shortcut")?;
@@ -893,7 +893,7 @@ fn main() -> Result<()> {
         before_open["digest"]["tabs"][0][1] != opened["digest"]["tabs"][0][1],
         "the existing tree tab must refit when a new one opens"
     );
-    press("ctrl+w")?;
+    press("ctrl+shift+w")?;
     step(&ui, "settle-tree", "document.querySelectorAll('#tab-row .tab').length === 2 && motionSmoke.path(current()) === '/beta'", proof)?;
 
     let root_tab = format!("#tab-row [data-id='{root}']");

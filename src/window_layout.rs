@@ -170,9 +170,8 @@ impl WindowLayout {
                 };
                 let column_width = match placement {
                     SidePlacement::Rail => RAIL_WIDTH,
-                    SidePlacement::HiddenOverlay
-                    | SidePlacement::RailOverlay
-                    | SidePlacement::Docked => COLUMN_WIDTH,
+                    SidePlacement::RailOverlay => RAIL_WIDTH + COLUMN_WIDTH,
+                    SidePlacement::HiddenOverlay | SidePlacement::Docked => COLUMN_WIDTH,
                     SidePlacement::Unavailable | SidePlacement::Hidden => 0,
                 }
                 .min(width - 1);
@@ -364,7 +363,7 @@ mod tests {
             (ColumnRest::Hidden, Hidden, None, 0),
             (ColumnRest::Hidden, HiddenOverlay, Some(264), 0),
             (ColumnRest::Rail, Rail, Some(44), 44),
-            (ColumnRest::Rail, RailOverlay, Some(264), 44),
+            (ColumnRest::Rail, RailOverlay, Some(308), 44),
             (ColumnRest::Open, Docked, Some(264), 264),
             (ColumnRest::Rail, Unavailable, None, 0),
         ] {

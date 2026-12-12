@@ -19,6 +19,13 @@ class ActionSheetDispatchTest {
     }
 
     @Test
+    fun noteOpensTheEditorWithoutLoggingItsContents() {
+        val act = TreeAct.Note("Check the fares")
+        assertEquals(TreeActionOutcome.OpenNote(treeId, "Check the fares"), dispatchTreeAction(treeId, act))
+        assertEquals("TreeNote(tree=$treeId)", BrowserInput.TreeAct(treeId, act).replayLine())
+    }
+
+    @Test
     fun otherTreeChoicesEmitTreeActInputs() {
         for (act in listOf(TreeAct.ContinueHere, TreeAct.Tidy, TreeAct.Shelve, TreeAct.Settle, TreeAct.Delete)) {
             assertEquals(

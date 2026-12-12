@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Transaction, TransactionBehavior};
 
-use super::{forest_on, now_ms, Browser, Landing, SeatMark, TreeId, VisitId};
+use super::{forest_on, now_ms, Browser, Landing, SeatMark, Standing, TreeId, VisitId};
 use crate::forest::ForestProjection;
 
 #[derive(Debug)]
@@ -130,6 +130,42 @@ fn visible_page_count(
         .into_iter()
         .filter(|&id| forest.visit(id).is_some_and(|v| v.dismissed_at.is_none()))
         .count()
+}
+
+impl ForestProjection {
+    /// The unshared end of the current trail. An explicit menu action may put
+    /// away a whole subtree, but a quick close must leave other work reachable.
+    pub fn closable_branch(&self, playing: &HashSet<VisitId>) -> Option<VisitId> {
+        let here = self.current()?;
+        if self.visit(here)?.parent.is_none()
+            || self.is_settled(here)
+            || self.standing(here) == Some(Standing::Pinned)
+        {
+            return None;
+        }
+        let in_use =
+            |id| playing.contains(&id) || self.standing(id).is_some_and(Standing::in_session);
+        if unsettled_pages(self, self.children(here).iter().copied()).any(in_use) {
+            return None;
+        }
+
+        let mut head = here;
+        while let Some(parent) = self.visit(head)?.navigation_parent() {
+            let siblings = self
+                .children(parent)
+                .iter()
+                .copied()
+                .filter(|&id| id != head);
+            if self.visit(parent)?.parent.is_none()
+                || in_use(parent)
+                || unsettled_pages(self, siblings).any(|id| self.is_drawn(id))
+            {
+                break;
+            }
+            head = parent;
+        }
+        Some(head)
+    }
 }
 
 impl Browser {

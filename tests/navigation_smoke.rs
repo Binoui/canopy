@@ -725,7 +725,7 @@ fn regression2(case: &str, ui: &Rc<Ui>, server: &Server, db: &std::path::Path) -
                 .navigate(server.url("/spa")?, NavigationTarget::ChildOf(a))?;
             arrived(ui, "/spa")?;
             ui.pages.selected_page().focus();
-            key("ctrl+w")?;
+            key("ctrl+shift+w")?;
             wait("settle landed on B", || {
                 ui.snapshot().unwrap().current == Some(c)
                     && !ui.pages.selected_page().native.is_loading()
@@ -749,7 +749,7 @@ fn regression2(case: &str, ui: &Rc<Ui>, server: &Server, db: &std::path::Path) -
                 json!(1)
             );
             ui.pages.selected_page().focus();
-            key("ctrl+w")?;
+            key("ctrl+shift+w")?;
             wait("last tree blank", || {
                 ui.snapshot().unwrap().current.is_none()
             })?;
@@ -769,7 +769,7 @@ fn regression2(case: &str, ui: &Rc<Ui>, server: &Server, db: &std::path::Path) -
                 server.hits("/slow") > hits && ui.pages.selected_page().native.is_loading()
             })?;
             ui.pages.selected_page().focus();
-            key("ctrl+w")?;
+            key("ctrl+shift+w")?;
             pump(1800);
             assert!(
                 ui.snapshot()?.current.is_none(),

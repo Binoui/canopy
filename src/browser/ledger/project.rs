@@ -122,6 +122,9 @@ pub(crate) fn load_snapshot(conn: &Connection) -> Result<LedgerSnapshot> {
             (Entity::Page(id), Field::Origin, Value::Origin(None)) => {
                 snap.origins.remove(&id);
             }
+            (Entity::Tree(life), Field::Note, Value::Note(note)) => {
+                snap.graph.trees.entry(life).or_default().note = note;
+            }
             (Entity::Tree(life), Field::Name, Value::Name(n)) => {
                 snap.graph.trees.entry(life).or_default().name = n;
             }
@@ -312,6 +315,7 @@ struct TreeRow {
     life: String,
     last_visit_id: VisitId,
     name: Option<String>,
+    note: Option<String>,
     holder: Option<DeviceId>,
     library: &'static str,
     library_at: i64,
@@ -378,7 +382,7 @@ impl Before {
         let mut trees = HashMap::new();
         let mut stmt = tx.prepare(
             "SELECT root_id, life, last_visit_id, name, holder, library, library_at, shelf_key,
-                    place, position, pinned
+                    place, position, pinned, note
              FROM tree_state",
         )?;
         let mut rows = stmt.query([])?;
@@ -389,6 +393,7 @@ impl Before {
                     life: row.get(1)?,
                     last_visit_id: row.get::<_, String>(2)?.parse()?,
                     name: row.get(3)?,
+                    note: row.get(11)?,
                     holder: row
                         .get::<_, Option<String>>(4)?
                         .map(|s| s.parse())
@@ -702,13 +707,13 @@ fn write_trees(
     roots.sort_by_key(|r| r.0);
     let mut insert = tx.prepare(
         "INSERT INTO tree_state(root_id, life, last_visit_id, name, holder, library, library_at,
-                                shelf_key, place, position, pinned)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                shelf_key, place, position, pinned, note)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
     )?;
     let mut update = tx.prepare(
         "UPDATE tree_state
          SET life = ?2, last_visit_id = ?3, name = ?4, holder = ?5, library = ?6,
-             library_at = ?7, shelf_key = ?8, place = ?9, position = ?10, pinned = ?11
+             library_at = ?7, shelf_key = ?8, place = ?9, position = ?10, pinned = ?11, note = ?12
          WHERE root_id = ?1",
     )?;
     let mut changed = false;
@@ -746,6 +751,7 @@ fn write_trees(
             life: root.life.0.clone(),
             last_visit_id,
             name: root.name.clone(),
+            note: root.note.clone(),
             holder: root.holder,
             library,
             library_at,
@@ -769,6 +775,7 @@ fn write_trees(
             want.place,
             want.position,
             want.pinned,
+            want.note,
         ];
         if have.is_some() {
             update.execute(values)?;

@@ -24,6 +24,7 @@ pub(crate) enum Shortcut {
     NewTree,
     Bookmark,
     KeepForLater,
+    CloseBranch,
     SettleTree,
     UndoSettle,
     Forest(ForestView),
@@ -275,7 +276,8 @@ commands! {
     Switch, "switch-page", "Switch to a waiting or read page", Navigation, exact(Shortcut::Switch; CONTROL+Tab);
 
     NewTree, "new-tree", "New tree", Trees, exact(Shortcut::NewTree; CONTROL+t);
-    Settle, "settle-tree", "Put away tree or close overlay", Trees, exact(Shortcut::SettleTree; CONTROL+w);
+    CloseBranch, "close-branch", "Close branch and open next waiting page", Trees, exact(Shortcut::CloseBranch; CONTROL+w);
+    Settle, "settle-tree", "Put away whole tree", Trees, exact(Shortcut::SettleTree; CONTROL_SHIFT+w);
     UndoSettle, "undo-settle", "Undo put away", Trees, exact(Shortcut::UndoSettle; CONTROL_SHIFT+t);
     Forest, "forest", "Forest", Trees, exact(Shortcut::Forest(ForestView::Canopy); CONTROL+e);
     ForestHistory, "forest-history", "Forest history", Trees, exact(Shortcut::Forest(ForestView::History); CONTROL+h);
@@ -529,9 +531,10 @@ pub fn default_help_shortcuts() -> String {
         (label(ShowTree), "Show the tree"),
         (label(NewTree), "New tree"),
         (
-            label(Settle),
-            "Put away the tree, or close the open overlay",
+            label(CloseBranch),
+            "Close the branch and open the next waiting page",
         ),
+        (label(Settle), "Put away the whole tree"),
         (label(UndoSettle), "Undo put away"),
         (digit_range_label(digit_modifiers, "+"), "Switch to a tree"),
         (
@@ -671,7 +674,8 @@ mod tests {
             (key::t, Modifiers::CONTROL, Shortcut::NewTree),
             (key::t, Modifiers::CONTROL_SHIFT, Shortcut::UndoSettle),
             (key::d, Modifiers::CONTROL, Shortcut::Bookmark),
-            (key::w, Modifiers::CONTROL, Shortcut::SettleTree),
+            (key::w, Modifiers::CONTROL, Shortcut::CloseBranch),
+            (key::w, Modifiers::CONTROL_SHIFT, Shortcut::SettleTree),
             (
                 key::e,
                 Modifiers::CONTROL,

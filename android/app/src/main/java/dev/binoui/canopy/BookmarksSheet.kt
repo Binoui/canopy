@@ -60,7 +60,6 @@ import uniffi.canopy_android.BookmarkSelection
 import uniffi.canopy_android.BookmarkSlot
 import uniffi.canopy_android.BookmarkSnapshot
 import uniffi.canopy_android.BookmarksList
-import uniffi.canopy_android.OmniboxPick
 import uniffi.canopy_android.Undo
 import uniffi.canopy_android.UndoToken
 
@@ -242,7 +241,7 @@ internal fun BookmarksSheet(
     notice: String?,
     onQueryChange: (String) -> Unit,
     dismiss: () -> Unit,
-    onOpen: (OmniboxPick) -> Unit,
+    onOpen: (BookmarkRow) -> Unit,
     onBookmarkAction: suspend (BookmarkAction) -> Result<Unit>,
     onUndo: (UndoToken) -> Unit,
     onDismissUndo: (UndoToken) -> Unit,
@@ -436,7 +435,7 @@ internal fun BookmarksSheet(
                                 pictures = pictures,
                                 canMoveUp = canReorder && index > 0,
                                 canMoveDown = canReorder && index < section.rows.lastIndex,
-                                onOpen = { onOpen(row.open) },
+                                onOpen = { onOpen(row) },
                                 onEdit = {
                                     inlineError = null
                                     dialog = BookmarkDialogState.Edit(row)

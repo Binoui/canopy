@@ -225,7 +225,7 @@ fn forest_popin(ui: &Ui) -> Result<()> {
         forest_closed(ui, "start")?;
         key("Escape")?;
     }
-    key("ctrl+w")?;
+    key("ctrl+shift+w")?;
     wait("last page settled", || {
         ui.snapshot().unwrap().current.is_none()
     })?;

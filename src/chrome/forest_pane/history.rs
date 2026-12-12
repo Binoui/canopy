@@ -697,6 +697,7 @@ mod tests {
                 last_visit: t.last_visit,
                 name: Some(t.title.clone()),
                 last_event_at: t.last_event_at,
+                note: None,
                 spot: match t.place {
                     Place::Tab { pinned } => Spot::Tab {
                         pinned,

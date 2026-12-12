@@ -1,10 +1,7 @@
 //! What the chrome view draws, as JSON. Rust decides every position and every string; the
 //! HTML view only paints them and reports input back.
 
-use std::{
-    collections::{HashMap, HashSet},
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
@@ -102,6 +99,9 @@ pub(crate) fn frame(
             let waiting = forest.tree_waiting(tree.id);
             json!({
                 "id": tree.id.root().to_string(),
+                "rest": tree.last_visit.to_string(),
+                "shape": super::session::shape(forest, tree),
+                "sites": rest.sites,
                 "icon": rest.icon.to_string(),
                 "title": tree.title,
                 "line": line,
@@ -622,7 +622,7 @@ pub(super) fn visit_value(
         .unwrap_or_else(|| Standing::of(visit));
     json!({
         "id": visit.id.to_string(),
-        "parent": visit.parent.map(|id| id.to_string()),
+        "parent": visit.navigation_parent().map(|id| id.to_string()),
         "url": visit.url.as_str(),
         "label": visit.label(),
         "shortName": crate::naming::short_name(forest, visit.id),
@@ -744,7 +744,7 @@ pub(crate) fn palette_rows(
                         Place::History { .. } => "History",
                         Place::Elsewhere { .. } => "On another device",
                     };
-                    let detail = format!("{place} · {}", plural(tree.page_count, "page"));
+                    let detail = tree.note.as_ref().map_or_else(|| format!("{place} · {}", plural(tree.page_count, "page")),|note| format!("{place} · {note}"));
                     ("tree", tree.title.clone(), detail, json!("forest"))
                 }
                 PaletteItem::Page(id) => {
@@ -903,19 +903,7 @@ pub(super) fn plural(count: usize, noun: &str) -> String {
 }
 
 pub(crate) fn ago(timestamp_ms: i64) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
-    let minutes = (now - timestamp_ms).max(0) / 60_000;
-    match minutes {
-        0 => "just now".into(),
-        1..=59 => format!("{minutes} min ago"),
-        60..=1439 => format!("{} h ago", (minutes + 30) / 60),
-        _ => match (minutes + 720) / 1440 {
-            1 => "yesterday".into(),
-            days => format!("{days} days ago"),
-        },
-    }
+    crate::days::ago(timestamp_ms, crate::days::now_ms())
 }
 
 pub(super) fn search_engine_value(engine: &crate::address::SearchEngine) -> Value {
@@ -1022,6 +1010,7 @@ mod tests {
             .map(|(i, &id)| Visit {
                 dismissed_at: None,
                 branch_settled_at: None,
+                branch_start: false,
                 later_at: None,
                 seat: None,
                 id,
@@ -1045,6 +1034,7 @@ mod tests {
             },
             vec![TreeState {
                 last_event_at: None,
+                note: None,
                 spot,
                 root: TreeId(ids[0]),
                 last_visit: ids[length - 2],
@@ -1091,6 +1081,7 @@ mod tests {
                 since: 7,
             }),
             branch_settled_at: settled.then_some(1),
+            branch_start: false,
             state: if queued {
                 VisitState::Queued
             } else {
@@ -1130,6 +1121,7 @@ mod tests {
                 spot,
                 name: None,
                 last_event_at: None,
+                note: None,
             })
             .collect(),
         )
@@ -1378,6 +1370,7 @@ mod tests {
             state: VisitState::Opened,
             dismissed_at: None,
             branch_settled_at: None,
+            branch_start: false,
             later_at: None,
             seat: None,
             source: None,
@@ -1400,6 +1393,7 @@ mod tests {
                         position: position as _,
                     },
                     last_event_at: None,
+                    note: None,
                 })
                 .collect(),
         )
@@ -1478,6 +1472,7 @@ mod tests {
                     },
                     dismissed_at: None,
                     branch_settled_at: None,
+                    branch_start: false,
                     later_at: None,
                     seat: None,
                     source: None,
@@ -1497,6 +1492,7 @@ mod tests {
                         position: 0,
                     },
                     last_event_at: None,
+                    note: None,
                 }],
             )
             .unwrap();
@@ -1790,6 +1786,7 @@ mod tests {
                 name: None,
 
                 last_event_at: None,
+                note: None,
                 spot: crate::browser::Spot::Tab {
                     pinned: false,
                     position: 0,
@@ -2034,6 +2031,7 @@ mod tests {
             state: VisitState::Opened,
             dismissed_at: None,
             branch_settled_at: None,
+            branch_start: false,
             later_at: None,
             seat: None,
             source: None,
@@ -2053,6 +2051,7 @@ mod tests {
                         position: 0,
                     },
                     last_event_at: None,
+                    note: None,
                 },
                 TreeState {
                     root: TreeId(other_root),
@@ -2063,6 +2062,7 @@ mod tests {
                         position: 1,
                     },
                     last_event_at: None,
+                    note: None,
                 },
             ],
         )
@@ -2100,6 +2100,7 @@ mod tests {
                 state: VisitState::Opened,
                 dismissed_at: None,
                 branch_settled_at: None,
+                branch_start: false,
                 later_at: None,
                 seat: Some(crate::browser::SeatMark {
                     seat: crate::browser::Seat::Active,
@@ -2117,6 +2118,7 @@ mod tests {
                 state: VisitState::Queued,
                 dismissed_at: None,
                 branch_settled_at: None,
+                branch_start: false,
                 later_at: None,
                 seat: None,
                 source: None,
@@ -2131,6 +2133,7 @@ mod tests {
                 state: VisitState::Queued,
                 dismissed_at: None,
                 branch_settled_at: None,
+                branch_start: false,
                 later_at: None,
                 seat: Some(crate::browser::SeatMark {
                     seat: crate::browser::Seat::Pinned,
@@ -2148,6 +2151,7 @@ mod tests {
                 state: VisitState::Opened,
                 dismissed_at: None,
                 branch_settled_at: None,
+                branch_start: false,
                 later_at: None,
                 seat: Some(crate::browser::SeatMark {
                     seat: crate::browser::Seat::Pinned,
@@ -2170,6 +2174,7 @@ mod tests {
                     position: 0,
                 },
                 last_event_at: None,
+                note: None,
             }],
         )
         .unwrap();

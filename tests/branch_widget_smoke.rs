@@ -910,7 +910,7 @@ fn overlay_pixels() -> Result<()> {
     u.ui.window.resize(1000, 740);
     pump(400);
     overlays(&u, "resized")?;
-    key("ctrl+w")?;
+    key("ctrl+shift+w")?;
     pump(1200);
     overlays(&u, "closed")?;
     key("ctrl+t")?;
@@ -1344,7 +1344,7 @@ fn layout_stays_in_slot() -> Result<()> {
     }
     u.root("/colour/c")?;
     pump(500);
-    key("ctrl+w")?;
+    key("ctrl+shift+w")?;
     pump(1000);
     assert_eq!(eval(&u.ui, "JSON.stringify(resizes)")?, json!([]));
     assert!(

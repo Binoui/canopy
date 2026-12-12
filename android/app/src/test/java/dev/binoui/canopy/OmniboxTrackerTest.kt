@@ -22,9 +22,9 @@ class OmniboxTrackerTest {
     @Test
     fun supersededGenerationsDropLateResponsesAndErrors() {
         val tracker = OmniboxTracker()
-        val queryA = OmniboxQuery("a", AddressScope.THIS_TREE)
-        val queryB = OmniboxQuery("ab", AddressScope.THIS_TREE)
-        val queryA2 = OmniboxQuery("a", AddressScope.THIS_TREE)
+        val queryA = OmniboxQuery("a", AddressScope.ThisTree)
+        val queryB = OmniboxQuery("ab", AddressScope.ThisTree)
+        val queryA2 = OmniboxQuery("a", AddressScope.ThisTree)
 
         val gen1 = tracker.nextGeneration()
         val gen2 = tracker.nextGeneration()
@@ -41,7 +41,7 @@ class OmniboxTrackerTest {
         assertFalse(tracker.publish(gen2, queryB, omnibox(queryB)))
         assertNull(tracker.state.value)
 
-        val currentResult = omnibox(queryA2, OmniboxPick.Navigate("https://a.example/", AddressScope.THIS_TREE))
+        val currentResult = omnibox(queryA2, OmniboxPick.Navigate("https://a.example/", AddressScope.ThisTree))
         assertTrue(tracker.publish(gen3, queryA2, currentResult))
         assertEquals(PublishedOmnibox(gen3, queryA2, currentResult), tracker.state.value)
     }
@@ -49,7 +49,7 @@ class OmniboxTrackerTest {
     @Test
     fun clearInvalidatesInFlightReadsAndPublishedSnapshot() {
         val tracker = OmniboxTracker()
-        val query = OmniboxQuery("rust", AddressScope.NEW_TREE)
+        val query = OmniboxQuery("rust", AddressScope.NewTree)
         val gen = tracker.nextGeneration()
 
         tracker.clear()
@@ -64,9 +64,9 @@ class OmniboxTrackerTest {
     @Test
     fun resolveSubmitUsesDefaultPickOnlyWhenPublishedSnapshotMatchesCurrentQuery() {
         val tracker = OmniboxTracker()
-        val query = OmniboxQuery("example.org", AddressScope.NEW_TREE)
-        val pick = OmniboxPick.Navigate("https://example.org/", AddressScope.NEW_TREE)
-        val otherQuery = OmniboxQuery("example.org", AddressScope.THIS_TREE)
+        val query = OmniboxQuery("example.org", AddressScope.NewTree)
+        val pick = OmniboxPick.Navigate("https://example.org/", AddressScope.NewTree)
+        val otherQuery = OmniboxQuery("example.org", AddressScope.ThisTree)
 
         assertNull(tracker.resolveSubmit(query))
 

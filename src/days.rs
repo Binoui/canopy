@@ -253,6 +253,19 @@ fn weekday_from_ordinal(ordinal: i64) -> u8 {
     ((ordinal + UNIX_EPOCH_THURSDAY_OFFSET).rem_euclid(7) + 1) as u8
 }
 
+pub(crate) fn ago(timestamp_ms: i64, now: i64) -> String {
+    let minutes = now.saturating_sub(timestamp_ms).max(0) / 60_000;
+    match minutes {
+        0 => "just now".into(),
+        1..=59 => format!("{minutes} min ago"),
+        60..=1439 => format!("{} h ago", (minutes + 30) / 60),
+        _ => match (minutes + 720) / 1440 {
+            1 => "yesterday".into(),
+            days => format!("{days} days ago"),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

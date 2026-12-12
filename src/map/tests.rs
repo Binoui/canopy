@@ -24,6 +24,7 @@ fn page(number: u32, parent: Option<u32>) -> Visit {
         parent: parent.map(id),
         dismissed_at: None,
         branch_settled_at: None,
+        branch_start: false,
         later_at: None,
         seat: None,
         url: Url::parse("https://www.example.org/page").unwrap(),
@@ -46,6 +47,7 @@ fn tab(root: u32, last_visit: u32) -> TreeState {
         root: TreeId(id(root)),
         last_visit: id(last_visit),
         last_event_at: None,
+        note: None,
         name: None,
         spot: Spot::Tab {
             pinned: false,

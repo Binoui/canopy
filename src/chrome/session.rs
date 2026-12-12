@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use super::{strip::Previous, ChromeFrame};
 use crate::{
     browser::{Standing, Visit, VisitId, VisitState},
-    forest::TreeSummary,
+    forest::{ForestProjection, TreeSummary},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -40,6 +40,70 @@ pub(super) fn stylesheet() -> String {
     )
 }
 
+// A small slice of the resting path and its forks. Keep the mark bounded even
+// for trees with thousands of pages. Each column holds up to three side shoots.
+pub(super) fn shape(forest: &ForestProjection, tree: &TreeSummary) -> Vec<usize> {
+    let mut path = Vec::with_capacity(4);
+    let mut at = Some(tree.last_visit);
+    // Keep the forks nearest the current page when a long trail is folded.
+    let mut linear = 0;
+    while let Some(id) = at {
+        let forks = forest
+            .children(id)
+            .len()
+            .saturating_sub(usize::from(!path.is_empty()))
+            .min(3);
+        if path.is_empty() || forks > 0 {
+            path.push(forks);
+        } else {
+            linear += 1;
+        }
+        if path.len() == 4 || linear == 64 {
+            break;
+        }
+        at = forest.visit(id).and_then(|v| v.parent);
+    }
+    path.resize((path.len() + linear).min(4), 0);
+    path.reverse();
+    path
+}
+
+// Inactive visits stay out of the normal chrome frame. Read them only for a
+// requested preview or an explicit search, and never search closed trees.
+pub(super) fn directory(forest: &ForestProjection, tree: Option<&str>, query: &str) -> Value {
+    let mut pages = Vec::new();
+    let query = query.trim().to_lowercase();
+    for tab in forest.tabs() {
+        let root = tab.id.root().to_string();
+        if tree.is_some_and(|id| id != root) {
+            continue;
+        }
+        let mut stack = vec![tab.id.root()];
+        while let Some(id) = stack.pop() {
+            stack.extend(forest.children(id).iter().rev().copied());
+            if !forest.is_drawn(id) && tab.last_visit != id {
+                continue;
+            }
+            let Some(v) = forest.visit(id) else { continue };
+            if tree.is_none()
+                && (query.is_empty()
+                    || !(v.label().to_lowercase().contains(&query)
+                        || v.url.host_str().is_some_and(|host| host.contains(&query))))
+            {
+                continue;
+            }
+            pages.push(json!({
+                "tree": root, "id": id.to_string(), "title": v.label(),
+                "url": v.url.as_str(), "pinned": forest.standing(id) == Some(Standing::Pinned),
+            }));
+            if tree.is_none() && pages.len() >= 80 {
+                return Value::Array(pages);
+            }
+        }
+    }
+    Value::Array(pages)
+}
+
 pub(super) fn value(frame: &ChromeFrame, row_width: i32) -> Value {
     let open = OpenTree::of(frame);
     json!({
@@ -61,6 +125,7 @@ impl Indent {
 struct OpenTree<'f> {
     tree: &'f TreeSummary,
     current: Option<VisitId>,
+    outline: Vec<String>,
     pinned: Vec<PageFace<'f>>,
     list: Vec<PageFace<'f>>,
     back: Option<BackJump<'f>>,
@@ -153,6 +218,7 @@ impl<'f> OpenTree<'f> {
 
         let mut pinned = Vec::new();
         let mut list = Vec::new();
+        let mut outline = Vec::new();
         let mut list_depths = Vec::new();
         let mut stack = vec![(tree.id.root(), 0usize)];
         while let Some((id, depth)) = stack.pop() {
@@ -160,6 +226,9 @@ impl<'f> OpenTree<'f> {
                 continue;
             };
             let standing = forest.standing(id).unwrap_or_else(|| Standing::of(visit));
+            if forest.is_drawn(id) || current == Some(id) {
+                outline.push(id.to_string());
+            }
             match standing {
                 Standing::Pinned => {
                     pinned.push(PageFace::new(frame, visit, standing, current, Indent(0)));
@@ -179,7 +248,8 @@ impl<'f> OpenTree<'f> {
             let mut children: Vec<VisitId> = forest.children(id).to_vec();
             children.sort_by_key(|&child| {
                 let created_at = forest.visit(child).map_or(0, |v| v.created_at);
-                (created_at, child.to_string())
+                let branch = forest.visit(child).is_some_and(|v| v.branch_start);
+                (branch, created_at, child.to_string())
             });
             for child in children.into_iter().rev() {
                 stack.push((child, depth + 1));
@@ -221,6 +291,7 @@ impl<'f> OpenTree<'f> {
         Some(Self {
             tree,
             current,
+            outline,
             pinned,
             list,
             back,
@@ -261,6 +332,7 @@ impl<'f> OpenTree<'f> {
             "current": self.current.map(|id| id.to_string()),
             "pinned": pinned,
             "list": list,
+            "outline": self.outline,
             "listLabel": self.list_label(),
             "back": self.back.as_ref().map(BackJump::value),
             "whole": self.whole.value(),
@@ -406,6 +478,7 @@ mod tests {
             state,
             dismissed_at: None,
             branch_settled_at: None,
+            branch_start: false,
             later_at: None,
             seat,
             source: None,
@@ -536,6 +609,7 @@ mod tests {
                         position: 0,
                     },
                     last_event_at: None,
+                    note: None,
                 },
                 TreeState {
                     root: TreeId(ids[7]),
@@ -546,6 +620,7 @@ mod tests {
                         position: 1,
                     },
                     last_event_at: None,
+                    note: None,
                 },
             ],
         )
@@ -588,6 +663,16 @@ mod tests {
 
         let json = value(&frame, 1240);
         assert!(json.get("trees").is_none());
+        assert_eq!(json["open"]["outline"].as_array().unwrap().len(), 7);
+        let matches = directory(&frame.forest, None, "  other TREE ");
+        assert_eq!(matches[0]["id"], ids[7].to_string());
+        assert_eq!(matches.as_array().unwrap().len(), 1);
+        let preview = directory(&frame.forest, Some(&ids[0].to_string()), "");
+        let pages = preview.as_array().unwrap();
+        assert_eq!(pages.len(), 7);
+        assert!(pages.iter().all(|v| v["tree"] == ids[0].to_string()));
+        assert_eq!(pages.iter().filter(|v| v["pinned"] == true).count(), 2);
+        assert_eq!(directory(&frame.forest, Some("unknown"), ""), json!([]));
         assert_eq!(json["open"]["whole"]["pages"], 7);
         assert_eq!(json["open"]["whole"]["hidden"], 1);
         assert_eq!(
@@ -648,6 +733,7 @@ mod tests {
                         position: 0,
                     },
                     last_event_at: None,
+                    note: None,
                 },
                 TreeState {
                     root: TreeId(ids[3]),
@@ -658,6 +744,7 @@ mod tests {
                         position: 1,
                     },
                     last_event_at: None,
+                    note: None,
                 },
             ],
         )

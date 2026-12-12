@@ -37,13 +37,15 @@ fn main() -> Result<()> {
             seen.set(seen.get() + 1);
             false
         });
-    hover_chrome(&ui, "#start-search")?;
+    hover_chrome(&ui, ".band-head")?;
     xdo(&["click", "3"])?;
     pump(250);
     assert_eq!(menus.get(), 0);
     click_chrome(&ui, "#start-search")?;
-    wait("palette input", || visible(&ui, "#palette-input"))?;
-    hover_chrome(&ui, "#palette-input")?;
+    wait("editable start field", || {
+        chrome_focused(&ui, "#start-search")
+    })?;
+    hover_chrome(&ui, "#start-search")?;
     xdo(&["click", "3"])?;
     wait("native editing menu", || menus.get() == 1)?;
     key("Escape")?;

@@ -94,6 +94,27 @@ impl MobileBrowser {
         Ok(views.send(input)?.into())
     }
 
+    pub fn outline(
+        &self,
+        tree: Option<TreeId>,
+        query: String,
+    ) -> Result<Vec<OutlinePage>, BrowserError> {
+        let pages = self
+            .lock()?
+            .outline(tree.map(TreeId::parse).transpose()?, &query)?;
+        Ok(pages
+            .into_iter()
+            .map(|row| OutlinePage {
+                tree: row.tree.into(),
+                page: row.page.into(),
+                parent: row.parent.map(Into::into),
+                pinned: row.pinned,
+                waiting: row.waiting,
+                trail: row.trail,
+            })
+            .collect())
+    }
+
     /// The open trees in tab order. Read them when showing the list of trees and again
     /// whenever `Frame.revision` moves.
     pub fn trees(&self) -> Result<Vec<TreeCard>, BrowserError> {
@@ -181,9 +202,13 @@ pub struct EngineHistory {
     pub index: i32,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, uniffi::Enum)]
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Enum)]
 pub enum AddressScope {
     ThisTree,
+    Branch {
+        tree: TreeId,
+        parent: Option<PageId>,
+    },
     NewTree,
 }
 
@@ -277,6 +302,9 @@ pub enum BrowserInput {
     Retry {
         view: ViewKey,
         url: String,
+    },
+    CloseBranch {
+        expected: PageId,
     },
     Next {
         expected: PageId,
@@ -570,6 +598,7 @@ pub struct DownloadEntry {
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
 pub struct Frame {
     pub revision: u64,
+    pub open_trees: u32,
     pub theme: ThemeMode,
     pub blocking: BlockingState,
     pub capture_enabled: bool,
@@ -586,6 +615,9 @@ pub struct Showing {
     pub tree: Option<TreeBadge>,
     pub status: Status,
     pub next: Option<NextUp>,
+    pub pinned: bool,
+    pub can_close_branch: bool,
+    pub pages: u32,
     pub bookmarked: bool,
     pub forward: Option<PageBadge>,
     pub desktop: bool,
@@ -619,6 +651,16 @@ pub struct TreeBadge {
 pub struct NextUp {
     pub page: PageBadge,
     pub waiting: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
+pub struct OutlinePage {
+    pub tree: TreeId,
+    pub page: PageBadge,
+    pub parent: Option<PageId>,
+    pub pinned: bool,
+    pub waiting: bool,
+    pub trail: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, uniffi::Record)]
@@ -718,7 +760,7 @@ impl BrowserInput {
             Self::LiveLimit { limit } => views::Input::LiveLimit(limit as usize),
             Self::Address { text, scope } => views::Input::Address {
                 text,
-                scope: scope.into(),
+                scope: scope.parse()?,
             },
             Self::Pick { pick } => views::Input::Pick(pick.parse()?),
             Self::RemoveBookmark { id } => views::Input::RemoveBookmark(id.parse()?),
@@ -739,6 +781,9 @@ impl BrowserInput {
                     url,
                 }
             }
+            Self::CloseBranch { expected } => views::Input::CloseBranch {
+                expected: expected.parse()?,
+            },
             Self::Next { expected } => views::Input::Next {
                 expected: expected.parse()?,
             },
@@ -1058,12 +1103,16 @@ impl From<canopy::browser::TreeId> for TreeId {
     }
 }
 
-impl From<AddressScope> for views::AddressScope {
-    fn from(scope: AddressScope) -> Self {
-        match scope {
-            AddressScope::ThisTree => Self::ThisTree,
-            AddressScope::NewTree => Self::NewTree,
-        }
+impl AddressScope {
+    fn parse(self) -> Result<views::AddressScope, BrowserError> {
+        Ok(match self {
+            Self::ThisTree => views::AddressScope::ThisTree,
+            Self::NewTree => views::AddressScope::NewTree,
+            Self::Branch { tree, parent } => views::AddressScope::Branch {
+                tree: tree.parse()?,
+                parent: parent.map(PageId::parse).transpose()?,
+            },
+        })
     }
 }
 
@@ -1072,6 +1121,10 @@ impl From<views::AddressScope> for AddressScope {
         match scope {
             views::AddressScope::ThisTree => Self::ThisTree,
             views::AddressScope::NewTree => Self::NewTree,
+            views::AddressScope::Branch { tree, parent } => Self::Branch {
+                tree: tree.into(),
+                parent: parent.map(Into::into),
+            },
         }
     }
 }
@@ -1264,6 +1317,7 @@ impl From<views::Frame> for Frame {
     fn from(
         views::Frame {
             revision,
+            open_trees,
             theme,
             blocking,
             capture_enabled,
@@ -1273,6 +1327,7 @@ impl From<views::Frame> for Frame {
     ) -> Self {
         Self {
             revision,
+            open_trees: u32::try_from(open_trees).unwrap_or(u32::MAX),
             theme: theme.into(),
             blocking: blocking.into(),
             capture_enabled,
@@ -1292,6 +1347,9 @@ impl From<views::Showing> for Showing {
             tree,
             status,
             next,
+            pinned,
+            can_close_branch,
+            pages,
             bookmarked,
             forward,
             desktop,
@@ -1307,6 +1365,9 @@ impl From<views::Showing> for Showing {
             tree: tree.map(Into::into),
             status: status.into(),
             next: next.map(Into::into),
+            pinned,
+            can_close_branch,
+            pages: u32::try_from(pages).unwrap_or(u32::MAX),
             bookmarked,
             forward: forward.map(Into::into),
             desktop,

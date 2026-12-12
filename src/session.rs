@@ -237,6 +237,7 @@ mod tests {
         Visit {
             dismissed_at: None,
             branch_settled_at: None,
+            branch_start: false,
             later_at: None,
             seat: None,
             id,
@@ -274,6 +275,7 @@ mod tests {
         ];
         let state = |root: VisitId, spot| TreeState {
             last_event_at: None,
+            note: None,
             root: TreeId(root),
             last_visit: root,
             name: None,

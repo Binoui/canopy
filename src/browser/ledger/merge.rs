@@ -26,6 +26,7 @@ pub(crate) struct Row {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct TreeRecords {
     pub name: Option<String>,
+    pub note: Option<String>,
     /// The winning claim: the device and the claim row's stamp, which is the claim's id.
     pub holder: Option<(DeviceId, Stamp)>,
     /// The greatest claim given up.
@@ -76,6 +77,7 @@ impl Cut {
 pub(crate) struct Root {
     pub life: TreeLife,
     pub name: Option<String>,
+    pub note: Option<String>,
     pub holder: Option<DeviceId>,
     pub library: LibraryValue,
 }
@@ -267,6 +269,7 @@ pub(crate) fn structure(graph: &PageGraph) -> Structure {
             Root {
                 life: life.clone(),
                 name: records.and_then(|t| t.name.clone()),
+                note: records.and_then(|t| t.note.clone()),
                 holder: records.and_then(|t| effective_holder(t, &graph.retired)),
                 library: records
                     .and_then(|t| t.library.clone())
@@ -509,6 +512,7 @@ mod tests {
             Root {
                 life: cut_life,
                 name: None,
+                note: None,
                 holder: None,
                 library: LibraryValue::Settled { at: 200 },
             },

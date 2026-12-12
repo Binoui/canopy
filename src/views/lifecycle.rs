@@ -32,6 +32,7 @@ pub enum TreeAct {
     Shelve,
     Settle,
     Rename { name: String },
+    Note { text: String },
     Delete,
 }
 
@@ -130,13 +131,13 @@ pub(super) fn page_choices(forest: &ForestProjection, page: VisitId) -> Vec<Page
         match forest.dot(page) {
             Some(Dot::Kept { .. }) => choices.push(PageChoice {
                 act: PageAct::Unkeep,
-                label: "Remove keep".into(),
+                label: "Unpin page".into(),
                 detail: None,
                 destructive: false,
             }),
             None => choices.push(PageChoice {
                 act: PageAct::Keep,
-                label: "Keep for later".into(),
+                label: "Pin page".into(),
                 detail: None,
                 destructive: false,
             }),
@@ -197,6 +198,19 @@ pub(super) fn tree_choices(summary: &TreeSummary, tidy_count: usize) -> Vec<Tree
         detail: None,
         destructive: false,
     };
+    let note = || TreeChoice {
+        act: TreeAct::Note {
+            text: summary.note.clone().unwrap_or_default(),
+        },
+        label: if summary.note.is_some() {
+            "Edit note"
+        } else {
+            "Add a note"
+        }
+        .into(),
+        detail: None,
+        destructive: false,
+    };
     let shelve = || TreeChoice {
         act: TreeAct::Shelve,
         label: "Save for later".into(),
@@ -205,7 +219,7 @@ pub(super) fn tree_choices(summary: &TreeSummary, tidy_count: usize) -> Vec<Tree
     };
     let settle = || TreeChoice {
         act: TreeAct::Settle,
-        label: "Settle tree".into(),
+        label: "Put away tree".into(),
         detail: None,
         destructive: false,
     };
@@ -228,6 +242,7 @@ pub(super) fn tree_choices(summary: &TreeSummary, tidy_count: usize) -> Vec<Tree
             choices.push(shelve());
             choices.push(settle());
             choices.push(rename());
+            choices.push(note());
             choices.push(delete("Delete tree"));
         }
         Place::Shelf { open_on, .. } => {
@@ -241,11 +256,13 @@ pub(super) fn tree_choices(summary: &TreeSummary, tidy_count: usize) -> Vec<Tree
             }
             choices.push(settle());
             choices.push(rename());
+            choices.push(note());
             choices.push(delete("Delete tree"));
         }
         Place::History { .. } => {
             choices.push(shelve());
             choices.push(rename());
+            choices.push(note());
             choices.push(delete("Delete"));
         }
         Place::Elsewhere { .. } => {
@@ -258,6 +275,7 @@ pub(super) fn tree_choices(summary: &TreeSummary, tidy_count: usize) -> Vec<Tree
             choices.push(shelve());
             choices.push(settle());
             choices.push(rename());
+            choices.push(note());
             choices.push(delete("Delete tree"));
         }
     }
@@ -382,6 +400,54 @@ impl Views {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn close_branch(
+        &mut self,
+        expected: VisitId,
+        update: &mut Update,
+    ) -> Result<(), Error> {
+        let Some((view, here)) = self.shown_page() else {
+            return Ok(());
+        };
+        let forest = self.forest()?;
+        if expected != here
+            || forest.current() != Some(here)
+            || self.views[&view].issued_pending()
+            || !matches!(self.views[&view].screen, super::Screen::Page)
+        {
+            return Ok(());
+        }
+        let Some(head) = forest.closable_branch(&HashSet::new()) else {
+            return Ok(());
+        };
+        let Some(mut put) = self.browser.put_away_branches(&[head])? else {
+            return Ok(());
+        };
+        if let Some(next) = super::Waiting::of_at(&forest, here)
+            .pages()
+            .iter()
+            .find(|p| forest.is_waiting(p.id) && !put.affected.contains(&p.id))
+        {
+            put.landing = Landing::Restore(next.id);
+        }
+        let message = if put.pages == 1 {
+            "Closed page".into()
+        } else {
+            format!("Closed branch · {} pages", put.pages)
+        };
+        self.leave_undo(
+            Pending::PutAway {
+                batch: put.batch,
+                return_to: Some(ReturnTo {
+                    page: here,
+                    landed: put.landing,
+                }),
+            },
+            message,
+            update,
+        );
+        self.reconcile(put.landing, update)
     }
 
     pub(super) fn page_act(
@@ -570,9 +636,9 @@ impl Views {
                     .flatten();
                 let landing = self.browser.place_tree(tree, Move::History)?;
                 let message = if waiting > 0 {
-                    format!("Settled ‘{title}’ · {waiting} waiting kept")
+                    format!("Put away ‘{title}’ · {waiting} waiting kept")
                 } else {
-                    format!("Settled ‘{title}’")
+                    format!("Put away ‘{title}’")
                 };
                 if let Some(prior) = prior_for(place, shown_in_tree, landing) {
                     self.leave_undo(Pending::Placed { tree, prior }, message, update);
@@ -581,6 +647,10 @@ impl Views {
             }
             TreeAct::Rename { name } => {
                 self.browser.rename_tree(tree, &name)?;
+                self.moved_places();
+            }
+            TreeAct::Note { text } => {
+                self.browser.set_tree_note(tree, &text)?;
                 self.moved_places();
             }
             TreeAct::Delete => {

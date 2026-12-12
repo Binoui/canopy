@@ -273,6 +273,46 @@ fn elsewhere_groups_by_device_and_continue_here_claims_tree_to_local_tabs() {
     mark_tree_elsewhere(&mut phone, TreeId(bonsai_id), desktop);
     mark_tree_elsewhere(&mut phone, TreeId(example_id), laptop);
 
+    let start = phone.views.start().unwrap();
+    let bonsai = start
+        .continuations
+        .iter()
+        .find(|c| c.tree.id == TreeId(bonsai_id))
+        .unwrap();
+    assert_eq!(bonsai.device.as_deref(), Some("Workstation"));
+    assert_eq!(bonsai.resume.id, bonsai_id);
+    assert_eq!(bonsai.related[0].id, cutting_id);
+    phone.send(Input::TreeAct {
+        tree: TreeId(bonsai_id),
+        act: TreeAct::Note {
+            text: "Check soil moisture".into(),
+        },
+    });
+    let start = phone.views.start().unwrap();
+    assert_eq!(
+        start
+            .continuations
+            .iter()
+            .find(|c| c.tree.id == TreeId(bonsai_id))
+            .unwrap()
+            .note
+            .as_deref(),
+        Some("Check soil moisture")
+    );
+    let results = phone
+        .views
+        .omnibox(OmniboxQuery {
+            text: "SOIL".into(),
+            scope: AddressScope::NewTree,
+        })
+        .unwrap();
+    assert!(results
+        .sections
+        .iter()
+        .flat_map(|s| &s.rows)
+        .any(|r| r.pick == OmniboxPick::Tree(TreeId(bonsai_id))));
+
+    // Neither previewing nor annotating moves a tree to this device.
     let groups = phone.views.elsewhere().unwrap();
     assert_eq!(groups.len(), 2);
     assert_eq!(groups[0].device_name, "Workstation");

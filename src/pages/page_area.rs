@@ -63,6 +63,7 @@ mod tests {
             opened_at: Some(1),
             dismissed_at: None,
             branch_settled_at: None,
+            branch_start: false,
             later_at: None,
             seat: None,
         }
@@ -90,6 +91,7 @@ mod tests {
                 },
                 last_visit: a_root,
                 last_event_at: None,
+                note: None,
             },
             TreeState {
                 root: TreeId(b_root),
@@ -100,6 +102,7 @@ mod tests {
                 },
                 last_visit: b_root,
                 last_event_at: None,
+                note: None,
             },
         ];
         let forest = ForestProjection::from_snapshot(snapshot, trees).unwrap();

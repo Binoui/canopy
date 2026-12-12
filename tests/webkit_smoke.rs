@@ -323,8 +323,8 @@ fn main() -> Result<()> {
         !visible(&ui, "#start") && !chrome_input(&ui).contains(300, 95)
     })?;
     assert!(visible(&ui, "#error-toast"));
-    key("ctrl+w")?;
-    wait("Ctrl+W settles tree", || {
+    key("ctrl+shift+w")?;
+    wait("Ctrl+Shift+W settles tree", || {
         ui.snapshot().unwrap().current != before_failure.current
     })?;
     assert!(visible(&ui, "#error-toast"));
@@ -332,7 +332,7 @@ fn main() -> Result<()> {
     wait("tree restored", || {
         ui.snapshot().unwrap().current == before_failure.current
     })?;
-    println!("PASS Escape closes the errors list or find bar before dismissing the error on a second press; Ctrl+W closes a surface and settles without dismissing errors.");
+    println!("PASS Escape closes the errors list or find bar before dismissing the error on a second press; Ctrl+W closes a surface and Ctrl+Shift+W settles the tree while errors stay visible.");
     ui.chrome.toast(canopy::chrome::Toast::Error(
         "Dismiss with the button".into(),
     ));

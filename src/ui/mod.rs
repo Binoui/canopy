@@ -348,7 +348,18 @@ impl Ui {
                     child,
                     label,
                 } => ui.chrome.waiting(parent, child, &label),
-                PageEvent::Saved(message) => ui.chrome.toast(Toast::Info(message)),
+                PageEvent::Info(message) => ui.chrome.toast(Toast::Info(message)),
+                PageEvent::AtTreeRoot => {
+                    let shortcuts = ui.shortcuts.borrow().presentation();
+                    let key = shortcuts.text(crate::shortcuts::CommandId::Settle);
+                    let hint = if key.is_empty() {
+                        "Use the tree menu to put away this tree".to_owned()
+                    } else {
+                        format!("Press {key} to put away the whole tree")
+                    };
+                    ui.chrome
+                        .toast(Toast::Info(format!("At the root · {hint}")));
+                }
                 PageEvent::Deleted { id, text, visits } => {
                     if let Ok(forest) = ui
                         .pages
@@ -1075,7 +1086,8 @@ impl Ui {
                     self.report(self.pages.toggle_later());
                 }
             }
-            Shortcut::SettleTree => self.chrome.settle_current(),
+            Shortcut::CloseBranch => self.chrome.close_current(ChromeIntent::CloseCurrentBranch),
+            Shortcut::SettleTree => self.chrome.close_current(ChromeIntent::SettleCurrent),
             Shortcut::UndoSettle => {
                 self.report(self.pages.undo_settle(crate::pages::UndoTarget::Latest))
             }
@@ -1295,6 +1307,7 @@ impl ChromeHost for Ui {
         if matches!(
             intent,
             ChromeIntent::Restore(_)
+                | ChromeIntent::ContinuePage { .. }
                 | ChromeIntent::RestoreTabRow { .. }
                 | ChromeIntent::RestorePendingStep { .. }
                 | ChromeIntent::Back
@@ -1313,6 +1326,7 @@ impl ChromeHost for Ui {
             ChromeIntent::Navigate { .. }
                 | ChromeIntent::OpenPath { .. }
                 | ChromeIntent::Restore(_)
+                | ChromeIntent::ContinuePage { .. }
                 | ChromeIntent::RestoreTabRow { .. }
                 | ChromeIntent::RestorePendingStep { .. }
                 | ChromeIntent::SelectTree(_)
@@ -1442,11 +1456,23 @@ impl ChromeHost for Ui {
                 self.pages.forget_deleted();
                 Ok(())
             }
+            ChromeIntent::SetTreeNote(tree, text) => {
+                let result = self.pages.set_tree_note(tree, &text);
+                self.schedule_refresh();
+                result
+            }
+            ChromeIntent::ContinuePage { tree, page } => {
+                self.pages.continue_page(tree, page, || self.refresh())
+            }
             ChromeIntent::RenameTree(tree, name) => {
                 let result = self.pages.rename_tree(tree, &name);
                 self.schedule_refresh();
                 result
             }
+            ChromeIntent::CloseCurrentBranch => self
+                .chrome
+                .current_page()
+                .map_or(Ok(()), |here| self.pages.close_current_branch(here)),
             ChromeIntent::SettleCurrent => {
                 if let Some(tree) = self.chrome.current_tree() {
                     self.dispatch(ChromeIntent::PlaceTree {

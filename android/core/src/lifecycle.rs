@@ -32,6 +32,7 @@ pub enum TreeAct {
     Shelve,
     Settle,
     Rename { name: String },
+    Note { text: String },
     Delete,
 }
 
@@ -210,6 +211,7 @@ impl From<TreeAct> for views::TreeAct {
             TreeAct::Shelve => Self::Shelve,
             TreeAct::Settle => Self::Settle,
             TreeAct::Rename { name } => Self::Rename { name },
+            TreeAct::Note { text } => Self::Note { text },
             TreeAct::Delete => Self::Delete,
         }
     }
@@ -223,6 +225,7 @@ impl From<views::TreeAct> for TreeAct {
             views::TreeAct::Shelve => Self::Shelve,
             views::TreeAct::Settle => Self::Settle,
             views::TreeAct::Rename { name } => Self::Rename { name },
+            views::TreeAct::Note { text } => Self::Note { text },
             views::TreeAct::Delete => Self::Delete,
         }
     }

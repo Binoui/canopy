@@ -327,7 +327,7 @@ fn main() -> Result<()> {
     })?;
 
     move_in_window(&ui, 22, 153)?;
-    column_width(&ui, 264)?;
+    column_width(&ui, 308)?;
     assert!(visible(&ui, "#tree-column .column-name"));
     assert_eq!(row_order(&ui)?, order);
     assert_eq!(page.allocation(), allocation);
@@ -349,7 +349,7 @@ fn main() -> Result<()> {
     )?;
     for (x, y) in [(-20, 700), (20, 830)] {
         move_in_window(&ui, 20, 700)?;
-        column_width(&ui, 264)?;
+        column_width(&ui, 308)?;
         move_in_window(&ui, x, y)?;
         check(
             column_width(&ui, 44).is_ok(),
@@ -360,7 +360,7 @@ fn main() -> Result<()> {
     }
     chrome(&ui, "(skipColumnLeave.abort(), true)")?;
     move_in_window(&ui, 22, 153)?;
-    column_width(&ui, 264)?;
+    column_width(&ui, 308)?;
     key("Escape")?;
     column_width(&ui, 44)?;
     move_in_window(&ui, 24, 155)?;
@@ -368,12 +368,12 @@ fn main() -> Result<()> {
     column_width(&ui, 44)?;
     move_in_window(&ui, 540, 235)?;
     move_in_window(&ui, 22, 153)?;
-    column_width(&ui, 264)?;
+    column_width(&ui, 308)?;
     click_column(&ui, &format!("[data-column-page='{old_child}']"))?;
     wait("clicked row becomes the selected page", || {
         ui.snapshot().is_ok_and(|s| s.current == Some(old_child))
     })?;
-    column_width(&ui, 264)?;
+    column_width(&ui, 308)?;
     move_in_window(&ui, 540, 235)?;
     column_width(&ui, 44)?;
     println!("PASS Rail preserves row order and the page viewport across hover, and routes real row and page clicks.");
@@ -384,7 +384,7 @@ fn main() -> Result<()> {
         visible(&ui, more)
     })?;
     click_chrome(&ui, more)?;
-    column_width(&ui, 264)?;
+    column_width(&ui, 308)?;
     click_column(&ui, &format!("[data-column-page='{old_child}']"))?;
     wait("requested Rail row opens the page", || {
         ui.snapshot().is_ok_and(|s| s.current == Some(old_child))
@@ -445,7 +445,7 @@ fn main() -> Result<()> {
         "Open uses a rail below 900 px",
     )?;
     move_in_window(&ui, 22, 190)?;
-    column_width(&ui, 264)?;
+    column_width(&ui, 308)?;
     assert_eq!(ui.pages.selected_page().native.allocation().x(), 44);
     move_in_window(&ui, 550, 235)?;
     column_width(&ui, 44)?;
@@ -492,7 +492,7 @@ fn main() -> Result<()> {
     })?;
     ui.pages.put_away_branch(marks)?;
     move_in_window(&ui, 22, 150)?;
-    column_width(&ui, 264)?;
+    column_width(&ui, 308)?;
     click_column(&ui, ".column-away-all")?;
     move_in_window(&ui, 550, 235)?;
     column_width(&ui, 44)?;
@@ -502,7 +502,7 @@ fn main() -> Result<()> {
         "a put-away folder in the rail keeps its download mark",
     )?;
     move_in_window(&ui, 22, 150)?;
-    column_width(&ui, 264)?;
+    column_width(&ui, 308)?;
     click_column(&ui, ".column-away-all")?;
     move_in_window(&ui, 550, 235)?;
     column_width(&ui, 44)?;
@@ -975,7 +975,7 @@ fn reopen_then_leave(ui: &Ui, base: &str) -> Result<()> {
     }
     mode(ui, "rail")?;
     move_in_window(ui, 22, 150)?;
-    column_width(ui, 264)?;
+    column_width(ui, 308)?;
     let away = "[data-column-away]";
     let reopen = format!("{} .column-reopen", column_page(children[0]));
     click_column(ui, away)?;
@@ -984,7 +984,7 @@ fn reopen_then_leave(ui: &Ui, base: &str) -> Result<()> {
     wait("the reopened page is visible", || {
         ui.snapshot().is_ok_and(|s| s.current == Some(children[0]))
     })?;
-    column_width(ui, 264)?;
+    column_width(ui, 308)?;
     move_in_window(ui, 540, 206)?;
     column_width(ui, 44)
         .context("moving from Reopen onto the page returns the column to the rail")?;
@@ -1006,7 +1006,7 @@ fn keyboard_and_drag(ui: &Ui, base: &str) -> Result<()> {
         move_in_window(ui, 500, 280)?;
         click_in_window(ui, 534, 255)?;
         key("ctrl+shift+e")?;
-        column_width(ui, 264)?;
+        column_width(ui, if rest == "rail" { 308 } else { 264 })?;
         wait("Show the tree puts native focus on Current", || {
             chrome_focused(ui, &column_page(root))
         })?;

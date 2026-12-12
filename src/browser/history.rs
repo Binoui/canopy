@@ -98,6 +98,37 @@ impl Browser {
         Ok(None)
     }
 
+    /// Local addresses for Start, newest first. Opening a shortcut navigates to
+    /// its URL in the chosen branch, so show the same address only once.
+    pub(crate) fn recent_addresses(
+        &self,
+        forest: &ForestProjection,
+        limit: usize,
+    ) -> Result<Vec<VisitId>> {
+        let mut stmt = self
+            .connection
+            .prepare("SELECT visit_id FROM visit_events WHERE device IS NULL ORDER BY id DESC")?;
+        let mut rows = stmt.query([])?;
+        let mut seen = HashSet::new();
+        if let Some(here) = forest.current().and_then(|id| forest.visit(id)) {
+            seen.insert(&here.url);
+        }
+        let mut recent = Vec::new();
+        while recent.len() < limit {
+            let Some(row) = rows.next()? else { break };
+            let id = row.get::<_, String>(0)?.parse()?;
+            if let Some(visit) = forest.visit(id) {
+                if visit.state == VisitState::Opened
+                    && !forest.is_settled(id)
+                    && seen.insert(&visit.url)
+                {
+                    recent.push(id);
+                }
+            }
+        }
+        Ok(recent)
+    }
+
     /// The current tree's read pages, most recently shown first, for the Ctrl+Tab list.
     /// The current page and pages in put-away branches are left out.
     pub fn recent_pages(&self, forest: &ForestProjection, limit: usize) -> Result<Vec<VisitId>> {

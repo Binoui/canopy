@@ -40,6 +40,7 @@ import uniffi.canopy_android.MobileVault
 import uniffi.canopy_android.Omnibox
 import uniffi.canopy_android.OmniboxPick
 import uniffi.canopy_android.OmniboxQuery
+import uniffi.canopy_android.OutlinePage
 import uniffi.canopy_android.PageId
 import uniffi.canopy_android.SavedTextView
 import uniffi.canopy_android.StartScreenData
@@ -49,6 +50,7 @@ import uniffi.canopy_android.SyncStatus
 import uniffi.canopy_android.SyncWaker
 import uniffi.canopy_android.TreeCard
 import uniffi.canopy_android.TreeId
+import uniffi.canopy_android.TreeAct
 import uniffi.canopy_android.Update
 
 internal class OrderedMailbox<T> {
@@ -102,6 +104,7 @@ internal class OmniboxTracker {
 internal sealed interface Panel {
     data object Start : Panel
     data class Bookmarks(val query: String) : Panel
+    data class Navigator(val tree: TreeId?, val query: String = "") : Panel
     data object Trees : Panel
     data class Library(val query: LibraryQuery) : Panel
     data object Queue : Panel
@@ -110,6 +113,7 @@ internal sealed interface Panel {
 }
 
 internal sealed interface PanelData {
+    data class Navigator(val request: Panel.Navigator, val trees: List<TreeCard>, val pages: List<OutlinePage>) : PanelData
     data class Start(val data: StartScreenData) : PanelData
     data class Bookmarks(val list: BookmarksList) : PanelData
     data class Trees(val trees: List<TreeCard>, val elsewhere: List<ElsewhereGroup> = emptyList()) : PanelData
@@ -287,6 +291,9 @@ internal class BrowserController(application: Application) {
                                     }
                                     else -> withContext(worker) {
                                         when (request) {
+                                            is Panel.Navigator -> PanelData.Navigator(
+                                                request, store.trees(), store.outline(request.tree, request.query),
+                                            )
                                             Panel.Start -> PanelData.Start(store.start())
                                             is Panel.Bookmarks -> PanelData.Bookmarks(store.bookmarks(request.query))
                                             Panel.Trees -> PanelData.Trees(store.trees(), store.elsewhere())
@@ -601,11 +608,16 @@ internal class BrowserController(application: Application) {
 }
 
 internal fun BrowserInput.replayLine(): String = when (this) {
+    is BrowserInput.TreeAct -> if (act is TreeAct.Note) "TreeNote(tree=$tree)" else singleLine()
     is BrowserInput.Captured ->
         "Captured(document=${ticket.document}, serial=${ticket.serial}, bytes=${rawJson.length})"
     is BrowserInput.RememberSelection ->
         "RememberSelection(document=$document, bytes=${rawJson.length})"
-    else -> toString().replace("\r", "\\r").replace("\n", "\\n")
+    else -> singleLine()
 }
 
-private fun Any.replayLine(): String = toString().replace("\r", "\\r").replace("\n", "\\n")
+// Tree action sheets carry the editable note. Keep the text out of the driver log.
+private fun Update.replayLine(): String =
+    if (chrome.any { it is ChromeEffect.Actions }) "Actions" else singleLine()
+
+private fun Any.singleLine(): String = toString().replace("\r", "\\r").replace("\n", "\\n")

@@ -310,6 +310,7 @@ mod tests {
             },
             dismissed_at: None,
             branch_settled_at: settled.then_some(1),
+            branch_start: false,
             later_at: None,
             seat: later_at.map(|since| crate::browser::SeatMark {
                 seat: crate::browser::Seat::Pinned,
@@ -327,6 +328,7 @@ mod tests {
                 root: TreeId(ids[0]),
                 last_visit: ids[1],
                 last_event_at: None,
+                note: None,
                 name: None,
                 spot: Spot::Tab {
                     pinned: false,

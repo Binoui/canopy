@@ -29,7 +29,7 @@ use crate::{
         SessionVerb, Standing, Step, TabPlacement, ThemeMode, TidyScope, TreeId, VisitId,
     },
     chrome::Favicons,
-    forest::ForestProjection,
+    forest::{waiting::Waiting, ForestProjection},
     logins::Login,
     secret::Secret,
     window_layout::{Rect, WindowLayout},
@@ -145,7 +145,8 @@ pub enum PageEvent {
     FormReturn(Option<u64>),
     Selected,
     Settled(SettleNotice),
-    Saved(String),
+    Info(String),
+    AtTreeRoot,
     Deleted {
         id: Option<crate::browser::DeleteId>,
         text: String,
@@ -306,6 +307,7 @@ struct QueuedGo {
 enum Command {
     Go(Box<QueuedGo>),
     Settle(TreeId, Away),
+    CloseCurrentBranch(VisitId),
     PutAway(VisitId),
     PutAwayDormant(DormantBatch),
     CloseColumnPage(VisitId, ColumnClose),
@@ -1483,6 +1485,7 @@ impl Pages {
                     result
                 }
                 Command::Settle(tree, away) => self.settle_tree(tree, away),
+                Command::CloseCurrentBranch(here) => self.close_current_branch(here),
                 Command::PutAway(head) => self.put_away_branch(head),
                 Command::PutAwayDormant(batch) => self.put_away_dormant(batch),
                 Command::CloseColumnPage(head, expected) => self.close_column_page(head, expected),
@@ -2721,7 +2724,7 @@ impl Pages {
                 // provisional load. Keep it in its own view so it can still resize.
                 if crossing_tree
                     || page.current_visit().is_some()
-                        && (matches!(target, NavigationTarget::Root)
+                        && (matches!(target, NavigationTarget::Root | NavigationTarget::Branch(_))
                             || from_chrome && !page.is_fragment_navigation(&url))
                 {
                     self.candidate_page(None)?.navigate(url, target)
@@ -3033,7 +3036,9 @@ impl Pages {
                 _ => true,
             },
             Command::Settle(tree, _) => !holds(tree.root()),
-            Command::PutAway(head) | Command::CloseColumnPage(head, _) => !holds(*head),
+            Command::CloseCurrentBranch(head)
+            | Command::PutAway(head)
+            | Command::CloseColumnPage(head, _) => !holds(*head),
             Command::PutAwayDormant(batch) => {
                 if holds(batch.tree.root()) {
                     false
@@ -3271,6 +3276,54 @@ impl Pages {
             ColumnClose::Dismiss => self.dismiss(head),
             ColumnClose::PutAway => self.put_away_branch(head),
         }
+    }
+
+    pub(crate) fn close_current_branch(&self, here: VisitId) -> Result<()> {
+        self.answer_form_return(false);
+        if self.busy() {
+            self.commands
+                .borrow_mut()
+                .push_back(Command::CloseCurrentBranch(here));
+            self.end_hold();
+            return Ok(());
+        }
+        let forest = self.read(|b| b.forest(ForestScope::Open))?;
+        if forest.current() != Some(here)
+            || forest.is_settled(here)
+            || self.pending_target().is_some()
+        {
+            return Ok(());
+        }
+        // A pin on a page already read also has a dot. Only advance through unread links.
+        let next = Waiting::of_at(&forest, here)
+            .pages()
+            .iter()
+            .find(|page| forest.is_waiting(page.id))
+            .map(|page| page.id);
+        let Some(head) = forest.closable_branch(&self.playing_visits()) else {
+            if let Some(next) = next {
+                return self.go(Go::Visit(next));
+            }
+            self.receive(if forest.tree_of(here) == Some(TreeId(here)) {
+                PageEvent::AtTreeRoot
+            } else if forest.standing(here) == Some(Standing::Pinned) {
+                PageEvent::Info("Unpin this page to close its branch".into())
+            } else {
+                PageEvent::Info("This branch still has open pages below it".into())
+            });
+            return Ok(());
+        };
+        let Some(mut action) = self.browser.borrow_mut().put_away_branches(&[head])? else {
+            return Ok(());
+        };
+        if let Some(next) = next.filter(|id| !action.affected.contains(id)) {
+            action.landing = Landing::Restore(next);
+        }
+        let message = match action.pages {
+            1 => "Closed page".to_owned(),
+            count => format!("Closed branch · {count} pages"),
+        };
+        self.finish_put_away(action, Some(here), message)
     }
 
     pub fn put_away_branch(&self, head: VisitId) -> Result<()> {
@@ -3647,7 +3700,7 @@ impl Pages {
             .count();
         let landing = self.browser.borrow_mut().place_tree(tree, away.to_move())?;
         if matches!(away, Away::Shelf(_)) {
-            self.receive(PageEvent::Saved(format!("Saved ‘{name}’ for later")));
+            self.receive(PageEvent::Info(format!("Saved ‘{name}’ for later")));
         } else {
             let reopen = forest
                 .current()
@@ -4018,6 +4071,33 @@ impl Pages {
     pub fn decline(&self, key: &crate::suggest::SuggestionKey) -> Result<()> {
         self.browser.borrow_mut().decline(key)
     }
+    pub fn set_tree_note(&self, tree: TreeId, text: &str) -> Result<()> {
+        self.browser.borrow_mut().set_tree_note(tree, text)
+    }
+
+    pub(crate) fn continue_page(
+        &self,
+        tree: TreeId,
+        page: VisitId,
+        on_queued: impl FnOnce(),
+    ) -> Result<()> {
+        let forest = self.read(|b| b.forest(crate::browser::ForestScope::All))?;
+        let Some(summary) = forest.tree(tree) else {
+            return Ok(());
+        };
+        if forest.tree_of(page) != Some(tree) || !forest.is_drawn(page) {
+            return Ok(());
+        }
+        match summary.place {
+            crate::browser::Place::Elsewhere { .. } => {
+                self.place_tree(tree, crate::browser::Move::Continue)?
+            }
+            crate::browser::Place::Tab { .. } => {}
+            _ => return Ok(()),
+        }
+        self.go_deferring_cold_cross_tree(Go::RestoreTabRow { tree, page }, on_queued)
+    }
+
     pub fn rename_tree(&self, tree: TreeId, name: &str) -> Result<()> {
         self.browser.borrow_mut().rename_tree(tree, name)
     }

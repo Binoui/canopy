@@ -20,6 +20,7 @@ pub(super) enum Act {
     Mute,
     Unmute,
     Rename,
+    Note,
     Settle,
     Open,
     Delete,
@@ -33,6 +34,7 @@ impl Act {
             "mute" => Self::Mute,
             "unmute" => Self::Unmute,
             "rename" => Self::Rename,
+            "note" => Self::Note,
             "settle" => Self::Settle,
             "open" => Self::Open,
             "delete" => Self::Delete,
@@ -47,6 +49,7 @@ impl Act {
             Self::Mute => "mute",
             Self::Unmute => "unmute",
             Self::Rename => "rename",
+            Self::Note => "note",
             Self::Settle => "settle",
             Self::Open => "open",
             Self::Delete => "delete",
@@ -60,6 +63,7 @@ impl Act {
             (Self::Mute, _) => "Mute tree",
             (Self::Unmute, _) => "Unmute tree",
             (Self::Rename, _) => "Rename",
+            (Self::Note, _) => "Add a note",
             (Self::Settle, _) => "Put away tree",
             (Self::Open, Place::History { .. }) => "Reopen",
             (Self::Open, _) => "Open",
@@ -70,15 +74,32 @@ impl Act {
 }
 pub(super) fn acts(place: Place) -> &'static [Act] {
     match place {
-        Place::Tab { pinned: false } => {
-            &[Act::Pin, Act::Save, Act::Rename, Act::Settle, Act::Delete]
-        }
-        Place::Tab { pinned: true } => {
-            &[Act::Unpin, Act::Save, Act::Rename, Act::Settle, Act::Delete]
-        }
-        Place::Elsewhere { .. } => &[Act::Open, Act::Save, Act::Rename, Act::Settle, Act::Delete],
-        Place::Shelf { .. } => &[Act::Open, Act::Rename, Act::Settle, Act::Delete],
-        Place::History { .. } => &[Act::Open, Act::Save, Act::Rename, Act::Delete],
+        Place::Tab { pinned: false } => &[
+            Act::Pin,
+            Act::Save,
+            Act::Rename,
+            Act::Note,
+            Act::Settle,
+            Act::Delete,
+        ],
+        Place::Tab { pinned: true } => &[
+            Act::Unpin,
+            Act::Save,
+            Act::Rename,
+            Act::Note,
+            Act::Settle,
+            Act::Delete,
+        ],
+        Place::Elsewhere { .. } => &[
+            Act::Open,
+            Act::Save,
+            Act::Rename,
+            Act::Note,
+            Act::Settle,
+            Act::Delete,
+        ],
+        Place::Shelf { .. } => &[Act::Open, Act::Rename, Act::Note, Act::Settle, Act::Delete],
+        Place::History { .. } => &[Act::Open, Act::Save, Act::Rename, Act::Note, Act::Delete],
     }
 }
 pub(super) fn menu(tree: &TreeSummary) -> Value {
@@ -86,7 +107,7 @@ pub(super) fn menu(tree: &TreeSummary) -> Value {
 }
 pub(super) fn tab_menu(tree: &TreeSummary, muted: bool) -> Value {
     let mute = if muted { Act::Unmute } else { Act::Mute };
-    let items: [Act; 6] = [
+    let items = [
         if tree.place.pinned() {
             Act::Unpin
         } else {
@@ -94,17 +115,35 @@ pub(super) fn tab_menu(tree: &TreeSummary, muted: bool) -> Value {
         },
         Act::Save,
         Act::Rename,
+        Act::Note,
         mute,
         Act::Settle,
         Act::Delete,
     ];
     json!(items
         .into_iter()
-        .map(|a| json!({"act":a.name(),"label":a.label(tree.place),"name":tree.title,"go":false}))
+        .map(|a| menu_item(tree, a))
         .collect::<Vec<_>>())
 }
 pub(super) fn buttons(tree: &TreeSummary, keep: &[Act]) -> Value {
-    json!(acts(tree.place).iter().filter(|a|keep.contains(a)).map(|a|json!({"act":a.name(),"label":a.label(tree.place),"name":tree.title,"go":*a==Act::Open})).collect::<Vec<_>>())
+    Value::Array(
+        acts(tree.place)
+            .iter()
+            .filter(|a| keep.contains(a))
+            .map(|&a| menu_item(tree, a))
+            .collect(),
+    )
+}
+
+fn menu_item(tree: &TreeSummary, act: Act) -> Value {
+    let mut row = json!({"act": act.name(), "label": act.label(tree.place), "name": tree.title, "go": act == Act::Open});
+    if act == Act::Note {
+        if let Some(text) = &tree.note {
+            row["label"] = json!("Edit note");
+            row["text"] = json!(text);
+        }
+    }
+    row
 }
 pub(super) fn intent(tree: &TreeSummary, act: Act) -> Option<ChromeIntent> {
     let tab_mute = tree.place.is_tab() && matches!(act, Act::Mute | Act::Unmute);
@@ -141,7 +180,7 @@ pub(super) fn intent(tree: &TreeSummary, act: Act) -> Option<ChromeIntent> {
             ChromeIntent::DeleteTrees(vec![tree.id])
         }
         Act::Delete => ChromeIntent::DeleteBranch(tree.id.root()),
-        Act::Rename => return None,
+        Act::Rename | Act::Note => return None,
     })
 }
 pub(super) fn card(forest: &ForestProjection, tree: &TreeSummary, current: bool) -> Value {
@@ -233,6 +272,7 @@ mod tests {
                     "Pin tree",
                     "Save for later",
                     "Rename",
+                    "Add a note",
                     "Put away tree",
                     "Delete tree",
                 ],
@@ -243,6 +283,7 @@ mod tests {
                     "Unpin tree",
                     "Save for later",
                     "Rename",
+                    "Add a note",
                     "Put away tree",
                     "Delete tree",
                 ],
@@ -252,11 +293,17 @@ mod tests {
                     saved_at: 1,
                     open_on: None,
                 },
-                vec!["Open", "Rename", "Put away tree", "Delete tree"],
+                vec![
+                    "Open",
+                    "Rename",
+                    "Add a note",
+                    "Put away tree",
+                    "Delete tree",
+                ],
             ),
             (
                 Place::History { settled_at: 1 },
-                vec!["Reopen", "Save for later", "Rename", "Delete"],
+                vec!["Reopen", "Save for later", "Rename", "Add a note", "Delete"],
             ),
         ] {
             assert_eq!(
@@ -276,6 +323,7 @@ mod tests {
                 waiting: 0,
                 last_visit: ulid::Ulid::new().to_string().parse().unwrap(),
                 last_event_at: None,
+                note: None,
                 place,
             };
             assert!(matches!(

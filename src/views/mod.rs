@@ -27,12 +27,14 @@
 //! (`listener`): each navigation arrives as one object, so its document is attributed
 //! exactly. Both paths share the slots, the in-page rule and every store write.
 
+mod continuation;
 mod discovery;
 mod library;
 mod lifecycle;
 mod listener;
 mod maps;
 mod memory;
+mod outline;
 mod sync;
 mod view;
 
@@ -66,6 +68,8 @@ pub use crate::browser::{
 };
 pub use crate::days::Transitions;
 pub use crate::suggest::SuggestionKey;
+pub(crate) use continuation::continuations;
+pub use continuation::Continuation;
 pub use discovery::{
     BookmarkRow, BookmarkSection, BookmarksList, Omnibox, OmniboxGroup, OmniboxIcon, OmniboxPick,
     OmniboxQuery, OmniboxRow, OmniboxSection, ShelfCard, Start, SuggestionCard, SuggestionKeep,
@@ -78,6 +82,7 @@ pub use lifecycle::{
     ActionSheet, PageAct, PageChoice, Subject, TreeAct, TreeChoice, Undo, UndoToken,
 };
 pub use memory::{CaptureId, CaptureTicket, SavedCapture, SavedCaptureSummary, SavedTextView};
+pub use outline::OutlinePage;
 #[cfg(feature = "sync")]
 pub use sync::SyncPump;
 pub use sync::{DeviceId, DeviceKind, ElsewhereGroup, ElsewhereTree};
@@ -131,6 +136,11 @@ impl EngineHistory {
 pub enum AddressScope {
     /// A child of the page on screen. With no page on screen, a new tree.
     ThisTree,
+    /// Start a separate path unless a page or pin was explicitly chosen.
+    Branch {
+        tree: TreeId,
+        parent: Option<VisitId>,
+    },
     NewTree,
 }
 
@@ -214,6 +224,9 @@ pub enum Input {
     },
     /// The bar's Next, naming the waiting page the bar showed.
     Next {
+        expected: VisitId,
+    },
+    CloseBranch {
         expected: VisitId,
     },
     OpenPage(VisitId),
@@ -512,6 +525,7 @@ impl Default for BlockingState {
 pub struct Frame {
     /// Moves whenever the forest changed. The host re-reads its maps when it moves.
     pub revision: u64,
+    pub open_trees: usize,
     pub theme: ThemeMode,
     pub blocking: BlockingState,
     pub capture_enabled: bool,
@@ -534,6 +548,9 @@ pub struct Showing {
     pub status: Status,
     /// The first waiting page of this tree, in the shared order.
     pub next: Option<NextUp>,
+    pub pinned: bool,
+    pub can_close_branch: bool,
+    pub pages: usize,
     pub bookmarked: bool,
     pub forward: Option<PageBadge>,
     pub desktop: bool,
@@ -813,8 +830,8 @@ impl Views {
                         .visit(self.tree_target(&forest, tree))
                         .expect("a page of an open tree"),
                 ),
-                pages: tree.page_count,
-                waiting: tree.dot_count,
+                pages: forest.drawn_pages(tree.id),
+                waiting: forest.tree_waiting(tree.id),
                 here: here == Some(tree.id),
             })
             .collect())
@@ -893,6 +910,7 @@ impl Views {
             Input::DeclineSuggestion(key) => self.decline_suggestion(key)?,
             Input::Incoming(url) => self.incoming(url, &mut update)?,
             Input::Retry { view, url } => self.retry(view, url, &mut update)?,
+            Input::CloseBranch { expected } => self.close_branch(expected, &mut update)?,
             Input::Next { expected } => self.next(expected, &mut update)?,
             Input::OpenPage(page) => {
                 self.open(page, &mut update)?;
@@ -996,7 +1014,38 @@ impl Views {
         {
             Destination::Address(url) | Destination::Search(url) => url,
         };
+        self.navigate_address(url, scope, update)
+    }
+
+    fn navigate_address(
+        &mut self,
+        url: Url,
+        scope: AddressScope,
+        update: &mut Update,
+    ) -> Result<(), Error> {
         match (scope, self.shown_page()) {
+            (AddressScope::Branch { tree, parent }, shown) => {
+                let forest = self.forest()?;
+                let here = shown.map(|(_, id)| id);
+                if here.and_then(|id| forest.tree_of(id)) != Some(tree)
+                    || parent.is_some_and(|id| {
+                        forest.tree_of(id) != Some(tree)
+                            || !forest.is_drawn(id)
+                            || (Some(id) != here
+                                && forest.standing(id) != Some(crate::browser::Standing::Pinned))
+                    })
+                {
+                    return Err(Error::Gone(
+                        "This starting page is no longer available.".into(),
+                    ));
+                }
+                let target =
+                    parent.map_or(NavigationTarget::Branch(tree), NavigationTarget::ChildOf);
+                let key = self.load(None, update, |browser, navigation| {
+                    browser.navigate(navigation, url, target)
+                })?;
+                self.show(key, update);
+            }
             (AddressScope::ThisTree, Some((view, page))) => {
                 self.load(Some(view), update, |browser, navigation| {
                     browser.navigate(navigation, url, NavigationTarget::ChildOf(page))
@@ -1069,7 +1118,8 @@ impl Views {
         };
         if Waiting::of_at(&forest, here)
             .pages()
-            .first()
+            .iter()
+            .find(|p| forest.is_waiting(p.id))
             .map(|page| page.id)
             == Some(expected)
         {
@@ -2209,9 +2259,12 @@ impl Views {
 
     fn frame_now(&mut self) -> Result<Frame, Error> {
         let blocking = self.blocking_state();
+        let forest = self.forest()?;
+        let open_trees = forest.tabs().len();
         let Some(key) = self.shown else {
             return Ok(Frame {
                 revision: self.revision,
+                open_trees,
                 theme: self.theme,
                 blocking,
                 capture_enabled: self.capture_enabled,
@@ -2219,7 +2272,6 @@ impl Views {
                 showing: None,
             });
         };
-        let forest = self.forest()?;
         let view = &self.views[&key];
         let view_page = view.page();
         let display_forest = if view_page.is_some_and(|p| forest.visit(p).is_none()) {
@@ -2250,10 +2302,14 @@ impl Views {
             .and_then(|tree| display_forest.tree(tree));
         let next = page.and_then(|page| {
             let waiting = Waiting::of_at(&display_forest, page.id);
-            waiting.pages().first().map(|first| NextUp {
-                page: badge(first),
-                waiting: waiting.pages().len(),
-            })
+            waiting
+                .pages()
+                .iter()
+                .find(|p| display_forest.is_waiting(p.id))
+                .map(|first| NextUp {
+                    page: badge(first),
+                    waiting: tree.map_or(0, |t| display_forest.tree_waiting(t.id)),
+                })
         });
         let (bookmarked, forward_id, has_saved_text) =
             if let Some(page_id) = page.map(|visit| visit.id) {
@@ -2280,6 +2336,7 @@ impl Views {
         let site_blocking = self.site_blocking_for(address.as_ref());
         Ok(Frame {
             revision: self.revision,
+            open_trees,
             theme: self.theme,
             blocking,
             capture_enabled: self.capture_enabled,
@@ -2290,8 +2347,15 @@ impl Views {
                 page: page.map(badge),
                 address,
                 tree: tree.map(|tree| tree_badge(&display_forest, tree, page.map(|page| page.id))),
-                status,
                 next,
+                pinned: page.is_some_and(|p| {
+                    display_forest.standing(p.id) == Some(crate::browser::Standing::Pinned)
+                }),
+                can_close_branch: status == Status::Ready
+                    && page.is_some_and(|p| forest.current() == Some(p.id))
+                    && forest.closable_branch(&HashSet::new()).is_some(),
+                pages: tree.map_or(0, |t| display_forest.drawn_pages(t.id)),
+                status,
                 bookmarked,
                 forward,
                 desktop,

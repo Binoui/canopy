@@ -46,6 +46,74 @@ fn open_child(ui: &Ui, parent: VisitId, url: &str, expected_title: &str) -> Resu
     Ok(ui.snapshot()?.current.unwrap())
 }
 
+fn close_detour(ui: &Ui, base: &str, pivot: VisitId) -> Result<()> {
+    let head = ui.snapshot()?.current.unwrap();
+    let leaf = open_child(ui, head, &format!("{base}/deep"), "Page deep")?;
+    let waiting = ui
+        .pages
+        .plant(Some(pivot), &[web_url(&format!("{base}/waiting"))?])?[0]
+        .id;
+    let shown = |id| {
+        ui.snapshot().is_ok_and(|s| s.current == Some(id))
+            && !ui.pages.selected_page().native.is_loading()
+            && visible(
+                ui,
+                &format!("#session-sidebar [data-session-page='{id}'][data-current=true]"),
+            )
+    };
+    wait("Deep branch ready", || shown(leaf))?;
+    ui.pages.selected_page().focus();
+    key("ctrl+k")?;
+    wait("Palette over the deep branch", || visible(ui, "#start"))?;
+    key("ctrl+w")?;
+    wait("Close dismisses the palette first", || {
+        !visible(ui, "#start") && shown(leaf)
+    })?;
+    key("ctrl+w")?;
+    wait("Close advances to the queued sibling", || shown(waiting))?;
+    let forest = ui
+        .pages
+        .read(|b| b.forest(canopy::browser::ForestScope::Open))?;
+    assert_eq!(forest.tabs().len(), 2);
+    assert!(forest.is_settled(head) && forest.is_settled(leaf));
+    assert_eq!(
+        forest.standing(pivot),
+        Some(canopy::browser::Standing::Pinned)
+    );
+    assert!(!forest.is_waiting(waiting));
+    key("ctrl+shift+t")?;
+    wait("Undo returns to the tip of the closed branch", || {
+        shown(leaf)
+    })?;
+    key("ctrl+w")?;
+    wait("No unread pages left, return to the pin", || shown(pivot))?;
+    key("ctrl+w")?;
+    wait("The root stays open", || {
+        shown(pivot) && text(ui, "#toast").contains("Ctrl+Shift+W")
+    })?;
+    let next = ui
+        .pages
+        .plant(Some(pivot), &[web_url(&format!("{base}/next"))?])?[0]
+        .id;
+    key("ctrl+w")?;
+    wait(
+        "At a pivot, keep it and advance to its waiting child",
+        || shown(next),
+    )?;
+    key("ctrl+shift+w")?;
+    wait("The whole-tree shortcut switches trees", || {
+        ui.pages
+            .read(|b| b.forest(canopy::browser::ForestScope::Open))
+            .is_ok_and(|f| f.tabs().len() == 1 && f.tree_of(pivot).is_none())
+    })?;
+    key("ctrl+shift+t")?;
+    wait("Undo reopens the tree at the last page", || shown(next))?;
+    println!(
+        "PASS Ctrl+W closes the trail, keeps the tree, advances to unread pages and supports Undo."
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let _runtime = common::private_runtime()?;
     let directory = tempfile::tempdir()?;
@@ -187,7 +255,7 @@ fn main() -> Result<()> {
         )
     })?;
 
-    let card_sel = format!("#session-sidebar [data-session-page='{a_child}']");
+    let row_sel = format!("#session-sidebar [data-session-page='{a_child}']");
     let put_away_sel = format!("#session-sidebar [data-session-archive='{a_child}']");
     assert_eq!(
         chrome(
@@ -196,8 +264,8 @@ fn main() -> Result<()> {
         )?,
         json!("Put away · stays in Whole tree")
     );
-    hover_chrome(&ui, &card_sel)?;
-    wait("Put away button interactive on hovered pinned card", || {
+    hover_chrome(&ui, &row_sel)?;
+    wait("Put away button interactive on hovered pinned row", || {
         chrome(
             &ui,
             &format!(
@@ -210,14 +278,14 @@ fn main() -> Result<()> {
     wait("Put away toast with Undo appears", || {
         toast_text(&ui).is_some_and(|t| t.contains("Put away ‘Page alpha-child’"))
             && visible(&ui, "#toast button")
-            && !visible(&ui, &card_sel)
+            && !visible(&ui, &row_sel)
     })?;
     click_chrome(&ui, "#toast button")?;
-    wait("Undo restores put-away pinned card to its slot", || {
+    wait("Undo restores put-away pinned row to its slot", || {
         visible(
             &ui,
             &format!(
-                "#session-sidebar .pinned-grid [data-session-page='{a_child}'][data-pinned='true']"
+                "#session-sidebar .active-list [data-session-page='{a_child}'][data-pinned='true']"
             ),
         )
     })?;
@@ -252,12 +320,12 @@ fn main() -> Result<()> {
             &ui,
             "[...document.querySelectorAll('#popover [data-tab-action]')].map((el) => el.textContent).join('\\n')"
         )?,
-        json!("Pin tree\nSave for later\nRename\nMute tree\nPut away tree\nDelete tree")
+        json!("Pin tree\nSave for later\nRename\nAdd a note\nMute tree\nPut away tree\nDelete tree")
     );
     key("Escape")?;
     wait("Tree context menu closed", || !visible(&ui, "#popover"))?;
 
-    page_menu(&ui, &card_sel)?;
+    page_menu(&ui, &row_sel)?;
     assert!(
         text(&ui, "#popover .node-menu-title").contains("Page alpha-child"),
         "Node context menu header must show the full page label"
@@ -286,7 +354,7 @@ fn main() -> Result<()> {
         chrome(
             &ui,
             &format!(
-                "(() => {{ const exp = document.querySelector('#session-sidebar [data-session-tree=\"{tree_a_id}\"]'); const col = document.querySelector('#session-sidebar [data-session-tree=\"{tree_b_id}\"]'); const controls = exp?.getAttribute('aria-controls'); return exp?.getAttribute('aria-expanded') === 'true' && !!controls && !!document.getElementById(controls) && col?.getAttribute('aria-expanded') === 'false' && !col?.hasAttribute('aria-controls'); }})()"
+                "(() => {{ const exp = document.querySelector('.reading-head [data-session-tree=\"{tree_a_id}\"]'); const col = document.querySelector('.tree-list [data-session-tree=\"{tree_b_id}\"]'); const controls = exp?.getAttribute('aria-controls'); return exp?.getAttribute('aria-expanded') === 'true' && !!controls && !!document.getElementById(controls) && !!col && !col?.hasAttribute('aria-controls'); }})()"
             ),
         )?,
         json!(true),
@@ -309,10 +377,10 @@ fn main() -> Result<()> {
         tree: tree_a,
         page: a_child2,
     }))?;
-    wait("Two pinned cards visible in 2-col grid", || {
+    wait("Two pinned rows visible in the outline", || {
         chrome(
             &ui,
-            "document.querySelectorAll('#session-sidebar .pinned-grid .grid-card .page-main').length === 2",
+            "document.querySelectorAll('#session-sidebar .active-row[data-pinned=true] .page-main').length === 2",
         )
         .is_ok_and(|v| v == true)
     })?;
@@ -320,12 +388,12 @@ fn main() -> Result<()> {
     assert_eq!(
         chrome(
             &ui,
-            "(() => { const cards = [...document.querySelectorAll('#session-sidebar .pinned-grid .grid-card .page-main')]; cards[0].focus(); const actionsEnabled = [...cards[0].closest('.grid-card').querySelectorAll('.row-action')].every((b) => b.tabIndex === 0); const otherDisabled = [...cards[1].closest('.grid-card').querySelectorAll('.row-action')].every((b) => b.tabIndex === -1); const rects = [...cards[0].closest('.grid-card').querySelectorAll('.row-action')].map((b) => b.getBoundingClientRect()); const hitOk = rects.length === 2 && rects.every((r) => r.width >= 24 && r.height >= 24); cards[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })); const movedRight = document.activeElement === cards[1]; cards[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true })); const movedLeft = document.activeElement === cards[0]; cards[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); const movedDown = !!document.activeElement?.closest('.active-row'); document.activeElement?.blur(); const restStops = document.querySelectorAll('#session-sidebar .session-sidebar-scroll [tabindex=\"0\"]').length; return actionsEnabled && otherDisabled && hitOk && movedRight && movedLeft && movedDown && restStops === 1; })()"
+            "(() => { const cards = [...document.querySelectorAll('#session-sidebar .active-row[data-pinned=true] .page-main')]; cards[0].focus(); const actionsEnabled = [...cards[0].closest('.active-row').querySelectorAll('.row-action')].every((b) => b.tabIndex === 0); const otherDisabled = [...cards[1].closest('.active-row').querySelectorAll('.row-action')].every((b) => b.tabIndex === -1); const rects = [...cards[0].closest('.active-row').querySelectorAll('.row-action')].map((b) => b.getBoundingClientRect()); const hitOk = rects.length === 2 && rects.every((r) => r.width >= 24 && r.height >= 24); cards[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); const nextPin = document.activeElement === cards[1]; cards[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })); const previousPin = document.activeElement === cards[0]; cards[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); const movedDown = !!document.activeElement?.closest('.active-row'); document.activeElement?.blur(); const restStops = document.querySelectorAll('#session-sidebar .session-sidebar-scroll [tabindex=\"0\"]').length; return actionsEnabled && otherDisabled && hitOk && nextPin && previousPin && movedDown && restStops === 1; })()"
         )?,
         json!(true),
-        "2-col pinned grid arrow navigation, sibling action reachability, 24x24px hit targets, and roving stop must hold"
+        "inline pinned row arrow navigation, sibling action reachability, 24x24px hit targets, and roving stop must hold"
     );
-    println!("PASS Left sidebar sibling buttons, 2-col pinned grid arrows, 24px targets, and aria-controls.");
+    println!("PASS Left sidebar sibling buttons, inline pinned row arrows, 24px targets, and aria-controls.");
 
     chrome(&ui, "intent('set-chrome-mode', {mode: 'top'})")?;
     ui.window.resize(520, 800);
@@ -431,6 +499,26 @@ fn main() -> Result<()> {
     )?;
     println!("PASS Left Rail header renders a 7px waiting dot and omits noisy active counts.");
 
+    hover_chrome(&ui, ".tree-rail button")?;
+    wait(
+        "Tree names line up with rail icons when all rows fit",
+        || {
+            chrome(&ui, r#"(() => {
+            const buttons = [...document.querySelectorAll('.tree-rail button')];
+            const rows = [...document.querySelectorAll('.tree-list .tree-header-btn')];
+            const center = el => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; };
+            return rows.length === 2 && buttons.length === rows.length && rows.every((row, i) =>
+                row.dataset.sessionTree === buttons[i].dataset.sessionTree && center(row) === center(buttons[i]));
+        })()"#).is_ok_and(|v| v == true)
+        },
+    )?;
+    click_chrome(&ui, ".directory-toggle")?;
+    wait("The rail header opens tree search", || {
+        visible(&ui, "#directory-search")
+    })?;
+    key("Escape")?;
+    hover_chrome(&ui, "#search-pill")?;
+
     ui.window.resize(1200, 800);
     chrome(&ui, "intent('set-column-rest', {rest: 'open'})")?;
     ui.pages.go(canopy::pages::Go::Visit(a_child3))?;
@@ -445,34 +533,37 @@ fn main() -> Result<()> {
         page: a_child2,
     }))?;
     wait(
-        "Docked sidebar shows brand icon, full-width odd pinned card, and indented rows",
+        "Docked sidebar keeps pins in the outline and compresses the trail",
         || {
-            chrome(
-            &ui,
-            &format!(
-                "(() => {{ const sb = document.getElementById('session-sidebar'); if (sb.dataset.placement !== 'docked') return false; const brandSvg = !!sb.querySelector('#session-brand-btn svg.icon') && !sb.querySelector('.session-brand-dot'); const grid = sb.querySelector('.pinned-grid'); const cards = [...sb.querySelectorAll('.pinned-grid .grid-card')]; const oddFull = cards.length === 1 && cards[0].getBoundingClientRect().width > grid.getBoundingClientRect().width * 0.85; const r1 = sb.querySelector('[data-session-page=\"{a_child2}\"]')?.dataset.indent; const r2 = sb.querySelector('[data-session-page=\"{a_grandchild}\"]')?.dataset.indent; const noActiveCount = sb.querySelectorAll('.tree-active-count').length === 0; return brandSvg && oddFull && r1 === '1' && r2 === '2' && noActiveCount; }})()"
-            ),
-        )
-        .is_ok_and(|v| v == true)
+            chrome(&ui, &format!(
+            r#"(() => {{
+              const sb = document.getElementById('session-sidebar');
+              const here = sb.querySelector('[data-session-page="{a_grandchild}"]');
+              return sb.dataset.placement === 'docked' && !!sb.querySelector('#session-brand-btn svg.icon')
+                && sb.querySelectorAll('.active-list [data-pinned=true].active-row').length === 1
+                && !!here?.querySelector('.page-guide') && !!here.querySelector('.skipped');
+            }})()"#
+        )).is_ok_and(|v| v == true)
         },
     )?;
-    println!("PASS Left docked sidebar shows Canopy icon, full-width odd pinned card, and indented rows.");
-
-    wait("Back row appears for archived Back target", || {
-        visible(
-            &ui,
-            &format!("#session-sidebar .back-row[data-session-back='{a_child3}']"),
-        )
+    click_chrome(&ui, ".pin-filter")?;
+    wait("Pins filter keeps current page", || {
+        chrome(&ui,"document.querySelectorAll('#session-sidebar .active-row').length === 2 && !!document.querySelector('.active-row[data-current=true]')").is_ok_and(|v| v == true)
     })?;
+    click_chrome(&ui, ".pin-filter")?;
     click_chrome(
         &ui,
-        &format!("#session-sidebar .back-row[data-session-back='{a_child3}']"),
+        &format!("#session-sidebar [data-session-page='{a_grandchild}'] .skipped"),
     )?;
-    wait(
-        "Clicking Back row navigates back to archived parent",
-        || ui.snapshot().is_ok_and(|s| s.current == Some(a_child3)),
-    )?;
-    println!("PASS Back row appears when Back target is archived and navigates back.");
+    let parent = format!("#session-sidebar [data-session-page='{a_child3}'] .page-main");
+    wait("Whole tree shows the skipped parent", || {
+        visible(&ui, &parent)
+    })?;
+    click_chrome(&ui, &parent)?;
+    wait("Selecting a skipped page opens the exact visit", || {
+        ui.snapshot().is_ok_and(|s| s.current == Some(a_child3))
+    })?;
+    println!("PASS inline pins, current page filter and expandable trail.");
 
     ui.pages.go(canopy::pages::Go::Visit(b_root))?;
     wait("Root page in Tree B renders at indent 0", || {
@@ -485,6 +576,151 @@ fn main() -> Result<()> {
         .is_ok_and(|v| v == true)
     })?;
     println!("PASS Root page renders at indent 0.");
+
+    let other = format!(".tree-list [data-session-tree='{tree_a_id}']");
+    wait(
+        "Tree switcher previews the resting page while reading",
+        || {
+            visible(&ui, &format!("{other} .tree-sites .fav"))
+                && text(&ui, &format!("{other} .tree-caption small")).contains("alpha-child-3")
+                && !visible(&ui, "#directory-search")
+        },
+    )?;
+    hover_chrome(&ui, &other)?;
+    let preview_pin = format!("#session-preview [data-jump='{a_child}']");
+    wait("Other tree preview includes a pinned page", || {
+        visible(&ui, &preview_pin)
+    })?;
+    assert_eq!(ui.snapshot()?.current, Some(b_root));
+    click_chrome(&ui, &preview_pin)?;
+    wait("Preview jumps to the pin", || {
+        ui.snapshot().is_ok_and(|s| s.current == Some(a_child))
+    })?;
+    click_chrome(&ui, ".directory-toggle")?;
+    chrome(&ui, "(() => { const q = document.getElementById('directory-search'); q.value='beta'; q.dispatchEvent(new Event('input')); })()")?;
+    let hit = format!("#session-sidebar [data-jump='{b_root}']");
+    wait("Search finds a page across trees", || visible(&ui, &hit))?;
+    click_chrome(&ui, &hit)?;
+    wait("Search jumps straight to the visit", || {
+        ui.snapshot().is_ok_and(|s| s.current == Some(b_root))
+    })?;
+    click_chrome(&ui, "#session-page-pin")?;
+    wait("Pin from toolbar", || {
+        visible(&ui, "#session-page-pin[aria-pressed=true]")
+    })?;
+    click_chrome(&ui, "#session-new-branch")?;
+    wait("New branch uses the start page", || {
+        visible(&ui, "#palette-context .branch-source")
+            && chrome_focused(&ui, "#start-search")
+            && visible(&ui, ".bm-band")
+    })?;
+    type_text(&format!("http://{address}/independent"))?;
+    key("Return")?;
+    wait(
+        "Branch stays in the same tree with its own Back boundary",
+        || {
+            ui.snapshot().is_ok_and(|s| {
+                s.current_visit().is_some_and(|v| {
+                    v.title == "Page independent"
+                        && v.parent == Some(b_root)
+                        && v.navigation_parent().is_none()
+                })
+            })
+        },
+    )?;
+    wait("Independent page starts at the top level", || {
+        visible(&ui, "#session-sidebar [data-current=true][data-indent='0']")
+    })?;
+    click_chrome(&ui, "#session-new-branch")?;
+    let from_pin = format!("#palette-context [data-parent='{b_root}']");
+    wait("Pinned page offered as a branch origin", || {
+        visible(&ui, &from_pin)
+    })?;
+    click_chrome(&ui, &from_pin)?;
+    type_text(&format!("http://{address}/from-pin"))?;
+    key("Return")?;
+    wait(
+        "Growing from a pin leaves the original pin as the parent",
+        || {
+            ui.snapshot().is_ok_and(|s| {
+                s.current_visit().is_some_and(|v| {
+                    v.title == "Page from-pin" && v.navigation_parent() == Some(b_root)
+                })
+            })
+        },
+    )?;
+    click_chrome(&ui, "#session-new-tree")?;
+    wait("New tree goes to Start", || visible(&ui, "#start-search"))?;
+    key("Escape")?;
+    wait("Returning from Start keeps the same page", || {
+        visible(&ui, "#session-sidebar .active-row[data-current=true]")
+            && ui.snapshot().is_ok_and(|s| {
+                s.current_visit()
+                    .is_some_and(|v| v.title == "Page from-pin")
+            })
+    })?;
+    println!("PASS tree preview, page search, toolbar pin and both branch origins.");
+    close_detour(&ui, &format!("http://{address}"), b_root)?;
+
+    let extra = (0..18)
+        .map(|i| web_url(&format!("http://{address}/extra-{i}")))
+        .collect::<Result<Vec<_>>>()?;
+    let planted = ui.pages.plant(None, &extra)?;
+    wait(
+        "All 20 trees available alongside the current outline",
+        || {
+            chrome(
+                &ui,
+                "document.querySelectorAll('.tree-list [data-session-tree]').length",
+            )
+            .is_ok_and(|v| v == 20)
+        },
+    )?;
+    let switcher_above_outline = r#"(() => {
+        const panel = document.querySelector('.session-sidebar-scroll').getBoundingClientRect();
+        const trees = document.querySelector('.open-trees').getBoundingClientRect();
+        const outline = document.querySelector('.reading-tree').getBoundingClientRect();
+        return trees.top === panel.top && trees.bottom <= outline.top
+            && trees.height > 0 && outline.height > trees.height;
+    })()"#;
+    assert_eq!(chrome(&ui, switcher_above_outline)?, true);
+    let target = planted[10].id;
+    let switch_to = format!(".tree-list [data-session-tree='{target}']");
+    let top = chrome(
+        &ui,
+        &format!(
+            r#"(() => {{
+        const row = document.querySelector({switch_to:?});
+        row.scrollIntoView({{block: 'center'}});
+        return row.getBoundingClientRect().top;
+    }})()"#
+        ),
+    )?;
+    click_chrome(&ui, &switch_to)?;
+    wait(
+        "One click switches trees and keeps the selected row in place",
+        || {
+            ui.snapshot().is_ok_and(|s| s.current == Some(target))
+                && visible(&ui, &format!("{switch_to}[aria-current=true]"))
+                && chrome(
+                    &ui,
+                    &format!("document.querySelector({switch_to:?}).getBoundingClientRect().top"),
+                )
+                .is_ok_and(|y| y == top)
+        },
+    )?;
+    click_chrome(&ui, ".directory-toggle")?;
+    wait("Tree directory opens", || visible(&ui, "#directory-search"))?;
+    key("Escape")?;
+    wait("Directory preserves the list position", || {
+        visible(&ui, &switch_to)
+            && chrome(
+                &ui,
+                &format!("document.querySelector({switch_to:?}).getBoundingClientRect().top"),
+            )
+            .is_ok_and(|y| y == top)
+    })?;
+    println!("PASS switching in a scrolled list of 20 open trees keeps targets in place.");
 
     chrome(&ui, "intent('set-column-rest', {rest: 'hidden'})")?;
     wait(
@@ -520,18 +756,33 @@ fn main() -> Result<()> {
         "PASS HiddenOverlay sits below the toolbar and keeps all toolbar controls unobstructed."
     );
 
+    let (page_x, page_y) = page_point(&ui, 500, 300)?;
+    move_to(page_x, page_y)?;
+    ui.window.resize(1200, 550);
     chrome(&ui, "intent('set-column-rest', {rest: 'rail'})")?;
     wait("Left Rail mode active", || {
         chrome(
             &ui,
-            "document.getElementById('session-sidebar')?.dataset.placement === 'rail'",
+            "innerHeight === 550 && document.getElementById('session-sidebar')?.dataset.placement === 'rail'",
         )
         .is_ok_and(|v| v == true)
     })?;
-    chrome(
-        &ui,
-        "intent('rail-presence', {inside: true, session: S.layout.column.session})",
-    )?;
+    let rail_target = planted[13].id;
+    let shortcut = format!(".tree-rail [data-session-tree='{rail_target}']");
+    let rail_position = r#"(() => {
+        const rail = document.querySelector('.tree-rail');
+        const rect = window.railTarget.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        return [rail.scrollTop, rect.x, rect.y, window.railTarget.contains(hit)];
+    })()"#;
+    chrome(&ui, &format!(
+        "(window.railTarget = document.querySelector({shortcut:?}), window.railTarget.scrollIntoView({{block: 'center'}}), true)"
+    ))?;
+    let initial = chrome(&ui, rail_position)?;
+    assert!(initial[0].as_f64().unwrap() > 0. && initial[3] == true);
+    let allocation = ui.pages.selected_page().native.allocation();
+    let (x, y) = chrome_point(&ui, &shortcut)?;
+    move_to(x, y)?;
     wait("RailOverlay opens below toolbar", || {
         chrome(
             &ui,
@@ -547,9 +798,65 @@ fn main() -> Result<()> {
         json!(true),
         "RailOverlay must sit below #tabs so #nav-back, #nav-forward, and #search-pill stay unobstructed"
     );
-    println!(
-        "PASS RailOverlay sits below the toolbar and keeps all toolbar controls unobstructed."
-    );
+    assert_eq!(chrome(&ui, rail_position)?, initial);
+    assert_eq!(ui.pages.selected_page().native.allocation(), allocation);
+    assert_eq!(rect(&ui, "#session-sidebar")?.2, 308.);
+    assert_eq!(rect(&ui, ".session-sidebar-scroll")?.0, 44.);
+    assert_eq!(chrome(&ui, switcher_above_outline)?, true);
+    let list_icon = ".tree-list .tree-sites > .fav";
+    assert!(visible(&ui, list_icon));
+    chrome(&ui, "(() => { const list = document.querySelector('.tree-list'); list.scrollTop = document.querySelector('.tree-rail').scrollTop; })()")?;
+    wait("Aligned names share the site icon in the rail", || {
+        !visible(&ui, list_icon)
+    })?;
+    chrome(&ui, "(document.querySelector('.tree-list').scrollTop = 0)")?;
+    wait("Scrolling the names restores their own site icons", || {
+        visible(&ui, list_icon)
+    })?;
+    assert_eq!(chrome(&ui, rail_position)?, initial);
+    click_at(x, y)?;
+    wait(
+        "Click at the original rail point opens the same tree",
+        || {
+            ui.snapshot().is_ok_and(|s| s.current == Some(rail_target))
+                && visible(&ui, &format!("{shortcut}[aria-current]"))
+        },
+    )?;
+    assert_eq!(chrome(&ui, rail_position)?, initial);
+    move_to(page_x, page_y)?;
+    wait("Rail closes without moving the button", || {
+        !visible(&ui, ".session-sidebar-scroll")
+            && chrome(&ui, rail_position).is_ok_and(|pos| pos == initial)
+    })?;
+    ui.pages.go(canopy::pages::Go::Visit(a_child3))?;
+    wait("First tree highlighted in rail", || {
+        visible(
+            &ui,
+            &format!(".tree-rail [data-session-tree='{tree_a_id}'][aria-current]"),
+        )
+    })?;
+    // A fast click focuses the chrome before pointerdown while the current tree is offscreen.
+    chrome(&ui, "(railTarget.scrollIntoView({block:'center'}), true)")?;
+    assert_eq!(chrome(&ui, rail_position)?, initial);
+    xdo(&[
+        "mousemove",
+        "--sync",
+        &x.to_string(),
+        &y.to_string(),
+        "click",
+        "1",
+    ])?;
+    wait(
+        "Focusing chrome preserves the tree under a fast click",
+        || {
+            ui.snapshot().is_ok_and(|s| s.current == Some(rail_target))
+                && visible(&ui, &format!("{shortcut}[aria-current]"))
+        },
+    )?;
+    assert_eq!(chrome(&ui, rail_position)?, initial);
+    move_to(page_x, page_y)?;
+    ui.window.resize(1200, 800);
+    println!("PASS A scrolled rail keeps the same target and page geometry through hover, click and collapse.");
 
     chrome(&ui, "intent('set-chrome-mode', {mode: 'top'})")?;
     wait("Top mode active with saved rail rest", || {
@@ -621,7 +928,7 @@ fn main() -> Result<()> {
     chrome(&ui, "intent('trees-help', {show: true})")?;
     wait("Start How trees work card visible with Left copy", || {
         visible(&ui, "#trees-help")
-            && text(&ui, "#trees-help").contains("The sidebar lists your open trees")
+            && text(&ui, "#trees-help").contains("The sidebar shows your current tree")
             && chrome(
                 &ui,
                 "document.querySelectorAll('#trees-help .help-legend-mark').length",
@@ -639,7 +946,7 @@ fn main() -> Result<()> {
     })?;
     chrome(&ui, "intent('set-chrome-mode', {mode: 'left'})")?;
     wait("How trees work card switches back to Left copy", || {
-        text(&ui, "#trees-help").contains("The sidebar lists your open trees")
+        text(&ui, "#trees-help").contains("The sidebar shows your current tree")
     })?;
     println!("PASS Start How trees work card switches live between Left and Top copy.");
 

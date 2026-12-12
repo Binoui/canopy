@@ -109,6 +109,7 @@ mod tests {
             state: VisitState::Opened,
             dismissed_at: None,
             branch_settled_at: None,
+            branch_start: false,
             later_at: None,
             seat: None,
             source: None,
@@ -129,6 +130,7 @@ mod tests {
                         position: 0,
                     },
                     last_event_at: None,
+                    note: None,
                 },
                 TreeState {
                     root: TreeId(ids[2]),
@@ -139,6 +141,7 @@ mod tests {
                         position: 1,
                     },
                     last_event_at: None,
+                    note: None,
                 },
             ],
         )

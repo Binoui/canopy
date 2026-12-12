@@ -71,10 +71,12 @@ import uniffi.canopy_android.siteInitial
 
 internal sealed interface TreeActionOutcome {
     data class Send(val input: BrowserInput) : TreeActionOutcome
+    data class OpenNote(val tree: TreeId, val text: String) : TreeActionOutcome
     data class OpenRename(val tree: TreeId, val initialName: String) : TreeActionOutcome
 }
 
 internal fun dispatchTreeAction(tree: TreeId, act: TreeAct): TreeActionOutcome = when (act) {
+    is TreeAct.Note -> TreeActionOutcome.OpenNote(tree, act.text)
     is TreeAct.Rename -> TreeActionOutcome.OpenRename(tree, act.name)
     TreeAct.ContinueHere, TreeAct.Tidy, TreeAct.Shelve, TreeAct.Settle, TreeAct.Delete ->
         TreeActionOutcome.Send(BrowserInput.TreeAct(tree, act))
@@ -364,7 +366,7 @@ private fun QueueRowItem(
 ) {
     val colors = MaterialTheme.colorScheme
     val pageLabel = row.page.name.ifBlank { row.page.site }
-    val quickLabel = if (row.quick == PageAct.UNKEEP) "Remove keep" else "Dismiss"
+    val quickLabel = if (row.quick == PageAct.UNKEEP) "Unpin page" else "Dismiss"
     Surface(
         onClick = onOpen,
         modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
@@ -397,7 +399,7 @@ private fun QueueRowItem(
                             shape = RoundedCornerShape(6.dp),
                         ) {
                             Text(
-                                "Kept",
+                                "Pinned",
                                 Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                                 style = MaterialTheme.typography.labelSmall,
                             )

@@ -482,6 +482,7 @@ mod tests {
                 last_visit: id(t * pages + pages - 1),
 
                 last_event_at: Some(t as i64 * 86_400_000),
+                note: None,
                 name: Some(format!("Tree {t}")),
                 spot: if t == 0 {
                     crate::browser::Spot::Tab {
@@ -562,6 +563,7 @@ mod tests {
                 root: tree.id,
                 last_visit: tree.last_visit,
                 last_event_at: tree.last_event_at,
+                note: None,
                 name: Some(tree.title.clone()),
                 spot: match tree.place {
                     crate::browser::Place::Tab { pinned } => Spot::Tab {

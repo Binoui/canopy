@@ -178,7 +178,7 @@ pub(crate) fn results(
     let trees: Vec<_> = forest
         .trees()
         .iter()
-        .filter(|tree| tree.title.to_lowercase().contains(&needle))
+        .filter(|tree| tree.title.to_lowercase().contains(&needle) || tree.matches_note(&needle))
         .filter(|tree| {
             !items.contains(&(Group::Forest, PaletteItem::Page(tree.last_visit)))
                 || forest
@@ -267,6 +267,35 @@ pub(crate) fn results(
     (items, first)
 }
 
+/// A branch always starts a fresh visit, even for an existing page or bookmark.
+pub(super) fn branch_intent(
+    item: &PaletteItem,
+    tree: crate::browser::TreeId,
+    scope: PaletteScope,
+    forest: &ForestProjection,
+) -> Option<ChromeIntent> {
+    let current = forest.current()?;
+    if forest.tree_of(current)? != tree || !forest.tree(tree)?.place.is_tab() {
+        return None;
+    }
+    let target = match scope {
+        PaletteScope::NewTree => NavigationTarget::Branch(tree),
+        PaletteScope::From(id)
+            if forest.tree_of(id)? == tree
+                && forest.visit(id)?.state == crate::browser::VisitState::Opened
+                && (id == current
+                    || forest.standing(id) == Some(crate::browser::Standing::Pinned)) =>
+        {
+            NavigationTarget::ChildOf(id)
+        }
+        _ => return None,
+    };
+    match intent(item, scope, true, forest)? {
+        ChromeIntent::Navigate { url, .. } => Some(ChromeIntent::Navigate { url, target }),
+        _ => None,
+    }
+}
+
 /// What running `item` asks for. Alt+Enter plants a new tree instead of a branch.
 pub(crate) fn intent(
     item: &PaletteItem,
@@ -317,6 +346,7 @@ mod tests {
         let visit = |id, parent, state: VisitState, at| Visit {
             dismissed_at: None,
             branch_settled_at: None,
+            branch_start: false,
             later_at: None,
             seat: None,
             id,
@@ -338,6 +368,7 @@ mod tests {
             },
             vec![TreeState {
                 last_event_at: None,
+                note: None,
                 spot: crate::browser::Spot::Tab {
                     pinned: false,
                     position: 0,
@@ -687,6 +718,23 @@ mod tests {
             search_url.as_str(),
             "https://search.example.org/find?q=example.org"
         );
+    }
+
+    #[test]
+    fn branch_starts_fresh_and_rejects_stale_tree_or_unopened_anchor() {
+        let (forest, root, queued) = forest();
+        let tree = TreeId(root);
+        let page = PaletteItem::Page(root);
+        assert!(matches!(
+            branch_intent(&page, tree, PaletteScope::NewTree, &forest),
+            Some(ChromeIntent::Navigate {target: NavigationTarget::Branch(id), ..}) if id == tree
+        ));
+        assert!(matches!(
+            branch_intent(&page, tree, PaletteScope::From(root), &forest),
+            Some(ChromeIntent::Navigate {target: NavigationTarget::ChildOf(id), ..}) if id == root
+        ));
+        assert!(branch_intent(&page, tree, PaletteScope::From(queued), &forest).is_none());
+        assert!(branch_intent(&page, TreeId(queued), PaletteScope::NewTree, &forest).is_none());
     }
 
     #[test]

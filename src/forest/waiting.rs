@@ -118,6 +118,7 @@ mod tests {
             .map(|(i, &created_at)| Visit {
                 dismissed_at: (created_at == -2).then_some(54),
                 branch_settled_at: (created_at == -1).then_some(54),
+                branch_start: false,
                 later_at: None,
                 seat: None,
                 id: ids[i],
@@ -144,6 +145,7 @@ mod tests {
             .filter(|(_, p)| p.is_none())
             .map(|(i, _)| TreeState {
                 last_event_at: None,
+                note: None,
                 root: TreeId(ids[i]),
                 last_visit: ids[i],
                 name: None,

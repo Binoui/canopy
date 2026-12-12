@@ -1,6 +1,6 @@
 use super::{Field, Rule, MAX_SYNC_CAPTURE_BYTES};
 
-pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 21;
+pub(crate) const CURRENT_SCHEMA_VERSION: u32 = 23;
 
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
@@ -37,6 +37,11 @@ pub(crate) const COLUMNS: &[Column] = &[
     // visits: one row per page
     c("visits", "id", Key),
     c("visits", "parent_id", Synced(Field::Parent)),
+    c(
+        "visits",
+        "branch_start",
+        Local("independent paths in the desktop sidebar"),
+    ),
     c("visits", "url", Synced(Field::Url)),
     c("visits", "title", Synced(Field::Title)),
     c("visits", "created_at", Synced(Field::Born)),
@@ -65,6 +70,7 @@ pub(crate) const COLUMNS: &[Column] = &[
         Derived("the page whose parent is Root(life); the caller's TreeId"),
     ),
     c("tree_state", "name", Synced(Field::Name)),
+    c("tree_state", "note", Synced(Field::Note)),
     c("tree_state", "holder", Synced(Field::Holder)),
     c("tree_state", "library", Synced(Field::Library)),
     c("tree_state", "library_at", Synced(Field::Library)),
@@ -190,6 +196,8 @@ impl Coupling {
 const fn column_since_version(table: &str, column: &str) -> u32 {
     match (table.as_bytes(), column.as_bytes()) {
         (b"visits", b"seat" | b"seat_at") => 20,
+        (b"visits", b"branch_start") => 22,
+        (b"tree_state", b"note") => 23,
         (b"bookmarks", b"order_key") => 21,
         (b"captures", _) => 21,
         _ => 19,
@@ -225,6 +233,7 @@ pub(crate) fn codec_expr_for_version(
              'source_link_text', {alias}.source_link_text, \
              'source_page_url', {alias}.source_page_url)"
         ),
+        Field::Note => format!("json_quote({alias}.note)"),
         Field::Name => format!("json_quote({alias}.name)"),
         Field::Holder => "json_quote(device_id)".to_owned(),
         Field::Released => format!(
@@ -1101,6 +1110,7 @@ mod tests {
             ),
             (Field::Origin, Value::Origin(None)),
             (Field::Name, Value::Name(None)),
+            (Field::Note, Value::Note(None)),
             (
                 Field::Seat,
                 Value::Seat(Some(SeatMark {
@@ -1343,6 +1353,14 @@ mod tests {
                             .unwrap();
                             (p_child.clone(), Field::Origin)
                         }
+                        ("tree_state", "note") => {
+                            c.execute(
+                                "UPDATE tree_state SET note='To do' WHERE root_id=?1",
+                                [r1.to_string()],
+                            )
+                            .unwrap();
+                            (t_life1.to_owned(), Field::Note)
+                        }
                         ("tree_state", "name") => {
                             c.execute(
                                 "UPDATE tree_state SET name = 'renamed' WHERE root_id = ?1",
@@ -1519,6 +1537,13 @@ mod tests {
                 Class::Local(_) | Class::Derived(_) => {
                     let prev_hlc = hlc_of(c);
                     match (col.table, col.column) {
+                        ("visits", "branch_start") => {
+                            c.execute(
+                                "UPDATE visits SET branch_start=1 WHERE id=?1",
+                                [child.to_string()],
+                            )
+                            .unwrap();
+                        }
                         ("visits", "scroll_y") => {
                             c.execute(
                                 "UPDATE visits SET scroll_y = 420 WHERE id = ?1",

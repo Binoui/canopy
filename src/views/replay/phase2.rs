@@ -1074,3 +1074,39 @@ fn offer_image_opens_child_or_new_tree_ignores_later_and_gates_on_active_documen
         );
     }
 }
+
+#[test]
+fn start_and_tree_switcher_keep_twenty_destinations_separate_on_both_paths() {
+    for mut phone in both_paths() {
+        for i in 0..20 {
+            let at = format!("https://example.org/tree-{i}");
+            let key = phone.type_address(&at, AddressScope::NewTree);
+            commit_page(&mut phone, key, &at, i + 1, i + 101);
+        }
+        let tree = phone.showing().tree.as_ref().unwrap().id;
+        let scope = AddressScope::Branch { tree, parent: None };
+        let row = phone
+            .views
+            .omnibox(OmniboxQuery {
+                text: B.into(),
+                scope,
+            })
+            .unwrap();
+        let pick = row.default_pick.unwrap();
+        assert_eq!(pick, OmniboxPick::Navigate { url: url(B), scope });
+        phone.send(Input::Pick(pick));
+        let key = phone.ack()[0].0;
+        commit_page(&mut phone, key, B, 21, 121);
+        let results = phone.views.outline(None, "tree-19").unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].tree, tree);
+        assert_eq!(phone.views.trees().unwrap().len(), 20);
+        assert_eq!(phone.frame.as_ref().unwrap().open_trees, 20);
+        assert_eq!(phone.showing().pages, 2);
+        let recent = phone.views.start().unwrap().recent;
+        assert_eq!(recent.len(), 3);
+        assert_eq!(recent[0].id, results[0].page.id);
+        assert_eq!(recent[1].url, url("https://example.org/tree-18"));
+        assert!(phone.back().chrome.contains(&ChromeEffect::ShowIslands));
+    }
+}

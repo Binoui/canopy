@@ -2860,7 +2860,7 @@ fn migration_21_backfills_bookmark_order_and_seeds_capped_captures() {
             .connection
             .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        21
+        23
     );
     let ordered: Vec<String> = upgraded
         .bookmarks()

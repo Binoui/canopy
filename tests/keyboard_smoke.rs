@@ -384,7 +384,7 @@ fn main() -> Result<()> {
         key("Escape")?;
         wait("error toast dismissed", || !visible(&ui, "#error-toast"))?;
         ui.pages.selected_page().focus();
-        key("ctrl+w")?;
+        key("ctrl+shift+w")?;
         wait("settle shortcut toast", || {
             text(&ui, "#toast").contains("Undo (Ctrl+Shift+T)")
         })?;

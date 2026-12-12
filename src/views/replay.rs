@@ -2675,3 +2675,99 @@ mod memory;
 mod phase2;
 mod round2;
 mod sync;
+
+#[test]
+fn start_page_keeps_new_paths_in_the_tree_and_obeys_the_selected_pin() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    let root = phone.id(FIXTURE);
+    let tree = phone.showing().tree.as_ref().unwrap().id;
+    phone.send(Input::PageAct {
+        page: root,
+        act: PageAct::Keep,
+    });
+    assert!(phone.showing().pinned);
+    phone.tap(view, SCRIPT);
+    assert_eq!(phone.views.start().unwrap().pins[0].id, root);
+    let scope = AddressScope::Branch { tree, parent: None };
+    let other = phone.type_address(BONSAI, scope);
+    assert_ne!(other, view);
+    phone.load(other, BONSAI);
+    let second = phone.id(BONSAI);
+    assert_eq!(phone.frame.as_ref().unwrap().open_trees, 1);
+    let outline = phone.views.outline(Some(tree), "").unwrap();
+    assert_eq!(outline.iter().filter(|p| p.parent.is_none()).count(), 2);
+    assert!(outline
+        .iter()
+        .any(|p| p.page.id == second && p.parent.is_none()));
+    let results = phone.views.outline(None, "script").unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].parent, Some(root));
+    let child = phone.type_address(
+        CUTTING,
+        AddressScope::Branch {
+            tree,
+            parent: Some(root),
+        },
+    );
+    phone.load(child, CUTTING);
+    assert_eq!(
+        phone.views.outline(None, "cutting").unwrap()[0].parent,
+        Some(root)
+    );
+    let stale = phone.views.send(Input::Address {
+        scope: AddressScope::Branch {
+            tree,
+            parent: Some(second),
+        },
+        text: EXAMPLE.into(),
+    });
+    assert!(matches!(stale, Err(Error::Gone(_))));
+    assert_eq!(phone.views.trees().unwrap().len(), 1);
+}
+
+#[test]
+fn close_branch_skips_pins_advances_to_unread_and_undo_returns_to_leaf() {
+    let mut phone = Phone::new();
+    let view = phone.type_address(FIXTURE, AddressScope::NewTree);
+    phone.load(view, FIXTURE);
+    let root = phone.id(FIXTURE);
+    let waiting = phone.later(FIXTURE, EXAMPLE, "Next up");
+    phone.send(Input::PageAct {
+        page: root,
+        act: PageAct::Keep,
+    });
+    phone.tap(view, SCRIPT);
+    phone.tap(view, SPA);
+    let here = phone.id(SPA);
+    let tree = phone.showing().tree.as_ref().unwrap().id;
+    assert!(phone.showing().can_close_branch);
+    assert_eq!(phone.showing().next.as_ref().unwrap().page.id, waiting);
+    assert_eq!(phone.showing().next.as_ref().unwrap().waiting, 1);
+    assert!(phone
+        .send(Input::CloseBranch { expected: root })
+        .engine
+        .is_empty());
+    let update = phone.send(Input::CloseBranch { expected: here });
+    let [ChromeEffect::Undoable(undo)] = &update.chrome[..] else {
+        panic!("{update:?}")
+    };
+    let [(next_view, Operation::LoadUrl(next))] = &phone.ack()[..] else {
+        panic!("no load")
+    };
+    assert_eq!(next.as_str(), EXAMPLE);
+    phone.load(*next_view, EXAMPLE);
+    assert!(phone.showing().next.is_none());
+    assert_eq!(phone.views.outline(Some(tree), "").unwrap().len(), 2);
+    assert_eq!(phone.showing().pages, 2);
+    assert_eq!(phone.views.trees().unwrap()[0].pages, 2);
+    phone.send(Input::Undo(undo.token));
+    let [(reopened, Operation::LoadUrl(target))] = &phone.ack()[..] else {
+        panic!("no undo")
+    };
+    assert_eq!(target.as_str(), SPA);
+    phone.load(*reopened, SPA);
+    assert_eq!(phone.showing().page.as_ref().unwrap().id, here);
+    assert_eq!(phone.views.outline(Some(tree), "").unwrap().len(), 4);
+}

@@ -163,6 +163,7 @@ mod tests {
             later_at: None,
             seat: None,
             branch_settled_at: settled.then_some(i as i64),
+            branch_start: false,
             state: if dismissed {
                 VisitState::Queued
             } else {
@@ -184,6 +185,7 @@ mod tests {
                 },
                 last_visit: ids[4],
                 last_event_at: None,
+                note: None,
                 name: None,
             }],
         )

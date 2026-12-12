@@ -27,7 +27,7 @@ class BrowserControllerTest {
         val inputs = listOf(
             BrowserInput.LocalZone(localZone(ZoneId.of("UTC"), Instant.parse("2026-04-01T12:00:00Z"))),
             BrowserInput.Resume,
-            BrowserInput.Address("example.org", AddressScope.NEW_TREE),
+            BrowserInput.Address("example.org", AddressScope.NewTree),
             BrowserInput.DetachHost,
         )
         val worker = launch {

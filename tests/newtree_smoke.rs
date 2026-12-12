@@ -123,6 +123,7 @@ fn main() -> Result<()> {
     }
     assert!(text(&ui, "#start-content").contains("Ctrl+D bookmarks the page you are on."));
     assert!(!visible(&ui, ".sg-row"));
+    assert!(!visible(&ui, ".continue-band"));
     click_chrome(&ui, "#trees-help-dismiss")?;
     wait("first-run help dismissed", || !visible(&ui, "#trees-help"))?;
     key("ctrl+d")?;
@@ -150,6 +151,53 @@ fn main() -> Result<()> {
             to: canopy::browser::Move::Pin(true),
         });
     }
+    start_page(&ui)?;
+    let before = ui.snapshot()?.current;
+    let preview = chrome(
+        &ui,
+        "document.querySelector('.continue-preview').dataset.id",
+    )?;
+    click_chrome(&ui, ".continue-preview")?;
+    wait("preview changed without navigating", || {
+        chrome(
+            &ui,
+            "document.querySelector('.continue-primary')?.dataset.tree",
+        )
+        .is_ok_and(|id| id == preview)
+    })?;
+    assert_eq!(ui.snapshot()?.current, before);
+    click_chrome(&ui, ".continue-note")?;
+    wait("note editor focused", || chrome_focused(&ui, "#tree-note"))?;
+    type_text("Check dates")?;
+    key("Return")?;
+    wait("note saved", || {
+        text(&ui, ".continue-note") == "Check dates"
+    })?;
+    click_chrome(&ui, ".continue-toggle")?;
+    wait("collapsed", || !visible(&ui, ".continue-card"))?;
+    click_chrome(&ui, ".continue-toggle")?;
+    wait("expanded", || visible(&ui, ".continue-card"))?;
+    // Keep the bookmark grid within reach of the pointer at 900 × 600.
+    click_chrome(&ui, ".continue-toggle")?;
+    wait("preview folded", || !visible(&ui, ".continue-card"))?;
+    key("ctrl+w")?;
+    wait("returned to browsing", || !visible(&ui, "#new-tree-tab"))?;
+    menu(&ui, &format!("#tab-row .tab[data-id={preview}]"))?;
+    click_chrome(&ui, "[data-tab-action=note]")?;
+    wait("tab menu edits the same note", || {
+        chrome_focused(&ui, "#tree-note")
+            && chrome(&ui, "$('tree-note').value").is_ok_and(|v| v == "Check dates")
+    })?;
+    key("ctrl+a")?;
+    key("BackSpace")?;
+    key("Return")?;
+    wait("blank note removed", || {
+        ui.pages
+            .read(|b| b.tree_states())
+            .unwrap()
+            .iter()
+            .all(|tree| tree.note.is_none())
+    })?;
     new_tree_tab(&ui, directory.path())?;
     ctrl_d(&ui)?;
     bookmarks(&ui, directory.path(), &format!("http://{address}"))?;
@@ -341,6 +389,8 @@ fn main() -> Result<()> {
     key("ctrl+x")?;
     assert!(!visible(&ui, "[role=dialog][aria-label=Search]"));
     key("Tab")?;
+    assert!(chrome_focused(&ui, ".continue-toggle"));
+    key("Tab")?;
     assert!(chrome_focused(&ui, "[data-start=add-bookmark]"));
     chrome(
         &ui,
@@ -374,7 +424,7 @@ fn main() -> Result<()> {
                 &ui,
                 "[...document.querySelectorAll('#popover [data-tab-action]')].map((el) => el.textContent).join('\\n')"
             )?,
-            "Pin tree\nSave for later\nRename\nMute tree\nPut away tree\nDelete tree"
+            "Pin tree\nSave for later\nRename\nAdd a note\nMute tree\nPut away tree\nDelete tree"
         );
         key("Escape")?;
     }
@@ -406,7 +456,7 @@ fn main() -> Result<()> {
             &ui,
             "[...document.querySelectorAll('#popover [data-tab-action]')].map((el) => el.textContent).join('\\n')"
         )?,
-        "Open\nRename\nPut away tree\nDelete tree"
+        "Open\nRename\nAdd a note\nPut away tree\nDelete tree"
     );
     key("Escape")?;
     click_chrome(&ui, &card)?;

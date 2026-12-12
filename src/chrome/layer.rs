@@ -13,6 +13,7 @@ pub(super) enum EscapeSurface {
     Overlay,
     PermissionPrompt,
     TabPreview,
+    Sidebar,
     Start,
 }
 
@@ -27,6 +28,7 @@ impl EscapeSurface {
             Self::Popover => "popover",
             Self::Overlay => "overlay",
             Self::PermissionPrompt => "permissionPrompt",
+            Self::Sidebar => "sidebar",
             Self::TabPreview => "tabPreview",
             Self::Start => "start",
         }
@@ -43,6 +45,7 @@ impl EscapeSurface {
             Self::Overlay,
             Self::PermissionPrompt,
             Self::TabPreview,
+            Self::Sidebar,
             Self::Start,
         ]
         .into_iter()

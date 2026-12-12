@@ -5,6 +5,10 @@ use super::{
     ChromeFrame,
 };
 
+fn continue_page(page: &crate::views::PageBadge) -> Value {
+    json!({"id": page.id.to_string(), "name": page.name, "url": page.url.as_str()})
+}
+
 pub(super) fn value(frame: &ChromeFrame, frozen: &[crate::suggest::Suggestion]) -> Value {
     let shelf: Vec<_> = frame
         .forest
@@ -20,7 +24,32 @@ pub(super) fn value(frame: &ChromeFrame, frozen: &[crate::suggest::Suggestion]) 
             super::tree_card::shelf_card(&frame.forest, tree, open_on)
         })
         .collect();
-    json!({"shelf": shelf, "bookmarks": bookmarks(&frame.bookmarks), "suggested": suggested(frame, frozen)})
+    let continuations: Vec<_> =
+        crate::views::continuations(&frame.forest, &frame.sync_devices, crate::days::now_ms())
+            .into_iter()
+            .map(|card| {
+                let tree = frame
+                    .forest
+                    .tree(card.tree.id)
+                    .expect("a continuation belongs to the forest");
+                let mini = miniature::miniature(&frame.forest, tree, Fit::CHIP);
+                json!({
+                    "id": tree.id.root().to_string(),
+                    "name": card.tree.name,
+                    "when": card.when,
+                    "device": card.device,
+                    "note": card.note,
+                    "excerpt": card.excerpt,
+                    "source": card.source.as_ref().map(continue_page),
+                    "resume": continue_page(&card.resume),
+                    "related": card.related.iter().map(continue_page).collect::<Vec<_>>(),
+                    "other": card.other.iter().map(continue_page).collect::<Vec<_>>(),
+                    "waiting": card.waiting,
+                    "mini": super::tree_card::mini_value(&frame.forest, &mini),
+                })
+            })
+            .collect();
+    json!({"continuations":continuations,"shelf": shelf, "bookmarks": bookmarks(&frame.bookmarks), "suggested": suggested(frame, frozen)})
 }
 
 pub(super) fn google(query: &str) -> Option<super::PaletteItem> {
@@ -445,7 +474,7 @@ fn card(keys: &crate::shortcuts::Presentation, mode: crate::window_layout::Chrom
     let (first_mark, first_text) = match mode {
         ChromeMode::Left => (
             "tree",
-            "Each link you follow grows the tree. The sidebar lists your open trees and each tree's pinned and active pages, indented under their branch.",
+            "Each link you follow grows the tree. The sidebar shows your current tree. Pin a page to keep it in place, or choose New branch to start another path.",
         ),
         ChromeMode::Top => (
             "row",
@@ -455,7 +484,7 @@ fn card(keys: &crate::shortcuts::Presentation, mode: crate::window_layout::Chrom
 
     let mut column = match mode {
         ChromeMode::Left => {
-            "Open Whole tree at the bottom of the active tree to view every page as a map."
+            "Choose Open trees to search across trees. Show whole tree reveals skipped pages."
                 .to_owned()
         }
         ChromeMode::Top => {

@@ -35,7 +35,10 @@ impl TreeText {
         let mut pairs: Vec<(String, usize)> = counts.into_iter().collect();
         pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         Self {
-            title: tree.title.to_lowercase(),
+            title: match &tree.note {
+                Some(note) => format!("{}\n{note}", tree.title).to_lowercase(),
+                None => tree.title.to_lowercase(),
+            },
             hosts: pairs.into_iter().map(|(host, _)| host).collect(),
             pages: OnceLock::new(),
         }
@@ -101,6 +104,7 @@ mod tests {
         Visit {
             dismissed_at: None,
             branch_settled_at: None,
+            branch_start: false,
             later_at: None,
             seat: None,
             id: Ulid::new().to_string().parse().unwrap(),
@@ -136,6 +140,7 @@ mod tests {
             },
             vec![TreeState {
                 last_event_at: None,
+                note: None,
                 root: TreeId(root_id),
                 last_visit: root_id,
                 name: Some("Rust Notes".into()),

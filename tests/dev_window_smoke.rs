@@ -376,7 +376,7 @@ fn main() -> Result<()> {
     wait("Alpha active before settle", || {
         ui.snapshot().is_ok_and(|s| s.current == Some(alpha))
     })?;
-    key("ctrl+w")?;
+    key("ctrl+shift+w")?;
     wait("Alpha muted after settle", || {
         alpha_view.is_muted() && !ui.pages.playing_visits().contains(&alpha)
     })?;

@@ -1154,7 +1154,7 @@ pub(super) fn migrate_21(tx: &Transaction) -> Result<()> {
          END;",
     )?;
     super::ledger::seed_captures(tx)?;
-    super::ledger::reinstall_triggers(tx)?;
+    super::ledger::reinstall_triggers_for_version(tx, 21)?;
     tx.execute("UPDATE sync_state SET applying = 0 WHERE singleton = 1", [])?;
     anyhow::ensure!(
         !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
@@ -1367,6 +1367,12 @@ impl Rows {
                         pinned,
                     ],
                 )?;
+                if !matches!(row[col("note")], Value::Null) {
+                    tx.execute(
+                        "UPDATE tree_state SET note=?1 WHERE root_id=?2",
+                        params![row[col("note")], root_id],
+                    )?;
+                }
             }
             return Ok(());
         }
@@ -1724,6 +1730,10 @@ impl Browser {
 #[cfg(test)]
 fn strip_v21_columns(tx: &Transaction) {
     tx.execute_batch(
+        "ALTER TABLE tree_state DROP COLUMN note; DROP TRIGGER clear_branch_start; ALTER TABLE visits DROP COLUMN branch_start;",
+    )
+    .unwrap();
+    tx.execute_batch(
         "DELETE FROM sync_ledger WHERE field = 'capture';
          UPDATE sync_ledger
          SET value = json_set(value, '$.key', '')
@@ -1942,7 +1952,7 @@ mod tests {
             b.connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            21
+            23
         );
         assert_eq!(
             b.connection
@@ -1988,7 +1998,7 @@ mod tests {
             b.connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            21
+            23
         );
         assert!(!b
             .connection
@@ -2789,7 +2799,7 @@ mod tests {
                 inst.connection
                     .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                     .unwrap(),
-                21
+                23
             );
             assert_eq!(
                 inst.connection
@@ -3276,7 +3286,7 @@ mod tests {
                 .connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            21
+            23
         );
         let root = VisitId(ulid::Ulid::new());
         assert!(fresh
@@ -3317,8 +3327,8 @@ mod tests {
                 b.connection
                     .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                     .unwrap(),
-                21,
-                "{version_label} must upgrade to schema 21"
+                23,
+                "{version_label} must upgrade to schema 23"
             );
             assert_eq!(
                 b.visit(tab_root).unwrap().seat,
@@ -3415,7 +3425,7 @@ mod tests {
                 .connection
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            21
+            23
         );
         assert_eq!(
             upgraded.visit(opaque_pinned_root).unwrap().seat,

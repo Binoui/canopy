@@ -172,6 +172,9 @@ pub struct SuggestionCard {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Start {
+    pub continuations: Vec<super::Continuation>,
+    pub recent: Vec<super::PageBadge>,
+    pub pins: Vec<super::PageBadge>,
     pub shelf: Vec<ShelfCard>,
     pub elsewhere: Vec<ElsewhereGroup>,
     pub bookmarks: Vec<BookmarkRow>,
@@ -200,18 +203,36 @@ impl Views {
             AddressScope::NewTree
         };
         let all = self.all_forest()?;
-        let forest_rows: Vec<OmniboxRow> = self
+        let mut forest_rows: Vec<OmniboxRow> = self
             .browser
             .matching_visits(trimmed, GROUP_LIMIT)?
             .into_iter()
             .filter_map(|visit| forest_hit_row(&all, &visit))
             .collect();
 
+        let needle = trimmed.to_lowercase();
+        forest_rows.extend(
+            all.trees()
+                .iter()
+                .filter(|t| t.matches_note(&needle))
+                .take(GROUP_LIMIT)
+                .map(|t| OmniboxRow {
+                    key: format!("note:{}", t.id.root()),
+                    title: t.title.clone(),
+                    subtitle: t.note.clone(),
+                    icon: OmniboxIcon::Site {
+                        site: t.root_host.clone(),
+                        waiting: false,
+                    },
+                    pick: OmniboxPick::Tree(t.id),
+                    is_default: false,
+                }),
+        );
         let matched = match_bookmarks(&bookmarks, trimmed, GROUP_LIMIT);
         let bookmark_rows: Vec<OmniboxRow> = matched
             .rows
             .iter()
-            .map(|b| bookmark_omnibox_row(b))
+            .map(|b| bookmark_omnibox_row(b, effective_scope))
             .collect();
 
         let today = Civil::at(now_ms, &self.zone);
@@ -223,7 +244,7 @@ impl Views {
             .collect();
 
         let typed_group = match effective_scope {
-            AddressScope::NewTree => OmniboxGroup::Web,
+            AddressScope::NewTree | AddressScope::Branch { .. } => OmniboxGroup::Web,
             AddressScope::ThisTree => OmniboxGroup::Elsewhere,
         };
         let mut web_rows = Vec::new();
@@ -263,7 +284,7 @@ impl Views {
         };
 
         let ordered = match effective_scope {
-            AddressScope::NewTree => [
+            AddressScope::NewTree | AddressScope::Branch { .. } => [
                 (OmniboxGroup::Web, web_rows),
                 (OmniboxGroup::Bookmarks, bookmark_rows),
                 (OmniboxGroup::Forest, forest_rows),
@@ -363,7 +384,7 @@ impl Views {
         let quick_bookmarks: Vec<OmniboxRow> = bookmarks
             .iter()
             .take(GROUP_LIMIT)
-            .map(bookmark_omnibox_row)
+            .map(|b| bookmark_omnibox_row(b, query.scope))
             .collect();
         if !quick_bookmarks.is_empty() {
             sections.push(OmniboxSection {
@@ -426,7 +447,25 @@ impl Views {
             .filter_map(|s| suggestion_card(&all, s))
             .collect();
 
+        let recent = self
+            .browser
+            .recent_addresses(&all, 3)?
+            .into_iter()
+            .filter_map(|id| all.visit(id).map(super::badge))
+            .collect();
+        let pins = if let Some(tree) = self.shown_page().and_then(|(_, id)| all.tree_of(id)) {
+            self.outline(Some(tree), "")?
+                .into_iter()
+                .filter(|p| p.pinned)
+                .map(|p| p.page)
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(Start {
+            continuations: super::continuations(&all, &devices, now_ms),
+            recent,
+            pins,
             shelf,
             elsewhere,
             bookmarks,
@@ -573,15 +612,7 @@ impl Views {
         match pick {
             OmniboxPick::Navigate { url, scope } => {
                 let url = web_url(url.as_str()).map_err(|error| Error::Input(error.to_string()))?;
-                match (scope, self.shown_page()) {
-                    (AddressScope::ThisTree, Some((view, page))) => {
-                        self.load(Some(view), update, |browser, navigation| {
-                            browser.navigate(navigation, url, NavigationTarget::ChildOf(page))
-                        })?;
-                    }
-                    _ => self.new_tree(url, update)?,
-                }
-                update.chrome.push(ChromeEffect::EnterPage);
+                self.navigate_address(url, scope, update)?;
             }
             OmniboxPick::Waiting(visit) => {
                 let Some((_, here)) = self.shown_page() else {
@@ -831,7 +862,7 @@ fn bookmark_row(bookmark: &Bookmark) -> BookmarkRow {
     }
 }
 
-fn bookmark_omnibox_row(bookmark: &Bookmark) -> OmniboxRow {
+fn bookmark_omnibox_row(bookmark: &Bookmark, scope: AddressScope) -> OmniboxRow {
     let site = naming::site_key(&bookmark.url).to_owned();
     let subtitle = bookmark.folder.clone().unwrap_or_else(|| site.clone());
     OmniboxRow {
@@ -842,7 +873,14 @@ fn bookmark_omnibox_row(bookmark: &Bookmark) -> OmniboxRow {
             site,
             waiting: false,
         },
-        pick: OmniboxPick::Bookmark(bookmark.id),
+        pick: if matches!(scope, AddressScope::Branch { .. }) {
+            OmniboxPick::Navigate {
+                url: bookmark.url.clone(),
+                scope,
+            }
+        } else {
+            OmniboxPick::Bookmark(bookmark.id)
+        },
         is_default: false,
     }
 }

@@ -114,7 +114,9 @@ pub fn back_target(forest: &ForestProjection, from: BackFrom<'_>) -> BackTarget 
         BackFrom::Shown { visit, earlier } => (visit, Some(earlier)),
         BackFrom::Pending(visit) => (visit, None),
     };
-    let parent = forest.visit(shown).and_then(|visit| visit.parent);
+    let parent = forest
+        .visit(shown)
+        .and_then(|visit| visit.navigation_parent());
     let Some(earlier) = earlier else {
         return parent.map_or(BackTarget::Boundary, BackTarget::Parent);
     };

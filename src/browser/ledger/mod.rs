@@ -403,6 +403,7 @@ pub(crate) enum Field {
     Settled,
     Origin,
     Name,
+    Note,
     Holder,
     Released,
     Library,
@@ -438,6 +439,7 @@ impl Field {
         Self::Settled,
         Self::Origin,
         Self::Name,
+        Self::Note,
         Self::Holder,
         Self::Released,
         Self::Library,
@@ -464,6 +466,7 @@ impl Field {
             | Self::Settled
             | Self::Origin
             | Self::Name
+            | Self::Note
             | Self::Holder
             | Self::Library
             | Self::Bookmark
@@ -487,6 +490,7 @@ impl Field {
             Self::Settled => "settled",
             Self::Origin => "origin",
             Self::Name => "name",
+            Self::Note => "note",
             Self::Holder => "holder",
             Self::Released => "released",
             Self::Library => "library",
@@ -515,6 +519,7 @@ impl Field {
             "settled" => Self::Settled,
             "origin" => Self::Origin,
             "name" => Self::Name,
+            "note" => Self::Note,
             "holder" => Self::Holder,
             "released" => Self::Released,
             "library" => Self::Library,
@@ -531,6 +536,7 @@ impl Field {
 
     pub(crate) const fn since_version(self) -> u32 {
         match self {
+            Self::Note => 23,
             Self::Capture => 21,
             Self::Seat => 20,
             _ => 19,
@@ -548,6 +554,7 @@ pub(crate) enum Value {
     Seat(Option<SeatMark>),
     Origin(Option<Origin>),
     Name(Option<String>),
+    Note(Option<String>),
     Device(DeviceId),
     Stamp(Stamp),
     Library(LibraryValue),
@@ -710,7 +717,7 @@ impl Value {
                 "source_page_url": o.source_page_url,
             })
             .to_string(),
-            Self::Name(n) => json!(n).to_string(),
+            Self::Name(n) | Self::Note(n) => json!(n).to_string(),
             Self::Device(dev) => json!(dev.to_string()).to_string(),
             Self::Stamp(s) => {
                 if s.cut {
@@ -874,6 +881,7 @@ impl Value {
                     }))
                 }
             }
+            Field::Note => Value::Note(serde_json::from_value(v)?),
             Field::Name => {
                 if v.is_null() {
                     Value::Name(None)
@@ -3050,7 +3058,7 @@ impl Browser {
         let mut actual_trees: HashSet<VisitId> = HashSet::new();
         {
             let mut stmt = self.connection.prepare(
-                "SELECT root_id, life, name, holder, library, library_at, shelf_key, place
+                "SELECT root_id, life, name, holder, library, library_at, shelf_key, place, note
                  FROM tree_state",
             )?;
             let mut rows = stmt.query([])?;
@@ -3072,6 +3080,10 @@ impl Browser {
                 let act_place: String = row.get(7)?;
 
                 ensure!(act_life == exp.life.0, "life mismatch on tree {root}");
+                ensure!(
+                    row.get::<_, Option<String>>(8)? == exp.note,
+                    "note mismatch on tree {root}"
+                );
                 ensure!(act_name == exp.name, "name mismatch on tree {root}");
                 ensure!(act_holder == exp.holder, "holder mismatch on tree {root}");
                 let exp_lib_name = match &exp.library {

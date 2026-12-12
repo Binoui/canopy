@@ -1,11 +1,12 @@
 use crate::{
     browser::{Visit, VisitId},
-    forest::{resting_visit, site_icon, ForestProjection, TreeSummary},
+    forest::{resting_visit, tree_icons, ForestProjection, TreeSummary},
     naming::site_key,
 };
 use serde_json::{json, Value};
 
-pub(super) struct Rest {
+pub(super) struct Rest<'a> {
+    pub sites: Vec<&'a str>,
     pub line: RestLine,
     pub icon: VisitId,
     pub other_site: Option<VisitId>,
@@ -16,17 +17,22 @@ pub(super) enum RestLine {
     Site(String),
 }
 
-pub(super) fn rest(forest: &ForestProjection, tree: &TreeSummary) -> Rest {
+pub(super) fn rest<'a>(forest: &'a ForestProjection, tree: &TreeSummary) -> Rest<'a> {
     let visit = resting_visit(forest, tree, forest.current());
     let id = visit.id;
     let root = forest.visit(tree.id.root()).unwrap();
     let host = site_key(&visit.url);
-    let icon = site_icon(forest, root, visit);
+    let icons = tree_icons(forest, root, visit);
+    let icon = icons.primary;
     let line = match distinct_page(visit, tree) {
         Some(name) if id != root.id => RestLine::Page(name),
         _ => RestLine::Site(host.to_owned()),
     };
     Rest {
+        sites: std::iter::once(visit)
+            .chain(icons.companions.into_iter().flatten())
+            .map(|page| page.url.as_str())
+            .collect(),
         line,
         icon: icon.id,
         other_site: (host != site_key(&icon.url)).then_some(id),
@@ -235,6 +241,7 @@ mod tests {
             state: VisitState::Opened,
             dismissed_at: None,
             branch_settled_at: None,
+            branch_start: false,
             later_at: None,
             seat: None,
             source: None,
@@ -262,10 +269,13 @@ mod tests {
                         position: 0,
                     },
                     last_event_at: None,
+                    note: None,
                 }],
             )
             .unwrap();
             let rest = rest(&forest, &forest.tabs()[0]);
+            assert_eq!(rest.sites.len(), 2);
+            assert_eq!(rest.sites[0], visits[index].url.as_str());
             let (line, page) = match rest.line {
                 RestLine::Page(line) => (line, true),
                 RestLine::Site(line) => (line, false),
