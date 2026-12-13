@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $# -le 1 ]] || exit 2
+case "${1:-}" in
+    "") mode=--offline ;;
+    --sites=https://*) mode=--sites ;;
+    *) exit 2 ;;
+esac
+exec linux/sandbox "$mode" \
+    --ro-bind "$PROBE_DIR/../servo/debug/canopy-servo-page" /app/servo-page \
+    /app/servo-page "$@"

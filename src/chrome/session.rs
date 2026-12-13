@@ -220,11 +220,8 @@ impl<'f> OpenTree<'f> {
         let mut list = Vec::new();
         let mut outline = Vec::new();
         let mut list_depths = Vec::new();
-        let mut stack = vec![(tree.id.root(), 0usize)];
-        while let Some((id, depth)) = stack.pop() {
-            let Some(visit) = forest.visit(id) else {
-                continue;
-            };
+        for (visit, depth) in forest.session_pages(tree.id) {
+            let id = visit.id;
             let standing = forest.standing(id).unwrap_or_else(|| Standing::of(visit));
             if forest.is_drawn(id) || current == Some(id) {
                 outline.push(id.to_string());
@@ -244,15 +241,6 @@ impl<'f> OpenTree<'f> {
                     list_depths.push(depth);
                 }
                 Standing::Archived => {}
-            }
-            let mut children: Vec<VisitId> = forest.children(id).to_vec();
-            children.sort_by_key(|&child| {
-                let created_at = forest.visit(child).map_or(0, |v| v.created_at);
-                let branch = forest.visit(child).is_some_and(|v| v.branch_start);
-                (branch, created_at, child.to_string())
-            });
-            for child in children.into_iter().rev() {
-                stack.push((child, depth + 1));
             }
         }
         for i in 1..list.len() {

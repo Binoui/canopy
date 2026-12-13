@@ -139,11 +139,7 @@ pub struct PageFile {
     pub missing: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PaletteScope {
-    NewTree,
-    From(VisitId),
-}
+pub use crate::palette::PaletteScope;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PaletteSeed {

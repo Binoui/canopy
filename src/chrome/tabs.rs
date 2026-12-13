@@ -1,49 +1,6 @@
-use crate::{
-    browser::{Visit, VisitId},
-    forest::{resting_visit, tree_icons, ForestProjection, TreeSummary},
-    naming::site_key,
-};
+use crate::forest::{distinct_page, ForestProjection};
+pub(super) use crate::forest::{rest, RestLine};
 use serde_json::{json, Value};
-
-pub(super) struct Rest<'a> {
-    pub sites: Vec<&'a str>,
-    pub line: RestLine,
-    pub icon: VisitId,
-    pub other_site: Option<VisitId>,
-}
-
-pub(super) enum RestLine {
-    Page(String),
-    Site(String),
-}
-
-pub(super) fn rest<'a>(forest: &'a ForestProjection, tree: &TreeSummary) -> Rest<'a> {
-    let visit = resting_visit(forest, tree, forest.current());
-    let id = visit.id;
-    let root = forest.visit(tree.id.root()).unwrap();
-    let host = site_key(&visit.url);
-    let icons = tree_icons(forest, root, visit);
-    let icon = icons.primary;
-    let line = match distinct_page(visit, tree) {
-        Some(name) if id != root.id => RestLine::Page(name),
-        _ => RestLine::Site(host.to_owned()),
-    };
-    Rest {
-        sites: std::iter::once(visit)
-            .chain(icons.companions.into_iter().flatten())
-            .map(|page| page.url.as_str())
-            .collect(),
-        line,
-        icon: icon.id,
-        other_site: (host != site_key(&icon.url)).then_some(id),
-    }
-}
-
-fn distinct_page(visit: &Visit, tree: &TreeSummary) -> Option<String> {
-    let name = crate::naming::page_name(&visit.title, &visit.url);
-    let name = crate::naming::distinct_name(&name, &tree.title);
-    (!name.is_empty() && name != tree.title).then_some(name)
-}
 
 #[derive(Clone, Copy)]
 enum Mode {
@@ -216,7 +173,7 @@ pub(super) fn layout(forest: &ForestProjection, room: f64, start: bool) -> Value
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::browser::{Snapshot, Spot, TreeId, TreeState, VisitState};
+    use crate::browser::{Snapshot, Spot, TreeId, TreeState, Visit, VisitId, VisitState};
 
     #[test]
     fn resting_tab_names_the_page_or_site() {

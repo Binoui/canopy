@@ -7,7 +7,7 @@ use anyhow::{bail, Context, Result};
 
 use crate::{
     browser::{Place, Snapshot, Standing, TreeId, TreeState, Visit, VisitId, VisitState},
-    naming::tree_name,
+    naming::{site_key, tree_name},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -446,6 +446,21 @@ impl ForestProjection {
         path
     }
 
+    pub fn session_pages(&self, tree: TreeId) -> impl Iterator<Item = (&Visit, usize)> {
+        let mut stack = vec![(tree.root(), 0)];
+        std::iter::from_fn(move || {
+            let (id, depth) = stack.pop()?;
+            let visit = self.visit(id)?;
+            let mut children = self.children(id).to_vec();
+            children.sort_by_key(|&child| {
+                let v = self.visit(child).unwrap();
+                (v.branch_start, v.created_at, child.to_string())
+            });
+            stack.extend(children.into_iter().rev().map(|child| (child, depth + 1)));
+            Some((visit, depth))
+        })
+    }
+
     pub fn children(&self, id: VisitId) -> &[VisitId] {
         self.nodes.get(&id).map_or(&[], |node| &node.children)
     }
@@ -483,6 +498,46 @@ pub fn resting_visit<'a>(
         .filter(|&id| forest.tree_of(id) == Some(tree.id))
         .unwrap_or(tree.last_visit);
     forest.visit(id).unwrap()
+}
+
+pub struct Rest<'a> {
+    pub sites: Vec<&'a str>,
+    pub line: RestLine,
+    pub icon: VisitId,
+    pub other_site: Option<VisitId>,
+}
+
+pub enum RestLine {
+    Page(String),
+    Site(String),
+}
+
+pub fn rest<'a>(forest: &'a ForestProjection, tree: &TreeSummary) -> Rest<'a> {
+    let visit = resting_visit(forest, tree, forest.current());
+    let id = visit.id;
+    let root = forest.visit(tree.id.root()).unwrap();
+    let host = site_key(&visit.url);
+    let icons = tree_icons(forest, root, visit);
+    let icon = icons.primary;
+    let line = match distinct_page(visit, tree) {
+        Some(name) if id != root.id => RestLine::Page(name),
+        _ => RestLine::Site(host.to_owned()),
+    };
+    Rest {
+        sites: std::iter::once(visit)
+            .chain(icons.companions.into_iter().flatten())
+            .map(|page| page.url.as_str())
+            .collect(),
+        line,
+        icon: icon.id,
+        other_site: (host != site_key(&icon.url)).then_some(id),
+    }
+}
+
+pub(crate) fn distinct_page(visit: &Visit, tree: &TreeSummary) -> Option<String> {
+    let name = crate::naming::page_name(&visit.title, &visit.url);
+    let name = crate::naming::distinct_name(&name, &tree.title);
+    (!name.is_empty() && name != tree.title).then_some(name)
 }
 
 /// The page whose icon stands for a tree: the site holding most of the tree's read pages

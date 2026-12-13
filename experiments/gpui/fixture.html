@@ -1,0 +1,76 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#243b35;background:#fffcf5;font:16px/1.6 sans-serif}
+header{height:60px;padding:0 6%;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #dcded5}
+b,small{font:600 11px sans-serif;letter-spacing:2px;color:#516960}
+button{color:#185346;border:none;border-radius:20px;padding:9px 16px;background:#e2eee5;cursor:pointer}
+main{width:88%;max-width:970px;margin:0 auto}
+h1,h2{font:normal clamp(38px,6vw,78px)/1.1 Georgia,serif;letter-spacing:-.04em;margin:.55em 0 .25em}
+h2{font-size:clamp(34px,4vw,48px)}
+p{max-width:55ch;margin:0 0 1.65em;color:#526960}
+figure{margin:0;position:relative;overflow:hidden;border-radius:14px;background:#29474b}
+video{display:block;width:100%;height:clamp(220px,39vh,470px);object-fit:cover}
+figure::after{content:"";position:absolute;top:24%;left:69%;height:34%;aspect-ratio:1;border-radius:50%;background:#ffefc9}
+svg{z-index:1;position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+figcaption{z-index:2;position:absolute;bottom:15px;left:20px;color:white;font:12px monospace;letter-spacing:1px}
+section{padding:42px 0 10vh;border-bottom:1px solid #dcded5}
+section:last-of-type{min-height:90vh}
+section p{font:21px/1.65 Georgia,serif;color:#274239}
+</style>
+<header><b>FIELD NOTES &nbsp; / &nbsp; ALPINE</b><button id="save">Save note</button></header>
+<main>
+<h1>The last light</h1>
+<p>On the western ridge, the sky keeps changing long after the trail has gone dark.</p>
+<figure>
+<video id="sky" muted playsinline autoplay loop src="data:video/webm;base64,VIDEO_DATA"></video>
+<svg viewBox="0 0 800 260" preserveAspectRatio="none">
+ <path fill="#586379" d="M0 180L90 106L164 148L318 53L413 133L456 111L564 161L652 91L800 180V260H0Z"/>
+ <path fill="#f3dcc3" d="M234 105L318 53L374 100L331 80L322 92L304 78L292 92L283 86Z"/>
+ <path fill="#30545b" d="M0 113L98 161L146 157L282 202L378 170L450 192L545 154L604 161L800 65V260H0Z"/>
+ <path fill="#16383b" d="M0 161Q210 180 345 227Q575 220 800 124V260H0Z"/>
+</svg>
+<figcaption id="time">Loading film</figcaption>
+</figure>
+<section id="light"><small>01 &nbsp; / &nbsp; DUSK</small><h2>Above the treeline</h2>
+<p>The shadow of the valley climbs the opposite slope. First the larches disappear. Then the scree. A single band of pale rock hangs in the air where the mountain used to be.</p>
+<p>We stop to watch the line move. It takes less than a minute to cross the last patch of snow.</p></section>
+<section id="night"><small>02 &nbsp; / &nbsp; NIGHT</small><h2>The walk home</h2>
+<p>The path is easier to hear than to see. Loose stones tick against each other under our boots. At the bend by the stream we turn on our headlamps.</p></section>
+</main>
+<script>
+if(location.protocol==='file:'){
+  const gl=document.createElement('canvas').getContext('webgl');
+  const ext=gl?.getExtension('WEBGL_debug_renderer_info');
+  console.log('WebGL renderer '+(gl ? gl.getParameter(ext?.UNMASKED_RENDERER_WEBGL || gl.RENDERER) : 'unavailable'));
+}
+const film=document.querySelector('video'), label=document.querySelector('figcaption');
+let clicked=0, scrolled=0, frames=0, played=0;
+function report(){
+  const video=film.requestVideoFrameCallback ? 'video='+frames : 'seconds='+film.currentTime.toFixed(2);
+  document.title='click='+clicked+' scroll='+scrolled+' '+video+' offset='+Math.round(scrollY)+' played='+played
+}
+document.querySelector('button').onclick=event=>{
+  clicked++; event.target.textContent=clicked%2?'Saved ✓':'Save note'; report()
+};
+addEventListener('scroll',()=>{if(!scrolled && scrollY>20){scrolled=1;report()}});
+function presented(_,info){
+  frames++;
+  if(frames===48)played=1;
+  label.textContent='▶  '+info.mediaTime.toFixed(2)+' s   /   VP8';
+  if(frames===1 || frames===12 || frames===48)report();
+  film.requestVideoFrameCallback(presented)
+}
+film.onerror=()=>document.title='video error '+film.error.code;
+report();
+if(film.requestVideoFrameCallback){
+  film.requestVideoFrameCallback(presented)
+}else{
+  // Servo 0.9 has no video-frame callback. Track elapsed media separately from frame count.
+  film.addEventListener('timeupdate',()=>{
+    label.textContent='▶  '+film.currentTime.toFixed(2)+' s   /   VP8';
+    if(!played && film.currentTime>=1.6){played=1;report()}
+  })
+}
+</script>

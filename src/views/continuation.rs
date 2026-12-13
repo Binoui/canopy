@@ -22,7 +22,7 @@ pub struct Continuation {
     pub waiting: usize,
 }
 
-pub(crate) fn continuations(
+pub fn continuations(
     forest: &ForestProjection,
     devices: &HashMap<DeviceId, SyncDeviceInfo>,
     now: i64,

@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Private Linux CEF SDK and the smaller runtime mounted by cef/helper.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ $(uname -sm) == 'Linux x86_64' ]] || { echo "CEF probe requires x86-64 Linux" >&2; exit 1; }
+out="$PWD/target/cef"
+name=cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_linux64_minimal
+sha=c3000d1c405d083ecc8607908a1c211a1ea069c208a129de32d1fdf462381085
+sdk="$out/$name"
+mkdir -p "$out"
+if [[ ! -f $sdk/.verified-$sha ]]; then
+    if ! echo "$sha  $sdk.tar.bz2" | sha256sum --check --status 2>/dev/null; then
+        echo "Downloading CEF for Linux (340 MB)"
+        curl -fLsS --retry 3 "https://cef-builds.spotifycdn.com/${name//+/%2B}.tar.bz2" -o "$sdk.part"
+        echo "$sha  $sdk.part" | sha256sum --check
+        mv "$sdk.part" "$sdk.tar.bz2"
+    fi
+    echo "Extracting CEF SDK"
+    tar -xjf "$sdk.tar.bz2" -C "$out"
+    touch "$sdk/.verified-$sha"
+fi
+
+cmake -S cef -B "$out/build" -G Ninja -DCEF_ROOT="$sdk" -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang -DCEF_TESTS_USE_X11=OFF >/dev/null
+cmake --build "$out/build" -j 6 >"$out/compile.log" 2>&1 || {
+    tail -40 "$out/compile.log" >&2
+    exit 1
+}
+
+runtime="$out/runtime"
+if [[ ! -e $runtime/.version-$sha ]]; then
+    staging=$(mktemp -d "$out/runtime.XXXXXX")
+    trap 'rm -rf "$staging"' EXIT
+    strip --strip-unneeded -o "$staging/libcef.so" "$sdk/Release/libcef.so"
+    cp "$sdk"/Release/{chrome-sandbox,libvk_swiftshader.so,libvulkan.so.1,v8_context_snapshot.bin,vk_swiftshader_icd.json} \
+       "$sdk"/{LICENSE.txt,CREDITS.html} "$staging/"
+    cp -r "$sdk/Resources/." "$staging/"
+    touch "$staging/.version-$sha"
+    rm -rf "$runtime"
+    mv "$staging" "$runtime"
+fi
+install -m 755 "$out/build/cef-page" "$runtime/cef-page"

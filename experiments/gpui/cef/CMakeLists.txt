@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.21)
+project(canopy_cef_probe LANGUAGES C CXX)
+list(APPEND CMAKE_MODULE_PATH "${CEF_ROOT}/cmake")
+find_package(CEF REQUIRED)
+add_subdirectory("${CEF_LIBCEF_DLL_WRAPPER_PATH}" libcef_dll_wrapper)
+target_precompile_headers(libcef_dll_wrapper PRIVATE "${CEF_ROOT}/include/cef_client.h")
+
+list(REMOVE_ITEM CEF_LINKER_FLAGS "-Wl,-rpath,.")
+add_executable(cef-page main.cc)
+SET_EXECUTABLE_TARGET_PROPERTIES(cef-page)
+target_link_libraries(cef-page PRIVATE libcef_dll_wrapper "${CEF_LIB_RELEASE}" ${CEF_STANDARD_LIBS} EGL)
+set_target_properties(cef-page PROPERTIES BUILD_WITH_INSTALL_RPATH YES INSTALL_RPATH "$ORIGIN")

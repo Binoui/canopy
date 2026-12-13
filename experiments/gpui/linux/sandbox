@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ulimit -c 0
+# A web session gets DNS and networking but no host profile, login environment,
+# display sockets or Canopy data. Keep the fixture in its own network namespace.
+case "$1" in
+    --offline) resources=(--unshare-net --ro-bind "$PROBE_DIR/fixture.html" /tmp/fixture.html) ;;
+    --sites) resources=(--ro-bind /etc/resolv.conf /etc/resolv.conf --ro-bind /etc/hosts /etc/hosts) ;;
+    *) exit 2 ;;
+esac
+shift
+for path in /dev/dri /dev/nvidia{ctl,-modeset,-uvm,[0-9]*}; do
+    if [[ -e $path ]]; then resources+=(--dev-bind "$path" "$path"); fi
+done
+exec bwrap --die-with-parent --new-session --unshare-pid --unshare-ipc --clearenv \
+    --setenv HOME /tmp/probe --setenv XDG_RUNTIME_DIR /tmp/probe --setenv PATH /usr/bin \
+    --setenv LANG C.UTF-8 --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 \
+    --ro-bind /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt \
+    --ro-bind /bin /bin --ro-bind /etc/fonts /etc/fonts --ro-bind-try /etc/ld.so.cache /etc/ld.so.cache \
+    --ro-bind-try /etc/localtime /etc/localtime --ro-bind /sys /sys --dev /dev --proc /proc \
+    --tmpfs /tmp --perms 0700 --dir /tmp/probe --tmpfs /dev/shm "${resources[@]}" \
+    --chdir /app "$@"

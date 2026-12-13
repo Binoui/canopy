@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ulimit -c 0
+unset WAYLAND_DISPLAY DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME
+export ALSOFT_DRIVERS=null WPE_DISPLAY=headless HOME=/tmp/probe XDG_RUNTIME_DIR=/tmp/probe
+# Match Canopy's NVIDIA workaround in src/lib.rs. Keep the page compositor on the GPU.
+if [[ -e /dev/nvidiactl ]]; then
+    export WEBKIT_GST_DISABLE_GL_SINK=${WEBKIT_GST_DISABLE_GL_SINK-1}
+    export GST_PLUGIN_FEATURE_RANK=${GST_PLUGIN_FEATURE_RANK-nvh264dec:NONE,nvh265dec:NONE,nvav1dec:NONE,nvvp9dec:NONE,nvvp8dec:NONE,nvmpeg2videodec:NONE,nvmpeg4videodec:NONE,nvmpegvideodec:NONE,nvjpegdec:NONE}
+fi
+mounts=()
+if [[ -n ${PROBE_WPE_LIB:-} ]]; then
+    mounts=(--overlay-src /usr/lib --tmp-overlay /usr/lib
+            --ro-bind "$PROBE_WPE_LIB/wpe-webkit-2.0" /usr/lib/wpe-webkit-2.0
+            --ro-bind "$PROBE_WPE_LIB/libWPEWebKit-2.0.so.1" /usr/lib/libWPEWebKit-2.0.so.1)
+fi
+exec bwrap --die-with-parent --unshare-net --ro-bind / / --dev-bind /dev /dev --proc /proc \
+    --tmpfs /tmp --perms 0700 --dir /tmp/probe "${mounts[@]}" \
+    --ro-bind "$PROBE_DIR" /tmp/app --chdir /tmp/app /tmp/app/wpe /tmp/app/fixture.html

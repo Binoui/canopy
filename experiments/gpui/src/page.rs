@@ -1,0 +1,299 @@
+use gpui::RenderImage;
+use image::{Frame, RgbaImage};
+use std::io::{self, Read, Write};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub struct Page {
+    child: Child,
+    pub events: async_channel::Receiver<Event>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    WpeShm,
+    WpeDmaBuf,
+    CefPaint,
+    Servo,
+}
+
+pub struct Update {
+    pub image: Arc<RenderImage>,
+    pub size: (u32, u32),
+    pub source: Source,
+    pub origin: Option<String>,
+    pub read_us: u32,
+    pub started_us: u64,
+}
+
+#[derive(Debug, serde::Deserialize, PartialEq)]
+#[serde(tag = "event", rename_all = "lowercase")]
+pub enum Event {
+    Commit {
+        request: u32,
+        document: u32,
+        url: String,
+    },
+    Title {
+        document: u32,
+        title: String,
+    },
+    Location {
+        document: u32,
+        url: String,
+        added: bool,
+    },
+    Failed {
+        request: u32,
+        code: i32,
+    },
+}
+
+enum Record {
+    Frame(Update),
+    Navigation(Event),
+}
+
+fn word(stream: &mut impl Read) -> io::Result<u32> {
+    let mut bytes = [0; 4];
+    stream.read_exact(&mut bytes)?;
+    Ok(u32::from_le_bytes(bytes))
+}
+
+impl Record {
+    fn read(stream: &mut impl Read) -> io::Result<Self> {
+        let w = word(stream)?;
+        let h = word(stream)?;
+        if w == u32::MAX {
+            if h > 1024 * 1024 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "oversize event"));
+            }
+            let mut json = vec![0; h as usize];
+            stream.read_exact(&mut json)?;
+            return Ok(Self::Navigation(serde_json::from_slice(&json)?));
+        }
+        let kind = word(stream)?;
+        let read_us = word(stream)?;
+        let source = match kind {
+            0 => Source::WpeShm,
+            1 => Source::WpeDmaBuf,
+            2 | 5 => Source::CefPaint,
+            3 | 4 => Source::Servo,
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unknown frame source",
+                ));
+            }
+        };
+        if !(1..=3840).contains(&w) || !(1..=2160).contains(&h) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid frame header",
+            ));
+        }
+        let mut stamp = [0; 8];
+        stream.read_exact(&mut stamp)?;
+        // Keep the origin with the frame when the queue drops older images.
+        let origin = if matches!(kind, 4 | 5) {
+            let mut size = [0; 2];
+            stream.read_exact(&mut size)?;
+            let mut bytes = vec![0; u16::from_le_bytes(size) as usize];
+            stream.read_exact(&mut bytes)?;
+            Some(
+                String::from_utf8(bytes)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
+            )
+        } else {
+            None
+        };
+        let mut bgra = RgbaImage::new(w, h);
+        stream.read_exact(&mut bgra)?;
+        Ok(Self::Frame(Update {
+            image: Arc::new(RenderImage::new([Frame::new(bgra)])),
+            size: (w, h),
+            source,
+            origin,
+            read_us,
+            started_us: u64::from_le_bytes(stamp),
+        }))
+    }
+}
+
+impl Page {
+    pub fn spawn(mut command: Command) -> io::Result<(Self, async_channel::Receiver<Update>)> {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut output = child.stdout.take().unwrap();
+        // Keep only the most recent complete frame if the window falls behind.
+        let (tx, rx) = async_channel::bounded(1);
+        let (notices, events) = async_channel::bounded(256);
+        std::thread::spawn(move || {
+            loop {
+                match Record::read(&mut output) {
+                    Ok(Record::Navigation(event)) => {
+                        if notices.send_blocking(event).is_err() {
+                            let _ = io::copy(&mut output, &mut io::sink());
+                            break;
+                        }
+                    }
+                    Ok(Record::Frame(frame)) => {
+                        if tx.force_send(frame).is_err() {
+                            // Allow the helper to flush any in-flight frames during shutdown.
+                            let _ = io::copy(&mut output, &mut io::sink());
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        if error.kind() != io::ErrorKind::UnexpectedEof {
+                            eprintln!("Page stream closed ({error})");
+                        }
+                        break;
+                    }
+                }
+            }
+        });
+        Ok((Self { child, events }, rx))
+    }
+
+    pub fn send(&mut self, command: String) {
+        if let Err(error) = writeln!(self.child.stdin.as_mut().unwrap(), "{command}") {
+            eprintln!("Page input failed ({error})");
+        }
+    }
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        // EOF asks the helper to close the page and finish shutdown.
+        self.events.close();
+        drop(self.child.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            match self.child.try_wait() {
+                Ok(Some(status)) => {
+                    if !status.success() {
+                        eprintln!("Page helper exited with {status}");
+                    }
+                    return;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                Err(_) => break,
+            }
+        }
+        eprintln!("Page helper did not shut down cleanly");
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_bad_sizes_and_unknown_sources() {
+        for header in [
+            [0u32, 1, 1, 0],
+            [1, 2161, 1, 0],
+            [3841, 1, 2, 0],
+            [1, 1, 6, 0],
+        ] {
+            let mut frame = header.map(u32::to_le_bytes).concat();
+            frame.extend([0; 12]);
+            assert!(
+                matches!(Record::read(&mut frame.as_slice()), Err(e) if e.kind() == io::ErrorKind::InvalidData)
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_live_origins_with_the_correct_frame() {
+        let mut stream = Vec::new();
+        let frames = [
+            (4, Source::Servo, "https://example.org", 1),
+            (5, Source::CefPaint, "https://example.com", 2),
+        ];
+        for (kind, _, url, blue) in frames {
+            stream.extend([1u32, 1, kind, 1, 0, 0].map(u32::to_le_bytes).concat());
+            stream.extend((url.len() as u16).to_le_bytes());
+            stream.extend(url.as_bytes());
+            stream.extend([blue, 2, 3, 255]);
+        }
+        let mut stream = stream.as_slice();
+        for (_, source, url, blue) in frames {
+            let Record::Frame(frame) = Record::read(&mut stream).unwrap() else {
+                panic!("expected image")
+            };
+            assert_eq!(frame.source, source);
+            assert_eq!(frame.origin.as_deref(), Some(url));
+            assert_eq!(frame.image.as_bytes(0).unwrap(), &[blue, 2, 3, 255]);
+        }
+        assert!(stream.is_empty());
+    }
+
+    #[test]
+    fn navigation_is_framed_separately_from_pixels() {
+        let json = br#"{"event":"title","document":2,"title":"A\nB"}"#;
+        let mut bytes = [u32::MAX, json.len() as u32].map(u32::to_le_bytes).concat();
+        bytes.extend(json);
+        bytes.extend(
+            [1u32, 1, 2, 0, 0, 0, 0xff998877]
+                .map(u32::to_le_bytes)
+                .concat(),
+        );
+        let mut stream = bytes.as_slice();
+        let Record::Navigation(event) = Record::read(&mut stream).unwrap() else {
+            panic!("expected title")
+        };
+        assert_eq!(
+            event,
+            Event::Title {
+                document: 2,
+                title: "A\nB".into()
+            }
+        );
+        assert!(matches!(Record::read(&mut stream), Ok(Record::Frame(_))));
+        assert!(stream.is_empty());
+    }
+
+    #[test]
+    fn rejects_truncated_cef_pixels() {
+        let mut frame = [1u32, 1, 2, 0, 0, 0].map(u32::to_le_bytes).concat();
+        frame.extend([0; 3]);
+        assert!(
+            matches!(Record::read(&mut frame.as_slice()), Err(e) if e.kind() == io::ErrorKind::UnexpectedEof)
+        );
+    }
+
+    #[test]
+    fn decodes_consecutive_frames_without_swapping_channels() {
+        let sources = [
+            Source::WpeShm,
+            Source::WpeDmaBuf,
+            Source::CefPaint,
+            Source::Servo,
+        ];
+        let mut bytes = vec![];
+        for kind in 0..sources.len() as u32 {
+            bytes.extend(
+                [1u32, 1, kind, 45, 15, 0, 0xffbb7711]
+                    .map(u32::to_le_bytes)
+                    .concat(),
+            );
+        }
+        let mut stream = bytes.as_slice();
+        for source in sources {
+            let Record::Frame(frame) = Record::read(&mut stream).unwrap() else {
+                panic!("expected image")
+            };
+            assert_eq!(frame.source, source);
+            assert_eq!(frame.started_us, 15);
+            assert_eq!(frame.image.as_bytes(0).unwrap(), &[0x11, 0x77, 0xbb, 0xff]);
+            assert_eq!(frame.read_us, 45);
+        }
+        assert!(stream.is_empty());
+    }
+}

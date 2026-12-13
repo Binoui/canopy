@@ -1213,7 +1213,7 @@ impl Browser {
     }
 
     /// Opening a page and reading its saved text are separate choices in the palette.
-    pub(crate) fn search_pages_and_captures(&self, query: &str) -> Result<Vec<SearchHit>> {
+    pub fn search_pages_and_captures(&self, query: &str) -> Result<Vec<SearchHit>> {
         let query = query.trim();
         if query.is_empty() {
             return Ok(Vec::new());

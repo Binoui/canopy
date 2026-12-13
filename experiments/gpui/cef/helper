@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $# -le 1 ]] || exit 2
+case "${1:-}" in
+    ""|--check-textures) mode=--offline ;;
+    --sites=https://*|--canopy) mode=--sites ;;
+    *) exit 2 ;;
+esac
+display=()
+graphics=(--ozone-platform=headless --use-angle=vulkan --enable-features=Vulkan)
+# Only the explicit texture diagnostic needs a connection to a compositor.
+if [[ ${1:-} == --check-textures && -n ${WAYLAND_DISPLAY:-} ]]; then
+    socket=$WAYLAND_DISPLAY
+    [[ $socket == /* ]] || socket="$XDG_RUNTIME_DIR/$socket"
+    [[ -S $socket ]] || { echo "No Wayland socket at $socket" >&2; exit 1; }
+    display=(--ro-bind "$socket" /tmp/probe/wayland-probe --setenv WAYLAND_DISPLAY wayland-probe)
+    graphics=(--ozone-platform=wayland --disable-features=Vulkan)
+fi
+exec linux/sandbox "$mode" "${display[@]}" \
+    --ro-bind "$PROBE_DIR/../cef/runtime" /app \
+    /app/cef-page "$@" "${graphics[@]}" --disable-background-networking \
+    --disable-component-update --no-first-run --no-default-browser-check --mute-audio

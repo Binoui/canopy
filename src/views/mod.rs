@@ -68,8 +68,7 @@ pub use crate::browser::{
 };
 pub use crate::days::Transitions;
 pub use crate::suggest::SuggestionKey;
-pub(crate) use continuation::continuations;
-pub use continuation::Continuation;
+pub use continuation::{continuations, Continuation};
 pub use discovery::{
     BookmarkRow, BookmarkSection, BookmarksList, Omnibox, OmniboxGroup, OmniboxIcon, OmniboxPick,
     OmniboxQuery, OmniboxRow, OmniboxSection, ShelfCard, Start, SuggestionCard, SuggestionKeep,

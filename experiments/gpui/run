@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Build the independent GPUI shell and launch with an ephemeral page helper.
+set -euo pipefail
+caller="$PWD"
+cd "$(dirname "$0")"
+out="$PWD/target/probe"
+mkdir -p "$out"
+unset PROBE_WPE_LIB
+if [[ ${1:-} == --browser ]]; then
+    shift
+    cef/build
+    cargo build --locked --target-dir "$PWD/target" -j 6 --features browser --bin canopy-gpui >"$out/browser-build.log" 2>&1 || {
+        tail -65 "$out/browser-build.log" >&2
+        exit 1
+    }
+    browser="$PWD/target/debug/canopy-gpui"
+    cd "$caller"
+    exec "$browser" "$@"
+fi
+case "$*" in
+    ""|--arch|--cef|--servo|--smoke|"--servo --sites"|"--cef --sites"|"--servo --smoke"|"--arch --smoke"|"--cef --smoke"|"--cef --check-textures") ;;
+    *) echo "Usage: $0 --browser [--data-dir DIR] [URL] or $0 [--arch|--cef|--servo] [--smoke] or $0 (--servo|--cef) --sites or $0 --cef --check-textures" >&2; exit 2 ;;
+esac
+if [[ ${1:-} == --servo ]]; then
+    shift
+    helper=servo/helper
+    cargo build --locked --manifest-path servo/Cargo.toml --target-dir "$PWD/target/servo" -j 6
+elif [[ ${1:-} == --cef ]]; then
+    shift
+    helper=cef/helper
+    cef/build
+else
+    helper=linux/helper
+    if [[ ${1:-} == --arch ]]; then
+        shift
+        # Private unpack. WPE resolves its child executables relative to /usr/lib.
+        read -r url hash < <(pacman -Sddp --print-format '%l %h' extra/wpewebkit | tail -1)
+        [[ $url == https://* && $hash =~ ^[0-9a-f]{64}$ ]]
+        pkg="$out/$hash.pkg"
+        if ! echo "$hash  $pkg" | sha256sum --check --status 2>/dev/null; then
+            curl -fLsS "$url" -o "$pkg.part"
+            echo "$hash  $pkg.part" | sha256sum --check
+            mv "$pkg.part" "$pkg"
+        fi
+        prefix="$out/$hash/usr"
+        if [[ ! -e $prefix/lib/libWPEWebKit-2.0.so.1 ]]; then
+            mkdir -p "$out/$hash"
+            bsdtar -xf "$pkg" -C "$out/$hash"
+        fi
+        flags=(-I"$prefix/include/wpe-webkit-2.0" -I"$prefix/include/wpe-webkit-2.0/wpe-platform"
+               -L"$prefix/lib" -lWPEWebKit-2.0)
+        export PROBE_WPE_LIB="$prefix/lib"
+    else
+        pkg-config --atleast-version=2.54 wpe-webkit-2.0 || {
+            echo "Install WPE WebKit 2.54+ or run with --arch on Arch Linux." >&2; exit 1;
+        }
+        read -ra flags <<< "$(pkg-config --cflags --libs wpe-webkit-2.0)"
+    fi
+    read -ra libs <<< "$(pkg-config --cflags --libs libsoup-3.0 epoxy)"
+    cc -O2 -Wall -Werror linux/wpe.c -o "$out/wpe" "${flags[@]}" "${libs[@]}"
+fi
+export PROBE_DIR="$out"
+if [[ ${1:-} == --sites ]]; then
+    cargo build --locked --target-dir "$PWD/target" -j 6 --quiet --bin canopy-gpui-probe
+    exec target/debug/canopy-gpui-probe --sites -- "$helper"
+fi
+if [[ ! -s $out/sky.webm ]]; then
+    ffmpeg -loglevel error -f lavfi -i \
+      'gradients=s=640x256:r=30:d=6:c0=0x284572:c1=0x956192:c2=0xf99271:c3=0xffdb94:n=4:x0=110:y0=0:x1=486:y1=256:speed=0.00555:seed=3' \
+      -an -pix_fmt yuv420p -c:v libvpx -threads 3 -b:v 500k -y "$out/sky.webm"
+fi
+html=$(<fixture.html)
+printf '%s\n' "${html/VIDEO_DATA/$(base64 -w0 "$out/sky.webm")}" >"$out/fixture.html"
+if [[ ${1:-} == --check-textures ]]; then
+    exec timeout 15 "$helper" --check-textures >/dev/null
+fi
+cargo build --locked --target-dir "$PWD/target" -j 6 --quiet --bin canopy-gpui-probe
+if [[ ${1:-} == --smoke ]]; then
+    log=$(mktemp)
+    trap 'rm -f "$log"' EXIT
+    timeout 35 target/debug/canopy-gpui-probe --smoke -- "$helper" 2>&1 | tee "$log"
+    markers=('overlay opened' 'overlay closed' 'played=1' 'Sky colors changed' 'step 5')
+    if [[ $helper == servo/helper ]]; then
+        markers+=('Servo page WebGL renderer ' 'Servo shutdown complete')
+    elif [[ $helper == cef/helper ]]; then
+        markers+=('CEF shutdown complete')
+    fi
+    for marker in "${markers[@]}"; do
+        grep -qF "$marker" "$log" || { echo "Missing smoke result ($marker)" >&2; exit 1; }
+    done
+    # A reversed wheel used to pass when the return gesture scrolled down.
+    if ! sed '/^Smoke scrolling up$/q' "$log" | grep -F 'fixture click=1 scroll=1' >/dev/null; then
+        echo "The page did not scroll down before the return gesture" >&2
+        exit 1
+    fi
+    if grep -qE 'Page helper (did not|exited)|CEF renderer terminated|Servo page WebGL renderer unavailable' "$log"; then
+        exit 1
+    fi
+    echo "Smoke passed"
+else
+    exec target/debug/canopy-gpui-probe -- "$helper"
+fi

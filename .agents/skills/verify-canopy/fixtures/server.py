@@ -80,6 +80,13 @@ class Handler(BaseHTTPRequestHandler):
             for n in range(1, 9)
         )
         tools = ''
+        if self.path == '/p/Escape_probe':
+            tools = """<script>
+            let escapes = 0;
+            addEventListener('keydown', event => {
+              if (event.key === 'Escape') document.title = 'Escape received ' + ++escapes;
+            });
+            </script>"""
         if self.path == '/p/Strip_proof':
             tools = (
                 '''<p><button onclick="history.pushState({}, '', '#step'); this.textContent='History step added'">Add a history step</button></p>'''
