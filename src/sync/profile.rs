@@ -8,6 +8,7 @@ pub struct ProfileAccount {
     pub email: String,
     pub copied: bool,
     pub(super) id: AccountId,
+    pub(super) device: super::DeviceId,
 }
 
 impl ProfileAccount {
@@ -32,6 +33,7 @@ impl ProfileAccount {
             .parse()?;
         Ok(Some(Self {
             id,
+            device: binding.device_id,
             server,
             email,
             copied: binding.installation.as_deref() != installation.map(Installation::as_str),
@@ -81,7 +83,8 @@ impl Sync {
 
     pub fn settle_tabs(&self, browser: &mut Browser) -> Result<Option<(usize, usize)>> {
         let mut state = self.state.borrow_mut();
-        if state.own.is_none()
+        if !state.pull_complete
+            || state.own.is_none()
             || state.reenrolling
             || state.awaiting_own_check
             || state.digest_mismatch

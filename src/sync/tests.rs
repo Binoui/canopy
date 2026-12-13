@@ -42,7 +42,12 @@ struct TestServer {
 
 impl TestServer {
     fn start(signup: SignupMode) -> Self {
-        Self::start_in(tempfile::tempdir().expect("server tempdir"), signup, None)
+        Self::start_in(
+            tempfile::tempdir().expect("server tempdir"),
+            signup,
+            None,
+            |_| {},
+        )
     }
 
     /// Stops the server and starts it again on the same address with the same data.
@@ -50,7 +55,7 @@ impl TestServer {
         let addr = self.addr();
         self.stop();
         let dir = std::mem::replace(&mut self._dir, tempfile::tempdir().unwrap());
-        Self::start_in(dir, signup, Some(addr))
+        Self::start_in(dir, signup, Some(addr), |_| {})
     }
 
     fn addr(&self) -> std::net::SocketAddr {
@@ -76,6 +81,7 @@ impl TestServer {
         dir: tempfile::TempDir,
         signup: SignupMode,
         addr: Option<std::net::SocketAddr>,
+        configure: impl FnOnce(&mut AppState),
     ) -> Self {
         let file = ConfigFile {
             signup,
@@ -92,7 +98,8 @@ impl TestServer {
         let store = Store::open(&dir.path().join("sync.sqlite3")).expect("open server store");
         let secret =
             ServerSecret::load_or_create(&dir.path().join("server.secret")).expect("server secret");
-        let state = AppState::new(config, store.clone(), secret).expect("app state");
+        let mut state = AppState::new(config, store.clone(), secret).expect("app state");
+        configure(&mut state);
 
         let (addr_tx, addr_rx) = std::sync::mpsc::channel();
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -3466,6 +3473,11 @@ fn copied_profile_refuses_wrong_account_before_publishing_or_saving() {
             .is_none());
         assert_eq!(server.stream_head(source), head);
     }
+    let srv = rusqlite::Connection::open(server._dir.path().join("sync.sqlite3")).unwrap();
+    let sessions: i64 = srv
+        .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sessions, 1);
     drop(copied);
     db.execute("UPDATE sync_state SET bound_to=?1", [&bound])
         .unwrap();
@@ -3479,7 +3491,14 @@ fn copied_profile_refuses_wrong_account_before_publishing_or_saving() {
 
 #[test]
 fn copied_profile_moves_only_reviewed_trees_after_catching_up() {
-    let server = TestServer::start(SignupMode::Open);
+    let server = TestServer::start_in(
+        tempfile::tempdir().unwrap(),
+        SignupMode::Open,
+        None,
+        |state| {
+            state.streams_page_item_limit = 1;
+        },
+    );
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("original");
     let mut original = Profile::open(dir.clone(), "Original");
@@ -3525,6 +3544,18 @@ fn copied_profile_moves_only_reviewed_trees_after_catching_up() {
     assert_ne!(writer, source.to_string());
     let before = gpui.forest();
     gpui.sync.review_tabs(&mut gpui.browser, true).unwrap();
+    let initial_head = server.stream_head(source);
+    for edit in 1..=64 {
+        original
+            .browser
+            .set_tree_note(TreeId(pages[3]), &format!("remote edit {edit}"))
+            .unwrap();
+        original.sync.poke();
+        original.sync.request(Request::SyncNow);
+        wait_until(&mut [&mut original], Duration::from_secs(5), |_| {
+            server.stream_head(source) >= initial_head + edit
+        });
+    }
     original
         .browser
         .place_tree(TreeId(pages[2]), Move::History)
@@ -3539,6 +3570,7 @@ fn copied_profile_moves_only_reviewed_trees_after_catching_up() {
             == 0
     });
     let head = server.stream_head(source);
+    assert!(head > initial_head + 64);
     gpui.sync.request(Request::SignIn {
         server: server.url.clone(),
         email: email.into(),
@@ -3562,6 +3594,10 @@ fn copied_profile_moves_only_reviewed_trees_after_catching_up() {
             .map(|t| (t.id, t.place.pinned(), t.last_visit))
             .collect::<Vec<_>>()
     };
+    assert_eq!(
+        after.tree(TreeId(pages[3])).unwrap().note.as_deref(),
+        Some("remote edit 64")
+    );
     assert_eq!(after.tabs().len(), 4);
     assert_eq!(tabs(&before), tabs(&after));
     assert_eq!(before.current(), after.current());
@@ -3590,4 +3626,41 @@ fn copied_profile_moves_only_reviewed_trees_after_catching_up() {
         .unwrap()
         .is_none());
     assert_eq!(tabs(&before), tabs(&restarted.forest()));
+}
+
+#[test]
+fn different_keyring_account_keeps_the_profile_and_its_device() {
+    use super::SecretStore;
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("first");
+    let other = root.path().join("second");
+    let mut first = Profile::open(dir.clone(), "Original");
+    let mut second = Profile::open(other.clone(), "Other");
+    first.commit_root("https://example.org/a", "First");
+    let email = "first@example.org";
+    review_sign_up(&mut first, &server, email);
+    review_sign_up(&mut second, &server, "other@example.org");
+    let id = first.browser.ledger_device_id().unwrap();
+    drop(first);
+    drop(second);
+    let wrong = FileSecret::for_data_dir(&other).load().unwrap().unwrap();
+    FileSecret::for_data_dir(&dir).save(&wrong).unwrap();
+    let mut first = open_bound_profile(&dir);
+    pump_for(&mut first, Duration::from_millis(450));
+    assert!(
+        matches!(first.sync.status().state,State::Failed{message} if message.contains("another account"))
+    );
+    assert_eq!(first.browser.ledger_device_id().unwrap(), id);
+    assert_eq!(first.forest().tabs().len(), 1);
+    first.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: email.into(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    wait_until(&mut [&mut first], Duration::from_secs(15), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    assert_eq!(first.browser.ledger_device_id().unwrap(), id);
+    assert_eq!(first.forest().tabs().len(), 1);
 }

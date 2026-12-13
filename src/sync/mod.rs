@@ -273,6 +273,7 @@ struct PumpState {
     awaiting_own_check: bool,
     reenrolling: bool,
     checked_handoff: bool,
+    pull_complete: bool,
     /// The vault's device this unenrolled database re-enrolls away from, with its stream's
     /// head; binding takes it over.
     succeeds: Option<(DeviceId, u64)>,
@@ -316,6 +317,7 @@ impl Default for PumpState {
             awaiting_own_check: false,
             reenrolling: false,
             checked_handoff: false,
+            pull_complete: false,
             succeeds: None,
             reported_keyring_unavailable: false,
             needs_initial_snapshot: false,
@@ -489,6 +491,7 @@ impl Sync {
                             st.awaiting_own_check = resumed;
                             st.reenrolling = false;
                             st.checked_handoff = false;
+                            st.pull_complete = false;
                             st.reported_keyring_unavailable = false;
                             st.in_flight = None;
                             st.in_flight_covers.clear();
@@ -591,7 +594,9 @@ impl Sync {
                 worker::Event::OwnStream {
                     own,
                     digest_mismatch,
+                    complete,
                 } => {
+                    st.pull_complete = complete;
                     st.own = Some(own);
                     st.digest_mismatch |= digest_mismatch;
                     st.awaiting_own_check = false;

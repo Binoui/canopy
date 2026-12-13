@@ -117,6 +117,7 @@ pub(super) enum Event {
     /// The server confirmed this id signed out.
     Forgotten(DeviceId),
     OwnStream {
+        complete: bool,
         own: OwnStream,
         digest_mismatch: bool,
     },
@@ -550,11 +551,13 @@ impl Pusher {
                         p.server != blob.server || p.id != blob.account_id || p.email != blob.email
                     }) =>
                 {
-                    self.emit(Event::VaultLoaded {
-                        vault: VaultBinding::Empty,
-                        bound_to: None,
+                    self.unlock_target = self.profile.as_ref().map(|p| UnlockTarget {
+                        server: p.server.clone(),
+                        email: p.email.clone(),
+                        all_rows: false,
+                        resume: Some(p.device),
                     });
-                    self.emit_failed("The saved credentials belong to another account.");
+                    self.emit_failed("The saved credentials belong to another account. Sign in to this profile again.");
                 }
                 Ok(blob) => match Client::new(blob.server.clone()) {
                     Ok(client) => {
@@ -1260,6 +1263,9 @@ impl Pusher {
             }
         };
         if self.profile.as_ref().is_some_and(|p| p.id != account_id) {
+            if resume != Some(device_id) {
+                let _ = client.sign_out(&session.token);
+            }
             self.emit_failed("The account on this server has changed. Use a new profile.");
             return;
         }
@@ -2396,6 +2402,7 @@ enum PullError {
 }
 
 struct PullResult {
+    complete: bool,
     items: Vec<Incoming>,
     devices: Vec<Device>,
     retired_streams: HashMap<DeviceId, u64>,
@@ -2492,6 +2499,7 @@ fn run_puller(
                     let _ = to_store.send(Event::Received(batch.items));
                 }
                 let _ = to_store.send(Event::OwnStream {
+                    complete: batch.complete,
                     own: batch.own,
                     digest_mismatch: batch.digest_mismatch,
                 });
@@ -2586,6 +2594,7 @@ fn fetch_all_streams(
     let mut own_digests = Vec::new();
     let mut wait = initial_wait_secs;
 
+    let mut complete = false;
     for page_idx in 0..64 {
         let mut since_vec: Vec<(DeviceId, u64)> = since_map.iter().map(|(&d, &s)| (d, s)).collect();
         since_vec.sort_by_key(|(d, _)| *d);
@@ -2658,6 +2667,7 @@ fn fetch_all_streams(
             None => None,
         };
         if !page.more {
+            complete = true;
             break;
         }
         wait = 0;
@@ -2676,6 +2686,7 @@ fn fetch_all_streams(
     }
 
     Ok(PullResult {
+        complete,
         items: all_items,
         devices: all_devices,
         retired_streams,
