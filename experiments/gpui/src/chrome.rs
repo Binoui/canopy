@@ -6,6 +6,7 @@ use canopy::{
 };
 use gpui::{Div, FontWeight, Stateful, svg};
 
+pub(crate) mod account;
 mod start;
 
 pub const BG: u32 = 0x0f0f0f;
@@ -176,6 +177,7 @@ impl Shell {
         let title = match &self.mode {
             Mode::Find(p) => Some(p.scope.title()),
             Mode::Reader(_) => Some("Saved text"),
+            Mode::Sync(_) => Some("Sync"),
             Mode::Edit { draft, .. } => Some(draft.title()),
             _ => None,
         };
@@ -201,8 +203,10 @@ impl Shell {
                             )
                         }),
                 )
+                .child(div().flex_1())
+                .when(title != "Sync", |bar| bar.child(self.sync_button(cx)))
                 .when(side == 0. && title != "History", |s| {
-                    s.child(div().flex_1()).child(
+                    s.child(
                         button("history", cx, |s, cx| s.open(Scope::History, false, cx))
                             .h(px(28.))
                             .px(px(10.))
@@ -300,7 +304,23 @@ impl Shell {
                         .child(icon("bookmark", 16., if saved { INK } else { MUTED })),
                 );
         }
-        bar
+        bar.child(self.sync_button(cx))
+    }
+
+    fn sync_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        use canopy::sync::State;
+        let color = match self.sync_status.state {
+            State::Off => MUTED,
+            State::Working => 0x7dbcf7,
+            State::UpToDate { .. } => GREEN,
+            _ => 0xf2b56c,
+        };
+        button("sync", cx, Self::open_sync)
+            .h(px(28.))
+            .flex_shrink_0()
+            .px(px(8.))
+            .child(div().size(px(7.)).rounded_full().bg(rgb(color)))
+            .child("Sync")
     }
 
     fn collapse(cx: &mut Context<Self>) -> Stateful<Div> {

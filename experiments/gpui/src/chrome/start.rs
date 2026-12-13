@@ -7,6 +7,9 @@ use canopy::{
 
 impl Shell {
     pub(crate) fn overlay(&self, cx: &mut Context<Self>) -> Div {
+        if let Mode::Sync(form) = &self.mode {
+            return self.account_panel(form, cx);
+        }
         let container = stack().items_center().size_full().px(px(32.)).pt(px(44.));
         if let Mode::Edit {
             draft,

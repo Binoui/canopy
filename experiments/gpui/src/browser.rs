@@ -2,6 +2,7 @@ mod address;
 mod chrome;
 mod column;
 mod palette;
+mod replication;
 mod tree;
 
 use canopy::{
@@ -35,6 +36,10 @@ const BAR: f32 = 42.;
 
 fn main() -> Result<()> {
     let mut profile = None;
+    #[cfg(debug_assertions)]
+    let mut store = replication::Store::Keyring;
+    #[cfg(not(debug_assertions))]
+    let store = replication::Store::Keyring;
     let mut request = Request::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -42,6 +47,10 @@ fn main() -> Result<()> {
             "--help" | "-h" => {
                 println!("Usage: canopy-gpui [--data-dir DIR] [URL...]");
                 return Ok(());
+            }
+            #[cfg(debug_assertions)]
+            "--secret-store" if args.next().as_deref() == Some("file") => {
+                store = replication::Store::File;
             }
             "--data-dir" if profile.is_none() => {
                 profile = Some(PathBuf::from(
@@ -83,6 +92,7 @@ fn main() -> Result<()> {
     lock.try_lock()
         .context("Canopy GPUI already has this profile open")?;
     let tree = Tree::open(&dir.join("gpui.sqlite3"))?;
+    let (replication, wakes) = replication::Session::start(&dir, &tree.browser, store)?;
     let forest = tree.forest()?;
     let bookmarks = tree.browser.bookmarks()?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -137,6 +147,26 @@ fn main() -> Result<()> {
                             }
                         })
                         .detach();
+                        cx.observe_window_activation(window, |app, window, _| {
+                            app.replication.foreground(window.is_window_active());
+                        })
+                        .detach();
+                        cx.spawn_in(window, async move |this, cx| {
+                            while wakes.recv().await.is_ok() {
+                                if this
+                                    .update_in(cx, |app, _, cx| {
+                                        if let Err(error) = app.pump_sync(cx) {
+                                            app.sync_message = Some(error.to_string());
+                                        }
+                                        cx.notify();
+                                    })
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        })
+                        .detach();
                         let events = page.events.clone();
                         cx.spawn_in(window, async move |this, cx| {
                             while let Ok(event) = events.recv().await {
@@ -181,6 +211,9 @@ fn main() -> Result<()> {
                         focus.focus(window, cx);
                         let mut app = Shell {
                             focus,
+                            replication,
+                            sync_status: canopy::sync::Status::default(),
+                            sync_message: None,
                             tree,
                             page,
                             tabs: chrome::Tab::all(&forest),
@@ -204,6 +237,7 @@ fn main() -> Result<()> {
                             pointer: None,
                             pressed: false,
                         };
+                        app.replication.foreground(true);
                         app.rebuild();
                         if request.urls.is_empty() {
                             app.navigate(Act::Resume, cx);
@@ -245,6 +279,7 @@ enum Mode {
     Row(VisitId),
     Find(Box<Palette>),
     Reader(Box<Capture>),
+    Sync(Box<chrome::account::Form>),
     Edit {
         source: Scope,
         draft: Draft,
@@ -255,7 +290,10 @@ enum Mode {
 
 impl Mode {
     fn overlay(&self) -> bool {
-        matches!(self, Self::Find(_) | Self::Reader(_) | Self::Edit { .. })
+        matches!(
+            self,
+            Self::Find(_) | Self::Reader(_) | Self::Edit { .. } | Self::Sync(_)
+        )
     }
 }
 
@@ -272,6 +310,9 @@ struct Failure {
 struct Shell {
     focus: FocusHandle,
     tree: Tree,
+    replication: replication::Session,
+    sync_status: canopy::sync::Status,
+    sync_message: Option<String>,
     forest: ForestProjection,
     tabs: Vec<chrome::Tab>,
     bookmarks: Vec<Bookmark>,
@@ -335,6 +376,11 @@ impl Shell {
     }
 
     fn refresh(&mut self) -> Result<()> {
+        self.replication.engine.poke();
+        self.refresh_from_store()
+    }
+
+    fn refresh_from_store(&mut self) -> Result<()> {
         let was = self.active().map(|t| t.id);
         self.forest = self.tree.forest()?;
         self.tabs = chrome::Tab::all(&self.forest);
@@ -594,8 +640,17 @@ impl Shell {
         let shift = k.modifiers.shift;
         let alt = k.modifiers.alt;
         cx.notify();
+        if ctrl && !alt && key == "q" {
+            return window.remove_window();
+        }
+        if matches!(self.mode, Mode::Sync(_)) {
+            if key == "escape" || (ctrl && key == "w") {
+                return self.dismiss(cx);
+            }
+            return self.account_key(event, cx);
+        }
         match (ctrl, alt, key) {
-            (true, false, "q") => return window.remove_window(),
+            (true, false, "s") if shift => return self.open_sync(cx),
             (true, false, "l") => return self.search(true, cx),
             (true, false, "k") if !shift => return self.search(false, cx),
             (true, false, "t") if shift => return self.change(Change::Undo, cx),

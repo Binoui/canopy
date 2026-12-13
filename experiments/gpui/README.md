@@ -25,12 +25,17 @@ Launching again brings the existing window forward. Each supplied URL opens in a
 | **Ctrl+Shift+E** | Focus the active tree’s pages. Use Up, Down and Enter to open one. |
 | **Ctrl+D**, **Ctrl+Shift+K** | Toggle a bookmark or pin the page in its tree. |
 | **Ctrl+W**, **Ctrl+Shift+W** | Dismiss the overlay or close a branch. Add Shift to put the tree in History while reading. |
+| **Ctrl+Shift+S** or **Sync** | Sign in, check sync status, sync now or manage devices. |
 | **Ctrl+H**, **Ctrl+Shift+T** | Find closed trees or undo the most recent close. |
 | **Alt+Left**, **Alt+Right**, **Ctrl+R**, **Ctrl+Q** | Go to the parent, open the most recent child, reload or quit. |
 
-The start page has Continue cards, tree notes, bookmarks and suggestions. Search can open existing saved text offline. **Open source** returns to the original visit. **Esc** dismisses the active screen or stops a pending load. While reading, **Esc** goes to the website. This experiment covers the left sidebar and the start and search screens. It omits the spatial map, settings, split panes and sync.
+The start page has Continue cards, tree notes, bookmarks and suggestions. Search can open existing saved text offline. **Open source** returns to the original visit. **Esc** dismisses the active screen or stops a pending load. While reading, **Esc** goes to the website. This experiment covers the left sidebar and the start and search screens. It omits the spatial map, general settings and split panes.
 
-**Use a test profile and stay signed out.** Page titles, full URLs, search terms, notes and bookmarks persist in `$XDG_DATA_HOME/canopy-gpui/gpui.sqlite3` (normally `~/.local/share/canopy-gpui/gpui.sqlite3`). Choose another directory with `--data-dir DIR`. Only one window can use a profile at a time. Chromium's cookies, site storage and cache disappear on exit. The helper can reach the host network.
+**Sync** uses the same encrypted account as Android. On a new profile, enter your server URL, email and password. On a copied profile, check the account shown and enter its password. Choose whether to move the open trees here. The original browser stays signed in. It shows transferred trees under Elsewhere after sync. Canopy skips trees that another device has closed or moved. Use **Continue here** on a remote tree to move it individually.
+
+Canopy uses the system keyring for this profile’s sync credentials and login vault. Syncing the vault does not sign you in to websites. Chromium does not yet fill passwords from the vault.
+
+Page titles, full URLs, search terms, notes and bookmarks persist in `$XDG_DATA_HOME/canopy-gpui/gpui.sqlite3` (normally `~/.local/share/canopy-gpui/gpui.sqlite3`). Choose another directory with `--data-dir DIR`. Only one window can use a profile at a time. Chromium's cookies, site storage and cache disappear on exit. The helper can reach the host network.
 
 This version has one live page. Returning to a branch loads its saved address again. Form contents and scroll positions are lost. A click that adds a new page through JavaScript can create a branch. Jumping to a section stays on the current visit. Audio is muted. Popups and permission requests are blocked. Text input is basic.
 
