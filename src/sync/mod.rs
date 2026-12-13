@@ -5,6 +5,8 @@ use url::Url;
 
 pub(crate) mod client;
 pub(crate) mod keys;
+mod profile;
+pub use profile::ProfileAccount;
 #[cfg(test)]
 mod tests;
 pub(crate) mod vault;
@@ -343,8 +345,12 @@ impl Sync {
     }
 
     pub(crate) fn start_with_timings(start: Start, timings: worker::Timings) -> Self {
+        Self::spawn(start, timings, None)
+    }
+
+    fn spawn(start: Start, timings: worker::Timings, account: Option<ProfileAccount>) -> Self {
         let (to_worker, from_worker, handles) =
-            worker::spawn(start.device, start.secrets, start.wake, timings);
+            worker::spawn(start.device, start.secrets, start.wake, timings, account);
         Self {
             to_worker,
             from_worker,

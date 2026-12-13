@@ -274,6 +274,7 @@ struct SuspendedSession {
 }
 
 struct Pusher {
+    profile: Option<super::ProfileAccount>,
     device: DeviceLabel,
     secrets: Box<dyn SecretStore>,
     timings: Timings,
@@ -329,6 +330,7 @@ pub(super) fn spawn(
     secrets: Box<dyn SecretStore>,
     wake: Waker,
     timings: Timings,
+    profile: Option<super::ProfileAccount>,
 ) -> (mpsc::Sender<Command>, mpsc::Receiver<Event>, Handles) {
     let (to_pusher, from_owner) = mpsc::channel();
     let (to_store, from_worker) = mpsc::channel();
@@ -356,6 +358,7 @@ pub(super) fn spawn(
         .name("canopy-sync-pusher".into())
         .spawn(move || {
             let mut worker = Pusher {
+                profile,
                 device,
                 secrets,
                 timings,
@@ -535,7 +538,24 @@ impl Pusher {
         let loaded = self.secrets.load();
         self.vault_works = loaded.is_ok();
         match loaded {
+            Ok(Some(_)) if self.profile.as_ref().is_some_and(|p| p.copied) => {
+                self.emit(Event::VaultLoaded {
+                    vault: VaultBinding::Empty,
+                    bound_to: None,
+                });
+            }
             Ok(Some(raw)) => match VaultBlob::decode(&raw) {
+                Ok(blob)
+                    if self.profile.as_ref().is_some_and(|p| {
+                        p.server != blob.server || p.id != blob.account_id || p.email != blob.email
+                    }) =>
+                {
+                    self.emit(Event::VaultLoaded {
+                        vault: VaultBinding::Empty,
+                        bound_to: None,
+                    });
+                    self.emit_failed("The saved credentials belong to another account.");
+                }
                 Ok(blob) => match Client::new(blob.server.clone()) {
                     Ok(client) => {
                         let device_id = blob.device_id;
@@ -1152,6 +1172,14 @@ impl Pusher {
                 return;
             }
         };
+        if self
+            .profile
+            .as_ref()
+            .is_some_and(|p| &p.server != client.server() || p.email != email)
+        {
+            self.emit_failed("Sign in to the account that owns this profile.");
+            return;
+        }
         let kdf_wire = match client.prelogin(&email) {
             Ok(k) => k,
             Err(err) => {
@@ -1231,6 +1259,10 @@ impl Pusher {
                 return;
             }
         };
+        if self.profile.as_ref().is_some_and(|p| p.id != account_id) {
+            self.emit_failed("The account on this server has changed. Use a new profile.");
+            return;
+        }
         let wrapped_bytes = match BASE64URL_NOPAD.decode(session.wrapped_key.as_bytes()) {
             Ok(b) => WrappedKey(b),
             Err(err) => {
@@ -1838,6 +1870,7 @@ impl Pusher {
     }
 
     fn finish_sign_out(&mut self) {
+        self.profile = None;
         self.clear_puller_session();
         self.session = None;
         self.signing_out = None;
@@ -1856,6 +1889,7 @@ impl Pusher {
     }
 
     fn finish_sign_out_locally(&mut self, device: DeviceId) {
+        self.profile = None;
         self.clear_puller_session();
         self.session = None;
         self.signing_out = None;
@@ -2290,6 +2324,7 @@ impl Pusher {
         self.sticky = None;
         let _ = self.secrets.clear();
         self.emit(Event::LoginsKey(None));
+        self.profile = None;
         self.emit(Event::Disconnected(Disconnect::Removed));
         self.emit_status(State::Removed, None);
     }

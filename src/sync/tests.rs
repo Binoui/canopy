@@ -3381,3 +3381,98 @@ mod login_sync_tests {
         assert!(matches!(b.sync.status().state, State::UpToDate { .. }));
     }
 }
+
+fn open_bound_profile(dir: &std::path::Path) -> Profile {
+    let browser = Browser::open(&dir.join("forest.sqlite3")).unwrap();
+    let woken = Arc::new(AtomicBool::new(false));
+    let wake = woken.clone();
+    let sync = Sync::start_for_profile(
+        Start {
+            device: DeviceLabel {
+                name: "GPUI".into(),
+                kind: DeviceKind::Desktop,
+            },
+            secrets: Box::new(FileSecret::for_data_dir(dir)),
+            wake: Arc::new(move || wake.store(true, Ordering::SeqCst)),
+            installation: here(dir),
+        },
+        &browser,
+    )
+    .unwrap();
+    Profile {
+        browser,
+        sync,
+        woken,
+        nav: Navigation::default(),
+        notices: Vec::new(),
+    }
+}
+
+#[test]
+fn copied_profile_refuses_wrong_account_before_publishing_or_saving() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("original");
+    let mut original = Profile::open(dir.clone(), "Original");
+    original.commit_root("https://private.example/", "Private");
+    let email = "owner@example.org";
+    review_sign_up(&mut original, &server, email);
+    let source = original.browser.ledger_device_id().unwrap();
+    let head = server.stream_head(source);
+    let copy = root.path().join("copied");
+    std::fs::create_dir(&copy).unwrap();
+    let path = copy.join("forest.sqlite3");
+    rusqlite::Connection::open(dir.join("forest.sqlite3"))
+        .unwrap()
+        .execute("VACUUM INTO ?1", [path.to_str().unwrap()])
+        .unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let bound: String = db
+        .query_row("SELECT bound_to FROM sync_state", [], |r| r.get(0))
+        .unwrap();
+    let fake = format!(
+        "{}|{}|{email}",
+        server.url.as_str().trim_end_matches('/'),
+        super::keys::AccountId::generate().unwrap()
+    );
+    db.execute("UPDATE sync_state SET bound_to=?1", [&fake])
+        .unwrap();
+    let mut copied = open_bound_profile(&copy);
+    wait_until(&mut [&mut copied], Duration::from_secs(5), |ps| {
+        matches!(
+            ps[0].sync.status().state,
+            State::NeedsPassword {
+                reason: PasswordReason::CopiedProfile
+            }
+        )
+    });
+    for (login, why) in [
+        ("other@example.org", "owns this profile"),
+        (email, "has changed"),
+    ] {
+        copied.sync.request(Request::SignIn {
+            server: server.url.clone(),
+            email: login.to_owned(),
+            password: Secret::new("review-passphrase-2026".to_owned()),
+        });
+        wait_until(
+            &mut [&mut copied],
+            Duration::from_secs(10),
+            |ps| matches!(ps[0].sync.status().state,State::Failed{message} if message.contains(why)),
+        );
+        assert_eq!(copied.browser.ledger_device_id().unwrap(), source);
+        assert!(super::SecretStore::load(&FileSecret::for_data_dir(&copy))
+            .unwrap()
+            .is_none());
+        assert_eq!(server.stream_head(source), head);
+    }
+    drop(copied);
+    db.execute("UPDATE sync_state SET bound_to=?1", [&bound])
+        .unwrap();
+    assert!(
+        super::ProfileAccount::read(&Browser::open(&path).unwrap(), here(&copy).as_ref())
+            .unwrap()
+            .unwrap()
+            .copied
+    );
+}
