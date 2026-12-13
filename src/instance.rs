@@ -7,7 +7,7 @@ use std::{
     fs::{File, OpenOptions, TryLockError},
     io::{self, Read, Write},
     os::{
-        fd::{AsRawFd, RawFd},
+        fd::{AsFd, AsRawFd, BorrowedFd, RawFd},
         unix::{
             fs::{OpenOptionsExt, PermissionsExt},
             net::{UnixListener, UnixStream},
@@ -256,6 +256,12 @@ impl Primary {
                 Err(error) => stream.write_all(format!("{error:#}").as_bytes())?,
             }
         }
+    }
+}
+
+impl AsFd for Primary {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.listener.as_fd()
     }
 }
 

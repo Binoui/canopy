@@ -19,7 +19,7 @@ if [[ ${1:-} == --browser ]]; then
 fi
 case "$*" in
     ""|--arch|--cef|--servo|--smoke|"--servo --sites"|"--cef --sites"|"--servo --smoke"|"--arch --smoke"|"--cef --smoke"|"--cef --check-textures") ;;
-    *) echo "Usage: $0 --browser [--data-dir DIR] [URL] or $0 [--arch|--cef|--servo] [--smoke] or $0 (--servo|--cef) --sites or $0 --cef --check-textures" >&2; exit 2 ;;
+    *) echo "Usage: $0 --browser [--data-dir DIR] [URL...] or $0 [--arch|--cef|--servo] [--smoke] or $0 (--servo|--cef) --sites or $0 --cef --check-textures" >&2; exit 2 ;;
 esac
 if [[ ${1:-} == --servo ]]; then
     shift

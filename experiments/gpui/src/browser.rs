@@ -6,8 +6,9 @@ mod tree;
 
 use canopy::{
     address::{Destination, destination},
-    browser::{Bookmark, Capture, Landing, NavigationTarget, TreeId, Visit, VisitId},
+    browser::{Bookmark, Capture, Landing, TreeId, Visit, VisitId},
     forest::{ForestProjection, TreeSummary, waiting::Waiting},
+    instance::{self, Launch, Request},
     palette::{PaletteItem, PaletteScope},
 };
 use column::Column;
@@ -21,7 +22,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, QuitMode, ScrollEvent, Window,
     WindowBounds, WindowOptions, div, img, prelude::*, px, rgb,
 };
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 #[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -34,12 +35,12 @@ const BAR: f32 = 42.;
 
 fn main() -> Result<()> {
     let mut profile = None;
-    let mut first = None;
+    let mut request = Request::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => {
-                println!("Usage: canopy-gpui [--data-dir DIR] [URL]");
+                println!("Usage: canopy-gpui [--data-dir DIR] [URL...]");
                 return Ok(());
             }
             "--data-dir" if profile.is_none() => {
@@ -47,7 +48,13 @@ fn main() -> Result<()> {
                     args.next().context("Missing data directory")?,
                 ));
             }
-            _ if !arg.starts_with('-') && first.is_none() => first = Some(arg),
+            "session" if request.urls.is_empty() => {
+                bail!("The session CLI requires the GTK browser.")
+            }
+            _ if !arg.starts_with('-') => {
+                let (Destination::Search(url) | Destination::Address(url)) = destination(&arg)?;
+                request.urls.push(url);
+            }
             _ => bail!("Unexpected argument {arg}"),
         }
     }
@@ -62,11 +69,22 @@ fn main() -> Result<()> {
             .context("Set HOME or provide --data-dir")?
             .join("canopy-gpui"),
     };
-    let _lock = lock_profile(&dir)?;
+    prepare_profile(&dir)?;
+    let instance = match instance::launch(&dir, &request)? {
+        Launch::Forwarded => return Ok(()),
+        Launch::Primary(owner) => async_io::Async::new_nonblocking(owner)?,
+    };
+    // Older builds only take gpui.lock. Never open their database concurrently.
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("gpui.lock"))?;
+    lock.try_lock()
+        .context("Canopy GPUI already has this profile open")?;
     let tree = Tree::open(&dir.join("gpui.sqlite3"))?;
     let forest = tree.forest()?;
     let bookmarks = tree.browser.bookmarks()?;
-    let first = first.map(|text| destination(&text)).transpose()?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut command = Command::new(root.join("cef/helper"));
     command
@@ -96,6 +114,29 @@ fn main() -> Result<()> {
                 move |window, cx| {
                     window.set_window_title("Canopy");
                     cx.new(move |cx: &mut Context<Shell>| {
+                        cx.spawn_in(window, async move |this, cx| {
+                            while let Ok(()) = instance.readable().await {
+                                let result = this.update_in(cx, |app, window, cx| {
+                                    instance.get_ref().answer(
+                                        |request| {
+                                            window.activate_window();
+                                            app.open_urls(&request.urls, cx)
+                                        },
+                                        |_, reply| {
+                                            reply.send(Err(anyhow::anyhow!(
+                                                "The session CLI requires the GTK browser."
+                                            )))
+                                        },
+                                    )
+                                });
+                                match result {
+                                    Err(_) => break,
+                                    Ok(Err(error)) => eprintln!("Canopy: {error:#}"),
+                                    Ok(Ok(())) => {}
+                                }
+                            }
+                        })
+                        .detach();
                         let events = page.events.clone();
                         cx.spawn_in(window, async move |this, cx| {
                             while let Ok(event) = events.recv().await {
@@ -164,15 +205,11 @@ fn main() -> Result<()> {
                             pressed: false,
                         };
                         app.rebuild();
-                        app.navigate(
-                            match first {
-                                Some(Destination::Search(url) | Destination::Address(url)) => {
-                                    Act::Go(url, NavigationTarget::Root)
-                                }
-                                None => Act::Resume,
-                            },
-                            cx,
-                        );
+                        if request.urls.is_empty() {
+                            app.navigate(Act::Resume, cx);
+                        } else if let Err(error) = app.open_urls(&request.urls, cx) {
+                            app.failure(error.to_string());
+                        }
                         if app.loading.is_none() && app.error.is_none() {
                             app.open(Scope::Search(PaletteScope::NewTree), false, cx);
                         }
@@ -190,7 +227,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn lock_profile(dir: &Path) -> Result<File> {
+fn prepare_profile(dir: &Path) -> Result<()> {
     ensure!(
         !dir.as_os_str().is_empty(),
         "Use a nonempty profile directory"
@@ -199,14 +236,7 @@ fn lock_profile(dir: &Path) -> Result<File> {
     #[cfg(unix)]
     profile.mode(0o700);
     profile.recursive(true).create(dir)?;
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join("gpui.lock"))?;
-    file.try_lock()
-        .context("Canopy GPUI already has this profile open")?;
-    Ok(file)
+    Ok(())
 }
 
 enum Mode {
@@ -266,6 +296,14 @@ struct Shell {
 }
 
 impl Shell {
+    fn open_urls(&mut self, urls: &[Url], cx: &mut Context<Self>) -> Result<()> {
+        if let Some(&last) = self.tree.browser.add_roots(urls)?.last() {
+            self.refresh()?;
+            self.navigate(Act::Select(last), cx);
+        }
+        Ok(())
+    }
+
     fn current(&self) -> Option<&Visit> {
         self.forest.visit(self.forest.current()?)
     }

@@ -70,11 +70,12 @@ expect_page() {
     exit 1
 }
 open_window
-if "$preview/target/debug/canopy-gpui" --data-dir "$profile" 2>"$EVIDENCE/locked.txt"; then
-    echo "Two windows opened the same profile" >&2
-    exit 1
-fi
-grep -qF 'already has this profile open' "$EVIDENCE/locked.txt"
+relaunch() {
+    timeout 15 "$preview/target/debug/canopy-gpui" --data-dir "$profile" "$@"
+    kill -0 "$pid"
+}
+relaunch
+[[ $(sql 'SELECT count(*) FROM visits') == 0 ]]
 # X11 can map a blank window before GPUI draws the bookmark button.
 for _ in {1..80}; do
     "$V" shot 00-start window >/dev/null
@@ -215,6 +216,11 @@ expect_page 'Escape probe' 32-probe 26
 expect_page 'Escape probe' 33-dismiss 26
 "$V" key Escape
 expect_page 'Escape received 1' 34-key 26
+relaunch "http://127.0.0.1:$PORT/p/Fir" "http://127.0.0.1:$PORT/p/Ash"
+expect_page Ash 35-external 27
+[[ $(sql "SELECT count(*) FROM visits WHERE parent_id IS NULL AND (url LIKE '%/p/Fir' OR url LIKE '%/p/Ash')") == 2 ]]
+relaunch
+[[ $(sql 'SELECT count(*) FROM visits') == 9 ]]
 close_window
 [[ $(grep -cF 'CEF shutdown complete' "$log") == 2 ]]
 if grep -E 'stack smashing|CEF renderer terminated|Page helper (did not|exited)|panicked at' "$log"; then exit 1; fi

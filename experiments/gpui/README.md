@@ -12,6 +12,8 @@ experiments/gpui/run --browser
 
 Type an address and press Enter. Follow a link, press **Alt+Left**, then follow another link. Choose **Show whole tree** in the sidebar to see both branches. Click either page to reopen it. Start a second tree and the open trees appear above the current tree. Each tab returns to the page you left. Close the window and run the command again to resume.
 
+Launching again brings the existing window forward. Each supplied URL opens in a new tree, and Canopy shows the last one. The `session` CLI still requires GTK.
+
 | Control | Action |
 | --- | --- |
 | **Ctrl+K** or the toolbar search field | Search from this page. Pick an existing result to reopen it or type an address to grow a child. |
