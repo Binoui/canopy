@@ -25,7 +25,7 @@ use gpui::{
 };
 use std::fs::OpenOptions;
 #[cfg(unix)]
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tree::{Act, Change, Draft, Tree};
@@ -91,6 +91,7 @@ fn main() -> Result<()> {
         .open(dir.join("gpui.lock"))?;
     lock.try_lock()
         .context("Canopy GPUI already has this profile open")?;
+    let web = web_storage(&dir)?;
     let tree = Tree::open(&dir.join("gpui.sqlite3"))?;
     let (replication, wakes) = replication::Session::start(&dir, &tree.browser, store)?;
     let forest = tree.forest()?;
@@ -100,6 +101,7 @@ fn main() -> Result<()> {
     command
         .current_dir(root)
         .env("PROBE_DIR", root.join("target/probe"))
+        .env("CANOPY_WEB_DIR", web)
         .arg("--canopy");
     let (page, frames) = Page::spawn(command).context("Start the CEF helper")?;
     gpui_platform::application()
@@ -271,6 +273,22 @@ fn prepare_profile(dir: &Path) -> Result<()> {
     profile.mode(0o700);
     profile.recursive(true).create(dir)?;
     Ok(())
+}
+
+fn web_storage(dir: &Path) -> Result<PathBuf> {
+    let web = dir.canonicalize()?.join("web");
+    match std::fs::DirBuilder::new().mode(0o700).create(&web) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let meta = web.symlink_metadata()?;
+            ensure!(
+                meta.is_dir() && meta.permissions().mode() & 0o077 == 0,
+                "Canopy needs a private directory at {}",
+                web.display()
+            );
+        }
+        result => result?,
+    }
+    Ok(web)
 }
 
 enum Mode {

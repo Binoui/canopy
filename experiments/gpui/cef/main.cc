@@ -311,6 +311,10 @@ int RunBrowser(const CefMainArgs &args, std::string_view mode) {
     CefSettings settings;
     settings.windowless_rendering_enabled = true;
     CefString(&settings.root_cache_path) = "/tmp/probe/profile";
+    if (kind == Mode::Browser) {
+        CefString(&settings.cache_path) = "/tmp/probe/profile";
+        settings.persist_session_cookies = true;
+    }
     settings.log_severity = LOGSEVERITY_WARNING;
     if (!CefInitialize(args, settings, nullptr, nullptr))
         return CefGetExitCode();
