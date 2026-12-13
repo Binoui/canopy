@@ -221,6 +221,18 @@ expect_page Ash 35-external 27
 [[ $(sql "SELECT count(*) FROM visits WHERE parent_id IS NULL AND (url LIKE '%/p/Fir' OR url LIKE '%/p/Ash')") == 2 ]]
 relaunch
 [[ $(sql 'SELECT count(*) FROM visits') == 9 ]]
+"$V" key ctrl+shift+s
+"$V" key Tab
+"$V" key Tab
+"$V" type 'masked-test'
+relaunch "http://127.0.0.1:$PORT/p/Incoming"
+"$V" type 'still-private'
+"$V" shot 36-sync-focus window
+[[ $(sql 'SELECT count(*) FROM visits') == 10 ]]
+[[ $(sql 'SELECT count(*) FROM visit_events') == 27 ]]
+[[ $(sql 'SELECT title FROM visits JOIN session ON id = current_id') == Ash ]]
+"$V" key Escape
+expect_page Ash 37-dismiss-sync 27
 close_window
 [[ $(grep -cF 'CEF shutdown complete' "$log") == 2 ]]
 if grep -E 'stack smashing|CEF renderer terminated|Page helper (did not|exited)|panicked at' "$log"; then exit 1; fi

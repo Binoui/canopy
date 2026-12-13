@@ -73,6 +73,12 @@ impl Form {
         }
     }
 
+    pub(crate) fn update_tab_count(&mut self, count: usize) {
+        if let Some(tabs) = &mut self.copied_tabs {
+            *tabs = count;
+        }
+    }
+
     fn unlock(&self, status: &Status) -> bool {
         self.copied_tabs.is_none()
             && match status.state {

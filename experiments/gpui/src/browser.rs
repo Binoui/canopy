@@ -340,7 +340,12 @@ impl Shell {
     fn open_urls(&mut self, urls: &[Url], cx: &mut Context<Self>) -> Result<()> {
         if let Some(&last) = self.tree.browser.add_roots(urls)?.last() {
             self.refresh()?;
-            self.navigate(Act::Select(last), cx);
+            if let Mode::Sync(form) = &mut self.mode {
+                form.update_tab_count(self.forest.tabs().len());
+                cx.notify();
+            } else {
+                self.navigate(Act::Select(last), cx);
+            }
         }
         Ok(())
     }
