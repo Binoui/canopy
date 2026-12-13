@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/../.."
+V=$PWD/.agents/skills/verify-canopy/scripts/canopy-verify
+d=$PWD/experiments/gpui
+[[ ! -e .cache/verify/current ]] || { echo "A verification session is active" >&2; exit 1; }
+"$d/run" --browser --help >/dev/null
+gpui=("$d/target/debug/canopy-gpui" --secret-store file)
+"$V" launch --seed empty --size 1360x860
+CANOPY_RUN=$(cat .cache/verify/current)
+export CANOPY_RUN
+cleanup() {
+    if [[ -n ${pid:-} ]]; then
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" || true
+    fi
+    if [[ -n ${web:-} ]]; then kill "$web" || true; wait "$web" || true; fi
+    "$V" cleanup
+}
+trap cleanup EXIT
+"$V" doctor
+"$V" quit
+source "$CANOPY_RUN/run.env"
+export DISPLAY="$DISPLAY_NUM" XDG_RUNTIME_DIR="$RUN/rt"
+unset WAYLAND_DISPLAY
+export XDG_DATA_HOME="$RUN/xdg" XDG_CACHE_HOME="$RUN/cache" XDG_CONFIG_HOME="$RUN/cfg"
+mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+profile="$RUN/gpui"; db="$profile/gpui.sqlite3"; mkdir "$profile"
+sql() { sqlite3 -readonly -cmd '.timeout 1500' "$db" "$1"; }
+open_window() {
+    "${gpui[@]}" --data-dir "$profile" "$@" >>"$EVIDENCE/gpui.log" 2>&1 & pid=$!
+    for _ in {1..160}; do
+        if id=$(xdotool search --onlyvisible --name 'Canopy' | head -1) && [[ -n $id ]]; then
+            xdotool windowmove "$id" 0 0
+            "$V" resize 1280 800
+            sleep .65
+            return
+        fi
+        kill -0 "$pid" || break
+        sleep .15
+    done
+    tail -10 "$EVIDENCE/gpui.log"
+    exit 1
+}
+close_window() {
+    "$V" key ctrl+q
+    for _ in {1..120}; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            wait "$pid"
+            unset pid
+            return
+        fi
+        sleep .1
+    done
+    exit 1
+}
+python3 -I "$d/login_fixture.py" "$RUN/port" & web=$!
+for n in {1..100}; do test ! -s "$RUN/port" || break; sleep .05; done
+read -r port other < "$RUN/port"
+url="http://127.0.0.1:$port"
+state(){ sql 'select title from visits join session on current_id=id'; }
+expect(){
+    for _ in {1..65};do
+        if [[ $(state) == "$1" ]]; then
+            sleep .55
+            [[ $(state) == "$1" ]] || continue
+            echo "PASS $1"
+            return
+        fi
+        sleep .15
+    done
+    "$V" shot failed window
+    echo "Expected $1 saw $(state)" >&2; exit 1
+}
+load(){
+    "${gpui[@]}" --data-dir "$profile" "$1"
+    for _ in {1..50};do
+        [[ $(sql 'select url from visits join session on current_id=id') == "$1" ]] && break
+        sleep .12
+    done
+    [[ $(sql 'select url from visits join session on current_id=id') == "$1" ]]
+    expect "$2"
+}
+open_window "$url/login"
+expect Login
+"$V" type tester
+"$V" key Tab
+"$V" type sample-test-login
+expect Filled
+"$V" key Return
+expect Welcome
+"$V" shot submitted window
+vault_count() { sqlite3 -readonly -cmd '.timeout 1500' "$profile/logins.sqlite3" "select count(*) from items where kind='login' and gone_ms is null"; }
+[[ $(vault_count) == 0 ]]
+"$V" click 978 165
+for _ in {1..30}; do [[ $(vault_count) == 1 ]] && break; sleep .1; done
+[[ $(vault_count) == 1 ]]
+"$V" shot saved window
+close_window
+open_window "$url/state"
+expect "Remembered session local"
+load "$url/login" Login
+"$V" shot available window
+"$V" key ctrl+shift+l
+"$V" shot after window
+expect Filled
+for address in "http://127.0.0.1:$other/other" "$url/hidden" "$url/new" "$url/frame"; do
+    title=Login
+    [[ $address != */frame ]] || title=Embedded
+    load "$address" "$title"
+    "$V" key ctrl+shift+l
+    sleep .4
+    "$V" shot "blocked-${address##*/}" window
+    [[ $(state) == "$title" ]]
+    "$V" key Escape
+done
+load "$url/untrusted" Simulated
+sleep .8
+"$V" shot simulated window
+"$V" click 978 165
+sleep .3
+[[ $(vault_count) == 1 ]]
+echo 'PASS simulated submit did not offer to save a login'
+load "$url/username" Login
+"$V" key ctrl+shift+l
+expect Username
+load "$url/login" Login
+load "$url/login#signin" Jumped
+"$V" key ctrl+shift+l
+expect Filled
+echo 'PASS login after a fragment jump'
+load "$url/later" Login
+sleep .7
+"$V" click 1175 21
+expect Filled
+echo 'PASS delayed fields, toolbar click, exact port, hidden, new password and frame guards'
+
+load "$url/login" Login
+"$V" type guest
+"$V" key Tab
+"$V" type other-test-login
+expect Guest
+"$V" key Return
+expect Welcome
+"$V" click 978 165
+[[ $(vault_count) == 2 ]]
+load "$url/login" Login
+"${gpui[@]}" --data-dir "$profile" "$url/slow"
+for _ in {1..40}; do [[ -f $RUN/port.loading ]] && break; sleep .1; done
+[[ -f $RUN/port.loading ]]
+"$V" key ctrl+shift+l
+"$V" key Escape
+sleep .6
+"$V" key ctrl+shift+l
+"$V" shot choose window
+[[ $(state) == Login ]]
+"$V" key Down
+"$V" key Return
+expect Filled
+echo 'PASS Escape cancelled a slow load and the picker filled the second account without submitting'
+load "$url/login" Login
+"$V" type tester
+"$V" key Tab
+"$V" type updated-test-login
+expect Updated
+"$V" key Return
+expect Welcome
+"$V" shot update window
+"$V" click 978 165
+[[ $(vault_count) == 2 ]]
+load "$url/login" Login
+"$V" key ctrl+shift+l
+"$V" key Return
+expect Updated
+close_window
+profile="$RUN/other"; db="$profile/gpui.sqlite3"
+open_window "$url/state"
+expect Anonymous
+load "$url/login" Login
+"$V" key ctrl+shift+l
+sleep .3
+[[ $(state) == Login && $(vault_count) == 0 ]]
+if grep -qE '(sample|other|updated)-test-login' "$EVIDENCE/gpui.log"; then
+    echo "The page log contains a fixture password" >&2
+    exit 1
+fi
+echo 'PASS isolated site storage and vault, no credential in browser log'
+close_window
+[[ $(grep -c 'CEF shutdown complete' "$EVIDENCE/gpui.log") == 3 ]]
+echo 'PASS three clean shutdowns'
