@@ -3476,3 +3476,118 @@ fn copied_profile_refuses_wrong_account_before_publishing_or_saving() {
             .copied
     );
 }
+
+#[test]
+fn copied_profile_moves_only_reviewed_trees_after_catching_up() {
+    let server = TestServer::start(SignupMode::Open);
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("original");
+    let mut original = Profile::open(dir.clone(), "Original");
+    let email = "trees@example.org";
+    let pages = ["Fir", "Banyan", "Cedar", "Maple", "Elm"]
+        .map(|name| original.commit_root(&format!("https://example.org/{name}"), name));
+    original
+        .browser
+        .place_tree(TreeId(pages[0]), Move::Pin(true))
+        .unwrap();
+    review_sign_up(&mut original, &server, email);
+    let source = original.browser.ledger_device_id().unwrap();
+    let copy = root.path().join("copy");
+    std::fs::create_dir(&copy).unwrap();
+    let db = copy.join("forest.sqlite3");
+    rusqlite::Connection::open(dir.join("forest.sqlite3"))
+        .unwrap()
+        .execute("VACUUM INTO ?1", [db.to_str().unwrap()])
+        .unwrap();
+    let mut gpui = open_bound_profile(&copy);
+    wait_until(&mut [&mut gpui], Duration::from_secs(5), |ps| {
+        matches!(
+            ps[0].sync.status().state,
+            State::NeedsPassword {
+                reason: PasswordReason::CopiedProfile
+            }
+        )
+    });
+    gpui.browser
+        .set_tree_note(TreeId(pages[1]), "new note")
+        .unwrap();
+    gpui.browser
+        .set_tree_note(TreeId(pages[1]), "edited before sign-in")
+        .unwrap();
+    let writer: String = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT stamp_dev FROM sync_ledger WHERE value LIKE '%edited before sign-in%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_ne!(writer, source.to_string());
+    let before = gpui.forest();
+    gpui.sync.review_tabs(&mut gpui.browser, true).unwrap();
+    original
+        .browser
+        .place_tree(TreeId(pages[2]), Move::History)
+        .unwrap();
+    original.sync.poke();
+    original.sync.request(Request::SyncNow);
+    wait_until(&mut [&mut original], Duration::from_secs(10), |ps| {
+        ps[0]
+            .browser
+            .ledger_pending_count(&super::Pass::new())
+            .unwrap()
+            == 0
+    });
+    let head = server.stream_head(source);
+    gpui.sync.request(Request::SignIn {
+        server: server.url.clone(),
+        email: email.into(),
+        password: Secret::new("review-passphrase-2026".to_owned()),
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        gpui.pump_once();
+        if let Some(result) = gpui.sync.settle_tabs(&mut gpui.browser).unwrap() {
+            assert_eq!(result, (4, 1));
+            break;
+        }
+        assert!(Instant::now() < deadline, "{:?}", gpui.sync.status().state);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let after = gpui.forest();
+    let tabs = |f: &ForestProjection| {
+        f.tabs()
+            .iter()
+            .filter(|t| t.id != TreeId(pages[2]))
+            .map(|t| (t.id, t.place.pinned(), t.last_visit))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(after.tabs().len(), 4);
+    assert_eq!(tabs(&before), tabs(&after));
+    assert_eq!(before.current(), after.current());
+    assert_ne!(gpui.browser.ledger_device_id().unwrap(), source);
+    assert_eq!(server.stream_head(source), head);
+    assert!(gpui.sync.settle_tabs(&mut gpui.browser).unwrap().is_none());
+    gpui.sync.request(Request::SyncNow);
+    wait_until(
+        &mut [&mut gpui, &mut original],
+        Duration::from_secs(15),
+        |ps| {
+            let f = ps[1].forest();
+            f.tabs().is_empty()
+                && f.tree(TreeId(pages[1])).unwrap().note.as_deref()
+                    == Some("edited before sign-in")
+        },
+    );
+    drop(gpui);
+    let mut restarted = open_bound_profile(&copy);
+    wait_until(&mut [&mut restarted], Duration::from_secs(10), |ps| {
+        matches!(ps[0].sync.status().state, State::UpToDate { .. })
+    });
+    assert!(restarted
+        .sync
+        .settle_tabs(&mut restarted.browser)
+        .unwrap()
+        .is_none());
+    assert_eq!(tabs(&before), tabs(&restarted.forest()));
+}

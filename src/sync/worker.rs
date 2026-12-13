@@ -2488,13 +2488,13 @@ fn run_puller(
                     devices: batch.devices,
                     retired_streams: batch.retired_streams,
                 });
+                if has_items {
+                    let _ = to_store.send(Event::Received(batch.items));
+                }
                 let _ = to_store.send(Event::OwnStream {
                     own: batch.own,
                     digest_mismatch: batch.digest_mismatch,
                 });
-                if has_items {
-                    let _ = to_store.send(Event::Received(batch.items));
-                }
                 let _ = to_pusher.send(Command::PullerHealthy);
                 (wake)();
 

@@ -272,6 +272,7 @@ struct PumpState {
     digest_mismatch: bool,
     awaiting_own_check: bool,
     reenrolling: bool,
+    checked_handoff: bool,
     /// The vault's device this unenrolled database re-enrolls away from, with its stream's
     /// head; binding takes it over.
     succeeds: Option<(DeviceId, u64)>,
@@ -314,6 +315,7 @@ impl Default for PumpState {
             digest_mismatch: false,
             awaiting_own_check: false,
             reenrolling: false,
+            checked_handoff: false,
             succeeds: None,
             reported_keyring_unavailable: false,
             needs_initial_snapshot: false,
@@ -486,6 +488,7 @@ impl Sync {
                             st.digest_mismatch = false;
                             st.awaiting_own_check = resumed;
                             st.reenrolling = false;
+                            st.checked_handoff = false;
                             st.reported_keyring_unavailable = false;
                             st.in_flight = None;
                             st.in_flight_covers.clear();

@@ -3,6 +3,8 @@ pub(crate) mod columns;
 mod convergence;
 #[cfg(test)]
 mod exchange;
+#[cfg(feature = "sync")]
+mod handoff;
 pub(crate) mod merge;
 pub(crate) mod project;
 #[cfg(test)]
@@ -1907,6 +1909,26 @@ fn merge_assertion(
 
 #[allow(dead_code)]
 impl Browser {
+    pub(crate) fn isolate_copy_stamps(&self, pass: &Pass, writer: DeviceId) -> Result<()> {
+        let source = self.ledger_binding_state(pass)?.device_id;
+        for (name, event) in [
+            ("insert", "INSERT"),
+            ("update", "UPDATE OF stamp_ms, stamp_n"),
+        ] {
+            self.connection.execute_batch(&format!(
+                "CREATE TEMP TRIGGER IF NOT EXISTS copy_stamp_{name} AFTER {event} ON main.sync_ledger
+                 WHEN NEW.mine = 1 AND NEW.out_seq = 0 AND NEW.stamp_dev = '{source}'
+                  AND EXISTS (SELECT 1 FROM sync_state WHERE applying = 0 AND device_id = '{source}')
+                 BEGIN
+                   INSERT INTO sync_former(device_id) VALUES ('{writer}') ON CONFLICT DO NOTHING;
+                   UPDATE sync_ledger SET stamp_dev = '{writer}'
+                    WHERE entity = NEW.entity AND field = NEW.field;
+                 END;"
+            ))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn ledger_device_id(&self) -> Result<DeviceId> {
         places::device_id_on(&self.connection)
     }
@@ -2838,6 +2860,8 @@ impl Browser {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        #[cfg(feature = "sync")]
+        handoff::clear(&tx)?;
         let (old_raw, enrolled, acked_seq): (String, bool, i64) = tx.query_row(
             "SELECT device_id, enrolled, acked_seq FROM sync_state WHERE singleton = 1",
             [],
