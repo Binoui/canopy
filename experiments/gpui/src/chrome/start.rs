@@ -478,7 +478,14 @@ impl Shell {
                     .gap(px(10.))
                     .p(px(18.))
                     .bg(rgb(0x1d231f))
-                    .child(muted().child(card.when.clone()))
+                    .child(
+                        muted()
+                            .child(match &card.device {
+                                Some(name) => format!("On {name} · {}", card.when),
+                                None => card.when.clone(),
+                            })
+                            .truncate(),
+                    )
                     .child(
                         label(card.tree.name.clone())
                             .max_w_full()
@@ -496,14 +503,33 @@ impl Shell {
                             )),
                     )
                     .child(
-                        button("resume", cx, move |s, cx| s.navigate(Act::Select(id), cx))
-                            .px(px(13.))
-                            .h(px(34.))
-                            .bg(rgb(INK))
-                            .text_color(rgb(BG))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Resume")
-                            .child(icon("forward", 15., BG)),
+                        button("resume", cx, move |s, cx| {
+                            if s.forest
+                                .tree(tree)
+                                .is_some_and(|t| t.place.open_elsewhere().is_some())
+                                && let Err(error) = s
+                                    .tree
+                                    .browser
+                                    .place_tree(tree, canopy::browser::Move::Continue)
+                                    .and_then(|_| s.refresh())
+                            {
+                                s.failure(error.to_string());
+                                cx.notify();
+                                return;
+                            }
+                            s.navigate(Act::Select(id), cx);
+                        })
+                        .px(px(13.))
+                        .h(px(34.))
+                        .bg(rgb(INK))
+                        .text_color(rgb(BG))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(if card.device.is_some() {
+                            "Continue here"
+                        } else {
+                            "Resume"
+                        })
+                        .child(icon("forward", 15., BG)),
                     ),
             )
             .child(

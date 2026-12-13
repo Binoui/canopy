@@ -133,7 +133,7 @@ impl Navigation {
         ticket
     }
 
-    pub(crate) fn pending_anchor(&self) -> Option<VisitId> {
+    pub fn pending_anchor(&self) -> Option<VisitId> {
         let intent = match &self.pending {
             Pending::Requested { intent, .. } | Pending::Loading { intent, .. } => intent,
             Pending::Idle => return None,

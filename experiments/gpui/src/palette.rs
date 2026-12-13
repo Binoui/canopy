@@ -114,7 +114,12 @@ impl Palette {
         );
         if self.start() {
             let now = now_ms();
-            self.cards = continuations(forest, &Default::default(), now);
+            let devices = browser
+                .sync_devices()?
+                .into_iter()
+                .map(|d| (d.id, d))
+                .collect();
+            self.cards = continuations(forest, &devices, now);
             self.suggested = suggest::rank(
                 &suggest::Inputs {
                     forest,

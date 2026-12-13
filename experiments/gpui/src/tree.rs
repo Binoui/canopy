@@ -19,6 +19,12 @@ pub struct Tree {
     press: Option<Instant>,
 }
 
+#[derive(Debug, PartialEq)]
+pub struct Forgotten {
+    pub pending: bool,
+    pub current: bool,
+}
+
 pub enum Act {
     Resume,
     Go(Url, NavigationTarget),
@@ -124,6 +130,26 @@ impl Tree {
         if let Some(ticket) = self.navigation.pending_ticket() {
             self.navigation.failed(ticket);
         }
+    }
+
+    pub fn forget(&mut self, removed: &std::collections::HashSet<VisitId>) -> Forgotten {
+        let pending = self
+            .navigation
+            .pending_anchor()
+            .is_some_and(|id| removed.contains(&id));
+        let current = self
+            .navigation
+            .current
+            .as_ref()
+            .is_some_and(|doc| removed.contains(&doc.visit));
+        if pending {
+            self.failed();
+        }
+        if current {
+            self.press = None;
+            self.navigation.current = None;
+        }
+        Forgotten { pending, current }
     }
 
     pub fn location(&self) -> Option<&Url> {
@@ -302,6 +328,48 @@ mod tests {
         let url = tree.act(act)?.context("Expected a load.")?;
         assert_eq!(url.as_str(), expected);
         tree.commit(true, url)
+    }
+
+    #[test]
+    fn deleting_a_restore_target_rejects_the_late_commit_but_keeps_the_visible_page() -> Result<()>
+    {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        load(&mut tree, go(A), A)?;
+        let a = tree.forest()?.current().unwrap();
+        load(&mut tree, go(B), B)?;
+        let url = tree.act(Act::Select(a))?.unwrap();
+        tree.browser.delete_branch(a)?;
+        assert_eq!(
+            tree.forget(&[a].into()),
+            Forgotten {
+                pending: true,
+                current: false
+            }
+        );
+        assert!(tree.commit(true, url).is_err());
+        assert_eq!(tree.location().unwrap().as_str(), B);
+        assert!(tree.forest()?.visit(a).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn deleting_the_document_preserves_an_independent_root_load() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        load(&mut tree, go(A), A)?;
+        let a = tree.forest()?.current().unwrap();
+        let url = tree.act(go(B))?.unwrap();
+        tree.browser.delete_branch(a)?;
+        assert_eq!(
+            tree.forget(&[a].into()),
+            Forgotten {
+                pending: false,
+                current: true
+            }
+        );
+        assert!(tree.location().is_none());
+        tree.commit(true, url)?;
+        assert_eq!(tree.location().unwrap().as_str(), B);
+        Ok(())
     }
 
     #[test]
