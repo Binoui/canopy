@@ -1,6 +1,6 @@
 # History
 
-Ctrl+H opens History. It holds settled trees, grouped by the local day they were settled, newest first. Day names, month names and clock times stay English under other locales. A shelf tree does not appear here.
+Click **History** at the bottom of the sidebar or press **Ctrl+H**. History holds closed trees, grouped by the local day you closed them, newest first. Day names, month names and clock times stay English under other locales. A shelf tree does not appear here.
 
 Each row shows its settle time, a cropped Canopy miniature, its title, four page names after the root in outline order, remaining page count, sites and total pages. A root-only tree says One page.
 

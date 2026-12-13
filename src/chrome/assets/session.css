@@ -561,13 +561,23 @@ body[data-find] #session-page-pin span { display: none; }
   flex-direction: column;
 }
 .session-sidebar-scroll { padding: 0 8px 8px; }
-.active-pages-wrap, #session-sidebar[data-listing="true"] .session-sidebar-scroll, #session-preview {
+#session-sidebar[data-listing="true"] .session-sidebar-scroll, #session-preview {
   overflow: hidden auto;
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
 }
 .active-pages-wrap { display: flex; flex-direction: column; min-height: 0; padding-bottom: 12px; }
-.active-list { overflow: hidden auto; min-height: 0; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.active-list {
+  overflow: hidden auto;
+  min-height: 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+/* Leave the outer edge to WebKitGTK's overlay scrollbar, including when it widens on hover. */
+.active-list, .tree-list {
+  margin-right: -8px;
+  padding-right: 12px;
+}
 .active-pages-wrap > button { flex: none; }
 #session-sidebar button, #session-preview button { cursor: pointer; outline-offset: -2px; }
 .reading-head, .tree-header-btn, .active-row, .directory-label, .page-jump, .peek-head, #directory-head {
@@ -595,7 +605,8 @@ body[data-find] #session-page-pin span { display: none; }
 #session-sidebar small, .directory-label { color: var(--muted); font-size: 11px; font-weight: 450; }
 .reading-head .tree-header-btn { flex: 1; font-size: 14px; letter-spacing: -.02em; font-weight: 600; padding-left: 5px; }
 .reading-head small { letter-spacing: normal; }
-.reading-head .tree-header-btn { height: auto; min-height: 48px; padding-block: 4px; }
+/* The first pin adds a filter. Keep the outline still if that makes the title wrap. */
+.reading-head .tree-header-btn { height: 58px; padding-block: 4px; }
 .reading-head .tree-caption > span, .peek-head strong {
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -619,18 +630,40 @@ body[data-find] #session-page-pin span { display: none; }
 .tree-options { font-size: 9px; letter-spacing: 1px; }
 .pin-filter .icon, .tree-header-btn .pin-icon { width: 12px; height: 12px; color: var(--muted); }
 .tree-header-btn:hover, .tree-header-btn[data-peek], .tree-header-btn[data-linked], .tree-options:hover, .pin-filter:hover,
-.active-row:hover, #session-new-branch:hover, #directory-back:hover, .page-jump:hover, .peek-head button:hover, .directory-toggle:hover {
+.active-row:hover, #session-new-branch:hover, .history-button:hover, #directory-back:hover, .page-jump:hover, .peek-head button:hover, .directory-toggle:hover {
   background: var(--hover);
   color: var(--text);
 }
 .active-row { height: 34px; padding-right: 4px; border-radius: 6px; }
 .active-row .page-main { flex: 1; height: 100%; gap: 7px; padding-right: 4px; }
 .active-row .page-title { flex: 0 1 auto; font-size: 12.5px; }
+.active-row .page-title:has(.title-end), .page-jump .tree-caption > span:has(.title-end) { display: flex; }
+.title-start { overflow: hidden; text-overflow: ellipsis; }
+.title-end {
+  display: flex;
+  justify-content: flex-end;
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  white-space: pre;
+}
 .active-row[data-pinned="true"] .page-title, .active-row[data-current="true"] .page-title { font-weight: 600; }
+/* Give keyboard users the complete tooltip text in place of the shortened label. */
+.active-row:has(.page-main:focus-visible) { height: auto; }
+.active-row .page-main:focus-visible {
+  height: auto;
+  min-height: 34px;
+  padding: 2px 8px;
+}
+.active-row .page-main:focus-visible :is(.page-guide, .page-title) { display: none; }
+.active-row .page-main:focus-visible::after {
+  content: attr(title);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
 .active-row[data-pinned="true"] .row-actions { display: inline-flex; }
-.active-row[data-pinned="true"] [data-session-pin] { order: 1; }
 .active-row[data-pinned="true"]:not(:hover):not(:focus-within) [data-session-archive],
-.active-row[data-standing="archived"] [data-session-archive] { display: none; }
+.active-row[data-standing="archived"] [data-session-archive] { visibility: hidden; }
 .active-row[data-pinned="true"]:not(:hover):not(:focus-within) [data-session-pin] { color: var(--muted); }
 .active-row[data-current="true"],
 #session-preview .page-jump:first-of-type, .page-jump:focus-visible {
@@ -641,16 +674,19 @@ body[data-find] #session-page-pin span { display: none; }
 .reading-path { stroke: var(--green); }
 .skipped { order: 2; flex: none; font-size: 11px; color: var(--muted); min-width: 26px; height: 24px; border-radius: 5px; }
 .skipped:hover { color: var(--green-ink); background: var(--green-soft); }
-#session-new-branch {
+#session-new-branch, .history-button {
   display: flex;
   align-items: center;
   gap: 7px;
   height: 34px;
   border-radius: 6px;
-  width: 100%;
-  color: var(--muted);
-  padding-left: 18px;
 }
+#session-new-branch { width: 100%; padding-left: 18px; color: var(--muted); }
+.history-button { color: var(--text); padding: 0 8px; }
+#session-history { flex: none; margin: 0 8px 6px; }
+#session-history .icon { color: var(--muted); }
+#session-sidebar[data-placement="rail"] #session-history { display: none; }
+#session-sidebar[data-placement="railOverlay"] #session-history { margin-left: calc(var(--page-x) + 8px); }
 #session-new-branch::before {
   content: "";
   align-self: flex-start;
@@ -670,15 +706,14 @@ body[data-find] #session-page-pin span { display: none; }
   flex-direction: column;
   flex: none;
   min-height: 0;
-  max-height: 46%;
+  /* Reserve the tree heading, two page rows and the outline controls. */
+  max-height: min(46%, 100% - 224px);
   padding: 4px 0 8px;
   border-bottom: 1px solid var(--line);
 }
 .tree-list {
   min-height: 0;
   overflow: hidden auto;
-  margin-right: -8px;
-  padding-right: 8px;
   scrollbar-color: var(--line) transparent;
   scrollbar-width: thin;
 }
@@ -734,12 +769,34 @@ body[data-find] #session-page-pin span { display: none; }
 .peek-head { padding: 0 3px 4px 8px; gap: 4px; font-size: 14px; }
 .peek-head strong { flex: 1; font-weight: 600; }
 #session-preview .page-jump { height: 31px; }
+.session-sidebar-scroll > .page-jump:focus-visible, #session-preview .page-jump:focus-visible {
+  height: auto;
+  min-height: 31px;
+  padding-block: 6px;
+}
+.page-jump:focus-visible .tree-caption > span, .page-jump:focus-visible .tree-caption > span > span {
+  display: inline;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 #session-preview .directory-label { height: 26px; margin-top: 2px; }
 #session-sidebar[data-keyboard-focus] .tree-header-btn:focus { outline: 2px solid var(--text); }
 .session-empty-hint { color: var(--muted); padding: 12px 8px; }
 @media (max-height: 470px) {
-  .open-trees { max-height: 34%; }
+  .open-trees { max-height: min(34%, 100% - 198px); }
   .reading-head { padding: 0; }
+  .active-pages-wrap { padding-bottom: 0; }
+}
+@media (max-height: 420px) {
+  .open-trees { max-height: none; padding: 0; }
+  .tree-list { display: none; }
+  .reading-head .tree-header-btn { height: 36px; padding-block: 0; }
+  .reading-head .tree-caption > span { -webkit-line-clamp: 1; }
+  .session-sidebar-scroll { padding-bottom: 0; }
+  /* Let the actions scroll with the pages instead of squeezing the outline to zero. */
+  .active-pages-wrap { overflow: hidden auto; margin-right: -8px; padding-right: 12px; scrollbar-width: thin; }
+  .active-list { flex: none; overflow: visible; margin-right: 0; padding-right: 0; }
+  #session-history { height: 30px; margin-bottom: 0; }
 }
 #session-sidebar:is([data-placement="rail"], [data-placement="railOverlay"]) .session-sidebar-head {
   padding-left: 8px;
@@ -766,6 +823,11 @@ body[data-find] #session-page-pin span { display: none; }
   left: var(--page-x);
 }
 #session-sidebar[data-placement="railOverlay"] .open-trees { padding-top: var(--rail-padding); }
+@media (max-height: 420px) {
+  #session-sidebar[data-placement="railOverlay"] .open-trees { padding: 0; }
+  #session-sidebar[data-placement="hiddenOverlay"]:has(.open-trees) .brand-label { display: none; }
+  #session-sidebar[data-placement="hiddenOverlay"] .directory-toggle { position: absolute; top: 2px; left: 40px; }
+}
 #session-sidebar[data-placement="railOverlay"] .tree-list .tree-header-btn { height: var(--rail-row); }
 /* Keep labels at the same left edge even when the two lists scroll independently. */
 #session-sidebar[data-placement="railOverlay"] .tree-list .tree-caption { margin-right: auto; gap: 0; line-height: 1.2; }

@@ -43,7 +43,7 @@ const CanopySession = (() => {
       trees: getTrees, brandHtml, goBack, post, visit, syncLayer, openPalette,
       intent, activate, treeAct, openTreeMenu,
       openArchive, openOverflow, isOverflowOpen, newTree, toggleForest,
-      reducedMotion, surface, startLabel,
+      reducedMotion, surface, startLabel, shortcutTitle,
     } = host;
 
     const brandBtn = sidebar.querySelector('#session-brand-btn');
@@ -51,10 +51,18 @@ const CanopySession = (() => {
     const railToggleBtn = sidebar.querySelector('#session-rail-toggle');
     const rail = sidebar.querySelector('.tree-rail');
     const scroll = sidebar.querySelector('.session-sidebar-scroll');
+    const startHistory = document.getElementById('start-history');
 
     brandBtn.innerHTML = brandHtml();
     newTreeBtn.innerHTML = icon('plus') + '<span>New tree</span>';
     railToggleBtn.innerHTML = icon('column');
+    for (const button of [sidebar.querySelector('#session-history'), startHistory]) {
+      button.innerHTML = icon('history') + '<span>History</span>';
+      button.addEventListener('click', () => {
+        closeDirectory();
+        toggleForest('history');
+      });
+    }
 
     let session = null;
     let layout = null;
@@ -120,6 +128,13 @@ const CanopySession = (() => {
       return `<span class="dot-waiting${page.loaded ? '' : ' unloaded'}" title="${page.loaded ? 'Waiting (loaded)' : 'Waiting'}" aria-hidden="true"></span>`;
     }
 
+    // Let the middle shrink first. Sibling pages often differ only by a final name or number.
+    function sidebarTitle(title) {
+      const tail = /(?:\s.{1,9}|\S{8})$/u.exec(title);
+      if (!tail || tail.index < 4) return esc(title);
+      return `<span class="title-start">${esc(title.slice(0, tail.index))}</span><span class="title-end">${esc(tail[0])}</span>`;
+    }
+
     function pageRow(kind, treeId, page) {
       const overflow = kind === 'overflow';
       const pinned = page.standing === 'pinned';
@@ -129,8 +144,10 @@ const CanopySession = (() => {
       const pinBadge = kind === 'chip' && pinned
         ? `<span class="chip-pin-badge" aria-hidden="true">${pinSvg(true)}</span>`
         : '';
-      const mainBody = `${page.guide ?? ''}${favHtml}${pinBadge}<span class="page-title">${esc(page.shortTitle || page.title)}</span>${dotHtml}${overflow && pinned ? '<span class="menu-detail">Pinned</span>' : ''}`;
-      const skipped = page.skip ? `<button type="button" class="skipped" data-key="skipped" aria-label="Show ${page.skip} skipped ${page.skip === 1 ? 'page' : 'pages'}" title="Expand trail">+${page.skip}</button>` : '';
+      const label = page.shortTitle || page.title;
+      const title = kind === 'row' ? sidebarTitle(label) : esc(label);
+      const mainBody = `${page.guide ?? ''}${favHtml}${pinBadge}<span class="page-title">${title}</span>${dotHtml}${overflow && pinned ? '<span class="menu-detail">Pinned</span>' : ''}`;
+      const skipped = page.skip ? `<button type="button" class="skipped" data-key="skipped" data-skip="${page.skip}" aria-label="Show ${page.skip} skipped ${page.skip === 1 ? 'page' : 'pages'}" title="Expand trail">+${page.skip}</button>` : '';
       const indent = kind === 'row' ? (page.indent ?? 0) : 0;
       const nested = kind === 'chip' && Boolean(page.nested);
       const wrapAttrs = `class="${ROW_CLASS[kind]}" data-key="${KEY_PREFIX[kind]}-${page.id}"`
@@ -198,6 +215,7 @@ const CanopySession = (() => {
     back.innerHTML = icon('back');
     let directory = false;
     let whole = false;
+    const revealed = new Set();
     let pinsOnly = false;
     let hits = [];
     let searching = false;
@@ -242,7 +260,8 @@ const CanopySession = (() => {
         if (!v) continue;
         const page = pages.get(id) ?? { ...v, title: v.label, label: v.name, current: id === open.current };
         const parent = nodes.get(v.parent);
-        const keep = pinsOnly ? page.current || v.pinned : whole || pages.has(id) || page.current || v.playing;
+        const keep = pinsOnly ? page.current || v.pinned
+          : whole || revealed.has(id) || pages.has(id) || page.current || v.playing;
         nodes.set(id, { page, shortTitle: v.shortName, parent, keep, forks: 0, path: page.current });
       }
       const ordered = [...nodes.values()];
@@ -288,6 +307,19 @@ const CanopySession = (() => {
       return { html, hidden: nodes.size - rows.length };
     }
 
+    function revealTrail(button) {
+      // The count belongs to the chain immediately above this row, up to the next visible fork.
+      let id = button.closest('[data-session-page]').dataset.sessionPage;
+      for (let i = 0; i < Number(button.dataset.skip); i++) {
+        id = visit(id).parent;
+        revealed.add(id);
+      }
+      updateSidebar();
+      const first = scroll.querySelector(`[data-session-page="${id}"] .page-main`);
+      first.focus({ preventScroll: true });
+      first.scrollIntoView({ block: 'nearest' });
+    }
+
     function treeSites(tree, detailed) {
       const [rest, ...others] = tree.sites;
       const small = !detailed;
@@ -331,14 +363,14 @@ const CanopySession = (() => {
 
     function jumpRow(page, detail = '') {
       return `<button type="button" class="page-jump" data-key="jump-${page.id}" data-jump="${page.id}" title="${esc(page.title)}" tabindex="-1">`
-        + fav(page.url, true, 15) + `<span class="tree-caption"><span>${esc(page.title)}</span>${detail ? `<small>${esc(detail)}</small>` : ''}</span></button>`;
+        + fav(page.url, true, 15) + `<span class="tree-caption"><span>${sidebarTitle(page.title)}</span>${detail ? `<small>${esc(detail)}</small>` : ''}</span></button>`;
     }
 
     function directoryHtml(trees) {
       if (!trees.length) return '<div class="session-empty-hint" data-key="empty">No open trees</div>';
       const q = search.value.trim().toLowerCase();
       const matches = trees.filter(t => t.title.toLowerCase().includes(q));
-      let html = `<div class="directory-label" data-key="count"><b>Open trees  ${matches.length}</b><span>Pages</span></div>`;
+      let html = `<div class="directory-label" data-key="count"><b>${q ? 'Matching trees' : 'Open trees'}  ${matches.length}</b><span>Pages</span></div>`;
       html += matches.map(tree => treeRow(tree)).join('');
       if (q && hits.length) {
         html += '<div class="directory-label" data-key="results">Matching pages</div>';
@@ -347,7 +379,7 @@ const CanopySession = (() => {
           if (tree) html += jumpRow(page, tree.title);
         }
       }
-      if (q && !searching && !matches.length && !hits.length) html += '<div class="session-empty-hint" data-key="empty">No matching trees or pages</div>';
+      if (q && !searching && !matches.length && !hits.length) html += '<div class="session-empty-hint" data-key="empty">No matching trees or pages. Try a shorter title or a site name.</div>';
       return html;
     }
 
@@ -357,15 +389,17 @@ const CanopySession = (() => {
       const count = open.pinned.length;
       const panel = `session-pages-${tree.id}`;
       const { html, hidden } = outline(open);
+      const compact = whole || (!hidden && revealed.size > 0);
       const summary = `${tree.pages} ${tree.pages === 1 ? 'page' : 'pages'}${tree.waiting ? ` · ${tree.waiting} waiting` : ''}`;
       return openTrees(trees)
         + `<div class="tree-block reading-tree" data-key="reading" data-selected="true">`
         + `<div class="reading-head" data-key="head"><button type="button" class="tree-header-btn" data-key="header" data-session-tree="${tree.id}" aria-expanded="true" aria-controls="${panel}" tabindex="-1" title="Switch trees · ${esc(tree.title)}">${shape(tree)}<span class="tree-caption"><span>${esc(tree.title)}</span><small>${summary}</small></span></button>`
         + (count ? `<button class="pin-filter" data-key="filter" type="button" title="Show pinned pages and current page" aria-label="Filter to ${count} pinned pages and current page" aria-pressed="${pinsOnly}">${pinSvg(pinsOnly)}${count}</button>` : '')
-        + `<button class="tree-options" data-key="menu" type="button" aria-label="Tree options" title="Tree options" aria-haspopup="menu">•••</button></div>`
+        + `<button class="tree-options" data-key="menu" type="button" aria-label="Tree options" title="Tree options" aria-haspopup="menu">•••</button>`
+        + `<button id="session-close-tree" class="session-icon-btn" data-key="close" data-tree="${tree.id}" type="button" aria-label="Close tree" title="${esc(shortcutTitle('Close tree · Keep in History', 'settle-tree'))}">${icon('close')}</button></div>`
         + `<div class="active-pages-wrap" id="${panel}" data-key="pages-${tree.id}"><div class="active-list" data-key="list" role="group" aria-label="Pages">${html}</div>`
         + `<button id="session-new-branch" data-key="branch" type="button" tabindex="-1">${icon('plus')}New branch</button>`
-        + (hidden || whole || pinsOnly ? `<button class="whole-tree-btn" type="button" data-key="whole" tabindex="-1">${BRANCH_SVG}${pinsOnly ? 'Clear pin filter' : whole ? 'Compact tree' : 'Show whole tree'}${icon('forward')}</button>` : '')
+        + (hidden || compact || pinsOnly ? `<button class="whole-tree-btn" type="button" data-key="whole" tabindex="-1" data-compact="${compact}">${BRANCH_SVG}${pinsOnly ? 'Clear pin filter' : compact ? 'Compact tree' : 'Show whole tree'}${icon('forward')}</button>` : '')
         + '</div></div>';
     }
 
@@ -552,6 +586,8 @@ const CanopySession = (() => {
     function renderSidebar() {
       const col = layout?.column;
       const show = layout?.mode === 'left' && !layout.fullscreen && !!col?.rect;
+      startHistory.hidden = layout?.mode !== 'left' || layout.fullscreen || surface() !== 'start'
+        || (show && col.placement !== 'rail');
       sidebar.hidden = !show;
       pinPage.hidden = layout?.mode !== 'left' || layout.fullscreen || surface() !== 'reading' || !session?.open?.current;
       if (!pinPage.hidden) {
@@ -572,6 +608,7 @@ const CanopySession = (() => {
 
       sidebar.dataset.placement = col.placement;
       const [left, top, width, height] = col.rect;
+      if (sidebar.style.height !== `${height}px`) lastTree = lastCurrent = null;
       Object.assign(sidebar.style, {
         left: `${left}px`,
         top: `${top}px`,
@@ -792,6 +829,7 @@ const CanopySession = (() => {
       }
       const jump = event.target.closest('[data-jump]');
       if (jump) {
+        pinsOnly = false;
         closeDirectory();
         intent('column-row-activated');
         activate(jump.dataset.jump);
@@ -816,9 +854,23 @@ const CanopySession = (() => {
         openPalette({ branchTree: session.open.tree, scope: null, text: '' });
         return;
       }
-      if (event.target.closest('.skipped, .active-pages-wrap .whole-tree-btn')) {
+      const closeTree = event.target.closest('#session-close-tree');
+      if (closeTree) {
+        if (event.detail <= 1 && isOpenTree(closeTree)) treeAct(closeTree.dataset.tree, 'settle');
+        return;
+      }
+      const skipped = event.target.closest('.skipped');
+      if (skipped) {
+        revealTrail(skipped);
+        return;
+      }
+      const toggle = event.target.closest('.active-pages-wrap .whole-tree-btn');
+      if (toggle) {
         if (pinsOnly) pinsOnly = false;
-        else whole = !whole;
+        else {
+          whole = toggle.dataset.compact !== 'true';
+          revealed.clear();
+        }
         lastCurrent = null;
         updateSidebar();
         return;
@@ -877,7 +929,10 @@ const CanopySession = (() => {
       if (pageMain) {
         if (!isOpenTree(pageMain)) return;
         pinsOnly = false;
-        if (pageMain.closest('[data-standing="archived"]')) whole = false;
+        if (pageMain.closest('[data-standing="archived"]')) {
+          whole = false;
+          revealed.clear();
+        }
         const keepFocus = inSidebar && layout?.column?.placement === 'docked'
           && event.detail === 0 && document.activeElement === pageMain;
         if (inSidebar) updateSidebar();
@@ -1082,6 +1137,7 @@ const CanopySession = (() => {
         if (nextSession !== undefined) {
           if (nextSession?.open?.tree !== session?.open?.tree) {
             whole = pinsOnly = false;
+            revealed.clear();
             resetDirectory();
           }
           updateArchivePulse(nextSession);

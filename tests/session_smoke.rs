@@ -46,6 +46,102 @@ fn open_child(ui: &Ui, parent: VisitId, url: &str, expected_title: &str) -> Resu
     Ok(ui.snapshot()?.current.unwrap())
 }
 
+fn sidebar_trails(ui: &Ui, base: &str) -> Result<()> {
+    let (tree, root) = open_root(ui, &format!("{base}/maps"), "Page maps")?;
+    let mut trail = vec![root];
+    for i in 1..=5 {
+        let name = format!("transport-connections-and-maps-{i}");
+        let page = open_child(
+            ui,
+            trail[i - 1],
+            &format!("{base}/{name}"),
+            &format!("Page {name}"),
+        )?;
+        trail.push(page);
+    }
+    for page in [root, trail[3]] {
+        ui.pages
+            .session(SessionVerb::Pin(PageInTree { tree, page }))?;
+    }
+    let row = |i: usize| format!(".active-row[data-session-page='{}']", trail[i]);
+    let gap = |i| format!("{} .skipped", row(i));
+    wait("Two folded trails", || {
+        text(ui, &gap(3)) == "+2" && text(ui, &gap(5)) == "+1"
+    })?;
+    ui.pages.selected_page().focus();
+    key("F6")?;
+    key("Tab")?;
+    wait("Focused the current page's gap", || {
+        chrome_focused(ui, &gap(5))
+    })?;
+    key("Return")?;
+    wait(
+        "Only the chosen trail opens, with focus on its first page",
+        || {
+            chrome_focused(ui, &format!("{} .page-main", row(4)))
+                && !visible(ui, &row(1))
+                && visible(ui, &gap(3))
+        },
+    )?;
+    key("Down")?;
+    assert!(chrome_focused(ui, &format!("{} .page-main", row(5))));
+
+    ui.window.resize(944, 256);
+    let short_outline = r#"(() => {
+        const box = document.querySelector('.active-pages-wrap');
+        const area = box.getBoundingClientRect();
+        const row = box.querySelector('[data-current=true]').getBoundingClientRect();
+        return innerHeight === 256 && box.scrollHeight > box.clientHeight
+            && area.height >= 2 * row.height && row.top >= area.top && row.bottom <= area.bottom;
+    })()"#;
+    wait(
+        "Short outline scrolls and keeps the current page in view",
+        || chrome(ui, short_outline).is_ok_and(|v| v == true),
+    )?;
+    hover_chrome(ui, &gap(3))?;
+    click_chrome(ui, &gap(3))?;
+    wait(
+        "Center click next to the scrollbar reveals both pages",
+        || chrome_focused(ui, &format!("{} .page-main", row(1))) && visible(ui, &row(2)),
+    )?;
+    assert_eq!(ui.snapshot()?.current, Some(trail[5]));
+    ui.window.resize(1200, 800);
+    wait("Restored sidebar height", || {
+        chrome(ui, "innerHeight").is_ok_and(|h| h == 800)
+    })?;
+
+    click_chrome(ui, ".reading-head .tree-header-btn")?;
+    type_text("transport")?;
+    wait("Page results with no matching trees", || {
+        text(ui, ".directory-label b").starts_with("Matching trees")
+            && chrome(ui, "document.querySelectorAll('.page-jump').length").is_ok_and(|n| n == 5)
+    })?;
+    for (i, id) in trail.iter().enumerate().skip(1) {
+        let end = format!(".page-jump[data-jump='{id}'] .title-end");
+        assert!(text(ui, &end).ends_with(&format!("-{i}")) && rect(ui, &end)?.2 > 0.);
+    }
+    key("Escape")?;
+    key("Escape")?;
+    wait("Return to the outline", || {
+        visible(ui, "#session-close-tree")
+    })?;
+    click_chrome(ui, "#session-close-tree")?;
+    wait("Closing the last tree leaves History on Start", || {
+        visible(ui, "#start-history")
+    })?;
+    click_chrome(ui, "#start-history")?;
+    let entry = format!(".forest-row[data-id='{root}'][aria-selected=true]");
+    wait("History has the closed tree", || visible(ui, &entry))?;
+    key("Return")?;
+    wait("Reopen restores the last visit", || {
+        ui.snapshot().is_ok_and(|s| s.current == Some(trail[5])) && visible(ui, &row(5))
+    })?;
+    click_chrome(ui, "#session-close-tree")?;
+    wait("Back to Start", || visible(ui, "#start-history"))?;
+    println!("PASS local trail expansion, short outline, search suffixes and close to History.");
+    Ok(())
+}
+
 fn close_detour(ui: &Ui, base: &str, pivot: VisitId) -> Result<()> {
     let head = ui.snapshot()?.current.unwrap();
     let leaf = open_child(ui, head, &format!("{base}/deep"), "Page deep")?;
@@ -143,6 +239,7 @@ fn main() -> Result<()> {
     ui.window.resize(1200, 800);
     ui.window.show_all();
     ready(&ui)?;
+    sidebar_trails(&ui, &format!("http://{address}"))?;
 
     let (tree_a, a_root) = open_root(&ui, &format!("http://{address}/alpha"), "Page alpha")?;
     let a_child = open_child(
@@ -274,6 +371,18 @@ fn main() -> Result<()> {
         )
         .is_ok_and(|v| v == true)
     })?;
+    let pin = format!("{row_sel} [data-session-pin]");
+    let center = chrome_point(&ui, &pin)?;
+    click_at(center.0, center.1)?;
+    wait("Unpin from the row", || {
+        visible(&ui, &format!("{row_sel}[data-pinned=false]"))
+    })?;
+    assert_eq!(chrome_point(&ui, &pin)?, center);
+    click_at(center.0, center.1)?;
+    wait("The same spot pins the page again", || {
+        visible(&ui, &format!("{row_sel}[data-pinned=true]"))
+    })?;
+    assert_eq!(chrome_point(&ui, &pin)?, center);
     click_chrome(&ui, &put_away_sel)?;
     wait("Put away toast with Undo appears", || {
         toast_text(&ui).is_some_and(|t| t.contains("Put away ‘Page alpha-child’"))
@@ -556,7 +665,7 @@ fn main() -> Result<()> {
         &format!("#session-sidebar [data-session-page='{a_grandchild}'] .skipped"),
     )?;
     let parent = format!("#session-sidebar [data-session-page='{a_child3}'] .page-main");
-    wait("Whole tree shows the skipped parent", || {
+    wait("Expanding the trail shows the skipped parent", || {
         visible(&ui, &parent)
     })?;
     click_chrome(&ui, &parent)?;
@@ -684,6 +793,21 @@ fn main() -> Result<()> {
             && trees.height > 0 && outline.height > trees.height;
     })()"#;
     assert_eq!(chrome(&ui, switcher_above_outline)?, true);
+    ui.window.resize(944, 256);
+    let short_sidebar = r#"(() => {
+        const search = document.querySelector('.directory-toggle').getBoundingClientRect();
+        const close = document.querySelector('#session-close-tree').getBoundingClientRect();
+        const row = document.querySelector('.active-row[data-current=true]').getBoundingClientRect();
+        const history = document.querySelector('#session-history').getBoundingClientRect();
+        return innerHeight === 256 && search.height > 0 && search.bottom <= close.top
+            && close.bottom <= row.top && row.height > 0 && row.bottom <= history.top;
+    })()"#;
+    wait(
+        "A short sidebar keeps the search heading clear of Close tree",
+        || chrome(&ui, short_sidebar).is_ok_and(|v| v == true),
+    )?;
+    ui.window.resize(1200, 800);
+    wait("Open trees list restored", || visible(&ui, ".tree-list"))?;
     let target = planted[10].id;
     let switch_to = format!(".tree-list [data-session-tree='{target}']");
     let top = chrome(

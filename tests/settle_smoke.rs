@@ -150,7 +150,9 @@ fn main() -> Result<()> {
     })?;
     println!("PASS Ctrl+Shift+W removes the tab and shows the tree used last.");
 
+    chrome(&ui, "intent('set-chrome-mode', {mode: 'top'})")?;
     let alpha = format!("#tab-row [data-id='{}']", ids[0]);
+    wait("Alpha tab visible in Top layout", || visible(&ui, &alpha))?;
     hover_chrome(&ui, &alpha)?;
     xdo(&["click", "2"])?;
     wait("middle-click settles Alpha only", || tabs(&ui) == 1)?;
