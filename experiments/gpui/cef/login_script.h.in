@@ -1,0 +1,35 @@
+constexpr char loginScript[] = R"js(
+function () {
+    if (window !== top || !isSecureContext || self.origin !== location.origin) return;
+    const emit = globalThis.canopyLoginEvent;
+    const send = (event, data) => emit(JSON.stringify({...data, event, origin: location.origin}));
+    let last = '';
+    const fields = () => {
+        if (document.readyState === 'loading') return;
+        const {username, password, asks} = globalThis.__canopyLogins.state();
+        const key = [username, password, asks].join('/');
+        if (key === last) return;
+        last = key;
+        send('fields', {username, password, asks});
+    };
+    if (Object.hasOwn(globalThis, '__canopyLogins')) return fields();
+    const webkit = {messageHandlers: {
+        canopyLoginFields: {postMessage: fields},
+        canopyLoginSent: {postMessage(raw) {
+            const {username, password} = JSON.parse(raw);
+            if (password && password.length <= 16384 && username.length <= 4096)
+                send('sent', {username, password});
+        }}
+    }};
+    const canopyLoginBridge = null;
+    const addEventListener = (name, fn, options) => window.addEventListener(name, event => {
+        if (event.isTrusted) fn(event);
+    }, options);
+    @LOGIN_FIELDS@
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', fields, {once:true});
+    } else {
+        fields();
+    }
+}
+)js";

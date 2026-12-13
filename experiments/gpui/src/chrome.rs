@@ -7,6 +7,7 @@ use canopy::{
 use gpui::{Div, FontWeight, Stateful, svg};
 
 pub(crate) mod account;
+pub(crate) mod passwords;
 mod start;
 
 pub const BG: u32 = 0x0f0f0f;
@@ -52,6 +53,9 @@ fn button(
 
 fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
     let path = match name {
+        "key" => {
+            r#"<path d="M13.5 10.5a5 5 0 1 0-3.1-3.1L2 15.8V21h5v-3h3v-3h2l2-2" stroke-width="1.8"/><circle cx="17" cy="6" r="1" fill="currentColor"/>"#
+        }
         "bookmark" => r#"<path d="M6 3h12v18l-6-4-6 4z" stroke-width="1.7"/>"#,
         "pinned" => r#"<path d="M9 3h6l-1 7 4 4v2H6v-2l4-4zM12 16v6" stroke-width="1.6"/>"#,
         "plus" => r#"<path d="M12 5v14M5 12h14" stroke-width="1.9"/>"#,
@@ -304,7 +308,8 @@ impl Shell {
                         .child(icon("bookmark", 16., if saved { INK } else { MUTED })),
                 );
         }
-        bar.child(self.sync_button(cx))
+        bar.children(self.login_button(narrow, cx))
+            .child(self.sync_button(cx))
     }
 
     fn sync_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {

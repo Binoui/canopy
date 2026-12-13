@@ -18,7 +18,7 @@ pub(super) enum Store {
 pub(super) struct Session {
     pub engine: Sync,
     installation: Option<Installation>,
-    logins: Option<Logins>,
+    pub(super) logins: Option<Logins>,
 }
 
 impl Session {
@@ -129,6 +129,12 @@ impl Shell {
             .replication
             .engine
             .pump_with(&mut self.tree.browser, self.replication.logins.as_ref());
+        if pump.logins_changed
+            && let Some(vault) = self.replication.logins.as_ref()
+        {
+            self.logins.refresh(vault);
+            self.close_login_picker();
+        }
         let devices_changed = pump.status.as_ref().is_some_and(|status| {
             status.account.as_ref().map(|a| &a.devices)
                 != self.sync_status.account.as_ref().map(|a| &a.devices)
@@ -171,6 +177,7 @@ impl Shell {
             self.dismiss(cx);
         }
         if forgotten.current {
+            self.reset_logins();
             self.document = None;
             self.error = None;
             if self.loading.is_none() {

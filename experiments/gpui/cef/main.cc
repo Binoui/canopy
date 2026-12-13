@@ -3,9 +3,11 @@
 #include "include/base/cef_callback.h"
 #include "include/cef_app.h"
 #include "include/cef_client.h"
+#include "include/cef_cookie.h"
 #include "include/cef_parser.h"
 #include "include/wrapper/cef_closure_task.h"
 
+#include "logins.h"
 #include "navigation.h"
 #include "texture.h"
 
@@ -140,23 +142,41 @@ class Page final : public CefClient,
     }
 
     bool Visit(CefRefPtr<CefNavigationEntry> entry, bool current, int index, int) override {
-        if (current && browser_)
+        if (current && browser_) {
+            const int previous = navigation_.document();
             navigation_.address(browser_, entry->GetURL().ToString(), index);
+            if (navigation_.document() != previous)
+                logins_->inspect(browser_, navigation_.document());
+        }
         return false;
     }
 
     void OnLoadStart(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, TransitionType) override {
-        if (mode_ == Mode::Browser && frame->IsMain())
+        if (mode_ == Mode::Browser && frame->IsMain()) {
             navigation_.commit(browser, frame->GetURL().ToString());
+            logins_->reset();
+        }
+    }
+
+    void OnDocumentAvailableInMainFrame(CefRefPtr<CefBrowser> browser) override {
+        if (mode_ == Mode::Browser)
+            logins_->inspect(browser, navigation_.document());
     }
 
     void OnLoadError(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, ErrorCode code, const CefString &,
                      const CefString &failed_url) override {
-        if (mode_ == Mode::Browser && frame->IsMain())
+        if (mode_ == Mode::Browser && frame->IsMain()) {
+            if (code != ERR_ABORTED)
+                logins_->reset();
             navigation_.failed(code, failed_url.ToString());
+        }
     }
 
     void OnLoadEnd(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, int status) override {
+        if (mode_ == Mode::Browser && frame->IsMain()) {
+            if (auto cookies = CefCookieManager::GetGlobalManager(nullptr))
+                cookies->FlushStore(nullptr);
+        }
         if (mode_ == Mode::Sites && frame->IsMain() && !origin_.empty())
             fprintf(stderr, "CEF Complete %s (%d)\n", origin_.c_str(), status);
     }
@@ -207,10 +227,16 @@ class Page final : public CefClient,
 
     void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
         browser_ = browser;
+        if (mode_ == Mode::Browser) {
+            logins_ = new Logins;
+            observer_ = browser->GetHost()->AddDevToolsMessageObserver(logins_);
+            logins_->attach(browser);
+        }
         browser->GetHost()->SetFocus(true);
     }
 
     void OnBeforeClose(CefRefPtr<CefBrowser>) override {
+        observer_ = nullptr;
         browser_ = nullptr;
         CefQuitMessageLoop();
     }
@@ -241,10 +267,14 @@ class Page final : public CefClient,
             host->WasResized();
         } else if (mode_ == Mode::Browser && line.starts_with("load ")) {
             navigation_.load(browser_, std::string_view(line).substr(5));
+        } else if (mode_ == Mode::Browser && line.starts_with("fill ")) {
+            logins_->fill(browser_, navigation_.document(), std::string_view(line).substr(5));
         } else if (mode_ == Mode::Browser && line == "blank") {
+            logins_->reset();
             navigation_.blank(browser_);
         } else if (mode_ == Mode::Browser && line == "stop") {
             navigation_.stop(browser_);
+            logins_->inspect(browser_, navigation_.document());
         } else if (mode_ == Mode::Sites && line.starts_with("site https://")) {
             browser_->GetMainFrame()->LoadURL(line.substr(5));
         } else if (mode_ == Mode::Sites && line == "back" && browser_->CanGoBack()) {
@@ -292,6 +322,8 @@ class Page final : public CefClient,
     CefRefPtr<CefBrowser> browser_;
     const Mode mode_;
     Navigation navigation_;
+    CefRefPtr<Logins> logins_;
+    CefRefPtr<CefRegistration> observer_;
     std::string origin_;
     bool pressed_ = false;
     int width_ = 900, height_ = 600;

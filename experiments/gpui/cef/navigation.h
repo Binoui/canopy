@@ -7,6 +7,18 @@
 #include <string>
 #include <string_view>
 
+inline void SendEvent(CefRefPtr<CefDictionaryValue> event) {
+    auto value = CefValue::Create();
+    value->SetDictionary(event);
+    auto json = CefWriteJSON(value, JSON_WRITER_DEFAULT).ToString();
+    if (json.empty() || json.size() > 1024 * 1024)
+        return;
+    const uint32_t header[] = {UINT32_MAX, uint32_t(json.size())};
+    if (fwrite(header, sizeof header, 1, stdout) != 1 ||
+        fwrite(json.data(), 1, json.size(), stdout) != json.size() || fflush(stdout))
+        std::exit(1);
+}
+
 class Navigation {
     struct Request {
         int id;
@@ -22,19 +34,9 @@ class Navigation {
         return url.starts_with("https://") || url.starts_with("http://");
     }
 
-    static void send(CefRefPtr<CefDictionaryValue> event) {
-        auto value = CefValue::Create();
-        value->SetDictionary(event);
-        auto json = CefWriteJSON(value, JSON_WRITER_DEFAULT).ToString();
-        if (json.empty() || json.size() > 1024 * 1024)
-            return;
-        const uint32_t header[] = {UINT32_MAX, uint32_t(json.size())};
-        if (fwrite(header, sizeof header, 1, stdout) != 1 ||
-            fwrite(json.data(), 1, json.size(), stdout) != json.size() || fflush(stdout))
-            std::exit(1);
-    }
-
   public:
+    int document() const { return document_url_.empty() ? 0 : document_; }
+
     void load(CefRefPtr<CefBrowser> browser, std::string_view args) {
         int id;
         const char *end = args.data() + args.size();
@@ -93,7 +95,7 @@ class Navigation {
         event->SetString("url", url);
         if (issued)
             pending_.reset();
-        send(event);
+        SendEvent(event);
     }
 
     void address(CefRefPtr<CefBrowser> browser, const std::string &url, int index) {
@@ -113,7 +115,7 @@ class Navigation {
         event->SetBool("added", added);
         event->SetInt("document", document_);
         event->SetString("url", url);
-        send(event);
+        SendEvent(event);
     }
 
     void failed(int code, const std::string &url) {
@@ -130,7 +132,7 @@ class Navigation {
         event->SetString("event", "failed");
         event->SetInt("request", id);
         event->SetInt("code", code);
-        send(event);
+        SendEvent(event);
     }
 
     void title(const CefString &title) const {
@@ -140,6 +142,6 @@ class Navigation {
         event->SetString("event", "title");
         event->SetInt("document", document_);
         event->SetString("title", title);
-        send(event);
+        SendEvent(event);
     }
 };

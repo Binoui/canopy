@@ -1,6 +1,7 @@
 mod address;
 mod chrome;
 mod column;
+mod logins;
 mod palette;
 mod replication;
 mod tree;
@@ -174,7 +175,7 @@ fn main() -> Result<()> {
                             while let Ok(event) = events.recv().await {
                                 if this
                                     .update_in(cx, |app, win, cx| {
-                                        if let Err(e) = app.observe(event, win) {
+                                        if let Err(e) = app.observe(event, win, cx) {
                                             app.failure(e.to_string());
                                         }
                                         cx.notify();
@@ -214,6 +215,8 @@ fn main() -> Result<()> {
                         let mut app = Shell {
                             focus,
                             replication,
+                            logins: logins::LoginsUi::new(),
+                            login_panel: None,
                             sync_status: canopy::sync::Status::default(),
                             sync_message: None,
                             tree,
@@ -329,6 +332,8 @@ struct Shell {
     focus: FocusHandle,
     tree: Tree,
     replication: replication::Session,
+    logins: logins::LoginsUi,
+    login_panel: Option<chrome::passwords::Panel>,
     sync_status: canopy::sync::Status,
     sync_message: Option<String>,
     forest: ForestProjection,
@@ -449,6 +454,7 @@ impl Shell {
             Landing::Restore(page) => self.navigate(Act::Select(page), cx),
             Landing::Start => {
                 self.cancel();
+                self.reset_logins();
                 self.document = None;
                 self.error = None;
                 self.page.send("blank".into());
@@ -471,6 +477,7 @@ impl Shell {
 
     fn failure(&mut self, message: String) {
         self.tree.failed();
+        self.reset_logins();
         self.document = None;
         self.error = Some(Failure {
             address: self.loading.take().map(|load| load.url),
@@ -487,9 +494,11 @@ impl Shell {
 
     fn navigate(&mut self, act: Act, cx: &mut Context<Self>) {
         self.cancel();
+        self.login_panel = None;
         self.mode = Mode::Read;
         match self.tree.act(act) {
             Ok(Some(url)) => {
+                self.reset_logins();
                 self.next_request += 1;
                 self.page.send(format!("load {} {url}", self.next_request));
                 self.loading = Some(Load {
@@ -504,7 +513,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn observe(&mut self, event: Event, window: &mut Window) -> Result<()> {
+    fn observe(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         let expected = self.loading.as_ref().map_or(0, |load| load.id);
         match event {
             Event::Commit {
@@ -514,9 +523,14 @@ impl Shell {
             } if expected == request && (request != 0 || self.document.is_some()) => {
                 let url = canopy::address::web_url(&url)?;
                 self.tree.commit(request != 0, url)?;
+                self.reset_logins();
                 self.document = Some(document);
                 self.loading = None;
                 self.error = None;
+            }
+            Event::Fields { .. } | Event::Sent { .. } | Event::Filled { .. } => {
+                self.login_event(event, cx);
+                return Ok(());
             }
             Event::Title { document, title }
                 if Some(document) == self.document && self.loading.is_none() =>
@@ -672,9 +686,12 @@ impl Shell {
             }
             return self.account_key(event, cx);
         }
+        if matches!(self.mode, Mode::Read) && !alt && self.login_key(key, ctrl, shift, cx) {
+            return;
+        }
         match (ctrl, alt, key) {
             (true, false, "s") if shift => return self.open_sync(cx),
-            (true, false, "l") => return self.search(true, cx),
+            (true, false, "l") if !shift => return self.search(true, cx),
             (true, false, "k") if !shift => return self.search(false, cx),
             (true, false, "t") if shift => return self.change(Change::Undo, cx),
             (true, false, "t") => {
@@ -945,6 +962,7 @@ impl Render for Shell {
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                         this.mode = Mode::Read;
+                        this.login_panel = None;
                         this.pressed = true;
                         this.tree.page_press();
                         let (x, y) = local(event.position);
@@ -1034,5 +1052,6 @@ impl Render for Shell {
             })
             .child(self.toolbar(side, cx))
             .child(surface)
+            .children(self.login_popup(cx))
     }
 }

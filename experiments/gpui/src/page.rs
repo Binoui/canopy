@@ -30,6 +30,28 @@ pub struct Update {
 #[derive(Debug, serde::Deserialize, PartialEq)]
 #[serde(tag = "event", rename_all = "lowercase")]
 pub enum Event {
+    #[cfg(feature = "browser")]
+    Fields {
+        document: u32,
+        origin: String,
+        username: bool,
+        password: bool,
+        asks: bool,
+    },
+    #[cfg(feature = "browser")]
+    Sent {
+        document: u32,
+        origin: String,
+        username: String,
+        #[serde(deserialize_with = "secret")]
+        password: canopy::secret::Secret,
+    },
+    #[cfg(feature = "browser")]
+    Filled {
+        document: u32,
+        origin: String,
+        success: bool,
+    },
     Commit {
         request: u32,
         document: u32,
@@ -48,6 +70,11 @@ pub enum Event {
         request: u32,
         code: i32,
     },
+}
+
+#[cfg(feature = "browser")]
+fn secret<'de, D: serde::Deserializer<'de>>(input: D) -> Result<canopy::secret::Secret, D::Error> {
+    serde::Deserialize::deserialize(input).map(canopy::secret::Secret::new)
 }
 
 enum Record {
@@ -71,7 +98,11 @@ impl Record {
             }
             let mut json = vec![0; h as usize];
             stream.read_exact(&mut json)?;
-            return Ok(Self::Navigation(serde_json::from_slice(&json)?));
+            let event = serde_json::from_slice(&json);
+            json.fill(0);
+            return event
+                .map(Self::Navigation)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid page event"));
         }
         let kind = word(stream)?;
         let read_us = word(stream)?;
@@ -164,6 +195,35 @@ impl Page {
             eprintln!("Page input failed ({error})");
         }
     }
+
+    #[cfg(feature = "browser")]
+    pub fn fill(
+        &mut self,
+        document: u32,
+        origin: &canopy::address::WebOrigin,
+        username: &str,
+        password: Option<&canopy::secret::Secret>,
+    ) -> io::Result<()> {
+        #[derive(serde::Serialize)]
+        struct Fill<'a> {
+            document: u32,
+            origin: &'a str,
+            username: &'a str,
+            password: Option<&'a str>,
+        }
+        let mut line = canopy::sync::Zeroizing::new(b"fill ".to_vec());
+        serde_json::to_writer(
+            &mut *line,
+            &Fill {
+                document,
+                origin: origin.as_str(),
+                username,
+                password: password.map(|p| p.expose()),
+            },
+        )?;
+        line.push(b'\n');
+        self.child.stdin.as_mut().unwrap().write_all(&line)
+    }
 }
 
 impl Drop for Page {
@@ -171,7 +231,7 @@ impl Drop for Page {
         // EOF asks the helper to close the page and finish shutdown.
         self.events.close();
         drop(self.child.stdin.take());
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             match self.child.try_wait() {
                 Ok(Some(status)) => {
