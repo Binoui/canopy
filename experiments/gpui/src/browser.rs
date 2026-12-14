@@ -29,8 +29,8 @@ use anyhow::{Context as _, Result, bail, ensure};
 use canopy_gpui_probe::page::{Event, Page, Update};
 use gpui::{
     App, Bounds, ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, QuitMode, ScrollEvent, Window,
-    WindowBounds, WindowOptions, div, img, prelude::*, px, rgb,
+    MouseMoveEvent, MouseUpEvent, NavigationDirection, ObjectFit, Pixels, Point, QuitMode,
+    ScrollEvent, Window, WindowBounds, WindowOptions, div, img, prelude::*, px, rgb,
 };
 use std::fs::OpenOptions;
 #[cfg(unix)]
@@ -1531,6 +1531,14 @@ impl Render for Shell {
                             this.page.send(format!("middle {doc} {x:.0} {y:.0}"));
                         }
                     }),
+                )
+                .on_mouse_down(
+                    MouseButton::Navigate(NavigationDirection::Back),
+                    cx.listener(|this, _, _, cx| this.navigate(Act::Back, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Navigate(NavigationDirection::Forward),
+                    cx.listener(|this, _, _, cx| this.navigate(Act::Forward, cx)),
                 )
                 .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, _| {
                     if this.pointer != Some(event.position) {
