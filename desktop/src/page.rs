@@ -289,7 +289,7 @@ impl Record {
 #[derive(Default)]
 struct PendingFrames(VecDeque<Update>);
 
-const PAGE_AND_POPUP_SLOTS: usize = 2 + 1;
+const PAGE_AND_POPUP_SLOTS: usize = 3 + 1;
 
 impl PendingFrames {
     fn push(&mut self, frame: Update) -> bool {
@@ -458,8 +458,8 @@ mod tests {
     #[test]
     fn busy_page_cannot_displace_its_neighbors_only_paint() {
         let mut frames = PendingFrames::default();
-        for (doc, stamp) in [(1, 1), (2, 2), (1, 3), (1, 4)] {
-            let bytes = [1u32, 1, 7, doc, stamp, 0, 0]
+        for (kind, doc, stamp) in [(7, 1, 1), (7, 2, 2), (7, 3, 3), (6, 1, 4), (7, 1, 5)] {
+            let bytes = [1u32, 1, kind, doc, stamp, 0, 0]
                 .map(u32::to_le_bytes)
                 .concat();
             let Record::Frame(frame) = Record::read(&mut bytes.as_slice()).unwrap() else {
@@ -473,7 +473,7 @@ mod tests {
                 .iter()
                 .map(|f| (f.document, f.started_us))
                 .collect::<Vec<_>>(),
-            [(Some(1), 4), (Some(2), 2)]
+            [(Some(1), 5), (Some(2), 2), (Some(3), 3), (Some(1), 4)]
         );
     }
 
