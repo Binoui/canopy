@@ -220,6 +220,27 @@ function tone() {
             self.end_headers()
             self.wfile.write(b"incomplete")
             return
+        if self.path in ("/live", "/live/child"):
+            with Path(sys.argv[1]).with_suffix(".hits").open("a") as hits:
+                print("live", file=hits)
+            self.page("Notebook", """
+<style>input,button{position:fixed;top:80px;left:60px}
+button{left:500px;width:200px}</style>
+<input id="draft" autocomplete="off">
+<button id="step">Add section</button>
+<script>
+let hiddenTick = false, checks = 0;
+setTimeout(() => document.body.style.height = '4000px', 180);
+onpopstate = () => { if (!location.hash) document.title = 'Returned'; };
+setInterval(() => { if (document.hidden) hiddenTick = true; }, 100);
+document.onclick = event => {
+    if (event.target === draft) return;
+    if (event.target === step) return history.pushState({}, '', '#step');
+    const text = draft.value === 'tester' ? 'draft' : draft.value ? 'unexpected' : 'empty';
+    document.title = [++checks, text, hiddenTick ? 'ran' : 'new', scrollY].join(' ');
+};
+</script>""")
+            return
         if self.path == "/target":
             self.page("Target", "A new page")
             return

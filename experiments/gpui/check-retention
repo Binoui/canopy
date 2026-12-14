@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+key() { "$V" key "$1"; }
+probe() {
+    "$V" click 780 470
+    expect "$1"
+    [[ $(wc -l < "$RUN/port.hits") == "$2" ]]
+}
+open_window "$url/live"
+expect Notebook
+first=$(sql 'select current_id from session')
+"$V" click 415 166
+"$V" type tester
+"$V" wheel 780 470 down 6
+sleep .7
+"$V" click 780 470
+sleep .5
+read -r checks field tick y <<<"$(state)"
+[[ $checks == 1 && $field == draft && $tick == new && $y -gt 0 ]] || { echo "Unexpected initial state $(state)"; exit 1; }
+load "$url/target" Target
+sleep 1.2
+key ctrl+1
+expect "1 draft new $y"
+probe "2 draft ran $y" 1
+[[ $(sql 'select current_id from session') == "$first" ]]
+echo 'PASS one request, draft, hidden script, scroll and visit identity across trees'
+key ctrl+l
+"$V" type "http://127.0.0.1:$PORT/p/Child"
+key Return
+expect Child
+[[ $(sql 'select parent_id from visits join session on current_id=id') == "$first" ]]
+key alt+Left
+expect "2 draft ran $y"
+probe "3 draft ran $y" 1
+key alt+Right
+expect Child
+key alt+Left
+expect "3 draft ran $y"
+probe "4 draft ran $y" 1
+echo 'PASS branch back and forward'
+"${gpui[@]}" --data-dir "$profile" "$url/slow"
+for _ in {1..60}; do [[ ! -f $RUN/port.loading ]] || break; sleep .1; done
+[[ -f $RUN/port.loading ]]
+key Escape
+sleep 4.2
+probe "5 draft ran $y" 1
+[[ $(sql "select count(*) from visits where url='$url/slow'") == 0 ]]
+echo 'PASS canceled switch leaves the source usable'
+"$V" click 860 166
+key ctrl+2
+expect Target
+key ctrl+1
+expect "5 draft ran $y"
+[[ $(sql "select url from visits where id='$first'") == "$url/live" ]]
+key alt+Left
+expect Returned
+probe "6 draft ran $y" 1
+echo 'PASS a live return preserves section history and the saved address'
+load "$url/live" Notebook
+second=$(sql 'select current_id from session')
+[[ $second != "$first" ]]
+probe "1 empty new 0" 2
+key ctrl+shift+w
+expect "6 draft ran $y"
+key ctrl+shift+t
+expect Notebook
+[[ $(sql 'select current_id from session') == "$second" ]]
+probe "1 empty new 0" 3
+key ctrl+1
+expect "6 draft ran $y"
+probe "7 draft ran $y" 3
+echo 'PASS visits with the same address stay independent and closing releases the document'
+key ctrl+l
+"$V" type "$url/live/child"
+key Return
+expect Notebook
+"$V" click 415 166
+"$V" type tester
+probe "1 draft new 0" 4
+key ctrl+w
+expect "7 draft ran $y"
+key ctrl+shift+t
+expect Notebook
+probe "1 empty new 0" 5
+key alt+Left
+expect "7 draft ran $y"
+echo 'PASS closing a branch releases its draft and keeps the parent'
+key ctrl+l
+"$V" type "http://127.0.0.1:1/unreachable"
+key Return
+timeout 10 xdotool search --sync --onlyvisible --name '^Page unavailable .*Canopy' >/dev/null
+key ctrl+1
+expect "7 draft ran $y"
+probe "8 draft ran $y" 5
+echo 'PASS the original draft survives a failed load'
+close_window
+saved=$(sql "select scroll_y from visits where id='$first'")
+[[ $saved == "$y" ]] || { echo "Expected saved scroll $y saw $saved"; exit 1; }
+export CANOPY_MEMORY_BUDGET_MB=0
+open_window
+expect Notebook
+probe "1 empty new $y" 6
+echo 'PASS restart restores only scroll'
+"$V" click 415 166
+"$V" type tester
+key ctrl+2
+expect Target
+sleep 4
+key ctrl+1
+expect Notebook
+probe "1 empty new $y" 7
+[[ $(sql 'select current_id from session') == "$first" ]]
+echo 'PASS memory pressure releases the hidden document and restores its scroll'
+key ctrl+r
+expect Notebook
+probe "1 empty new $y" 8
+echo 'PASS explicit reload replaces the document'
+close_window
