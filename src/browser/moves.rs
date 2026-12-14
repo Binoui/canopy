@@ -3,7 +3,9 @@ use std::collections::HashSet;
 use anyhow::Result;
 use rusqlite::{params, Transaction};
 
-use super::{forest_on, now_ms, places, Browser, Move, Place, Slot, TreeId, VisitId, VisitState};
+#[cfg(any(feature = "desktop", test))]
+use super::Place;
+use super::{forest_on, now_ms, places, Browser, Move, Slot, TreeId, VisitId, VisitState};
 use crate::forest::ForestProjection;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -81,6 +83,7 @@ enum SourceLast {
     Retarget,
 }
 
+#[cfg(any(feature = "desktop", test))]
 pub(crate) struct BranchMoveChoices {
     pub parents: HashSet<VisitId>,
     pub trees: Vec<TreeMoveChoice>,
@@ -88,11 +91,13 @@ pub(crate) struct BranchMoveChoices {
     pub warning: Option<String>,
 }
 
+#[cfg(any(feature = "desktop", test))]
 pub(crate) struct TreeMoveChoice {
     pub tree: TreeId,
     pub title: String,
 }
 
+#[cfg(any(feature = "desktop", test))]
 pub(crate) enum OwnTreeMove {
     Detach,
     Reorder(TreeId),
@@ -288,11 +293,13 @@ fn detach_allowed(forest: &ForestProjection, head: VisitId) -> std::result::Resu
     survivor_allowed(forest, head, forest.tree_of(head).ok_or(Refusal::Gone)?)
 }
 
+#[cfg(any(feature = "desktop", test))]
 impl ForestProjection {
     pub(crate) fn can_detach_branch(&self, head: VisitId) -> bool {
         detach_allowed(self, head).is_ok()
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn can_pop_page(&self, head: VisitId) -> (bool, bool) {
         let Some(visit) = self.visit(head) else {
             return (false, false);

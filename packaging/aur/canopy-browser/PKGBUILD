@@ -16,20 +16,18 @@ sha256sums=('SKIP')
 
 prepare() {
   cd "canopy-${pkgver}"
-  export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --target "$(rustc --print host-tuple)"
 }
 
 build() {
   cd "canopy-${pkgver}"
-  export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
-  cargo build --frozen --release --bin canopy
+  cargo build --frozen --release -p canopy --features desktop --bin canopy-gtk
 }
 
 package() {
   cd "canopy-${pkgver}"
-  install -Dm755 target/release/canopy "${pkgdir}/usr/bin/canopy"
+  install -Dm755 target/release/canopy-gtk "${pkgdir}/usr/bin/canopy"
   install -Dm644 packaging/canopy.desktop "${pkgdir}/usr/share/applications/canopy.desktop"
   install -Dm644 assets/logo/canopy.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/canopy.svg"
   for size in 16 22 24 32; do

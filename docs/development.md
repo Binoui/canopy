@@ -1,14 +1,55 @@
 # Working on Canopy
 
+## Desktop platforms
+
+From the repository root, `cargo run --locked` starts `canopy` from `canopy-desktop`. Rustup selects 1.100.1. The root package `canopy` is the shared Rust core. Both packages belong to the default workspace build, so the main checks cover both. Android and the sync server still select their own packages. See [Linux setup](../README.md#quick-start) and [the desktop guide](../desktop/README.md).
+
+- `desktop/src/app/` holds the GPUI window, navigation, tree and sync session. `desktop/src/page.rs` defines the CEF protocol. `desktop/src/profile.rs` selects a database inside a platform-supplied data home. Keep these shared when adding a platform.
+- `desktop/src/platform/linux/` implements XDG paths, Secret Service access, instance forwarding, X11 and Wayland input, WebKit migration, D-Bus and media services. It prepares the CEF helper in `desktop/cef/` and launches it through `desktop/linux/sandbox`. The Rust build can run offline with cached crates. Only runtime preparation needs the SDK.
+- `experiments/run` compares engines with disposable data. The [comparisons](../experiments/README.md) build as the `engines` example.
+
+Linux x86-64 is the first desktop target. CI type-checks the shared library for Apple Silicon macOS and x86-64 Windows. To repeat that check on Linux, run
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-pc-windows-gnu
+cargo check --locked -p canopy-desktop --lib --target aarch64-apple-darwin --target x86_64-pc-windows-gnu
+```
+
+These checks cover profile selection, page messages and keyboard conversion. The full window and helper still need native builds. Each port needs a GPUI platform backend, CEF runtime layout, signed subprocess launch and sandbox, a data home and stable installation ID, secure storage, single-instance IPC, window coordinates, downloads, notifications, location and media permissions. Test those on each OS, including IME and accessibility. Keep directory identity stable across upgrades because both the vault and sync pairing depend on it.
+
+## GTK fallback
+
+The optional `desktop` feature in the core package builds GTK/WebKitGTK. Install GTK 3, WebKitGTK 4.1, SQLite, pkg-config, bubblewrap and xdg-dbus-proxy. On Debian or Ubuntu use `libgtk-3-dev libwebkit2gtk-4.1-dev libsqlite3-dev` for the libraries. On Arch use `gtk3 webkit2gtk-4.1 libsoup3 sqlite`.
+
+```sh
+cargo run --locked -p canopy --features desktop --bin canopy-gtk
+cargo test --locked -p canopy --features desktop
+```
+
+Quit one browser before switching to the other. They share the profile lock and forest. The session CLI, GTK smoke tests and Linux release packages still use this build. The packaged binary keeps the name `canopy`.
+
 ## Check the project
 
-Check the formatting, the core tests and the compiler diagnostics:
+Run the default checks from the repository root.
 
 ```sh
 cargo fmt --check
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
+
+For GPUI run these checks with Xvfb, xdotool, ImageMagick, Python and sqlite3. The scripts use private profiles. The continuity and keyring checks also build GTK. The keyring check uses gnome-keyring-daemon on a private D-Bus session.
+
+```sh
+desktop/check-tree
+desktop/check-continuity
+desktop/check-gtk-cookies
+desktop/check-gtk-keyring
+desktop/check-settings
+cargo test --locked -p canopy-desktop --bin canopy -- --ignored --test-threads=1
+```
+
+The last command needs a prepared CEF runtime. Run `desktop/cef/build` first if you skipped the window tests.
 
 The optional Bitwarden reference helper has its own test suite, which runs it against a stand-in for `bw`:
 
@@ -17,13 +58,10 @@ python3 helpers/test_canopy_login_bitwarden.py
 ```
 
 
-The GUI tests load locally served pages and drive the window with real pointer and keyboard input. They check the HTML chrome through its own DOM. Install Xvfb and xdotool, then run every suite like this. Unsetting `WAYLAND_DISPLAY` keeps the window on Xvfb from a Wayland session:
+The GTK GUI tests load locally served pages and drive the window with real pointer and keyboard input. They check the HTML chrome through its own DOM. Install Xvfb and xdotool, then run every suite like this. The script keeps the window on Xvfb from a Wayland session.
 
 ```sh
-for suite in tests/*_smoke.rs; do
-  env -u WAYLAND_DISPLAY GDK_BACKEND=x11 xvfb-run -a -s '-screen 0 1440x1000x24' \
-    cargo test --locked --features gui-smoke --test "$(basename "$suite" .rs)" || echo "FAILED $suite"
-done
+.agents/skills/verify-canopy/scripts/check.sh
 ```
 
 Each window suite uses a private, short runtime directory under /tmp and removes it on exit: WebKit leaves sandbox folders behind in the session runtime.
@@ -31,7 +69,7 @@ An explicitly supplied XDG_RUNTIME_DIR outside /run/user/<uid> is respected, so 
 
 Run them all before merging a change to the chrome or the store, and compare any failure with the main branch.
 
-`open_url_smoke` starts the `canopy` binary on temporary data folders and launches it again with addresses, so it checks the hand-off between real processes. It needs no session bus.
+`open_url_smoke` starts the `canopy-gtk` binary on temporary data folders and launches it again with addresses, so it checks the hand-off between real processes. It needs no session bus.
 
 `CANOPY_BLOCKLISTS` accepts whitespace-separated HTTP or HTTPS list URLs.
 The library uses an empty list set when the variable is unset or empty. The
@@ -61,7 +99,7 @@ scripts/readme-shots.sh
 
 It uses a private runtime folder, keeps temporary build files in `.cache/tmp`, and writes `docs/assets/shots/`. `tests/readme_shots.rs` holds the browsing session and the list of pictures. Run without `CANOPY_README_SHOTS`, that test does nothing.
 
-## Where things live
+## Where things live in the core and GTK browser
 
 Only `src/pages/engine/webkit/`, `src/chrome/` (the chrome's own WebKit view) and `src/lib.rs` (environment variables) may name the engine crates `webkit2gtk`, `javascriptcore` and `soup`. The rest of `src/` reaches the engine through `src/pages/engine/`, so another engine can sit beside WebKit. `tests/engine_boundary.rs`, part of `cargo test --locked`, fails when another file names one. Test-only accessors that hand the GUI suites the WebKit view use the backend's `NativeView` alias.
 

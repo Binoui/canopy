@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS=""
+# GTK and GPUI use the same vault schema. Save a synthetic login under
+# the source profile's key using the private test secret store.
+profile="$XDG_DATA_HOME/canopy"
+db="$profile/forest.sqlite3"
+open_window "$url/login"
+expect Login
+"$V" type tester
+"$V" key Tab
+"$V" type sample-test-login
+expect Filled
+"$V" key Return
+expect Welcome
+"$V" click 978 165
+for _ in {1..30}; do
+    [[ $(sqlite3 -readonly "$profile/logins.sqlite3" "select count(*) from items where kind='login'") == 1 ]] && break
+    sleep .1
+done
+close_window
+
+mv "$profile/web" "$RUN/login-setup"
+mkdir -m 700 "$profile/web"
+jar="$XDG_DATA_HOME/canopy/profile/cookies"
+mkdir -p "$(dirname "$jar")"
+expires=$(($(date +%s) + 3600))
+{
+    printf '# HTTP Cookie File\n'
+    printf '#HttpOnly_127.0.0.1\tFALSE\t/\tFALSE\t%s\tremember\tyes\tLax\n' "$expires"
+    printf '127.0.0.1\tFALSE\t/\tFALSE\t%s\tvisit\tyes\tLax\n' "$expires"
+    printf '#HttpOnly_.example.org\tTRUE\t/account\tTRUE\t%s\tsid\tsynthetic\tStrict\n' "$expires"
+    printf 'example.org\tFALSE\t/\tTRUE\t%s\tnone\tvalue\tNone\n' "$expires"
+    printf 'example.org\tFALSE\t/\tTRUE\t%s\tlegacy\tvalue\n' "$expires"
+    printf 'example.org\tFALSE\t/\tTRUE\t1\texpired\told\n'
+    printf 'bad/path\tFALSE\t/\tTRUE\t%s\tinvalid\tbad\n' "$expires"
+} > "$jar"
+cp "$jar" "$RUN/original"
+localdir="$XDG_DATA_HOME/canopy/profile/localstorage"
+mkdir "$localdir"
+python3 -I - "$localdir" "$port" "$other" <<'PYTHON'
+import sqlite3, sys
+for port in sys.argv[2:]:
+    with sqlite3.connect(f"{sys.argv[1]}/http_127.0.0.1_{port}.localstorage") as db:
+        db.execute("CREATE TABLE ItemTable (key TEXT UNIQUE, value BLOB NOT NULL)")
+        db.execute("INSERT INTO ItemTable VALUES (?,?)", ("user", "migrated ✓ 🌳".encode("utf-16le")))
+PYTHON
+profile="$RUN/gpui"
+db="$profile/forest.sqlite3"
+open_window "$url/state"
+expect Anonymous
+close_window
+[[ ! -e $profile/gtk-storage-imported && ! -e $profile/gtk-cookies-imported ]]
+[[ $(sqlite3 -readonly "$profile/logins.sqlite3" "select count(*) from items") == 0 ]]
+profile="$XDG_DATA_HOME/canopy"
+db="$profile/forest.sqlite3"
+# Simulate an existing CEF login with a conflicting cookie.
+printf '127.0.0.1\tFALSE\t/\tFALSE\t%s\tvisit\tno\tLax\n' "$expires" |
+    (cd "$d"; CANOPY_WEB_DIR="$profile/web" cef/helper --import-gtk) 2>>"$EVIDENCE/gpui.log"
+# An unreadable source must leave both the old store and the retry path intact.
+mv "$jar" "$jar.saved"
+ln -s "$jar.saved" "$jar"
+open_window "$url/state"
+expect "Anonymous local"
+close_window
+[[ -f $profile/gtk-storage-imported ]]
+[[ ! -e $profile/gtk-cookies-imported ]]
+mv -T "$jar.saved" "$jar"
+open_window "$url/state"
+expect "Remembered local"
+[[ ! -e $profile/gtk-passwords-imported ]]
+load "$url/login" Login
+"$V" key ctrl+shift+l
+expect Filled
+close_window
+cmp "$jar" "$RUN/original"
+cookies="$profile/web/Default/Cookies"
+[[ $(sqlite3 -readonly "$cookies" "select count(*) from cookies where host_key='.example.org' and path='/account' and name='sid' and is_secure and is_httponly and samesite=2 and expires_utc=($expires+11644473600)*1000000") == 1 ]]
+[[ $(sqlite3 -readonly "$cookies" 'select count(*) from cookies') == 5 ]]
+open_window "$url/state"
+expect "Remembered local"
+close_window
+mv "$profile/web" "$RUN/cleared"
+open_window "$url/state"
+expect Anonymous
+close_window
+echo 'PASS in-place vault reuse, GTK cookie and local storage migration, profile isolation, conflict handling and clearing site data'

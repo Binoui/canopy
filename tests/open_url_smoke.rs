@@ -17,7 +17,7 @@ use std::{
 use anyhow::{bail, ensure, Result};
 use rusqlite::{Connection, OpenFlags};
 
-const CANOPY: &str = env!("CARGO_BIN_EXE_canopy");
+const CANOPY: &str = env!("CARGO_BIN_EXE_canopy-gtk");
 
 fn main() -> Result<()> {
     let _runtime = common::private_runtime()?;

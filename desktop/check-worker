@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+from queue import Queue
+import struct
+import subprocess
+import tempfile
+from threading import Thread
+from time import monotonic
+
+os.chdir(Path(__file__).resolve().parent)
+subprocess.run(["cef/build"], check=True)
+
+PAGE = b"""<script>
+(async () => {
+    if (await Notification.requestPermission() !== 'granted') throw Error('permission');
+    await navigator.serviceWorker.register('/worker.js');
+    const {active} = await navigator.serviceWorker.ready;
+    navigator.serviceWorker.onmessage = ({data}) => {
+        document.title = data;
+        if (data === 'NotAllowedError 1') active.postMessage(2);
+        if (data === 'notificationclick 2') setTimeout(() => active.postMessage(3), 250);
+    };
+    active.postMessage(1);
+})().catch(err => document.title = String(err));
+</script>"""
+
+WORKER = b"""
+self.addEventListener('message', event => {
+    const n = event.data;
+    const options = {body: 'worker body', tag: 'inbox', data: {n}};
+    event.waitUntil(self.registration.showNotification('Notice ' + n, options).then(
+        () => event.source.postMessage('shown ' + n),
+        err => event.source.postMessage(err.name + ' ' + n)));
+});
+for (const type of ['notificationclick', 'notificationclose']) {
+    self.addEventListener(type, event => {
+        const {notification, action} = event;
+        const n = notification.data.n;
+        if (notification.title !== 'Notice ' + n || notification.body !== 'worker body' ||
+            notification.tag !== 'inbox' || action !== '') throw Error('incorrect notification');
+        notification.close();
+        event.waitUntil(self.clients.matchAll({includeUncontrolled: true}).then(windows => {
+            for (const window of windows) window.postMessage(type + ' ' + n);
+        }));
+    });
+}
+"""
+
+
+class Page(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        script = self.path == "/worker.js"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/javascript" if script else "text/html")
+        self.end_headers()
+        self.wfile.write(WORKER if script else PAGE)
+
+
+def read(stream, events):
+    while header := stream.read(8):
+        width, height = struct.unpack("<II", header)
+        if width == 0xffffffff:
+            events.put(json.loads(stream.read(height)))
+        else:
+            stream.read(16 + width * height * 4)
+
+
+def check(process, origin, events, navigation):
+    def send(command):
+        process.stdin.write((command + "\n").encode())
+        process.stdin.flush()
+
+    def expect(name, **fields):
+        deadline = monotonic() + 10
+        while True:
+            event = events.get(timeout=max(0, deadline - monotonic()))
+            if event["event"] == "title" and event["title"] == origin.removeprefix("http://"):
+                continue
+            if event["event"] in ("commit", "permission", "desktop", "title"):
+                if event["event"] == "desktop" and event["action"] == "close":
+                    assert event["id"] == clicked and event["document"] == doc
+                    send(f'desktop {doc} {origin} {clicked} "close"')
+                    closed.add(clicked)
+                    continue
+                assert event["event"] == name, event
+                assert fields.items() <= event.items(), (fields, event)
+                return event
+
+    closed = set()
+    clicked = None
+    send(f"load {navigation} {origin}/")
+    doc = expect("commit", request=navigation, url=origin + "/")["document"]
+    prompt = expect("permission", kind="notifications", origin=origin, document=doc)
+    send(f"permission {prompt['id']} {doc} {origin} allow")
+    for n in (1, 2, 3):
+        request = expect("desktop", action="notify", origin=origin, document=doc,
+                         title=f"Notice {n}", body="worker body", tag="inbox")
+        key = f"desktop {doc} {origin} {request['id']}"
+        if n == 1:
+            send(key + ' "denied"')
+            expect("title", title="NotAllowedError 1")
+            print("PASS host denial rejects the worker's showNotification promise")
+            continue
+        send(f'desktop {doc + 1} {origin} {request["id"]} "denied"')
+        send(f'desktop {doc} http://localhost {request["id"]} "denied"')
+        send(key + ' "show"')
+        expect("title", title=f"shown {n}")
+        action = "click" if n == 2 else "close"
+        if n == 2:
+            clicked = request["id"]
+        else:
+            assert clicked in closed
+        send(f'{key} "{action}"')
+        expect("title", title=f"notification{action} {n}")
+        print(f"PASS rejected stale replies and delivered notification{action} with the worker's data")
+    return doc
+
+
+with tempfile.TemporaryDirectory() as profile, ThreadingHTTPServer(("127.0.0.1", 0), Page) as site:
+    Thread(target=site.serve_forever, daemon=True).start()
+    env = dict(os.environ, CANOPY_WEB_DIR=profile)
+    with subprocess.Popen(
+        ["cef/helper", "--canopy"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    ) as process:
+        events = Queue()
+        reader = Thread(target=read, args=(process.stdout, events), daemon=True)
+        reader.start()
+        try:
+            origin = f"http://127.0.0.1:{site.server_port}"
+            first = check(process, origin, events, 1)
+            second = check(process, origin, events, 2)
+            assert first != second
+            print("PASS the registered worker still delivers after reload")
+        finally:
+            process.stdin.close()
+            site.shutdown()
+            try:
+                process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                raise
+            reader.join()
+        assert process.returncode == 0

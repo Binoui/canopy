@@ -196,7 +196,7 @@
       <div class="platforms">
         <div class="platform">
           <h3>Linux desktop</h3>
-          <p>One Rust program on GTK 3 and WebKitGTK 4.1. It runs on X11 and Wayland, with one live web view per branch you keep open and SQLite holding the forest.</p>
+          <p>The packaged Linux version uses GTK 3 and WebKitGTK 4.1. It runs on X11 and Wayland, with one live web view per branch you keep open and SQLite holding the forest.</p>
           <ul>
             <li>Trees, the strip, the column, Left and Top layouts, the Canopy map, and History.</li>
             <li>Saved text search, Later pages, downloads attached to their page, Web Inspector, Print, and tab muting.</li>
@@ -245,13 +245,14 @@
     <div class="step">
       <h3>Other Linux</h3>
       <div class="step-body">
-        <p>Download a build from <a href="https://github.com/Binoui/canopy/releases">GitHub Releases</a>, or build from source. On Debian or Ubuntu, install stable Rust and these libraries first.</p>
+        <p>Download a build from <a href="https://github.com/Binoui/canopy/releases">GitHub Releases</a>, or build the GTK release from source. For the new GPUI and CEF desktop, follow the <a href="https://github.com/Binoui/canopy#quick-start">quick start</a>. On Debian or Ubuntu, install Rustup and these libraries for GTK.</p>
         <pre data-copy><code>sudo apt install build-essential pkg-config libgtk-3-dev \
   libwebkit2gtk-4.1-dev libsqlite3-dev bubblewrap xdg-dbus-proxy</code></pre>
         <p>Then build an optimized binary into <code>~/.local/bin</code>.</p>
         <pre data-copy><code>git clone https://github.com/Binoui/canopy
 cd canopy
-cargo install --path . --locked --root ~/.local</code></pre>
+cargo build --release --locked -p canopy --features desktop --bin canopy-gtk
+install -Dm755 target/release/canopy-gtk ~/.local/bin/canopy</code></pre>
         <p>The <a href="https://github.com/Binoui/canopy#install-it">readme</a> adds Canopy to your desktop menu and makes it your default browser.</p>
       </div>
     </div>

@@ -2,6 +2,8 @@
 
 This guide covers signing setup, cutting a tagged release on GitHub, updating the AUR packages, and configuring Obtainium for Android updates.
 
+The Linux archive and AUR recipe still install `canopy-gtk` as `canopy`. Switch them to the GPUI binary when the release includes the CEF runtime and launcher and can start outside a source checkout.
+
 ## Configure Android signing secrets
 
 GitHub Actions requires four repository secrets to sign tagged Android APKs. If any secret is missing on a tag push, the `android` job fails so a debug-signed APK is never published.

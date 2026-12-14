@@ -1,0 +1,1182 @@
+use super::*;
+use gpui::{AnyWindowHandle, Div};
+use split::{Layout, Split};
+use std::collections::HashMap;
+
+mod drag;
+mod resize;
+mod saved;
+mod split;
+
+const PANE_BAR: f32 = 36.;
+
+fn content_bounds(mut bounds: Bounds<Pixels>, paired: bool) -> Bounds<Pixels> {
+    if paired {
+        bounds.origin.y += px(PANE_BAR);
+        bounds.size.height = (bounds.size.height - px(PANE_BAR)).max(Pixels::ZERO);
+    }
+    bounds
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Placement {
+    Left,
+    Right,
+    Window,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Pair {
+    slots: [Option<VisitId>; 2],
+    #[serde(skip)]
+    detached: bool,
+    split: Split,
+}
+
+impl Pair {
+    fn new(visit: VisitId) -> Self {
+        Self {
+            slots: [Some(visit), None],
+            detached: false,
+            split: Split::default(),
+        }
+    }
+
+    fn side(self, visit: VisitId) -> Option<usize> {
+        self.slots.iter().position(|v| *v == Some(visit))
+    }
+
+    fn place(mut self, visit: VisitId, target: Placement) -> Self {
+        let side = usize::from(target != Placement::Left);
+        if self.side(visit) == Some(1 - side) {
+            self.slots.swap(0, 1);
+        }
+        self.slots[side] = Some(visit);
+        self.detached = target == Placement::Window;
+        self
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Panes {
+    pub enabled: bool,
+    pairs: HashMap<TreeId, Pair>,
+    resize: Option<resize::Resize>,
+    pub frame: Option<Update>,
+    pub peer: Option<u32>,
+    pub view: tree::View,
+    pub(super) loading: Option<Load>,
+    failure: Option<(VisitId, String)>,
+    pub sizes: HashMap<u32, (u32, u32)>,
+    window: Option<AnyWindowHandle>,
+    returning: Option<drag::PageDrag>,
+    opening: bool,
+    pub menu: Option<(VisitId, gpui::WindowId)>,
+    pub link: Option<Url>,
+    pub offset: (f32, f32),
+}
+
+impl Panes {
+    pub fn load(dir: &Path) -> Self {
+        let enabled = std::fs::read_to_string(dir.join("experimental-page-windows"))
+            .is_ok_and(|s| s.trim() == "on");
+        Self {
+            enabled,
+            pairs: if enabled {
+                saved::load(dir)
+            } else {
+                HashMap::new()
+            },
+            ..Default::default()
+        }
+    }
+}
+
+impl Shell {
+    pub(crate) fn set_page_windows(&mut self, enabled: bool) -> Result<()> {
+        std::fs::write(
+            self.dir.join("experimental-page-windows"),
+            if enabled { "on" } else { "off" },
+        )?;
+        self.panes.enabled = enabled;
+        self.panes.pairs.clear();
+        self.panes.menu = None;
+        self.panes.link = None;
+        self.map = None;
+        self.sync_peer();
+        self.panes.save_splits(&self.dir)
+    }
+
+    fn pair(&self) -> Option<Pair> {
+        let visit = self.forest.current()?;
+        let pair = *self.panes.pairs.get(&self.forest.tree_of(visit)?)?;
+        pair.side(visit)?;
+        Some(pair)
+    }
+
+    pub(crate) fn pane_label(&self, visit: VisitId) -> Option<&'static str> {
+        let pair = self.pair()?;
+        Some(match (pair.detached, pair.side(visit)?) {
+            (false, 0) => "Left",
+            (false, _) => "Right",
+            (true, 0) => "Main",
+            (true, _) => "Window",
+        })
+    }
+
+    pub(super) fn doc_for(&self, visit: VisitId) -> Option<u32> {
+        self.live_pages
+            .iter()
+            .find(|p| p.committed.visit == visit)
+            .map(|p| p.document)
+    }
+
+    pub(super) fn other_visit(&self) -> Option<VisitId> {
+        let pair = self.pair()?;
+        pair.slots[1 - pair.side(self.forest.current()?)?]
+    }
+
+    pub(super) fn sync_peer(&mut self) {
+        let peer = self
+            .document
+            .and(self.other_visit())
+            .and_then(|v| self.doc_for(v));
+        if peer != self.panes.peer {
+            self.page
+                .send(format!("companion {}", peer.unwrap_or_default()));
+            self.panes.sizes.clear();
+        }
+        self.bind_peer(peer);
+    }
+
+    pub(super) fn prune_pairs(&mut self) {
+        if self.panes.pairs.is_empty() && self.panes.peer.is_none() && self.panes.loading.is_none()
+        {
+            return;
+        }
+        self.panes
+            .pairs
+            .retain(|tree, pair| pair.valid(*tree, &self.forest));
+        self.sync_peer();
+    }
+
+    pub(super) fn commit_pane(
+        &mut self,
+        previous: Option<VisitId>,
+        placement: Option<Placement>,
+    ) -> Option<u32> {
+        if !self.panes.enabled {
+            return None;
+        }
+        let visit = self.forest.current()?;
+        let tree = self.forest.tree_of(visit)?;
+        if let Some(old) = previous.filter(|v| self.forest.tree_of(*v) == Some(tree)) {
+            if let Some(target) = placement {
+                let pair = self.panes.pairs.entry(tree).or_insert(Pair::new(old));
+                let side = usize::from(target != Placement::Left);
+                if pair.side(visit).is_none()
+                    && (pair.slots[1 - side].is_none()
+                        || (target == Placement::Window && pair.slots[1] == Some(old)))
+                {
+                    pair.slots.swap(0, 1);
+                }
+                *pair = pair.place(visit, target);
+            } else if let Some(pair) = self.panes.pairs.get_mut(&tree)
+                && pair.side(visit).is_none()
+                && let Some(side) = pair.side(old)
+            {
+                let replace = if pair.slots[1 - side].is_none() {
+                    1 - side
+                } else {
+                    side
+                };
+                pair.slots[replace] = Some(visit);
+            }
+        }
+        self.other_visit().and_then(|visit| self.doc_for(visit))
+    }
+
+    pub(crate) fn beside(&mut self, act: Act, window: bool, cx: &mut Context<Self>) {
+        let target = if window {
+            Placement::Window
+        } else if self.forest.current().and_then(|v| self.pair()?.side(v)) == Some(1) {
+            Placement::Left
+        } else {
+            Placement::Right
+        };
+        self.navigate_placed(act, target, cx);
+    }
+
+    fn navigate_placed(&mut self, act: Act, target: Placement, cx: &mut Context<Self>) {
+        let side = usize::from(target != Placement::Left);
+        if self.other_side() == Some(side) {
+            self.focus_peer(cx);
+        }
+        self.navigate(act, cx);
+        if let Some(load) = &mut self.loading {
+            load.placement = Some(target);
+        }
+    }
+
+    pub(crate) fn place(&mut self, visit: VisitId, target: Placement, cx: &mut Context<Self>) {
+        self.map = None;
+        self.panes.menu = None;
+        let Some(tree) = self.forest.tree_of(visit) else {
+            return;
+        };
+        if self.active().is_none_or(|t| t.id != tree) {
+            return;
+        }
+        if self.forest.current() != Some(visit)
+            && self.pair().is_none_or(|p| p.side(visit).is_none())
+        {
+            return self.navigate_placed(Act::Select(visit), target, cx);
+        }
+        let pair = self.panes.pairs.entry(tree).or_insert(Pair::new(visit));
+        *pair = pair.place(visit, target);
+        self.sync_peer();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_split(&mut self, cx: &mut Context<Self>) {
+        if let Some(tree) = self.active().map(|t| t.id) {
+            if self.panes.pairs.remove(&tree).is_none() {
+                if let Some(v) = self.forest.current() {
+                    self.place(v, Placement::Left, cx);
+                }
+            } else {
+                self.sync_peer();
+            }
+        }
+        self.panes.menu = None;
+        cx.notify();
+    }
+
+    fn show_only(&mut self, visit: VisitId, cx: &mut Context<Self>) {
+        if self.other_visit() == Some(visit) {
+            if self.panes.peer.is_none() {
+                self.notice("The other page isn't ready yet.".into());
+                cx.notify();
+                return;
+            }
+            self.focus_peer(cx);
+        }
+        if self.forest.current() == Some(visit) && self.pair().is_some() {
+            self.toggle_split(cx);
+        }
+    }
+
+    fn dock(&mut self, cx: &mut Context<Self>) {
+        if let Some(tree) = self.active().map(|t| t.id)
+            && let Some(pair) = self.panes.pairs.get_mut(&tree)
+        {
+            pair.detached = false;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn other_side(&self) -> Option<usize> {
+        let pair = self.pair()?;
+        let side = 1 - pair.side(self.forest.current()?)?;
+        pair.slots[side].map(|_| side)
+    }
+
+    pub(crate) fn focus_side(&mut self, side: usize, cx: &mut Context<Self>) {
+        if let Some(visit) = self.pair().and_then(|p| p.slots[side])
+            && self.forest.current() != Some(visit)
+        {
+            self.navigate(Act::Select(visit), cx);
+        }
+    }
+
+    pub(super) fn window_activated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.replication.foreground(window.is_window_active());
+        if !window.is_window_active() {
+            cx.stop_active_drag(window);
+            let resized = self.cancel_resize();
+            if self.panes.menu.take().is_some() || resized {
+                cx.notify();
+            }
+            return;
+        }
+        if self.pair().is_some_and(|p| p.detached)
+            && !self.mode.overlay()
+            && self.map.is_none()
+            && self.popup.is_none()
+        {
+            self.focus_side(usize::from(self.is_detached(window)), cx);
+        }
+    }
+
+    pub(crate) fn toggle_window(&mut self, cx: &mut Context<Self>) {
+        if self.pair().is_some_and(|p| p.detached) {
+            self.dock(cx);
+        } else if let Some(v) = self.forest.current() {
+            self.place(v, Placement::Window, cx);
+        }
+    }
+
+    pub(crate) fn toggle_map(&mut self, cx: &mut Context<Self>) {
+        self.panes.menu = None;
+        self.mode = Mode::Read;
+        self.map = if self.map.is_some() {
+            None
+        } else {
+            Some(Default::default())
+        };
+        cx.notify();
+    }
+}
+
+impl Shell {
+    pub(super) fn is_detached(&self, window: &Window) -> bool {
+        self.panes
+            .window
+            .is_some_and(|handle| handle.window_id() == window.window_handle().window_id())
+    }
+
+    pub(super) fn closed_window(&mut self, id: gpui::WindowId, cx: &mut Context<Self>) {
+        if id == self.main_window.window_id() {
+            self.close_detached(cx);
+        } else if self
+            .panes
+            .window
+            .is_some_and(|handle| handle.window_id() == id)
+        {
+            self.panes.window = None;
+            self.dock(cx);
+        }
+    }
+
+    fn close_detached(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.panes.window.take() {
+            let main = self.main_window;
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    if window.is_window_active() {
+                        let _ = main.update(cx, |_, main, _| main.activate_window());
+                    }
+                    window.remove_window();
+                });
+            });
+        }
+    }
+
+    pub(super) fn sync_windows(&mut self, cx: &mut Context<Self>) {
+        self.cancel_hidden_resize();
+        if !self.pair().is_some_and(|p| p.detached) {
+            self.close_detached(cx);
+        } else if self.panes.window.is_none() && !self.panes.opening {
+            self.panes.opening = true;
+            let shell = cx.entity();
+            let bounds = Bounds::centered(None, gpui::size(px(740.), px(640.)), cx);
+            let open = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    app_id: Some(APP_ID.into()),
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    window.set_window_title("Canopy · Page window");
+                    shell.update(cx, |s, cx| {
+                        s.panes.window = Some(window.window_handle());
+                        s.panes.opening = false;
+                        cx.observe_window_activation(window, |s, win, cx| {
+                            s.window_activated(win, cx)
+                        })
+                        .detach();
+                        s.focus.focus(window, cx);
+                        cx.notify();
+                    });
+                    shell
+                },
+            );
+            cx.spawn(async move |this, cx| {
+                if let Err(e) = open.await {
+                    let _ = this.update(cx, |s, cx| {
+                        s.panes.opening = false;
+                        s.dock(cx);
+                        s.notice(format!("Could not open page window: {e}"));
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+
+    pub(super) fn detached_focused(&self) -> bool {
+        self.pair()
+            .is_some_and(|p| p.detached && p.slots[1] == self.forest.current())
+    }
+
+    pub(super) fn detached_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let size = window.viewport_size();
+        let c = chrome::colors(cx);
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_popout))
+            .bg(rgb(c.bg))
+            .text_color(rgb(c.text))
+            .text_size(px(13.))
+            .on_key_down(cx.listener(|s, event: &KeyDownEvent, win, cx| {
+                if event.keystroke.modifiers.control
+                    && matches!(event.keystroke.key.as_str(), "q" | "w")
+                {
+                    s.dock(cx);
+                } else if s.pair().is_some_and(|p| p.slots[1] == s.forest.current())
+                    || event.keystroke.modifiers.alt
+                {
+                    s.key(event, win, cx);
+                }
+            }))
+            .child(if self.detached_focused() && self.mode.overlay() {
+                self.overlay(cx)
+            } else {
+                self.page_area(self.page_bounds(window), true, cx)
+            })
+            .children(self.placement_menu(window, cx))
+            .when(
+                self.pair()
+                    .is_some_and(|p| p.slots[1] == self.forest.current()),
+                |root| {
+                    root.children(self.permission_popup(cx).or_else(|| self.login_popup(cx)))
+                        .children(self.context_menu(size, cx))
+                        .children(self.reading_panel(cx))
+                        .children(self.form_dialog(cx))
+                },
+            )
+    }
+
+    fn input_for(&mut self, doc: u32, command: String, cx: &mut Context<Self>) {
+        if self.popup.is_some() || self.mode.overlay() || self.map.is_some() {
+            return;
+        }
+        if self.panes.peer == Some(doc) {
+            self.focus_peer(cx);
+        }
+        if self.document == Some(doc) {
+            if command.starts_with("down ") {
+                self.tree.page_press();
+            }
+            self.page.send(command);
+        }
+    }
+
+    pub(super) fn frame_for(&self, doc: u32) -> Option<&Update> {
+        [&self.frame, &self.panes.frame]
+            .into_iter()
+            .flatten()
+            .find(|f| f.document == Some(doc))
+    }
+
+    fn web_view(&mut self, doc: u32, bounds: Bounds<Pixels>, cx: &mut Context<Self>) -> Div {
+        let w = f32::from(bounds.size.width).max(1.);
+        let h = f32::from(bounds.size.height).max(1.);
+        let target = (w.min(3840.) as u32, h.min(2160.) as u32);
+        if self.panes.sizes.insert(doc, target) != Some(target) {
+            self.page
+                .send(format!("viewport {doc} {} {}", target.0, target.1));
+        }
+        let frame = self.frame_for(doc);
+        let (fw, fh) = frame.map_or(target, |f| f.size);
+        let local = move |p: Point<Pixels>| {
+            (
+                f32::from(p.x - bounds.origin.x) * fw as f32 / w,
+                f32::from(p.y - bounds.origin.y) * fh as f32 / h,
+            )
+        };
+        let release =
+            move |s: &mut Shell, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Shell>| {
+                if s.pressed == Some(doc) {
+                    s.pressed = None;
+                    let (x, y) = local(e.position);
+                    s.input_for(doc, format!("up {x} {y}"), cx);
+                    if let Some(url) = s.panes.link.take() {
+                        cx.notify();
+                        if s.document == Some(doc)
+                            && bounds.contains(&e.position)
+                            && let Some(parent) = s.forest.current()
+                        {
+                            let edge = f32::from(e.position.x - bounds.origin.x);
+                            let target = if edge < 44. {
+                                Placement::Left
+                            } else if edge > w - 44. {
+                                Placement::Right
+                            } else {
+                                return;
+                            };
+                            s.navigate_placed(
+                                Act::Go(url, canopy::browser::NavigationTarget::ChildOf(parent)),
+                                target,
+                                cx,
+                            );
+                        }
+                    }
+                }
+            };
+        div()
+            .relative()
+            .flex_shrink_0()
+            .w(px(w))
+            .h(px(h))
+            .overflow_hidden()
+            .children(frame.map(|f| img(f.image.clone()).size_full().object_fit(ObjectFit::Fill)))
+            .when(
+                self.panes.link.is_some() && self.document == Some(doc),
+                |view| {
+                    let edge = || {
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(44.))
+                            .bg(gpui::rgba(0x24ad7980))
+                    };
+                    view.child(edge().left_0()).child(edge().right_0())
+                },
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                    s.mode = Mode::Read;
+                    s.login_panel = None;
+                    s.focus_page();
+                    s.panes.link = None;
+                    s.pressed = Some(doc);
+                    let (x, y) = local(e.position);
+                    s.input_for(doc, format!("down {x} {y}"), cx);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up(MouseButton::Left, cx.listener(release))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(release))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                    let (x, y) = local(e.position);
+                    if e.modifiers.shift && s.document == Some(doc) {
+                        s.show_menu(x, y, Default::default());
+                    } else {
+                        s.input_for(doc, format!("right {doc} {x:.0} {y:.0}"), cx);
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, _, cx| this.navigate(Act::Back, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _, _, cx| this.navigate(Act::Forward, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                    let (x, y) = local(e.position);
+                    s.input_for(doc, format!("middle {doc} {x:.0} {y:.0}"), cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                if !cx.has_active_drag() && s.pointer != Some(e.position) {
+                    s.pointer = Some(e.position);
+                    let (x, y) = local(e.position);
+                    s.page.send(format!("pointer {doc} move {x} {y}"));
+                }
+            }))
+            .on_scroll(cx.listener(move |s, e: &ScrollEvent, _, cx| {
+                let (x, y) = local(e.position);
+                if e.modifiers.control {
+                    if s.document == Some(doc) {
+                        s.zoom_wheel(e.delta, cx);
+                    }
+                } else {
+                    let delta = f32::from(e.delta.pixel_delta(px(40.)).y);
+                    s.page.send(format!("pointer {doc} scroll {x} {y} {delta}"));
+                }
+            }))
+    }
+
+    pub(super) fn pages_visible(&self) -> bool {
+        self.document.is_some()
+            && (self
+                .loading
+                .as_ref()
+                .is_none_or(|load| load.placement.is_some())
+                || self.form_question().is_some()
+                || self.panes.peer.is_some()
+                || self.selecting_other_page())
+    }
+
+    pub(super) fn page_bounds(&self, window: &Window) -> Bounds<Pixels> {
+        let size = window.viewport_size();
+        if self.is_detached(window) {
+            return Bounds::new(Point::default(), size);
+        }
+        let side = if self.collapsed || (self.mode.overlay() && self.forest.tabs().is_empty()) {
+            0.
+        } else {
+            RAIL
+        };
+        Bounds::new(
+            gpui::point(px(side), px(BAR)),
+            gpui::size(
+                (size.width - px(side)).max(px(1.)),
+                (size.height - px(BAR)).max(px(1.)),
+            ),
+        )
+    }
+
+    pub(super) fn page_area(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        detached: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let c = chrome::colors(cx);
+        let pair = self.pair();
+        let layout = pair.filter(|p| !p.detached).map(|p| p.split.layout(bounds));
+        let rects = layout
+            .as_ref()
+            .map_or(std::slice::from_ref(&bounds), |layout| &layout.panes);
+        let mut area = div().relative().size_full().bg(rgb(c.border));
+        for (i, &rect) in rects.iter().enumerate() {
+            let slot = if detached { 1 } else { i };
+            let visit = match pair {
+                Some(p) => p.slots[slot],
+                None => self.forest.current(),
+            };
+            let doc = visit
+                .and_then(|v| self.doc_for(v))
+                .or_else(|| if pair.is_none() { self.document } else { None });
+            let mut pane = div()
+                .absolute()
+                .left(rect.left() - bounds.left())
+                .top_0()
+                .flex()
+                .flex_col()
+                .w(rect.size.width)
+                .h(rect.size.height)
+                .overflow_hidden()
+                .bg(rgb(c.bg));
+            if let (Some(v), Some(doc)) = (visit, doc) {
+                let active = self.document == Some(doc);
+                let view = content_bounds(rect, pair.is_some());
+                if active {
+                    self.panes.offset = (view.left().into(), view.top().into());
+                }
+                if let Some(pair) = pair {
+                    let load = if active {
+                        &self.loading
+                    } else {
+                        &self.panes.loading
+                    };
+                    let address = if let Some(load) = load {
+                        format!("Loading {}", load.url)
+                    } else if !active && let Some((_, message)) = &self.panes.failure {
+                        message.clone()
+                    } else if active {
+                        self.location().to_owned()
+                    } else {
+                        self.panes
+                            .view
+                            .location()
+                            .map(Url::to_string)
+                            .unwrap_or_default()
+                    };
+                    let button = |id: &'static str, tip: &'static str| {
+                        div()
+                            .id((id, slot))
+                            .size(px(28.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .rounded_md()
+                            .hover(|s| s.bg(rgb(c.hover)))
+                            .tooltip(move |_, cx| cx.new(|_| chrome::Tip(tip.into())).into())
+                    };
+                    let expand = button("expand", "Fill the main window with this page")
+                        .child(chrome::icon("expand", 16., c.muted))
+                        .on_click(cx.listener(move |s, _, _, cx| s.show_only(v, cx)));
+                    let window_button = if detached {
+                        button("window", "Dock this page")
+                            .w(px(48.))
+                            .text_color(rgb(c.ink))
+                            .child("Dock")
+                            .on_click(cx.listener(|s, _, _, cx| s.dock(cx)))
+                    } else {
+                        button("window", "Pop out this page")
+                            .child(chrome::icon("pop-out", 16., c.muted))
+                            .on_click(
+                                cx.listener(move |s, _, _, cx| s.place(v, Placement::Window, cx)),
+                            )
+                    };
+                    let other = pair.slots[1 - slot].unwrap_or(v);
+                    let close = button("close-pane", "Close pane")
+                        .child(chrome::icon("close", 16., c.muted))
+                        .on_click(cx.listener(move |s, _, _, cx| s.show_only(other, cx)));
+                    pane = pane.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(3.))
+                            .px(px(7.))
+                            .w_full()
+                            .h(px(PANE_BAR))
+                            .flex_shrink_0()
+                            .bg(rgb(c.chrome))
+                            .border_b(px(if active { 2. } else { 1. }))
+                            .border_color(rgb(if active { c.green } else { c.border }))
+                            .child(self.grip(v, cx))
+                            .when_some(self.forest.visit(v), |bar, page| {
+                                bar.child(chrome::monogram(&page.url, 15.))
+                            })
+                            .child(
+                                div()
+                                    .id(("address", slot))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .px_1()
+                                    .text_color(rgb(if active { c.text } else { c.muted }))
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(rgb(c.ink)))
+                                    .child(address)
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        if s.document != Some(doc) {
+                                            s.navigate(Act::Select(v), cx);
+                                        } else {
+                                            s.search(true, cx);
+                                        }
+                                    })),
+                            )
+                            .child(expand)
+                            .child(window_button)
+                            .child(close),
+                    );
+                }
+                pane = pane.child(self.web_view(doc, view, cx));
+            } else if let Some(v) = visit {
+                let opening = self.panes.loading.is_some()
+                    || self.tree.view.restoring(&self.tree.browser) == Some(v);
+                pane = pane
+                    .items_center()
+                    .justify_center()
+                    .p_3()
+                    .gap_3()
+                    .when_some(self.forest.visit(v), |pane, page| {
+                        pane.child(
+                            div()
+                                .max_w_full()
+                                .truncate()
+                                .text_size(px(16.))
+                                .child(page.label().to_owned()),
+                        )
+                    })
+                    .child(if opening {
+                        "Opening page…".into()
+                    } else {
+                        self.panes
+                            .failure
+                            .as_ref()
+                            .map(|(_, message)| message.clone())
+                            .unwrap_or_else(|| "Loading stopped.".into())
+                    })
+                    .when(!opening, |pane| {
+                        pane.child(
+                            div()
+                                .id("retry-pane")
+                                .cursor_pointer()
+                                .rounded_md()
+                                .bg(rgb(c.active))
+                                .px_3()
+                                .py_2()
+                                .child("Try again")
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    if s.other_visit() == Some(v) {
+                                        s.restore_other_page();
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    });
+            } else {
+                pane = pane
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .child(div().text_size(px(16.)).child("Open a page here"))
+                    .when(!self.collapsed && !detached, |pane| {
+                        pane.child(
+                            div()
+                                .text_color(rgb(c.muted))
+                                .child("Drag a page from the sidebar"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("new-side")
+                            .cursor_pointer()
+                            .bg(rgb(c.active))
+                            .rounded_md()
+                            .px_3()
+                            .py_2()
+                            .child("Enter address    Ctrl + L")
+                            .on_click(cx.listener(|s, _, _, cx| s.search(false, cx))),
+                    );
+            }
+            area = area.child(pane);
+        }
+        if let Some(layout) = layout {
+            area = area.child(self.divider(bounds, layout.center, cx));
+        }
+        area.on_drop(cx.listener(Self::drop_page))
+    }
+}
+
+impl Shell {
+    pub(crate) fn grip(&self, visit: VisitId, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let c = chrome::colors(cx);
+        let focused = self.forest.current() == Some(visit) && self.pair().is_some();
+        let grip = div()
+            .id(format!("place-{visit}"))
+            .size(px(28.))
+            .flex_shrink_0()
+            .rounded_md()
+            .flex()
+            .items_center()
+            .justify_center()
+            .group("page-grip")
+            .when(self.panes.menu.is_none(), |grip| {
+                grip.tooltip(|_, cx| {
+                    cx.new(|_| chrome::Tip("Drag or click to move this page".into()))
+                        .into()
+                })
+            })
+            .hover(|s| s.bg(rgb(c.active)))
+            .child(
+                chrome::icon("grip", 19., if focused { c.ink } else { c.muted })
+                    .group_hover("page-grip", |s| s.text_color(rgb(c.ink))),
+            )
+            .on_click(cx.listener(move |s, _, window, cx| {
+                let menu = (visit, window.window_handle().window_id());
+                s.panes.menu = (s.panes.menu != Some(menu)).then_some(menu);
+                cx.notify();
+            }));
+        self.draggable_page(grip, visit, cx)
+    }
+
+    pub(super) fn placement_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let (v, owner) = self.panes.menu?;
+        if owner != window.window_handle().window_id() {
+            return None;
+        }
+        let bounds = self.page_bounds(window);
+        let c = chrome::colors(cx);
+        let mut menu = div()
+            .flex()
+            .w(px(330.))
+            .max_w_full()
+            .gap(px(6.))
+            .p(px(8.))
+            .rounded(px(16.))
+            .bg(rgb(c.chrome))
+            .border_1()
+            .border_color(rgb(c.border))
+            .shadow_md()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        for (target, title, icon) in [
+            (Placement::Left, "Left", "focus-left"),
+            (Placement::Right, "Right", "focus-right"),
+            (Placement::Window, "Pop out", "pop-out"),
+        ] {
+            menu = menu.child(
+                div()
+                    .id(icon)
+                    .group("placement")
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(76.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.))
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(rgb(c.border))
+                    .bg(rgb(c.tile))
+                    .text_size(px(13.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .hover(|s| {
+                        s.bg(rgb(c.active))
+                            .border_color(rgb(c.green))
+                            .text_color(rgb(c.ink))
+                    })
+                    .child(
+                        chrome::icon(icon, 26., c.muted)
+                            .group_hover("placement", |s| s.text_color(rgb(c.ink))),
+                    )
+                    .child(title)
+                    .on_click(cx.listener(move |s, _, _, cx| s.place(v, target, cx))),
+            );
+        }
+        Some(
+            div()
+                .absolute()
+                .left(bounds.left())
+                .top(bounds.top())
+                .w(bounds.size.width)
+                .h(bounds.size.height)
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, cx| {
+                        s.panes.menu = None;
+                        cx.notify();
+                    }),
+                )
+                .child(menu),
+        )
+    }
+}
+
+impl Shell {
+    pub(super) fn selecting_other_page(&self) -> bool {
+        self.tree
+            .view
+            .restoring(&self.tree.browser)
+            .is_some_and(|visit| self.other_visit() == Some(visit))
+    }
+
+    pub(super) fn take_peer_restore(&mut self) -> Option<Load> {
+        let visit = self.tree.view.restoring(&self.tree.browser)?;
+        if self.panes.peer.is_some() || self.panes.view.restoring(&self.tree.browser) != Some(visit)
+        {
+            return None;
+        }
+        let load = self.panes.loading.take()?;
+        self.panes.view.failed();
+        Some(load)
+    }
+
+    fn restore_target(&self) -> Option<VisitId> {
+        self.document?;
+        let tree = self.active()?.id;
+        let pair = self.panes.pairs.get(&tree)?;
+        if !pair.valid(tree, &self.forest) {
+            return None;
+        }
+        self.other_visit()
+    }
+
+    pub(super) fn restore_other_page(&mut self) {
+        if self.panes.peer.is_some() || self.panes.loading.is_some() {
+            return;
+        }
+        let Some(visit) = self.restore_target() else {
+            return;
+        };
+        self.panes.failure = None;
+        match self.tree.restore_peer(&mut self.panes.view, visit) {
+            Ok((url, target)) => self.panes.loading = Some(self.start_load(url, target)),
+            Err(error) => self.peer_failure(error.to_string()),
+        }
+    }
+
+    pub(super) fn bind_peer(&mut self, peer: Option<u32>) {
+        if self.panes.peer == peer {
+            if peer.is_some() || (self.panes.loading.is_none() && self.panes.failure.is_none()) {
+                return;
+            }
+            let restoring = self.panes.view.restoring(&self.tree.browser);
+            let failed = self.panes.failure.as_ref().map(|(visit, _)| *visit);
+            if let Some(visit) = restoring.or(failed)
+                && self.restore_target() == Some(visit)
+            {
+                return;
+            }
+        }
+        if let Some(load) = self.panes.loading.take() {
+            self.page.send(format!("stop {}", load.id));
+        }
+        self.panes.view.flush_scroll(&mut self.tree.browser);
+        self.panes.view = self
+            .live_pages
+            .iter()
+            .find(|p| Some(p.document) == peer)
+            .map(|p| tree::View::from_document(p.committed.clone()))
+            .unwrap_or_default();
+        self.panes.peer = peer;
+        self.panes.failure = None;
+        self.rebuild();
+    }
+
+    pub(super) fn focus_peer(&mut self, cx: &mut Context<Self>) {
+        let (Some(next), Some(old)) = (self.panes.peer, self.document) else {
+            return;
+        };
+        if let Err(error) = self.panes.view.focus(&mut self.tree.browser) {
+            self.notice(error.to_string());
+            return;
+        }
+        if self.form_question().is_some() {
+            self.cancel();
+        }
+        self.cancel_permission();
+        self.reset_logins();
+        self.end_reading();
+        self.login_panel = None;
+        self.mode = Mode::Read;
+        self.error = None;
+        std::mem::swap(&mut self.tree.view, &mut self.panes.view);
+        std::mem::swap(&mut self.loading, &mut self.panes.loading);
+        std::mem::swap(&mut self.document, &mut self.panes.peer);
+        std::mem::swap(&mut self.frame, &mut self.panes.frame);
+        self.page.send(format!("show {next} {old}"));
+        self.apply_scale(next);
+        if let Some((_, message)) = self.panes.failure.take() {
+            self.notice(message);
+        }
+        if let Err(error) = self.refresh() {
+            self.notice(error.to_string());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn peer_failure(&mut self, message: String) {
+        if let Some(load) = self.panes.loading.take() {
+            self.page.send(format!("stop {}", load.id));
+        }
+        self.panes.view.failed();
+        self.panes.failure = self.other_visit().map(|visit| (visit, message));
+    }
+
+    pub(super) fn observe_peer(&mut self, event: &Event) -> Result<bool> {
+        use canopy::address::web_url;
+        use canopy::browser::Visibility::Unfocused;
+        if self.panes.peer.is_none() {
+            self.bind_peer(None);
+            if self.panes.loading.is_none() {
+                return Ok(false);
+            }
+        }
+        let old = self.panes.peer.unwrap_or_default();
+        let expected = self.panes.loading.as_ref().map_or(0, |l| l.id);
+        let matches_request =
+            |request: u32, source: u32| request == expected && (request != 0 || source == old);
+        let view = &mut self.panes.view;
+        let prior = view.current().map(|d| d.visit);
+        let (doc, present) = match event {
+            Event::Title { document, title } if *document == old && expected == 0 => {
+                view.title(&mut self.tree.browser, title)?;
+                self.refresh()?;
+                return Ok(true);
+            }
+            Event::Commit {
+                request,
+                previous,
+                document,
+                url,
+                history,
+            } if matches_request(*request, *previous) => {
+                let owner = self.live_pages.iter().find(|p| p.document == *previous);
+                let target = self.panes.loading.as_ref().map(|l| l.target);
+                view.arrive(
+                    &mut self.tree.browser,
+                    Unfocused,
+                    tree::Arrival {
+                        owner,
+                        document: *document,
+                        target,
+                        url: web_url(url)?,
+                        snapshot: history,
+                    },
+                )?;
+                (*document, *previous == 0 || target.is_some())
+            }
+            Event::Selected {
+                request,
+                document,
+                url,
+            } if *request == expected
+                && let Some(Target::Select {
+                    document: wanted,
+                    step,
+                }) = self.panes.loading.as_ref().map(|l| l.target)
+                && *document == wanted =>
+            {
+                let page = self
+                    .live_pages
+                    .iter()
+                    .find(|p| p.document == wanted)
+                    .context("The requested page has closed.")?;
+                view.select(
+                    &mut self.tree.browser,
+                    &page.committed,
+                    step,
+                    web_url(url)?,
+                    Unfocused,
+                )?;
+                (wanted, true)
+            }
+            Event::Failed {
+                request,
+                document,
+                code,
+            } if matches_request(*request, *document) => {
+                if *code == -3 && self.panes.peer.is_some() {
+                    view.failed();
+                    self.panes.loading = None;
+                } else {
+                    self.peer_failure(format!("Chromium couldn't load this page ({code})."));
+                }
+                return Ok(true);
+            }
+            _ => return Ok(false),
+        };
+        let page = view.current().cloned().context("The other page closed.")?;
+        if let Some(prior) = prior
+            && let Some(tree) = self.forest.tree_of(prior)
+            && let Some(pair) = self.panes.pairs.get_mut(&tree)
+            && let Some(side) = pair.side(prior)
+        {
+            pair.slots[side] = Some(page.visit);
+        }
+        let (source, history) = match event {
+            Event::Commit {
+                previous, history, ..
+            } => (*previous, Some(history)),
+            _ => (doc, None),
+        };
+        self.panes.loading = None;
+        self.panes.failure = None;
+        self.panes.peer = Some(doc);
+        if present {
+            self.page.send(format!("present {doc} {old}"));
+        }
+        self.panes.sizes.remove(&old);
+        self.remember_document(doc, page, source, history);
+        self.refresh()?;
+        self.apply_mute();
+        Ok(true)
+    }
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        self.cancel_resize();
+        self.panes.view.flush_scroll(&mut self.tree.browser);
+        if let Err(error) = self.panes.save_splits(&self.dir) {
+            eprintln!("Could not save page splits: {error}");
+        }
+    }
+}
