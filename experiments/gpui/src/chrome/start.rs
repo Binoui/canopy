@@ -300,7 +300,13 @@ impl Shell {
                 let depth = std::iter::successors(Some(v), |v| self.forest.visit(v.parent?))
                     .take(7)
                     .count();
-                entry.pl(px(38. + 16. * depth as f32)).child(
+                let narrow = self.requested.0 < 600;
+                let indent = if narrow {
+                    12. * depth as f32
+                } else {
+                    38. + 16. * depth as f32
+                };
+                entry.pl(px(indent)).child(
                     button(format!("history-page-{id}"), cx, move |s, cx| {
                         s.navigate(Act::Select(id), cx)
                     })
@@ -310,7 +316,7 @@ impl Shell {
                     .gap(px(12.))
                     .px(px(12.))
                     .when(selected, |s| s.bg(rgb(c.active)))
-                    .child(monogram(&v.url, 16.))
+                    .when(!narrow, |s| s.child(monogram(&v.url, 16.)))
                     .child(
                         stack()
                             .flex_1()
@@ -321,7 +327,7 @@ impl Shell {
                             )
                             .child(label(v.url.to_string()).text_color(rgb(c.muted))),
                     )
-                    .when(selected, |s| {
+                    .when(selected && !narrow, |s| {
                         s.child(
                             div()
                                 .text_size(px(11.))
