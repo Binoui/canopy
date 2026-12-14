@@ -36,7 +36,7 @@ Type a known site name such as `reddit` and press **Enter** to open its home pag
 | **Ctrl+Shift+S** or **Sync** | Sign in, check sync status, sync now or manage devices. |
 | **Ctrl+H**, **Ctrl+Shift+T** | Find closed trees or undo the most recent close. |
 | **Delete** beside a tree in History, or **Shift+Delete** | Remove the closed tree and all its pages from History and search. Release Shift between deletions. **Undo** restores the last deletion until you leave History or delete another tree. |
-| **Alt+Left**, **Alt+Right**, **Ctrl+R**, **Ctrl+Q** | Go to the parent, open the most recent child, reload or quit. |
+| **Alt+Left**, **Alt+Right**, **Ctrl+R**, **Ctrl+Q** | Go Back, go Forward, reload or quit. |
 
 The start page has Continue cards, tree notes, bookmarks and suggestions. Search can open existing saved text offline. **Open source** returns to the original visit. **Esc** dismisses the active screen or stops a pending load. While reading, **Esc** goes to the website. This experiment covers the left sidebar and the start and search screens. The spatial map and split panes are still missing.
 
@@ -109,7 +109,13 @@ When you switch trees or open another branch from Canopy, the page stays live. Y
 
 Under memory pressure, Canopy releases hidden pages. Closing a tree or branch also releases its pages. After a release or restart, Canopy loads the saved address and tries to restore your scroll position. Canopy does not save drafts to restore them later.
 
-Following a link or submitting a form inside a page can replace the document. A click that adds a new page through JavaScript can create a branch. Jumping to a section stays on the current visit. Text input is basic.
+After you follow a link, Back and Forward can return to the original Chromium entry. Use the toolbar, **Alt+Left**, **Alt+Right** or the mouse side buttons. If Chromium kept the document, you get its draft and scroll position back. If it did not, the page may load again. A new link after Back replaces the forward entries in Chromium. You can still open the other branch from the sidebar.
+
+A click that adds a new address through JavaScript can create a child visit. Section links stay on the same visit. Back prefers an earlier visit in the open tree, then the parent, then an earlier section. Text input is basic.
+
+Canopy asks before returning to a live form result. **Escape** cancels. If the result has left the cache, Canopy opens the saved address by GET. The website may show a different page.
+
+Run `experiments/gpui/check-native-history` to check link navigation, JavaScript history, drafts, visit IDs, redirects, form returns, cancellation and reload in a private window.
 
 Run `experiments/gpui/check-retention` to check drafts, scripts, scroll position, and request counts across switches, cancellation, reload, restart, and memory pressure.
 

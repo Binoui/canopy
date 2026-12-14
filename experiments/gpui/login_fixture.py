@@ -22,7 +22,79 @@ class Login(BaseHTTPRequestHandler):
 <style>body{{background:white;margin:60px;font:24px sans-serif}}input,button{{display:block;font:22px sans-serif;padding:8px;margin:12px}}</style>
 <h2>{title}</h2>{body}""".encode())
 
+    def trail(self, title):
+        with Path(sys.argv[1]).with_suffix(".trail").open("a") as log:
+            print(self.command, self.path, file=log)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        if self.path in ("/trail/slow", "/trail/uncached", "/trail/change"):
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Set-Cookie", f"trail={title}; Path=/; SameSite=Lax")
+        self.end_headers()
+        self.wfile.write(f"<!doctype html><title>{title}</title>".encode())
+        self.wfile.write(b"""
+<style>body{height:4000px}nav{position:fixed;top:50px;left:40px;display:grid;grid-template-columns:repeat(4,180px);gap:10px}
+nav>*{height:50px;background:#eee;border:0;text-align:center;font:20px/50px sans-serif}</style>
+<form method=post action="/trail" id="send"></form>
+<nav>
+<input name="note" id="draft" form="send" autocomplete="off">
+<a href="/trail/next">Next</a>
+<a href="/trail/last">Last</a>
+<button form="send">Send</button>
+<button onclick="history.back()">Back</button>
+<button onclick="history.forward()">Forward</button>
+<button onclick="history.go(-2)">Two back</button>
+<button onclick="route()">Route</button>
+<a href="/trail/change">Leave</a>
+<button onclick="label()">Check</button>
+<button form="send" formaction="/trail/redirect">Redirect</button>
+<button form="send" formaction="/trail/uncached">Uncached</button>
+<button onclick="repeatAddress()">Same address</button>
+</nav>
+<script>
+const nameAtLoad = document.title;
+function label() {
+    if (history.state?.same) document.title = history.state.same;
+    else if (history.state?.route) document.title = 'Route';
+    else if (history.state?.marked) document.title = [nameAtLoad, 'returned', draft.value || 'empty', scrollY].join(' ');
+}
+function repeatAddress() {
+    history.pushState({same:'First entry'}, '', location.href);
+    history.pushState({same:'Second entry'}, '', location.href);
+    history.replaceState({same:'Edited entry'}, '', location.href);
+    label();
+}
+function route() {
+    history.pushState({route:true}, '', '/trail/route');
+    label();
+}
+document.addEventListener('click', event => {
+    if (nameAtLoad !== 'Result' && event.target !== draft && !history.state)
+        history.replaceState({marked:true}, '', location.href);
+}, true);
+onpopstate = onpageshow = () => setTimeout(label, 60);
+</script>""")
+
     def do_GET(self):
+        if self.path == "/trail/slow":
+            signal = Path(sys.argv[1]).with_suffix(".waiting")
+            if signal.exists():
+                signal.write_text("pending")
+                sleep(2)
+                try:
+                    self.trail("Late")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+            else:
+                signal.touch()
+                self.trail("Slow")
+            return
+        if self.path.startswith("/trail"):
+            self.trail({
+                "/trail": "Start", "/trail/next": "Next", "/trail/last": "Last",
+                "/trail/uncached": "Fresh", "/trail/change": "Changed",
+            }.get(self.path, "Unexpected load"))
+            return
         if self.path == "/worker/notifications.js":
             self.send_response(200)
             self.send_header("Content-Type", "application/javascript")
@@ -375,6 +447,14 @@ form.oninput = () => {
 
     def do_POST(self):
         fields = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        if self.path == "/trail/redirect":
+            self.send_response(303)
+            self.send_header("Location", "/trail")
+            self.end_headers()
+            return
+        if self.path in ("/trail", "/trail/uncached"):
+            self.trail("Result")
+            return
         accepted = [
             {"user": ["tester"], "pass": ["sample-test-login"]},
             {"user": ["tester"], "pass": ["updated-test-login"]},
