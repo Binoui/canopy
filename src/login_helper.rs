@@ -19,15 +19,13 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashSet, VecDeque},
-    ffi::OsStr,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
 };
 
-use anyhow::{anyhow, bail, Context, Result};
-use gio::prelude::*;
+use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use url::Url;
 use zeroize::{Zeroize, Zeroizing};
@@ -59,7 +57,16 @@ pub struct LoginHelper {
     inner: Rc<Inner>,
 }
 
+pub struct HelperRequest {
+    pub program: PathBuf,
+    pub verb: &'static str,
+    pub input: Zeroizing<String>,
+    pub patience: Duration,
+    pub done: Box<dyn FnOnce(Result<Zeroizing<String>>)>,
+}
+
 struct Inner {
+    run: Box<dyn Fn(HelperRequest)>,
     program: PathBuf,
     name: String,
     /// What the last `unlock` answered, handed back with every request.
@@ -77,7 +84,12 @@ struct Found {
 impl LoginHelper {
     /// Finds the helper called `name`: a path, or the `<name>` of a `canopy-login-<name>`
     /// program next to Canopy or on the PATH.
+    #[cfg(feature = "desktop")]
     pub fn find(name: &str) -> Result<Self> {
+        Self::find_with(name, run_gtk)
+    }
+
+    pub fn find_with(name: &str, run: impl Fn(HelperRequest) + 'static) -> Result<Self> {
         let command = Self::command(name);
         let program = if name.contains('/') {
             command
@@ -95,6 +107,7 @@ impl LoginHelper {
         }
         Ok(Self {
             inner: Rc::new(Inner {
+                run: Box::new(run),
                 name: Self::display_name(&program),
                 program,
                 state: RefCell::new(None),
@@ -161,6 +174,7 @@ impl LoginHelper {
         helpers
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn configured_display_name(name: &str) -> String {
         Self::display_name(&Self::command(name))
     }
@@ -192,64 +206,82 @@ impl Inner {
     /// once it exits or `patience` runs out.
     fn ask(
         self: &Rc<Self>,
-        verb: &str,
+        verb: &'static str,
         mut request: Value,
         patience: Duration,
         done: impl FnOnce(Result<Value>) + 'static,
     ) {
-        use gio::SubprocessFlags as Flags;
         request["state"] = match self.state.borrow().as_ref() {
             Some(state) => json!(state.as_str()),
             None => Value::Null,
         };
         let input = Zeroizing::new(request.to_string());
         forget(&mut request);
-        let process = match gio::Subprocess::newv(
-            &[self.program.as_os_str(), OsStr::new(verb)],
-            Flags::STDIN_PIPE | Flags::STDOUT_PIPE,
-        ) {
-            Ok(process) => process,
-            Err(error) => {
-                return done(Err(anyhow!(
-                    "Could not start {}'s login helper. {}",
-                    self.name,
-                    error.message()
-                )))
-            }
-        };
-        let done = Rc::new(RefCell::new(Some(done)));
-        let cancel = gio::Cancellable::new();
-        let timer = {
-            let (done, cancel, process, name) = (
-                done.clone(),
-                cancel.clone(),
-                process.clone(),
-                self.name.clone(),
-            );
-            glib::timeout_add_local_once(patience, move || {
-                if let Some(done) = done.borrow_mut().take() {
-                    cancel.cancel();
-                    process.force_exit();
-                    done(Err(anyhow!("{name} took too long to answer.")));
-                }
-            })
-        };
         let name = self.name.clone();
-        process.communicate_utf8_async(Some(input.to_string()), Some(&cancel), move |result| {
-            let Some(done) = done.borrow_mut().take() else {
-                return;
-            };
-            timer.remove();
-            done(match result {
-                Ok((Some(output), _)) => answer(&name, &output),
-                Ok(_) => Err(anyhow!("{name}'s login helper gave no answer.")),
-                Err(error) => Err(anyhow!(
-                    "{name}'s login helper stopped. {}",
-                    error.message()
-                )),
-            });
+        (self.run)(HelperRequest {
+            program: self.program.clone(),
+            verb,
+            input,
+            patience,
+            done: Box::new(move |result| done(result.and_then(|output| answer(&name, &output)))),
         });
     }
+}
+
+#[cfg(feature = "desktop")]
+fn run_gtk(request: HelperRequest) {
+    use anyhow::anyhow;
+    use gio::{prelude::*, SubprocessFlags as Flags};
+    use std::ffi::OsStr;
+
+    let HelperRequest {
+        program,
+        verb,
+        input,
+        patience,
+        done,
+    } = request;
+    let name = LoginHelper::display_name(&program);
+    let process = match gio::Subprocess::newv(
+        &[program.as_os_str(), OsStr::new(verb)],
+        Flags::STDIN_PIPE | Flags::STDOUT_PIPE,
+    ) {
+        Ok(process) => process,
+        Err(error) => {
+            return done(Err(anyhow!(
+                "Could not start {}'s login helper. {}",
+                name,
+                error.message()
+            )))
+        }
+    };
+    let done = Rc::new(RefCell::new(Some(done)));
+    let cancel = gio::Cancellable::new();
+    let timer = {
+        let (done, cancel, process, name) =
+            (done.clone(), cancel.clone(), process.clone(), name.clone());
+        glib::timeout_add_local_once(patience, move || {
+            if let Some(done) = done.borrow_mut().take() {
+                cancel.cancel();
+                process.force_exit();
+                done(Err(anyhow!("{name} took too long to answer.")));
+            }
+        })
+    };
+    process.communicate_utf8_async(Some(input.to_string()), Some(&cancel), move |result| {
+        let Some(done) = done.borrow_mut().take() else {
+            return;
+        };
+        timer.remove();
+        done(match result {
+            Ok((Some(output), _)) => Ok(Zeroizing::new(output.to_string())),
+            Ok(_) => Err(anyhow!("{name}'s login helper gave no answer.")),
+            Err(error) => Err(anyhow!(
+                "{name}'s login helper stopped. {}",
+                error.message()
+            )),
+        });
+    });
 }
 
 impl LoginProvider for LoginHelper {
@@ -517,6 +549,7 @@ mod tests {
         assert_eq!(helpers[2].program, first.join("canopy-login-zeta"));
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn find_requires_executable_bit() {
         let dir = tempfile::tempdir().unwrap();

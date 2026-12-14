@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS=""
+mkdir "$RUN/bin"
+export HELPER_TEST="$RUN" FAKE_MASTER=master BITWARDEN_HELPER="$PWD/helpers/canopy-login-bitwarden"
+for tool in bash bwrap python3; do ln -s "$(command -v "$tool")" "$RUN/bin/$tool"; done
+gpui=(env -u BW_SESSION PATH="$RUN/bin" "${gpui[@]}")
+python3 -I - "$RUN/bin" <<'PYTHON'
+import json, runpy, sys
+from pathlib import Path
+fixture = runpy.run_path("helpers/test_canopy_login_bitwarden.py")
+folder = Path(sys.argv[1])
+for name, data in [("bw", fixture["FAKE_BW"]), ("zenity", fixture["FAKE_DIALOG"])]:
+    (folder / name).write_text(data)
+    (folder / name).chmod(0o700)
+login = fixture["item"]("test", "tester", "sample-test-login", uri="http://127.0.0.1")
+(folder / "vault.json").write_text(json.dumps({"signed_in": True, "items": [login]}))
+PYTHON
+cat > "$RUN/bin/canopy-login-bitwarden" <<'SH'
+#!/bin/bash
+echo "$1" >> "$HELPER_TEST/verbs"
+exec "$BITWARDEN_HELPER" "$@"
+SH
+chmod 700 "$RUN/bin/canopy-login-bitwarden"
+marker() {
+    for _ in {1..100}; do
+        if grep -q "^$2" "$RUN/$1" 2>/dev/null; then sleep .5; return; fi
+        sleep .1
+    done
+    "$V" shot missing-event window
+    echo "Missing helper event $2" >&2
+    exit 1
+}
+open_window "$url/login"
+expect Login
+"$V" key ctrl+comma
+"$V" key shift+Tab
+"$V" key shift+Tab
+"$V" key Right
+[[ ! -e "$RUN/verbs" ]]
+"$V" key Return
+"$V" shot provider window
+[[ $(cat "$profile/login-helper") == bitwarden ]]
+"$V" key Escape
+marker verbs get
+"$V" key ctrl+shift+l
+marker bin/calls.log "list items"
+[[ $(state) == Login ]]
+"$V" key ctrl+shift+l
+expect Filled
+echo 'PASS selected the Bitwarden helper, unlocked and explicitly filled'
+load "$url/login" Login
+"$V" type tester
+"$V" key Tab
+"$V" type updated-test-login
+expect Updated
+"$V" key Return
+expect Welcome
+"$V" shot offer window
+! grep -q store "$RUN/verbs" || exit 1
+"$V" click 978 165
+marker bin/calls.log "edit item test"
+grep -q updated-test-login "$RUN/bin/vault.json"
+[[ $(sqlite3 -readonly "$profile/logins.sqlite3" "select count(*) from items where kind='login'") == 0 ]]
+echo 'PASS approved update went to the helper and left the Canopy vault empty'
+close_window
+rm "$RUN/verbs" "$RUN/bin/calls.log"
+open_window "$url/login"
+expect Login
+marker verbs get
+[[ ! -e "$RUN/bin/calls.log" ]]
+"$V" key ctrl+comma
+"$V" key shift+Tab
+"$V" key shift+Tab
+"$V" key Right
+"$V" key Return
+[[ $(cat "$profile/login-helper") == off ]]
+"$V" key Escape
+rm "$RUN/verbs"
+load "$url/login" Login
+"$V" key ctrl+shift+l
+[[ $(state) == Login && ! -e "$RUN/bin/calls.log" && ! -e "$RUN/verbs" ]]
+close_window
+if grep -Eq '(sample|updated)-test-login' "$EVIDENCE/gpui.log"; then exit 1; fi
+echo 'PASS restart retained the helper without the unlock state, Off stopped requests'

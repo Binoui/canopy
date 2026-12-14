@@ -20,7 +20,7 @@ pub mod atomic_file;
 pub mod blocking;
 #[cfg(feature = "desktop")]
 pub mod chrome;
-#[cfg(feature = "desktop")]
+#[cfg(feature = "desktop-profile")]
 pub mod login_helper;
 #[cfg(feature = "desktop")]
 pub mod pages;

@@ -2,7 +2,7 @@ use super::*;
 use canopy::{
     address::WebOrigin,
     days::now_ms,
-    logins::{Login, autofill::Answer},
+    logins::{Login, autofill::Answer, provider::ConfiguredProvider},
 };
 
 pub(crate) enum Panel {
@@ -12,13 +12,16 @@ pub(crate) enum Panel {
 }
 
 impl Shell {
-    pub(crate) fn apply_provider(&mut self) {
-        self.logins = logins::LoginsUi::new();
+    pub(crate) fn apply_provider(&mut self, logins: logins::LoginsUi) {
+        self.logins = logins;
         self.login_panel = None;
-        let enabled = self.provider == canopy::logins::provider::ConfiguredProvider::Vault
-            && self.replication.logins.is_some();
+        let enabled = self.provider_enabled() && self.replication.logins.is_some();
         self.page
             .send(if enabled { "logins on" } else { "logins off" }.into());
+    }
+
+    fn provider_enabled(&self) -> bool {
+        self.provider == ConfiguredProvider::Vault || self.logins.uses_helper()
     }
 
     pub(crate) fn reset_logins(&mut self) {
@@ -33,7 +36,7 @@ impl Shell {
     }
 
     fn login_page(&self) -> Option<&Url> {
-        if self.provider != canopy::logins::provider::ConfiguredProvider::Vault {
+        if !self.provider_enabled() {
             return None;
         }
         self.document?;
@@ -89,24 +92,7 @@ impl Shell {
                     password,
                     asks,
                 );
-                self.close_login_picker();
-                if let Some(deadline) = self.logins.deadline()
-                    && Some(deadline) != old
-                    && let Some(save) = &self.logins.save
-                {
-                    let id = save.id;
-                    self.login_panel = Some(Panel::Save(id));
-                    cx.spawn(async move |this, cx| {
-                        async_io::Timer::at(deadline).await;
-                        let _ = this.update(cx, |this, cx| {
-                            this.logins.sweep();
-                            if matches!(this.login_panel, Some(Panel::Save(current)) if current == id) {
-                                this.login_panel = None;
-                                cx.notify();
-                            }
-                        });
-                    }).detach();
-                }
+                self.update_login_panel(old, cx);
             }
             Event::Sent {
                 username, password, ..
@@ -124,6 +110,40 @@ impl Shell {
                 ));
             }
             _ => {}
+        }
+    }
+
+    pub(crate) fn helper_reply(&mut self, reply: logins::Response, cx: &mut Context<Self>) {
+        let Some(vault) = self.replication.logins.as_ref() else {
+            return;
+        };
+        let old = self.logins.deadline();
+        if let Err(error) = self.logins.reply(vault, reply) {
+            self.login_panel = Some(Panel::Message(error.to_string()));
+        }
+        self.update_login_panel(old, cx);
+        cx.notify();
+    }
+
+    fn update_login_panel(&mut self, old: Option<std::time::Instant>, cx: &mut Context<Self>) {
+        self.close_login_picker();
+        if let Some(deadline) = self.logins.deadline()
+            && Some(deadline) != old
+            && let Some(save) = &self.logins.save
+        {
+            let id = save.id;
+            self.login_panel = Some(Panel::Save(id));
+            cx.spawn(async move |this, cx| {
+                async_io::Timer::at(deadline).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.logins.sweep();
+                    if matches!(this.login_panel, Some(Panel::Save(current)) if current == id) {
+                        this.login_panel = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
     }
 
@@ -191,6 +211,8 @@ impl Shell {
         if shortcut {
             if let Some((id, _)) = self.logins.accounts {
                 self.choose_login(id, cx);
+            } else if self.logins.locked.is_some() {
+                self.logins.unlock();
             } else if let Some(save) = &self.logins.save {
                 self.login_panel = Some(Panel::Save(save.id));
             } else {
@@ -247,6 +269,11 @@ impl Shell {
                     s.login_panel = Some(Panel::Save(id));
                     cx.notify();
                 }),
+            )
+        } else if let Some(name) = &self.logins.locked {
+            (
+                format!("Unlock {name}"),
+                button("unlock", cx, |s, _| s.logins.unlock()),
             )
         } else {
             let (id, names) = self.logins.accounts.as_ref()?;

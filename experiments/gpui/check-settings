@@ -56,7 +56,7 @@ echo 'PASS warm blocking, global toggle and exact port exception'
 settings
 "$V" click 492 545
 [[ $(cat "$profile/login-helper") == off ]]
-"$V" click 540 594
+"$V" click 540 603
 "$V" click 1095 134
 "$V" type "$url"
 key Tab
@@ -86,7 +86,7 @@ key ctrl+shift+l
 sleep .5
 [[ $(state) == Login ]]
 settings
-"$V" click 492 545
+"$V" click 556 545
 key Escape
 key ctrl+shift+l
 expect Filled

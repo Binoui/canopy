@@ -259,7 +259,14 @@ fn main() -> Result<()> {
                             pressed: false,
                         };
                         app.apply_theme(cx);
-                        app.apply_provider();
+                        let ui = match &app.provider {
+                            canopy::logins::provider::ConfiguredProvider::Helper(name) => {
+                                logins::LoginsUi::with_helper(name, cx)
+                                    .unwrap_or_else(|_| logins::LoginsUi::new())
+                            }
+                            _ => logins::LoginsUi::new(),
+                        };
+                        app.apply_provider(ui);
                         app.start_blocking(disconnected, cx);
                         cx.observe_window_appearance(window, |app, window, cx| {
                             app.appearance = window.appearance();

@@ -4,15 +4,72 @@ use anyhow::{Context, Result, ensure};
 use canopy::{
     address::WebOrigin,
     days::now_ms,
+    login_helper::{HelperRequest, LoginHelper},
     logins::{
-        Login, Logins, Reply, VAULT_NAME,
-        autofill::{Answer, Autofill, Looked, SaveOffer, Seen, Settled, Step},
+        Login, LoginProvider, Logins, Reply, SavedLogin, VAULT_NAME,
+        autofill::{Answer, Autofill, Looked, SaveOffer, Seen, Settled, Step, Ticket},
     },
     secret::Secret,
+    sync::Zeroizing,
 };
 use url::Url;
 
+struct External {
+    helper: LoginHelper,
+    replies: async_channel::Sender<Response>,
+    _requests: async_channel::Sender<HelperRequest>,
+    _process: gpui::Task<()>,
+    _listener: gpui::Task<()>,
+}
+
+pub(super) enum Response {
+    Found(Ticket, Url, Result<Reply<Vec<SavedLogin>>>),
+    Unlocked(Result<bool>),
+    Stored(Result<Reply<()>>),
+}
+
+async fn run(request: &HelperRequest) -> Result<Zeroizing<String>> {
+    use futures_lite::{AsyncReadExt, AsyncWriteExt, future};
+    use std::process::Stdio;
+
+    const MAX_REPLY: u64 = 4 * 1024 * 1024;
+    let exchange = async {
+        let mut child = async_process::Command::new(&request.program)
+            .arg(request.verb)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(request.input.as_bytes()).await?;
+        drop(stdin);
+        let mut output = Zeroizing::new(String::new());
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .take(MAX_REPLY + 1)
+            .read_to_string(&mut output)
+            .await?;
+        ensure!(
+            output.len() as u64 <= MAX_REPLY,
+            "The login helper reply was too large."
+        );
+        child.status().await?;
+        Ok(output)
+    };
+    future::or(exchange, async {
+        async_io::Timer::after(request.patience).await;
+        anyhow::bail!("The login helper took too long to answer.")
+    })
+    .await
+}
+
 pub(super) struct LoginsUi {
+    external: Option<External>,
+    pub locked: Option<String>,
+    unlocking: bool,
     autofill: Autofill,
     password_field: bool,
     pub accounts: Option<(u64, Vec<String>)>,
@@ -22,11 +79,96 @@ pub(super) struct LoginsUi {
 impl LoginsUi {
     pub(super) fn new() -> Self {
         Self {
+            external: None,
+            locked: None,
+            unlocking: false,
             autofill: Autofill::new(VAULT_NAME.to_owned()),
             password_field: false,
             accounts: None,
             save: None,
         }
+    }
+
+    pub(super) fn with_helper(name: &str, cx: &mut gpui::Context<super::Shell>) -> Result<Self> {
+        let (send, requests) = async_channel::bounded::<HelperRequest>(8);
+        let dispatch = send.downgrade();
+        let helper = LoginHelper::find_with(name, move |request| {
+            let Some(send) = dispatch.upgrade() else {
+                return;
+            };
+            if let Err(error) = send.try_send(request) {
+                (error.into_inner().done)(Err(anyhow::anyhow!("The login helper is busy.")));
+            }
+        })?;
+        let process = cx.foreground_executor().spawn(async move {
+            while let Ok(request) = requests.recv().await {
+                let output = run(&request).await;
+                (request.done)(output);
+            }
+        });
+        let (replies, events) = async_channel::unbounded();
+        let listener = cx.spawn(async move |this, cx| {
+            while let Ok(reply) = events.recv().await {
+                if this
+                    .update(cx, |shell, cx| shell.helper_reply(reply, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            autofill: Autofill::new(helper.name()),
+            external: Some(External {
+                helper,
+                replies,
+                _requests: send,
+                _process: process,
+                _listener: listener,
+            }),
+            ..Self::new()
+        })
+    }
+
+    pub(super) fn uses_helper(&self) -> bool {
+        self.external.is_some()
+    }
+
+    pub(super) fn unlock(&mut self) {
+        if self.unlocking || self.locked.is_none() {
+            return;
+        }
+        if let Some(external) = &self.external {
+            self.unlocking = true;
+            let tx = external.replies.clone();
+            external.helper.unlock(Box::new(move |result| {
+                let _ = tx.try_send(Response::Unlocked(result));
+            }));
+        }
+    }
+
+    pub(super) fn reply(&mut self, vault: &Logins, reply: Response) -> Result<()> {
+        match reply {
+            Response::Found(ticket, page, accounts) => {
+                let failed = accounts.is_err() && self.autofill.is_offer_lookup(ticket);
+                self.looked(vault, ticket, page, accounts);
+                ensure!(!failed, "The login helper could not look up accounts.");
+            }
+            Response::Unlocked(result) => {
+                self.unlocking = false;
+                if result? {
+                    self.refresh(vault);
+                }
+            }
+            Response::Stored(result) => {
+                ensure!(
+                    matches!(result?, Reply::Ready(())),
+                    "The password manager is locked. The login was not saved."
+                );
+                self.refresh(vault);
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn new_document(&mut self) {
@@ -90,8 +232,18 @@ impl LoginsUi {
                     vault.saves_allowed(&login.origin)?,
                     "Saving is disabled for this site."
                 );
-                vault.keep(login)?;
-                self.refresh(vault);
+                if let Some(external) = &self.external {
+                    let tx = external.replies.clone();
+                    external.helper.save(
+                        login,
+                        Box::new(move |result| {
+                            let _ = tx.try_send(Response::Stored(result));
+                        }),
+                    );
+                } else {
+                    vault.keep(login)?;
+                    self.refresh(vault);
+                }
             }
             Settled::Never(origin) => vault.never_save(&origin)?,
             Settled::Nothing => {}
@@ -111,6 +263,10 @@ impl LoginsUi {
             .pick(offer, index)
             .context("That login is no longer offered.")?;
         ensure!(&login.origin == origin, "The page origin changed.");
+        if let Some(external) = &self.external {
+            let password = external.helper.password(&login)?;
+            return Ok((login.username, self.password_field.then_some(password)));
+        }
         let page = Url::parse(origin.as_str())?;
         ensure!(
             vault.for_page(&page)?.contains(&login),
@@ -124,37 +280,60 @@ impl LoginsUi {
         Ok((login.username, password))
     }
 
+    fn looked(
+        &mut self,
+        vault: &Logins,
+        ticket: Ticket,
+        page: Url,
+        accounts: Result<Reply<Vec<SavedLogin>>>,
+    ) {
+        let saves_allowed = !self.autofill.is_offer_lookup(ticket)
+            && WebOrigin::of(&page)
+                .is_some_and(|origin| vault.saves_allowed(&origin).unwrap_or(false));
+        let provider: &dyn LoginProvider = match &self.external {
+            Some(external) => &external.helper,
+            None => vault,
+        };
+        let mut next = self.autofill.looked(
+            ticket,
+            Looked {
+                accounts,
+                saves_allowed,
+            },
+            provider,
+            Instant::now(),
+        );
+        for action in &mut next {
+            if let Step::AskSave(Some(offer)) = action {
+                offer.site = page.origin().ascii_serialization();
+            }
+        }
+        self.apply(next, Some(vault));
+    }
+
     fn apply(&mut self, steps: Vec<Step>, vault: Option<&Logins>) {
         for step in steps {
             match step {
                 Step::LookUp { ticket, page } => {
                     let vault = vault.expect("only fields and refresh request a lookup");
-                    let accounts = vault.for_page(&page).map(Reply::Ready).map_err(Into::into);
-                    let saving = !self.autofill.is_offer_lookup(ticket);
-                    let saves_allowed = saving
-                        && WebOrigin::of(&page)
-                            .is_some_and(|origin| vault.saves_allowed(&origin).unwrap_or(false));
-                    let mut next = self.autofill.looked(
-                        ticket,
-                        Looked {
-                            accounts,
-                            saves_allowed,
-                        },
-                        vault,
-                        Instant::now(),
-                    );
-                    for action in &mut next {
-                        if let Step::AskSave(Some(offer)) = action {
-                            offer.site = page.origin().ascii_serialization();
-                        }
+                    if let Some(external) = &self.external {
+                        let tx = external.replies.clone();
+                        external.helper.for_page(
+                            &page.clone(),
+                            Box::new(move |result| {
+                                let _ = tx.try_send(Response::Found(ticket, page, result));
+                            }),
+                        );
+                    } else {
+                        let accounts = vault.for_page(&page).map(Reply::Ready).map_err(Into::into);
+                        self.looked(vault, ticket, page, accounts);
                     }
-                    self.apply(next, Some(vault));
                 }
                 Step::Offer { offer, usernames } => {
                     self.accounts = (!usernames.is_empty()).then_some((offer, usernames));
                 }
                 Step::AskSave(offer) => self.save = offer,
-                Step::Locked(_) => {}
+                Step::Locked(name) => self.locked = name,
             }
         }
     }

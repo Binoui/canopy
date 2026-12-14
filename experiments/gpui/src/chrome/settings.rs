@@ -2,11 +2,14 @@ use super::*;
 use canopy::{
     address::{CustomSearchTemplate, SearchEngine, SearchPreset, WebOrigin},
     browser::ThemeMode,
+    login_helper::LoginHelper,
     logins::provider::{self, ConfiguredProvider},
 };
 
 pub(crate) struct Form {
     focus: Field,
+    providers: Vec<(String, ConfiguredProvider)>,
+    cursor: usize,
     template: Address,
     error: Option<String>,
     scroll: gpui::ScrollHandle,
@@ -36,7 +39,7 @@ enum Choice {
     Custom,
     Blocking,
     Site,
-    Autofill,
+    Provider(usize),
     Manage,
 }
 
@@ -47,8 +50,23 @@ impl Shell {
             SearchEngine::Custom(custom) => custom.as_str().to_owned(),
             SearchEngine::Preset(_) => String::new(),
         };
+        let mut providers = vec![
+            ("Off".into(), ConfiguredProvider::Off),
+            ("Canopy vault".into(), ConfiguredProvider::Vault),
+        ];
+        providers.extend(
+            LoginHelper::discover()
+                .into_iter()
+                .map(|h| (h.display_name, ConfiguredProvider::Helper(h.name))),
+        );
+        let cursor = providers
+            .iter()
+            .position(|(_, p)| *p == self.provider)
+            .unwrap_or(0);
         self.mode = Mode::Settings(Box::new(Form {
             focus: Field::Theme,
+            providers,
+            cursor,
             template: Address::selected(template),
             error: None,
             scroll: gpui::ScrollHandle::new(),
@@ -105,16 +123,22 @@ impl Shell {
                     self.navigate(Act::Reload, cx);
                 }
             }
-            Choice::Autofill => {
+            Choice::Provider(index) => {
                 form.focus = Field::Autofill;
-                let next = if self.provider == ConfiguredProvider::Vault {
-                    ConfiguredProvider::Off
-                } else {
-                    ConfiguredProvider::Vault
+                form.cursor = index;
+                let next = form.providers[index].1.clone();
+                if next == self.provider
+                    && (self.logins.uses_helper() || !matches!(next, ConfiguredProvider::Helper(_)))
+                {
+                    return Ok(());
+                }
+                let logins = match &next {
+                    ConfiguredProvider::Helper(name) => logins::LoginsUi::with_helper(name, cx)?,
+                    _ => logins::LoginsUi::new(),
                 };
                 provider::configure(&self.dir, &next)?;
                 self.provider = next;
-                self.apply_provider();
+                self.apply_provider(logins);
             }
             Choice::Manage => self.mode = Mode::Vault(Box::new(vault::Form::new())),
         }
@@ -188,7 +212,11 @@ impl Shell {
             Custom => Choice::Custom,
             Blocking => Choice::Blocking,
             Site => Choice::Site,
-            Autofill => Choice::Autofill,
+            Autofill if matches!(name, "left" | "right") => {
+                form.cursor = cycle(form.cursor, form.providers.len());
+                return;
+            }
+            Autofill => Choice::Provider(form.cursor),
             Manage => Choice::Manage,
         };
         self.choose_setting(choice, cx);
@@ -293,25 +321,33 @@ impl Shell {
                 ),
             );
         }
-        let vault = self.provider == ConfiguredProvider::Vault;
-        let hint = if self.replication.logins.is_none() {
-            "Canopy couldn’t open the login vault."
-        } else if matches!(self.provider, ConfiguredProvider::Helper(_)) {
-            "External password helpers are unavailable."
-        } else if vault {
-            "Canopy vault"
+        let mut providers = row().gap_1().flex_wrap();
+        for (index, (name, provider)) in form.providers.iter().enumerate() {
+            let focus = form.focus == Autofill && form.cursor == index;
+            providers = providers.child(
+                choice(
+                    name.clone(),
+                    self.provider == *provider,
+                    Choice::Provider(index),
+                    cx,
+                )
+                .when(focus, |button| button.border_color(rgb(c.ink)).underline()),
+            );
+        }
+        let warning = if self.replication.logins.is_none() {
+            Some("Canopy couldn’t open the login vault.")
+        } else if matches!(self.provider, ConfiguredProvider::Helper(_))
+            && !self.logins.uses_helper()
+        {
+            Some("The selected login helper is unavailable. Password offers are off.")
         } else {
-            "Saved logins stay in your vault."
+            None
         };
         panel = panel
             .child(
                 form.section(Autofill, "Offer to fill and save passwords", cx)
-                    .child(
-                        row()
-                            .gap_2()
-                            .child(toggle(vault, Choice::Autofill, cx))
-                            .child(c.muted().child(hint)),
-                    ),
+                    .child(providers)
+                    .when_some(warning, |s, warning| s.child(c.muted().child(warning))),
             )
             .child(
                 frame().mt_2().child(
@@ -367,13 +403,18 @@ impl Form {
 }
 
 fn choice(
-    name: &'static str,
+    name: impl Into<gpui::SharedString>,
     active: bool,
     action: Choice,
     cx: &mut Context<Shell>,
 ) -> Stateful<Div> {
     let c = colors(cx);
-    button(name, cx, move |s, cx| s.choose_setting(action, cx))
+    let name = name.into();
+    let id = match action {
+        Choice::Provider(index) => gpui::ElementId::from(("provider", index)),
+        _ => gpui::ElementId::from(name.clone()),
+    };
+    button(id, cx, move |s, cx| s.choose_setting(action, cx))
         .px(px(11.))
         .h(px(31.))
         .border_1()
@@ -390,8 +431,7 @@ fn toggle(on: bool, action: Choice, cx: &mut Context<Shell>) -> Stateful<Div> {
     button(
         match action {
             Choice::Site => "site",
-            Choice::Blocking => "blocking",
-            _ => "autofill",
+            _ => "blocking",
         },
         cx,
         move |s, cx| s.choose_setting(action, cx),
