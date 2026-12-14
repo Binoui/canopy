@@ -34,7 +34,7 @@ impl Shell {
         let Some(resize) = self.panes.resize else {
             return;
         };
-        let bounds = self.page_bounds(window);
+        let bounds = split::pair_bounds(self.page_bounds(window), self.third_visible());
         if self.active().is_some_and(|t| t.id == resize.tree)
             && let Some(pair) = self.panes.pairs.get_mut(&resize.tree)
             && !pair.detached

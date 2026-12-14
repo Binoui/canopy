@@ -37,7 +37,8 @@ wait_popup() {
     exit 1
 }
 pop_out() {
-    "$V" click 1228 60
+    "$V" click 622 60
+    "$V" click 921 420
     wait_popup
     xdotool windowmove "$popup" 570 100 windowfocus "$popup" sleep .6
 }

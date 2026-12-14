@@ -57,8 +57,8 @@ echo 'PASS the grip swaps both pages without new visits'
 "$V" key ctrl+alt+s
 "$V" click 350 20
 "$V" shot chooser window
-"$V" click 880 420
+"$V" click 921 420
 timeout 5 xdotool search --sync --onlyvisible --name 'Canopy.*Page window' >/dev/null
-echo 'PASS a click on the grip offers Pop out'
+echo 'PASS a click on the grip offers a separate window'
 "$V" key ctrl+alt+p
 close_window

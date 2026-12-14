@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+echo on > "$profile/experimental-page-windows"
+open_window "$url/resize/left"
+expect 'left 1016 0 0'
+"$V" key ctrl+alt+s
+"$V" key ctrl+l
+"$V" type "$url/live"
+"$V" key Return
+expect Notebook
+ref=$(sql 'select current_id from session')
+"$V" key ctrl+alt+p
+sleep .7
+popup=$(xdotool search --onlyvisible --name 'Canopy.*Page window' | head -1)
+xdotool windowmove "$popup" 570 100 windowfocus "$id" sleep .4
+load "$url/target" Target
+"$V" shot away
+xdotool windowfocus "$popup" sleep .5 mousemove --window "$popup" 140 156 click 1 type --delay 70 tester
+xdotool mousemove --window "$popup" 300 400 click 1
+sleep .8
+"$V" shot away-input
+expect Target
+[[ $(sql "select title from visits where id='$ref'") == '1 draft new 0' ]]
+xdotool windowfocus "$id" sleep .2 key ctrl+1
+sleep .65
+"$V" shot back
+xdotool windowfocus "$popup" sleep .3 mousemove --window "$popup" 310 380 click 1
+expect '2 draft new 0'
+xdotool key ctrl+alt+p
+sleep .3
+echo 'PASS separate window remains live and interactive over a different tree'
+close_window

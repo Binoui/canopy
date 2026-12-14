@@ -14,7 +14,9 @@ enum Action {
     Paste,
     Open(Url, NavigationTarget),
     Queue(Url),
-    Beside(Act, bool),
+    Beside(Act),
+    Float(Act),
+    Third(Act),
     Download(Url),
     Downloads(VisitId),
     File(PathBuf),
@@ -137,8 +139,11 @@ impl Shell {
             && self.forest.current() != Some(id)
             && self.forest.tree_of(id) == self.active().map(|t| t.id)
         {
-            menu.add("Open beside", Action::Beside(Act::Select(id), false));
-            menu.add("Open in pop-out", Action::Beside(Act::Select(id), true));
+            menu.add("Open beside", Action::Beside(Act::Select(id)));
+            menu.add("Float in Canopy", Action::Float(Act::Select(id)));
+            if self.can_add_third() && self.other_visit() != Some(id) {
+                menu.add("Add third pane", Action::Third(Act::Select(id)));
+            }
         }
         menu.add(
             "Open in a new tree",
@@ -241,12 +246,18 @@ impl Shell {
             if self.panes.enabled {
                 menu.add(
                     "Open beside",
-                    Action::Beside(Act::Go(url.clone(), NavigationTarget::ChildOf(id)), false),
+                    Action::Beside(Act::Go(url.clone(), NavigationTarget::ChildOf(id))),
                 );
                 menu.add(
-                    "Open in pop-out",
-                    Action::Beside(Act::Go(url.clone(), NavigationTarget::ChildOf(id)), true),
+                    "Float in Canopy",
+                    Action::Float(Act::Go(url.clone(), NavigationTarget::ChildOf(id))),
                 );
+                if self.can_add_third() {
+                    menu.add(
+                        "Add third pane",
+                        Action::Third(Act::Go(url.clone(), NavigationTarget::ChildOf(id))),
+                    );
+                }
             }
             menu.add("Read later", Action::Queue(url.clone()));
             menu.add("Copy link address", Action::Copy(link));
@@ -304,7 +315,13 @@ impl Shell {
     }
 
     pub(crate) fn edit_page(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) {
-        let Some(document) = self.popup.as_ref().map(|p| p.document).or(self.document) else {
+        let Some(document) = self
+            .popup
+            .as_ref()
+            .map(|p| p.document)
+            .or(self.reference_input())
+            .or(self.document)
+        else {
             return;
         };
         let operation = match key {
@@ -322,6 +339,8 @@ impl Shell {
         let input = format!("edit {document} {operation}");
         if self.popup.is_some() {
             self.popup_input(&input);
+        } else if self.reference_input() == Some(document) {
+            self.page.send(format!("refinput {document} {input}"));
         } else {
             self.page.send(input);
         }
@@ -339,7 +358,9 @@ impl Shell {
             Action::Paste => self.edit_page("v", false, cx),
             Action::Open(url, target) => self.navigate(Act::Go(url, target), cx),
             Action::Download(url) => self.page.send(format!("download {url}")),
-            Action::Beside(act, window) => self.beside(act, window, cx),
+            Action::Beside(act) => self.beside(act, cx),
+            Action::Float(act) => self.float_page(act, cx),
+            Action::Third(act) => self.add_pane(act, cx),
             Action::Queue(url) => {
                 if let Err(e) = self.tree.queue(url).and_then(|_| self.refresh()) {
                     self.notice(e.to_string());

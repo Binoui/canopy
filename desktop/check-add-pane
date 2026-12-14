@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+echo on > "$profile/experimental-page-windows"
+open_window "$url/live"
+expect Notebook
+ref=$(sql 'select current_id from session')
+"$V" key ctrl+alt+f
+sleep .5
+"$V" shot single window
+"$V" click 920 210
+"$V" type tester
+"$V" click 1000 355
+expect '1 draft new 0'
+load "$url/everyday" 'Zoom 100'
+"$V" click 1000 355
+sleep .5
+[[ $(sql "select title from visits where id='$ref'") == '2 draft new 0' ]]
+"$V" click 1244 78
+sleep .45
+"$V" click 365 115 right
+"$V" key Down
+"$V" key Down
+"$V" key Down
+"$V" key Return
+sleep .7
+"$V" shot link-float window
+expect 'Zoom 100'
+[[ $(sql "select count(*) from visits where title='Target'") == 1 ]]
+"$V" click 1202 78
+sleep .45
+"$V" shot docked-pair window
+"$V" click 945 22
+sleep .35
+"$V" shot choose-address window
+"$V" type "$url/resize/right"
+"$V" key Return
+sleep .8
+"$V" shot new-third window
+[[ $(sql "select count(*) from visits where title='right 337 0 0'") == 1 ]]
+"$V" click 1258 60
+sleep .4
+"$V" key ctrl+l
+"$V" type "$url/resize/left"
+"$V" key Return
+expect 'left 507 0 0'
+"$V" shot add window
+"$V" click 945 22
+sleep .35
+"$V" shot choose-third window
+"$V" click 551 405
+sleep .6
+"$V" shot direct-third window
+expect 'left 337 0 0'
+origin=$(sql "select id from visits where title='Zoom 100'")
+"$V" click 1044 151
+sleep .7
+"$V" shot third-link window
+[[ $(sql "select count(*) from visits where parent_id='$origin' and url='$url/target' and opened_at is null") == 1 ]]
+expect 'left 337 0 0'
+echo 'PASS a new-tab link queues under the third page'
+"$V" key ctrl+w
+expect 'left 507 0 0'
+"$V" key ctrl+l
+"$V" type "$url/trail"
+"$V" key Return
+expect Start
+"$V" key ctrl+alt+f
+sleep .5
+"$V" click 900 166
+"$V" type tester
+"$V" click 1100 170
+sleep .8
+"$V" shot follow window
+expect Target
+[[ $(sql "select count(*) from visits where title='Next'") == 1 ]]
+"$V" key alt+Left
+sleep .8
+"$V" shot back window
+expect Target
+[[ $(sql "select count(*) from visits where title='Start returned tester 0'") == 1 ]]
+[[ $(wc -l < "$RUN/port.trail") == 2 ]]
+echo 'PASS a floating page follows a link and goes back without changing the selected pane'
+close_window
