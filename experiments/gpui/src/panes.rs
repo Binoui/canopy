@@ -69,6 +69,7 @@ pub(crate) struct Panes {
     failure: Option<(VisitId, String)>,
     pub sizes: HashMap<u32, (u32, u32)>,
     window: Option<AnyWindowHandle>,
+    returning: Option<drag::PageDrag>,
     opening: bool,
     pub menu: Option<(VisitId, gpui::WindowId)>,
     pub link: Option<Url>,
@@ -251,6 +252,20 @@ impl Shell {
         cx.notify();
     }
 
+    fn show_only(&mut self, visit: VisitId, cx: &mut Context<Self>) {
+        if self.other_visit() == Some(visit) {
+            if self.panes.peer.is_none() {
+                self.notice("The other page isn't ready yet.".into());
+                cx.notify();
+                return;
+            }
+            self.focus_peer(cx);
+        }
+        if self.forest.current() == Some(visit) && self.pair().is_some() {
+            self.toggle_split(cx);
+        }
+    }
+
     fn dock(&mut self, cx: &mut Context<Self>) {
         if let Some(tree) = self.active().map(|t| t.id)
             && let Some(pair) = self.panes.pairs.get_mut(&tree)
@@ -320,13 +335,8 @@ impl Shell {
             .is_some_and(|handle| handle.window_id() == window.window_handle().window_id())
     }
 
-    pub(super) fn closed_window(
-        &mut self,
-        main: gpui::WindowId,
-        id: gpui::WindowId,
-        cx: &mut Context<Self>,
-    ) {
-        if id == main {
+    pub(super) fn closed_window(&mut self, id: gpui::WindowId, cx: &mut Context<Self>) {
+        if id == self.main_window.window_id() {
             self.close_detached(cx);
         } else if self
             .panes
@@ -340,8 +350,14 @@ impl Shell {
 
     fn close_detached(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = self.panes.window.take() {
+            let main = self.main_window;
             cx.defer(move |cx| {
-                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                let _ = handle.update(cx, |_, window, cx| {
+                    if window.is_window_active() {
+                        let _ = main.update(cx, |_, main, _| main.activate_window());
+                    }
+                    window.remove_window();
+                });
             });
         }
     }
@@ -399,6 +415,7 @@ impl Shell {
         div()
             .size_full()
             .track_focus(&self.focus)
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_popout))
             .bg(rgb(c.bg))
             .text_color(rgb(c.text))
             .text_size(px(13.))
@@ -649,7 +666,7 @@ impl Shell {
                 if active {
                     self.panes.offset = (view.left().into(), view.top().into());
                 }
-                if pair.is_some() {
+                if let Some(pair) = pair {
                     let load = if active {
                         &self.loading
                     } else {
@@ -668,40 +685,44 @@ impl Shell {
                             .map(Url::to_string)
                             .unwrap_or_default()
                     };
-                    let window_button = div()
-                        .id(("window", slot))
-                        .cursor_pointer()
-                        .rounded_md()
-                        .hover(|s| s.bg(rgb(c.hover)))
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            if detached {
-                                s.dock(cx)
-                            } else {
-                                s.place(v, Placement::Window, cx)
-                            }
-                        }));
-                    let window_button = if detached {
-                        window_button
-                            .px_2()
-                            .py_1()
-                            .text_color(rgb(c.ink))
-                            .child("Dock")
-                    } else {
-                        window_button
+                    let button = |id: &'static str, tip: &'static str| {
+                        div()
+                            .id((id, slot))
                             .size(px(28.))
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(chrome::icon("pop-out", 16., c.muted))
-                            .tooltip(|_, cx| {
-                                cx.new(|_| chrome::Tip("Pop out this page".into())).into()
-                            })
+                            .cursor_pointer()
+                            .rounded_md()
+                            .hover(|s| s.bg(rgb(c.hover)))
+                            .tooltip(move |_, cx| cx.new(|_| chrome::Tip(tip.into())).into())
                     };
+                    let expand = button("expand", "Fill the main window with this page")
+                        .child(chrome::icon("expand", 16., c.muted))
+                        .on_click(cx.listener(move |s, _, _, cx| s.show_only(v, cx)));
+                    let window_button = if detached {
+                        button("window", "Dock this page")
+                            .w(px(48.))
+                            .text_color(rgb(c.ink))
+                            .child("Dock")
+                            .on_click(cx.listener(|s, _, _, cx| s.dock(cx)))
+                    } else {
+                        button("window", "Pop out this page")
+                            .child(chrome::icon("pop-out", 16., c.muted))
+                            .on_click(
+                                cx.listener(move |s, _, _, cx| s.place(v, Placement::Window, cx)),
+                            )
+                    };
+                    let other = pair.slots[1 - slot].unwrap_or(v);
+                    let close = button("close-pane", "Close pane")
+                        .child(chrome::icon("close", 16., c.muted))
+                        .on_click(cx.listener(move |s, _, _, cx| s.show_only(other, cx)));
                     pane = pane.child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(5.))
+                            .gap(px(3.))
                             .px(px(7.))
                             .w_full()
                             .h(px(PANE_BAR))
@@ -732,7 +753,9 @@ impl Shell {
                                         }
                                     })),
                             )
-                            .child(window_button),
+                            .child(expand)
+                            .child(window_button)
+                            .child(close),
                     );
                 }
                 pane = pane.child(self.web_view(doc, view, cx));

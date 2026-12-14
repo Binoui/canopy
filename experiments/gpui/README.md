@@ -52,6 +52,8 @@ Turn on **Page windows** in **Settings**. This experimental setting starts off a
 - Drag a page from the current tree in the sidebar onto the left or right side of the reading area. The green outline shows where the page will open. You can drag a waiting page, too. Press **Esc** or release over the sidebar to cancel.
 - Drag the divider to give either page more room. Press **Esc** during the drag to undo it, or double-click the divider to make the pages equally wide.
 - Drag the six dots beside an address to move the page. Drop on the opposite side to swap two pages, or on **Pop out** above them to open a separate window. You can also click the dots to choose a destination.
+- Drag the six dots in a pop-out back to **Dock left** or **Dock right** in the main window. The split keeps its previous width. Choose **Dock** to return the page to the right side.
+- Click the four corners next to **Pop out** or **Dock** to fill the main window with that page. Click **×** to dismiss the pane and keep the other page in view. Both pages stay in the tree.
 - Choose **Split** or press **Ctrl+Alt+S**. Select a second page in the same tree or enter its address with **Ctrl+L**. Choose **Single** to keep the focused page in view. Both pages stay in the tree.
 - Right-click a link or another page in the sidebar and choose **Open beside** or **Open in pop-out**. You can also drag a text link to the left or right edge of the page.
 - Click a page to focus it. The shaded half of the two-page button marks the focused side. Click the button to switch sides, or use **Ctrl+Alt+Left** and **Ctrl+Alt+Right**. Scrolling over a page leaves keyboard focus where it was.
@@ -140,6 +142,8 @@ Run `experiments/gpui/check-native-history` to check link navigation, JavaScript
 Run `experiments/gpui/check-page-drag` for sidebar drops, cancellation, and the grip menu. Run `experiments/gpui/check-pane-resize` for live page widths, click coordinates and sidebar drops after a resize. Run `experiments/gpui/check-panes` for two live drafts, map placement, docking and tree switching. Run `experiments/gpui/check-independent-panes` for concurrent redirects, cancellation, history and automatic navigation. Run `experiments/gpui/check-pane-links` for Settings and link placement.
 
 Run `experiments/gpui/check-pane-restore` to restart Canopy with two different splits and verify the page order, focus, widths and request count for each tree.
+
+Run `experiments/gpui/check-page-window` to expand and dismiss panes, drag a pop-out back to either side and check that both pages stay live.
 
 Run `experiments/gpui/check-retention` to check drafts, scripts, scroll position, and request counts across switches, cancellation, reload, restart, and memory pressure.
 
