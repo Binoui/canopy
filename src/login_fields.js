@@ -125,10 +125,10 @@
   // only routing metadata; on Android it carries the state bound to this document's nonce.
   let reported = androidBridge ? '' : 'false/false/false';
   let timer = 0;
-  function check() {
+  function check(force = false) {
     const now = state();
     const key = `${now.username}/${now.password}/${now.asks}`;
-    if (key === reported) return;
+    if (!force && key === reported) return;
     reported = key;
     if (bridgePost) {
       try { bridgePost(stringify({ t: 'fields', nonce: docNonce, state: now })); } catch (_) {}
@@ -226,6 +226,8 @@
       } catch (_) {}
     });
   } else {
-    Object.defineProperty(globalThis, '__canopyLogins', { value: Object.freeze({ state, fill }) });
+    Object.defineProperty(globalThis, '__canopyLogins', {
+      value: Object.freeze({ state, fill, report: () => check(true) }),
+    });
   }
 })();

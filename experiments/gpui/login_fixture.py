@@ -52,6 +52,13 @@ class Login(BaseHTTPRequestHandler):
 const form = document.forms[0];
 if (location.pathname == '/hidden') form.hidden = true;
 if (location.pathname == '/username') form.pass.remove();
+if (location.pathname == '/inline') {
+  form.onsubmit = event => {
+    event.preventDefault();
+    form.remove();
+    document.title = 'Signed in';
+  };
+}
 if (location.pathname == '/untrusted') {
   setTimeout(() => {
     form.user.value = 'injected';
@@ -90,7 +97,6 @@ form.oninput = () => {
         accepted = [
             {"user": ["tester"], "pass": ["sample-test-login"]},
             {"user": ["tester"], "pass": ["updated-test-login"]},
-            {"user": ["guest"], "pass": ["other-test-login"]},
         ]
         if self.path != "/submit" or fields not in accepted:
             self.page("Rejected", "<input type=password>")
