@@ -53,6 +53,24 @@ pub enum DesktopRequest {
     Clear,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Deserialize)]
+pub struct EntryId(pub u32);
+
+#[derive(Debug, PartialEq, serde::Deserialize)]
+pub struct HistorySnapshot {
+    pub entries: Vec<EntryId>,
+    pub index: usize,
+    pub post: bool,
+    pub traversal: bool,
+    pub submission: bool,
+}
+
+impl HistorySnapshot {
+    pub fn current(&self) -> Option<EntryId> {
+        self.entries.get(self.index).copied()
+    }
+}
+
 #[derive(Debug, serde::Deserialize, PartialEq)]
 #[serde(tag = "event", rename_all = "lowercase")]
 pub enum Event {
@@ -168,20 +186,29 @@ pub enum Event {
     },
     Commit {
         request: u32,
+        previous: u32,
         document: u32,
         url: String,
+        #[serde(flatten)]
+        history: HistorySnapshot,
     },
     Title {
         document: u32,
         title: String,
     },
-    Location {
+    Released {
         document: u32,
-        url: String,
-        added: bool,
+    },
+    Browsing {
+        document: u32,
+    },
+    BlockedPost {
+        document: u32,
+        entry: EntryId,
     },
     Failed {
         request: u32,
+        document: u32,
         code: i32,
     },
 }

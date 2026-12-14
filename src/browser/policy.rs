@@ -137,7 +137,7 @@ pub fn back_target(forest: &ForestProjection, from: BackFrom<'_>) -> BackTarget 
         .map_or(BackTarget::Boundary, BackTarget::InPage)
 }
 
-pub(crate) fn same_open_tree(forest: &ForestProjection, shown: VisitId, other: VisitId) -> bool {
+pub fn same_open_tree(forest: &ForestProjection, shown: VisitId, other: VisitId) -> bool {
     forest
         .tree_of(shown)
         .and_then(|id| forest.tree(id))

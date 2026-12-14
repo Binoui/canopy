@@ -6,6 +6,7 @@ mod chrome;
 mod column;
 mod downloads;
 mod filter;
+mod history;
 mod logins;
 mod migration;
 mod palette;
@@ -26,7 +27,7 @@ use palette::{HistoryAction, Palette, Scope};
 
 use address::Address;
 use anyhow::{Context as _, Result, bail, ensure};
-use canopy_gpui_probe::page::{Event, Page, Update};
+use canopy_gpui_probe::page::{EntryId, Event, Page, Update};
 use gpui::{
     App, Bounds, ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, NavigationDirection, ObjectFit, Pixels, Point, QuitMode,
@@ -412,11 +413,68 @@ impl Mode {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Attempt {
+    Confirm { proceed: bool },
+    Issued,
+}
+
 struct Load {
+    attempt: Attempt,
     id: u32,
     target: Target,
     url: Url,
     notification: Option<u32>,
+    then_form: Option<EntryId>,
+}
+
+impl Load {
+    fn new(id: u32, url: Url, target: Target) -> Self {
+        let attempt = if matches!(target, Target::Traverse { post: true, .. }) {
+            Attempt::Confirm { proceed: false }
+        } else {
+            Attempt::Issued
+        };
+        Self {
+            id,
+            attempt,
+            url,
+            target,
+            notification: None,
+            then_form: None,
+        }
+    }
+
+    fn confirm(&mut self, id: u32) -> Option<String> {
+        if self.id != id || !matches!(self.attempt, Attempt::Confirm { .. }) {
+            return None;
+        }
+        self.attempt = Attempt::Issued;
+        self.command()
+    }
+
+    fn command(&self) -> Option<String> {
+        if self.attempt != Attempt::Issued {
+            return None;
+        }
+        let id = self.id;
+        Some(match self.target {
+            Target::Select { document, .. } => format!("select {id} {document}"),
+            Target::Traverse {
+                document,
+                entry,
+                post,
+                ..
+            } => {
+                format!("traverse {id} {document} {} {}", entry.0, u8::from(post))
+            }
+            Target::Reload { document, scroll } => {
+                format!("reload {id} {document} {scroll} {}", self.url)
+            }
+            Target::Load { scroll } => format!("open {id} {scroll} {}", self.url),
+            Target::Fragment => format!("load {id} {}", self.url),
+        })
+    }
 }
 
 struct Failure {
@@ -596,8 +654,11 @@ impl Shell {
                 .and_then(|id| self.forest.tree(id))
                 .is_none_or(|t| !t.place.is_tab())
         });
-        self.live_pages.retain(|p| {
+        self.live_pages.retain_mut(|p| {
             let open = p.is_open(&self.forest);
+            if open && p.history.restrict_to_tree(&self.forest, p.committed.visit) {
+                self.page.send(format!("prune {}", p.document));
+            }
             if !open {
                 self.capture.end_document(p.document);
                 self.permissions.end_document(p.document);
@@ -609,6 +670,19 @@ impl Shell {
             }
             open
         });
+        if let Some(Load {
+            target: Target::Traverse {
+                document, entry, ..
+            },
+            ..
+        }) = &self.loading
+            && !self
+                .live_pages
+                .iter()
+                .any(|page| page.document == *document && page.history.entry(*entry).is_some())
+        {
+            self.cancel();
+        }
         self.tabs = chrome::Tab::all(&self.forest);
         if self.active().map(|t| t.id) != was {
             self.whole = false;
@@ -711,6 +785,7 @@ impl Shell {
         }
         self.loading
             .as_ref()
+            .filter(|load| load.attempt == Attempt::Issued)
             .map(|load| load.url.as_str())
             .or_else(|| self.tree.location().map(Url::as_str))
             .unwrap_or("")
@@ -735,8 +810,10 @@ impl Shell {
 
     fn cancel(&mut self) {
         self.cancel_permission();
-        if self.loading.take().is_some() {
-            self.page.send("stop".into());
+        if let Some(load) = self.loading.take() {
+            if load.attempt == Attempt::Issued {
+                self.page.send("stop".into());
+            }
             self.tree.failed();
         }
     }
@@ -745,16 +822,34 @@ impl Shell {
         self.cancel();
         self.login_panel = None;
         self.mode = Mode::Read;
-        let history = match act {
-            Act::Back => Some("back"),
-            Act::Forward => Some("forward"),
-            _ => None,
-        };
         match self.tree.request(act, &self.live_pages) {
+            Ok(Some((
+                _,
+                Target::Traverse {
+                    document,
+                    entry,
+                    post: true,
+                    ..
+                },
+            ))) if self.document != Some(document)
+                && let Some(page) = self.live_pages.iter().find(|p| p.document == document) =>
+            {
+                let visit = page.committed.visit;
+                self.tree.failed();
+                self.navigate(Act::Select(visit), cx);
+                if let Some(load) = self.loading.as_mut()
+                    && matches!(load.target, Target::Select { document: owner, .. } if owner == document)
+                {
+                    load.then_form = Some(entry);
+                }
+            }
             Ok(Some((url, target))) => {
                 self.end_reading();
                 self.reset_logins();
                 let target = match target {
+                    Target::Reload { document, scroll } if self.document != Some(document) => {
+                        Target::Load { scroll }
+                    }
                     Target::Fragment if self.document.is_some_and(|doc| self.keep_live(doc)) => {
                         Target::Load { scroll: 0 }
                     }
@@ -763,11 +858,7 @@ impl Shell {
                 self.issue(url, target);
                 self.error = None;
             }
-            Ok(None) => {
-                if let (Some(direction), Some(document)) = (history, self.document) {
-                    self.page.send(format!("history {document} {direction}"));
-                }
-            }
+            Ok(None) => {}
             Err(error) => self.failure(error.to_string()),
         }
         cx.notify();
@@ -775,18 +866,41 @@ impl Shell {
 
     fn issue(&mut self, url: Url, target: Target) {
         self.next_request += 1;
-        let id = self.next_request;
-        self.page.send(match target {
-            Target::Select { document, .. } => format!("select {id} {document}"),
-            Target::Load { scroll } => format!("open {id} {scroll} {url}"),
-            Target::Fragment => format!("load {id} {url}"),
-        });
-        self.loading = Some(Load {
-            id,
-            url,
-            target,
-            notification: None,
-        });
+        let load = Load::new(self.next_request, url, target);
+        if let Some(command) = load.command() {
+            self.page.send(command);
+        }
+        self.loading = Some(load);
+    }
+
+    fn form_question(&self) -> Option<(u32, bool)> {
+        let load = self.loading.as_ref()?;
+        match load.attempt {
+            Attempt::Confirm { proceed } => Some((load.id, proceed)),
+            Attempt::Issued => None,
+        }
+    }
+
+    fn answer_form(&mut self, id: u32, proceed: bool) {
+        if proceed {
+            if let Some(command) = self.loading.as_mut().and_then(|load| load.confirm(id)) {
+                self.page.send(command);
+            }
+        } else if self
+            .form_question()
+            .is_some_and(|(current, _)| current == id)
+        {
+            self.cancel();
+        }
+    }
+
+    fn reopen(&mut self, document: u32) -> Result<()> {
+        self.end_document(document);
+        self.page.send(format!("discard {document}"));
+        let cold = self.tree.missing_document()?;
+        let load = self.loading.take().context("No pending page to reopen.")?;
+        self.issue(load.url, cold);
+        Ok(())
     }
 
     fn show(&mut self, document: u32) {
@@ -805,12 +919,18 @@ impl Shell {
     }
 
     fn observe(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        if self.form_question().is_some()
+            && matches!(event,
+                Event::Commit { request: 0, previous, .. } | Event::Browsing { document: previous }
+                    if Some(previous) == self.document
+            )
+        {
+            self.cancel();
+        }
         let expected = self.loading.as_ref().map_or(0, |load| load.id);
         let target = self.loading.as_ref().map(|load| load.target);
-        let navigated = matches!(
-            event,
-            Event::Commit { .. } | Event::Selected { .. } | Event::Location { .. }
-        );
+        let mut arrival = None;
+        let mut then_form = None;
         match event {
             Event::Scroll { document, y } => {
                 if self.document == Some(document)
@@ -834,8 +954,24 @@ impl Shell {
                 }
                 return Ok(());
             }
-            Event::PlayerClosed { document } | Event::DesktopEnd { document } => {
+            Event::Released { document } => {
                 self.end_document(document);
+                if matches!(target, Some(Target::Traverse { document: owner, .. }) if owner == document)
+                {
+                    self.cancel();
+                }
+                self.apply_mute();
+                return Ok(());
+            }
+            Event::DesktopEnd { document } => {
+                self.capture.end_document(document);
+                self.permissions.end_document(document);
+                return Ok(());
+            }
+            Event::PlayerClosed { document } => {
+                if let Some(page) = self.live_pages.iter_mut().find(|p| p.document == document) {
+                    page.playing = false;
+                }
                 self.apply_mute();
                 return Ok(());
             }
@@ -854,18 +990,25 @@ impl Shell {
                 self.download_finished(id, complete, cx);
                 return Ok(());
             }
-            Event::Failed { request, .. }
-                if request == expected
-                    && let Some(Target::Select { document, .. }) = target =>
+            Event::BlockedPost { document, entry }
+                if self.document == Some(document)
+                    && (self.loading.is_none() || self.form_question().is_some()) =>
             {
-                self.end_document(document);
-                let cold = self.tree.missing_document()?;
-                let load = self.loading.take().context("No pending page to reopen.")?;
-                self.issue(load.url, cold);
+                self.navigate(Act::FormReturn(entry), cx);
                 return Ok(());
             }
+            Event::Failed { request, .. }
+                if request == expected
+                    && let Some(
+                        Target::Select { document, .. } | Target::Traverse { document, .. },
+                    ) = target =>
+            {
+                return self.reopen(document);
+            }
             // Chromium aborts a navigation before handing an attachment to the download handler.
-            Event::Failed { request, code: -3 } if request == expected && request != 0 => {
+            Event::Failed {
+                request, code: -3, ..
+            } if request == expected && request != 0 => {
                 self.tree.failed();
                 self.loading = None;
                 if self.document.is_none() {
@@ -891,19 +1034,82 @@ impl Shell {
                     .context("The requested page has closed.")?;
                 self.tree
                     .select(&page.committed, step, canopy::address::web_url(&url)?)?;
+                then_form = self.loading.as_ref().and_then(|load| load.then_form);
                 self.show(document);
+                arrival = Some((document, None));
             }
             Event::Commit {
                 request,
+                previous,
                 document,
                 url,
-            } if expected == request
-                && !matches!(target, Some(Target::Select { .. }))
-                && (request != 0 || self.document.is_some()) =>
-            {
-                self.tree
-                    .commit(request != 0, canopy::address::web_url(&url)?)?;
-                self.show(document);
+                history,
+            } => {
+                let owner = self.live_pages.iter().find(|p| p.document == previous);
+                let active = Some(previous) == self.document;
+                if request == 0 && !active && previous == document {
+                    if let Some(page) = self.live_pages.iter_mut().find(|p| p.document == document)
+                    {
+                        let url = canopy::address::web_url(&url)?;
+                        let changed_visit = history
+                            .current()
+                            .and_then(|id| page.history.entry(id))
+                            .map_or(history.traversal, |e| e.visit != page.committed.visit);
+                        if changed_visit || page.committed.page_url.origin() != url.origin() {
+                            self.end_document(document);
+                            self.page.send(format!("discard {document}"));
+                        } else {
+                            page.committed.page_url = url;
+                            page.history.bind(history, &page.committed);
+                        }
+                    }
+                    return Ok(());
+                }
+                let matches = match target {
+                    Some(Target::Select { .. }) => false,
+                    Some(Target::Load { .. }) => previous == 0,
+                    Some(Target::Reload { document, .. }) => previous == document && active,
+                    Some(Target::Traverse { document, .. }) => {
+                        document == previous && owner.is_some()
+                    }
+                    Some(Target::Fragment) | None => active && owner.is_some(),
+                };
+                if request != expected || !matches {
+                    if previous != document {
+                        self.page.send(format!("discard {document}"));
+                        self.end_document(previous);
+                        if active {
+                            self.document = None;
+                            if self.loading.is_none() {
+                                self.navigate(Act::Reload, cx);
+                            }
+                        }
+                    }
+                    if request == expected
+                        && let Some(Target::Traverse { document, .. }) = target
+                    {
+                        self.reopen(document)?;
+                    }
+                    return Ok(());
+                }
+                let url = canopy::address::web_url(&url)?;
+                if let Err(error) = self.tree.arrive(owner, document, target, url, &history) {
+                    self.page.send(format!("discard {document}"));
+                    if let Some(Target::Traverse { document, .. }) = target {
+                        return self.reopen(document);
+                    }
+                    if history.traversal && target.is_none() {
+                        self.end_document(previous);
+                        self.document = None;
+                        self.navigate(Act::Reload, cx);
+                        return Ok(());
+                    }
+                    return Err(error);
+                }
+                if previous != document || request != 0 {
+                    self.show(document);
+                }
+                arrival = Some((previous, Some(history)));
             }
             Event::Desktop {
                 document,
@@ -985,21 +1191,11 @@ impl Shell {
                 }
                 self.tree.title(&title)?;
             }
-            Event::Location {
+            Event::Failed {
+                request,
                 document,
-                url,
-                added,
-            } if Some(document) == self.document && self.loading.is_none() => {
-                if !self
-                    .tree
-                    .same_document(canopy::address::web_url(&url)?, added)?
-                {
-                    return Ok(());
-                }
-            }
-            Event::Failed { request, code }
-                if request == expected && (request != 0 || self.document.is_some()) =>
-            {
+                code,
+            } if request == expected && (request != 0 || self.document == Some(document)) => {
                 let message =
                     format!("Chromium couldn't load this page ({code}). Try another address.");
                 if request != 0 && self.document.is_some_and(|doc| self.keep_live(doc)) {
@@ -1015,10 +1211,23 @@ impl Shell {
             _ => return Ok(()),
         }
         self.refresh()?;
-        if navigated {
+        if let Some((previous, snapshot)) = arrival {
             if let Some(doc) = self.document
                 && let Some(page) = self.tree.current().cloned()
             {
+                let owner = self
+                    .live_pages
+                    .iter()
+                    .position(|p| p.document == previous)
+                    .map(|index| self.live_pages.remove(index));
+                let playing = previous == doc && owner.as_ref().is_some_and(|p| p.playing);
+                let mut history = owner.map(|p| p.history).unwrap_or_default();
+                if let Some(snapshot) = snapshot {
+                    history.bind(snapshot, &page);
+                    if history.restrict_to_tree(&self.forest, page.visit) {
+                        self.page.send(format!("prune {doc}"));
+                    }
+                }
                 if let Some(old) = self
                     .live_pages
                     .iter()
@@ -1028,13 +1237,9 @@ impl Shell {
                     self.end_document(old);
                     self.page.send(format!("discard {old}"));
                 }
-                let playing = self
-                    .live_pages
-                    .iter()
-                    .position(|p| p.document == doc)
-                    .is_some_and(|index| self.live_pages.remove(index).playing);
                 let site = Self::trusted_site(&page.page_url);
                 self.live_pages.push(LivePage {
+                    history,
                     document: doc,
                     site,
                     committed: page,
@@ -1042,6 +1247,9 @@ impl Shell {
                 });
             }
             self.apply_mute();
+        }
+        if let Some(entry) = then_form {
+            self.navigate(Act::FormReturn(entry), cx);
         }
         if let Some(row) = self.current() {
             window.set_window_title(&format!("{} · Canopy", row.label()));
@@ -1166,6 +1374,20 @@ impl Shell {
         cx.notify();
         if ctrl && !alt && key == "q" {
             return window.remove_window();
+        }
+        if let Some((id, proceed)) = self.form_question() {
+            match (ctrl, alt, key) {
+                (_, _, "escape") => return self.answer_form(id, false),
+                (false, false, "tab") => {
+                    self.loading.as_mut().unwrap().attempt = Attempt::Confirm { proceed: !proceed };
+                    return;
+                }
+                (false, false, "enter" | "space") if !event.is_held => {
+                    return self.answer_form(id, proceed);
+                }
+                (true, _, _) | (false, true, "left" | "right") | (_, _, "f5") => self.cancel(),
+                _ => return,
+            }
         }
         if self.popup.is_some() {
             if !alt && self.login_key(key, ctrl, shift, cx) {
@@ -1491,6 +1713,10 @@ impl Render for Shell {
             .bg(rgb(c.bg));
         if self.mode.overlay() {
             surface = surface.child(self.overlay(cx));
+        } else if self.form_question().is_some() {
+            surface = surface.children(
+                frame.map(|f| img(f.image.clone()).size_full().object_fit(ObjectFit::Fill)),
+            );
         } else if self.document.is_some() && self.loading.is_none() {
             surface = surface
                 .children(
@@ -1637,5 +1863,6 @@ impl Render for Shell {
             .children(self.popup_view(size, cx))
             .children(self.permission_popup(cx).or_else(|| self.login_popup(cx)))
             .children(self.context_menu(size, cx))
+            .children(self.form_dialog(cx))
     }
 }

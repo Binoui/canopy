@@ -5,9 +5,11 @@
 #include "include/wrapper/cef_closure_task.h"
 #include <algorithm>
 #include <cstdio>
+#include <deque>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 inline void SendEvent(CefRefPtr<CefDictionaryValue> event) {
     if (!CefCurrentlyOn(TID_UI)) {
@@ -26,20 +28,85 @@ inline void SendEvent(CefRefPtr<CefDictionaryValue> event) {
 }
 
 class Navigation {
-    struct Request {
-        int id;
+    using Dict = CefRefPtr<CefDictionaryValue>;
+    struct Load {
+        int request;
         std::string url;
         bool accepted;
     };
-    std::optional<Request> pending_;
+    struct Traversal {
+        int request;
+        int method;
+        int entry;
+        bool consent;
+    };
+    struct Notice {
+        int method;
+        Dict event;
+        std::optional<Traversal> traversal;
+    };
+    std::optional<Load> load_;
+    std::optional<Traversal> traversal_;
+    std::deque<Notice> notices_;
     int document_ = 0;
-    int entry_index_ = -1;
-    int first_entry_ = -1;
-    int last_entry_ = -1;
-    std::string document_url_;
+    int previous_ = 0;
+    bool submission_ = false;
 
-    static bool web(std::string_view url) {
-        return url.starts_with("https://") || url.starts_with("http://");
+    static bool web(std::string_view url) { return url.starts_with("https://") || url.starts_with("http://"); }
+
+    void flush() {
+        while (!notices_.empty() && !notices_.front().method) {
+            auto &notice = notices_.front();
+            auto event = notice.event;
+            if (auto target = notice.traversal) {
+                auto entries = event->GetList("entries");
+                if (event->GetBool("traversal") || event->GetInt("previous") != event->GetInt("document") ||
+                    (entries->GetSize() && entries->GetInt(event->GetInt("index")) == target->entry)) {
+                    event->SetInt("request", target->request);
+                    if (traversal_ && traversal_->request == target->request)
+                        traversal_.reset();
+                }
+            }
+            SendEvent(event);
+            notices_.pop_front();
+        }
+    }
+
+    static void snapshot(Dict event, Dict reply) {
+        auto ids = CefListValue::Create();
+        int index = 0;
+        if (auto entries = reply ? reply->GetList("entries") : nullptr) {
+            index = reply->GetInt("currentIndex");
+            for (size_t i = 0; i < entries->GetSize(); ++i) {
+                auto item = entries->GetDictionary(i);
+                if (!item || item->GetInt("id") <= 0)
+                    break;
+                ids->SetInt(i, item->GetInt("id"));
+            }
+            if (index < 0 || size_t(index) >= ids->GetSize() || ids->GetSize() != entries->GetSize()) {
+                ids->Clear();
+                index = 0;
+            }
+        }
+        if (event->GetString("event") == "blockedpost") {
+            event->SetInt("entry", ids->GetSize() ? ids->GetInt(index) : 0);
+            return;
+        }
+        event->SetList("entries", ids);
+        event->SetInt("index", index);
+    }
+
+    void read_history(CefRefPtr<CefBrowser> browser, Dict event, std::optional<Traversal> target) {
+        // Chromium can deliver the reply before ExecuteDevToolsMethod returns.
+        notices_.push_back({-1, event, target});
+        int method = browser->GetHost()->ExecuteDevToolsMethod(0, "Page.getNavigationHistory", nullptr);
+        if (!notices_.empty() && notices_.back().method == -1) {
+            notices_.back().method = method;
+            if (!method) {
+                snapshot(event, nullptr);
+                flush();
+            }
+        }
     }
 
   public:
@@ -48,7 +115,21 @@ class Navigation {
         return ++id;
     }
 
-    int document() const { return document_url_.empty() ? 0 : document_; }
+    int document() const { return document_; }
+    bool loading() const { return load_.has_value(); }
+    bool traversing() const { return traversal_.has_value(); }
+
+    void notify(const char *kind) {
+        if (!document_)
+            return;
+        auto event = CefDictionaryValue::Create();
+        event->SetString("event", kind);
+        event->SetInt("document", document_);
+        if (std::string_view(kind) == "released")
+            return SendEvent(event);
+        notices_.push_back({0, event, std::nullopt});
+        flush();
+    }
 
     void load(CefRefPtr<CefBrowser> browser, int id, const std::string &address) {
         CefURLParts parts;
@@ -61,111 +142,153 @@ class Navigation {
             reject(id, ERR_INVALID_URL);
             return;
         }
-        pending_ = Request{id, url, false};
+        load_ = Load{id, url, false};
         browser->GetMainFrame()->LoadURL(url);
     }
 
+    void traverse(CefRefPtr<CefBrowser> browser, int request, int entry, bool consent) {
+        auto params = CefDictionaryValue::Create();
+        params->SetInt("entryId", entry);
+        traversal_ = Traversal{request, 0, entry, consent};
+        int method = browser->GetHost()->ExecuteDevToolsMethod(0, "Page.navigateToHistoryEntry", params);
+        if (!method) {
+            traversal_.reset();
+            reject(request, ERR_FAILED);
+        } else if (traversal_) {
+            traversal_->method = method;
+        }
+    }
+
     void stop(CefRefPtr<CefBrowser> browser) {
-        if (!pending_)
+        if (!load_ && !traversal_)
             return;
-        pending_.reset();
+        load_.reset();
+        traversal_.reset();
         browser->StopLoad();
     }
 
     void blank(CefRefPtr<CefBrowser> browser) {
         stop(browser);
-        document_url_.clear();
+        document_ = previous_ = 0;
+        notices_.clear();
         browser->GetMainFrame()->LoadURL("about:blank");
     }
 
-    bool allow(const std::string &url, bool redirect) {
-        if (url == "about:blank" && document_url_.empty())
+    bool allow(CefRefPtr<CefBrowser> browser, CefRefPtr<CefRequest> request, bool redirect) {
+        auto url = request->GetURL().ToString();
+        if (url == "about:blank" && !document_)
             return true;
         if (!web(url))
             return false;
-        if (pending_ && (url == pending_->url || (redirect && pending_->accepted))) {
-            pending_->accepted = true;
-            pending_->url = url;
+        const auto type = request->GetTransitionType();
+        const bool returning = type & TT_FORWARD_BACK_FLAG;
+        const bool post = request->GetMethod() == "POST";
+        if (post && (type & TT_SOURCE_MASK) == TT_RELOAD && !returning)
+            return false;
+        if (post && returning) {
+            if (!traversal_ || !std::exchange(traversal_->consent, false)) {
+                // The pending cursor points at the requested entry only until we cancel.
+                auto event = CefDictionaryValue::Create();
+                event->SetString("event", "blockedpost");
+                event->SetInt("document", document_);
+                read_history(browser, event, std::nullopt);
+                return false;
+            }
+        }
+        if (!redirect) {
+            submission_ = post && !returning;
+            if (document_ && !traversal_ && !load_)
+                notify("browsing");
+        }
+        if (load_ && (url == load_->url || (redirect && load_->accepted))) {
+            load_->accepted = true;
+            load_->url = url;
         }
         return true;
     }
 
-    void commit(CefRefPtr<CefBrowser> browser, const std::string &url) {
-        if (!web(url))
+    void start(const std::string &url) {
+        if (web(url))
+            document_ = next_document();
+    }
+
+    void address(CefRefPtr<CefBrowser> browser, CefRefPtr<CefNavigationEntry> entry) {
+        const auto url = entry->GetURL().ToString();
+        if (!document_ || !web(url))
             return;
-        const auto entry = browser->GetHost()->GetVisibleNavigationEntry();
-        const auto original = entry ? entry->GetOriginalURL().ToString() : "";
-        const bool issued =
-            pending_ && pending_->accepted && (pending_->url == url || pending_->url == original);
-        document_url_ = url;
-        document_ = next_document();
-        entry_index_ = first_entry_ = last_entry_ = -1;
+        const bool full = previous_ != document_;
+        const bool returning = entry->GetTransitionType() & TT_FORWARD_BACK_FLAG;
+        int request = 0;
+        if (load_ && (load_->url == url || (load_->accepted && load_->url == entry->GetOriginalURL().ToString()))) {
+            request = load_->request;
+            load_.reset();
+        }
         auto event = CefDictionaryValue::Create();
         event->SetString("event", "commit");
-        event->SetInt("request", issued ? pending_->id : 0);
-        event->SetInt("document", document_);
-        event->SetString("url", document_url_);
-        SendEvent(event);
-        if (issued)
-            pending_.reset();
-    }
-
-    void history(CefRefPtr<CefBrowser> browser, std::string_view direction) const {
-        if (direction == "back" && entry_index_ > first_entry_ && browser->CanGoBack())
-            browser->GoBack();
-        if (direction == "forward" && entry_index_ < last_entry_ && browser->CanGoForward())
-            browser->GoForward();
-    }
-
-    void address(CefRefPtr<CefBrowser> browser, const std::string &url, int index) {
-        const bool added = entry_index_ >= 0 && index > entry_index_;
-        const auto resource = [](std::string_view s) { return s.substr(0, s.find('#')); };
-        if (first_entry_ < 0 || index < first_entry_ || resource(url) != resource(document_url_))
-            first_entry_ = last_entry_ = index;
-        else
-            last_entry_ = std::max(last_entry_, index);
-        entry_index_ = index;
-        if (document_url_.empty() || !web(url) || url == document_url_)
-            return;
-        // CEF skips OnBeforeBrowse and OnLoadStart for fragment-only loads.
-        if (pending_ && pending_->url == url) {
-            pending_->accepted = true;
-            commit(browser, url);
-            return;
-        }
-        document_url_ = url;
-        auto event = CefDictionaryValue::Create();
-        event->SetString("event", "location");
-        event->SetBool("added", added);
+        event->SetInt("request", request);
+        event->SetInt("previous", previous_);
         event->SetInt("document", document_);
         event->SetString("url", url);
-        SendEvent(event);
+        event->SetBool("post", entry->HasPostData());
+        event->SetBool("submission", full && !returning && (submission_ || entry->HasPostData()));
+        event->SetBool("traversal", returning);
+        if (full)
+            submission_ = false;
+        previous_ = document_;
+        auto target = traversal_;
+        if (full || returning)
+            traversal_.reset();
+        read_history(browser, event, target);
+    }
+
+    void result(int id, bool ok, const void *data, size_t size) {
+        if (traversal_ && (id == traversal_->method || !traversal_->method)) {
+            if (!ok) {
+                reject(traversal_->request, ERR_FAILED);
+                traversal_.reset();
+            }
+            return;
+        }
+        auto notice = std::find_if(notices_.begin(), notices_.end(), [id](const Notice &n) { return n.method == id || n.method == -1; });
+        if (notice == notices_.end())
+            return;
+        auto value = ok ? CefParseJSON(data, size, JSON_PARSER_RFC) : nullptr;
+        snapshot(notice->event, value ? value->GetDictionary() : nullptr);
+        notice->method = 0;
+        flush();
     }
 
     void failed(int code, const std::string &url) {
-        const bool issued = pending_ && pending_->url == url;
+        if (traversal_) {
+            reject(traversal_->request, code);
+            traversal_.reset();
+            return;
+        }
+        const bool issued = load_ && load_->url == url;
         if (!issued && code == ERR_ABORTED)
             return;
-        reject(issued ? pending_->id : 0, code);
+        reject(issued ? load_->request : 0, code, document_);
         if (issued)
-            pending_.reset();
+            load_.reset();
     }
 
-    static void reject(int id, int code) {
+    static void reject(int id, int code, int document = 0) {
         auto event = CefDictionaryValue::Create();
         event->SetString("event", "failed");
         event->SetInt("request", id);
+        event->SetInt("document", document);
         event->SetInt("code", code);
         SendEvent(event);
     }
 
-    void title(const CefString &title) const {
+    void title(const CefString &title) {
         if (!document_ || title.empty())
             return;
         auto event = CefDictionaryValue::Create();
         event->SetString("event", "title");
         event->SetInt("document", document_);
         event->SetString("title", title);
-        SendEvent(event);
+        notices_.push_back({0, event, std::nullopt});
+        flush();
     }
 };

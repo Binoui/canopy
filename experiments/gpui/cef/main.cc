@@ -136,6 +136,7 @@ class Page final : public CefClient,
                    public CefFindHandler,
                    public CefContextMenuHandler,
                    public CefNavigationEntryVisitor,
+                   public CefDevToolsMessageObserver,
                    public CefLoadHandler,
                    public CefLifeSpanHandler,
                    public CefRequestHandler {
@@ -235,7 +236,7 @@ class Page final : public CefClient,
 
     void OnAddressChange(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
                          const CefString &url) override {
-        if (mode_ == Mode::Browser && (session_.active == this || session_.provisional == this) && frame->IsMain())
+        if (mode_ == Mode::Browser && !closing_ && frame->IsMain())
             browser->GetHost()->GetNavigationEntries(this, true);
         if (mode_ != Mode::Sites || !frame->IsMain())
             return;
@@ -250,18 +251,14 @@ class Page final : public CefClient,
         }
     }
 
-    bool Visit(CefRefPtr<CefNavigationEntry> entry, bool current, int index, int) override {
-        if (current && browser_ && (session_.active == this || session_.provisional == this)) {
-            const int previous = navigation_.document();
-            navigation_.address(browser_, entry->GetURL().ToString(), index);
-            if (navigation_.document() != previous) {
-                if (audio_)
-                    audio_->document(navigation_.document());
-                permissions_->document(navigation_.document());
-                logins_->inspect(browser_, navigation_.document());
-            }
-        }
+    bool Visit(CefRefPtr<CefNavigationEntry> entry, bool current, int, int) override {
+        if (current && browser_ && !closing_)
+            navigation_.address(browser_, entry);
         return false;
+    }
+
+    void OnDevToolsMethodResult(CefRefPtr<CefBrowser>, int id, bool ok, const void *data, size_t size) override {
+        navigation_.result(id, ok, data, size);
     }
 
     void OnLoadStart(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, TransitionType) override {
@@ -281,9 +278,9 @@ class Page final : public CefClient,
             if (blocker_)
                 CefPostTask(TID_IO, base::BindOnce(&Blocker::clear_loading_origin, blocker_, browser->GetIdentifier()));
             finding_ = false;
-            if (navigation_.document())
+            if (!navigation_.loading())
                 restore_y_ = 0;
-            navigation_.commit(browser, frame->GetURL().ToString());
+            navigation_.start(frame->GetURL().ToString());
             if (audio_)
                 audio_->document(navigation_.document());
             permissions_->document(navigation_.document());
@@ -353,7 +350,7 @@ class Page final : public CefClient,
         if (mode_ == Mode::Browser) {
             if (session_.transfers.contains(browser->GetIdentifier()))
                 return url != "about:blank";
-            if ((session_.active != this && session_.provisional != this) || !navigation_.allow(url, redirect))
+            if ((session_.active != this && session_.provisional != this) || !navigation_.allow(browser, request, redirect))
                 return true;
             permissions_->cancel();
             return false;
@@ -446,8 +443,10 @@ class Page final : public CefClient,
             logins_ = new Logins;
             observer_ = browser->GetHost()->AddDevToolsMessageObserver(logins_);
             logins_->attach(browser);
-            if (mode_ == Mode::Browser)
+            if (mode_ == Mode::Browser) {
+                navigation_observer_ = browser->GetHost()->AddDevToolsMessageObserver(this);
                 worker_observer_ = WorkerNotifications::attach(browser);
+            }
             if (opener_) {
                 if (opener_->closing_ || !opener_->browser_) {
                     Close();
@@ -467,7 +466,9 @@ class Page final : public CefClient,
             CefPostTask(TID_IO, base::BindOnce(&Blocker::clear_loading_origin, blocker_, browser->GetIdentifier()));
         permissions_->document(0);
         observer_ = nullptr;
+        navigation_observer_ = nullptr;
         worker_observer_ = nullptr;
+        navigation_.notify("released");
         browser_ = nullptr;
         if (opener_) {
             popup_document_ = 0;
@@ -513,6 +514,7 @@ class Page final : public CefClient,
         logins_->enable(browser_, 0, false);
         browser_->GetHost()->SetFocus(false);
         browser_->GetHost()->WasHidden(true);
+        navigation_.notify("released");
         navigation_.blank(browser_);
     }
 
@@ -702,6 +704,7 @@ class Page final : public CefClient,
     CefRefPtr<Logins> logins_;
     CefRefPtr<CefRegistration> observer_;
     CefRefPtr<CefRegistration> worker_observer_;
+    CefRefPtr<CefRegistration> navigation_observer_;
     std::string origin_;
     CefRefPtr<Page> opener_, popup_;
     int popup_document_ = 0;
@@ -753,6 +756,13 @@ void Session::Input(const std::string &line) {
     if (line.starts_with("theme "))
         theme_ = line;
     int document, request, muted, offset = 0;
+    if (sscanf(line.c_str(), "prune %d", &document) == 1) {
+        auto it = parked.find(document);
+        auto page = it == parked.end() ? active : it->second;
+        if (page->browser_ && !page->closing_ && page->navigation_.document() == document)
+            page->browser_->GetHost()->ExecuteDevToolsMethod(0, "Page.resetNavigationHistory", nullptr);
+        return;
+    }
     if (sscanf(line.c_str(), "discard %d", &document) == 1) {
         if (auto player = parked.extract(document))
             player.mapped()->Retire();
@@ -786,11 +796,6 @@ void Session::Input(const std::string &line) {
     }
     if (active->mode_ != Mode::Browser)
         return active->Input(line);
-    if (sscanf(line.c_str(), "history %d %n", &document, &offset) == 1) {
-        if (active->navigation_.document() == document)
-            active->navigation_.history(active->browser_, std::string_view(line).substr(offset));
-        return;
-    }
     if (sscanf(line.c_str(), "show %d", &document) == 1) {
         if (provisional && provisional->navigation_.document() == document) {
             Select(provisional);
@@ -798,7 +803,6 @@ void Session::Input(const std::string &line) {
             Select(page.mapped());
         }
         if (active->navigation_.document() == document) {
-            active->browser_->GetHost()->GetNavigationEntries(active, true);
             active->logins_->inspect(active->browser_, document);
             if (auto entry = active->browser_->GetHost()->GetVisibleNavigationEntry())
                 active->navigation_.title(entry->GetTitle());
@@ -806,13 +810,34 @@ void Session::Input(const std::string &line) {
         return;
     }
     if (provisional && (line == "stop" || line == "blank" || line.starts_with("select ") ||
-                        line.starts_with("open ") || line.starts_with("load "))) {
-        provisional->Retire();
-        provisional = nullptr;
+                        line.starts_with("open ") || line.starts_with("load ") || line.starts_with("traverse ") ||
+                        line.starts_with("reload "))) {
+        auto page = std::exchange(provisional, nullptr);
+        if (page->navigation_.traversing() && page->browser_ && !page->closing_) {
+            page->navigation_.stop(page->browser_);
+            parked.emplace(page->navigation_.document(), page);
+        } else {
+            page->Retire();
+        }
     }
     if (line == "stop") {
         active->navigation_.stop(active->browser_);
         active->logins_->inspect(active->browser_, active->navigation_.document());
+        return;
+    }
+    int entry, consent;
+    if (sscanf(line.c_str(), "traverse %d %d %d %d", &request, &document, &entry, &consent) == 4 &&
+        request > 0 && entry > 0) {
+        auto page = active;
+        if (auto parked_page = parked.extract(document)) {
+            page = parked_page.mapped();
+            provisional = page;
+        }
+        if (!page->browser_ || page->closing_ || page->navigation_.document() != document) {
+            Navigation::reject(request, ERR_FAILED);
+            return;
+        }
+        page->navigation_.traverse(page->browser_, request, entry, consent == 1);
         return;
     }
     if (sscanf(line.c_str(), "select %d %d", &request, &document) == 2 && request > 0) {
@@ -831,6 +856,13 @@ void Session::Input(const std::string &line) {
         return;
     }
     int scroll;
+    if (sscanf(line.c_str(), "reload %d %d %d %n", &request, &document, &scroll, &offset) == 3 && request > 0) {
+        if (active->navigation_.document() != document)
+            return Navigation::reject(request, ERR_FAILED);
+        active->restore_y_ = scroll;
+        active->navigation_.load(active->browser_, request, line.substr(offset));
+        return;
+    }
     if (sscanf(line.c_str(), "open %d %d %n", &request, &scroll, &offset) != 2 || request <= 0)
         return active->Input(line);
 

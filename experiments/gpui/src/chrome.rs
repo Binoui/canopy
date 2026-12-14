@@ -277,13 +277,14 @@ impl Shell {
                     )
                 });
         }
-        let text = if self.error.is_some() || self.loading.is_some() {
-            self.location().to_owned()
-        } else {
-            self.current()
-                .map(|v| format!("{} · {}", site_key(&v.url), v.label()))
-                .unwrap_or_else(|| "Search or enter an address".into())
-        };
+        let text =
+            if self.error.is_some() || (self.loading.is_some() && self.form_question().is_none()) {
+                self.location().to_owned()
+            } else {
+                self.current()
+                    .map(|v| format!("{} · {}", site_key(&v.url), v.label()))
+                    .unwrap_or_else(|| "Search or enter an address".into())
+            };
         let mut bar = bar
             .child(
                 button("back", cx, |s, cx| s.navigate(Act::Back, cx))
@@ -724,5 +725,61 @@ impl Render for Tip {
             .border_1()
             .border_color(rgb(c.border))
             .child(self.0.clone())
+    }
+}
+
+impl Shell {
+    pub(super) fn form_dialog(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let (id, proceed) = self.form_question()?;
+        let c = colors(cx);
+        let mut choice = |name: &'static str, accept| {
+            button(name, cx, move |s, cx| {
+                s.answer_form(id, accept);
+                cx.notify();
+            })
+            .px_3()
+            .h(px(32.))
+            .bg(rgb(if accept { c.active } else { c.tile }))
+            .border_1()
+            .border_color(rgb(if proceed == accept { c.green } else { c.border }))
+            .child(name)
+        };
+        let buttons = row()
+            .gap_2()
+            .justify_end()
+            .child(choice("Cancel", false))
+            .child(choice("Continue", true));
+        Some(
+            row()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .justify_center()
+                .bg(gpui::rgba(0x00000066))
+                .id("form-scrim")
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.answer_form(id, false);
+                    cx.notify();
+                }))
+                .child(
+                    stack()
+                        .id("form-return")
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .w(px(380.))
+                        .p_4()
+                        .gap_3()
+                        .bg(rgb(c.chrome))
+                        .rounded_lg()
+                        .shadow_lg()
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Return to a form result?"),
+                        )
+                        .child("The site may receive your form again and repeat the action.")
+                        .child(buttons),
+                ),
+        )
     }
 }

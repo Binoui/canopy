@@ -258,12 +258,17 @@ impl Navigation {
     }
 
     pub(crate) fn publish(&mut self, visit: VisitId, url: Url) {
+        self.publish_history(visit, url.clone(), url);
+    }
+
+    /// A native entry may have redirected or changed its address since the visit was saved.
+    pub fn publish_history(&mut self, visit: VisitId, stored_url: Url, page_url: Url) {
         self.epoch += 1;
         self.current = Some(Document {
             view: self.view,
             visit,
-            stored_url: url.clone(),
-            page_url: url,
+            stored_url,
+            page_url,
             epoch: self.epoch,
         });
         self.pending = Pending::Idle;

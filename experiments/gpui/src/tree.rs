@@ -2,15 +2,17 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::Instant;
 
+use crate::history::History;
 use anyhow::{Context, Result, ensure};
 use canopy::{
     browser::{
         BookmarkDraft, BranchBatch, Browser, Deleted, Document, ForestScope, Landing, Move,
         Navigation, NavigationTarget, Sound, Standing, Step, TreeId, Visibility, VisitId,
-        policy::{StartupPage, clicked_route, startup_choice},
+        policy::{StartupPage, clicked_route, same_open_tree, startup_choice},
     },
     forest::{ForestProjection, waiting::Waiting},
 };
+use canopy_gpui_probe::page::{EntryId, HistorySnapshot};
 use url::Url;
 
 pub struct Tree {
@@ -29,6 +31,7 @@ pub struct Forgotten {
 }
 
 pub struct LivePage {
+    pub history: History,
     pub document: u32,
     pub committed: Document,
     pub site: Option<canopy::address::WebOrigin>,
@@ -52,12 +55,28 @@ pub enum Act {
     Forward,
     Reload,
     Select(VisitId),
+    FormReturn(EntryId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
-    Select { document: u32, step: Step },
-    Load { scroll: i64 },
+    Select {
+        document: u32,
+        step: Step,
+    },
+    Traverse {
+        document: u32,
+        entry: EntryId,
+        step: Step,
+        post: bool,
+    },
+    Reload {
+        document: u32,
+        scroll: i64,
+    },
+    Load {
+        scroll: i64,
+    },
     Fragment,
 }
 
@@ -118,6 +137,11 @@ impl Tree {
             _ => false,
         };
         self.press = None;
+        let current = self
+            .current()
+            .and_then(|doc| live.iter().find(|p| p.committed.visit == doc.visit));
+        let back = self.back_step();
+        let mut wanted = None;
         let Self {
             browser,
             navigation,
@@ -135,28 +159,46 @@ impl Tree {
                 browser.navigate(navigation, url, target).map(Some)
             }
             Act::Back => {
-                let left = if navigation
-                    .current
-                    .as_ref()
-                    .is_some_and(|doc| self.audible.contains(&doc.visit))
-                {
-                    Sound::Playing
-                } else {
-                    Sound::Silent
+                step = back;
+                let Some(shown) = navigation.current.as_ref() else {
+                    return Ok(None);
                 };
-                step = Step::Back { left };
-                browser.back(navigation, left)
+                let forest = browser.forest(ForestScope::Open)?;
+                let cold = History::default();
+                let history = current.map_or(&cold, |page| &page.history);
+                let Some((visit, entry)) = history.back(&forest, shown) else {
+                    return Ok(None);
+                };
+                wanted = entry;
+                browser.restore_with_step(navigation, visit, step).map(Some)
             }
             Act::Forward => {
                 step = Step::Advance;
                 let forest = browser.forest(ForestScope::Open)?;
-                let Some(current) = forest.current() else {
+                let Some(shown) = forest.current() else {
                     return Ok(None);
                 };
-                browser
-                    .forward(&forest, current)?
-                    .map(|id| browser.forward_to(navigation, id))
+                let next = if let Some((visit, entry)) =
+                    current.and_then(|page| page.history.forward(&forest, shown))
+                {
+                    wanted = Some(entry);
+                    Some(visit)
+                } else {
+                    browser.forward(&forest, shown)?
+                };
+                next.map(|id| browser.forward_to(navigation, id))
                     .transpose()
+            }
+            Act::FormReturn(entry) => {
+                let Some(page) = current else { return Ok(None) };
+                let Some(bound) = page.history.entry(entry).filter(|e| e.post) else {
+                    return Ok(None);
+                };
+                step = page.history.step(entry, back);
+                wanted = Some(entry);
+                browser
+                    .restore_with_step(navigation, bound.visit, step)
+                    .map(Some)
             }
             Act::Reload => {
                 step = Step::Reload;
@@ -168,23 +210,62 @@ impl Tree {
             return Ok(None);
         };
         let target = match browser.requested_restore(navigation) {
-            Some(visit) => match live.iter().find(|p| p.committed.visit == visit) {
-                Some(page) if step != Step::Reload => Target::Select {
-                    document: page.document,
-                    step,
-                },
-                _ => self.cold_restore(visit)?,
-            },
+            Some(visit) if step == Step::Reload => {
+                match current.filter(|page| {
+                    page.committed.page_url == url && page.history.current().is_some()
+                }) {
+                    Some(page) => Target::Reload {
+                        document: page.document,
+                        scroll: self.saved_scroll(visit)?,
+                    },
+                    None => self.cold_restore(visit)?,
+                }
+            }
+            Some(visit) => {
+                let resident = live.iter().find(|p| p.committed.visit == visit);
+                let target = match (resident, wanted) {
+                    (Some(page), _)
+                        if wanted.is_none()
+                            || navigation
+                                .current
+                                .as_ref()
+                                .is_none_or(|doc| doc.visit != visit) =>
+                    {
+                        Some(Target::Select {
+                            document: page.document,
+                            step,
+                        })
+                    }
+                    (_, Some(entry)) => {
+                        current.and_then(|page| page.traversal(visit, Some(entry), step))
+                    }
+                    (_, None) => live
+                        .iter()
+                        .rev()
+                        .find_map(|page| page.traversal(visit, None, step)),
+                };
+                match target {
+                    Some(target) => target,
+                    None => self.cold_restore(visit)?,
+                }
+            }
             None if fragment => Target::Fragment,
             None => Target::Load { scroll: 0 },
         };
         Ok(Some((url, target)))
     }
 
+    fn saved_scroll(&self, visit: VisitId) -> Result<i64> {
+        Ok(self
+            .browser
+            .scroll(visit)?
+            .unwrap_or_default()
+            .clamp(0, 100_000_000))
+    }
+
     fn cold_restore(&self, visit: VisitId) -> Result<Target> {
-        let y = self.browser.scroll(visit)?.unwrap_or_default();
         Ok(Target::Load {
-            scroll: y.clamp(0, 100_000_000),
+            scroll: self.saved_scroll(visit)?,
         })
     }
 
@@ -201,10 +282,126 @@ impl Tree {
         Ok(self.request(act, &[])?.map(|(url, _)| url))
     }
 
+    fn back_step(&self) -> Step {
+        let playing = self
+            .current()
+            .is_some_and(|doc| self.audible.contains(&doc.visit));
+        Step::Back {
+            left: if playing {
+                Sound::Playing
+            } else {
+                Sound::Silent
+            },
+        }
+    }
+
+    pub fn arrive(
+        &mut self,
+        owner: Option<&LivePage>,
+        document: u32,
+        target: Option<Target>,
+        url: Url,
+        snapshot: &HistorySnapshot,
+    ) -> Result<()> {
+        check_address(&url)?;
+        if let Some(page) = owner {
+            let history = &page.history;
+            let current = snapshot.current();
+            let moved = current != history.current();
+            let known = current.and_then(|id| history.entry(id));
+            if let Some(Target::Traverse {
+                document,
+                entry,
+                step,
+                post,
+            }) = target
+            {
+                ensure!(
+                    page.document == document && current == Some(entry) && moved,
+                    "History changed before the page opened."
+                );
+                let bound = known.context("History entry expired.")?;
+                ensure!(
+                    self.browser.requested_restore(&self.navigation) == Some(bound.visit)
+                        && bound.post == post,
+                    "The requested visit changed."
+                );
+                return self.restore_entry(page, bound.visit, step, url);
+            }
+            if target.is_none() {
+                if moved && let (Some(id), Some(bound)) = (current, known) {
+                    ensure!(
+                        !bound.post,
+                        "Use Back or Forward to return to a form result."
+                    );
+                    return self.restore_entry(
+                        page,
+                        bound.visit,
+                        history.step(id, self.back_step()),
+                        url,
+                    );
+                }
+                ensure!(
+                    !snapshot.traversal || known.is_some(),
+                    "This history entry is no longer available."
+                );
+                if page.document == document {
+                    self.same_document(url, moved && current.is_some() && known.is_none())?;
+                    return Ok(());
+                }
+            }
+        }
+        self.commit_load(target.is_some(), url, snapshot.submission)
+    }
+
+    fn restore_entry(
+        &mut self,
+        owner: &LivePage,
+        visit: VisitId,
+        step: Step,
+        url: Url,
+    ) -> Result<()> {
+        let forest = self.forest()?;
+        ensure!(
+            same_open_tree(&forest, owner.committed.visit, visit) && !forest.is_settled(visit),
+            "This visit is no longer open."
+        );
+        let stored = forest.visit(visit).context("Visit removed.")?.url.clone();
+        self.flush_scroll();
+        self.failed();
+        let previous = self.navigation.current.take();
+        self.navigation.publish_history(visit, stored, url);
+        let document = self
+            .navigation
+            .current
+            .as_ref()
+            .context("Missing restored document.")?;
+        if let Err(error) = self
+            .browser
+            .select_document(&self.navigation, document, step)
+        {
+            self.navigation.current = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub fn commit(&mut self, issued: bool, url: Url) -> Result<()> {
+        self.commit_load(issued, url, false)
+    }
+
+    fn commit_load(&mut self, issued: bool, url: Url, submission: bool) -> Result<()> {
         self.flush_scroll();
         self.press = None;
         check_address(&url)?;
+        let stored = self
+            .browser
+            .requested_restore(&self.navigation)
+            .map(|visit| self.browser.visit(visit))
+            .transpose()?
+            .filter(|visit| visit.opened_at.is_some())
+            .map(|visit| visit.url);
         let ticket = if issued {
             self.navigation
                 .pending_ticket()
@@ -213,11 +410,21 @@ impl Tree {
             self.navigation.native_request(url.clone())
         };
         self.navigation.started(ticket);
+        if submission {
+            self.navigation.mark_form_post(ticket);
+        }
         ensure!(
-            self.browser
-                .commit_load(&mut self.navigation, ticket, url, Visibility::Selected)?,
+            self.browser.commit_load(
+                &mut self.navigation,
+                ticket,
+                stored.unwrap_or_else(|| url.clone()),
+                Visibility::Selected
+            )?,
             "The navigation ticket expired before commit."
         );
+        if let Some(document) = &mut self.navigation.current {
+            document.page_url = url;
+        }
         Ok(())
     }
 
@@ -327,7 +534,7 @@ impl Tree {
             && let Some(page) = self.location()
             && let Some(route) = clicked_route(press.elapsed(), false, page, url.as_str())
         {
-            self.commit(false, route)?;
+            self.commit_load(false, route, false)?;
             return Ok(true);
         }
         self.navigation.same_document(url);
@@ -504,6 +711,7 @@ mod tests {
 
     fn resident(tree: &Tree, document: u32) -> LivePage {
         LivePage {
+            history: History::default(),
             document,
             committed: tree.current().unwrap().clone(),
             playing: false,
