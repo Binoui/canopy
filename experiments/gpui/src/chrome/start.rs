@@ -123,6 +123,34 @@ impl Shell {
                     .child(label(v.label().to_owned())),
             );
         }
+        if p.scope == Scope::History && (p.deleted.is_some() || p.history_error.is_some()) {
+            pane = pane.child(
+                row()
+                    .flex_shrink_0()
+                    .h(px(50.))
+                    .gap(px(12.))
+                    .px(px(12.))
+                    .border_b_1()
+                    .border_color(rgb(c.border))
+                    .child(
+                        label(p.history_error.unwrap_or("Tree deleted."))
+                            .when(p.history_error.is_some(), |s| s.text_color(rgb(c.danger))),
+                    )
+                    .when_some(p.deleted.as_ref(), |s, deleted| {
+                        let id = deleted.id();
+                        s.child(
+                            button("undo-delete", cx, move |s, cx| {
+                                s.history_action(HistoryAction::Undo(id), cx)
+                            })
+                            .h(px(32.))
+                            .px(px(12.))
+                            .bg(rgb(c.active))
+                            .text_color(rgb(c.ink))
+                            .child("Undo"),
+                        )
+                    }),
+            );
+        }
         if p.start() {
             pane = pane.child(self.start(p, cx));
         } else {
@@ -208,6 +236,26 @@ impl Shell {
                 };
                 let heading =
                     (*g != Group::Elsewhere || i == 0) && (i == 0 || p.items[i - 1].0 != *g);
+                let result = self.result(item, i, p.index == i, cx);
+                let entry = if let (Scope::History, PaletteItem::Tree(id)) = (p.scope, item) {
+                    let id = *id;
+                    row()
+                        .gap(px(6.))
+                        .child(result.flex_1().min_w_0())
+                        .child(
+                            button(format!("delete-{}", id.root()), cx, move |s, cx| {
+                                s.history_action(HistoryAction::Delete(id), cx)
+                            })
+                            .flex_shrink_0()
+                            .h(px(32.))
+                            .px(px(12.))
+                            .text_color(rgb(c.danger))
+                            .child("Delete"),
+                        )
+                        .into_any_element()
+                } else {
+                    result.into_any_element()
+                };
                 stack()
                     .when(heading, |s| {
                         s.child(
@@ -220,7 +268,7 @@ impl Shell {
                                 .child(group),
                         )
                     })
-                    .child(self.result(item, i, p.index == i, cx))
+                    .child(entry)
             }))
     }
 

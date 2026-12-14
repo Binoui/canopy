@@ -22,7 +22,7 @@ use canopy::{
     palette::{PaletteItem, PaletteScope},
 };
 use column::Column;
-use palette::{Palette, Scope};
+use palette::{HistoryAction, Palette, Scope};
 
 use address::Address;
 use anyhow::{Context as _, Result, bail, ensure};
@@ -305,6 +305,7 @@ fn main() -> Result<()> {
                             loading: None,
                             document: None,
                             error: None,
+                            delete_down: false,
                             pointer: None,
                             pressed: false,
                         };
@@ -465,6 +466,7 @@ struct Shell {
     loading: Option<Load>,
     document: Option<u32>,
     error: Option<Failure>,
+    delete_down: bool,
     pointer: Option<Point<Pixels>>,
     pressed: bool,
 }
@@ -623,7 +625,11 @@ impl Shell {
                 &self.bookmarks,
                 self.search_engine.get(),
             )?;
-            self.result_scroll.scroll_to_top_of_item(0);
+            if p.scope == Scope::History {
+                self.result_scroll.scroll_to_item(p.index);
+            } else {
+                self.result_scroll.scroll_to_top_of_item(0);
+            }
         }
         Ok(())
     }
@@ -650,6 +656,37 @@ impl Shell {
     fn apply(&mut self, action: Change, cx: &mut Context<Self>) -> Result<()> {
         let landing = self.tree.change(&self.forest, action)?;
         self.apply_refresh()?;
+        self.land(landing, cx);
+        Ok(())
+    }
+
+    fn history_action(&mut self, action: HistoryAction, cx: &mut Context<Self>) {
+        let Mode::Find(p) = &mut self.mode else {
+            return;
+        };
+        if p.scope != Scope::History {
+            return;
+        }
+        cx.notify();
+        let Ok(landing) = p.history_action(&mut self.tree, action) else {
+            p.history_error = Some(match action {
+                HistoryAction::Delete(_) => "Could not delete tree.",
+                HistoryAction::Undo(_) => "Could not undo deletion.",
+            });
+            return;
+        };
+        p.history_error = None;
+        if self.apply_refresh().is_err()
+            && let Mode::Find(p) = &mut self.mode
+        {
+            p.history_error = Some("Could not refresh history.");
+        }
+        let history = std::mem::replace(&mut self.mode, Mode::Read);
+        self.land(landing, cx);
+        self.mode = history;
+    }
+
+    fn land(&mut self, landing: Landing, cx: &mut Context<Self>) {
         if self.loading.is_some() && !self.tree.pending() {
             self.cancel();
         }
@@ -666,7 +703,6 @@ impl Shell {
                 self.open(Scope::Search(PaletteScope::NewTree), false, cx);
             }
         }
-        Ok(())
     }
 
     fn location(&self) -> &str {
@@ -1019,7 +1055,15 @@ impl Shell {
         } else {
             String::new()
         };
-        self.mode = Mode::Find(Box::new(Palette::new(scope, value)));
+        if scope == Scope::History
+            && let Mode::Find(p) = &mut self.mode
+            && p.scope == scope
+        {
+            p.address = Address::selected(value);
+            p.index = 0;
+        } else {
+            self.mode = Mode::Find(Box::new(Palette::new(scope, value)));
+        }
         if let Err(e) = self.update_results() {
             self.failure(e.to_string());
         }
@@ -1119,6 +1163,7 @@ impl Shell {
         let ctrl = k.modifiers.control || k.modifiers.platform;
         let shift = k.modifiers.shift;
         let alt = k.modifiers.alt;
+        let delete_repeat = key == "delete" && std::mem::replace(&mut self.delete_down, true);
         cx.notify();
         if ctrl && !alt && key == "q" {
             return window.remove_window();
@@ -1289,6 +1334,16 @@ impl Shell {
             if alt {
                 return;
             }
+            if edit.scope == Scope::History && !ctrl && shift && key == "delete" {
+                if !delete_repeat
+                    && !event.is_held
+                    && let Some((_, PaletteItem::Tree(id))) = edit.items.get(edit.index)
+                {
+                    let id = *id;
+                    self.history_action(HistoryAction::Delete(id), cx);
+                }
+                return;
+            }
             if matches!(key, "up" | "down" | "tab") {
                 edit.step(key == "up" || (key == "tab" && shift));
                 self.result_scroll.scroll_to_item(edit.index);
@@ -1306,10 +1361,13 @@ impl Shell {
         if let Some(address) = input {
             let before = address.text().to_owned();
             chrome::edit(address, None, event, cx);
-            if before != address.text()
-                && let Err(e) = self.update_results()
-            {
-                self.failure(e.to_string());
+            if before != address.text() {
+                if let Mode::Find(p) = &mut self.mode {
+                    p.index = 0;
+                }
+                if let Err(e) = self.update_results() {
+                    self.failure(e.to_string());
+                }
             }
             return;
         }
@@ -1544,6 +1602,11 @@ impl Render for Shell {
             .font_family("Inter Variable")
             .text_size(px(12.5))
             .text_color(rgb(c.text))
+            .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, _| {
+                if event.keystroke.key == "delete" {
+                    this.delete_down = false;
+                }
+            }))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_up(
                 MouseButton::Left,

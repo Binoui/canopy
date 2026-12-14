@@ -5,8 +5,8 @@ use std::time::Instant;
 use anyhow::{Context, Result, ensure};
 use canopy::{
     browser::{
-        BookmarkDraft, BranchBatch, Browser, Document, ForestScope, Landing, Move, Navigation,
-        NavigationTarget, Sound, Standing, Step, TreeId, Visibility, VisitId,
+        BookmarkDraft, BranchBatch, Browser, Deleted, Document, ForestScope, Landing, Move,
+        Navigation, NavigationTarget, Sound, Standing, Step, TreeId, Visibility, VisitId,
         policy::{StartupPage, clicked_route, startup_choice},
     },
     forest::{ForestProjection, waiting::Waiting},
@@ -228,16 +228,17 @@ impl Tree {
         }
     }
 
-    pub fn forget(&mut self, removed: &std::collections::HashSet<VisitId>) -> Forgotten {
-        let pending = self
-            .navigation
-            .pending_anchor()
-            .is_some_and(|id| removed.contains(&id));
+    pub fn forget(&mut self, removed: &HashSet<VisitId>) -> Forgotten {
+        self.forget_if(|id| removed.contains(&id))
+    }
+
+    fn forget_if(&mut self, removed: impl Fn(VisitId) -> bool) -> Forgotten {
+        let pending = self.navigation.pending_anchor().is_some_and(&removed);
         let current = self
             .navigation
             .current
             .as_ref()
-            .is_some_and(|doc| removed.contains(&doc.visit));
+            .is_some_and(|doc| removed(doc.visit));
         if pending {
             self.failed();
         }
@@ -246,6 +247,21 @@ impl Tree {
             self.navigation.current = None;
         }
         Forgotten { pending, current }
+    }
+
+    pub fn delete_history(&mut self, id: TreeId) -> Result<Option<(Deleted, Landing)>> {
+        self.flush_scroll();
+        let Some((_, deleted, landing)) = self.browser.delete_trees(&[id])? else {
+            return Ok(None);
+        };
+        self.forget_if(|visit| deleted.holds(visit));
+        self.undo.take_if(|closed| match closed {
+            Closed::Tree(tree, _) => deleted.holds(tree.root()),
+            Closed::Branch(batch, page) => {
+                deleted.holds(*page) || batch.heads().iter().any(|&head| deleted.holds(head))
+            }
+        });
+        Ok(Some((deleted, landing)))
     }
 
     pub fn pending(&self) -> bool {
