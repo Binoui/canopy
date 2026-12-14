@@ -261,6 +261,30 @@ mod tests {
     }
 
     #[test]
+    fn forward_follows_the_most_recent_child_across_browsers() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        let mut page = start(&mut tree, 1)?;
+        let root = page.committed.visit;
+        arrive(&mut tree, &mut page, 2, None, B, snapshot(&[5, 6], 1))?;
+        arrive(&mut tree, &mut page, 3, None, A, snapshot(&[5, 6], 0))?;
+        let child = tree
+            .act(Act::Go(C.parse()?, NavigationTarget::ChildOf(root)))?
+            .unwrap();
+        tree.commit(true, child)?;
+        let (_, target) = tree
+            .request(Act::Back, std::slice::from_ref(&page))?
+            .unwrap();
+        let Target::Select { step, .. } = target else {
+            panic!("expected the resident root")
+        };
+        tree.select(&page.committed, step, A.parse()?)?;
+        let (url, target) = tree.request(Act::Forward, &[page])?.unwrap();
+        assert_eq!(url.as_str(), C);
+        assert_eq!(target, Target::Load { scroll: 0 });
+        Ok(())
+    }
+
+    #[test]
     fn script_routes_replace_push_and_trim_without_duplicate_visits() -> Result<()> {
         let mut tree = Tree::open(Path::new(":memory:"))?;
         let mut page = start(&mut tree, 1)?;

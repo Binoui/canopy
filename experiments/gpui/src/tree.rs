@@ -178,14 +178,14 @@ impl Tree {
                 let Some(shown) = forest.current() else {
                     return Ok(None);
                 };
-                let next = if let Some((visit, entry)) =
-                    current.and_then(|page| page.history.forward(&forest, shown))
+                let child = browser.forward(&forest, shown)?;
+                let native = current.and_then(|page| page.history.forward(&forest, shown));
+                let next = child.or_else(|| native.map(|(visit, _)| visit));
+                if let Some((visit, entry)) = native
+                    && next == Some(visit)
                 {
                     wanted = Some(entry);
-                    Some(visit)
-                } else {
-                    browser.forward(&forest, shown)?
-                };
+                }
                 next.map(|id| browser.forward_to(navigation, id))
                     .transpose()
             }

@@ -897,9 +897,12 @@ impl Shell {
     fn reopen(&mut self, document: u32) -> Result<()> {
         self.end_document(document);
         self.page.send(format!("discard {document}"));
-        let cold = self.tree.missing_document()?;
+        self.retry(self.tree.missing_document()?)
+    }
+
+    fn retry(&mut self, target: Target) -> Result<()> {
         let load = self.loading.take().context("No pending page to reopen.")?;
-        self.issue(load.url, cold);
+        self.issue(load.url, target);
         Ok(())
     }
 
@@ -996,6 +999,21 @@ impl Shell {
             {
                 self.navigate(Act::FormReturn(entry), cx);
                 return Ok(());
+            }
+            Event::Failed {
+                request,
+                code: -400,
+                ..
+            } if request == expected
+                && let Some(Target::Traverse {
+                    document,
+                    post: true,
+                    ..
+                }) = target
+                && self.document == Some(document)
+                && let Target::Load { scroll } = self.tree.missing_document()? =>
+            {
+                return self.retry(Target::Reload { document, scroll });
             }
             Event::Failed { request, .. }
                 if request == expected

@@ -285,6 +285,21 @@ impl Shell {
                     .map(|v| format!("{} · {}", site_key(&v.url), v.label()))
                     .unwrap_or_else(|| "Search or enter an address".into())
             };
+        let live = self
+            .live_pages
+            .iter()
+            .find(|p| Some(p.document) == self.document);
+        let back = live.map_or_else(
+            || self.current().and_then(|v| v.navigation_parent()).is_some(),
+            |page| page.history.back(&self.forest, &page.committed).is_some(),
+        );
+        let forward = live.is_some_and(|page| {
+            page.history
+                .forward(&self.forest, page.committed.visit)
+                .is_some()
+        }) || self
+            .current()
+            .is_some_and(|v| !self.forest.children(v.id).is_empty());
         let mut bar = bar
             .child(
                 button("back", cx, |s, cx| s.navigate(Act::Back, cx))
@@ -292,15 +307,7 @@ impl Shell {
                     .flex_shrink_0()
                     .h(px(28.))
                     .justify_center()
-                    .child(icon(
-                        "back",
-                        16.,
-                        if self.current().and_then(|v| v.navigation_parent()).is_some() {
-                            c.muted
-                        } else {
-                            c.faint
-                        },
-                    )),
+                    .child(icon("back", 16., if back { c.muted } else { c.faint })),
             )
             .child(
                 button("forward", cx, |s, cx| s.navigate(Act::Forward, cx))
@@ -311,14 +318,7 @@ impl Shell {
                     .child(icon(
                         "forward",
                         16.,
-                        if self
-                            .current()
-                            .is_some_and(|v| !self.forest.children(v.id).is_empty())
-                        {
-                            c.muted
-                        } else {
-                            c.faint
-                        },
+                        if forward { c.muted } else { c.faint },
                     )),
             )
             .child(

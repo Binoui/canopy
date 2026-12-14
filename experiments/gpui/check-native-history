@@ -111,6 +111,11 @@ expect "Last returned empty 0"
 [[ $(events) == "$before" && $(current) == "$branch" ]]
 key alt+Right
 sleep .4
+key Return
+expect "Last returned empty 0"
+[[ $(events) == "$before" && $(current) == "$branch" ]]
+key alt+Right
+sleep .4
 key Tab
 key Return
 expect Result
@@ -186,6 +191,14 @@ expect Fresh
 [[ $(grep -c '^POST /trail/uncached$' "$RUN/port.trail") == 1 ]]
 [[ $(grep -c '^GET /trail/uncached$' "$RUN/port.trail") == 1 ]]
 echo 'PASS an uncached form result opened by GET only after consent'
+click back
+expect 'Start returned empty 0'
+[[ $(current) == "$landing" ]]
+click forward
+expect 'Fresh returned empty 0'
+[[ $(current) == "$uncached" ]]
+[[ $(grep -c '^POST /trail/uncached$' "$RUN/port.trail") == 1 ]]
+echo 'PASS page Back and Forward kept the neighbors of the uncached result'
 posts=$(grep -c '^POST /trail$' "$RUN/port.trail" || true)
 
 click send
