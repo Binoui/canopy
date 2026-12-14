@@ -40,20 +40,12 @@ use crate::{
 
 /// Helpers are programs named `canopy-login-<name>`.
 const PREFIX: &str = "canopy-login-";
-/// The file in the data folder that names the chosen helper.
-const SETTING: &str = "login-helper";
 /// How many lookups keep their passwords at hand for a fill that follows.
 const RECENT: usize = 4;
 /// The most accounts one page is offered.
 const MOST: usize = 20;
 
-/// The password provider recorded in the data folder.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ConfiguredProvider {
-    Vault,
-    Off,
-    Helper(String),
-}
+pub use crate::logins::provider::{configure, configured, ConfiguredProvider};
 
 /// An executable `canopy-login-<name>` helper discovered next to Canopy or on PATH.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -61,33 +53,6 @@ pub struct InstalledHelper {
     pub name: String,
     pub display_name: String,
     pub program: PathBuf,
-}
-
-/// The provider recorded in the data folder.
-pub fn configured(data_dir: &Path) -> ConfiguredProvider {
-    let Ok(raw) = std::fs::read_to_string(data_dir.join(SETTING)) else {
-        return ConfiguredProvider::Vault;
-    };
-    match raw.trim() {
-        "" => ConfiguredProvider::Vault,
-        "off" => ConfiguredProvider::Off,
-        name => ConfiguredProvider::Helper(name.to_owned()),
-    }
-}
-
-/// Records the password provider in the data folder.
-pub fn configure(data_dir: &Path, provider: &ConfiguredProvider) -> Result<()> {
-    let path = data_dir.join(SETTING);
-    match provider {
-        ConfiguredProvider::Vault => {
-            if path.exists() {
-                std::fs::remove_file(path)?;
-            }
-        }
-        ConfiguredProvider::Off => std::fs::write(path, "off\n")?,
-        ConfiguredProvider::Helper(name) => std::fs::write(path, format!("{name}\n"))?,
-    }
-    Ok(())
 }
 
 pub struct LoginHelper {
@@ -501,32 +466,6 @@ mod tests {
         assert!(asked("http://[::1]/"));
         assert!(!asked("http://example.test/login"));
         assert!(!asked("http://localhost.example.test/"));
-    }
-
-    #[test]
-    fn the_chosen_provider_is_remembered_in_the_data_folder() {
-        let directory = tempfile::tempdir().unwrap();
-        assert_eq!(configured(directory.path()), ConfiguredProvider::Vault);
-
-        configure(directory.path(), &ConfiguredProvider::Helper("pass".into())).unwrap();
-        assert_eq!(
-            configured(directory.path()),
-            ConfiguredProvider::Helper("pass".into())
-        );
-
-        configure(directory.path(), &ConfiguredProvider::Off).unwrap();
-        assert_eq!(configured(directory.path()), ConfiguredProvider::Off);
-        assert_eq!(
-            std::fs::read_to_string(directory.path().join(SETTING)).unwrap(),
-            "off\n"
-        );
-
-        configure(directory.path(), &ConfiguredProvider::Vault).unwrap();
-        assert_eq!(configured(directory.path()), ConfiguredProvider::Vault);
-        assert!(!directory.path().join(SETTING).exists());
-
-        std::fs::write(directory.path().join(SETTING), "  \n").unwrap();
-        assert_eq!(configured(directory.path()), ConfiguredProvider::Vault);
     }
 
     #[test]

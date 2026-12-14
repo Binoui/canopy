@@ -3,10 +3,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    fs::OpenOptions,
-    io::Read,
-    os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
+    path::Path,
     rc::{Rc, Weak},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -28,8 +25,9 @@ use crate::{
     login_helper::{self, ConfiguredProvider, LoginHelper},
     logins::{
         autofill::{self, Autofill, Looked, Seen, Settled, Step},
+        transfer::{export_csv_atomic, read_csv_bounded},
         Change, CsvImportOutcome, CsvImportPreview, Login, LoginProvider, Logins, LoginsError,
-        Reply, Source, MAX_CSV_IMPORT_BYTES,
+        Reply, Source,
     },
     pages::LoginEvent,
     secret::Secret,
@@ -1035,54 +1033,6 @@ pub(crate) fn normalize_origin(raw: &str) -> std::result::Result<WebOrigin, &'st
     };
     let url = Url::parse(&candidate).map_err(|_| "Enter a valid http:// or https:// site.")?;
     WebOrigin::of(&url).ok_or("Enter a valid http:// or https:// site.")
-}
-
-pub(crate) fn export_csv_atomic(vault: &Logins, destination: &Path) -> Result<usize> {
-    let parent = destination
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let tmp_path = temp_export_path(parent);
-    let result = (|| -> Result<usize> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp_path)
-            .context("Could not create the export file.")?;
-        let count = vault.export_csv(&mut file)?;
-        file.sync_all()
-            .context("Could not flush the export file.")?;
-        drop(file);
-        std::fs::rename(&tmp_path, destination).context("Could not save the export file.")?;
-        Ok(count)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
-    }
-    result
-}
-
-fn temp_export_path(dir: &Path) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    dir.join(format!(
-        ".canopy-passwords-export-{}-{nanos}.tmp",
-        std::process::id()
-    ))
-}
-
-fn read_csv_bounded(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
-    let file = std::fs::File::open(path).context("Could not open the CSV file.")?;
-    let mut bytes = Zeroizing::new(Vec::new());
-    file.take((MAX_CSV_IMPORT_BYTES as u64) + 1)
-        .read_to_end(&mut bytes)
-        .context("Could not read the CSV file.")?;
-    if bytes.len() > MAX_CSV_IMPORT_BYTES {
-        anyhow::bail!("The CSV file exceeds the 16 MB import limit.");
-    }
-    Ok(bytes)
 }
 
 fn format_csv_import_outcome(outcome: CsvImportOutcome) -> String {

@@ -2,11 +2,14 @@ pub mod autofill;
 mod csv;
 #[cfg(feature = "sync")]
 pub(crate) mod exchange;
+pub mod provider;
 mod rank;
 mod seal;
 mod store;
 #[cfg(test)]
 mod tests;
+#[cfg(all(unix, feature = "desktop-profile"))]
+pub mod transfer;
 
 use std::sync::Arc;
 
