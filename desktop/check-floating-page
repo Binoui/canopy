@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+echo on > "$profile/experimental-page-windows"
+key() { "$V" key "$1"; sleep .3; }
+current() { sql 'select current_id from session'; }
+reference_title() { sql "select title from visits where id='$reference'"; }
+check_reference() {
+    local selected
+    selected=$(current)
+    "$V" click "$1" "$2"
+    for _ in {1..30}; do
+        if [[ $(reference_title) == "$3" && $(current) == "$selected" ]]; then
+            echo "PASS $3 in the reference, with selection unchanged"
+            return
+        fi
+        sleep .1
+    done
+    "$V" shot failed-reference window
+    sql 'select id,title,url from visits'
+    echo "Expected $3 in the reference, saw $(reference_title)" >&2
+    exit 1
+}
+open_window "$url/live"
+expect Notebook
+first=$(current)
+key ctrl+alt+s
+key ctrl+l
+"$V" type "$url/live/child"
+key Return
+expect Notebook
+reference=$(current)
+[[ $first != "$reference" ]]
+"$V" click 1228 60
+sleep .45
+"$V" shot floating window
+[[ $(current) == "$first" && $(xdotool search --onlyvisible --name Canopy | wc -l) == 1 ]]
+"$V" click 931 210
+"$V" type tester
+check_reference 1000 355 '1 draft new 0'
+key ctrl+e
+"$V" shot above-map window
+check_reference 1000 355 '2 draft new 0'
+key ctrl+e
+key ctrl+alt+s
+key ctrl+l
+"$V" type "$url/resize/right"
+key Return
+expect 'right 507 0 0'
+"$V" shot above-split window
+check_reference 1000 355 '3 draft new 0'
+"$V" wheel 1000 355 down 3
+sleep .5
+"$V" drag 893 78 593 218
+sleep .3
+"$V" shot moved window
+check_reference 620 455 '4 draft new 360'
+"$V" drag 960 649 1100 749
+sleep .3
+"$V" shot resized window
+check_reference 1050 705 '5 draft new 360'
+"$V" click 1000 218
+sleep .3
+"$V" shot collapsed window
+"$V" click 1000 595
+expect 'right 507 1 227'
+key ctrl+alt+m
+check_reference 1050 705 '6 draft new 360'
+load "$url/target" Target
+"$V" shot different-tree window
+check_reference 700 445 '7 draft new 360'
+key ctrl+alt+f
+sleep .35
+"$V" shot third window
+check_reference 1100 400 '8 draft new 360'
+"$V" resize 1050 740
+sleep .35
+"$V" shot narrow window
+check_reference 900 600 '9 draft new 360'
+"$V" resize 1280 800
+sleep .35
+"$V" click 1208 60
+sleep .35
+check_reference 1050 705 '10 draft new 360'
+key ctrl+w
+"$V" shot closed window
+[[ $(sql "select count(*) from visits where id='$reference'") == 1 && $(wc -l < "$RUN/port.hits") == 3 ]]
+echo 'PASS one live reference across move, resize, collapse, trees, map, third pane, and close'
+close_window
