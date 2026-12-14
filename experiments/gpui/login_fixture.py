@@ -293,6 +293,8 @@ function tone() {
             self.wfile.write(b"incomplete")
             return
         if self.path in ("/resize/left", "/resize/right"):
+            with Path(sys.argv[1]).with_suffix(".hits").open("a") as hits:
+                print(self.path, file=hits)
             self.page("Resize", """
 <script>
 let clicks = 0, x = 0;
