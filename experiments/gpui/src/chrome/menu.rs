@@ -54,18 +54,14 @@ impl Shell {
 
     pub(crate) fn apply_mute(&mut self) {
         let previous = std::mem::take(&mut self.tree.audible);
-        for &LivePage {
-            document: doc,
-            visit,
-            playing,
-            ..
-        } in &self.live_pages
-        {
+        for live in &self.live_pages {
+            let visit = live.committed.visit;
             let muted = self.mute.is_visit_muted(visit, self.forest.tree_of(visit));
-            if playing && !muted {
+            if live.playing && !muted {
                 self.tree.audible.insert(visit);
             }
-            self.page.send(format!("mute {doc} {}", u8::from(muted)));
+            self.page
+                .send(format!("mute {} {}", live.document, u8::from(muted)));
         }
         if previous != self.tree.audible {
             self.rebuild();
@@ -166,11 +162,10 @@ impl Shell {
     }
 
     pub(super) fn playing_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let mut hidden =
-            self.live_pages.iter().rev().filter(|p| {
-                Some(p.document) != self.document && self.tree.audible.contains(&p.visit)
-            });
-        let visit = hidden.next()?.visit;
+        let mut hidden = self.live_pages.iter().rev().filter(|p| {
+            Some(p.document) != self.document && self.tree.audible.contains(&p.committed.visit)
+        });
+        let visit = hidden.next()?.committed.visit;
         let n = 1 + hidden.count();
         Some(
             button("playing", cx, move |s, cx| {

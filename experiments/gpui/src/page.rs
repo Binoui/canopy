@@ -145,6 +145,15 @@ pub enum Event {
         document: u32,
         url: String,
     },
+    Selected {
+        request: u32,
+        document: u32,
+        url: String,
+    },
+    Scroll {
+        document: u32,
+        y: i64,
+    },
     Menu {
         document: u32,
         x: i32,

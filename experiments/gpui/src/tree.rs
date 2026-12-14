@@ -5,8 +5,8 @@ use std::time::Instant;
 use anyhow::{Context, Result, ensure};
 use canopy::{
     browser::{
-        BookmarkDraft, BranchBatch, Browser, ForestScope, Landing, Move, Navigation,
-        NavigationTarget, Sound, Standing, TreeId, Visibility, VisitId,
+        BookmarkDraft, BranchBatch, Browser, Document, ForestScope, Landing, Move, Navigation,
+        NavigationTarget, Sound, Standing, Step, TreeId, Visibility, VisitId,
         policy::{StartupPage, clicked_route, startup_choice},
     },
     forest::{ForestProjection, waiting::Waiting},
@@ -18,6 +18,7 @@ pub struct Tree {
     pub audible: HashSet<VisitId>,
     undo: Option<Closed>,
     navigation: Navigation,
+    pending_scroll: Option<(Document, i64)>,
     press: Option<Instant>,
 }
 
@@ -27,6 +28,23 @@ pub struct Forgotten {
     pub current: bool,
 }
 
+pub struct LivePage {
+    pub document: u32,
+    pub committed: Document,
+    pub site: Option<canopy::address::WebOrigin>,
+    pub playing: bool,
+}
+
+impl LivePage {
+    pub fn is_open(&self, forest: &ForestProjection) -> bool {
+        !forest.is_settled(self.committed.visit)
+            && forest
+                .tree_of(self.committed.visit)
+                .and_then(|id| forest.tree(id))
+                .is_some_and(|tree| tree.place.is_tab())
+    }
+}
+
 pub enum Act {
     Resume,
     Go(Url, NavigationTarget),
@@ -34,6 +52,13 @@ pub enum Act {
     Forward,
     Reload,
     Select(VisitId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Target {
+    Select { document: u32, step: Step },
+    Load { scroll: i64 },
+    Fragment,
 }
 
 enum Closed {
@@ -65,6 +90,12 @@ pub enum Change {
     Undo,
 }
 
+impl Drop for Tree {
+    fn drop(&mut self) {
+        self.flush_scroll();
+    }
+}
+
 impl Tree {
     pub fn open(db: &Path) -> Result<Self> {
         Ok(Self {
@@ -72,18 +103,28 @@ impl Tree {
             audible: HashSet::new(),
             undo: None,
             navigation: Navigation::default(),
+            pending_scroll: None,
             press: None,
         })
     }
 
-    pub fn act(&mut self, act: Act) -> Result<Option<Url>> {
+    pub fn request(&mut self, act: Act, live: &[LivePage]) -> Result<Option<(Url, Target)>> {
+        self.flush_scroll();
+        let fragment = match (&act, self.location()) {
+            (Act::Go(url, NavigationTarget::Root), Some(page)) => {
+                use url::Position::AfterQuery;
+                url != page && url[..AfterQuery] == page[..AfterQuery]
+            }
+            _ => false,
+        };
         self.press = None;
         let Self {
             browser,
             navigation,
             ..
         } = self;
-        match act {
+        let mut step = Step::Switch;
+        let url = match act {
             Act::Resume => match startup_choice(browser)?.page {
                 StartupPage::Reload => browser.reload(navigation),
                 StartupPage::Show(id) => browser.restore(navigation, id).map(Some),
@@ -103,9 +144,11 @@ impl Tree {
                 } else {
                     Sound::Silent
                 };
+                step = Step::Back { left };
                 browser.back(navigation, left)
             }
             Act::Forward => {
+                step = Step::Advance;
                 let forest = browser.forest(ForestScope::Open)?;
                 let Some(current) = forest.current() else {
                     return Ok(None);
@@ -115,12 +158,51 @@ impl Tree {
                     .map(|id| browser.forward_to(navigation, id))
                     .transpose()
             }
-            Act::Reload => browser.reload(navigation),
+            Act::Reload => {
+                step = Step::Reload;
+                browser.reload(navigation)
+            }
             Act::Select(id) => browser.restore(navigation, id).map(Some),
-        }
+        }?;
+        let Some(url) = url else {
+            return Ok(None);
+        };
+        let target = match browser.requested_restore(navigation) {
+            Some(visit) => match live.iter().find(|p| p.committed.visit == visit) {
+                Some(page) if step != Step::Reload => Target::Select {
+                    document: page.document,
+                    step,
+                },
+                _ => self.cold_restore(visit)?,
+            },
+            None if fragment => Target::Fragment,
+            None => Target::Load { scroll: 0 },
+        };
+        Ok(Some((url, target)))
+    }
+
+    fn cold_restore(&self, visit: VisitId) -> Result<Target> {
+        let y = self.browser.scroll(visit)?.unwrap_or_default();
+        Ok(Target::Load {
+            scroll: y.clamp(0, 100_000_000),
+        })
+    }
+
+    pub fn missing_document(&self) -> Result<Target> {
+        let visit = self
+            .browser
+            .requested_restore(&self.navigation)
+            .context("No visit to reopen.")?;
+        self.cold_restore(visit)
+    }
+
+    #[cfg(test)]
+    pub fn act(&mut self, act: Act) -> Result<Option<Url>> {
+        Ok(self.request(act, &[])?.map(|(url, _)| url))
     }
 
     pub fn commit(&mut self, issued: bool, url: Url) -> Result<()> {
+        self.flush_scroll();
         self.press = None;
         check_address(&url)?;
         let ticket = if issued {
@@ -166,8 +248,43 @@ impl Tree {
         Forgotten { pending, current }
     }
 
-    pub fn requested_visit(&self) -> Option<VisitId> {
-        self.browser.requested_restore(&self.navigation)
+    pub fn pending(&self) -> bool {
+        self.navigation.pending_ticket().is_some()
+    }
+
+    pub fn current(&self) -> Option<&Document> {
+        self.navigation.current.as_ref()
+    }
+
+    pub fn select(&mut self, page: &Document, step: Step, url: Url) -> Result<()> {
+        ensure!(
+            self.browser.requested_restore(&self.navigation) == Some(page.visit),
+            "The live page no longer matches the requested visit."
+        );
+        check_address(&url)?;
+        self.failed();
+        let previous = self.navigation.current.replace(page.clone());
+        if let Err(error) = self.browser.select_document(&self.navigation, page, step) {
+            self.navigation.current = previous;
+            return Err(error);
+        }
+        self.navigation.same_document(url);
+        Ok(())
+    }
+
+    pub fn record_scroll(&mut self, y: i64) -> bool {
+        if let Some((_, latest)) = &mut self.pending_scroll {
+            *latest = y;
+            return false;
+        }
+        self.pending_scroll = self.navigation.current.clone().map(|doc| (doc, y));
+        self.pending_scroll.is_some()
+    }
+
+    pub fn flush_scroll(&mut self) {
+        if let Some((doc, y)) = self.pending_scroll.take() {
+            let _ = self.browser.scroll_for_document(&self.navigation, &doc, y);
+        }
     }
 
     pub fn location(&self) -> Option<&Url> {
@@ -187,6 +304,7 @@ impl Tree {
     }
 
     pub fn same_document(&mut self, url: Url, added: bool) -> Result<bool> {
+        self.flush_scroll();
         check_address(&url)?;
         if added
             && let Some(press) = self.press.take()
@@ -232,6 +350,7 @@ impl Tree {
     }
 
     pub fn change(&mut self, forest: &ForestProjection, action: Change) -> Result<Landing> {
+        self.flush_scroll();
         let browser = &mut self.browser;
         let mut landing = Landing::Unchanged;
         match action {
@@ -252,6 +371,16 @@ impl Tree {
             Change::Close(id) => {
                 let here = forest.current().filter(|&v| forest.tree_of(v) == Some(id));
                 landing = browser.place_tree(id, Move::History)?;
+                if here.is_some() {
+                    self.navigation.current = None;
+                }
+                if self
+                    .navigation
+                    .pending_anchor()
+                    .is_some_and(|visit| forest.tree_of(visit) == Some(id))
+                {
+                    self.failed();
+                }
                 self.undo = Some(Closed::Tree(id, here));
             }
             Change::CloseBranch => {
@@ -261,6 +390,7 @@ impl Tree {
                 if let Some(head) = forest.closable_branch(&self.audible)
                     && let Some(put) = browser.put_away_branches(&[head])?
                 {
+                    self.forget(&put.affected);
                     landing = Waiting::of_at(forest, here)
                         .pages()
                         .iter()
@@ -354,6 +484,171 @@ mod tests {
         let url = tree.act(act)?.context("Expected a load.")?;
         assert_eq!(url.as_str(), expected);
         tree.commit(true, url)
+    }
+
+    fn resident(tree: &Tree, document: u32) -> LivePage {
+        LivePage {
+            document,
+            committed: tree.current().unwrap().clone(),
+            playing: false,
+            site: None,
+        }
+    }
+
+    #[test]
+    fn warm_back_and_forward_keep_each_visit_and_its_live_address() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        load(&mut tree, go(A), A)?;
+        let mut live = vec![resident(&tree, 41)];
+        let parent = tree.current().unwrap().visit;
+        load(
+            &mut tree,
+            Act::Go(B.parse()?, NavigationTarget::ChildOf(parent)),
+            B,
+        )?;
+        live.push(resident(&tree, 52));
+        let before = tree.rows()?;
+        let changed = Url::parse("https://example.test/a?panel=1#notes")?;
+        let back = Step::Back {
+            left: Sound::Silent,
+        };
+        assert_eq!(
+            tree.request(Act::Back, &live)?,
+            Some((
+                A.parse()?,
+                Target::Select {
+                    document: 41,
+                    step: back
+                }
+            ))
+        );
+        tree.select(&live[0].committed, back, changed.clone())?;
+        assert_eq!(tree.location(), Some(&changed));
+        assert_eq!(tree.forest()?.current(), Some(before[0].id));
+        tree.title("Transient panel")?;
+        assert_eq!(
+            tree.request(Act::Forward, &live)?,
+            Some((
+                B.parse()?,
+                Target::Select {
+                    document: 52,
+                    step: Step::Advance
+                }
+            ))
+        );
+        tree.select(&live[1].committed, Step::Advance, B.parse()?)?;
+        assert_eq!(tree.rows()?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_switch_between_same_address_trees_keeps_the_visible_visit() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        load(&mut tree, go(A), A)?;
+        let first = resident(&tree, 1);
+        load(&mut tree, go(A), A)?;
+        let live = [first, resident(&tree, 2)];
+        let before = tree.rows()?;
+        let visit = live[0].committed.visit;
+        assert_eq!(
+            tree.request(Act::Select(visit), &live)?,
+            Some((
+                A.parse()?,
+                Target::Select {
+                    document: 1,
+                    step: Step::Switch
+                }
+            ))
+        );
+        tree.failed();
+        assert!(
+            tree.select(&live[0].committed, Step::Switch, A.parse()?)
+                .is_err()
+        );
+        assert_eq!(tree.rows()?, before);
+        assert_eq!(
+            tree.request(Act::Reload, &live)?,
+            Some((A.parse()?, Target::Load { scroll: 0 }))
+        );
+        tree.commit(true, A.parse()?)?;
+        assert_eq!(tree.rows()?, before);
+        assert_eq!(
+            tree.request(go("https://example.test/a#form"), &live)?
+                .unwrap()
+                .1,
+            Target::Fragment
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn closing_a_branch_releases_its_page_and_closing_a_pending_tree_cancels_the_switch()
+    -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        load(&mut tree, go(A), A)?;
+        let root = resident(&tree, 1);
+        let parent = tree.current().unwrap().visit;
+        load(
+            &mut tree,
+            Act::Go(B.parse()?, NavigationTarget::ChildOf(parent)),
+            B,
+        )?;
+        let child = resident(&tree, 2);
+        let before = tree.forest()?;
+        tree.change(&before, Change::CloseBranch)?;
+        let forest = tree.forest()?;
+        assert!(root.is_open(&forest));
+        assert!(!child.is_open(&forest));
+        let root_id = root.committed.visit;
+        let tab = forest.tree_of(root_id).unwrap();
+        load(&mut tree, go(C), C)?;
+        tree.request(Act::Select(root_id), std::slice::from_ref(&root))?;
+        let forest = tree.forest()?;
+        tree.change(&forest, Change::Close(tab))?;
+        assert!(!root.is_open(&tree.forest()?));
+        assert!(!tree.pending());
+        assert!(
+            tree.select(&root.committed, Step::Switch, A.parse()?)
+                .is_err()
+        );
+        assert_eq!(tree.location().unwrap().as_str(), C);
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_cold_restore_reads_the_saved_scroll_for_its_visit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("tree.sqlite3");
+        let mut tree = Tree::open(&path)?;
+        load(&mut tree, go(A), A)?;
+        let a = resident(&tree, 9);
+        let visit = a.committed.visit;
+        assert!(tree.record_scroll(120));
+        assert!(!tree.record_scroll(720));
+        load(&mut tree, go(B), B)?;
+        assert!(tree.record_scroll(380));
+        assert_eq!(
+            tree.request(Act::Select(visit), &[a])?.unwrap().1,
+            Target::Select {
+                document: 9,
+                step: Step::Switch
+            }
+        );
+        assert_eq!(tree.missing_document()?, Target::Load { scroll: 720 });
+        tree.failed();
+        assert_eq!(
+            tree.request(Act::Select(visit), &[])?,
+            Some((A.parse()?, Target::Load { scroll: 720 }))
+        );
+        tree.commit(true, A.parse()?)?;
+        assert!(tree.record_scroll(1250));
+        drop(tree);
+        let mut tree = Tree::open(&path)?;
+        assert_eq!(
+            tree.request(Act::Resume, &[])?,
+            Some((A.parse()?, Target::Load { scroll: 1250 }))
+        );
+        Ok(())
     }
 
     #[test]

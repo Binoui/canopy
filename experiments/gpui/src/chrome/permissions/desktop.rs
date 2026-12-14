@@ -90,6 +90,7 @@ impl Shell {
             && let Some(old) = self.document
         {
             self.end_document(old);
+            self.page.send(format!("discard {old}"));
         }
         self.document = document;
     }
@@ -142,10 +143,12 @@ impl Shell {
                 .live_pages
                 .iter()
                 .find(|p| p.document == document)
-                .and_then(|p| p.site.as_ref())
-                .is_some_and(|site| {
-                    self.permissions
-                        .allowed(document, site, PermissionKind::Notifications)
+                .is_some_and(|p| {
+                    p.playing
+                        || p.site.as_ref().is_some_and(|site| {
+                            self.permissions
+                                .allowed(document, site, PermissionKind::Notifications)
+                        })
                 })
     }
 
@@ -174,6 +177,18 @@ impl Shell {
     pub(super) fn desktop_reply(&mut self, document: u32, site: &WebOrigin, id: u32, value: Value) {
         self.page
             .send(format!("desktop {document} {} {id} {value}", site.as_str()));
+    }
+
+    pub(crate) fn activate_notification(&mut self, document: u32, id: u32) {
+        if let Some(session) = self.permissions.desktop.get(&document)
+            && session.shown.contains(&id)
+            && let Some(site) = self.desktop_origin(document, session.site.as_str())
+            && self
+                .permissions
+                .allowed(document, &site, PermissionKind::Notifications)
+        {
+            self.desktop_reply(document, &site, id, json!("click"));
+        }
     }
 
     pub(crate) fn desktop_request(
@@ -275,7 +290,13 @@ impl Shell {
                                     };
                                     window.activate_window();
                                     if shell.document != Some(document) || shell.loading.is_some() {
-                                        shell.navigate(Act::Select(owner.visit), cx);
+                                        shell.navigate(Act::Select(owner.committed.visit), cx);
+                                        if let Some(load) = &mut shell.loading
+                                            && matches!(load.target, Target::Select { document: requested, .. } if requested == document)
+                                        {
+                                            load.notification = Some(id);
+                                        }
+                                        return;
                                     }
                                 }
                                 shell.desktop_reply(document, &site, id, json!(event));
