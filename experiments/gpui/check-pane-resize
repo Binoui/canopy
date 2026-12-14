@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+echo on > "$profile/experimental-page-windows"
+open_window "$url/resize/left"
+expect 'left 1016 0 0'
+"$V" key ctrl+alt+s
+"$V" key ctrl+l
+"$V" type "$url/resize/right"
+"$V" key Return
+expect 'right 507 0 0'
+xdotool mousemove 775 400 mousedown 1 sleep .1 mousemove 550 320
+expect 'right 732 0 0'
+xdotool mousemove 933 400
+expect 'right 349 0 0'
+"$V" shot resizing window
+xdotool mouseup 1
+"$V" click 850 400
+expect 'left 665 1 586'
+"$V" click 1031 400
+expect 'right 349 1 100'
+echo 'PASS both live pages resize from the grab point and receive clicks at local coordinates'
+
+xdotool mousemove 110 165 mousedown 1 sleep .1 mousemove 850 400 sleep .3
+"$V" shot drop window
+xdotool mouseup 1
+[[ $(magick "$EVIDENCE/drop.png" -format '%[fx:p{490,652}.g>p{490,652}.r] %[fx:p{1030,652}.g>p{1030,652}.r]' info:) == '1 0' ]]
+"$V" key ctrl+alt+Left
+expect 'right 665 1 100'
+echo 'PASS the preview and the swap follow the new divider'
+
+"$V" resize 740 600
+expect 'right 274 1 100'
+xdotool mousemove 539 400 click 1
+"$V" resize 1280 800
+expect 'right 665 1 100'
+echo 'PASS a narrow window preserves the preferred split'
+
+load "$url/target" Target
+"$V" key ctrl+1
+expect 'right 665 1 100'
+echo 'PASS returning to the tree restores the split and both pages'
+
+xdotool mousemove 930 400 mousedown 1 sleep .1 mousemove 192 430
+expect 'right 200 1 100'
+xdotool key Escape mouseup 1
+expect 'right 665 1 100'
+echo 'PASS dragging over the sidebar keeps both pages visible and Escape restores the split'
+
+xdotool mousemove 930 400 mousedown 1 mousemove 600 400 mouseup 1
+expect 'right 335 1 100'
+xdotool mousemove 600 400 click --repeat 2 --delay 90 1
+expect 'right 507 1 100'
+echo 'PASS quick release and double-click to reset'
+
+xdotool mousemove 110 294 mousedown 1 sleep .1 mousemove 774 400 mouseup 1
+"$V" key ctrl+alt+Right
+expect 'right 507 1 100'
+echo 'PASS the grab area accepts a sidebar drop on the right edge of the divider'
+close_window
