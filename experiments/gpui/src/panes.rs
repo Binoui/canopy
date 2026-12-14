@@ -1,10 +1,21 @@
 use super::*;
 use gpui::{AnyWindowHandle, Div};
+use split::{Layout, Split};
 use std::collections::HashMap;
 
 mod drag;
+mod resize;
+mod split;
 
 const PANE_BAR: f32 = 36.;
+
+fn content_bounds(mut bounds: Bounds<Pixels>, paired: bool) -> Bounds<Pixels> {
+    if paired {
+        bounds.origin.y += px(PANE_BAR);
+        bounds.size.height = (bounds.size.height - px(PANE_BAR)).max(Pixels::ZERO);
+    }
+    bounds
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Placement {
@@ -17,9 +28,18 @@ pub(crate) enum Placement {
 struct Pair {
     slots: [Option<VisitId>; 2],
     detached: bool,
+    split: Split,
 }
 
 impl Pair {
+    fn new(visit: VisitId) -> Self {
+        Self {
+            slots: [Some(visit), None],
+            detached: false,
+            split: Split::default(),
+        }
+    }
+
     fn side(self, visit: VisitId) -> Option<usize> {
         self.slots.iter().position(|v| *v == Some(visit))
     }
@@ -39,6 +59,7 @@ impl Pair {
 pub(crate) struct Panes {
     pub enabled: bool,
     pairs: HashMap<TreeId, Pair>,
+    resize: Option<resize::Resize>,
     pub frame: Option<Update>,
     pub peer: Option<u32>,
     pub view: tree::View,
@@ -141,10 +162,7 @@ impl Shell {
         let tree = self.forest.tree_of(visit)?;
         if let Some(old) = previous.filter(|v| self.forest.tree_of(*v) == Some(tree)) {
             if let Some(target) = placement {
-                let pair = self.panes.pairs.entry(tree).or_insert(Pair {
-                    slots: [Some(old), None],
-                    detached: false,
-                });
+                let pair = self.panes.pairs.entry(tree).or_insert(Pair::new(old));
                 let side = usize::from(target != Placement::Left);
                 if pair.side(visit).is_none()
                     && (pair.slots[1 - side].is_none()
@@ -204,10 +222,7 @@ impl Shell {
         {
             return self.navigate_placed(Act::Select(visit), target, cx);
         }
-        let pair = self.panes.pairs.entry(tree).or_insert(Pair {
-            slots: [Some(visit), None],
-            detached: false,
-        });
+        let pair = self.panes.pairs.entry(tree).or_insert(Pair::new(visit));
         *pair = pair.place(visit, target);
         self.sync_peer();
         cx.notify();
@@ -254,7 +269,8 @@ impl Shell {
         self.replication.foreground(window.is_window_active());
         if !window.is_window_active() {
             cx.stop_active_drag(window);
-            if self.panes.menu.take().is_some() {
+            let resized = self.cancel_resize();
+            if self.panes.menu.take().is_some() || resized {
                 cx.notify();
             }
             return;
@@ -322,6 +338,7 @@ impl Shell {
     }
 
     pub(super) fn sync_windows(&mut self, cx: &mut Context<Self>) {
+        self.cancel_hidden_resize();
         if !self.pair().is_some_and(|p| p.detached) {
             self.close_detached(cx);
         } else if self.panes.window.is_none() && !self.panes.opening {
@@ -474,6 +491,7 @@ impl Shell {
             };
         div()
             .relative()
+            .flex_shrink_0()
             .w(px(w))
             .h(px(h))
             .overflow_hidden()
@@ -589,17 +607,14 @@ impl Shell {
         detached: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let x = f32::from(bounds.left());
-        let y = f32::from(bounds.top());
-        let w = f32::from(bounds.size.width);
-        let h = f32::from(bounds.size.height);
         let c = chrome::colors(cx);
         let pair = self.pair();
-        let split = pair.is_some_and(|p| !p.detached);
-        let width = if split { ((w - 2.) / 2.).floor() } else { w };
-        let bar = if pair.is_some() { PANE_BAR } else { 0. };
-        let mut area = div().flex().size_full().gap(px(2.)).bg(rgb(c.border));
-        for i in 0..=usize::from(split) {
+        let layout = pair.filter(|p| !p.detached).map(|p| p.split.layout(bounds));
+        let rects = layout
+            .as_ref()
+            .map_or(std::slice::from_ref(&bounds), |layout| &layout.panes);
+        let mut area = div().relative().size_full().bg(rgb(c.border));
+        for (i, &rect) in rects.iter().enumerate() {
             let slot = if detached { 1 } else { i };
             let visit = match pair {
                 Some(p) => p.slots[slot],
@@ -608,18 +623,21 @@ impl Shell {
             let doc = visit
                 .and_then(|v| self.doc_for(v))
                 .or_else(|| if pair.is_none() { self.document } else { None });
-            let left = x + i as f32 * (width + 2.);
             let mut pane = div()
+                .absolute()
+                .left(rect.left() - bounds.left())
+                .top_0()
                 .flex()
                 .flex_col()
-                .w(px(width))
-                .h(px(h))
+                .w(rect.size.width)
+                .h(rect.size.height)
                 .overflow_hidden()
                 .bg(rgb(c.bg));
             if let (Some(v), Some(doc)) = (visit, doc) {
                 let active = self.document == Some(doc);
+                let view = content_bounds(rect, pair.is_some());
                 if active {
-                    self.panes.offset = (left, y + bar);
+                    self.panes.offset = (view.left().into(), view.top().into());
                 }
                 if pair.is_some() {
                     let load = if active {
@@ -675,7 +693,8 @@ impl Shell {
                             .items_center()
                             .gap(px(5.))
                             .px(px(7.))
-                            .h(px(bar))
+                            .w_full()
+                            .h(px(PANE_BAR))
                             .flex_shrink_0()
                             .bg(rgb(c.chrome))
                             .border_b(px(if active { 2. } else { 1. }))
@@ -706,14 +725,7 @@ impl Shell {
                             .child(window_button),
                     );
                 }
-                pane = pane.child(self.web_view(
-                    doc,
-                    Bounds::new(
-                        gpui::point(px(left), px(y + bar)),
-                        gpui::size(px(width), px(h - bar)),
-                    ),
-                    cx,
-                ));
+                pane = pane.child(self.web_view(doc, view, cx));
             } else {
                 pane = pane
                     .items_center()
@@ -740,6 +752,9 @@ impl Shell {
                     );
             }
             area = area.child(pane);
+        }
+        if let Some(layout) = layout {
+            area = area.child(self.divider(bounds, layout.center, cx));
         }
         area.on_drop(cx.listener(Self::drop_page))
     }

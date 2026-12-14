@@ -72,32 +72,38 @@ impl Shell {
     }
 
     fn drop_area(&self, window: &Window) -> DropArea {
-        let mut area = self.page_bounds(window);
-        if self.pair().is_some() {
-            area.origin.y += px(PANE_BAR);
-            area.size.height -= px(PANE_BAR);
-        }
-        let width = px(110.).min(area.size.width);
-        let pop_out = Bounds::new(
-            point(area.center().x - width / 2., area.top() + px(14.)),
-            size(width, px(36.)),
-        );
-        DropArea { area, pop_out }
+        let pair = self.pair();
+        let area = content_bounds(self.page_bounds(window), pair.is_some());
+        DropArea::new(area, pair.map(|p| p.split).unwrap_or_default())
     }
 }
 
 struct DropArea {
     area: Bounds<Pixels>,
+    layout: Layout,
     pop_out: Bounds<Pixels>,
 }
 
 impl DropArea {
+    fn new(area: Bounds<Pixels>, split: Split) -> Self {
+        let width = px(110.).min(area.size.width);
+        let pop_out = Bounds::new(
+            point(area.center().x - width / 2., area.top() + px(14.)),
+            size(width, px(36.)),
+        );
+        Self {
+            area,
+            layout: split.layout(area),
+            pop_out,
+        }
+    }
+
     fn target(&self, pointer: Point<Pixels>) -> Option<Placement> {
         if !self.area.contains(&pointer) {
             None
         } else if self.pop_out.contains(&pointer) {
             Some(Placement::Window)
-        } else if pointer.x < self.area.center().x {
+        } else if pointer.x < self.layout.center {
             Some(Placement::Left)
         } else {
             Some(Placement::Right)
@@ -105,14 +111,14 @@ impl DropArea {
     }
 
     fn preview(&self, target: Placement) -> Bounds<Pixels> {
-        let mut pane = self.area;
-        if target == Placement::Window {
-            return pane.inset(pane.size.height.min(pane.size.width) * 0.1);
-        }
-        pane.size.width /= 2.;
-        if target == Placement::Right {
-            pane.origin.x += pane.size.width;
-        }
+        let pane = match target {
+            Placement::Left => self.layout.panes[0],
+            Placement::Right => self.layout.panes[1],
+            Placement::Window => {
+                let size = self.area.size;
+                return self.area.inset(size.height.min(size.width) * 0.1);
+            }
+        };
         pane.inset(px(8.).min(pane.size.width.min(pane.size.height) / 4.))
     }
 }
@@ -201,5 +207,22 @@ impl Render for Preview {
                         .child(div().min_w_0().truncate().child(label.to_owned())),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_drops_follow_the_divider_but_pop_out_stays_centered() {
+        let bounds = Bounds::new(point(px(264.), px(78.)), size(px(1002.), px(600.)));
+        let area = DropArea::new(bounds, Split::default().moved_to(bounds, px(565.)));
+        let target = |x, y| area.target(point(px(x), px(y)));
+        assert_eq!(target(564., 200.), Some(Placement::Left));
+        assert_eq!(target(565., 200.), Some(Placement::Right));
+        assert_eq!(area.preview(Placement::Left).right(), px(556.));
+        assert_eq!(area.preview(Placement::Right).left(), px(574.));
+        assert_eq!(target(765., 110.), Some(Placement::Window));
     }
 }

@@ -1501,7 +1501,7 @@ impl Shell {
         if ctrl && !alt && key == "q" {
             return window.remove_window();
         }
-        if key == "escape" && cx.stop_active_drag(window) {
+        if key == "escape" && (self.cancel_resize() || cx.stop_active_drag(window)) {
             return;
         }
         if let Some((id, proceed)) = self.form_question() {
