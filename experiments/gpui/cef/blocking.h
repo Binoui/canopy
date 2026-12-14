@@ -7,6 +7,7 @@
 #include "include/wrapper/cef_closure_task.h"
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <fcntl.h>
 #include <poll.h>
@@ -25,6 +26,7 @@ class Blocker final : public CefBaseRefCounted {
     const CefRefPtr<CefTaskRunner> runner_;
     std::atomic_bool connected_{true};
     size_t pending_ = 0;
+    bool awaiting_reply_ = false;
     std::string loading_origin_;
 
     explicit Blocker(CefRefPtr<CefThread> worker) : worker_(worker), runner_(worker->GetTaskRunner()) {}
@@ -81,20 +83,45 @@ class Blocker final : public CefBaseRefCounted {
         shutdown(socket, SHUT_RDWR);
     }
 
-    void check(std::string query, Clock::time_point deadline, CefRefPtr<CefCallback> callback) {
+    bool read_reply(Clock::time_point deadline) {
         using namespace std::chrono;
-        const auto remaining = ceil<milliseconds>(deadline - Clock::now()).count();
-        unsigned char verdict = 0;
-        if (connected_ && remaining > 0) {
-            pollfd reply{socket, POLLIN, 0};
-            const auto sent = send(socket, query.data(), query.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
-            if (sent != ssize_t(query.size()) || poll(&reply, 1, remaining) != 1 ||
-                recv(socket, &verdict, 1, MSG_DONTWAIT) != 1 || verdict > 1) {
+        pollfd reply{socket, POLLIN, 0};
+        while (connected_) {
+            const auto remaining = ceil<milliseconds>(deadline - Clock::now()).count();
+            if (remaining <= 0)
+                break;
+            const int ready = poll(&reply, 1, remaining);
+            if (ready == 0)
+                break;
+            if (ready < 0 && errno == EINTR)
+                continue;
+            unsigned char verdict;
+            if (ready < 0 || recv(socket, &verdict, 1, MSG_DONTWAIT) != 1 || verdict > 1) {
                 disconnect();
+                break;
             }
+            awaiting_reply_ = false;
+            return verdict == 1;
         }
-        CefPostTask(TID_IO,
-                    base::BindOnce(&Blocker::finish, CefRefPtr<Blocker>(this), callback, verdict == 1));
+        return false;
+    }
+
+    bool should_block(const std::string &query, Clock::time_point deadline) {
+        if (awaiting_reply_)
+            read_reply(deadline);
+        if (!connected_ || awaiting_reply_ || Clock::now() >= deadline)
+            return false;
+        if (send(socket, query.data(), query.size(), MSG_NOSIGNAL | MSG_DONTWAIT) != ssize_t(query.size())) {
+            disconnect();
+            return false;
+        }
+        awaiting_reply_ = true;
+        return read_reply(deadline);
+    }
+
+    void check(std::string query, Clock::time_point deadline, CefRefPtr<CefCallback> callback) {
+        const bool block = should_block(query, deadline);
+        CefPostTask(TID_IO, base::BindOnce(&Blocker::finish, CefRefPtr<Blocker>(this), callback, block));
     }
 
     class Resource final : public CefResourceRequestHandler {
