@@ -23,6 +23,45 @@ class Login(BaseHTTPRequestHandler):
 <h2>{title}</h2>{body}""".encode())
 
     def do_GET(self):
+        if self.path == "/list.txt":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"[Adblock Plus 2.0]\n/canopy-tracker.js$script\n")
+            return
+        if self.path == "/theme":
+            self.page("Checking", """<script>
+const theme = matchMedia('(prefers-color-scheme: dark)');
+function report() { document.title = theme.matches ? 'Dark' : 'Light'; }
+theme.onchange = report;
+report();
+</script>""")
+            return
+        if self.path == "/privacy":
+            self.page("Checking", """
+<script src="/canopy-tracker.js"></script><script src="/control.js"></script>
+<button style="width:220px;height:80px" onclick="probe()">Try again</button>
+<script>
+document.title = window.control ? (window.tracker ? 'Allowed' : 'Blocked') : 'Broken';
+function probe() {
+  const script = document.createElement('script');
+  script.src = '/canopy-tracker.js';
+  script.onload = () => document.title = 'Allowed live';
+  script.onerror = () => document.title = 'Blocked live';
+  document.head.append(script);
+}
+</script>""")
+            return
+        if self.path in ("/canopy-tracker.js", "/control.js"):
+            name = "tracker" if "tracker" in self.path else "control"
+            with Path(sys.argv[1]).with_suffix(".requests").open("a") as log:
+                print(name, file=log)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(f"window.{name}=true".encode())
+            return
         if self.path == "/slow":
             Path(sys.argv[1]).with_suffix(".loading").touch()
             sleep(4)

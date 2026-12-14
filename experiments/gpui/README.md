@@ -12,7 +12,7 @@ experiments/gpui/run --browser
 
 Type an address and press Enter. Follow a link, press **Alt+Left**, then follow another link. Choose **Show whole tree** in the sidebar to see both branches. Click either page to reopen it. Start a second tree and the open trees appear above the current tree. Each tab returns to the page you left. Close the window and run the command again to resume.
 
-Launching again brings the existing window forward. Each supplied URL opens in a new tree, and Canopy shows the last one. The `session` CLI still requires GTK.
+Launching again brings the existing window forward. Each supplied URL opens in a new tree. Canopy shows the last one unless Sync, Settings or the password manager is open. The `session` CLI still requires GTK.
 
 | Control | Action |
 | --- | --- |
@@ -26,13 +26,27 @@ Launching again brings the existing window forward. Each supplied URL opens in a
 | **Ctrl+D**, **Ctrl+Shift+K** | Toggle a bookmark or pin the page in its tree. |
 | **Ctrl+W**, **Ctrl+Shift+W** | Dismiss the overlay or close a branch. Add Shift to put the tree in History while reading. |
 | **Ctrl+Shift+L** or the key button | Fill the saved login for this site. If several accounts match, choose one. |
+| **Ctrl+,** or the sliders button | Open Settings and privacy. |
 | **Ctrl+Shift+S** or **Sync** | Sign in, check sync status, sync now or manage devices. |
 | **Ctrl+H**, **Ctrl+Shift+T** | Find closed trees or undo the most recent close. |
 | **Alt+Left**, **Alt+Right**, **Ctrl+R**, **Ctrl+Q** | Go to the parent, open the most recent child, reload or quit. |
 
-The start page has Continue cards, tree notes, bookmarks and suggestions. Search can open existing saved text offline. **Open source** returns to the original visit. **Esc** dismisses the active screen or stops a pending load. While reading, **Esc** goes to the website. This experiment covers the left sidebar and the start and search screens. It omits the spatial map, general settings and split panes.
+The start page has Continue cards, tree notes, bookmarks and suggestions. Search can open existing saved text offline. **Open source** returns to the original visit. **Esc** dismisses the active screen or stops a pending load. While reading, **Esc** goes to the website. This experiment covers the left sidebar and the start and search screens. The spatial map and split panes are still missing.
 
 **Sync** uses the same encrypted account as Android. On a new profile, enter your server URL, email and password. On a copied profile, check the account shown and enter its password. The choice applies to every open tree, including any you opened in GPUI before signing in. Choose to move them here or leave them on the previous device. The original browser stays signed in. It shows transferred trees under Elsewhere after sync. Canopy skips trees that another device has closed or moved. Use **Continue here** on a remote tree to move it individually.
+
+### Settings and privacy
+
+Open **Settings and privacy** with **Ctrl+,**. Use **Tab** to move between rows and the arrow keys to change a choice. **Esc** returns to the previous screen.
+
+* **Theme** changes the window and tells websites which color scheme you prefer. Choose **System** to follow the desktop.
+* **Search engine** applies to the palette and queries sent from the command line. Choose a preset or save an HTTPS URL with `%s` for the query, such as `https://example.com/search?q=%s`.
+* **Block ads and trackers** applies to new requests. Changing **Block on this site** reloads the page. The exception matches its scheme, host and port.
+* **Offer to fill and save passwords** controls sign-in detection. Turn it off to stop offers while keeping access to **Manage passwords**. GPUI supports the Canopy vault. If a profile names an external password helper, offers stay off until you select the vault.
+
+The blocker uses EasyList, EasyPrivacy and Liste FR. Set `CANOPY_BLOCKLISTS` to space-separated list URLs to replace them, or to an empty string to disable lists. Canopy loads cached rules before opening a page. On first use, requests can go through while lists download. Requests also go through if the filter times out, disconnects or reaches its queue limit. Settings reports a lost connection.
+
+CEF filters network requests associated with a page. It does not hide page elements or cover requests that run without a browser, such as some service worker traffic.
 
 ### Website sign-ins
 
@@ -41,6 +55,10 @@ Canopy keeps cookies, including session cookies, and site storage across restart
 When the site stops asking for a password, choose **Save**, **Not now** or **Never for this site**. If the password changed, choose **Update**. The encrypted vault uses the system keyring and syncs with your Canopy account.
 
 On a sign-in page, click the key button or press **Ctrl+Shift+L**. For a two-step login, use it on each page. Canopy waits for you to submit the form. It matches the exact scheme, host and port of the main page. It skips embedded frames and insecure sites, except local addresses such as localhost and loopback.
+
+In **Manage passwords**, search by site or username, add or edit logins, and manage sites where Canopy should never save a password. You have ten seconds to undo a deletion. Revealed passwords hide after 30 seconds. Canopy also clears a copied password after 30 seconds if it still owns the clipboard entry.
+
+**Import CSV** previews the changes and lets you skip or replace conflicting logins. **Export CSV** asks for confirmation before writing the file. The file is readable only by its owner, but **the passwords are in plain text**. Delete it after use.
 
 ### Profile
 
@@ -53,6 +71,8 @@ This version has one live page. Returning to a branch loads its saved address ag
 Run `experiments/gpui/check-tree` to test the window against local pages. It uses the repository's desktop verification helper, Xvfb, xdotool, ImageMagick and sqlite3. It checks Back, restart, reopened branches, reload, failed requests, tree tabs, search by keyboard and mouse, bookmarks, notes, History and undo. It also checks saved text, bookmark placement and whether Escape reaches the page. It compares the saved visit IDs, parents, titles and URLs before and after reopening the branches. The temporary profile is removed on exit.
 
 Run `experiments/gpui/check-logins` with the same tools and Python 3 to check sign-in persistence, explicit fill, saving, updating and account selection. It uses a loopback website, synthetic accounts and a private file-backed test vault.
+
+Run `experiments/gpui/check-settings` with the same tools and Python's Tk bindings. It checks theme changes inside Chromium, search preferences, server-side request counts, site exceptions, password editing and persistence across restarts.
 
 ## Compare the six website shortcuts
 
@@ -156,7 +176,7 @@ Two other Linux findings still apply.
 
 The comparison executable takes a helper command after `--` and sends newline-delimited resize, click, scroll and section commands on stdin. For a live session, GPUI provides the initial HTTPS address at launch and sends `site <url>` for subsequent shortcuts. Both live helpers support history, reload, key presses, pointer movement, press and release.
 
-The optional `browser` feature builds `canopy-gpui` against Canopy's Rust core. Both desktops use the shared Rust palette, tab summaries, session page order and Continue cards. Canopy chooses the destination for Back, Forward, reload and restore. The window sends `load <request> <url>`, `stop` or `blank` to CEF. Closing the final tree unloads its document. On stdout, a width of `0xffffffff` introduces a byte length and a JSON event for navigation, titles or login events. For autofill, CEF runs the shared field helper in an isolated JavaScript context. The private command pipe carries the chosen login as JSON. Keep both pipes out of logs. Request IDs distinguish issued loads from page navigation. Document IDs tie later updates to the right page. Navigation events stay in order even when GPUI skips images.
+The optional `browser` feature builds `canopy-gpui` against Canopy's Rust core. Both desktops use the shared Rust palette, tab summaries, session page order and Continue cards. Canopy chooses the destination for Back, Forward, reload and restore. The window sends `load <request> <url>`, `stop` or `blank` to CEF. Closing the final tree unloads its document. On stdout, a width of `0xffffffff` introduces a byte length and a JSON event for navigation, titles or login events. For autofill, CEF runs the shared field helper in an isolated JavaScript context. The private command pipe carries the chosen login as JSON. CEF sends subresource URLs and their top-level origins to the Rust filter over a separate private socket. Keep both pipes and the socket out of logs. Request IDs distinguish issued loads from page navigation. Document IDs tie later updates to the right page. Navigation events stay in order even when GPUI skips images.
 
 The helper replies on stdout with four little-endian 32-bit words (width, height, source and readback microseconds), a little-endian 64-bit Unix timestamp in microseconds, then packed BGRA pixels. Source 0 means WPE shared memory, 1 means WPE DMA-BUF, 2 means CEF OnPaint and 3 means Servo GL readback. Live Servo (4) and live CEF (5) include the site origin between the timestamp and pixels as a little-endian 16-bit byte count followed by the origin string. CEF writes zero for unavailable readback timing.
 

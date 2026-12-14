@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="$url/list.txt"
+key() { "$V" key "$1"; }
+settings() { key ctrl+comma; }
+open_window "$url/theme"
+expect Dark
+"$V" click 1197 20
+"$V" shot dark window
+key Right
+expect Light
+key Right
+[[ $(sql 'select theme_mode from session') == system ]]
+key Left
+expect Light
+[[ $(sql 'select theme_mode from session') == light ]]
+key Down
+key Right
+grep -q '"google"' "$profile/search_engine.json"
+key Down
+"$V" type 'http://example.test/?q=%s'
+key Return
+grep -q '"google"' "$profile/search_engine.json"
+key ctrl+a
+"$V" type 'https://search.example.test/find?q=%s'
+key Return
+grep -q '"custom"' "$profile/search_engine.json"
+"$V" shot light window
+key Escape
+echo 'PASS live theme, preset, invalid input and custom search'
+load "$url/privacy" Blocked
+[[ $(cat "$RUN/port.requests") == control ]]
+settings
+"$V" click 492 473
+expect Allowed
+[[ $(grep -c tracker "$RUN/port.requests") == 1 ]]
+load "http://127.0.0.1:$other/privacy" Blocked
+[[ $(grep -c tracker "$RUN/port.requests") == 1 ]]
+settings
+"$V" click 492 400
+key Escape
+"$V" click 422 214
+expect "Allowed live"
+close_window
+open_window "$url/privacy"
+expect Allowed
+[[ $(sql 'select theme_mode from session') == light ]]
+settings
+"$V" click 492 400
+key Escape
+close_window
+open_window "http://127.0.0.1:$other/privacy"
+expect Blocked
+load "$url/privacy" Allowed
+echo 'PASS warm blocking, global toggle and exact port exception'
+settings
+"$V" click 492 545
+[[ $(cat "$profile/login-helper") == off ]]
+"$V" click 540 594
+"$V" click 1095 134
+"$V" type "$url"
+key Tab
+"$V" type tester
+key Tab
+"${gpui[@]}" 'fir & oak' --data-dir "$profile"
+forwarded="select count(*) from visits where url='https://search.example.test/find?q=fir%20%26%20oak'"
+for _ in {1..50}; do
+    [[ $(sql "$forwarded") == 1 ]] && break
+    sleep .1
+done
+[[ $(sql "$forwarded") == 1 ]]
+expect Allowed
+"$V" type sample-test-login
+key Return
+vault_count() { sqlite3 -readonly -cmd '.timeout 1500' "$profile/logins.sqlite3" "select count(*) from items where kind='login' and gone_ms is null"; }
+[[ $(vault_count) == 1 ]]
+"$V" shot vault window
+"$V" click 1101 229
+[[ $(vault_count) == 0 ]]
+"$V" click 1100 181
+[[ $(vault_count) == 1 ]]
+close_window
+open_window "$url/login"
+expect Login
+key ctrl+shift+l
+sleep .5
+[[ $(state) == Login ]]
+settings
+"$V" click 492 545
+key Escape
+key ctrl+shift+l
+expect Filled
+echo 'PASS forwarded search kept vault focus, manage while off, undo, restart and re-enable'
+settings
+"$V" resize 740 480
+key shift+Tab
+"$V" shot compact window
+key Return
+"$V" shot compact-vault window
+key Escape
+key Escape
+"$V" resize 1280 800
+key ctrl+k
+"$V" type 'ash & elm'
+"$V" shot custom-search window
+key Return
+sleep .5
+"$V" shot search-target window
+key ctrl+l
+key ctrl+c
+python3 -c 'import tkinter; assert tkinter.Tk().clipboard_get() == "https://search.example.test/find?q=ash%20%26%20elm"'
+echo 'PASS persisted custom engine encoded the search query'
+close_window
+if grep -q 'sample-test-login' "$EVIDENCE/gpui.log"; then exit 1; fi
+echo 'PASS no fixture password in browser log'

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export CANOPY_BLOCKLISTS=""
 cd "$(dirname "$0")/../.."
 V="$PWD/.agents/skills/verify-canopy/scripts/canopy-verify"
 preview="$PWD/experiments/gpui"
