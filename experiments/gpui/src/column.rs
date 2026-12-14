@@ -23,7 +23,7 @@ impl Column {
         forest: &ForestProjection,
         tree: TreeId,
         whole: bool,
-        audible: &std::collections::HashSet<VisitId>,
+        keep_visible: &std::collections::HashSet<VisitId>,
     ) -> Self {
         struct Node {
             id: VisitId,
@@ -40,8 +40,8 @@ impl Column {
             stack.truncate(depth);
             let parent = stack.last().copied().flatten();
             let current = Some(page.id) == forest.current();
-            let playing = audible.contains(&page.id);
-            if !forest.is_drawn(page.id) && !current && !playing {
+            let visible = current || keep_visible.contains(&page.id);
+            if !forest.is_drawn(page.id) && !visible {
                 stack.push(parent);
                 continue;
             }
@@ -49,8 +49,7 @@ impl Column {
                 id: page.id,
                 parent,
                 keep: whole
-                    || playing
-                    || current
+                    || visible
                     || forest.standing(page.id).is_some_and(Standing::in_session),
                 forks: 0,
                 path: current,

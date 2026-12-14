@@ -2,6 +2,10 @@ use super::*;
 use gpui::{AnyWindowHandle, Div};
 use std::collections::HashMap;
 
+mod drag;
+
+const PANE_BAR: f32 = 36.;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Placement {
     Left,
@@ -9,7 +13,7 @@ pub(crate) enum Placement {
     Window,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Pair {
     slots: [Option<VisitId>; 2],
     detached: bool,
@@ -43,7 +47,7 @@ pub(crate) struct Panes {
     pub sizes: HashMap<u32, (u32, u32)>,
     window: Option<AnyWindowHandle>,
     opening: bool,
-    pub menu: Option<VisitId>,
+    pub menu: Option<(VisitId, gpui::WindowId)>,
     pub link: Option<Url>,
     pub offset: (f32, f32),
 }
@@ -246,10 +250,16 @@ impl Shell {
         }
     }
 
-    pub(super) fn window_activated(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn window_activated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replication.foreground(window.is_window_active());
-        if window.is_window_active()
-            && self.pair().is_some_and(|p| p.detached)
+        if !window.is_window_active() {
+            cx.stop_active_drag(window);
+            if self.panes.menu.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
+        if self.pair().is_some_and(|p| p.detached)
             && !self.mode.overlay()
             && self.map.is_none()
             && self.popup.is_none()
@@ -380,9 +390,9 @@ impl Shell {
             .child(if self.detached_focused() && self.mode.overlay() {
                 self.overlay(cx)
             } else {
-                self.page_area(0., 0., size.width.into(), size.height.into(), true, cx)
+                self.page_area(self.page_bounds(window), true, cx)
             })
-            .children(self.placement_menu(0., size.width.into(), f32::from(size.height) - BAR, cx))
+            .children(self.placement_menu(window, cx))
             .when(
                 self.pair()
                     .is_some_and(|p| p.slots[1] == self.forest.current()),
@@ -524,8 +534,8 @@ impl Shell {
                     s.input_for(doc, format!("middle {doc} {x:.0} {y:.0}"), cx);
                 }),
             )
-            .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, _| {
-                if s.pointer != Some(e.position) {
+            .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                if !cx.has_active_drag() && s.pointer != Some(e.position) {
                     s.pointer = Some(e.position);
                     let (x, y) = local(e.position);
                     s.page.send(format!("pointer {doc} move {x} {y}"));
@@ -544,20 +554,50 @@ impl Shell {
             }))
     }
 
+    pub(super) fn pages_visible(&self) -> bool {
+        self.document.is_some()
+            && (self
+                .loading
+                .as_ref()
+                .is_none_or(|load| load.placement.is_some())
+                || self.form_question().is_some()
+                || self.panes.peer.is_some())
+    }
+
+    pub(super) fn page_bounds(&self, window: &Window) -> Bounds<Pixels> {
+        let size = window.viewport_size();
+        if self.is_detached(window) {
+            return Bounds::new(Point::default(), size);
+        }
+        let side = if self.collapsed || (self.mode.overlay() && self.forest.tabs().is_empty()) {
+            0.
+        } else {
+            RAIL
+        };
+        Bounds::new(
+            gpui::point(px(side), px(BAR)),
+            gpui::size(
+                (size.width - px(side)).max(px(1.)),
+                (size.height - px(BAR)).max(px(1.)),
+            ),
+        )
+    }
+
     pub(super) fn page_area(
         &mut self,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
+        bounds: Bounds<Pixels>,
         detached: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        let x = f32::from(bounds.left());
+        let y = f32::from(bounds.top());
+        let w = f32::from(bounds.size.width);
+        let h = f32::from(bounds.size.height);
         let c = chrome::colors(cx);
         let pair = self.pair();
         let split = pair.is_some_and(|p| !p.detached);
         let width = if split { ((w - 2.) / 2.).floor() } else { w };
-        let bar = if pair.is_some() { 36. } else { 0. };
+        let bar = if pair.is_some() { PANE_BAR } else { 0. };
         let mut area = div().flex().size_full().gap(px(2.)).bg(rgb(c.border));
         for i in 0..=usize::from(split) {
             let slot = if detached { 1 } else { i };
@@ -600,25 +640,60 @@ impl Shell {
                             .map(Url::to_string)
                             .unwrap_or_default()
                     };
+                    let window_button = div()
+                        .id(("window", slot))
+                        .cursor_pointer()
+                        .rounded_md()
+                        .hover(|s| s.bg(rgb(c.hover)))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if detached {
+                                s.dock(cx)
+                            } else {
+                                s.place(v, Placement::Window, cx)
+                            }
+                        }));
+                    let window_button = if detached {
+                        window_button
+                            .px_2()
+                            .py_1()
+                            .text_color(rgb(c.ink))
+                            .child("Dock")
+                    } else {
+                        window_button
+                            .size(px(28.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(chrome::icon("pop-out", 16., c.muted))
+                            .tooltip(|_, cx| {
+                                cx.new(|_| chrome::Tip("Pop out this page".into())).into()
+                            })
+                    };
                     pane = pane.child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .px_2()
+                            .gap(px(5.))
+                            .px(px(7.))
                             .h(px(bar))
                             .flex_shrink_0()
-                            .bg(rgb(if active { c.active } else { c.chrome }))
-                            .border_b_1()
+                            .bg(rgb(c.chrome))
+                            .border_b(px(if active { 2. } else { 1. }))
                             .border_color(rgb(if active { c.green } else { c.border }))
-                            .child(self.grip(v, slot, cx))
+                            .child(self.grip(v, cx))
+                            .when_some(self.forest.visit(v), |bar, page| {
+                                bar.child(chrome::monogram(&page.url, 15.))
+                            })
                             .child(
                                 div()
                                     .id(("address", slot))
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
+                                    .px_1()
+                                    .text_color(rgb(if active { c.text } else { c.muted }))
                                     .cursor_pointer()
+                                    .hover(|s| s.text_color(rgb(c.ink)))
                                     .child(address)
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         if s.document != Some(doc) {
@@ -628,20 +703,7 @@ impl Shell {
                                         }
                                     })),
                             )
-                            .child(
-                                div()
-                                    .id(("window", slot))
-                                    .cursor_pointer()
-                                    .text_color(rgb(c.ink))
-                                    .child(if detached { "Dock" } else { "Pop out" })
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        if detached {
-                                            s.dock(cx)
-                                        } else {
-                                            s.place(v, Placement::Window, cx)
-                                        }
-                                    })),
-                            ),
+                            .child(window_button),
                     );
                 }
                 pane = pane.child(self.web_view(
@@ -657,7 +719,14 @@ impl Shell {
                     .items_center()
                     .justify_center()
                     .gap_3()
-                    .child("Choose another page in this tree")
+                    .child(div().text_size(px(16.)).child("Open a page here"))
+                    .when(!self.collapsed && !detached, |pane| {
+                        pane.child(
+                            div()
+                                .text_color(rgb(c.muted))
+                                .child("Drag a page from the sidebar"),
+                        )
+                    })
                     .child(
                         div()
                             .id("new-side")
@@ -672,104 +741,119 @@ impl Shell {
             }
             area = area.child(pane);
         }
-        area
+        area.on_drop(cx.listener(Self::drop_page))
     }
 }
 
 impl Shell {
-    pub(crate) fn grip(
-        &self,
-        visit: VisitId,
-        slot: usize,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
+    pub(crate) fn grip(&self, visit: VisitId, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let c = chrome::colors(cx);
-        div()
-            .id(("place", slot))
-            .w(px(25.))
-            .h(px(27.))
+        let focused = self.forest.current() == Some(visit) && self.pair().is_some();
+        let grip = div()
+            .id(format!("place-{visit}"))
+            .size(px(28.))
+            .flex_shrink_0()
             .rounded_md()
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(c.hover)))
-            .child(chrome::icon("grip", 16., c.muted))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |s, _, _, cx| {
-                    s.panes.menu = if s.panes.menu == Some(visit) {
-                        None
-                    } else {
-                        Some(visit)
-                    };
-                    cx.notify();
-                }),
+            .group("page-grip")
+            .when(self.panes.menu.is_none(), |grip| {
+                grip.tooltip(|_, cx| {
+                    cx.new(|_| chrome::Tip("Drag or click to move this page".into()))
+                        .into()
+                })
+            })
+            .hover(|s| s.bg(rgb(c.active)))
+            .child(
+                chrome::icon("grip", 19., if focused { c.ink } else { c.muted })
+                    .group_hover("page-grip", |s| s.text_color(rgb(c.ink))),
             )
+            .on_click(cx.listener(move |s, _, window, cx| {
+                let menu = (visit, window.window_handle().window_id());
+                s.panes.menu = (s.panes.menu != Some(menu)).then_some(menu);
+                cx.notify();
+            }));
+        self.draggable_page(grip, visit, cx)
     }
 
-    pub(super) fn placement_menu(
-        &self,
-        x: f32,
-        w: f32,
-        h: f32,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let v = self.panes.menu?;
+    pub(super) fn placement_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let (v, owner) = self.panes.menu?;
+        if owner != window.window_handle().window_id() {
+            return None;
+        }
+        let bounds = self.page_bounds(window);
         let c = chrome::colors(cx);
         let mut menu = div()
-            .absolute()
-            .left(px(x))
-            .top(px(BAR))
-            .w(px(w))
-            .h(px(h))
             .flex()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .bg(gpui::rgba(0x00000048))
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, _, _, cx| {
-                    s.panes.menu = None;
-                    cx.notify();
-                }),
-            );
-        for (i, (title, target)) in [
-            ("Left", Placement::Left),
-            ("Right", Placement::Right),
-            ("Pop out", Placement::Window),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+            .w(px(330.))
+            .max_w_full()
+            .gap(px(6.))
+            .p(px(8.))
+            .rounded(px(16.))
+            .bg(rgb(c.chrome))
+            .border_1()
+            .border_color(rgb(c.border))
+            .shadow_md()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        for (target, title, icon) in [
+            (Placement::Left, "Left", "focus-left"),
+            (Placement::Right, "Right", "focus-right"),
+            (Placement::Window, "Pop out", "pop-out"),
+        ] {
             menu = menu.child(
                 div()
-                    .id(("place-box", i))
-                    .w(px((w / 3. - 12.).min(170.)))
-                    .h(px(100.))
+                    .id(icon)
+                    .group("placement")
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(76.))
                     .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
-                    .rounded_lg()
+                    .gap(px(6.))
+                    .rounded(px(9.))
                     .border_1()
                     .border_color(rgb(c.border))
                     .bg(rgb(c.tile))
+                    .text_size(px(13.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(c.active)).border_color(rgb(c.green)))
-                    .child(title)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                    .hover(|s| {
+                        s.bg(rgb(c.active))
+                            .border_color(rgb(c.green))
+                            .text_color(rgb(c.ink))
+                    })
+                    .child(
+                        chrome::icon(icon, 26., c.muted)
+                            .group_hover("placement", |s| s.text_color(rgb(c.ink))),
                     )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, _, cx| s.place(v, target, cx)),
-                    ),
+                    .child(title)
+                    .on_click(cx.listener(move |s, _, _, cx| s.place(v, target, cx))),
             );
         }
-        Some(menu)
+        Some(
+            div()
+                .absolute()
+                .left(bounds.left())
+                .top(bounds.top())
+                .w(bounds.size.width)
+                .h(bounds.size.height)
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, cx| {
+                        s.panes.menu = None;
+                        cx.notify();
+                    }),
+                )
+                .child(menu),
+        )
     }
 }
 
@@ -790,6 +874,7 @@ impl Shell {
             .unwrap_or_default();
         self.panes.peer = peer;
         self.panes.failure = None;
+        self.rebuild();
     }
 
     pub(super) fn focus_peer(&mut self, cx: &mut Context<Self>) {

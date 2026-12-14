@@ -587,9 +587,11 @@ impl Shell {
     }
 
     fn rebuild(&mut self) {
+        let mut keep_visible = self.tree.audible.clone();
+        keep_visible.extend(self.panes.view.current().map(|page| page.visit));
         self.column = self
             .active()
-            .map(|t| Column::new(&self.forest, t.id, self.whole, &self.tree.audible))
+            .map(|t| Column::new(&self.forest, t.id, self.whole, &keep_visible))
             .unwrap_or_default();
         if let Some(i) = self
             .column
@@ -1499,6 +1501,9 @@ impl Shell {
         if ctrl && !alt && key == "q" {
             return window.remove_window();
         }
+        if key == "escape" && cx.stop_active_drag(window) {
+            return;
+        }
         if let Some((id, proceed)) = self.form_question() {
             match (ctrl, alt, key) {
                 (_, _, "escape") => return self.answer_form(id, false),
@@ -1847,13 +1852,10 @@ impl Render for Shell {
         }
         let c = chrome::colors(cx);
         let size = window.viewport_size();
-        let side = if self.collapsed || (self.mode.overlay() && self.forest.tabs().is_empty()) {
-            0.
-        } else {
-            RAIL
-        };
-        let w = (f32::from(size.width) - side).max(1.);
-        let h = (f32::from(size.height) - BAR).max(1.);
+        let bounds = self.page_bounds(window);
+        let side = f32::from(bounds.left());
+        let w = f32::from(bounds.size.width);
+        let h = f32::from(bounds.size.height);
         self.requested = (w as u32, h as u32);
         self.prune_pairs();
         if self.panes.peer.is_none()
@@ -1874,12 +1876,8 @@ impl Render for Shell {
             surface = surface.child(self.map_view(w, h, cx));
         } else if self.mode.overlay() && !self.detached_focused() {
             surface = surface.child(self.overlay(cx));
-        } else if self.document.is_some()
-            && (self.loading.is_none()
-                || self.form_question().is_some()
-                || self.panes.peer.is_some())
-        {
-            surface = surface.child(self.page_area(side, BAR, w, h, false, cx));
+        } else if self.pages_visible() {
+            surface = surface.child(self.page_area(bounds, false, cx));
         } else {
             let (headline, hint) = if let Some(error) = &self.error {
                 ("Page unavailable", error.message.as_str())
@@ -1947,7 +1945,7 @@ impl Render for Shell {
             })
             .child(self.toolbar(side, cx))
             .child(surface)
-            .children(self.placement_menu(side, w, h, cx))
+            .children(self.placement_menu(window, cx))
             .children(self.reading_panel(cx))
             .children(self.popup_view(size, cx))
             .when(!self.detached_focused(), |root| {
