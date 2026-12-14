@@ -78,6 +78,7 @@ impl Palette {
         browser: &Browser,
         forest: &ForestProjection,
         bookmarks: &[Bookmark],
+        engine: &SearchEngine,
     ) -> Result<()> {
         let q = self.address.text().trim();
         if self.scope.directory() {
@@ -110,7 +111,7 @@ impl Palette {
             bookmarks,
             forest,
             scope,
-            &SearchEngine::default(),
+            engine,
         );
         if self.start() {
             let now = now_ms();
@@ -199,6 +200,31 @@ mod tests {
     }
 
     #[test]
+    fn search_uses_the_saved_engine_and_shift_enter_still_uses_google() -> Result<()> {
+        use canopy::address::{CustomSearchTemplate, SearchEngineStore};
+        let profile = tempfile::tempdir()?;
+        SearchEngineStore::load(profile.path()).set(SearchEngine::Custom(
+            CustomSearchTemplate::parse("https://example.test/find?q=%s")?,
+        ))?;
+        let engine = SearchEngineStore::load(profile.path());
+        let tree = Tree::open(Path::new(":memory:"))?;
+        let forest = tree.forest()?;
+        let mut p = Palette::new(Scope::Search(PaletteScope::NewTree), "ash & elm".into());
+        p.refresh(&tree.browser, &forest, &[], engine.get())?;
+        let Some(Act::Go(url, NavigationTarget::Root)) =
+            p.action(&forest, &p.items[p.index].1, false)
+        else {
+            panic!("expected web search");
+        };
+        assert_eq!(url.as_str(), "https://example.test/find?q=ash%20%26%20elm");
+        let Some(Act::Go(url, _)) = p.google() else {
+            panic!("expected Google")
+        };
+        assert_eq!(url.host_str(), Some("www.google.com"));
+        Ok(())
+    }
+
+    #[test]
     fn search_reuses_a_visit_while_alt_and_branch_create_new_ones() -> Result<()> {
         let mut tree = Tree::open(Path::new(":memory:"))?;
         let root = Url::parse("https://example.test/")?;
@@ -213,7 +239,7 @@ mod tests {
             Scope::Search(PaletteScope::From(forest.current().unwrap())),
             "Alder".into(),
         );
-        p.refresh(&tree.browser, &forest, &[])?;
+        p.refresh(&tree.browser, &forest, &[], &SearchEngine::default())?;
         let item = &p.items[p.index].1;
         follow(&mut tree, p.action(&forest, item, false).unwrap())?;
         let state = tree.forest()?;

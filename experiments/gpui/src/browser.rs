@@ -7,7 +7,7 @@ mod replication;
 mod tree;
 
 use canopy::{
-    address::{Destination, destination},
+    address::{Destination, SearchEngineStore, destination_with},
     browser::{Bookmark, Capture, Landing, TreeId, Visit, VisitId},
     forest::{ForestProjection, TreeSummary, waiting::Waiting},
     instance::{self, Launch, Request},
@@ -41,7 +41,7 @@ fn main() -> Result<()> {
     let mut store = replication::Store::Keyring;
     #[cfg(not(debug_assertions))]
     let store = replication::Store::Keyring;
-    let mut request = Request::default();
+    let mut addresses = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -58,13 +58,10 @@ fn main() -> Result<()> {
                     args.next().context("Missing data directory")?,
                 ));
             }
-            "session" if request.urls.is_empty() => {
+            "session" if addresses.is_empty() => {
                 bail!("The session CLI requires the GTK browser.")
             }
-            _ if !arg.starts_with('-') => {
-                let (Destination::Search(url) | Destination::Address(url)) = destination(&arg)?;
-                request.urls.push(url);
-            }
+            _ if !arg.starts_with('-') => addresses.push(arg),
             _ => bail!("Unexpected argument {arg}"),
         }
     }
@@ -80,6 +77,13 @@ fn main() -> Result<()> {
             .join("canopy-gpui"),
     };
     prepare_profile(&dir)?;
+    let search_engine = SearchEngineStore::load(&dir);
+    let mut request = Request::default();
+    for input in addresses {
+        let (Destination::Search(url) | Destination::Address(url)) =
+            destination_with(&input, search_engine.get())?;
+        request.urls.push(url);
+    }
     let instance = match instance::launch(&dir, &request)? {
         Launch::Forwarded => return Ok(()),
         Launch::Primary(owner) => async_io::Async::new_nonblocking(owner)?,
@@ -214,6 +218,7 @@ fn main() -> Result<()> {
                         focus.focus(window, cx);
                         let mut app = Shell {
                             focus,
+                            search_engine,
                             replication,
                             logins: logins::LoginsUi::new(),
                             login_panel: None,
@@ -330,6 +335,7 @@ struct Failure {
 
 struct Shell {
     focus: FocusHandle,
+    search_engine: SearchEngineStore,
     tree: Tree,
     replication: replication::Session,
     logins: logins::LoginsUi,
@@ -421,7 +427,12 @@ impl Shell {
 
     fn update_results(&mut self) -> Result<()> {
         if let Mode::Find(p) = &mut self.mode {
-            p.refresh(&self.tree.browser, &self.forest, &self.bookmarks)?;
+            p.refresh(
+                &self.tree.browser,
+                &self.forest,
+                &self.bookmarks,
+                self.search_engine.get(),
+            )?;
             self.result_scroll.scroll_to_top_of_item(0);
         }
         Ok(())

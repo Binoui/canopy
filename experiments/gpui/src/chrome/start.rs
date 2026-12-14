@@ -248,7 +248,7 @@ impl Shell {
             PaletteItem::WebSearch { query, .. } => (
                 icon("search", 16., MUTED).into_any_element(),
                 format!("Search the web for “{query}”"),
-                "DuckDuckGo".into(),
+                self.search_engine.get().label(),
             ),
             PaletteItem::Bookmark(b) => (
                 monogram(&b.url, 16.).into_any_element(),
