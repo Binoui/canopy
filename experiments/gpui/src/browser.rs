@@ -270,15 +270,15 @@ fn main() -> Result<()> {
                             });
                         })
                         .detach();
-                        let main_id = window.window_handle().window_id();
                         let shell = cx.weak_entity();
                         cx.on_window_closed(move |cx, id| {
-                            let _ = shell.update(cx, |s, cx| s.closed_window(main_id, id, cx));
+                            let _ = shell.update(cx, |s, cx| s.closed_window(id, cx));
                         })
                         .detach();
                         let focus = cx.focus_handle();
                         focus.focus(window, cx);
                         let mut app = Shell {
+                            main_window: window.window_handle(),
                             focus,
                             search_engine,
                             theme,
@@ -502,6 +502,7 @@ struct Failure {
 }
 
 struct Shell {
+    main_window: gpui::AnyWindowHandle,
     focus: FocusHandle,
     dir: PathBuf,
     provider: canopy::logins::provider::ConfiguredProvider,

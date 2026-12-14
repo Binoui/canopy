@@ -69,6 +69,7 @@ pub(crate) struct Panes {
     failure: Option<(VisitId, String)>,
     pub sizes: HashMap<u32, (u32, u32)>,
     window: Option<AnyWindowHandle>,
+    returning: Option<drag::PageDrag>,
     opening: bool,
     pub menu: Option<(VisitId, gpui::WindowId)>,
     pub link: Option<Url>,
@@ -334,13 +335,8 @@ impl Shell {
             .is_some_and(|handle| handle.window_id() == window.window_handle().window_id())
     }
 
-    pub(super) fn closed_window(
-        &mut self,
-        main: gpui::WindowId,
-        id: gpui::WindowId,
-        cx: &mut Context<Self>,
-    ) {
-        if id == main {
+    pub(super) fn closed_window(&mut self, id: gpui::WindowId, cx: &mut Context<Self>) {
+        if id == self.main_window.window_id() {
             self.close_detached(cx);
         } else if self
             .panes
@@ -354,8 +350,14 @@ impl Shell {
 
     fn close_detached(&mut self, cx: &mut Context<Self>) {
         if let Some(handle) = self.panes.window.take() {
+            let main = self.main_window;
             cx.defer(move |cx| {
-                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                let _ = handle.update(cx, |_, window, cx| {
+                    if window.is_window_active() {
+                        let _ = main.update(cx, |_, main, _| main.activate_window());
+                    }
+                    window.remove_window();
+                });
             });
         }
     }
@@ -413,6 +415,7 @@ impl Shell {
         div()
             .size_full()
             .track_focus(&self.focus)
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_popout))
             .bg(rgb(c.bg))
             .text_color(rgb(c.text))
             .text_size(px(13.))

@@ -849,11 +849,13 @@ dependencies = [
  "gpui_platform",
  "image",
  "libc",
+ "raw-window-handle",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "url",
+ "x11rb",
  "zbus 5.19.0",
 ]
 
