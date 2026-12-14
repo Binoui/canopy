@@ -5,7 +5,7 @@ description: Drive a private Canopy window on its own Xvfb display and prove a c
 
 # Verify Canopy
 
-Canopy is a GTK and WebKitGTK desktop browser. Its chrome (tabs, strip, column, palette, forest) is an HTML view with no DevTools port, so you prove behavior with real keyboard and pointer input through `xdotool`, screenshots, and read-only queries on the run's own `forest.sqlite3`. For the Android app, use the `verify-canopy-android` skill.
+The default browser uses GPUI and CEF. Use `launch --gtk` for the GTK fallback, HTML chrome checks or session CLI. Both browsers use the same forest. Prove behavior with real keyboard and pointer input through `xdotool`, screenshots and read-only queries on the private `forest.sqlite3`. For Android, use `verify-canopy-android`.
 
 Every command below goes through one script. Run it from the repository root:
 
@@ -20,6 +20,7 @@ Shell variables do not survive between tool calls in most agent harnesses, so ei
 ```sh
 $V launch                 # builds target/debug/canopy, seeds the stress trees
 $V launch --seed empty    # first-run state, no trees
+$V launch --gtk           # GTK fallback, including session CLI checks
 ```
 
 `launch` creates a run folder `~/.cache/canopy-test-rt/v-<id>/` with a private `XDG_RUNTIME_DIR` (`rt/`) and data folder (`data/`), picks a free X display from `:200` up, starts the fixture site on a free port, and starts Canopy. With `--seed stress` (the default) it starts Canopy once to create the database, quits it with Ctrl+Q, runs `fixtures/seed.py`, and starts it again. Ready means the Canopy window is visible on the run's display, 2 s after it first appears. The run is recorded in `.cache/verify/current`, so later commands find it without arguments. Set `CANOPY_RUN=<run folder>` to address a different run.

@@ -54,12 +54,14 @@ impl Staging {
             ));
         }
         fs::create_dir_all(directory)?;
-        use std::os::unix::fs::PermissionsExt;
-        tempfile::Builder::new()
-            .prefix(".canopy-download-")
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(directory)
-            .map(Self)
+        let mut staging = tempfile::Builder::new();
+        staging.prefix(".canopy-download-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            staging.permissions(fs::Permissions::from_mode(0o700));
+        }
+        staging.tempdir_in(directory).map(Self)
     }
 
     /// The path the transfer writes to. It is valid UTF-8, as WebKit expects.

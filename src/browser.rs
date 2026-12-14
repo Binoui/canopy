@@ -22,6 +22,7 @@ pub use bookmarks::{
     Placement, RemovedBookmarks, Restored, UpdateBookmarkResult,
 };
 pub use history::{Arrival, ArrivalKind, LogOrder, Showings};
+#[cfg(any(feature = "desktop", test))]
 pub(crate) use moves::OwnTreeMove;
 pub use moves::{MoveOutcome, MoveSet, MoveTo, TabPlacement};
 pub use page_scale::PageScale;
@@ -807,6 +808,7 @@ impl Browser {
         Ok(forest)
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn open_tab_rests(&self) -> Result<std::collections::HashMap<TreeId, VisitId>> {
         let mut query = self
             .connection
@@ -1581,6 +1583,7 @@ impl Browser {
         Ok(None)
     }
 
+    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn update_unopened_url(
         &mut self,
         navigation: &mut Navigation,
@@ -7104,9 +7107,16 @@ mod tests {
             assert_eq!(b.snapshot().unwrap(), before);
             assert_eq!(b.tree_states().unwrap(), states);
         }
-        let choices = forest_on(&b.connection)
-            .unwrap()
-            .move_choices(MoveSet::Branch(head));
+        let forest = forest_on(&b.connection).unwrap();
+        let choices = forest.move_choices(MoveSet::Branch(head));
+        assert_eq!(
+            choices.trees[0].title,
+            forest.tree(TreeId(t)).unwrap().title
+        );
+        assert!(matches!(
+            forest.move_choices(MoveSet::Branch(t)).own_tree,
+            Some(OwnTreeMove::Reorder(tree)) if tree == TreeId(t)
+        ));
         assert_eq!(
             choices.trees.iter().map(|t| t.tree).collect::<Vec<_>>(),
             [TreeId(t)]

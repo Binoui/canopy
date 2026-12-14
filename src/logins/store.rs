@@ -11,7 +11,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use url::Url;
 use zeroize::Zeroizing;
 
-#[cfg(feature = "desktop-profile")]
+#[cfg(all(target_os = "linux", feature = "desktop-profile"))]
 use crate::secrets::{KeyringSecret, Purpose};
 use crate::{
     address::WebOrigin,
@@ -53,7 +53,7 @@ pub struct Logins {
 }
 
 impl Logins {
-    #[cfg(feature = "desktop-profile")]
+    #[cfg(all(target_os = "linux", feature = "desktop-profile"))]
     pub fn open(data_dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(data_dir).map_err(|_| LoginsError::Storage)?;
         let secrets = Box::new(KeyringSecret::new(data_dir, Purpose::Logins));

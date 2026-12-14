@@ -20,7 +20,7 @@ use crate::logins::{exchange::LoginsKey, Logins, LoginsError};
 use crate::secret::Secret;
 #[cfg(any(test, debug_assertions, feature = "gui-smoke"))]
 pub use crate::secrets::FileSecret;
-#[cfg(feature = "desktop-profile")]
+#[cfg(all(target_os = "linux", feature = "desktop-profile"))]
 pub use crate::secrets::KeyringSecret;
 pub use crate::secrets::{SecretError, SecretStore};
 pub use zeroize::Zeroizing;

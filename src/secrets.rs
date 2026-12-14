@@ -63,7 +63,7 @@ pub enum Purpose {
 }
 
 impl Purpose {
-    #[cfg(feature = "desktop-profile")]
+    #[cfg(all(target_os = "linux", feature = "desktop-profile"))]
     fn attr_key(self) -> &'static str {
         match self {
             Self::Sync => "canopy-sync",
@@ -71,7 +71,7 @@ impl Purpose {
         }
     }
 
-    #[cfg(feature = "desktop-profile")]
+    #[cfg(all(target_os = "linux", feature = "desktop-profile"))]
     fn keyring_label(self) -> &'static str {
         match self {
             Self::Sync => "Canopy Sync",
@@ -191,13 +191,13 @@ impl SecretStore for FileSecret {
 }
 
 /// Linux Secret Service store keyed by the data directory's canonical hash.
-#[cfg(feature = "desktop-profile")]
+#[cfg(all(target_os = "linux", feature = "desktop-profile"))]
 pub struct KeyringSecret {
     namespace: String,
     purpose: Purpose,
 }
 
-#[cfg(feature = "desktop-profile")]
+#[cfg(all(target_os = "linux", feature = "desktop-profile"))]
 impl KeyringSecret {
     pub fn new(data_dir: &Path, purpose: Purpose) -> Self {
         Self {
@@ -218,7 +218,7 @@ impl KeyringSecret {
     }
 }
 
-#[cfg(feature = "desktop-profile")]
+#[cfg(all(target_os = "linux", feature = "desktop-profile"))]
 impl SecretStore for KeyringSecret {
     fn load(&self) -> Result<Option<Zeroizing<Vec<u8>>>, SecretError> {
         crate::key_store::read(&self.attributes())
@@ -322,7 +322,7 @@ mod tests {
         logins_store.clear().unwrap();
     }
 
-    #[cfg(feature = "desktop-profile")]
+    #[cfg(all(target_os = "linux", feature = "desktop-profile"))]
     #[test]
     fn keyring_secret_preserves_purpose_attributes_and_labels() {
         let dir = tempfile::tempdir().unwrap();

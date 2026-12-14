@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// The longest page text an answer carries, in characters.
-pub(crate) const TEXT_LIMIT: usize = 200_000;
+pub const TEXT_LIMIT: usize = 200_000;
 
 /// What changes are refused with until the owner allows them.
 pub(crate) const WRITES_OFF: &str = "Changing trees from the command line is off. \
@@ -87,6 +87,7 @@ pub enum Change {
     Save { tree: TreeId },
 }
 
+#[cfg(any(target_os = "linux", test))]
 impl Change {
     /// The `query` of each variant above. `decode` reads a message that carries one of them
     /// as a change, so a mistake in it is named in that command's terms.
@@ -273,7 +274,7 @@ impl<'a> Args<'a> {
 
 /// What `answer` needs from the window. `Ui` implements it, and the tests implement it over
 /// a store in a temp folder.
-pub(crate) trait Host {
+pub trait Host {
     /// The store and the window's state at this moment.
     fn look<T>(&self, read: impl FnOnce(&Browser, &Seen) -> Result<T>) -> Result<T>;
     /// The visible text of the page on screen, cut at `TEXT_LIMIT`.
@@ -295,7 +296,7 @@ pub(crate) trait Host {
 }
 
 /// Answers `ask`, now or once a page has given its text. `done` runs exactly once.
-pub(crate) fn answer(ask: Ask, host: &impl Host, done: impl FnOnce(Result<Value>) + 'static) {
+pub fn answer(ask: Ask, host: &impl Host, done: impl FnOnce(Result<Value>) + 'static) {
     match ask {
         Ask::Look(look) => answer_look(look, host, done),
         Ask::Change(change) => done(answer_change(change, host)),
@@ -653,6 +654,7 @@ fn render_tree(answer: &Value) -> String {
     out
 }
 
+#[cfg(any(target_os = "linux", test))]
 /// The socket's side of the wire. A message with a `query` is a command, refused when this
 /// Canopy does not know it. Anything else is a launch request (`None`).
 pub(crate) fn decode(value: Value) -> Option<Result<Ask>> {

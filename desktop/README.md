@@ -1,0 +1,189 @@
+# Canopy desktop
+
+Canopy uses GPUI for its windows and CEF (Chromium Embedded Framework) for web pages. The desktop currently runs on x86-64 Linux with X11 or Wayland.
+
+## Browse with the Canopy tree
+
+Install the [Linux prerequisites](../README.md#quick-start) and run this from the checkout. The first launch downloads the pinned 340 MB CEF 158.0.7 SDK, verifies its SHA-256 digest and builds the helper under `desktop/target/cef`. Run `desktop/cef/build` ahead of time to prepare the runtime without opening a profile. Cargo builds and unit tests need no CEF download.
+
+```sh
+cargo run --locked
+```
+
+Type an address and press Enter. Follow a link, press **Alt+Left**, then follow another link. Choose **Show whole tree** in the sidebar to see both branches. Click either page to reopen it. Start a second tree and the open trees appear above the current tree. Each tab returns to the page you left. Close the window and run the command again to resume.
+
+Launching again brings the existing window forward. Each supplied URL opens in a new tree. Canopy shows the last one unless Sync, Settings or the password manager is open. The `session` CLI still requires GTK.
+
+Type a known site name such as `reddit` and press **Enter** to open its home page. To return to a specific page, choose it from the results. If the name matches several domains, Canopy highlights a web search. In a new tree an exact bookmark name takes priority.
+
+| Control | Action |
+| --- | --- |
+| **Ctrl+K** or the toolbar search field | Search from this page. Pick an existing result to reopen it or type an address to grow a child. |
+| **Ctrl+L** | Select the current address for editing. |
+| **Ctrl+T** or **New tree** | Start a separate tree. An optional URL on the command line does the same. |
+| **New branch** | Start a new path in this tree by typing an address, clicking a bookmark or choosing a suggested page. |
+| **Up**, **Down**, **Enter**, **Esc** | Select and open a search result or dismiss the palette. **Alt+Enter** opens a page in a new tree. **Shift+Enter** searches Google. |
+| **Ctrl+1** to **Ctrl+9**, **F6** | Switch trees by number, or focus tree tabs and use the arrow keys and Enter. |
+| **Ctrl+Shift+E** | Focus the active tree’s pages. Use Up, Down and Enter to open one. |
+| **Ctrl+D**, **Ctrl+Shift+K** | Toggle a bookmark or pin the page in its tree. |
+| **Ctrl+W**, **Ctrl+Shift+W** | Dismiss the overlay or close a branch. Add Shift to put the tree in History while reading. |
+| **Ctrl+Shift+L** or the key button | Fill the saved login for this site. If several accounts match, choose one. |
+| **Ctrl+F**, **Enter**, **Shift+Enter** | Find text and move between matches. Use **F3** or **Ctrl+G** to continue searching. **Esc** closes Find. |
+| **Ctrl++**, **Ctrl+−**, **Ctrl+0**, **Ctrl+wheel** | Zoom in, zoom out or reset. Canopy remembers the size for each scheme, host and port. |
+| **Ctrl+M**, **Ctrl+Shift+M** | Mute or unmute the current page or its entire tree. |
+| **Ctrl+J** | Show this visit’s downloads. Choose a filename to open it or its details to open the folder. |
+| **Ctrl+,** or the sliders button | Open Settings and privacy. |
+| **Ctrl+Shift+S** or **Sync** | Sign in, check sync status, sync now or manage devices. |
+| **Ctrl+H**, **Ctrl+Shift+T** | Find closed trees or undo the most recent close. |
+| **Alt+Right**, **Alt+Left** in History | Expand or collapse the selected tree. Use Up and Down to select a page, then Enter to reopen it. |
+| **Shift+Delete** in History | Delete the selected page, branch or tree. Release Shift between deletions. |
+| **Alt+Left**, **Alt+Right**, **Ctrl+R**, **Ctrl+Q** | Go Back, go Forward, reload or quit. |
+
+In **History**, search by page title or URL, or click the arrow beside a closed tree to see its pages. **Delete page** removes just that visit. **Delete branch** also removes every page opened from it. **Delete tree** removes the entire tree. **Undo** restores the last deletion until you leave History or delete something else. Bookmarks and downloaded files stay in place.
+
+The start page has Continue cards, tree notes, bookmarks and suggestions. Search can open existing saved text offline. **Open source** returns to the original visit. **Esc** dismisses the active screen or stops a pending load. While reading, **Esc** goes to the website.
+
+**Sync** uses the same encrypted account as Android. On a new profile, enter your server URL, email and password. On a copied profile, check the account shown and enter its password. The choice applies to every open tree, including any you opened in GPUI before signing in. Choose to move them here or leave them on the previous device. The original browser stays signed in. It shows transferred trees under Elsewhere after sync. Canopy skips trees that another device has closed or moved. Use **Continue here** on a remote tree to move it individually.
+
+### Arrange two pages
+
+Turn on **Page windows** in **Settings**. This experimental setting starts off and stays on this device.
+
+- Drag a page from the current tree in the sidebar onto the left or right side of the reading area. The green outline shows where the page will open. You can drag a waiting page, too. Press **Esc** or release over the sidebar to cancel.
+- Drag the divider to give either page more room. Press **Esc** during the drag to undo it, or double-click the divider to make the pages equally wide.
+- Drag the six dots beside an address to move the page. Drop on the opposite side to swap two pages, or on **Pop out** above them to open a separate window. You can also click the dots to choose a destination.
+- Drag the six dots in a pop-out back to **Dock left** or **Dock right** in the main window. The split keeps its previous width. Choose **Dock** to return the page to the right side.
+- Click the four corners next to **Pop out** or **Dock** to fill the main window with that page. Click **×** to dismiss the pane and keep the other page in view. Both pages stay in the tree.
+- Choose **Split** or press **Ctrl+Alt+S**. Select a second page in the same tree or enter its address with **Ctrl+L**. Choose **Single** to keep the focused page in view. Both pages stay in the tree.
+- Right-click a link or another page in the sidebar and choose **Open beside** or **Open in pop-out**. You can also drag a text link to the left or right edge of the page.
+- Click a page to focus it. The shaded half of the two-page button marks the focused side. Click the button to switch sides, or use **Ctrl+Alt+Left** and **Ctrl+Alt+Right**. Scrolling over a page leaves keyboard focus where it was.
+- Press **Ctrl+E** to open the current tree’s map. Drag the background to pan, use the wheel to zoom, or choose **Fit**. Click a card to open it. Drag a card to **Left**, **Right** or **Pop out** to place it. Moving a visible page to the opposite side swaps the pages.
+- **Ctrl+Alt+P** detaches the focused page. Press it again, click **Dock** or close the separate window to bring the page back.
+
+When you quit, Canopy saves each open tree’s two pages and divider position on this device. On restart, it reopens the active tree with the same page focused. Other trees load their pages when you switch to them. Pop-outs reopen beside the main page. Choose **Single** to clear one tree’s split, or turn off **Page windows** to clear all splits.
+
+Both pages can load and follow redirects at the same time, including in a separate window. Switching sides leaves both loads running. Back, Forward and Escape act on the focused page. Only that page can prompt for permissions or sign-in details.
+
+### Everyday browsing
+
+Use **Shift+right-click** to open the page menu when a website hides it. **Shift+F10** opens the menu for the focused page or tab. Right-click a link to open a branch, start a tree, queue it for later, copy its address or download it. Right-click a page in the sidebar for mute controls and its downloads. New-tab links become waiting children. A sign-in popup that you open can talk to its opener. **Ctrl+V** pastes text into it and **Ctrl+W** closes it. Canopy allows one popup at a time.
+
+Downloads go to the desktop’s Downloads directory. Chromium writes into a private temporary directory. Canopy copies completed files to Downloads and adds a number if a name is taken. Large files need space for both copies.
+
+A page playing sound stays live when you open another tree or branch. Click the violet **Playing** button to return to the most recently viewed background player. If several pages are playing, the button shows how many. A speaker marks each audible page and tree. Closing a tree stops its players. Silent background players can resume between tracks. Under memory pressure, Canopy can release silent pages and dismiss their notifications. Active calls and location watches stay live.
+
+Canopy plays sound through `pacat` on a PulseAudio or PipeWire Pulse server. If the command is missing, it uses `pw-cat` with native PipeWire. The comparison previews remain muted.
+
+### Settings and privacy
+
+Open **Settings and privacy** with **Ctrl+,**. Use **Tab** to move between rows and the arrow keys to change a choice. **Esc** returns to the previous screen.
+
+* **Site permissions** lists saved choices. Revoke a choice to stop access and ask again. Clear **Remember** on a prompt to limit access to the current page. Use **Ctrl+V** to paste from the desktop clipboard.
+* **Theme** changes the window and tells websites which color scheme you prefer. Choose **System** to follow the desktop.
+* **Search engine** applies to the palette and queries sent from the command line. Choose a preset or save an HTTPS URL with `%s` for the query, such as `https://example.com/search?q=%s`.
+* **Block ads and trackers** applies to new requests. Changing **Block on this site** reloads the page. The exception matches its scheme, host and port.
+* **Offer to fill and save passwords** controls sign-in detection. Turn it off to stop offers while keeping access to **Manage passwords**. Choose **Canopy vault** or an installed password helper. Use the arrow keys to highlight a provider and **Enter** to select it.
+
+The blocker uses EasyList, EasyPrivacy and Liste FR. Set `CANOPY_BLOCKLISTS` to space-separated list URLs to replace them, or to an empty string to disable lists. Canopy loads cached rules before opening a page. On first use, requests can go through while lists download. Requests also go through if the filter times out, disconnects or reaches its queue limit. A late reply is discarded and filtering resumes. If the connection breaks, Settings asks you to restart Canopy.
+
+CEF filters network requests associated with a page. It does not hide page elements or cover requests that run without a browser, such as some service worker traffic.
+
+### Camera, microphone, location and notifications
+
+Only the visible top-level page can request new permissions. Use HTTPS or localhost. Canopy checks the page and its origin before contacting the desktop. The CEF sandbox has no direct access to desktop buses, audio servers or capture devices.
+
+* **Camera and microphone**. Sites can select inputs using device IDs specific to the site and browser session. Labels appear after you allow that kind of input. The toolbar stops active capture across trees. One camera and one microphone can run at once, even on different pages.
+* **Capture formats**. FFmpeg reads V4L2 cameras. Sites can request up to 1280×720 at 30 fps, or 640×360 when the socket buffer is smaller. Microphones support 8–48 kHz mono or stereo through `parec` or `pw-cat`. Canopy uses `udevadm`, `pactl` and `pw-dump` to discover inputs. Echo cancellation, noise suppression and automatic gain control are unavailable.
+* **Location**. The desktop Location portal supplies positions and may ask you to confirm access. **Stop location** ends all active watches, including those in other trees. Without a location provider, sites receive a location error.
+* **Notifications**. Desktop notifications show the sending site. On desktops with notification actions, clicking a notification returns to its tree and runs its click handler. A service worker can use `showNotification` while a top-level page from the same origin is live. Canopy forwards the click to the worker as a synthetic event without native user activation. Push subscriptions and delivery after all site pages close are unavailable.
+
+Switching trees keeps an approved call, location watch or notification active. The toolbar identifies background capture. Reloading or closing the owning page ends its services and clears its temporary grants. Revoking a saved choice in Settings affects all live pages at that origin.
+
+### Website sign-ins
+
+Quit GTK before opening the same profile in GPUI. **Manage passwords** opens the existing vault with its original keyring identity. Unlock the system keyring if prompted. Canopy imports two kinds of WebKit data from the selected directory, including when you use `--data-dir`.
+
+* **Cookies** come from `profile/cookies`. Chromium imports unexpired persistent cookies offline and keeps existing cookies with the same domain, path and name.
+* **Local storage** comes from WebKit’s `profile/localstorage` databases. An offline Chromium helper restores missing keys for each HTTP or HTTPS origin before opening pages. Existing values win.
+
+Canopy records each completed import beside `web`. Cookies and local storage have separate completion markers. If an import fails, Canopy retries it on the next launch. Signing out or clearing `web` won’t repeat completed imports. Some sites may still require sign-in because of expired sessions, device checks, rejected cookies or data in IndexedDB or memory.
+
+Canopy keeps cookies, including session cookies, and site storage across restarts. A forced quit can lose recent changes. Websites can still expire a session or require another sign-in. Cookies stay on this device. Sign out on the website to end its session. Signing out of Canopy Sync leaves the websites signed in.
+
+When the site stops asking for a password, choose **Save**, **Not now** or **Never for this site**. If the password changed, choose **Update**. The encrypted vault uses the system keyring and syncs with your Canopy account.
+
+On a sign-in page, click the key button or press **Ctrl+Shift+L**. For a two-step login, use it on each page. Canopy waits for you to submit the form. It matches the exact scheme, host and port of the main page. It skips embedded frames and insecure sites, except local addresses such as localhost and loopback.
+
+Canopy lists executable `canopy-login-NAME` helpers next to the browser or on `PATH`. Only choose helpers you trust. The selected helper receives the page address for lookups and the credentials you agree to save. If it is locked, use **Ctrl+Shift+L** to unlock it, then use the shortcut again to fill. The unlock state lasts until you quit or switch providers. If the selected helper is missing, offers stay off. See the [Bitwarden setup](../docs/guide.md#bitwarden-reference-helper).
+
+**Manage passwords** always edits the Canopy vault. Search by site or username, add or edit logins, and manage sites where Canopy should never save a password. You have ten seconds to undo a deletion. Revealed passwords hide after 30 seconds. Canopy also clears a copied password after 30 seconds if it still owns the clipboard entry.
+
+**Import CSV** previews the changes and lets you skip or replace conflicting logins. **Export CSV** asks for confirmation before writing the file. The file is readable only by its owner, but **the passwords are in plain text**. Delete it after use.
+
+### Profile
+
+On Linux the data home is `$XDG_DATA_HOME`, normally `~/.local/share`. Canopy opens profiles in place. The directory determines which vault and Sync installation own the forest.
+
+| What exists on first launch | What opens by default |
+| --- | --- |
+| A profile in `canopy/`, including when both profiles exist | The standard Canopy profile |
+| Only the earlier GPUI profile in `canopy-gpui/` | That existing profile, including its Chromium data |
+| Neither | A new `canopy/forest.sqlite3` |
+
+If only the earlier GPUI profile exists on the first default launch, Canopy creates an empty `gpui-default-profile` marker in that directory after opening its database. This keeps it selected if you launch GTK later. If the marker remains but the database disappears, startup reports the missing forest. To switch the default back to an existing standard profile, quit Canopy and remove just that marker.
+
+The two profiles stay separate. To open the earlier GPUI profile when both exist, run `cargo run --locked -- --data-dir "${XDG_DATA_HOME:-$HOME/.local/share}/canopy-gpui"`. An explicit directory always wins for that launch and leaves the marker alone. Within the selected directory Canopy opens `forest.sqlite3` first, then an existing `gpui.sqlite3`, otherwise it creates `forest.sqlite3`. It never merges histories or imports credentials from another directory.
+
+Only one browser process can use a profile at a time. A detached page shares that process and profile. Chromium keeps its data in a private `web` directory under the same profile. The helper can reach the host network. It has no mount for Canopy’s login vault or tree database. The separate comparison modes still use disposable profiles.
+
+Treat the contents of `web` as sensitive. The Chromium sandbox has no access to the system keyring. Anyone who can read the profile may be able to reuse its cookies. To clear all local website sessions and site storage, quit Canopy fully and move `web` outside the profile. Keep the moved directory private. Canopy will create an empty one next time.
+
+When you switch trees or open another branch from Canopy, the page stays live. You can return to an unfinished form without reloading the page. A site can keep running scripts while its page is hidden.
+
+Under memory pressure, Canopy releases hidden pages. Closing a tree or branch also releases its pages. After a release or restart, Canopy loads the saved address and tries to restore your scroll position. Canopy does not save drafts to restore them later.
+
+After you follow a link, Back and Forward can return to the original Chromium entry. Use the toolbar, **Alt+Left**, **Alt+Right** or the mouse side buttons. If Chromium kept the document, you get its draft and scroll position back. If it did not, the page may load again. A new link after Back replaces the forward entries in Chromium. You can still open the other branch from the sidebar.
+
+A click that adds a new address through JavaScript can create a child visit. Section links stay on the same visit. Back prefers an earlier visit in the open tree, then the parent, then an earlier section. Text input is basic.
+
+Canopy asks before returning to a live form result. **Escape** cancels. If the result has left the cache, Canopy opens the saved address by GET. The website may show a different page.
+
+## Verify on Linux
+
+Run `desktop/check-continuity` to seed a private GTK forest and open it twice through the default Cargo command. It compares visit IDs, parents, URLs, the current page and the window title. Install the GTK build dependencies listed in the [development guide](../docs/development.md) for this check.
+
+Run `desktop/check-native-history` to check link navigation, JavaScript history, drafts, visit IDs, redirects, form returns, cancellation and reload in a private window.
+
+Run `desktop/check-page-drag` for sidebar drops, cancellation, and the grip menu. Run `desktop/check-pane-resize` for live page widths, click coordinates and sidebar drops after a resize. Run `desktop/check-panes` for two live drafts, map placement, docking and tree switching. Run `desktop/check-independent-panes` for concurrent redirects, cancellation, history and automatic navigation. Run `desktop/check-pane-links` for Settings and link placement.
+
+Run `desktop/check-pane-restore` to restart Canopy with two different splits and verify the page order, focus, widths and request count for each tree.
+
+Run `desktop/check-page-window` to expand and dismiss panes, drag a pop-out back to either side and check that both pages stay live.
+
+Run `desktop/check-retention` to check drafts, scripts, scroll position, and request counts across switches, cancellation, reload, restart, and memory pressure.
+
+Run `desktop/check-background-audio` to test switching trees, returning to a live player, cancelling navigation, downloading an attachment, mixing two players, recovering from a failed audio output, resuming a playlist after a silent gap, muting one tree and closing both. The check measures non-silent samples for each player.
+
+Run `desktop/check-capture` to test device grants and shutdown with FFmpeg test sources. Run `desktop/check-capture-devices` for input selection and format negotiation. Run `desktop/check-desktop` to test notifications and location on a private D-Bus session. It requires Python's D-Bus and GLib bindings. Run `desktop/check-worker` for service worker delivery and stale replies. These tests use private profiles and require no physical devices or location provider.
+
+Run `desktop/check-everyday` for the private browser test. It checks visible Find highlights, site zoom, context menus, downloaded bytes and visit history, sign-in popups, mute and permission choices. It captures the PCM sent to a test player without using your speakers.
+
+Run `desktop/check-tree` to test the window against local pages. It uses the repository's desktop verification helper, Xvfb, xdotool, ImageMagick and sqlite3. It checks Back, restart, reopened branches, reload, failed requests, tree tabs, search by keyboard and mouse, bookmarks, notes, History and undo. It also checks saved text, bookmark placement and whether Escape reaches the page. It compares the saved visit IDs, parents, titles and URLs before and after reopening the branches. The temporary profile is removed on exit.
+
+Run `desktop/check-gtk-cookies` to test migration with a synthetic login, cookies and local storage in a private XDG data directory against a loopback website.
+
+Run `desktop/check-gtk-keyring` to import a fixture through the GTK command line, then fill it in GPUI with a private GNOME keyring. It requires `gnome-keyring-daemon`, `gdbus` and `dbus-daemon`.
+
+Run `desktop/check-logins` with the same tools and Python 3 to check sign-in persistence, explicit fill, saving, updating and account selection. It uses a loopback website, synthetic accounts and a private file-backed test vault.
+
+Run `desktop/check-settings` with the same tools and Python's Tk bindings. It checks theme changes inside Chromium, search preferences, server-side request counts, site exceptions, password editing and persistence across restarts.
+
+Run `desktop/check-passwords` to check CSV confirmation, file permissions and password expiry. It uses a private D-Bus session with Python’s dbus, GLib and Tk bindings. Run `desktop/check-helper` to test the Bitwarden helper with a stand-in for `bw` and a private test vault. Run `desktop/check-filter` to check timeout recovery and a burst of blocked requests in the sandboxed CEF helper.
+
+## CEF protocol
+
+Both desktops use the shared Rust palette, tab summaries, session page order and Continue cards. Canopy chooses the destination for Back, Forward, reload and restore. The window sends `select <request> <document>` for a live page. For a fresh load, including an explicit reload, it sends `open <request> <scroll-y> <url>`. The helper waits for `show <document>` before it changes the visible page. Canceling a pending switch leaves the original document active. A fragment jump in the current document uses `load <request> <url>`.
+
+A separate private socket carries stereo PCM tagged with the document ID. The host opens an output stream for each player. Closing the final tree unloads its document. On stdout, a width of `0xffffffff` introduces a byte length and a JSON event for navigation, titles or login events. For autofill, CEF runs the shared field helper in an isolated JavaScript context. The private command pipe carries the chosen login as JSON. CEF sends subresource URLs and their top-level origins to the Rust filter over a separate private socket. Keep both pipes and the socket out of logs. Request IDs distinguish issued loads from page navigation. Document IDs tie later updates to the right page. Navigation events stay in order even when GPUI skips images.
+
+The helper replies on stdout with four little-endian 32-bit words (width, height, source and readback microseconds), a little-endian 64-bit Unix timestamp in microseconds, then packed BGRA pixels. Source 0 means WPE shared memory, 1 means WPE DMA-BUF, 2 means CEF OnPaint and 3 means Servo GL readback. Live Servo (4) and live CEF (5) include the site origin between the timestamp and pixels as a little-endian 16-bit byte count followed by the origin string. Popup frames (6) and main browser frames (7) carry the document ID in the fourth word. The previews write zero for unavailable readback timing.

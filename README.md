@@ -12,8 +12,8 @@
 
 <p align="center">
   <img alt="Linux" src="https://img.shields.io/badge/Linux-X11_and_Wayland-2f9e5f?style=flat-square&labelColor=151917">
-  <img alt="Written in Rust" src="https://img.shields.io/badge/Rust-stable-2f9e5f?style=flat-square&logo=rust&logoColor=white&labelColor=151917">
-  <img alt="Engine: WebKitGTK 4.1" src="https://img.shields.io/badge/engine-WebKitGTK_4.1-2f9e5f?style=flat-square&labelColor=151917">
+  <img alt="Written in Rust" src="https://img.shields.io/badge/Rust-1.100.1-2f9e5f?style=flat-square&logo=rust&logoColor=white&labelColor=151917">
+  <img alt="Engine: CEF" src="https://img.shields.io/badge/engine-CEF-2f9e5f?style=flat-square&labelColor=151917">
   <img alt="Status: prototype" src="https://img.shields.io/badge/status-prototype-e6ba66?style=flat-square&labelColor=151917">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2f9e5f?style=flat-square&labelColor=151917">
 </p>
@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <sub>One tree growing: a link followed, three left waiting for later, another followed, then the whole tree opened in the column.</sub>
+  <sub>GTK release screenshot of one tree growing, a link followed, three left waiting for later, another followed, then the whole tree opened in the column.</sub>
 </p>
 
 <p align="center">
@@ -47,31 +47,29 @@
 
 ## Quick start
 
-1. **Install the build tools and libraries:** stable Rust, GTK 3, WebKitGTK 4.1, SQLite, and the two programs WebKit's sandbox needs.
+The default desktop uses **GPUI and CEF** on x86-64 Linux. Install Rustup and the following build tools. The checkout selects Rust 1.100.1.
 
-   ```sh
-   # Debian or Ubuntu
-   sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libsqlite3-dev bubblewrap xdg-dbus-proxy
+```sh
+# Debian or Ubuntu
+sudo apt install build-essential pkg-config libsqlite3-dev libfontconfig1-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libegl-dev libdrm-dev cmake ninja-build clang curl bzip2 bubblewrap
 
-   # Arch Linux
-   sudo pacman -S --needed base-devel pkgconf gtk3 webkit2gtk-4.1 libsoup3 sqlite bubblewrap xdg-dbus-proxy
-   ```
+# Arch Linux
+sudo pacman -S --needed base-devel pkgconf sqlite fontconfig wayland libxcb libxkbcommon libxkbcommon-x11 libglvnd libdrm cmake ninja clang curl bzip2 bubblewrap
+```
 
-2. **Run it** from the project folder:
+Quit any running GTK window first. From the project folder run
 
-   ```sh
-   cargo run --locked
-   ```
+```sh
+cargo run --locked
+```
 
-3. **Grow a fork.** Press **Ctrl+K**, type an address and press **Enter**. Follow a link. Click the Previous tab in the strip, then follow a different link. Both pages now hang under the first one, and neither is lost.
+The first launch downloads and verifies the 340 MB CEF SDK and builds a sandboxed helper. Bubblewrap needs unprivileged user namespaces. Keep the checkout in place while using this build.
 
-Good to know:
+**Grow a fork.** Press **Ctrl+K**, enter an address and follow a link. Press **Alt+Left** and follow a different link. Choose **Show whole tree** in the sidebar to see both branches.
 
-- Close Canopy and start it again: the trees and the page you were on are kept.
-- Your data lives in `~/.local/share/canopy`. To try Canopy without touching it, run `cargo run --locked -- --data-dir .data`.
-- Open **Settings → Import & export…** (or run `canopy --import-chrome`, `--import-chromium`, `--import-brave`, `--import-firefox`, `--import-bookmarks`, or `--export-bookmarks`) to bring history, bookmarks, cookies, and passwords from another browser or Netscape HTML ([how it works](docs/guide.md#import-and-export)).
-- `canopy session` prints the open trees and the page on screen, so coding agents can see what you are reading. `canopy session search`, `read` and `tree` let them search past pages and read any page's text ([details](docs/guide.md#let-agents-see-what-is-open)). With **Settings → Let agents change trees** on, `canopy session open`, `name`, `close` and `save` let them leave their sources as a named tree and put it away, without changing the page you are on.
-- If the window does not start, or video plays green on an NVIDIA card, see [Sandbox and video](docs/guide.md#sandbox-and-video).
+Canopy reopens the existing forest and vault in place. On first launch, Canopy prefers `canopy/` when both profiles exist. If only `canopy-gpui/` exists, Canopy remembers that choice even if GTK creates another forest later. See [profile selection](desktop/README.md#profile) for the override. To try an isolated profile, run `cargo run --locked -- --data-dir .data`.
+
+See the [desktop guide](desktop/README.md) for GPUI controls and features. The screenshots, keyboard reference, [user guide](docs/guide.md) and packaged releases below describe GTK. Its import commands and `canopy session` still require [the GTK build](docs/development.md#gtk-fallback).
 
 ## What it is
 
@@ -269,6 +267,8 @@ These are the defaults. Change most of them in **Settings → Keyboard shortcuts
 
 ## Install it
 
+The Linux packages below ship GTK until they include the CEF helper, runtime and sandbox launcher. Use [Quick start](#quick-start) for the GPUI desktop.
+
 ### Arch Linux
 
 Both `canopy-browser` (build from source) and `canopy-browser-bin` (prebuilt binary) are available on the AUR once published:
@@ -284,10 +284,11 @@ Download prebuilt Linux `x86_64` archives and Android APKs from [GitHub Releases
 
 ### Build from source
 
-To build an optimized binary into `~/.local/bin` and add Canopy to rofi, wofi or your desktop menu:
+With the [GTK dependencies](docs/development.md#gtk-fallback) installed, build an optimized binary into `~/.local/bin` and add Canopy to rofi, wofi or your desktop menu:
 
 ```sh
-cargo install --path . --locked --root ~/.local
+cargo build --release --locked -p canopy --features desktop --bin canopy-gtk
+install -Dm755 target/release/canopy-gtk ~/.local/bin/canopy
 install -Dm644 packaging/canopy.desktop ~/.local/share/applications/canopy.desktop
 install -Dm644 assets/logo/canopy.svg ~/.local/share/icons/hicolor/scalable/apps/canopy.svg
 for size in 16 22 24 32; do
@@ -295,7 +296,7 @@ for size in 16 22 24 32; do
 done
 ```
 
-Run the first command again after pulling changes. The binary embeds its font, so it does not need the project folder. The simpler `canopy-small.svg` replaces the icon at 32 pixels and below, where the full drawing blurs.
+Repeat the build and binary install after pulling changes. The binary embeds its font, so it does not need the project folder. The simpler `canopy-small.svg` replaces the icon at 32 pixels and below, where the full drawing blurs.
 
 To install an optional external password manager helper, place an executable `canopy-login-NAME` binary on `PATH` or next to Canopy. This repository includes `helpers/canopy-login-bitwarden` as a reference helper example:
 
@@ -317,13 +318,13 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
-The GUI suites drive the real window with pointer and keyboard input under Xvfb, and check the chrome through its own DOM. [Working on Canopy](docs/development.md) explains how to run them all, where things live in the source, and how to retake the pictures on this page with one command.
+Run `desktop/check-tree` for a private GPUI window under Xvfb and `desktop/check-continuity` for a GTK upgrade and restart. [Working on Canopy](docs/development.md) explains how to run them all, where things live in the source, and how to retake the pictures on this page with one command.
 
-`rust-toolchain.toml` selects stable Rust for this project only. It does not change your default version elsewhere.
+`rust-toolchain.toml` selects Rust 1.100.1 for this project only. It does not change your default version elsewhere.
 
 ## How it is built
 
-Canopy is one Rust program. WebKitGTK shows the pages, one live web view per branch you keep open. The chrome (tabs, strip, column, palette, forest) is HTML drawn by a transparent web view over the page. SQLite holds the forest, and one module is its only writer.
+The Rust core stores the forest and cursor in SQLite and serves GPUI, GTK and Android. The GPUI window owns the tree and sends page commands to a sandboxed CEF helper. The helper sends frames and navigation events back to the window. See [the protocol](desktop/README.md#cef-protocol) and [platform boundaries](docs/development.md#desktop-platforms).
 
 The design notes explain the choices and what was rejected:
 

@@ -270,7 +270,7 @@ pub(crate) fn fixture_snapshot() -> SourceSnapshot {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 pub(crate) fn fixture() -> Mail {
     Mail::merge(&[fixture_snapshot()])
 }

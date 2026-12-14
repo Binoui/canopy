@@ -6,7 +6,9 @@ pub mod capture;
 pub mod days;
 pub mod download;
 pub mod forest;
+#[cfg(target_os = "linux")]
 pub mod instance;
+#[cfg(any(feature = "desktop", test))]
 pub mod mail;
 pub mod map;
 pub mod naming;
@@ -24,7 +26,6 @@ pub mod chrome;
 pub mod login_helper;
 #[cfg(feature = "desktop")]
 pub mod pages;
-#[cfg(feature = "desktop-profile")]
 pub mod permissions;
 #[cfg(feature = "desktop")]
 mod pixels;
@@ -35,11 +36,11 @@ pub mod ui;
 #[cfg(feature = "desktop")]
 mod window_layout;
 
-#[cfg(feature = "desktop-profile")]
+#[cfg(all(target_os = "linux", feature = "desktop-profile"))]
 pub mod cookies;
-#[cfg(feature = "desktop-profile")]
+#[cfg(all(target_os = "linux", feature = "desktop-profile"))]
 pub mod import;
-#[cfg(feature = "desktop-profile")]
+#[cfg(all(target_os = "linux", feature = "desktop-profile"))]
 mod key_store;
 #[cfg(feature = "vault")]
 pub mod logins;

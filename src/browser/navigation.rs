@@ -16,6 +16,7 @@ impl LoadTicket {
         self.view == navigation.view
     }
 
+    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn is_latest(self, navigation: &Navigation) -> bool {
         self.belongs_to(navigation) && self.sequence == navigation.sequence
     }
@@ -112,10 +113,12 @@ impl Default for Navigation {
 }
 
 impl Navigation {
+    #[cfg(feature = "desktop")]
     pub(crate) fn sequence(&self) -> u64 {
         self.sequence
     }
 
+    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn view_id(&self) -> ViewId {
         self.view
     }
@@ -158,6 +161,7 @@ impl Navigation {
         }
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn pending_restore(&self) -> Option<VisitId> {
         match &self.pending {
             Pending::Requested {
@@ -193,6 +197,7 @@ impl Navigation {
         }
     }
 
+    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn request_queued(&mut self, visit: VisitId, url: Url) -> LoadTicket {
         self.request(
             Intent::Restore {

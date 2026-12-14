@@ -107,6 +107,8 @@ Persistent ids are ULIDs. URLs are not visit ids. Subresources and embedded fram
 
 ## GTK and WebKit stay on their thread
 
+This section describes the GTK fallback. See [Desktop platforms](development.md#desktop-platforms) for the GPUI and CEF implementation.
+
 WebKitGTK builds the page view inside a GTK container. wry still builds the chrome view. The native signals tell apart the start, the commit and the failure of a load.
 
 Pages in src/pages/mod.rs owns the window's Browser, PageContext and the branch registry. Ui owns the window, HTML chrome and cookie inbox. It translates navigation intents into Go commands and reads the forest through Pages::read, which exposes only a shared Browser reference. Pages owns settling and startup selection, including blanking the live page when the last tree is settled.
@@ -292,7 +294,7 @@ LogoPolicy::MonogramOnly so sender domains never hit external favicon services.
 
 The first milestone checks navigation, forks and resuming after a restart.
 
-The forest and current-tree layouts and saved-text extraction are built. Summaries and the agent wait for a later milestone. The live page has no generic trait. Moving to Servo or CEF will mean revisiting the rendering and profile integration.
+The forest and current-tree layouts and saved-text extraction are built. Summaries and the agent wait for a later milestone. The live page has no generic trait. The [GPUI desktop](../desktop/README.md) uses CEF for page rendering and reopens the existing forest in place.
 
 In-app changes inside web applications remain a separate case. The MVP does not promise to turn every JavaScript state change into a visit.
 

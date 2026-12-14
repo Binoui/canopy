@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cargo build --locked -p canopy --features desktop --bin canopy-gtk
+source desktop/check-profile.sh
+export HOME="$RUN/home" GNOME_KEYRING_CONTROL="$RUN/keyring" CANOPY_BLOCKLISTS=""
+mkdir -m 700 "$HOME" "$GNOME_KEYRING_CONTROL" "$RUN/source"
+gtk="$(dirname "$BIN")/canopy-gtk"
+export GIO_USE_VFS=local DBUS_SESSION_BUS_ADDRESS="unix:path=$RUN/rt/test-bus"
+dbus-daemon --session --nofork --address="$DBUS_SESSION_BUS_ADDRESS" >"$RUN/dbus.log" 2>&1 &
+bus=$!
+cleanup_keyring() {
+    if [[ -n ${keyring:-} ]]; then kill "$keyring" 2>/dev/null || true; wait "$keyring" || true; fi
+    kill "$bus" 2>/dev/null || true
+    wait "$bus" || true
+    cleanup
+}
+trap cleanup_keyring EXIT
+for _ in {1..100}; do [[ -S $RUN/rt/test-bus ]] && break; sleep .05; done
+[[ -S $RUN/rt/test-bus ]]
+gnome-keyring-daemon --foreground --unlock --components=secrets \
+    --control-directory="$GNOME_KEYRING_CONTROL" < <(printf 'private test keyring') >"$RUN/keyring.log" 2>&1 &
+keyring=$!
+gdbus wait --session --timeout 8 org.freedesktop.secrets
+kill -0 "$keyring"
+
+sqlite3 "$RUN/source/Cookies" <<'SQL'
+CREATE TABLE meta(key, value);
+INSERT INTO meta VALUES('version','23');
+CREATE TABLE cookies(host_key,name,path,expires_utc,is_secure,is_httponly,samesite,encrypted_value,value);
+SQL
+sqlite3 "$RUN/source/Login Data" <<SQL
+CREATE TABLE logins(origin_url,signon_realm,username_value,password_value,date_last_used,date_created,blacklisted_by_user,scheme);
+INSERT INTO logins VALUES('$url/','$url/','tester',X'763130d83cbd9267853b3564df110db46898505a0048172c7e8b89a65e3b452587f8b5',1,1,0,0);
+SQL
+"$gtk" --data-dir "$profile" --import-chromium "$RUN/source" | tee "$EVIDENCE/import.log"
+grep -q 'Imported 1 passwords' "$EVIDENCE/import.log"
+gpui=("$BIN")
+open_window "$url/login"
+expect Login
+"$V" key ctrl+shift+l
+expect Filled
+close_window
+echo 'PASS GPUI filled the login saved by GTK using a private Secret Service keyring.'

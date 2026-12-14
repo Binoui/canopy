@@ -70,10 +70,11 @@ quit_app() {
 }
 
 cmd_launch() {
-  local bin="" seed=stress size=1240x800 private=false
+  local bin="" seed=stress size=1240x800 private=false gtk=false
   while [ $# -gt 0 ]; do
     case $1 in
       --private) private=true; shift ;;
+      --gtk) gtk=true; shift ;;
       --bin) bin=$(readlink -f "$2"); shift 2 ;;
       --seed) seed=$2; shift 2 ;;
       --size) size=$2; shift 2 ;;
@@ -82,8 +83,11 @@ cmd_launch() {
   done
   case $seed in stress|empty) ;; *) die "--seed takes stress or empty" ;; esac
   if [ -z "$bin" ]; then
-    (cd "$REPO" && cargo build --locked --quiet) || die "cargo build failed"
-    bin="$REPO/target/debug/canopy"
+    local name=canopy args=()
+    if "$gtk"; then name=canopy-gtk; args=(-p canopy --features desktop); fi
+    (cd "$REPO" && cargo build --locked --quiet --bin "$name" "${args[@]}") || die "cargo build failed"
+    if ! "$gtk"; then "$REPO/desktop/cef/build" >&2 || die "CEF preparation failed"; fi
+    bin="${CARGO_TARGET_DIR:-$REPO/target}/debug/$name"
   fi
   [ -x "$bin" ] || die "no binary at $bin"
 
@@ -320,8 +324,8 @@ cmd_sync_pair() {
   done
   local target_dir="${CARGO_TARGET_DIR:-$REPO/target}"
   if [ -z "$bin" ]; then
-    (cd "$REPO" && cargo build --locked --quiet --features sync --bin canopy) || die "cargo build canopy --features sync failed"
-    bin="$target_dir/debug/canopy"
+    (cd "$REPO" && cargo build --locked --quiet -p canopy --features desktop --bin canopy-gtk) || die "cargo build canopy-gtk failed"
+    bin="$target_dir/debug/canopy-gtk"
   fi
   if [ -z "$server_bin" ]; then
     (cd "$REPO" && cargo build --locked --quiet -p canopy-sync-server --bin canopy-sync-server) || die "cargo build canopy-sync-server failed"

@@ -14,7 +14,7 @@ run() { local label=$1; shift; if out=$("$@" 2>&1); then echo "ok    $label"; el
 if [ "$#" -gt 1 ]; then
   shift
   for suite in "$@"; do
-    run "$suite" env -u WAYLAND_DISPLAY GDK_BACKEND=x11 xvfb-run -n 200 -a -s '-screen 0 1440x1000x24' cargo test --locked --features gui-smoke --test "$suite"
+    run "$suite" env -u WAYLAND_DISPLAY GDK_BACKEND=x11 xvfb-run -n 200 -a -s '-screen 0 1440x1000x24' cargo test --locked -p canopy --features gui-smoke --test "$suite"
   done
   exit "$status"
 fi
@@ -22,7 +22,7 @@ run "fmt" cargo fmt --check
 run "clippy (all targets, gui-smoke)" cargo clippy --locked --all-targets --features gui-smoke -- -D warnings
 if out=$(cargo test --locked 2>&1); then echo "ok    unit tests: $(echo "$out" | grep -E '^test result' | awk '{s+=$4} END {print s}') passed"; else echo "FAIL  unit tests"; echo "$out" | tail -20; status=1; fi
 for suite in $(grep -oP '(?<=^name = ")[a-z_]+_smoke' Cargo.toml); do
-  if out=$(env -u WAYLAND_DISPLAY GDK_BACKEND=x11 xvfb-run -n 200 -a -s '-screen 0 1440x1000x24' cargo test --locked --features gui-smoke --test "$suite" 2>&1); then
+  if out=$(env -u WAYLAND_DISPLAY GDK_BACKEND=x11 xvfb-run -n 200 -a -s '-screen 0 1440x1000x24' cargo test --locked -p canopy --features gui-smoke --test "$suite" 2>&1); then
     echo "ok    $suite: $(echo "$out" | grep -c '^PASS') PASS lines"
   else echo "FAIL  $suite"; echo "$out" | grep -vE 'MESA|DRI3' | tail -15; status=1; fi
 done

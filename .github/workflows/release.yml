@@ -66,12 +66,14 @@ jobs:
             libsqlite3-dev \
             pkg-config
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build release binary
-        run: cargo build --release --locked --bin canopy
+      - name: Build the GTK release until the CEF runtime is packaged
+        run: cargo build --release --locked -p canopy --features desktop --bin canopy-gtk
 
       - name: Stage Linux archive
         env:
@@ -81,7 +83,7 @@ jobs:
           stage="canopy-${VERSION}-linux-x86_64"
           rm -rf "${stage}" "${stage}.tar.gz"
           mkdir -p "${stage}"
-          install -Dm755 target/release/canopy "${stage}/canopy"
+          install -Dm755 target/release/canopy-gtk "${stage}/canopy"
           install -Dm644 packaging/canopy.desktop "${stage}/canopy.desktop"
           install -Dm644 assets/logo/canopy.svg "${stage}/canopy.svg"
           install -Dm644 assets/logo/canopy-small.svg "${stage}/canopy-small.svg"
@@ -106,8 +108,9 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.100.1
           targets: aarch64-linux-android,x86_64-linux-android
 
       - uses: Swatinem/rust-cache@v2

@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export CANOPY_BLOCKLISTS=""
+cd "$(dirname "$0")/.."
+V="$PWD/.agents/skills/verify-canopy/scripts/canopy-verify"
+cargo build --locked --bin canopy
+desktop/cef/build
+CANOPY_RUN=$("$V" launch --gtk --private --seed stress --size 1360x860)
+export CANOPY_RUN
+cleanup() {
+    if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi
+    "$V" cleanup
+}
+trap cleanup EXIT
+source "$CANOPY_RUN/run.env"
+"$V" doctor
+"$V" quit
+export DISPLAY="$DISPLAY_NUM" XDG_RUNTIME_DIR="$RUN/rt" XDG_DATA_HOME="$RUN/xdg" XDG_CONFIG_HOME="$RUN/cfg" XDG_CACHE_HOME="$RUN/cache"
+unset WAYLAND_DISPLAY
+mkdir -p "$RUN/xdg" "$RUN/cfg" "$RUN/cache"
+db="$RUN/data/forest.sqlite3"
+snapshot() {
+    sqlite3 -readonly "$db" 'SELECT id,parent_id,url FROM visits ORDER BY id; SELECT current_id FROM session;'
+}
+snapshot >"$EVIDENCE/gtk.txt"
+title=$(sqlite3 -readonly "$db" 'SELECT title FROM visits JOIN session ON current_id=id')
+[[ -n $title ]]
+for step in first restart; do
+    cargo run --locked -- --data-dir "$RUN/data" --secret-store file >>"$EVIDENCE/gpui.log" 2>&1 & pid=$!
+    timeout 90 xdotool search --sync --onlyvisible --name 'Canopy' >/dev/null || { tail -30 "$EVIDENCE/gpui.log"; exit 1; }
+    [[ ! -e $RUN/data/gpui.sqlite3 ]] || { echo 'Opened a second database'; exit 1; }
+    for _ in {1..100}; do
+        shown=$(xdotool search --onlyvisible --name Canopy getwindowname)
+        [[ $shown == "$title · Canopy" ]] && break
+        sleep .15
+    done
+    [[ $shown == "$title · Canopy" ]] || { echo "Expected $title, got $shown"; exit 1; }
+    "$V" shot "$step" window
+    "$V" key ctrl+q
+    wait "$pid"
+    unset pid
+    snapshot >"$EVIDENCE/$step.txt"
+    cmp "$EVIDENCE/gtk.txt" "$EVIDENCE/$step.txt"
+done
+echo "PASS GPUI restored $title with the same visits, parents, URLs and active page on both launches."

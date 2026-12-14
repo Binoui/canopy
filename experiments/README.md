@@ -1,0 +1,105 @@
+# Engine comparisons
+
+These stand-alone demos compare Servo, WPE and CEF with disposable profiles. For the browser, see [Canopy desktop](../desktop/README.md). Run the commands from the repository root.
+
+## Compare the six website shortcuts
+
+From the repository root on x86-64 Linux, choose one of these commands.
+
+```sh
+experiments/run --cef --sites
+experiments/run --servo --sites
+```
+
+The window opens Hacker News. Choose another starting page in the sidebar or the **Sites** menu. You can follow links, scroll, drag, type basic text and use **Back**, **Forward** and **Reload**. The top bar shows the current site's origin. It has no editable address field. Close the window to end the temporary session.
+
+**Stay signed out and keep personal information out of this preview.** The helper gets a temporary home and no Canopy profile. This mode gives it access to the host network, including DNS. Links and third-party resources can reach sites beyond the six shortcuts. This is an experimental browser with limited input and permission handling.
+
+### What worked on December 13, 2026
+
+We tested the same six starting addresses in separate signed-out GPUI sessions on Linux under Xvfb. Both used a 1370 × 890 window with a 1152 × 838 page. We used the mouse and keyboard and checked what changed on screen. These results cover specific actions in these builds. They don't isolate the cause of failures or measure speed.
+
+| Site and action | CEF 158.0.7 | Servo 0.9.0 |
+| --- | --- | --- |
+| Hacker News · Open a discussion, scroll, go Back, Forward and Reload | Forward restored the reading position. Reload worked. | Same result. |
+| Wikipedia · Jump to Performance, then search for “Web browser” | Section navigation, suggestions and Enter worked. The article, images and icons appeared. | Search and navigation worked. Some icons appeared as black squares. |
+| GitHub · Browse the Servo repository, open **Code** and the `components` folder | The menu opened and the folder showed commit messages and dates. | The folder opened. Commit details stayed blank and the menu didn't open. |
+| React TodoMVC · Add a task with Enter, mark it complete, toggle all and filter | The checkmark, count and Active filter reflected each change. | Enter added the task. Neither the checkbox nor the toggle-all control marked it complete. |
+| OpenStreetMap · Zoom and drag the map of Paris | The map zoomed and panned. New streets loaded. | Same result. |
+| YouTube · Play “Me at the zoo” after declining optional cookies | Pause and resume worked. Playback reached 0:19 of 0:19. The preview mutes audio. | The page displayed thumbnails and the comment count. The player reported a browser playback error and stayed at 0:00 after a retry. |
+
+During the first CEF run a child process logged a stack guard failure while switching sites. After changing how CEF child processes exit, we repeated the switches and the full window test without that failure. CEF still logged `Hash Manager Error` during text entry. The search and task entry checks passed, but the cause of that message is unresolved.
+
+## Try the offline demo
+
+From the repository root on x86-64 Linux, choose one of these commands.
+
+```sh
+experiments/run --servo
+experiments/run --cef
+experiments/run --arch
+```
+
+Click **Save note** on the page, open **Contents** over it, jump between sections, scroll and resize. The moving sky is a generated VP8 clip. The button changes local page state only. Close the window to quit.
+
+All previews use Rustup, the GPUI build dependencies, bubblewrap and a system with unprivileged user namespaces. The offline demo also uses FFmpeg with libvpx. Each offline helper has a temporary home, a separate network namespace and muted audio. The missing system, session or accessibility bus can produce log messages. The smoke tests use only the offline page.
+
+- **Servo** builds the pinned 0.9.0 release with WebGL and GStreamer enabled. The first run compiles an independent Rust workspace under `servo/` and can take several minutes and several GB of disk. The build uses a C/C++ toolchain, Clang, Python, pkg-config, Fontconfig and GStreamer development packages including Play, GL and WebRTC. Playback needs the VP8 and WebM plugins. The helper uses the system CA bundle at `/etc/ssl/certs/ca-certificates.crt`. The launcher caches the build under `target/servo`. The Servo helper has no GTK, WebKit or CEF dependency.
+- **CEF** needs CMake, Ninja, Clang with C++20, EGL and libdrm headers, curl, tar, bzip2 and strip. The first run downloads the pinned 340 MB [CEF 158.0.7 Linux minimal SDK](https://cef-builds.spotifycdn.com/index.html), verifies its SHA-256 digest and builds the C++ helper under `desktop/target/cef`. The stripped runtime with all locales, notices and helper measured 399 MB on disk and 144 MB as a tar archive compressed with zstd level 9. These sizes exclude GPUI and the SDK. No system package is installed. The launcher leaves Chromium's sandbox enabled.
+- **WPE** uses a C compiler, pkg-config, libsoup 3, libepoxy and GStreamer with VP8 support. Run `experiments/run` with WPE WebKit 2.54+ development files installed. On Arch or CachyOS, `experiments/run --arch` downloads the WPE package selected by pacman, checks its SHA-256 digest and unpacks it privately under `target/probe`. This needs curl, bsdtar and the package's runtime dependencies. Bubblewrap mounts the child executables where WPE expects them.
+
+## Check the preview
+
+```sh
+experiments/run --servo --smoke
+experiments/run --cef --smoke
+experiments/run --arch --smoke
+cargo fmt --check
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cd experiments
+cargo fmt --manifest-path servo/Cargo.toml --check
+cargo test --locked --manifest-path servo/Cargo.toml --target-dir target/servo
+cargo clippy --locked --manifest-path servo/Cargo.toml --target-dir target/servo --all-targets -- -D warnings
+```
+
+Keep the window visible during the smoke test. Some compositors suspend redraws on inactive workspaces. The test injects events into GPUI and checks the overlay opens and closes, the page reports a click and scrolling, the video advances, and sky colors actually change. The page must move down before the return gesture. Servo 0.9 lacks `requestVideoFrameCallback`, so the fixture uses elapsed video time (at least 1.6 seconds) there and 48 video callbacks elsewhere. The check for changing pixels applies to every engine. Servo and CEF must also finish shutdown. The log identifies the GPUI adapter separately from the page renderer.
+
+## Servo findings
+
+The Rust helper feeds GPUI the same page as the other engines. Servo handled video playback, saving a note, scrolling, jumping to sections, resizing and drawing the page under GPUI's menu. The smoke test also requires the page to create a WebGL context. This tests one local page. It does not establish general website compatibility.
+
+The earlier GTK prototype let Servo paint straight into GTK's OpenGL surface. Here we use Servo's standalone `SoftwareRenderingContext`. On this Linux setup the underlying OpenGL renderer reported the RTX 4070, including for the page's WebGL context. A second run with GPU devices hidden from the helper passed using Mesa llvmpipe. The GPUI window used the GPU in both runs. **The display path still copies each frame through system memory.**
+
+On this machine GStreamer 1.28.9 reported a `gst_bus_set_flushing` assertion when Servo dropped the video player. The helper finished shutdown and exited successfully. The diagnostic remains visible in the log.
+
+## Check CEF texture sharing
+
+Run this separate four-second diagnostic from the repository root on a Wayland desktop.
+
+```sh
+experiments/run --cef --check-textures
+```
+
+Only this diagnostic passes the Wayland socket into the CEF helper. It enables shared textures, tries to create an EGL image from each single-plane RGBA or BGRA DMA-BUF, and destroys it before returning from `OnAcceleratedPaint`. CEF may reuse the buffer immediately afterward. The command succeeds when it receives at least one frame and imports every frame. It opens no GPUI window.
+
+On an RTX 4070 with driver 620.85.02 and private Weston 15.0.1, the check imported over 200 frames in four seconds using OpenGL ES. Chromium logged a Vulkan compatibility warning on this path. With `WAYLAND_DISPLAY` unset, the headless Vulkan backend reported a capture allocation failure and delivered zero shared textures even though the video advanced. These results are specific to this machine and graphics configuration.
+
+**The preview still copies pixels.** GPUI 0.3.0's wgpu renderer skips surface batches on Linux. A direct path needs a renderer that can consume a GPU image and a way to finish using the CEF buffer before it is recycled. Importing an EGL image tests only the first step.
+
+## Measurements
+
+All three previews passed on private Wayland (Weston) and X11 (Xvfb). The CEF preview uses headless Chromium with ANGLE on Vulkan, with no display socket inside the helper. Chromium delivers packed BGRA through `OnPaint`. WPE 2.54.4 delivered DMA-BUFs which the helper imported through EGL and read back. All three helpers pipe pixels to a single-slot queue. GPUI discards superseded frames and uploads each image it uses, so its menu can cover the page without a native child window.
+
+The log measures batches of 60 distinct images used by the GPUI scene. Timing starts at each engine's frame callback and includes pipe transfer and scheduling. WPE's time includes the measured pixel readback. CEF's callback starts with a CPU image already available, so any internal readback is outside that measurement. Servo starts timing when it signals a new frame, before painting, reading back and flipping the rows. All three exclude GPUI upload and presentation. The timings cannot establish which engine is faster end to end.
+
+With a 1702 × 1028 page under Weston, two CEF batches had callback-to-scene p95 values of 12.9 and 12.5 ms. WPE measured 13.2 and 13.3 ms. Servo measured 19.7 and 11.8 ms in its two batches. Under Xvfb, the same page size reached about 21 ms on CEF and WPE and 42 ms on Servo. Earlier WPE tests with a 724 × 1004 page on Hyprland reached about 19 ms. These are development builds with a single page. Compositor scheduling affects the results.
+
+Two other Linux findings still apply.
+
+- With the default NVIDIA video path in WPE, the video clock advanced over a solid green image. The helper uses Canopy's existing GStreamer workaround. The clip decodes in software while the page compositor stays on the GPU.
+- A GPUI 0.3.0 background thread could release Vulkan resources during NVIDIA driver shutdown. The Linux probe briefly waits for its own atlas worker after the event loop returns. This workaround depends on a GPUI thread name and should be revisited with a framework update.
+
+## Comparison protocol
+
+The comparison executable takes a helper command after `--` and sends newline-delimited resize, click, scroll and section commands on stdin. For a live session, GPUI provides the initial HTTPS address at launch and sends `site <url>` for subsequent shortcuts. Both live helpers support history, reload, key presses, pointer movement, press and release.
