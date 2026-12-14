@@ -344,6 +344,7 @@ fn main() -> Result<()> {
                         })
                         .detach();
                         app.replication.foreground(true);
+                        app.prune_pairs();
                         app.rebuild();
                         if let Some(message) = migration_notice {
                             app.notice(message);
@@ -588,7 +589,7 @@ impl Shell {
 
     fn rebuild(&mut self) {
         let mut keep_visible = self.tree.audible.clone();
-        keep_visible.extend(self.panes.view.current().map(|page| page.visit));
+        keep_visible.extend(self.other_visit());
         self.column = self
             .active()
             .map(|t| Column::new(&self.forest, t.id, self.whole, &keep_visible))
@@ -909,7 +910,10 @@ impl Shell {
                     self.tree.failed();
                     return self.focus_peer(cx);
                 }
-                self.issue(url, target);
+                self.loading = Some(
+                    self.take_peer_restore()
+                        .unwrap_or_else(|| self.start_load(url, target)),
+                );
                 self.error = None;
             }
             Ok(None) => {}
@@ -918,13 +922,13 @@ impl Shell {
         cx.notify();
     }
 
-    fn issue(&mut self, url: Url, target: Target) {
+    fn start_load(&mut self, url: Url, target: Target) -> Load {
         self.next_request += 1;
         let load = Load::new(self.next_request, url, target);
         if let Some(command) = load.command() {
             self.page.send(command);
         }
-        self.loading = Some(load);
+        load
     }
 
     fn form_question(&self) -> Option<(u32, bool)> {
@@ -956,10 +960,9 @@ impl Shell {
 
     fn retry(&mut self, target: Target) -> Result<()> {
         let load = self.loading.take().context("No pending page to reopen.")?;
-        self.issue(load.url, target);
-        if let Some(retry) = &mut self.loading {
-            retry.placement = load.placement;
-        }
+        let mut retry = self.start_load(load.url, target);
+        retry.placement = load.placement;
+        self.loading = Some(retry);
         Ok(())
     }
 
@@ -1303,6 +1306,7 @@ impl Shell {
                 let message =
                     format!("Chromium couldn't load this page ({code}). Try another address.");
                 if self.panes.peer.is_some()
+                    || self.selecting_other_page()
                     || (request != 0
                         && (self.loading.as_ref().is_some_and(|l| l.placement.is_some())
                             || self.document.is_some_and(|doc| self.keep_live(doc))))
@@ -1331,6 +1335,9 @@ impl Shell {
                 self.remember_document(doc, page, previous, snapshot.as_ref());
             }
             self.apply_mute();
+        }
+        if shown.is_some() {
+            self.restore_other_page();
         }
         if let Some(entry) = then_form {
             self.navigate(Act::FormReturn(entry), cx);

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 mod drag;
 mod resize;
+mod saved;
 mod split;
 
 const PANE_BAR: f32 = 36.;
@@ -24,9 +25,10 @@ pub(crate) enum Placement {
     Window,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Pair {
     slots: [Option<VisitId>; 2],
+    #[serde(skip)]
     detached: bool,
     split: Split,
 }
@@ -75,9 +77,15 @@ pub(crate) struct Panes {
 
 impl Panes {
     pub fn load(dir: &Path) -> Self {
+        let enabled = std::fs::read_to_string(dir.join("experimental-page-windows"))
+            .is_ok_and(|s| s.trim() == "on");
         Self {
-            enabled: std::fs::read_to_string(dir.join("experimental-page-windows"))
-                .is_ok_and(|s| s.trim() == "on"),
+            enabled,
+            pairs: if enabled {
+                saved::load(dir)
+            } else {
+                HashMap::new()
+            },
             ..Default::default()
         }
     }
@@ -95,7 +103,7 @@ impl Shell {
         self.panes.link = None;
         self.map = None;
         self.sync_peer();
-        Ok(())
+        self.panes.save_splits(&self.dir)
     }
 
     fn pair(&self) -> Option<Pair> {
@@ -122,31 +130,29 @@ impl Shell {
             .map(|p| p.document)
     }
 
-    fn peer_for(&self, visit: VisitId) -> Option<u32> {
-        let pair = self.panes.pairs.get(&self.forest.tree_of(visit)?)?;
-        self.doc_for(pair.slots[1 - pair.side(visit)?]?)
+    pub(super) fn other_visit(&self) -> Option<VisitId> {
+        let pair = self.pair()?;
+        pair.slots[1 - pair.side(self.forest.current()?)?]
     }
 
     pub(super) fn sync_peer(&mut self) {
-        let peer = self.forest.current().and_then(|v| self.peer_for(v));
+        let peer = self.other_visit().and_then(|visit| self.doc_for(visit));
         if peer != self.panes.peer {
             self.page
                 .send(format!("companion {}", peer.unwrap_or_default()));
-            self.bind_peer(peer);
             self.panes.sizes.clear();
         }
+        self.bind_peer(peer);
     }
 
     pub(super) fn prune_pairs(&mut self) {
-        if self.panes.pairs.is_empty() && self.panes.peer.is_none() {
+        if self.panes.pairs.is_empty() && self.panes.peer.is_none() && self.panes.loading.is_none()
+        {
             return;
         }
-        self.panes.pairs.retain(|tree, pair| {
-            pair.slots.iter().flatten().all(|v| {
-                self.forest.tree_of(*v) == Some(*tree)
-                    && self.live_pages.iter().any(|p| p.committed.visit == *v)
-            })
-        });
+        self.panes
+            .pairs
+            .retain(|tree, pair| pair.valid(*tree, &self.forest));
         self.sync_peer();
     }
 
@@ -183,7 +189,7 @@ impl Shell {
                 pair.slots[replace] = Some(visit);
             }
         }
-        self.peer_for(visit)
+        self.other_visit().and_then(|visit| self.doc_for(visit))
     }
 
     pub(crate) fn beside(&mut self, act: Act, window: bool, cx: &mut Context<Self>) {
@@ -579,7 +585,8 @@ impl Shell {
                 .as_ref()
                 .is_none_or(|load| load.placement.is_some())
                 || self.form_question().is_some()
-                || self.panes.peer.is_some())
+                || self.panes.peer.is_some()
+                || self.selecting_other_page())
     }
 
     pub(super) fn page_bounds(&self, window: &Window) -> Bounds<Pixels> {
@@ -726,6 +733,49 @@ impl Shell {
                     );
                 }
                 pane = pane.child(self.web_view(doc, view, cx));
+            } else if let Some(v) = visit {
+                let opening = self.panes.loading.is_some()
+                    || self.tree.view.restoring(&self.tree.browser) == Some(v);
+                pane = pane
+                    .items_center()
+                    .justify_center()
+                    .p_3()
+                    .gap_3()
+                    .when_some(self.forest.visit(v), |pane, page| {
+                        pane.child(
+                            div()
+                                .max_w_full()
+                                .truncate()
+                                .text_size(px(16.))
+                                .child(page.label().to_owned()),
+                        )
+                    })
+                    .child(if opening {
+                        "Opening page…".into()
+                    } else {
+                        self.panes
+                            .failure
+                            .clone()
+                            .unwrap_or_else(|| "Loading stopped.".into())
+                    })
+                    .when(!opening, |pane| {
+                        pane.child(
+                            div()
+                                .id("retry-pane")
+                                .cursor_pointer()
+                                .rounded_md()
+                                .bg(rgb(c.active))
+                                .px_3()
+                                .py_2()
+                                .child("Try again")
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    if s.other_visit() == Some(v) {
+                                        s.restore_other_page();
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    });
             } else {
                 pane = pane
                     .items_center()
@@ -873,8 +923,44 @@ impl Shell {
 }
 
 impl Shell {
+    pub(super) fn selecting_other_page(&self) -> bool {
+        self.tree
+            .view
+            .restoring(&self.tree.browser)
+            .is_some_and(|visit| self.other_visit() == Some(visit))
+    }
+
+    pub(super) fn take_peer_restore(&mut self) -> Option<Load> {
+        let visit = self.tree.view.restoring(&self.tree.browser)?;
+        if self.panes.peer.is_some() || self.panes.view.restoring(&self.tree.browser) != Some(visit)
+        {
+            return None;
+        }
+        let load = self.panes.loading.take()?;
+        self.panes.view.failed();
+        Some(load)
+    }
+
+    pub(super) fn restore_other_page(&mut self) {
+        if self.panes.peer.is_some() || self.panes.loading.is_some() {
+            return;
+        }
+        let Some(visit) = self.other_visit() else {
+            return;
+        };
+        self.panes.failure = None;
+        match self.tree.restore_peer(&mut self.panes.view, visit) {
+            Ok((url, target)) => self.panes.loading = Some(self.start_load(url, target)),
+            Err(error) => self.peer_failure(error.to_string()),
+        }
+    }
+
     pub(super) fn bind_peer(&mut self, peer: Option<u32>) {
-        if self.panes.peer == peer {
+        if self.panes.peer == peer
+            && (peer.is_some()
+                || self.panes.loading.is_none()
+                || self.panes.view.restoring(&self.tree.browser) == self.other_visit())
+        {
             return;
         }
         if let Some(load) = self.panes.loading.take() {
@@ -935,9 +1021,10 @@ impl Shell {
     pub(super) fn observe_peer(&mut self, event: &Event) -> Result<bool> {
         use canopy::address::web_url;
         use canopy::browser::Visibility::Unfocused;
-        let Some(old) = self.panes.peer else {
+        if self.panes.peer.is_none() && self.panes.loading.is_none() {
             return Ok(false);
-        };
+        }
+        let old = self.panes.peer.unwrap_or_default();
         let expected = self.panes.loading.as_ref().map_or(0, |l| l.id);
         let matches_request =
             |request: u32, source: u32| request == expected && (request != 0 || source == old);
@@ -1001,7 +1088,7 @@ impl Shell {
                 document,
                 code,
             } if matches_request(*request, *document) => {
-                if *code == -3 {
+                if *code == -3 && self.panes.peer.is_some() {
                     view.failed();
                     self.panes.loading = None;
                 } else {
@@ -1036,5 +1123,15 @@ impl Shell {
         self.refresh()?;
         self.apply_mute();
         Ok(true)
+    }
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        self.cancel_resize();
+        self.panes.view.flush_scroll(&mut self.tree.browser);
+        if let Err(error) = self.panes.save_splits(&self.dir) {
+            eprintln!("Could not save page splits: {error}");
+        }
     }
 }

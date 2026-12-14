@@ -3,8 +3,21 @@ use gpui::{Bounds, Pixels, point, px, size};
 pub(super) const GAP: Pixels = px(2.);
 const MIN_WIDTH: Pixels = px(200.);
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "f32")]
 pub(super) struct Split(f32);
+
+impl TryFrom<f32> for Split {
+    type Error = &'static str;
+
+    fn try_from(fraction: f32) -> Result<Self, Self::Error> {
+        if fraction > 0. && fraction < 1. {
+            Ok(Self(fraction))
+        } else {
+            Err("Split fraction must be strictly between zero and one")
+        }
+    }
+}
 
 impl Default for Split {
     fn default() -> Self {
