@@ -215,7 +215,7 @@ impl Navigation {
         )
     }
 
-    pub(crate) fn mark_form_post(&mut self, ticket: LoadTicket) {
+    pub fn mark_form_post(&mut self, ticket: LoadTicket) {
         if let Pending::Loading {
             ticket: active,
             intent: Intent::New { origin, .. },
