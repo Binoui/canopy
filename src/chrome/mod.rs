@@ -15,6 +15,7 @@ pub use forest_pane::View as ForestView;
 pub(crate) mod graph;
 mod layer;
 mod loading;
+mod map_pictures;
 mod miniature;
 mod page_scale;
 mod palette;
@@ -78,6 +79,7 @@ pub use view::{Grouping, MailView};
 /// Everything the chrome shows, read from SQLite in one go.
 pub struct ChromeFrame {
     pub canopy_layout: CanopyLayout,
+    pub panes: Option<crate::pages::PanePair>,
     pub chrome_mode: ChromeMode,
     pub shown: crate::browser::Showings,
     pub mail: crate::mail::Mail,
@@ -99,6 +101,7 @@ pub struct ChromeFrame {
     pub muted_trees: std::collections::HashSet<TreeId>,
     pub capture_enabled: bool,
     /// Settings → Let agents change trees.
+    pub page_windows: bool,
     pub agent_writes: bool,
     pub blocking: crate::pages::BlockingView,
     pub permissions: Vec<crate::permissions::SitePermissions>,
@@ -262,6 +265,23 @@ pub enum ChromeIntent {
     Quit,
     CancelContinuation,
     Restore(VisitId),
+    ShowBeside {
+        source: VisitId,
+        visit: VisitId,
+        target: crate::pages::PaneTarget,
+    },
+    PlacePage {
+        source: VisitId,
+        visit: VisitId,
+        target: crate::pages::PaneTarget,
+    },
+    FillPane {
+        source: VisitId,
+        url: Url,
+        target: crate::pages::PaneTarget,
+    },
+    DetachPane(bool),
+    SinglePane,
     RestorePendingStep {
         shown: VisitId,
         target: VisitId,
@@ -284,6 +304,7 @@ pub enum ChromeIntent {
     OpenSaved(i64),
     SetCaptureEnabled(bool),
     /// Allow or refuse the `canopy session` commands that change trees.
+    SetPageWindows(bool),
     SetAgentWrites(bool),
     SetBlocking(bool),
     SetSiteBlocking {
@@ -561,6 +582,7 @@ struct Inner {
     tab_preview_watch: Cell<Option<tab_preview::Watch>>,
     pages: Weak<crate::pages::Pages>,
     switcher: RefCell<switcher::Switcher>,
+    map_pictures: RefCell<map_pictures::MapPictures>,
     tab_room: Cell<f64>,
     suggested: RefCell<Vec<crate::suggest::Suggestion>>,
     start: Cell<bool>,
@@ -694,6 +716,7 @@ impl HtmlChrome {
             tab_preview_watch: Cell::new(None),
             pages,
             switcher: RefCell::default(),
+            map_pictures: RefCell::default(),
             tab_room: Cell::new(0.),
             suggested: RefCell::new(Vec::new()),
             start: Cell::new(false),
@@ -798,6 +821,7 @@ impl HtmlChrome {
         value["tabFit"] = tabs::layout(&frame.forest, inner.tab_room.get(), inner.start.get());
         // The page the window really shows, while `current` may already name the one opening.
         value["committed"] = json!(committed.map(|id| id.to_string()));
+        value["unpaired"] = json!(inner.pages.upgrade().and_then(|p| p.unpaired_position()));
         let removed_trees: Vec<_> = inner
             .frame
             .borrow()
@@ -1653,6 +1677,19 @@ impl Inner {
                     host.dispatch(intent);
                 }
             }
+            "map-pictures" => {
+                if !self
+                    .frame
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|frame| frame.page_windows)
+                {
+                    return Ok(());
+                }
+                let request = message["request"].as_u64().context("Missing map request")?;
+                let visits = serde_json::from_value(message["visits"].take())?;
+                self.request_map_pictures(request, visits);
+            }
             "forest" => {
                 let input = forest_pane::Input::parse(&message)?;
                 let reply = {
@@ -2195,6 +2232,41 @@ impl Inner {
                 ChromeIntent::RenameTree(TreeId(id("id")?), message["name"].as_str()?.to_owned())
             }
             "restore" => ChromeIntent::Restore(id("id")?),
+            "place-page" | "fill-pane" => {
+                let source = id("source")?;
+                if frame.forest.current() != Some(source) {
+                    return None;
+                }
+                let target = serde_json::from_value(message["target"].clone()).ok()?;
+                if kind == "place-page" {
+                    ChromeIntent::PlacePage {
+                        source,
+                        visit: id("id")?,
+                        target,
+                    }
+                } else {
+                    let url = Url::parse(message["url"].as_str()?).ok()?;
+                    if !matches!(url.scheme(), "http" | "https") {
+                        return None;
+                    }
+                    ChromeIntent::FillPane {
+                        source,
+                        url,
+                        target,
+                    }
+                }
+            }
+            "open-beside" | "open-detached" => ChromeIntent::ShowBeside {
+                source: frame.forest.current()?,
+                visit: id("id")?,
+                target: if kind == "open-detached" {
+                    crate::pages::PaneTarget::Window
+                } else {
+                    crate::pages::PaneTarget::Beside
+                },
+            },
+            "pop-out" | "dock-pane" => ChromeIntent::DetachPane(kind == "pop-out"),
+            "single-pane" => ChromeIntent::SinglePane,
             "restore-tab-row" => ChromeIntent::RestoreTabRow {
                 tree: TreeId(id("tree")?),
                 page: id("page")?,
@@ -2272,6 +2344,7 @@ impl Inner {
             }
             "clear-site-data" => parse_clear_site_data_intent(message)?,
             "capture" => ChromeIntent::SetCaptureEnabled(message["on"].as_bool()?),
+            "page-windows" => ChromeIntent::SetPageWindows(message["on"].as_bool()?),
             "agent-writes" => ChromeIntent::SetAgentWrites(message["on"].as_bool()?),
             "remember" => ChromeIntent::RememberSelection,
             "open-file" => ChromeIntent::OpenFile(message["file"].as_i64()?),
@@ -2415,6 +2488,16 @@ const CHROME_ASSETS: &[(&str, &str, &[u8])] = &[
         "/forest.css",
         "text/css",
         include_bytes!("assets/forest.css"),
+    ),
+    (
+        "/page-windows.js",
+        "text/javascript",
+        include_bytes!("assets/page-windows.js"),
+    ),
+    (
+        "/page-windows.css",
+        "text/css",
+        include_bytes!("assets/page-windows.css"),
     ),
     (
         "/forest-canopy.js",

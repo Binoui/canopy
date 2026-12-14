@@ -4,6 +4,9 @@
 
 const MONOGRAM = ['#d95c42', '#3b7ad6', '#2e9e5e', '#9c6bde', '#d9962e', '#3b99ad', '#d1547a', '#6b7380'];
 const ICONS = {
+  panes: '<rect x="2.5" y="4" width="19" height="16" rx="2.5" stroke-width="1.7"/><path d="M12 4v16" stroke-width="1.6"/><path class="active-pane" d="M5 6.5h5v11H5z" fill="currentColor" stroke="none"/>',
+  popOut: '<path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M10 14 21 3m-8 0h8v8" stroke-width="1.8"/>',
+  dock: '<path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M21 3 10 14m0-8v8h8" stroke-width="1.8"/>',
   read: '<path d="M4 10l8-5 8 5v9H4z" stroke-width="1.7"/><path d="M4 10l8 5.5 8-5.5" stroke-width="1.7"/>',
   mail: '<path d="M4 6h16v12H4z" stroke-width="1.7"/><path d="M4 7l8 6 8-6" stroke-width="1.7"/>',
   bookmark: '<path d="M6 3h12v18l-6-4-6 4z" stroke-width="1.7"/>',
@@ -34,7 +37,7 @@ const ICONS = {
 const $ = (id) => document.getElementById(id);
 const post = (message) => window.ipc.postMessage(JSON.stringify(message));
 /// The old GTK buttons did not take focus from the page.
-const NAVIGATES = new Set(['continue-page', 'reload', 'back', 'forward', 'stop', 'restore', 'restore-tab-row', 'settle-current', 'open-suggestion', 'open-bookmark', 'open-mail', 'open-inbox', 'open-citation', 'open-saved', 'branch-queued', 'fill-login', 'save-login', 'answer-permission', 'set-page-mute', 'set-tree-mute']);
+const NAVIGATES = new Set(['continue-page', 'reload', 'back', 'forward', 'stop', 'restore', 'open-beside', 'open-detached', 'restore-tab-row', 'settle-current', 'open-suggestion', 'open-bookmark', 'open-mail', 'open-inbox', 'open-citation', 'open-saved', 'branch-queued', 'fill-login', 'save-login', 'answer-permission', 'set-page-mute', 'set-tree-mute']);
 const intent = (kind, extra = {}, { keepFocus = false } = {}) => {
   post({ t: 'intent', kind, ...extra });
   if (!keepFocus && NAVIGATES.has(kind) && S.surface === 'reading' && !veiled()) post({ t: 'focus', target: 'page' });
@@ -196,7 +199,7 @@ let lastLayerReport;
 function syncLayer() {
   if (!S.layout) return;
   const preview = tabPreview.reconcile();
-  const escape = S.formReturn ? 'formReturn' : S.keyboard?.editor ? 'shortcuts'
+  const escape = pageDrag ? 'pageDrag' : S.formReturn ? 'formReturn' : S.keyboard?.editor ? 'shortcuts'
     : S.passwords.open ? 'passwords'
     : S.reader ? 'reader' : S.popover ? 'popover' : S.palette ? 'palette'
     : S.overlay ? 'overlay' : S.permissionPrompt ? 'permissionPrompt'
@@ -204,8 +207,9 @@ function syncLayer() {
   const toast = $('toast');
   if (!toast.hidden && toast.dataset.waiting && laterVisible(toast.dataset.waiting)) toast.hidden = true;
   const sidebarInteractive = !S.keyboard?.editor && !S.passwords.open && !S.formReturn && !S.reader && !S.overlay && !S.switcher;
-  const pageInteractive = sidebarInteractive && S.surface === 'reading' && !veiled();
-  sessionUi.setInteractive(sidebarInteractive, !!S.popover?.anchor.closest('#session-sidebar'));
+  const pageInteractive = !pageDrag && sidebarInteractive && S.surface === 'reading' && !veiled();
+  const overviewOpen = S.frame?.pageWindows && S.overlay === 'forest' && S.forest?.view === 'canopy';
+  sessionUi.setInteractive(sidebarInteractive || (overviewOpen && !S.popover && !pageDrag), !!S.popover?.anchor.closest('#session-sidebar'));
   let input = { kind: 'window' };
   if (pageInteractive) {
     const rects = [];
@@ -215,6 +219,8 @@ function syncLayer() {
       rects.push([r.x, r.y, r.width, r.height]);
       paintBottom = Math.max(paintBottom, r.bottom + shadow);
     };
+    if (!$('page-bars').hidden) add($('page-bars'));
+    if (!$('page-picker').hidden) add($('page-picker'));
     if (preview?.geometry) {
       const rect = preview.geometry.bounds;
       rects.push(rect);
@@ -518,7 +524,36 @@ const tabPreview = CanopyTabPreview.mount($('tab-row'), $('tab-preview'), $('tab
   applyPicture: callback => rebuild('tabPreviewPicture', callback, []),
 });
 
+$('pane-switch').innerHTML = icon('panes');
+$('pane-single').innerHTML = icon('close');
+$('pane-switch').onclick = () => {
+  const pair = S.frame?.panes;
+  if (pair) activate(pair.left === current() ? pair.right : pair.left);
+};
+$('pane-window').onclick = () => intent(S.frame.panes?.detached ? 'dock-pane' : 'pop-out');
+$('pane-single').onclick = () => intent('single-pane');
+
+function renderPaneControls() {
+  const pair = S.surface === 'reading' && S.frame?.panes;
+  for (const id of ['pane-switch', 'pane-window', 'pane-single']) $(id).hidden = !pair;
+  if (!pair) return;
+  const right = pair.right === current();
+  const other = visit(right ? pair.left : pair.right);
+  const target = $('pane-switch');
+  target.classList.toggle('right', right);
+  const label = 'Switch to ' + (other?.label ?? 'other page');
+  target.setAttribute('aria-label', label);
+  setTooltip(target, label);
+  const move = $('pane-window');
+  const action = pair.detached ? 'Dock page' : 'Pop out right page';
+  move.innerHTML = icon(pair.detached ? 'dock' : 'popOut');
+  move.setAttribute('aria-label', action);
+  setTooltip(move, action);
+}
+
 function renderTopControls() {
+  renderPaneControls();
+  renderPageWindows();
   const mode = S.layout?.mode ?? S.frame?.chromeMode ?? 'left';
   const col = S.layout?.column;
   const colToggle = $('column-toggle');
@@ -549,9 +584,12 @@ function renderTopControls() {
   const pillSpan = pill.querySelector('span');
   const curVisit = reading && current() ? visit(current()) : null;
   if (curVisit) {
-    const host = hostOf(curVisit.url);
-    pillSpan.textContent = host && host !== '?' ? `${host} · ${curVisit.label}` : curVisit.label;
-    setTooltip(pill, shortcutTitle(`${curVisit.label}\n${curVisit.url}`, 'search'));
+    const page = visit(S.frame.panes?.left) ?? curVisit;
+    const host = hostOf(page.url);
+    const address = !S.frame.pageWindows ? (host && host !== '?' ? `${host} · ${page.label}` : page.label)
+      : page.label && page.label !== page.url ? `${page.url} · ${page.label}` : page.url;
+    pillSpan.textContent = !$('page-bars').hidden || S.frame.unpaired === 'window' ? 'Search or go…' : address;
+    setTooltip(pill, shortcutTitle(`${page.label}\n${page.url}`, 'search'));
   } else {
     pillSpan.textContent = 'Search or go…';
     setTooltip(pill, shortcutTitle('Search your forest or go to an address', 'search'));
@@ -1139,6 +1177,13 @@ function renderPopover() {
       ...(v.source && v.parent ? [{ kind: 'source', label: 'Return to source page' }] : []),
       ...(v.source?.citation ? [{ kind: 'open-citation', label: 'Open source comment' }] : []),
     );
+    const pair = S.frame?.panes;
+    if (pair && (data === pair.left || data === pair.right)) {
+      const windowAction = pair.detached ? {kind: 'dock-pane', label: 'Dock page'} : {kind: 'pop-out', label: 'Pop out right page'};
+      actions.splice(1, 0, windowAction, {kind: 'single-pane', label: 'Keep only the focused page'});
+    } else if (S.frame.pageWindows && current() && data !== current() && v.canPair) {
+      actions.splice(1, 0, {kind: 'open-beside', label: 'Open beside'}, {kind: 'open-detached', label: 'Open in pop-out'});
+    }
     const html = `<div class="node-menu-title" title="${esc(v.label)}">${visitFav(v, 16)}<span title="${esc(v.label)}">${esc(v.label)}</span></div>` + actions.map((r) => `<button class="menu-row" role="menuitem" data-node-action="${r.kind}">${esc(r.label)}</button>`).join('');
     if (popover.dataset.nodeHtml !== html || popover.dataset.nodeId !== data) {
       popover.innerHTML = html;
@@ -1170,6 +1215,7 @@ function renderPopover() {
         }
         closePopover();
         if (action === 'open') activate(data);
+        else if (['open-beside','open-detached','pop-out','dock-pane','single-pane'].includes(action)) { uncover(); intent(action, {id: data}); }
         else if (action === 'source') activate(v.parent);
         else if (action === 'new-tree') { uncover(); intent('open-page-in-tree', { id: data }); }
         else if (action === 'branch') openPalette({ scope: data, text: '' });
@@ -1737,6 +1783,8 @@ function renderPopover() {
         return `<button data-column-rest="${value}" aria-pressed="${value === rest}"${inTop ? ' disabled' : ''}>${name}</button>`;
       }).join('')
       + '</div></div>'
+      + switchRow('page-windows', {label:'Page windows', detail:'Experimental', on:!!S.frame?.pageWindows,
+        title:shortcutTitle('Drag pages side by side or into a separate window. Zoom out to see page previews', 'forest')})
       + '<div class="menu-separator" data-key="capture-separator"></div>'
       + '<button class="menu-row" role="menuitem" id="menu-shortcuts" data-key="shortcuts" aria-haspopup="dialog"><span class="grow">Keyboard shortcuts</span></button>'
       + `<button class="menu-row" role="menuitem" id="menu-search-engine" data-key="search-engine" aria-haspopup="dialog"><span class="grow">Search engine</span><span class="menu-detail">${esc(searchEngine?.label ?? 'DuckDuckGo')}</span></button>`
@@ -1798,6 +1846,7 @@ function renderPopover() {
     $('show-trees-help').onclick = () => { closePopover(false); intent('trees-help', { show: true }); };
     wireCaptureRow();
     if (blocking) act('blocking', () => intent('blocking', { on: !blocking.on }));
+    act('page-windows', () => intent('page-windows', {on: !S.frame.pageWindows}));
     if (agentWrites) act('agent-writes', () => intent('agent-writes', { on: !agentWrites.on }));
     if (site) act('site-blocking', () => intent('block-site', {
       on: !site.on, origin: site.origin, document: site.document,
@@ -3138,6 +3187,7 @@ function setSurface(surface) {
 
 function setOverlay(kind) {
   if (S.overlay === kind) return;
+  cancelPageDrag();
   if (kind) rememberFocus('overlay');
   S.overlay = kind;
   const forest = $('forest');
@@ -3145,6 +3195,9 @@ function setOverlay(kind) {
     strip.dismissPreview();
     closePopover(false);
     forest.dataset.pending = '';
+    forest.dataset.view = S.forestWants;
+    forest.toggleAttribute('data-page-windows', !!S.frame.pageWindows);
+    if (S.frame.pageWindows && S.forestWants === 'canopy') startOverview();
     $('forest-canopy').hidden = S.forestWants !== 'canopy';
     $('canopy-legend').hidden = S.forestWants !== 'canopy';
     $('forest-history').hidden = S.forestWants !== 'history';
@@ -3156,7 +3209,7 @@ function setOverlay(kind) {
   setLayer(restingLayer());
   syncLayer();
   if (kind) requestForest();
-  else { resetCanopy(); S.forest = null; post({ t: 'forest', do: 'close' }); }
+  else { resetCanopy(); endOverview(); S.forest = null; post({ t: 'forest', do: 'close' }); }
 }
 
 function requestForest() {
@@ -4196,11 +4249,19 @@ window.canopy = {
     renderStart();
     if (initial) requestAnimationFrame(() => requestAnimationFrame(() => { if (S.surface === 'start') post({ t: 'suggestions' }); }));
   },
+  mapPicture(request, id, url) { receiveMapPicture(request, id, url); },
   forest(value, resetFind = false) {
     if (S.overlay !== 'forest') return;
     if (value.view === 'canopy' && !acceptCanopy(value.canopy)) return;
     const first = !S.forest || S.forest.view !== value.view;
     if (first) resetCanopy();
+    $('forest').dataset.view = value.view;
+    const spatial = S.frame.pageWindows && value.view === 'canopy';
+    $('forest').setAttribute('role', spatial ? 'region' : 'dialog');
+    if (spatial) $('forest').removeAttribute('aria-modal');
+    else $('forest').setAttribute('aria-modal','true');
+    if (spatial && !overview) startOverview();
+    if (value.view !== 'canopy') endOverview();
     const field = $('forest-find');
     if (first || resetFind || document.activeElement !== field) field.value = value.query;
     delete $('forest').dataset.pending;
@@ -4209,7 +4270,7 @@ window.canopy = {
     renderForest();
     if (first) {
       focusForest();
-      if (value.view === 'canopy') playEntrance(nodeOfPage(current())?.el, 'forest-locate');
+      if (!spatial && value.view === 'canopy') playEntrance(nodeOfPage(current())?.el, 'forest-locate');
     }
     if (S.popover?.data?.source === 'forest') refreshPopover();
   },
@@ -4655,6 +4716,7 @@ window.canopy = {
   },
   escape(surface) {
     switch (surface) {
+      case 'pageDrag': cancelPageDrag(); break;
       case 'formReturn': answerFormReturn(false); break;
       case 'passwords':
         if (S.passwords.form) closePasswordsForm();
@@ -4671,7 +4733,7 @@ window.canopy = {
         if (S.popover?.kind === 'clear-data' && cancelClearDataStep()) break;
         closePopover();
         break;
-      case 'overlay': closeOverlay(); break;
+      case 'overlay': if (!playCanopyZoom(true)) closeOverlay(); break;
       case 'permissionPrompt': answerPermission('deny', false); break;
       case 'tabPreview': tabPreview.close(true); break;
       case 'sidebar': sessionUi.escape(); break;

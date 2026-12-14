@@ -302,6 +302,16 @@ pub enum ViewEvent {
     /// The page asks for a new window, as `window.open` does. The engine opens the view
     /// `NewWindow::open` made while the event ran, or none; the answer is ignored.
     Create(Box<dyn NewWindow>),
+    PageWindowsEnabled,
+    LinkDrag {
+        drag: gdk::DragContext,
+        url: Option<Url>,
+    },
+    /// The user chose a link from the native menu or dragged it to a page edge or outside.
+    OpenLinkBeside {
+        url: Url,
+        target: super::PaneTarget,
+    },
     /// A view made through `NewWindow::open` is ready to be shown. `size` is the size the page
     /// asked for its area, or `None` when it gave none.
     ReadyToShow {

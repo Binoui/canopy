@@ -8,7 +8,74 @@ use gtk::{
     prelude::*,
 };
 
-use crate::pages::engine::{EngineView, World};
+use crate::{
+    browser::VisitId,
+    pages::{
+        engine::{EngineView, World},
+        PageEvent, Pages, PaneTarget,
+    },
+};
+use url::Url;
+
+// GTK can route a page drag to the chrome even over its transparent content area.
+pub(super) fn link_drag(
+    pages: &Pages,
+    view: &gtk::Widget,
+    drag: &gdk::DragContext,
+    parent: VisitId,
+    link: Option<Url>,
+) {
+    let Some(chrome) = pages.chrome.borrow().as_ref().and_then(|w| w.upgrade()) else {
+        return;
+    };
+    let source = view.downgrade();
+    let target_at = move |chrome: &gtk::Widget, context: &gdk::DragContext, x, y| {
+        let view = source.upgrade()?;
+        if context.drag_get_source_widget().as_ref() != Some(&view) {
+            return None;
+        }
+        let target = chrome
+            .translate_coordinates(&view, x, y)
+            .and_then(|(x, y)| PaneTarget::at_edge(&view, x, y));
+        Some(target)
+    };
+    let motion_target = target_at.clone();
+    let has_link = link.is_some();
+    let motion = chrome.connect_drag_motion(move |chrome, context, x, y, time| {
+        let Some(target) = motion_target(chrome, context, x, y) else {
+            return false;
+        };
+        let action = if has_link && target.is_some() {
+            gdk::DragAction::COPY
+        } else {
+            gdk::DragAction::empty()
+        };
+        context.drag_status(action, time);
+        true
+    });
+    let owner = pages.me.clone();
+    let drop = chrome.connect_drag_drop(move |chrome, context, x, y, time| {
+        let Some(target) = target_at(chrome, context, x, y) else {
+            return false;
+        };
+        if let (Some(pages), Some(target), Some(url)) = (owner.upgrade(), target, &link) {
+            context.drag_finish(true, false, time);
+            if let Err(error) = pages.open_link_beside(parent, url.clone(), target) {
+                pages.receive(PageEvent::Error(error.to_string()));
+            }
+        } else {
+            context.drag_finish(false, false, time);
+        }
+        true
+    });
+    let chrome = chrome.downgrade();
+    drag.add_weak_ref_notify_local(move || {
+        if let Some(chrome) = chrome.upgrade() {
+            chrome.disconnect(motion);
+            chrome.disconnect(drop);
+        }
+    });
+}
 
 /// `webview` is `view`'s widget, whose GTK button events this hears.
 pub(super) fn setup(

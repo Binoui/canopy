@@ -1371,6 +1371,432 @@ fn layout_stays_in_slot() -> Result<()> {
     Ok(())
 }
 
+fn drag_page(ui: &Ui, grip: &str, target: &str, cancel: bool) -> Result<()> {
+    let (x, y) = chrome_point(ui, grip)?;
+    move_to(x, y)?;
+    pump(70);
+    xdo(&["mousedown", "1"])?;
+    let selector = format!("#page-drop [data-destination='{target}']");
+    wait("page placement boxes", || visible(ui, &selector))?;
+    let (tx, ty) = chrome_point(ui, &selector)?;
+    for step in 1..=8 {
+        move_to(x + (tx - x) * step / 8, y + (ty - y) * step / 8)?;
+        pump(35);
+    }
+    wait("drop preview", || {
+        chrome(ui, "$('page-drop').dataset.target").is_ok_and(|v| v == target)
+    })?;
+    if cancel {
+        xdo(&["key", "Escape"])?;
+        wait("Escape cancelled placement", || !visible(ui, "#page-drop"))?;
+    }
+    xdo(&["mouseup", "1"])?;
+    wait("placement finished", || !visible(ui, "#page-drop"))?;
+    Ok(())
+}
+
+fn drag_to_dock(ui: &Ui, window: gtk::Window, side: &str) -> Result<()> {
+    let header = window.titlebar().and_downcast::<gtk::HeaderBar>().unwrap();
+    let grip = header
+        .children()
+        .into_iter()
+        .find(|w| w.is::<gtk::EventBox>())
+        .context("pop-out grip")?;
+    let center =
+        |w: &gtk::Widget| screen_point(ui, w, w.allocated_width() / 2, w.allocated_height() / 2);
+    wait("pop-out grip mapped", || {
+        grip.is_mapped() && grip.allocated_width() > 1
+    })?;
+    let (x, y) = center(&grip)?;
+    move_to(x, y)?;
+    pump(70);
+    xdo(&["mousedown", "1"])?;
+    wait("dock targets", || {
+        header
+            .custom_title()
+            .is_some_and(|t| t.allocated_width() > 1)
+    })?;
+    let target = header
+        .custom_title()
+        .and_downcast::<gtk::Box>()
+        .unwrap()
+        .children()
+        .into_iter()
+        .find(|widget| {
+            widget
+                .downcast_ref::<gtk::Button>()
+                .and_then(|b| b.label())
+                .as_deref()
+                == Some(side)
+        })
+        .context("requested side")?;
+    let (tx, ty) = center(&target)?;
+    for step in 1..=8 {
+        move_to(x + (tx - x) * step / 8, y + (ty - y) * step / 8)?;
+        pump(35);
+    }
+    xdo(&["mouseup", "1"])?;
+    Ok(())
+}
+
+fn page_windows_switch() -> Result<()> {
+    let u = U::new()?;
+    let ui = &u.ui;
+    let source = u.root("/draft")?;
+    let draft = ui.pages.selected_page().native.clone();
+    eval(ui, "field.value='keep my draft'; true")?;
+    assert!(!visible(ui, "#page-grip"));
+    key("ctrl+e")?;
+    wait("classic map", || {
+        visible(ui, "#forest-canopy[data-level=middle]")
+    })?;
+    click_chrome(ui, "#canopy-zoom [data-level=near]")?;
+    wait("classic near labels", || {
+        visible(ui, "#forest-canopy[data-level=near] .lb")
+    })?;
+    assert!(!visible(ui, ".page-picture"));
+    key("Escape")?;
+    wait("back to reading", || !visible(ui, "#forest"))?;
+    click_chrome(ui, "#settings-button")?;
+    wait("off by default", || {
+        visible(ui, "#page-windows[aria-checked=false]")
+    })?;
+    click_chrome(ui, "#page-windows")?;
+    wait("enabled in settings", || {
+        visible(ui, "#page-windows[aria-checked=true]")
+    })?;
+    key("Escape")?;
+    wait("grip appears", || visible(ui, "#page-grip"))?;
+    let waiting = ui.pages.plant(Some(source), &[u.server.url("/route")])?[0].id;
+    drag_page(ui, "#page-grip", "left", false)?;
+    wait("picker visible", || visible(ui, "#page-picker"))?;
+    click_chrome(ui, &format!("[data-choose='{waiting}']"))?;
+    wait("two pages", || {
+        u.cursor() == Some(waiting) && !u.loading() && visible(ui, "#pane-switch")
+    })?;
+    let peer = ui.pages.selected_page().native.clone();
+    click_chrome(ui, "#pane-switch")?;
+    wait("focused draft", || {
+        u.cursor() == Some(source) && draft.is_mapped()
+    })?;
+    click_chrome(ui, "#settings-button")?;
+    wait("enabled switch", || {
+        visible(ui, "#page-windows[aria-checked=true]")
+    })?;
+    click_chrome(ui, "#page-windows")?;
+    wait("classic layout restored", || {
+        !visible(ui, "#page-grip")
+            && !visible(ui, "#page-picker")
+            && !visible(ui, "#pane-switch")
+            && !peer.is_mapped()
+            && draft.is_mapped()
+            && visible(ui, "#page-windows[aria-checked=false]")
+    })?;
+    assert_eq!(eval(ui, "JSON.stringify(field.value)")?, "keep my draft");
+    assert_eq!(
+        std::fs::read_to_string(u._dir.path().join("experimental-page-windows"))?.trim(),
+        "off"
+    );
+    Ok(())
+}
+
+fn experimental_windows() -> Result<U> {
+    let u = U::new()?;
+    chrome(&u.ui, "intent('page-windows', {on:true})")?;
+    wait("page windows enabled", || {
+        chrome(&u.ui, "S.frame.pageWindows").is_ok_and(|v| v == true)
+    })?;
+    Ok(u)
+}
+
+fn pop_out_first_frame() -> Result<()> {
+    let u = experimental_windows()?;
+    let ui = &u.ui;
+    u.root("/draft")?;
+    let draft = ui.pages.selected_page().native.clone();
+    eval(ui, "field.value='keep my draft'; true")?;
+    for _ in 0..2 {
+        chrome(ui, "placePage(current(), 'window')")?;
+        wait("draft mapped in pop-out", || {
+            draft.is_mapped() && draft.toplevel().as_ref() != Some(ui.window.upcast_ref())
+        })?;
+        eval(ui, "window.painted=false; requestAnimationFrame(() => requestAnimationFrame(() => window.painted=true)); true")?;
+        wait("pop-out paints consecutive frames", || {
+            eval(ui, "JSON.stringify(window.painted)").is_ok_and(|v| v == true)
+        })?;
+        draft
+            .toplevel()
+            .and_downcast::<gtk::Window>()
+            .unwrap()
+            .close();
+        wait("draft docked", || {
+            draft.is_mapped() && draft.toplevel().as_ref() == Some(ui.window.upcast_ref())
+        })?;
+        assert_eq!(eval(ui, "JSON.stringify(field.value)")?, "keep my draft");
+    }
+    assert_eq!(u.server.hits("/draft"), 1);
+    Ok(())
+}
+
+fn page_windows() -> Result<()> {
+    let u = experimental_windows()?;
+    let ui = &u.ui;
+    ui.window.resize(1240, 800);
+    let source = u.root("/draft")?;
+    let draft = ui.pages.selected_page().native.clone();
+    eval(ui, "field.value='keep my draft'; scrollTo(0, 200); true")?;
+    let waiting = ui.pages.plant(Some(source), &[u.server.url("/route")])?[0].id;
+    wait("page grip", || visible(ui, "#page-grip"))?;
+    let width = draft.allocated_width();
+    drag_page(ui, "#page-grip", "left", true)?;
+    assert!(!visible(ui, "#page-picker"));
+    assert_eq!(draft.allocated_width(), width);
+    drag_page(ui, "#page-grip", "right", false)?;
+    wait("page moved right and a choice on the left", || {
+        draft.allocated_width() < width && visible(ui, &format!("[data-choose='{waiting}']"))
+    })?;
+    click_chrome(ui, "#cancel-picker")?;
+    wait("full draft", || draft.allocated_width() == width)?;
+    drag_page(ui, "#page-grip", "window", false)?;
+    wait("draft in its own window", || {
+        draft.toplevel().as_ref() != Some(ui.window.upcast_ref()) && visible(ui, "#page-picker")
+    })?;
+    draft
+        .toplevel()
+        .and_downcast::<gtk::Window>()
+        .unwrap()
+        .close();
+    wait("docked as one full page", || {
+        draft.toplevel().as_ref() == Some(ui.window.upcast_ref()) && !visible(ui, "#page-picker")
+    })?;
+    key("ctrl+e")?;
+    wait("zoom shows the actual page", || {
+        chrome(ui, "mapView?.zoom === null && !!document.querySelector('.canopy-item[data-current=true] .page-picture > img')?.naturalWidth").is_ok_and(|v| v == true)
+    })?;
+    let card = format!("#forest-canopy [data-page='{waiting}'][data-st=waiting]");
+    let (_, _, w, h) = rect(ui, &card)?;
+    assert!(w >= 240. && h >= 120.);
+    assert!(visible(ui, "#session-sidebar"));
+    drag_page(ui, &format!("{card} [data-grip]"), "left", false)?;
+    wait("waiting page opened to the left", || {
+        u.cursor() == Some(waiting) && !u.loading() && !visible(ui, "#forest")
+    })?;
+    let peer = ui.pages.selected_page().native.clone();
+    assert!(draft.is_mapped() && peer.allocation().x() < draft.allocation().x());
+    let grip = format!("#page-bars [data-grip='{source}']");
+    assert!(text(ui, &format!("[data-address='{source}']")).contains("/draft"));
+    assert!(text(ui, &format!("[data-address='{waiting}']")).contains("/route"));
+    drag_page(ui, &grip, "left", false)?;
+    wait("live pages swapped", || {
+        draft.allocation().x() < peer.allocation().x()
+    })?;
+    drag_page(ui, &grip, "window", false)?;
+    wait("dragged page popped out", || {
+        draft.toplevel() != peer.toplevel()
+    })?;
+    drag_to_dock(
+        ui,
+        draft.toplevel().and_downcast::<gtk::Window>().unwrap(),
+        "Right",
+    )?;
+    wait("dock keeps both pages", || {
+        draft.toplevel() == peer.toplevel() && visible(ui, &grip)
+    })?;
+    let third = ui.pages.plant(Some(source), &[u.server.url("/source")])?[0].id;
+    key("ctrl+e")?;
+    let third_grip = format!("#forest-canopy [data-grip='{third}']");
+    wait("third page on the map", || {
+        visible(ui, &third_grip) && chrome(ui, "mapView?.zoom === null").is_ok_and(|v| v == true)
+    })?;
+    drag_page(ui, &third_grip, "left", false)?;
+    wait("replaced only the left page", || {
+        u.cursor() == Some(third) && !u.loading() && !peer.is_mapped() && draft.is_mapped()
+    })?;
+    assert!(draft.allocation().x() > ui.pages.selected_page().native.allocation().x());
+    let (x, y) = screen_point(ui, &draft, 50, 80)?;
+    click_at(x, y)?;
+    wait("draft active", || u.cursor() == Some(source))?;
+    assert_eq!(
+        eval(ui, "JSON.stringify([field.value,scrollY])")?,
+        json!(["keep my draft", 200])
+    );
+    assert_eq!(u.server.hits("/draft"), 1);
+    Ok(())
+}
+
+fn two_live_pages() -> Result<()> {
+    let u = experimental_windows()?;
+    let ui = &u.ui;
+    let source = u.root("/source")?;
+    let draft = u.nav("/draft")?;
+    let left = ui.pages.selected_page().native.clone();
+    eval(ui, "field.value='unfinished'; scrollTo(0, 350); true")?;
+    wait("draft visible in outline", || {
+        visible(ui, &format!("[data-page-menu='{draft}']"))
+    })?;
+    if !visible(ui, &format!("[data-page-menu='{source}']")) {
+        click_chrome(ui, ".active-pages-wrap .whole-tree-btn")?;
+    }
+    page_menu(ui, &format!("[data-page-menu='{source}']"))?;
+    click_chrome(ui, "[data-node-action='open-beside']")?;
+    wait("ancestor beside draft", || {
+        u.cursor() == Some(source) && !u.loading()
+    })?;
+    let right = ui.pages.selected_page().native.clone();
+    assert_ne!(left, right);
+    assert!(left.is_mapped() && right.is_mapped());
+    assert!(left.allocation().x() + left.allocation().width() <= right.allocation().x());
+    eval(ui, "field.value='reference'; true")?;
+    page_menu(ui, &format!("[data-page-menu='{source}']"))?;
+    click_chrome(ui, "[data-node-action='pop-out']")?;
+    wait("separate window", || {
+        right.is_mapped() && right.toplevel() != left.toplevel()
+    })?;
+    assert_eq!(eval(ui, "JSON.stringify(field.value)")?, "reference");
+    right
+        .toplevel()
+        .and_downcast::<gtk::Window>()
+        .unwrap()
+        .close();
+    wait("dock", || {
+        right.is_mapped() && right.toplevel() == left.toplevel()
+    })?;
+    assert_eq!(eval(ui, "JSON.stringify(field.value)")?, "reference");
+    let rect = left.allocation();
+    let (x, y) = page_point(ui, rect.x() + 50, rect.y() + 90)?;
+    click_at(x, y)?;
+    wait("draft focused", || u.cursor() == Some(draft))?;
+    assert_eq!(
+        eval(ui, "JSON.stringify([field.value,scrollY])")?,
+        json!(["unfinished", 350])
+    );
+    u.root("/different-tree")?;
+    assert!(!left.is_mapped() && !right.is_mapped());
+    ui.pages.go(Go::Tree(source.to_string().parse()?))?;
+    wait("pair on return", || {
+        u.cursor() == Some(draft) && left.is_mapped() && right.is_mapped()
+    })?;
+    let third = ui.pages.plant(Some(source), &[u.server.url("/route")])?[0].id;
+    key("ctrl+e")?;
+    wait("both panes on the map", || {
+        chrome(ui, "mapView?.zoom === null").is_ok_and(|v| v == true)
+            && visible(
+                ui,
+                &format!("#forest-canopy [data-page='{draft}'][data-pane='Left'][aria-current]"),
+            )
+            && visible(
+                ui,
+                &format!("#forest-canopy [data-page='{source}'][data-pane='Right']"),
+            )
+    })?;
+    click_chrome(ui, &format!("#forest-canopy [data-page='{source}']"))?;
+    wait("map focused the reference", || {
+        !visible(ui, "#forest-canopy") && u.cursor() == Some(source)
+    })?;
+    assert_eq!(eval(ui, "JSON.stringify(field.value)")?, "reference");
+    key("ctrl+e")?;
+    let item = format!("#forest-canopy [data-page='{third}']");
+    wait("third page on the map", || {
+        chrome(ui, "mapView?.zoom === null").is_ok_and(|v| v == true) && visible(ui, &item)
+    })?;
+    click_chrome(ui, &item)?;
+    wait("third page replaces the reference", || {
+        u.cursor() == Some(third) && !u.loading() && !right.is_mapped()
+    })?;
+    assert!(left.is_mapped());
+    ui.pages.go(Go::Visit(source))?;
+    wait("reference returns", || u.cursor() == Some(source))?;
+    assert!(left.is_mapped() && right.is_mapped());
+    assert_eq!(eval(ui, "JSON.stringify(field.value)")?, "reference");
+    click_chrome(ui, "#pane-switch")?;
+    wait("switch to draft", || u.cursor() == Some(draft))?;
+    ui.pages.go(Go::Parent)?;
+    wait("Back focuses the existing reference", || {
+        u.cursor() == Some(source) && ui.pages.selected_page().native == right
+    })?;
+    assert_eq!(eval(ui, "JSON.stringify(field.value)")?, "reference");
+    ui.pages.go(Go::Visit(draft))?;
+    wait("draft remains live after Back", || {
+        u.cursor() == Some(draft)
+    })?;
+    click_chrome(ui, "#pane-single")?;
+    wait("keep draft", || left.is_mapped() && !right.is_mapped())?;
+    assert_eq!(
+        eval(ui, "JSON.stringify([field.value,scrollY])")?,
+        json!(["unfinished", 350])
+    );
+    assert_eq!(u.server.hits("/draft"), 1);
+    Ok(())
+}
+
+fn link_beside() -> Result<()> {
+    let u = experimental_windows()?;
+    let ui = &u.ui;
+    let source = u.root("/source")?;
+    let left = ui.pages.selected_page().native.clone();
+    eval(ui, "field.value='keep me'; true")?;
+    let (x, y) = element_point(ui, "fork")?;
+    let (edge, _) = screen_point(ui, &left, left.allocated_width() - 15, 0)?;
+    let drag_to_edge = || -> Result<()> {
+        move_to(x, y)?;
+        pump(100);
+        xdo(&["mousedown", "1"])?;
+        for step in 1..=16 {
+            move_to(x + (edge - x) * step / 16, y + 6 * step)?;
+            pump(50);
+        }
+        Ok(())
+    };
+    drag_to_edge()?;
+    xdo(&["key", "Escape", "mouseup", "1"])?;
+    pump(600);
+    assert_eq!(u.cursor(), Some(source));
+    assert_eq!(ui.snapshot()?.visits.len(), 1);
+    drag_to_edge()?;
+    xdo(&["mouseup", "1"])?;
+    wait("dragged link beside the source", || {
+        u.cursor_path() == "/d" && !u.loading() && visible(ui, "#pane-window")
+    })?;
+    let right = ui.pages.selected_page().native.clone();
+    assert!(left.is_mapped() && right.is_mapped());
+    assert!(left.allocation().x() < right.allocation().x());
+    assert_eq!(ui.snapshot()?.visits.len(), 2);
+    assert_eq!(ui.snapshot()?.current_visit().unwrap().parent, Some(source));
+
+    u.server.gate("slow", true);
+    eval(ui, "fork.href='/gate/slow'; fork.click(); true")?;
+    wait("second page waiting on the server", || {
+        u.server.hits("/gate/slow") > 0
+    })?;
+    let (x, y) = screen_point(ui, &left, 100, 100)?;
+    click_at(x, y)?;
+    wait("source has focus", || u.cursor() == Some(source))?;
+    u.server.gate("slow", false);
+    wait("unfocused page finished", || !right.is_loading())?;
+    assert_eq!(u.cursor(), Some(source));
+    assert_eq!(eval(ui, "JSON.stringify(field.value)")?, "keep me");
+    click_chrome(ui, "#pane-switch")?;
+    wait("new document in right pane", || {
+        u.cursor_path() == "/gate/slow"
+    })?;
+    assert_eq!(ui.pages.selected_page().native, right);
+    click_chrome(ui, "#pane-window")?;
+    wait("window shows the full page address", || {
+        right
+            .toplevel()
+            .and_downcast::<gtk::Window>()
+            .and_then(|w| w.titlebar())
+            .and_downcast::<gtk::HeaderBar>()
+            .and_then(|h| h.subtitle())
+            .as_deref()
+            == Some(u.server.url("/gate/slow").as_str())
+    })?;
+    let window = right.toplevel().unwrap();
+    ui.window.close();
+    wait("closing Canopy closes the pop-out", || !window.is_mapped())?;
+    Ok(())
+}
+
 /// Opens a new tree, then 300 ms after it shows, clicks the first tree's tab, ten times.
 fn main() -> Result<()> {
     let _runtime = common::private_runtime()?;
@@ -1394,6 +1820,11 @@ fn main() -> Result<()> {
         .collect();
     type Case = (&'static str, fn() -> Result<()>);
     let cases: &[Case] = &[
+        ("page_windows_switch", page_windows_switch),
+        ("pop_out_first_frame", pop_out_first_frame),
+        ("page_windows", page_windows),
+        ("two_live_pages", two_live_pages),
+        ("link_beside", link_beside),
         ("overlay", overlay_pixels),
         ("first_address", first_address_survives_initial_home),
         ("inactive_focus", page_focus_survives_inactive_switch),

@@ -3,6 +3,7 @@ let mapRequest = 0;
 
 function stopMotion() {
   if (!mapView) return;
+  cancelCanopyZoom();
   if (mapView.motion) { cancelAnimationFrame(mapView.motion.raf); mapView.motion = null; }
   if (mapView.inertia) { cancelAnimationFrame(mapView.inertia.raf); mapView.inertia = null; }
 }
@@ -39,6 +40,145 @@ function screenOf(node, s = scaleNow()) {
   return [mapView.pan[0] + node.x * s, mapView.pan[1] + node.y * s];
 }
 
+let pictureRequest = 0;
+let overview = null;
+
+function startOverview() {
+  const pair = S.frame?.panes;
+  const front = (pair ? [pair.left,pair.right] : [mainPage()]).filter(Boolean);
+  const retained = Object.values(S.frame.visits).filter(v => v.canPair && (v.live || v.loaded));
+  const visits = [...new Set([...front, ...retained.map(v => v.id)])].slice(0,8);
+  const request = ++pictureRequest;
+  overview = {request, pictures:new Map(), pending:new Set(front)};
+  post({t:'map-pictures', request, visits});
+}
+
+function endOverview() {
+  if (!overview) return;
+  overview = null;
+  post({t:'map-pictures', request:++pictureRequest, visits:[]});
+  $('forest-canopy').querySelectorAll('.page-picture > img').forEach(image => image.remove());
+}
+
+async function receiveMapPicture(request, id, url) {
+  if (request !== overview?.request) return;
+  if (url) {
+    const img = new Image();
+    img.draggable = false;
+    img.alt = '';
+    img.src = url;
+    try { await img.decode(); } catch { url = null; }
+    if (request !== overview?.request) return;
+    if (url) {
+      overview.pictures.set(id, img);
+      if (mapView) nodeOfPage(id)?.el.querySelector('.page-picture')?.append(img);
+    }
+  }
+  overview.pending.delete(id);
+  if (!overview.pending.size && mapView?.zoom?.waiting) startPageMotion();
+}
+
+function cancelCanopyZoom() {
+  if (!mapView?.zoom) return;
+  const zoom = mapView.zoom;
+  mapView.zoom = null;
+  clearTimeout(zoom.timer);
+  for (const animation of zoom.animations) animation.cancel();
+  for (const tile of zoom.tiles) tile.remove();
+  delete $('forest').dataset.capturing;
+}
+
+function playCanopyZoom(closing = false, go = null) {
+  if (!S.frame?.pageWindows || !mapView || reducedMotion.matches || !S.layout || S.surface !== 'reading' || canopyValue().focusedTree) return false;
+  if (mapView.zoom) {
+    if (mapView.zoom.waiting) { cancelCanopyZoom(); return false; }
+    for (const animation of mapView.zoom.animations) animation.reverse();
+    mapView.zoom.closing = !mapView.zoom.closing;
+    return true;
+  }
+  settleMotion();
+  const zoom = mapView.zoom = {animations:[], tiles:[], closing, go};
+  if (!closing && overview?.pending.size) {
+    $('forest').dataset.capturing = '';
+    zoom.waiting = true;
+    zoom.timer = setTimeout(startPageMotion, 240);
+    return true;
+  }
+  return startPageMotion();
+}
+
+function startPageMotion() {
+  const zoom = mapView?.zoom;
+  if (!zoom) return false;
+  clearTimeout(zoom.timer);
+  zoom.waiting = false;
+  delete $('forest').dataset.capturing;
+  const view = $('forest-canopy'), box = view.getBoundingClientRect();
+  const {closing, go, animations, tiles} = zoom;
+  const reading = readingPages();
+  const alreadyShown = reading.some(([id]) => id === go);
+  const frames = [];
+  for (const [page, rect] of reading) {
+    const id = go && !alreadyShown && (page === current() || reading.length === 1) ? go : page;
+    const node = nodeOfPage(id);
+    if (!node) continue;
+    const picture = node.el.querySelector('.page-picture');
+    const target = (picture ?? node.el).getBoundingClientRect();
+    if (target.right <= box.left || target.left >= box.right || target.bottom <= box.top || target.top >= box.bottom) continue;
+    frames.push({node, rect, target, picture, id});
+  }
+  if (!frames.length) { cancelCanopyZoom(); return false; }
+
+  const timing = {duration:closing ? 285 : 390, easing:'cubic-bezier(.22,.65,.22,1)',
+    direction:closing ? 'reverse' : 'normal', fill:'both'};
+  const world = view.querySelector('.canopy-world');
+  const [px,py] = mapView.pan;
+  const first = frames[0], last = frames.at(-1);
+  const scale = Math.max(1.35, first.rect[2] / first.target.width);
+  const [x,y,w,h] = S.layout.content;
+  const cx = (first.target.left+last.target.right)/2-box.left;
+  const cy = (first.target.top+last.target.bottom)/2-box.top;
+  const tx = x+w/2-box.left+(px-cx)*scale;
+  const ty = y+h/2-box.top+(py-cy)*scale;
+  animations.push(world.animate([
+    {transform:`translate(${tx}px,${ty}px) scale(${scale})`},
+    {transform:`translate(${px}px,${py}px) scale(1)`},
+  ], timing));
+  for (const {node,rect,target,picture,id} of frames) {
+    const tile = document.createElement('div');
+    tile.className = 'page-flight';
+    const caption = node.el.querySelector('.page-caption')?.cloneNode(true);
+    if (caption) tile.append(caption);
+    const surface = document.createElement('span');
+    surface.className = 'flight-surface';
+    const image = overview?.pictures.get(id);
+    if (image) surface.append(image.cloneNode());
+    else if (picture) surface.append(picture.cloneNode(true));
+    else surface.textContent = visit(id)?.label ?? '';
+    tile.append(surface);
+    document.body.append(tile);
+    tiles.push(tile);
+    const [left,top,width,height] = rect;
+    const at = (x,y,w,h) => ({left:x+'px',top:y+'px',width:w+'px',height:h+'px'});
+    animations.push(tile.animate([at(left,top,width,height),at(target.left,target.top,target.width,target.height)], timing));
+    if (caption) animations.push(caption.animate([{opacity:0},{opacity:1,offset:.65},{opacity:1}],timing));
+    animations.push(node.el.animate([{opacity:0},{opacity:0}],timing));
+  }
+  const main = animations[0];
+  animations.push(repaintChrome(timing));
+  main.onfinish = () => {
+    if (mapView?.zoom !== zoom || main.playState !== 'finished') return;
+    if (zoom.closing && go) {
+      if (!nodeOfPage(go)) { cancelCanopyZoom(); return; }
+      post({t:'forest',do:'go',id:go});
+      return;
+    }
+    cancelCanopyZoom();
+    if (zoom.closing) closeOverlay();
+  };
+  return true;
+}
+
 function holdAt(key) {
   const node = mapView?.nodes.get(key);
   if (!node) return;
@@ -67,6 +207,7 @@ function snapshot() {
 
 function settleMotion() {
   if (!mapView) return;
+  cancelCanopyZoom();
   if (mapView.inertia) {
     cancelAnimationFrame(mapView.inertia.raf);
     mapView.inertia = null;
@@ -268,6 +409,7 @@ function renderCanopy(value) {
       witness: null,
       glide: false,
       motion: null,
+      zoom: null,
       gestureAt: 0,
       samples: [],
       inertia: null,
@@ -277,7 +419,7 @@ function renderCanopy(value) {
       value,
     };
   }
-  settleMotion();
+  if (mapView.motion || mapView.inertia) settleMotion();
   const before = first ? null : snapshot();
   const prevTrace = mapView.trace;
   const changedLayout = !first && canopyValue().layout !== value.layout;
@@ -309,6 +451,7 @@ function renderCanopy(value) {
   if (!tipNode) hideTip();
   else if (!$('canopy-tip').hidden) $('canopy-tip').textContent = value.items[+tipNode.el.dataset.index].tip;
   if (changedLayout || changedFocusedTree) {
+    cancelCanopyZoom();
     mapView.k = value.place.k;
     mapView.pan = [...value.place.pan];
     mapView.witness = null;
@@ -361,8 +504,9 @@ function renderCanopy(value) {
     if (traced && !mapView.motion) trace(traced);
     else if (!traced) untrace();
   }
-  if (changedLayout || changedFocusedTree) {
-    focusItem(homeKey(value));
+  if (changedLayout || changedFocusedTree || mapView.showFocus) {
+    focusItem(mapView.showFocus ? mapView.focus : homeKey(value));
+    mapView.showFocus = false;
     untrace();
     hideTip();
   }
@@ -371,6 +515,7 @@ function renderCanopy(value) {
     fitTree(false);
   }
   renderCanopyHeader(value);
+  if (first) playCanopyZoom();
 }
 
 function patchItems(value) {
@@ -378,7 +523,7 @@ function patchItems(value) {
   if (!value.items.some(i => i.k === mapView.focus)) mapView.focus = homeKey(value);
   value.items.forEach((item, index) => {
     seen.add(item.k);
-    const { x, y, nav, up, via, ...shown } = item, sig = JSON.stringify(shown);
+    const { x, y, nav, up, via, ...shown } = item, sig = value.level + JSON.stringify(shown);
     let node = mapView.nodes.get(item.k);
     if (!node) {
       const el = document.createElement('button');
@@ -394,6 +539,8 @@ function patchItems(value) {
       el.dataset.st = item.st ?? '';
       if (item.standing) el.dataset.standing = item.standing; else delete el.dataset.standing;
       el.dataset.current = String(!!item.current);
+      if (item.pane) el.dataset.pane = item.pane; else delete el.dataset.pane;
+      if (item.current && item.go) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current');
       el.dataset.previous = String(!!item.previous);
       el.dataset.playing = String(!!item.playing);
       if (item.dormant) el.dataset.dormant = 'true'; else delete el.dataset.dormant;
@@ -418,6 +565,8 @@ function patchItems(value) {
       el.style.width = `${item.w}px`;
       el.style.height = `${item.h}px`;
       el.innerHTML = itemHtml(item);
+      const img = overview?.pictures.get(item.go);
+      if (img) el.querySelector('.page-picture')?.append(img);
       node.sig = sig;
     }
     if (node.x !== x || node.y !== y) {
@@ -440,6 +589,19 @@ function itemHtml(item) {
       ? `<i class="hits">${item.hits}</i>`
       : `<span class="spark">${(item.bars ?? []).map(n => `<i style="--n:${Math.min(n, 6)}"${n >= 3 ? ' class="deep"' : ''}></i>`).join('')}${item.more ? `<i class="more">+${item.more}</i>` : ''}</span>`;
     return `<span class="day-top"><b>${esc(item.t)}</b><em>${esc(item.sub)}</em></span>${body}`;
+  }
+  if (S.frame.pageWindows && mapView.drawn === 'near') {
+    const page = visit(item.go);
+    const status = item.pane ?? (item.current ? 'Current' : item.st === 'waiting' ? 'Waiting' : item.st === 'open' ? 'Open' : 'Visited');
+    const grip = page?.canPair ? windowGrip(page) : '';
+    const context = page?.source?.excerpt || page?.source?.text;
+    const fallback = item.st === 'waiting'
+      ? `<span class="waiting-preview">${context ? `<span>${esc(context)}</span>` : ''}<b>Open page →</b></span>`
+      : `<span class="picture-label">${fav(item.url,true,26)}${esc(hostOf(item.url))}</span>`;
+    return `<span class="page-caption">${grip}<span class="mk">${fav(item.url,item.st!=='waiting',18)}${playingMark(item.playing)}</span>
+      <span class="lb"><b>${esc(item.t)}</b><em>${esc(item.url)}</em></span>
+      <span class="page-status">${esc(status)}</span></span>
+      <span class="page-picture">${fallback}</span>`;
   }
   const tags = (item.tags ?? []).map(t => `<i class="tag${t === 'Back' ? ' back' : ''}">${esc(t)}</i>`).join('');
   const count = item.n ? `<i class="cnt">${esc(item.n)}</i>` : '';
@@ -566,7 +728,10 @@ $('forest-canopy').addEventListener('wheel', e => {
 
 $('canopy-zoom').addEventListener('click', e => {
   const b = e.target.closest('[data-level]');
-  if (b && mapView) zoomAround(focusedPoint(), band(b.dataset.level).rest, true);
+  if (b && mapView) {
+    mapView.showFocus = b.dataset.level !== mapView.drawn;
+    zoomAround(focusedPoint(), band(b.dataset.level).rest, true);
+  }
 });
 
 $('canopy-fit').addEventListener('click', () => fitTree());
@@ -657,7 +822,7 @@ function canopyClick(e) {
     return;
   }
   if (item.kind === 'tree') post({ t: 'forest', do: 'act', tree: item.id, act: 'open' });
-  else post({ t: 'forest', do: 'go', id: item.go });
+  else if (!playCanopyZoom(true, item.go)) post({ t: 'forest', do: 'go', id: item.go });
 }
 
 $('canopy-back').addEventListener('click', () => post({ t: 'forest', do: 'go', id: $('canopy-back').dataset.go }));
@@ -684,8 +849,8 @@ function hideTip() {
 
 $('forest-canopy').addEventListener('pointerover', e => {
   const el = e.target.closest('.canopy-item');
-  if (el && !el.contains(e.relatedTarget)) {
-    showTip(el);
+  if (el && !el.contains(e.relatedTarget) && !mapView?.zoom) {
+    if (!S.frame.pageWindows || mapView?.drawn !== 'near') showTip(el);
     trace(el);
   }
 });
@@ -693,8 +858,8 @@ $('forest-canopy').addEventListener('pointerover', e => {
 $('forest-canopy').addEventListener('pointerout', e => {
   const el = e.target.closest('.canopy-item');
   if (el && !el.contains(e.relatedTarget)) {
-    hideTip();
-    untrace();
+    if (mapView?.tipKey === el.dataset.key) hideTip();
+    if (mapView?.trace === el.dataset.key) untrace();
   }
 });
 

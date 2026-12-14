@@ -108,6 +108,7 @@ mod tests {
         };
         let frozen = [page("a"), page("b"), page("c")];
         let frame = ChromeFrame {
+            panes: None,
             canopy_layout: Default::default(),
             chrome_mode: Default::default(),
             shown: Default::default(),
@@ -126,6 +127,7 @@ mod tests {
             muted: Default::default(),
             muted_trees: Default::default(),
             capture_enabled: true,
+            page_windows: false,
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),
@@ -171,6 +173,7 @@ mod tests {
             )
             .unwrap();
         let frame = ChromeFrame {
+            panes: None,
             canopy_layout: Default::default(),
             chrome_mode: Default::default(),
             shown: Default::default(),
@@ -189,6 +192,7 @@ mod tests {
             muted: Default::default(),
             muted_trees: Default::default(),
             capture_enabled: true,
+            page_windows: false,
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),

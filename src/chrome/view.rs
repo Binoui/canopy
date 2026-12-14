@@ -135,6 +135,9 @@ pub(crate) fn frame(
     }
     visible.extend(surfaces.palette);
     visible.extend(frame.playing.iter().copied());
+    if let Some(panes) = frame.panes {
+        visible.extend([panes.left, panes.right]);
+    }
     visible.extend(frame.page_area.visit());
     if let Some(start) = &start {
         for mini in start["shelf"]
@@ -212,6 +215,11 @@ pub(crate) fn frame(
         });
     json!({
         "current": current.map(|id| id.to_string()),
+        "panes": frame.panes.map(|panes| json!({
+            "left": panes.left.to_string(),
+            "right": panes.right.to_string(),
+            "detached": panes.detached,
+        })),
         "siteOrigin": current_site_origin,
         "newTree": new_tree,
         "chromeMode": frame.chrome_mode.as_str(),
@@ -223,6 +231,7 @@ pub(crate) fn frame(
         "column": column_value(frame, ColumnTree::of(frame).as_ref()),
         "files": files_value(&frame.files),
         "captureEnabled": frame.capture_enabled,
+        "pageWindows": frame.page_windows,
         "agentWrites": {
             "label": "Let agents change trees",
             "title": "Programs on this computer can open pages in the background, name trees and put trees away with the canopy command.",
@@ -344,6 +353,7 @@ pub(super) fn layout_value(layout: WindowLayout, stamp: LayoutStamp) -> Value {
         "band": rect(layout.band()),
         "rows": rows,
         "content": rect(layout.content()),
+        "split": crate::pages::split_content(layout.content()).map(rect),
         "column": {
             "rest": layout.rest().as_str(),
             "restShown": layout.rest_shown().as_str(),
@@ -615,6 +625,7 @@ pub(super) fn visit_value(
                 format!("From {host} · {}", source.link_text)
             },
             "citation": forest.citation_parent_matches(visit.id),
+            "excerpt": source.excerpt.chars().take(180).collect::<String>(),
         })
     });
     let standing = forest
@@ -632,6 +643,7 @@ pub(super) fn visit_value(
         "standing": standing.as_str(),
         "pinned": standing == Standing::Pinned,
         "nodeMenu": node_menu(forest, visit),
+        "canPair": forest.is_drawn(visit.id) && forest.tree_of(visit.id) == forest.current().and_then(|id| forest.tree_of(id)),
         "loaded": dot_loaded,
         "live": live.contains(&visit.id),
         "playing": playing.contains(&visit.id),
@@ -957,6 +969,7 @@ mod tests {
         });
         ChromeFrame {
             forest,
+            panes: None,
             canopy_layout: Default::default(),
             chrome_mode: Default::default(),
             shown: Default::default(),
@@ -970,6 +983,7 @@ mod tests {
             muted: Default::default(),
             muted_trees: Default::default(),
             capture_enabled: true,
+            page_windows: false,
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),
@@ -1200,6 +1214,7 @@ mod tests {
             )
             .unwrap();
         let frame = ChromeFrame {
+            panes: None,
             canopy_layout: Default::default(),
             chrome_mode: Default::default(),
             shown: Default::default(),
@@ -1218,6 +1233,7 @@ mod tests {
             muted: Default::default(),
             muted_trees: Default::default(),
             capture_enabled: true,
+            page_windows: false,
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),
@@ -1268,6 +1284,7 @@ mod tests {
     fn loaded_frame_serializes_all_three_states() {
         let (forest, ids) = chain();
         let mut frame = ChromeFrame {
+            panes: None,
             canopy_layout: Default::default(),
             chrome_mode: Default::default(),
             shown: Default::default(),
@@ -1282,6 +1299,7 @@ mod tests {
             muted: Default::default(),
             muted_trees: Default::default(),
             capture_enabled: true,
+            page_windows: false,
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),
@@ -1537,6 +1555,7 @@ mod tests {
         )
         .unwrap();
         let frame = ChromeFrame {
+            panes: None,
             canopy_layout: Default::default(),
             chrome_mode: Default::default(),
             shown: Default::default(),
@@ -1551,6 +1570,7 @@ mod tests {
             muted_trees: Default::default(),
             forest,
             capture_enabled: true,
+            page_windows: false,
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),
@@ -1584,6 +1604,7 @@ mod tests {
     fn settled_current_pages_stay_scoped_during_a_navigation() {
         let (forest, ids) = chain_with_lifecycle(crate::browser::Spot::History { settled_at: 1 });
         let frame = ChromeFrame {
+            panes: None,
             canopy_layout: Default::default(),
             chrome_mode: Default::default(),
             shown: Default::default(),
@@ -1598,6 +1619,7 @@ mod tests {
             muted_trees: Default::default(),
             forest,
             capture_enabled: true,
+            page_windows: false,
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),
@@ -1625,6 +1647,39 @@ mod tests {
         assert_eq!(value["current"], ids[1].to_string());
         assert_eq!(value["visits"].as_object().unwrap().len(), 3);
     }
+    #[test]
+    fn frame_reports_both_visible_visits_and_window_placement() {
+        let (forest, ids) = chain();
+        let mut chrome = frame_of(forest);
+        let render = |chrome: &ChromeFrame| {
+            frame(
+                chrome,
+                &[],
+                crate::ui::standalone_layout(1240, 800),
+                Surfaces {
+                    start: false,
+                    palette: None,
+                },
+            )
+        };
+        assert_eq!(render(&chrome).get("panes"), Some(&Value::Null));
+        for detached in [false, true] {
+            chrome.panes = Some(crate::pages::PanePair {
+                left: ids[1],
+                right: ids[0],
+                detached,
+            });
+            assert_eq!(
+                render(&chrome)["panes"],
+                json!({
+                    "left": ids[1].to_string(),
+                    "right": ids[0].to_string(),
+                    "detached": detached,
+                })
+            );
+        }
+    }
+
     #[test]
     fn the_frame_carries_the_strip_faces_and_shared_visit_data() {
         let (forest, ids) = chain();
@@ -1678,6 +1733,7 @@ mod tests {
             missing,
         };
         let frame = ChromeFrame {
+            panes: None,
             canopy_layout: Default::default(),
             chrome_mode: Default::default(),
             shown: Default::default(),
@@ -1692,6 +1748,7 @@ mod tests {
             muted_trees: Default::default(),
             forest,
             capture_enabled: true,
+            page_windows: false,
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),
@@ -1796,6 +1853,7 @@ mod tests {
         .unwrap();
         assert_eq!(forest.tabs()[0].dot_count, 0);
         let frame = ChromeFrame {
+            panes: None,
             canopy_layout: Default::default(),
             chrome_mode: Default::default(),
             shown: Default::default(),
@@ -1810,6 +1868,7 @@ mod tests {
             muted: Default::default(),
             muted_trees: Default::default(),
             capture_enabled: true,
+            page_windows: false,
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),

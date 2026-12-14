@@ -121,6 +121,7 @@ fn main() -> Result<()> {
         .unwrap_or(400);
     for i in 0..7 {
         let frame = ChromeFrame {
+            panes: None,
             canopy_layout: Default::default(),
             chrome_mode: Default::default(),
             shown: b.showings()?,
@@ -141,6 +142,7 @@ fn main() -> Result<()> {
             pending: None,
             page_area: Default::default(),
             capture_enabled: false,
+            page_windows: false,
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),

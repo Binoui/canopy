@@ -22,7 +22,7 @@ In a page menu, **New branch here** opens the start page with that page selected
 
 In the default **Left** layout, the sidebar follows the tree you are reading. A tree takes its name from the search or page that started it. Use the menu beside its name to rename it. Click a page in the outline to return to that visit. The highlighted row is your current page. **+N** reveals just the skipped pages above that row and puts keyboard focus on the first one. **Show whole tree** reveals the full outline and **Compact tree** folds it again.
 
-Click **×** beside the tree name to close the whole tree. **History** at the bottom of the sidebar keeps every page. When you close the last tree, **History** moves to the start page toolbar. Choose **Reopen** to resume where you left off, or press **Ctrl+Shift+T** to undo a close.
+Click **×** beside a tree name or middle-click the name or its rail icon to close the whole tree. Closing a background tree keeps you on the page you’re reading. **History** at the bottom of the sidebar keeps every page. When you close the last tree, **History** moves to the start page toolbar. Choose **Reopen** to resume where you left off, or press **Ctrl+Shift+T** to undo a close.
 
 Use **Pin page** beside the address to keep a page in the outline as you follow links from it. Pin several pages to keep different starting points handy. Click the pin count next to the tree name to see just those pages and the current page. Select a page to return to the full outline.
 

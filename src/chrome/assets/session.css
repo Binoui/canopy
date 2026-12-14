@@ -717,8 +717,9 @@ body[data-find] #session-page-pin span { display: none; }
   scrollbar-color: var(--line) transparent;
   scrollbar-width: thin;
 }
-.tree-entry { display: flex; align-items: center; }
-.tree-entry .tree-header-btn { gap: 7px; flex: 1; }
+.tree-entry { display: flex; align-items: center; border-radius: 6px; }
+.tree-entry .tree-header-btn { gap: 7px; flex: 1; padding-right: 4px; }
+.session-sidebar-scroll > .tree-entry { margin-right: 4px; }
 .tree-list .tree-header-btn { height: 42px; font-weight: 525; }
 .tree-list .tree-caption { gap: 2px; }
 .tree-list .tree-caption small { font-size: 11.5px; }
@@ -728,9 +729,9 @@ body[data-find] #session-page-pin span { display: none; }
 .tree-list .other-sites { flex-direction: column; gap: 3px; }
 .session-sidebar-scroll > .tree-entry .other-sites { gap: 2px; margin-left: 2px; }
 .tree-entry .pin-icon { flex: none; }
-:is(.tree-entry, .tree-rail) .tree-header-btn[aria-current="true"] { color: var(--green-ink); background: var(--green-soft); }
+.tree-entry[data-selected="true"], .tree-rail .tree-header-btn[aria-current="true"] { color: var(--green-ink); background: var(--green-soft); }
+.tree-entry [aria-current="true"] { color: inherit; background: transparent; }
 .tree-entry [aria-current="true"] .tree-sites { color: var(--green); }
-.page-count { margin-left: auto; min-width: 13px; text-align: right; flex: none; font-variant-numeric: tabular-nums; }
 .directory-label { flex: none; padding: 0 9px; justify-content: space-between; height: 30px; }
 .directory-label b { font-size: 12px; font-weight: 550; color: var(--text); }
 .directory-toggle {
@@ -758,13 +759,11 @@ body[data-find] #session-page-pin span { display: none; }
     place-items: center;
     width: 30px;
     height: 28px;
-    /* Keep the target clear of WebKitGTK’s overlay scrollbar. */
-    margin-right: 12px;
+    flex: none;
     color: var(--muted);
     border-radius: 6px;
   }
   .peek-button:hover { background: var(--hover); }
-  .session-sidebar-scroll > .directory-label { padding-right: 50px; }
 }
 .peek-head { padding: 0 3px 4px 8px; gap: 4px; font-size: 14px; }
 .peek-head strong { flex: 1; font-weight: 600; }
@@ -832,7 +831,6 @@ body[data-find] #session-page-pin span { display: none; }
 /* Keep labels at the same left edge even when the two lists scroll independently. */
 #session-sidebar[data-placement="railOverlay"] .tree-list .tree-caption { margin-right: auto; gap: 0; line-height: 1.2; }
 #session-sidebar[data-placement="railOverlay"] .tree-list .tree-sites { order: 1; width: auto; }
-#session-sidebar[data-placement="railOverlay"] .tree-list .page-count { order: 2; margin-left: 0; }
 .tree-list[data-aligned] .tree-sites:not(:has(.other-sites)),
 .tree-list[data-aligned] .tree-sites > :is(.fav, svg) { display: none; }
 .tree-list[data-aligned] .other-sites { flex-direction: row; }

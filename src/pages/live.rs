@@ -544,6 +544,15 @@ impl LivePage {
             BackTarget::Parent(visit) => return Some(Back::Restore(visit)),
             BackTarget::Boundary => return None,
         };
+        if !in_page
+            && self
+                .state
+                .owner()
+                .companion()
+                .is_some_and(|page| page.current_visit() == Some(entry.visit))
+        {
+            return Some(Back::Restore(entry.visit));
+        }
         let item = items.remove(&positions[entry.steps - 1])?;
         let previous = if in_page {
             Previous::InPage {
@@ -1368,6 +1377,32 @@ impl LivePage {
                     ViewEvent::Create(request) => {
                         on_create(&view, &*request);
                         false
+                    }
+                    ViewEvent::PageWindowsEnabled => weak
+                        .upgrade()
+                        .and_then(|state| state.pages.upgrade())
+                        .is_some_and(|pages| pages.page_windows()),
+                    ViewEvent::LinkDrag { drag, url } => {
+                        if let Some(state) = Pages::enter_native(&weak) {
+                            if let Some(document) = state.ticket() {
+                                mouse::link_drag(&state.owner(), &view, &drag, document.visit, url);
+                            }
+                        }
+                        false
+                    }
+                    ViewEvent::OpenLinkBeside { url, target } => {
+                        let Some(state) = Pages::enter_native(&weak) else {
+                            return false;
+                        };
+                        if state.is_background() || !is_selected(&state.pages, &view) {
+                            return false;
+                        }
+                        let Some(document) = state.ticket() else {
+                            return false;
+                        };
+                        let pages = state.owner();
+                        state.report(pages.open_link_beside(document.visit, url, target));
+                        true
                     }
                     ViewEvent::ShowNotification(notification) => on_show_notification(notification),
                     ViewEvent::Close | ViewEvent::ReadyToShow { .. } => false,

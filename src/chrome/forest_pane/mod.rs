@@ -161,8 +161,9 @@ enum Shown {
     History(Box<history::State>),
 }
 impl Shown {
-    fn new(view: View) -> Self {
+    fn new(view: View, page_windows: bool) -> Self {
         match view {
+            View::Canopy if page_windows => Self::Canopy(Box::new(canopy::State::page_overview())),
             View::Canopy => Self::Canopy(Box::default()),
             View::History => Self::History(Box::default()),
         }
@@ -262,7 +263,7 @@ impl ForestPane {
             }
             Input::Open { view, room, tree } if matches!(self.state, State::Closed) => {
                 let focus = tree.or_else(|| self.pending_focus.take());
-                let mut shown = Shown::new(view);
+                let mut shown = Shown::new(view, frame.page_windows);
                 if let (Shown::Canopy(canopy), Some(tree)) = (&mut shown, focus) {
                     canopy.focus_tree(tree);
                 }
@@ -279,7 +280,7 @@ impl ForestPane {
                     match input {
                         Input::Show(view) => {
                             if open.shown.view() != view {
-                                open.shown = Shown::new(view);
+                                open.shown = Shown::new(view, frame.page_windows);
                             }
                         }
                         Input::Room(room) => open.room = room,
@@ -287,7 +288,7 @@ impl ForestPane {
                             if view == open.shown.view() {
                                 return Reply::Close;
                             }
-                            open.shown = Shown::new(view);
+                            open.shown = Shown::new(view, frame.page_windows);
                         }
                         Input::Find(query) => match &mut open.shown {
                             Shown::Canopy(t) => {
@@ -500,6 +501,7 @@ mod tests {
             states[1..].reverse();
         }
         ChromeFrame {
+            panes: None,
             canopy_layout: Default::default(),
             chrome_mode: Default::default(),
             shown: Default::default(),
@@ -523,6 +525,7 @@ mod tests {
             muted: Default::default(),
             muted_trees: Default::default(),
             capture_enabled: true,
+            page_windows: false,
             agent_writes: false,
             blocking: Default::default(),
             permissions: Vec::new(),

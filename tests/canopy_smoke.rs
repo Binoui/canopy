@@ -10,7 +10,10 @@ mod common;
 use common::*;
 fn open(ui: &Ui) -> Result<()> {
     key("ctrl+e")?;
-    wait("Canopy", || visible(ui, "#forest-canopy .canopy-item"))?;
+    wait("Canopy in position", || {
+        visible(ui, "#forest-canopy .canopy-item")
+            && chrome(ui, "mapView?.zoom === null").is_ok_and(|v| v == true)
+    })?;
     Ok(())
 }
 fn level(ui: &Ui, name: &str) -> Result<()> {
@@ -34,6 +37,7 @@ fn stress_anchor(source: &std::path::Path) -> Result<()> {
     std::fs::copy(source, dir.path().join("forest.sqlite3"))?;
     std::fs::write(dir.path().join("canopy-layout"), "islands")?;
     start(dir.path())?;
+    std::fs::write(dir.path().join("experimental-page-windows"), "on")?;
     let ui = Ui::new(dir.path())?;
     ui.window.show_all();
     ready(&ui)?;
@@ -62,7 +66,7 @@ fn stress_anchor(source: &std::path::Path) -> Result<()> {
                 chrome(
                     &ui,
                     &format!(
-                        r#"(()=>{{const i=canopyValue().items.find(i=>i.pages?.includes('{current}')),r=mapView.nodes.get(i.k).el.getBoundingClientRect(),v=$('forest-canopy').getBoundingClientRect();globalThis.proof={{page:'{current}',f:[.58,.47],at:[r.left-v.left+r.width*.58,r.top-v.top+r.height*.47]}};return true;}})()"#
+                        r#"(()=>{{const i=canopyValue().items.find(i=>i.pages?.includes('{current}')),r=mapView.nodes.get(i.k).el.getBoundingClientRect(),v=$('forest-canopy').getBoundingClientRect();const x=Math.round(r.left+r.width*.58),y=Math.round(r.top+r.height*.47);globalThis.proof={{page:'{current}',f:[(x-r.left)/r.width,(y-r.top)/r.height],at:[x-v.left,y-v.top]}};return true;}})()"#
                     ),
                 )?;
                 let at = chrome(&ui, "proof.at")?;
@@ -151,6 +155,7 @@ fn main() -> Result<()> {
     drop(db);
     drop(b);
     start(dir.path())?;
+    std::fs::write(dir.path().join("experimental-page-windows"), "on")?;
     let ui = Ui::new(dir.path())?;
     ui.window.resize(1240, 800);
     ui.window.show_all();
@@ -183,7 +188,7 @@ fn main() -> Result<()> {
     chrome(&ui,"(()=>{const r=$('forest-canopy').getBoundingClientRect();canopy.canopyPinch(1/1.02,r.left+r.width/2,r.top+r.height/2);return true;})()")?;
     println!("PASS pinch bridge applies incremental scale; physical delivery remains unproven.");
     assert_eq!(text(&ui, "#forest-button"), "Canopy");
-    assert_eq!(chrome(&ui, "mapView.drawn")?, "middle");
+    assert_eq!(chrome(&ui, "mapView.drawn")?, "near");
     assert_eq!(
         chrome(
             &ui,
@@ -208,7 +213,7 @@ fn main() -> Result<()> {
     pump(600);
     assert!(visible(&ui, "#canopy-tip"));
     println!("PASS initial focus has no tooltip; keyboard movement shows it.");
-    println!("PASS Canopy opens at Middle, current first, tabs only, named counts, current focus.");
+    println!("PASS Canopy opens with page previews, current first, tabs only, named counts, current focus.");
     let hub = page(&ui, roots[0])?;
     click_chrome(&ui, &format!("{hub} .lb"))?;
     wait("hub click", || {
@@ -241,7 +246,7 @@ fn main() -> Result<()> {
             chrome(
                 &ui,
                 &format!(
-                    r#"(()=>{{const item=canopyValue().items.find(i=>i.pages?.includes('{}')),node=mapView.nodes.get(item.k),r=node.el.getBoundingClientRect(),v=$('forest-canopy').getBoundingClientRect();globalThis.proof={{page:'{}',f:[.58,.47],at:[r.left-v.left+r.width*.58,r.top-v.top+r.height*.47]}};return true;}})()"#,
+                    r#"(()=>{{const item=canopyValue().items.find(i=>i.pages?.includes('{}')),node=mapView.nodes.get(item.k),r=node.el.getBoundingClientRect(),v=$('forest-canopy').getBoundingClientRect();const x=Math.round(r.left+r.width*.58),y=Math.round(r.top+r.height*.47);globalThis.proof={{page:'{}',f:[(x-r.left)/r.width,(y-r.top)/r.height],at:[x-v.left,y-v.top]}};return true;}})()"#,
                     ids[6], ids[6]
                 ),
             )?;
@@ -273,7 +278,7 @@ fn main() -> Result<()> {
     chrome(
         &ui,
         &format!(
-            r#"(()=>{{const i=canopyValue().items.find(i=>i.pages?.includes('{}')),r=mapView.nodes.get(i.k).el.getBoundingClientRect(),v=$('forest-canopy').getBoundingClientRect();globalThis.proof={{page:'{}',f:[.58,.47],at:[r.left-v.left+r.width*.58,r.top-v.top+r.height*.47]}};return true;}})()"#,
+            r#"(()=>{{const i=canopyValue().items.find(i=>i.pages?.includes('{}')),r=mapView.nodes.get(i.k).el.getBoundingClientRect(),v=$('forest-canopy').getBoundingClientRect();const x=Math.round(r.left+r.width*.58),y=Math.round(r.top+r.height*.47);globalThis.proof={{page:'{}',f:[(x-r.left)/r.width,(y-r.top)/r.height],at:[x-v.left,y-v.top]}};return true;}})()"#,
             ids[6], ids[6]
         ),
     )?;
@@ -552,7 +557,7 @@ fn main() -> Result<()> {
     key("ctrl+e")?;
     wait("History to Canopy", || visible(&ui, "#forest-canopy"))?;
     key("ctrl+e")?;
-    assert!(!visible(&ui, "#forest"));
+    wait("zoom back to the page", || !visible(&ui, "#forest"))?;
     println!("PASS responsive dark/light captures, Escape, Ctrl+H and Ctrl+E transitions.");
     ui.window.close();
     drop(ui);
@@ -564,8 +569,8 @@ fn main() -> Result<()> {
     pump(200);
     open(&restarted)?;
     assert_eq!(chrome(&restarted, "canopyValue().layout")?, layout);
-    assert_eq!(chrome(&restarted, "mapView.drawn")?, "middle");
-    println!("PASS restarted app restores the chosen layout at Middle.");
+    assert_eq!(chrome(&restarted, "mapView.drawn")?, "near");
+    println!("PASS restarted app restores the chosen layout with page previews.");
     restarted.window.close();
     drop(restarted);
     pump(200);
@@ -644,6 +649,7 @@ fn dormant_rail_journey(layout: &str, port: u16) -> Result<()> {
     drop(b);
 
     start(dir.path())?;
+    std::fs::write(dir.path().join("experimental-page-windows"), "on")?;
     let ui = Ui::new(dir.path())?;
     ui.window.resize(1240, 800);
     ui.window.show_all();

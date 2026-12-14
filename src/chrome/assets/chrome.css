@@ -1112,3 +1112,6 @@ body[data-find] #search-pill :is(span, kbd) { display: none; }
   background: color-mix(in srgb, var(--danger) 14%, transparent);
   color: var(--danger);
 }
+
+#pane-switch { color:var(--green-ink); background:var(--green-soft); }
+#pane-switch.right .active-pane { transform:translateX(9px); }

@@ -475,6 +475,7 @@ mod tests {
 
     fn frame_with(forest: ForestProjection) -> ChromeFrame {
         ChromeFrame {
+            panes: None,
             canopy_layout: Default::default(),
             chrome_mode: Default::default(),
             shown: Default::default(),
@@ -490,6 +491,7 @@ mod tests {
             muted: Default::default(),
             muted_trees: Default::default(),
             capture_enabled: true,
+            page_windows: false,
             agent_writes: false,
             blocking: Default::default(),
             permissions: vec![],

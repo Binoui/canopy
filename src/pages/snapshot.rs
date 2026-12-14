@@ -32,7 +32,9 @@ impl Pages {
         let hidden = self.branches.hidden.borrow();
         let background = self.branches.background.borrow();
         let hold = self.hold.borrow();
+        let other = self.companion();
         live.iter()
+            .chain(&other)
             .chain(hidden.iter().map(|h| &h.page))
             .chain(background.iter().map(|h| &h.page))
             .chain(hold.iter().map(|h| &h.outgoing))

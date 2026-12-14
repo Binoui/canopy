@@ -10,6 +10,9 @@ pub use errand::{ErrandEnd, ErrandTicket};
 mod live;
 mod mute;
 mod page_area;
+mod panes;
+pub(crate) use panes::split_content;
+pub use panes::{PanePair, PaneTarget};
 mod permissions;
 mod resting_pictures;
 mod snapshot;
@@ -144,6 +147,7 @@ pub enum PageEvent {
     PageScale(PageScaleReadout),
     FormReturn(Option<u64>),
     Selected,
+    PaneWindow(gtk::Window),
     Settled(SettleNotice),
     Info(String),
     AtTreeRoot,
@@ -316,6 +320,11 @@ enum Command {
     DropLater(VisitId, Option<DismissCompletion>),
     Session(SessionVerb),
     OpenBeside(VisitId),
+    ShowBeside {
+        source: VisitId,
+        visit: VisitId,
+        target: PaneTarget,
+    },
     MovePages {
         what: MoveSet,
         to: MoveTo,
@@ -468,6 +477,7 @@ pub struct Pages {
     permissions: RefCell<permissions::Manager>,
     errands: Rc<errand::Errands>,
     branches: Branches,
+    panes: panes::Panes,
     container: gtk::Fixed,
     layout: Cell<WindowLayout>,
     views: RefCell<Vec<glib::WeakRef<gtk::Widget>>>,
@@ -650,6 +660,7 @@ impl Pages {
             )),
             errands: errand::Errands::new(context.clone()),
             context,
+            panes: panes::Panes::load(data_dir),
             branches: Branches {
                 hidden: RefCell::new(Vec::new()),
                 background: RefCell::new(Vec::new()),
@@ -948,8 +959,12 @@ impl Pages {
             .as_ref()
             .is_some_and(|p| p.owns(ticket))
         {
+            if self.companion().is_some_and(|p| p.owns(ticket)) {
+                self.receive(PageEvent::Changed);
+            }
             return;
         }
+        self.cancel_stale_opening(visit);
         let same_document = self
             .branches
             .live
@@ -1026,6 +1041,7 @@ impl Pages {
     }
 
     fn cancel_candidate(&self) {
+        self.cancel_opening();
         self.publish_loading();
         let weak = self.me.clone();
         glib::idle_add_local_once(move || {
@@ -1082,6 +1098,10 @@ impl Pages {
         if let Some(selected) = selected {
             selected.cancel_foreground();
         }
+        self.prepare_candidate(visit)
+    }
+
+    fn prepare_candidate(&self, visit: Option<VisitId>) -> Result<Rc<LivePage>> {
         let saved = visit.and_then(|visit| {
             let mut dormant = self.branches.dormant.borrow_mut();
             let index = dormant
@@ -1151,6 +1171,14 @@ impl Pages {
     }
 
     pub(super) fn route_step(&self, visit: VisitId, retry: Go, step: Step) -> Result<()> {
+        if self
+            .companion()
+            .is_some_and(|p| p.current_visit() == Some(visit))
+        {
+            self.focus_other(step)?;
+            self.focus();
+            return Ok(());
+        }
         let retiring = self
             .retiring
             .borrow()
@@ -1298,9 +1326,12 @@ impl Pages {
         incoming.last_shown.set(last_shown + 1);
         let old = self.replace_selected_view(&incoming);
         let focus = old.as_ref().is_some_and(|p| p.native.widget().is_focus());
-        incoming.show();
-        if let Some(old) = old {
+        if let Some(old) = old.as_ref() {
             old.close_find();
+        }
+        let outgoing = self.place_selection(&incoming, old);
+        incoming.show();
+        if let Some(old) = outgoing {
             old.native.widget().set_child_visible(false);
             if old.retired() {
                 self.release_outgoing(old);
@@ -1329,7 +1360,7 @@ impl Pages {
 
     fn promote(&self, candidate: Rc<LivePage>) {
         self.answer_form_return(false);
-        if self.retired_selected() {
+        if self.retired_selected() || self.changing_panes(&candidate) {
             self.promote_live(candidate);
             return;
         }
@@ -1494,6 +1525,11 @@ impl Pages {
                 Command::DropLater(id, done) => self.drop_later(id, done),
                 Command::Session(verb) => self.session(verb),
                 Command::OpenBeside(child) => self.open_beside(child),
+                Command::ShowBeside {
+                    source,
+                    visit,
+                    target,
+                } => self.show_beside(source, visit, target),
                 Command::MovePages { what, to } => self.move_pages(what, to),
                 Command::Reload(document) => self.reload_for(document),
                 #[cfg(feature = "sync")]
@@ -1553,6 +1589,7 @@ impl Pages {
             .borrow()
             .iter()
             .filter_map(|h| h.page.current_visit())
+            .chain(self.companion().and_then(|p| p.current_visit()))
             .collect()
     }
 
@@ -1566,6 +1603,7 @@ impl Pages {
         live.iter()
             .map(|page| &**page)
             .chain(hidden.iter().map(|h| &*h.page))
+            .chain(self.companion().as_deref())
             .filter(|page| audible(page))
             .filter_map(LivePage::current_visit)
             .collect()
@@ -1616,6 +1654,9 @@ impl Pages {
         };
         if let Some(page) = self.branches.live.borrow().as_ref() {
             sync_page(page);
+        }
+        if let Some(page) = self.companion() {
+            sync_page(&page);
         }
         for hidden in self.branches.hidden.borrow().iter() {
             sync_page(&hidden.page);
@@ -2057,6 +2098,7 @@ impl Pages {
                     && !candidate.as_ref().unwrap().awaiting_download()
             {
                 if candidate.as_ref().is_some_and(|p| p.never_seen().is_some()) {
+                    self.cancel_opening();
                     if let Some(page) = self.branches.candidate.borrow_mut().take() {
                         page.cancel();
                     }
@@ -2905,8 +2947,10 @@ impl Pages {
             _ => None,
         };
         let shown = live.as_ref().and_then(|page| page.current_visit());
+        let other = self.companion();
         let loading = live
             .iter()
+            .chain(&other)
             .chain(&candidate)
             .filter_map(|page| page.pending_anchor())
             .chain(start);
@@ -2916,8 +2960,9 @@ impl Pages {
             .chain([outgoing.and_then(|page| page.current_visit())])
             .flatten();
         Ok(shown
-            .map(|visit| (Held::Shown, visit))
             .into_iter()
+            .chain(other.as_ref().and_then(|page| page.current_visit()))
+            .map(|visit| (Held::Shown, visit))
             .chain(loading.map(|visit| (Held::Loading, visit)))
             .chain(switching.map(|visit| (Held::Switching, visit)))
             .chain(
@@ -3056,6 +3101,7 @@ impl Pages {
                 !holds(verb.target().page) && !holds(verb.target().tree.root())
             }
             Command::OpenBeside(child) => !holds(*child),
+            Command::ShowBeside { source, visit, .. } => !holds(*source) && !holds(*visit),
             Command::MovePages { what, to } => {
                 !holds(what.head())
                     && match to {
@@ -3089,6 +3135,16 @@ impl Pages {
             }
         }
 
+        if self.companion().is_some_and(|p| belongs(&p))
+            || self
+                .branches
+                .live
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| belongs(p))
+        {
+            self.close_pair();
+        }
         for list in [&self.branches.hidden, &self.branches.background] {
             list.borrow_mut().retain(|h| {
                 if belongs(&h.page) {
@@ -3724,6 +3780,7 @@ impl Pages {
             .and_then(|p| p.background_visit())
             .is_some_and(&contains)
         {
+            self.cancel_opening();
             if let Some(page) = self.branches.candidate.borrow_mut().take() {
                 page.cancel();
             }
@@ -3758,6 +3815,16 @@ impl Pages {
 
     fn release_settled_views(&self, contains: impl Fn(VisitId) -> bool) {
         let belongs = |page: &LivePage| page.current_visit().is_some_and(&contains);
+        if self.companion().is_some_and(|p| belongs(&p))
+            || self
+                .branches
+                .live
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| belongs(p))
+        {
+            self.close_pair();
+        }
         let mut removed = Vec::new();
         self.branches.hidden.borrow_mut().retain(|hidden| {
             if belongs(&hidden.page) {
@@ -4104,6 +4171,16 @@ impl Pages {
     pub fn focus(&self) {
         let selected = self.branches.live.borrow().clone();
         if let Some(page) = selected {
+            if let Some(window) = page
+                .native
+                .widget()
+                .toplevel()
+                .and_downcast::<gtk::Window>()
+            {
+                if self.companion().is_some() && !window.is_active() {
+                    window.present();
+                }
+            }
             page.focus();
         }
     }
@@ -4159,6 +4236,9 @@ impl Pages {
 
     /// The selected `view` entered fullscreen: it takes the whole window.
     fn fullscreen_entered(&self, view: &gtk::Widget) {
+        if view.parent().as_ref() != Some(self.container.upcast_ref()) {
+            return;
+        }
         let selected = self
             .branches
             .live
@@ -4180,6 +4260,12 @@ impl Pages {
     }
 
     fn fullscreen_changed(&self, on: bool) {
+        if let Some(peer) = self.companion() {
+            let widget = peer.native.widget();
+            if widget.parent().as_ref() == Some(self.container.upcast_ref()) {
+                widget.set_child_visible(!on);
+            }
+        }
         let observer = self.observer.borrow().clone();
         if let Some(observer) = observer {
             observer(PageEvent::Fullscreen(on));
@@ -4193,11 +4279,14 @@ impl Pages {
         if self.is_fullscreen_view(view) {
             layout.window()
         } else {
-            layout.content()
+            self.pane_rect(view, layout.content())
         }
     }
 
     fn place_view(&self, view: &gtk::Widget) {
+        if view.parent().as_ref() != Some(self.container.upcast_ref()) {
+            return;
+        }
         let Rect {
             x,
             y,
@@ -4254,6 +4343,7 @@ impl Pages {
                 .iter()
                 .filter_map(|p| p.current_visit()),
         );
+        visits.extend(self.companion().and_then(|p| p.current_visit()));
         visits.extend(
             self.hold
                 .borrow()
@@ -4341,15 +4431,25 @@ impl Pages {
                     | gdk::EventType::TouchUpdate
                     | gdk::EventType::TouchEnd
             );
-            let selected = weak.upgrade().is_some_and(|pages| {
-                pages
-                    .branches
-                    .live
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|page| page.native.widget() == view)
-            });
-            if input && !selected {
+            let Some(pages) = weak.upgrade().filter(|_| input) else {
+                return glib::Propagation::Proceed;
+            };
+            let selected = pages.is_selected_page_target(view);
+            if !selected && pages.companion().is_some_and(|p| p.native.widget() == view) {
+                if matches!(
+                    event.event_type(),
+                    gdk::EventType::ButtonPress
+                        | gdk::EventType::TouchBegin
+                        | gdk::EventType::KeyPress
+                ) {
+                    if let Err(error) = pages.focus_other(Step::Switch) {
+                        pages.receive(PageEvent::Error(error.to_string()));
+                        return glib::Propagation::Stop;
+                    }
+                }
+                return glib::Propagation::Proceed;
+            }
+            if !selected {
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed

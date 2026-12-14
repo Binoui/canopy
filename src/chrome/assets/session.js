@@ -17,6 +17,7 @@ const CanopySession = (() => {
 
   const SIDEBAR_PRIMARY_SELECTOR = '.tree-header-btn, .page-main, .whole-tree-btn, .directory-toggle, [data-jump], #session-new-branch';
   const TOP_PRIMARY_SELECTOR = '.back-chip, .page-main, #session-top-overflow, .whole-tree-btn';
+  const ACTION_ROW = '[data-session-page], .tree-entry';
 
   function pinSvg(pinned) {
     return `<svg class="icon pin-icon" viewBox="0 0 16 16" fill="${pinned ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5L13.5 6.5L11 9L11.5 11.5L9.5 13.5L6.5 10.5L3 14L6.5 10.5L2.5 6.5L4.5 4.5L7 5L9.5 2.5Z"/></svg>`;
@@ -181,6 +182,10 @@ const CanopySession = (() => {
         + '</button>';
     }
 
+    function primaryButton(target, selector) {
+      return target.closest(selector) ?? target.closest(ACTION_ROW)?.querySelector(selector);
+    }
+
     function syncRoving(container, selector) {
       const all = [...container.querySelectorAll(selector)];
       const visible = container.hidden ? all : all.filter((el) => el.getClientRects().length > 0);
@@ -189,7 +194,7 @@ const CanopySession = (() => {
       const active = document.activeElement;
       let stop = null;
       if (active && container.contains(active)) {
-        stop = active.closest(selector) ?? active.closest('[data-session-page]')?.querySelector('.page-main') ?? null;
+        stop = primaryButton(active, selector);
       }
       if (!stop || !items.includes(stop)) {
         stop = items.find((el) => el.matches('.page-main') && el.closest('[data-session-page]')?.dataset.current === 'true')
@@ -200,7 +205,7 @@ const CanopySession = (() => {
       }
       for (const el of all) el.tabIndex = el === stop ? 0 : -1;
 
-      const focusedRow = active && container.contains(active) ? active.closest('[data-session-page]') : null;
+      const focusedRow = active && container.contains(active) ? active.closest(ACTION_ROW) : null;
       for (const btn of container.querySelectorAll('.row-action')) {
         btn.tabIndex = focusedRow?.contains(btn) ? 0 : -1;
       }
@@ -339,6 +344,13 @@ const CanopySession = (() => {
         + fav(tree.sites[0], true, 17) + wait + '</button>';
     }
 
+    function treeCloseButton(tree, heading = false) {
+      const label = 'Close tree · Keep in History';
+      const title = tree.active ? shortcutTitle(label, 'settle-tree') : label;
+      const attrs = heading ? 'id="session-close-tree" class="session-icon-btn"' : 'class="row-action" tabindex="-1"';
+      return `<button ${attrs} type="button" data-key="close" data-close-tree="${tree.id}" aria-label="Close tree ${esc(tree.title)}" title="${esc(title)}">${icon('close')}</button>`;
+    }
+
     function treeRow(tree, detailed = false) {
       const rootPage = tree.rest === tree.id && visit(tree.id);
       const resume = rootPage && rootPage.label !== tree.title ? rootPage.label : tree.line;
@@ -347,10 +359,9 @@ const CanopySession = (() => {
       return `<div class="tree-block tree-entry" data-key="tree-${tree.id}" data-tree-id="${tree.id}" data-selected="${!!tree.active}">`
         + `<button type="button" class="tree-header-btn" data-key="header" data-session-tree="${tree.id}" tabindex="-1" aria-label="${esc(tree.name)}"${current}>`
         + treeSites(tree, detailed) + `<span class="tree-caption"><span>${esc(tree.title)}</span>${line}</span>`
-        + (tree.pinned ? pinSvg(true) : '') + playingMark(tree.playing)
-        + `<small class="page-count">${tree.pages}</small></button>`
+        + (tree.pinned ? pinSvg(true) : '') + playingMark(tree.playing) + '</button>'
         + `<button type="button" class="peek-button" data-key="peek" tabindex="-1" aria-label="Preview ${esc(tree.title)}" title="Preview tree">${icon('forward')}</button>`
-        + '</div>';
+        + treeCloseButton(tree) + '</div>';
     }
 
     function openTrees(trees) {
@@ -370,7 +381,7 @@ const CanopySession = (() => {
       if (!trees.length) return '<div class="session-empty-hint" data-key="empty">No open trees</div>';
       const q = search.value.trim().toLowerCase();
       const matches = trees.filter(t => t.title.toLowerCase().includes(q));
-      let html = `<div class="directory-label" data-key="count"><b>${q ? 'Matching trees' : 'Open trees'}  ${matches.length}</b><span>Pages</span></div>`;
+      let html = `<div class="directory-label" data-key="count"><b>${q ? 'Matching trees' : 'Open trees'}  ${matches.length}</b></div>`;
       html += matches.map(tree => treeRow(tree)).join('');
       if (q && hits.length) {
         html += '<div class="directory-label" data-key="results">Matching pages</div>';
@@ -396,7 +407,7 @@ const CanopySession = (() => {
         + `<div class="reading-head" data-key="head"><button type="button" class="tree-header-btn" data-key="header" data-session-tree="${tree.id}" aria-expanded="true" aria-controls="${panel}" tabindex="-1" title="Switch trees · ${esc(tree.title)}">${shape(tree)}<span class="tree-caption"><span>${esc(tree.title)}</span><small>${summary}</small></span></button>`
         + (count ? `<button class="pin-filter" data-key="filter" type="button" title="Show pinned pages and current page" aria-label="Filter to ${count} pinned pages and current page" aria-pressed="${pinsOnly}">${pinSvg(pinsOnly)}${count}</button>` : '')
         + `<button class="tree-options" data-key="menu" type="button" aria-label="Tree options" title="Tree options" aria-haspopup="menu">•••</button>`
-        + `<button id="session-close-tree" class="session-icon-btn" data-key="close" data-tree="${tree.id}" type="button" aria-label="Close tree" title="${esc(shortcutTitle('Close tree · Keep in History', 'settle-tree'))}">${icon('close')}</button></div>`
+        + treeCloseButton(tree, true) + '</div>'
         + `<div class="active-pages-wrap" id="${panel}" data-key="pages-${tree.id}"><div class="active-list" data-key="list" role="group" aria-label="Pages">${html}</div>`
         + `<button id="session-new-branch" data-key="branch" type="button" tabindex="-1">${icon('plus')}New branch</button>`
         + (hidden || compact || pinsOnly ? `<button class="whole-tree-btn" type="button" data-key="whole" tabindex="-1" data-compact="${compact}">${BRANCH_SVG}${pinsOnly ? 'Clear pin filter' : compact ? 'Compact tree' : 'Show whole tree'}${icon('forward')}</button>` : '')
@@ -821,6 +832,12 @@ const CanopySession = (() => {
       event.preventDefault();
     });
 
+    function closeTree(id) {
+      if (!getTrees().some(tree => tree.id === id)) return;
+      closeDirectory();
+      treeAct(id, 'settle');
+    }
+
     function handleSessionClick(event, inSidebar) {
       const peekButton = event.target.closest('.peek-button');
       if (peekButton) {
@@ -854,9 +871,9 @@ const CanopySession = (() => {
         openPalette({ branchTree: session.open.tree, scope: null, text: '' });
         return;
       }
-      const closeTree = event.target.closest('#session-close-tree');
-      if (closeTree) {
-        if (event.detail <= 1 && isOpenTree(closeTree)) treeAct(closeTree.dataset.tree, 'settle');
+      const closeButton = event.target.closest('[data-close-tree]');
+      if (closeButton) {
+        if (event.detail <= 1) closeTree(closeButton.dataset.closeTree);
         return;
       }
       const skipped = event.target.closest('.skipped');
@@ -952,8 +969,8 @@ const CanopySession = (() => {
           for (const btn of container.querySelectorAll('.row-action')) btn.tabIndex = -1;
           return;
         }
-        const prevRow = event.target.closest?.('[data-session-page]');
-        const nextRow = next.closest?.('[data-session-page]');
+        const prevRow = event.target.closest?.(ACTION_ROW);
+        const nextRow = next.closest?.(ACTION_ROW);
         if (prevRow && prevRow !== nextRow) {
           for (const btn of prevRow.querySelectorAll('.row-action')) btn.tabIndex = -1;
         }
@@ -965,16 +982,17 @@ const CanopySession = (() => {
 
     function handleAuxMouseDown(event) {
       if (event.button !== 1) return;
-      if (event.target.closest('[data-session-tree], .page-main')) {
+      if (event.target.closest('[data-session-tree], [data-close-tree], .page-main')) {
         event.preventDefault();
       }
     }
 
     function handleAuxClick(event) {
       if (event.button !== 1) return;
-      const treeBtn = event.target.closest('[data-session-tree]');
+      const treeBtn = event.target.closest('[data-session-tree], [data-close-tree]');
       if (treeBtn) {
         event.preventDefault();
+        closeTree(treeBtn.dataset.sessionTree ?? treeBtn.dataset.closeTree);
         return;
       }
       if (event.target.closest('.row-action')) {
@@ -1032,8 +1050,7 @@ const CanopySession = (() => {
       const group = rail.contains(event.target) ? rail : scroll;
       const items = [...group.querySelectorAll(SIDEBAR_PRIMARY_SELECTOR)]
         .filter((el) => el.getClientRects().length > 0);
-      const current = event.target.closest(SIDEBAR_PRIMARY_SELECTOR)
-        ?? event.target.closest('[data-session-page]')?.querySelector('.page-main');
+      const current = primaryButton(event.target, SIDEBAR_PRIMARY_SELECTOR);
       if (!current || !items.includes(current)) return;
       const target = event.key === 'Home' ? items[0] : event.key === 'End' ? items.at(-1)
         : items[items.indexOf(current) + (event.key === 'ArrowDown' ? 1 : -1)];

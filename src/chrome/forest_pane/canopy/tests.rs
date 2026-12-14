@@ -101,12 +101,8 @@ fn fold_owner_hub_and_six_page_chain_at_every_level() {
     let (f, ids) = fixture(7, true, false);
     let cal = utc_calendar();
     let facts = Facts {
-        forest: &f.forest,
         previous: Some(ids[0]),
-        live: &f.live,
-        playing: &f.playing,
-        shown: &f.shown,
-        calendar: &cal,
+        ..Facts::new(&f, &cal)
     };
     let tree = &f.forest.tabs()[0];
     let far = fold_plain(&facts, tree, Level::Far).items;
@@ -147,12 +143,8 @@ fn ninety_page_run_preserves_both_roles_and_folds_at_each_level() {
     let (f, ids) = fixture(90, false, false);
     let cal = utc_calendar();
     let facts = Facts {
-        forest: &f.forest,
         previous: Some(ids[0]),
-        live: &f.live,
-        playing: &f.playing,
-        shown: &f.shown,
-        calendar: &cal,
+        ..Facts::new(&f, &cal)
     };
     let tree = &f.forest.tabs()[0];
     let far = fold_plain(&facts, tree, Level::Far).items;
@@ -172,17 +164,87 @@ fn ninety_page_run_preserves_both_roles_and_folds_at_each_level() {
     assert_eq!(fold_plain(&facts, tree, Level::Near).items.len(), 90);
 }
 #[test]
+fn same_site_panes_keep_separate_targets_and_labels_at_every_level() {
+    let (mut frame, ids) = fixture(7, false, false);
+    let room = Room {
+        width: 1196.,
+        height: 600.,
+    };
+    for (detached, labels) in [(false, ["Left", "Right"]), (true, ["Main", "Window"])] {
+        frame.panes = Some(crate::pages::PanePair {
+            left: ids[2],
+            right: ids[6],
+            detached,
+        });
+        for current in [ids[2], ids[6]] {
+            frame.forest.show_current(current);
+            for level in Level::ALL {
+                let state = State {
+                    level,
+                    ..State::default()
+                };
+                let value = state.value(&frame, room, &utc_calendar());
+                let items = value["items"].as_array().unwrap();
+                for (id, label) in [(ids[2], labels[0]), (ids[6], labels[1])] {
+                    let item = items.iter().find(|i| i["go"] == id.to_string()).unwrap();
+                    assert_eq!(item["pages"], json!([id.to_string()]));
+                    assert_eq!(item["tags"][0], label);
+                    assert!(item["tip"].as_str().unwrap().contains(label));
+                    assert_eq!(item["current"], id == current);
+                    assert_eq!(item["st"], "open");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn opening_the_map_frames_both_panes_across_trees() {
+    let mut frame = super::super::tests::fixture(8, 1);
+    super::super::tests::change(&mut frame, |trees| {
+        for (i, tree) in trees.iter_mut().enumerate() {
+            tree.spot = crate::browser::Spot::Tab {
+                pinned: false,
+                position: i as _,
+            };
+        }
+    });
+    let left = frame.forest.current().unwrap();
+    let right = frame.forest.tabs().last().unwrap().last_visit;
+    frame.panes = Some(crate::pages::PanePair {
+        left,
+        right,
+        detached: false,
+    });
+    let room = Room {
+        width: 750.,
+        height: 320.,
+    };
+    for layout in [Layout::Flow, Layout::Islands] {
+        frame.canopy_layout = layout;
+        let value = State::default().value(&frame, room, &utc_calendar());
+        let pan = &value["place"]["pan"];
+        let scale = value["place"]["k"].as_f64().unwrap() / Level::Middle.band().rest;
+        let items = value["items"].as_array().unwrap();
+        for id in [left, right] {
+            let item = items.iter().find(|i| i["go"] == id.to_string()).unwrap();
+            let x = item["x"].as_f64().unwrap() * scale + pan[0].as_f64().unwrap();
+            let y = item["y"].as_f64().unwrap() * scale + pan[1].as_f64().unwrap();
+            let half = item["w"].as_f64().unwrap() / 2.;
+            assert!((half..=room.width - half).contains(&x), "{layout:?} x={x}");
+            assert!((50. ..=room.height - 20.).contains(&y), "{layout:?} y={y}");
+        }
+    }
+}
+
+#[test]
 fn waiting_runs_choose_the_head_even_when_background_loaded() {
     let (mut f, ids) = fixture(12, false, true);
     f.loaded.extend(ids.iter().skip(1));
     let cal = utc_calendar();
     let facts = Facts {
-        forest: &f.forest,
         previous: None,
-        live: &f.live,
-        playing: &f.playing,
-        shown: &f.shown,
-        calendar: &cal,
+        ..Facts::new(&f, &cal)
     };
     let mut tree = f.forest.tabs()[0].clone();
     tree.id = TreeId(ids[1]);
@@ -205,12 +267,8 @@ fn size_grows_slowly_and_is_capped_and_tips_report_showings() {
     let (f, ids) = fixture(7, true, false);
     let cal = utc_calendar();
     let facts = Facts {
-        forest: &f.forest,
         previous: Some(ids[0]),
-        live: &f.live,
-        playing: &f.playing,
-        shown: &f.shown,
-        calendar: &cal,
+        ..Facts::new(&f, &cal)
     };
     let i = fold_plain(&facts, &f.forest.tabs()[0], Level::Middle).items;
     assert!(i[0].paint(&facts, Level::Middle)["tip"]
@@ -261,12 +319,8 @@ fn flow_item_boxes_do_not_overlap_and_trees_fit_resting_room() {
             let (f, ids) = fixture_with_parents(&parents, two_sites, false);
             let cal = utc_calendar();
             let facts = Facts {
-                forest: &f.forest,
                 previous: Some(ids[0]),
-                live: &f.live,
-                playing: &f.playing,
-                shown: &f.shown,
-                calendar: &cal,
+                ..Facts::new(&f, &cal)
             };
             let folded = vec![fold_plain(&facts, &f.forest.tabs()[0], level)];
             for width in [390., 728., 1440., 1920.] {
@@ -316,12 +370,8 @@ fn flow_item_boxes_do_not_overlap_and_trees_fit_resting_room() {
     let (f, ids) = fixture(7, true, false);
     let cal = utc_calendar();
     let facts = Facts {
-        forest: &f.forest,
         previous: Some(ids[0]),
-        live: &f.live,
-        playing: &f.playing,
-        shown: &f.shown,
-        calendar: &cal,
+        ..Facts::new(&f, &cal)
     };
     for l in Level::ALL {
         let trees = (0..4)
@@ -424,12 +474,8 @@ fn aggregate_memory_and_current_previous_marks_are_independent() {
     f.forest.show_current(ids[0]);
     let cal = utc_calendar();
     let facts = Facts {
-        forest: &f.forest,
         previous: Some(ids[6]),
-        live: &f.live,
-        playing: &f.playing,
-        shown: &f.shown,
-        calendar: &cal,
+        ..Facts::new(&f, &cal)
     };
     let folded = fold_plain(&facts, &f.forest.tabs()[0], Level::Far).items;
     assert_eq!(folded[1].appearance.memory, items::Memory::Visited);
@@ -437,12 +483,8 @@ fn aggregate_memory_and_current_previous_marks_are_independent() {
     assert!(folded[0].appearance.current);
     f.live.insert(ids[3]);
     let facts = Facts {
-        forest: &f.forest,
         previous: Some(ids[6]),
-        live: &f.live,
-        playing: &f.playing,
-        shown: &f.shown,
-        calendar: &cal,
+        ..Facts::new(&f, &cal)
     };
     let folded = fold_plain(&facts, &f.forest.tabs()[0], Level::Far).items;
     assert_eq!(folded[1].appearance.memory, items::Memory::Open);
@@ -477,12 +519,8 @@ fn islands_boxes_clear_at_minimum_and_rest_and_chains_stay_compact() {
         let (f, ids) = fixture_with_parents(&parents, false, false);
         let cal = utc_calendar();
         let facts = Facts {
-            forest: &f.forest,
             previous: Some(ids[0]),
-            live: &f.live,
-            playing: &f.playing,
-            shown: &f.shown,
-            calendar: &cal,
+            ..Facts::new(&f, &cal)
         };
         for level in Level::ALL {
             let mut folded = fold_plain(&facts, &f.forest.tabs()[0], Level::Near);
@@ -550,12 +588,8 @@ fn islands_wraps_trees_at_every_resting_zoom() {
     let (f, _) = fixture(1, false, false);
     let cal = utc_calendar();
     let facts = Facts {
-        forest: &f.forest,
         previous: None,
-        live: &f.live,
-        playing: &f.playing,
-        shown: &f.shown,
-        calendar: &cal,
+        ..Facts::new(&f, &cal)
     };
     for level in Level::ALL {
         let trees = (0..20)
@@ -579,12 +613,8 @@ fn island_items(parents: &[Option<usize>]) -> Vec<items::Item> {
     f.forest.show_current(ids[0]);
     let cal = utc_calendar();
     let facts = Facts {
-        forest: &f.forest,
         previous: ids.last().copied(),
-        live: &f.live,
-        playing: &f.playing,
-        shown: &f.shown,
-        calendar: &cal,
+        ..Facts::new(&f, &cal)
     };
     fold_plain(&facts, &f.forest.tabs()[0], Level::Near).items
 }
@@ -783,7 +813,7 @@ fn islands_resting_spoke_spacing_uses_the_item_boxes() {
         let range = match level {
             Level::Far => 50. ..60.,
             Level::Middle => 100. ..150.,
-            Level::Near => 230. ..260.,
+            Level::Near | Level::Compact => 230. ..260.,
         };
         assert!(range.contains(&spacing));
     }
@@ -822,12 +852,8 @@ fn a_page_playing_sound_keeps_its_own_item_at_every_level() {
     f.playing = [ids[2]].into_iter().collect();
     let cal = utc_calendar();
     let facts = Facts {
-        forest: &f.forest,
         previous: None,
-        live: &f.live,
-        playing: &f.playing,
-        shown: &f.shown,
-        calendar: &cal,
+        ..Facts::new(&f, &cal)
     };
     let tree = &f.forest.tabs()[0];
     for level in Level::ALL {
@@ -1004,6 +1030,17 @@ fn focus_dormancy_recency_protection_min_folded_and_dst_civil_days() {
     assert!(!focus.is_active(ids[5][0]), "live alone does not protect");
     let keys: Vec<_> = focus.days.iter().map(|d| d.key.wire()).collect();
     assert_eq!(keys, ["2026-03-29", "2026-03-26", "2026-03-22"]);
+
+    frame.panes = Some(crate::pages::PanePair {
+        left: ids[0][0],
+        right: ids[5][0],
+        detached: true,
+    });
+    let focus = Focus::of(&Facts::new(&frame, &paris), &frame.forest.tabs()[0]);
+    assert!(
+        focus.is_active(ids[5][0]),
+        "a visible window stays on the map"
+    );
 
     let one_dormant = vec![
         (base - 5 * day_ms, 1, "LoneOld", false, false),

@@ -223,6 +223,7 @@ pub(super) fn activity_at(facts: &Facts<'_>, id: VisitId) -> i64 {
 fn protects(facts: &Facts<'_>, id: VisitId) -> bool {
     Some(id) == facts.forest.current()
         || Some(id) == facts.previous
+        || facts.pane(id).is_some()
         || facts.playing.contains(&id)
         || facts.forest.is_waiting(id)
         || facts.forest.dot(id).is_some()

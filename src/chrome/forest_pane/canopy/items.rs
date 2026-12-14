@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 pub(super) struct Facts<'a> {
     pub forest: &'a ForestProjection,
     pub previous: Option<VisitId>,
+    pub panes: Option<crate::pages::PanePair>,
     pub live: &'a HashSet<VisitId>,
     /// Pages playing sound. Each keeps its own item at every level, never folded into a site.
     pub playing: &'a HashSet<VisitId>,
@@ -25,10 +26,22 @@ impl<'a> Facts<'a> {
         Self {
             forest: &frame.forest,
             previous: frame.shown.previous(&frame.forest),
+            panes: frame.panes,
             live: &frame.live,
             playing: &frame.playing,
             shown: &frame.shown,
             calendar,
+        }
+    }
+
+    pub fn pane(&self, id: VisitId) -> Option<&'static str> {
+        let panes = self.panes?;
+        if id == panes.left {
+            Some(if panes.detached { "Main" } else { "Left" })
+        } else if id == panes.right {
+            Some(if panes.detached { "Window" } else { "Right" })
+        } else {
+            None
         }
     }
 }
@@ -70,6 +83,7 @@ pub(super) struct Appearance {
 pub(super) struct Item {
     pub pages: Vec<VisitId>,
     pub parent: Option<usize>,
+    pub pane: Option<&'static str>,
     pub appearance: Appearance,
     pub shown: u32,
     pub go: VisitId,
@@ -131,7 +145,7 @@ impl Chip {
         match level {
             Level::Far => 72.,
             Level::Middle => 142.,
-            Level::Near => 158.,
+            Level::Near | Level::Compact => 158.,
         }
     }
 
@@ -139,7 +153,7 @@ impl Chip {
         match level {
             Level::Far => 26.,
             Level::Middle => 54.,
-            Level::Near => 58.,
+            Level::Near | Level::Compact => 58.,
         }
     }
 
@@ -252,11 +266,12 @@ impl<'a> Folder<'a> {
         let notable = Some(id) == self.facts.forest.current()
             || Some(id) == self.facts.previous
             || (self.facts.shown.times(id) >= 3 && self.focus.recent(self.facts.shown.last_at(id)));
-        let playing = self.facts.playing.contains(&id);
+        let pane = self.facts.pane(id);
         let alone = force_alone
-            || self.level == Level::Near
+            || matches!(self.level, Level::Near | Level::Compact)
             || (self.level == Level::Middle && notable)
-            || playing;
+            || pane.is_some()
+            || self.facts.playing.contains(&id);
         let parent: Option<usize> = self
             .facts
             .forest
@@ -280,6 +295,7 @@ impl<'a> Folder<'a> {
             self.items.push(Item {
                 pages: vec![id],
                 parent,
+                pane,
                 appearance: Appearance {
                     current: false,
                     previous: false,
@@ -363,7 +379,9 @@ pub(super) fn fold(
                 .any(|id| Some(*id) == facts.forest.current()),
             previous: item.pages.iter().any(|id| Some(*id) == facts.previous),
             playing: item.pages.iter().any(|id| facts.playing.contains(id)),
-            memory: if item.pages.iter().all(|id| facts.forest.is_waiting(*id)) {
+            memory: if item.pane.is_some() {
+                Memory::Open
+            } else if item.pages.iter().all(|id| facts.forest.is_waiting(*id)) {
                 Memory::Waiting
             } else if item
                 .pages
@@ -430,13 +448,16 @@ pub(super) fn size(shown: u32, base: f64) -> f64 {
 impl Item {
     pub fn width(&self, level: Level) -> f64 {
         match level {
-            Level::Near => 236.,
-            Level::Far if self.appearance.current => 80.,
+            Level::Near => 316.,
+            Level::Compact => 236.,
+            Level::Far if self.appearance.current || self.pane.is_some() => 80.,
             Level::Far => {
                 size(self.shown, level.metrics().icon)
                     + (19. + self.pages.len().to_string().len() as f64 * 6.).max(30.)
             }
-            Level::Middle if self.appearance.current || self.appearance.previous => {
+            Level::Middle
+                if self.appearance.current || self.pane.is_some() || self.appearance.previous =>
+            {
                 size(self.shown, level.metrics().icon) + 12. + 8. + 160.
             }
             Level::Middle if self.named || self.pages.len() > 1 => {
@@ -453,8 +474,15 @@ impl Item {
     }
 
     pub fn height(&self, level: Level) -> f64 {
+        if level == Level::Compact {
+            return 46.;
+        }
         if level == Level::Near {
-            46.
+            match self.appearance.memory {
+                Memory::Open => 226.,
+                Memory::Waiting => 162.,
+                Memory::Visited => 94.,
+            }
         } else {
             size(self.shown, level.metrics().icon) + 10.
         }
@@ -462,9 +490,14 @@ impl Item {
 
     pub fn extent(&self, level: Level) -> (f64, f64) {
         let half = self.height(level) / 2.;
-        let tagged = self.appearance.current || (self.appearance.previous && level != Level::Far);
+        if level == Level::Near {
+            return (half, half);
+        }
+        let tagged = self.pane.is_some()
+            || self.appearance.current
+            || (self.appearance.previous && level != Level::Far);
         let above = if tagged {
-            if level == Level::Near {
+            if level == Level::Compact {
                 52.
             } else if level == Level::Far {
                 40.
@@ -505,7 +538,7 @@ impl Item {
             Level::Far => None,
             Level::Middle if run => Some(view::plural(self.pages.len(), "page")),
             Level::Middle => (self.shown > 1).then(|| format!("shown {}×", self.shown)),
-            Level::Near => Some(format!(
+            Level::Near | Level::Compact => Some(format!(
                 "{site} · {}{}",
                 if self.appearance.playing {
                     "playing sound"
@@ -520,6 +553,12 @@ impl Item {
             )),
         };
         let mut tip = format!("{}\n{site} · {status_label}", page.label());
+        if let Some(pane) = self.pane {
+            tip.push_str(&format!(" · {pane}"));
+            if self.appearance.current {
+                tip.push_str(" (selected)");
+            }
+        }
         if self.appearance.playing {
             tip.push_str(" · playing sound");
         }
@@ -561,13 +600,16 @@ impl Item {
             "sub": sub,
             "n": run.then_some(self.pages.len()),
             "tags": ([
-                self.appearance.current.then_some("You are here"),
+                self.pane.or(self.appearance.current.then_some("You are here")),
                 (self.appearance.previous && level != Level::Far).then_some("Back"),
             ].into_iter().flatten().collect::<Vec<_>>()),
             "tip": tip,
             "url": page.url.as_str(),
             "e": edge,
         });
+        if let Some(pane) = self.pane {
+            value["pane"] = json!(pane);
+        }
         if self.dormant {
             value["dormant"] = json!(true);
         }

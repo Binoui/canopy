@@ -253,6 +253,7 @@ impl Ui {
                 mail.stop();
             }
             if let Some(ui) = weak_destroy.upgrade() {
+                ui.pages.destroy_pop_out();
                 ui.cancel_window_state_timer();
                 let _ = ui.window_state.borrow_mut().save_if_changed();
                 ui.clipboard.clear_if_owned();
@@ -323,6 +324,30 @@ impl Ui {
                 }
                 PageEvent::PageScale(value) => ui.chrome.page_scale(value),
                 PageEvent::Selected => ui.refresh(),
+                PageEvent::PaneWindow(window) => {
+                    let weak = ui.me.clone();
+                    window.connect_focus_in_event(move |_, _| {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.report(ui.pages.focus_pop_out());
+                        }
+                        glib::Propagation::Proceed
+                    });
+                    let weak = ui.me.clone();
+                    window.connect_key_press_event(move |_, event| {
+                        let Some(ui) = weak.upgrade() else {
+                            return glib::Propagation::Proceed;
+                        };
+                        ui.report(ui.pages.focus_pop_out());
+                        ui.shortcut(event)
+                    });
+                    let weak = ui.me.clone();
+                    window.connect_key_release_event(move |_, event| {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.chrome.release_switcher_modifier(event.keyval());
+                        }
+                        glib::Propagation::Proceed
+                    });
+                }
                 PageEvent::BranchMoved => {
                     ui.chrome.toast(Toast::Info("Moved branch".into()));
                     ui.schedule_refresh();
@@ -694,7 +719,7 @@ impl Ui {
 
     fn read_frame(&self) -> Result<ChromeFrame> {
         let pending = self.pages.pending_target();
-        self.pages.read(|browser| {
+        let mut frame = self.pages.read(|browser| -> Result<_> {
             let forest =
                 ForestProjection::from_snapshot(browser.snapshot()?, browser.tree_states()?)?;
             let back = self.pages.back_target(&forest);
@@ -727,6 +752,7 @@ impl Ui {
             Ok(ChromeFrame {
                 shown: browser.showings()?,
                 canopy_layout: self.canopy_layout.get(),
+                panes: None,
                 chrome_mode: self.chrome_mode.get(),
                 mail: self.mail.mail(),
                 mail_view: MailView::new(mail_popup.look.new_after(), mail_popup.grouping),
@@ -739,6 +765,7 @@ impl Ui {
                 muted_trees: self.pages.muted_trees(),
                 forest,
                 capture_enabled: browser.capture_enabled()?,
+                page_windows: self.pages.page_windows(),
                 agent_writes: self.agent_writes.on(),
                 blocking: self.pages.blocking_view(),
                 permissions: self.pages.permission_entries(),
@@ -753,7 +780,9 @@ impl Ui {
                 page_area,
                 sync_devices,
             })
-        })
+        })?;
+        frame.panes = self.pages.reconcile_panes(&frame.forest);
+        Ok(frame)
     }
 
     /// Bursts of engine events collapse into one frame on the next idle.
@@ -1079,6 +1108,17 @@ impl Ui {
             return glib::Propagation::Proceed;
         }
         self.pages.cancel_path_continuation();
+        if matches!(
+            shortcut,
+            Shortcut::Forest(_)
+                | Shortcut::Palette(_)
+                | Shortcut::NewTree
+                | Shortcut::ShowTree
+                | Shortcut::Switch
+        ) && !self.window.is_active()
+        {
+            self.window.present();
+        }
         match shortcut {
             Shortcut::Palette(seed) => self.open_palette(seed),
             Shortcut::KeepForLater => {
@@ -1307,6 +1347,7 @@ impl ChromeHost for Ui {
         if matches!(
             intent,
             ChromeIntent::Restore(_)
+                | ChromeIntent::ShowBeside { .. }
                 | ChromeIntent::ContinuePage { .. }
                 | ChromeIntent::RestoreTabRow { .. }
                 | ChromeIntent::RestorePendingStep { .. }
@@ -1326,6 +1367,7 @@ impl ChromeHost for Ui {
             ChromeIntent::Navigate { .. }
                 | ChromeIntent::OpenPath { .. }
                 | ChromeIntent::Restore(_)
+                | ChromeIntent::ShowBeside { .. }
                 | ChromeIntent::ContinuePage { .. }
                 | ChromeIntent::RestoreTabRow { .. }
                 | ChromeIntent::RestorePendingStep { .. }
@@ -1513,6 +1555,29 @@ impl ChromeHost for Ui {
             ChromeIntent::SelectTab(tree) => self
                 .pages
                 .go_deferring_cold_cross_tree(Go::OpenTab(tree), || self.refresh()),
+            ChromeIntent::ShowBeside {
+                source,
+                visit,
+                target,
+            } => self.pages.show_beside(source, visit, target),
+            ChromeIntent::PlacePage {
+                source,
+                visit,
+                target,
+            } => self.pages.place_page(source, visit, target),
+            ChromeIntent::FillPane {
+                source,
+                url,
+                target,
+            } => self.pages.open_link_beside(source, url, target),
+            ChromeIntent::DetachPane(detached) => {
+                self.pages.set_detached(detached);
+                Ok(())
+            }
+            ChromeIntent::SinglePane => {
+                self.pages.single_pane();
+                Ok(())
+            }
             ChromeIntent::Restore(visit) => self
                 .pages
                 .go_deferring_cold_cross_tree(Go::Visit(visit), || self.refresh()),
@@ -1582,6 +1647,11 @@ impl ChromeHost for Ui {
             }
             ChromeIntent::SetCaptureEnabled(enabled) => {
                 let result = self.pages.set_capture_enabled(enabled);
+                self.schedule_refresh();
+                result
+            }
+            ChromeIntent::SetPageWindows(on) => {
+                let result = self.pages.set_page_windows(on);
                 self.schedule_refresh();
                 result
             }

@@ -37,9 +37,9 @@ impl Level {
                 gap: 42.,
                 label: 26.,
             },
-            Self::Near => Metrics {
+            Self::Near | Self::Compact => Metrics {
                 icon: 18.,
-                step: 258.,
+                step: if self == Self::Compact { 258. } else { 366. },
                 gap: 46.,
                 label: 26.,
             },
@@ -48,7 +48,7 @@ impl Level {
 }
 impl Metrics {
     pub fn css(self) -> Value {
-        json!({"--label-w":124,"--card-w":236,"--card-h":46,"--chip-w":142,"--chip-h":54})
+        json!({"--label-w":124,"--chip-w":142,"--chip-h":54})
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -134,7 +134,7 @@ impl Layout {
         };
         for shape in shapes {
             placed.bounds.push((shape.width, shape.height));
-            let (x, y) = if self == Self::Flow && level == Level::Near {
+            let (x, y) = if self == Self::Flow && matches!(level, Level::Near | Level::Compact) {
                 (
                     0.,
                     occupied.last().map_or(0., |&(_, y, _, h)| y + h + m.gap),
@@ -597,7 +597,7 @@ pub(super) fn island_points(items: &[Item], level: Level) -> (Vec<Point>, Vec<Se
     let step = match level {
         Level::Far => 54.,
         Level::Middle => 104.,
-        Level::Near => 244.,
+        Level::Near | Level::Compact => 244.,
     };
     let whole = Sector {
         start: -PI / 2.,
@@ -869,6 +869,32 @@ pub(super) fn neighbours(points: &[Point]) -> Vec<[Option<usize>; 4]> {
     }
     out
 }
+pub(super) fn pane_camera(
+    panes: &[(Point, &Item)],
+    room: Room,
+    level: Level,
+) -> Option<([f64; 2], f64)> {
+    let [(a, first), (b, second)] = panes else {
+        return None;
+    };
+    let label_width = first.width(level).max(second.width(level));
+    let (a_top, a_bottom) = first.extent(level);
+    let (b_top, b_bottom) = second.extent(level);
+    let top = a_top.max(b_top);
+    let bottom = a_bottom.max(b_bottom);
+    let scale = 1_f64
+        .min((room.width - label_width - 32.) / (a.x - b.x).abs())
+        .min((room.height - top - bottom - 32.) / (a.y - b.y).abs());
+    let k = level.band().rest * scale;
+    (k >= level.band().min).then_some((
+        [
+            (room.width - (a.x + b.x) * scale) / 2.,
+            (room.height + top - bottom - (a.y + b.y) * scale) / 2.,
+        ],
+        k,
+    ))
+}
+
 pub(super) fn camera(
     placed: &Placed,
     home: Option<(usize, usize)>,

@@ -136,8 +136,11 @@ fn sidebar_trails(ui: &Ui, base: &str) -> Result<()> {
     wait("Reopen restores the last visit", || {
         ui.snapshot().is_ok_and(|s| s.current == Some(trail[5])) && visible(ui, &row(5))
     })?;
-    click_chrome(ui, "#session-close-tree")?;
-    wait("Back to Start", || visible(ui, "#start-history"))?;
+    hover_chrome(ui, ".reading-head .tree-header-btn")?;
+    xdo(&["click", "2"])?;
+    wait("Middle-click on the last tree returns to Start", || {
+        visible(ui, "#start-history")
+    })?;
     println!("PASS local trail expansion, short outline, search suffixes and close to History.");
     Ok(())
 }
@@ -400,19 +403,38 @@ fn main() -> Result<()> {
     })?;
     println!("PASS putting away a pinned page offers Undo and restores it to its slot.");
 
-    let tree_b_header = format!("#session-sidebar [data-session-tree='{tree_b_id}']");
+    let tree_b_header = format!(".tree-list [data-session-tree='{tree_b_id}']");
+    let tree_b_close = format!(".tree-list [data-close-tree='{tree_b_id}']");
+    assert!(visible(&ui, &tree_b_close));
     hover_chrome(&ui, &tree_b_header)?;
     xdo(&["click", "2"])?;
-    pump(250);
-    assert!(
-        visible(&ui, &tree_b_header),
-        "Middle-clicking a Left sidebar tree header must not put the tree away"
-    );
-    assert!(
-        !visible(&ui, "#toast"),
-        "Middle-clicking a Left sidebar tree header must not show a settle toast"
-    );
-    println!("PASS middle-clicking a Left sidebar tree header does not put the tree away.");
+    wait("Middle-click closes only the background tree", || {
+        !visible(&ui, &tree_b_header)
+            && toast_text(&ui).is_some_and(|t| t.contains("Page beta"))
+            && ui.snapshot().is_ok_and(|s| s.current == Some(a_child))
+    })?;
+    key("ctrl+shift+t")?;
+    wait("Undo reopens Beta at its last visit", || {
+        ui.snapshot().is_ok_and(|s| s.current == Some(b_root)) && visible(&ui, &tree_b_close)
+    })?;
+    click_chrome(&ui, &tree_b_close)?;
+    wait("Close on the current tree row returns to Alpha", || {
+        !visible(&ui, &tree_b_header)
+            && ui.snapshot().is_ok_and(|s| s.current == Some(a_child))
+            && visible(&ui, "#toast button")
+    })?;
+    click_chrome(&ui, "#toast button")?;
+    wait("Undo restores the closed row", || {
+        ui.snapshot().is_ok_and(|s| s.current == Some(b_root)) && visible(&ui, &tree_b_header)
+    })?;
+    click_chrome(
+        &ui,
+        &format!(".tree-list [data-session-tree='{tree_a_id}']"),
+    )?;
+    wait("Back on Alpha", || {
+        ui.snapshot().is_ok_and(|s| s.current == Some(a_child)) && visible(&ui, &row_sel)
+    })?;
+    println!("PASS Middle-click and Close target one sidebar tree and support Undo.");
 
     hover_chrome(&ui, &tree_b_header)?;
     xdo(&["click", "3"])?;

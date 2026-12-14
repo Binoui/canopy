@@ -4,6 +4,8 @@
 //! returns the observer's answer as WebKit's. Nothing is queued or reordered: one WebKit signal
 //! is one event.
 
+mod links;
+
 use std::{cell::RefCell, rc::Rc};
 
 use anyhow::Result;
@@ -145,6 +147,10 @@ pub(super) fn connect(
     let view_object: glib::Object = native.clone().upcast();
     let mut signals = Vec::new();
     let mut on_view = |id: SignalHandlerId| signals.push((view_object.clone(), id));
+
+    if !is_related {
+        links::connect(native, observer, &mut on_view);
+    }
 
     let cell = observer.clone();
     on_view(native.connect_close(move |_| {

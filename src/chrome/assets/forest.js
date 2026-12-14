@@ -9,6 +9,7 @@ function toggleForest(view = 'canopy', fromChrome = true) {
     setOverlay('forest');
     if (!fromChrome && S.overlay === 'forest') rememberFocus('overlay', document.body);
   } else if (!S.forest) closeOverlay();
+  else if (view === 'canopy' && S.forest.view === view && playCanopyZoom(true)) return;
   else post({ t: 'forest', do: 'toggle', view });
 }
 function focusForest() {
@@ -23,6 +24,7 @@ function renderForest() {
   const within = $('forest').contains(document.activeElement);
   $('forest-undo').hidden = !f.undo;
   patchChildren($('forest-undo'), f.undo ? `<span data-key="text">${esc(f.undo.text)}</span><button data-key="undo" data-delete-id="${f.undo.id}">${esc(f.undo.label)}</button>` : '');
+  $('forest-count').toggleAttribute('data-finding', !!f.canopy?.find);
   $('forest-count').textContent = f.canopy?.find?.count ?? f.canopy?.hint ?? f.count;
   for (const b of $('forest-views').children) b.setAttribute('aria-pressed', String(b.dataset.view === f.view));
   $('forest-canopy').hidden = f.view !== 'canopy';
@@ -94,7 +96,7 @@ $('forest-views').addEventListener('click', (e) => {
   if (b) post({ t: 'forest', do: 'show', view: b.dataset.view });
 });
 $('forest-find').addEventListener('input', () => post({t:'forest',do:'find',query:$('forest-find').value}));
-$('forest-close').addEventListener('click', closeOverlay);
+$('forest-close').addEventListener('click', () => { if (!playCanopyZoom(true)) closeOverlay(); });
 $('forest').querySelector('.scrim').addEventListener('mousedown', closeOverlay);
 $('forest').addEventListener('keydown', (e) => {
   if (S.popover || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;

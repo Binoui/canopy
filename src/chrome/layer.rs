@@ -4,6 +4,7 @@ use crate::window_layout::Rect;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum EscapeSurface {
+    PageDrag,
     FormReturn,
     Shortcuts,
     Passwords,
@@ -20,6 +21,7 @@ pub(super) enum EscapeSurface {
 impl EscapeSurface {
     pub(super) fn name(self) -> &'static str {
         match self {
+            Self::PageDrag => "pageDrag",
             Self::FormReturn => "formReturn",
             Self::Shortcuts => "shortcuts",
             Self::Passwords => "passwords",
@@ -36,6 +38,7 @@ impl EscapeSurface {
 
     fn parse(name: &str) -> Option<Self> {
         [
+            Self::PageDrag,
             Self::FormReturn,
             Self::Shortcuts,
             Self::Passwords,

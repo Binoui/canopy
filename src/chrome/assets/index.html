@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="forest-history.css">
 <link rel="stylesheet" href="motion.css">
 <link rel="stylesheet" href="session.css">
+<link rel="stylesheet" href="page-windows.css">
 
 </head>
 <body>
@@ -29,7 +30,11 @@
   <button id="column-toggle" class="icon-button" aria-controls="session-sidebar" aria-expanded="false" title="Show sidebar" aria-label="Show sidebar" hidden></button>
   <button id="nav-back" class="icon-button" title="Back" data-shortcut-title="back" aria-label="Back" disabled></button>
   <button id="nav-forward" class="icon-button" title="Forward" data-shortcut-title="forward" aria-label="Forward" disabled></button>
+  <button id="page-grip" class="window-grip" hidden></button>
   <button id="search-pill" title="Search your forest or go to an address" data-shortcut-title="search"><span>Search or go…</span><kbd data-shortcut-chip="search"></kbd></button>
+  <button id="pane-switch" class="icon-button" hidden></button>
+  <button id="pane-window" class="icon-button" hidden></button>
+  <button id="pane-single" class="icon-button" title="Keep only the focused page" aria-label="Keep only the focused page" hidden></button>
   <button id="session-page-pin" class="icon-button" title="Pin page" aria-label="Pin page" hidden></button>
   <button id="start-history" type="button" class="history-button" title="View closed trees in History" data-shortcut-title="forest-history" hidden></button>
   <button id="memory-dot" class="icon-button" aria-haspopup="menu" aria-expanded="false" title="Saved text" aria-label="Saved text"></button>
@@ -48,6 +53,27 @@
   </div>
   <button id="settings-button" aria-haspopup="menu" aria-expanded="false" class="icon-button" title="Settings" aria-label="Settings"></button>
 </header>
+<div id="page-bars" hidden></div>
+<section id="page-picker" hidden>
+  <button class="icon-button" id="cancel-picker" title="Return to one page" aria-label="Return to one page"></button>
+  <div class="picker-body">
+    <h2>Open a page here</h2>
+    <form id="fill-pane">
+      <input id="pane-url" type="text" inputmode="url" autocomplete="off" placeholder="Enter a web address" aria-label="Web address" required>
+      <button aria-label="Open address">Go</button>
+    </form>
+    <div id="pane-choices"></div>
+  </div>
+</section>
+<div id="page-drop" hidden>
+  <div class="drop-preview"></div>
+  <div class="drop-targets" role="group" aria-label="Move page">
+    <button data-destination="left"></button>
+    <button data-destination="right"></button>
+    <button data-destination="window"></button>
+  </div>
+  <div class="dragged-page"></div>
+</div>
 <div id="load-progress" role="progressbar" aria-label="Loading page" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
 
 <section id="session-top-row" aria-label="Active pages" hidden></section>
@@ -276,6 +302,7 @@
 <script src="tab-preview.js"></script>
 <script src="session.js"></script>
 <script src="chrome.js"></script>
+<script src="page-windows.js"></script>
 <script src="forest.js"></script>
 <script src="forest-canopy.js"></script>
 <script src="forest-history.js"></script>
