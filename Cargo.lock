@@ -613,6 +613,7 @@ dependencies = [
  "javascriptcore-rs",
  "miniz_oxide",
  "pbkdf2",
+ "psl",
  "roxmltree",
  "rusqlite",
  "rustls",

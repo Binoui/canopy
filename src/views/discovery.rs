@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use url::Url;
 
 use crate::{
-    address::{self, web_url, Destination},
+    address::{self, web_url},
     browser::{
         match_bookmarks, AddBookmarkResult, Bookmark, BookmarkAction, BookmarkDraft, BookmarkError,
         BookmarkId, BookmarkToggle, BookmarkUrl, Move, NavigationTarget, Place, PlaceResult,
@@ -16,6 +16,7 @@ use crate::{
         Dot, ForestProjection,
     },
     naming,
+    palette::{web_results, DefaultRow},
     suggest::{self, Inputs as SuggestInputs, Suggestion, SuggestionKey},
 };
 
@@ -203,11 +204,10 @@ impl Views {
             AddressScope::NewTree
         };
         let all = self.all_forest()?;
-        let mut forest_rows: Vec<OmniboxRow> = self
-            .browser
-            .matching_visits(trimmed, GROUP_LIMIT)?
-            .into_iter()
-            .filter_map(|visit| forest_hit_row(&all, &visit))
+        let visits = self.browser.matching_visits(trimmed, GROUP_LIMIT)?;
+        let mut forest_rows: Vec<OmniboxRow> = visits
+            .iter()
+            .filter_map(|visit| forest_hit_row(&all, visit))
             .collect();
 
         let needle = trimmed.to_lowercase();
@@ -243,39 +243,45 @@ impl Views {
             .filter_map(|hit| saved_text_omnibox_row(&all, hit, &today, &self.zone))
             .collect();
 
+        let engine = self.search_engine();
+        let web = web_results(
+            trimmed,
+            engine,
+            visits.iter().map(|visit| &visit.url),
+            &matched,
+            effective_scope == AddressScope::NewTree,
+        );
+        let site_query = web
+            .as_ref()
+            .is_ok_and(|w| w.default == DefaultRow::SiteOrSearch);
         let typed_group = match effective_scope {
-            AddressScope::NewTree | AddressScope::Branch { .. } => OmniboxGroup::Web,
-            AddressScope::ThisTree => OmniboxGroup::Elsewhere,
+            AddressScope::ThisTree if !site_query => OmniboxGroup::Elsewhere,
+            _ => OmniboxGroup::Web,
         };
         let mut web_rows = Vec::new();
         let mut input_hint = None;
-        let engine = self.search_engine().clone();
-        let enter_group = match address::destination_with(trimmed, &engine) {
-            Ok(Destination::Address(url)) => {
-                let site = naming::site_key(&url).to_owned();
-                web_rows.push(OmniboxRow {
-                    key: format!("go:{url}"),
-                    title: format!("Go to {url}"),
-                    subtitle: Some(site),
-                    icon: OmniboxIcon::Web,
-                    pick: OmniboxPick::Navigate {
-                        url,
-                        scope: effective_scope,
-                    },
-                    is_default: false,
-                });
-                web_rows.push(web_search_row(
-                    trimmed,
-                    engine.search_url(trimmed),
-                    &engine,
-                    effective_scope,
-                ));
-                Some(typed_group)
-            }
-            Ok(Destination::Search(url)) => {
-                web_rows.push(web_search_row(trimmed, url, &engine, effective_scope));
-                (matched.opens_first_in_new_tree && effective_scope == AddressScope::NewTree)
-                    .then_some(OmniboxGroup::Bookmarks)
+        let enter_group = match web {
+            Ok(web) => {
+                if let Some(url) = web.go {
+                    let site = naming::site_key(&url).to_owned();
+                    web_rows.push(OmniboxRow {
+                        key: format!("go:{url}"),
+                        title: format!("Go to {url}"),
+                        subtitle: Some(site),
+                        icon: OmniboxIcon::Web,
+                        pick: OmniboxPick::Navigate {
+                            url,
+                            scope: effective_scope,
+                        },
+                        is_default: false,
+                    });
+                }
+                web_rows.push(web_search_row(trimmed, web.search, engine, effective_scope));
+                match web.default {
+                    DefaultRow::TypedAddress => Some(typed_group),
+                    DefaultRow::Bookmark => Some(OmniboxGroup::Bookmarks),
+                    DefaultRow::First | DefaultRow::SiteOrSearch => None,
+                }
             }
             Err(err) => {
                 input_hint = Some(err.to_string());
@@ -283,19 +289,20 @@ impl Views {
             }
         };
 
-        let ordered = match effective_scope {
-            AddressScope::NewTree | AddressScope::Branch { .. } => [
+        let ordered = if typed_group == OmniboxGroup::Web {
+            [
                 (OmniboxGroup::Web, web_rows),
                 (OmniboxGroup::Bookmarks, bookmark_rows),
                 (OmniboxGroup::Forest, forest_rows),
                 (OmniboxGroup::SavedText, saved_rows),
-            ],
-            AddressScope::ThisTree => [
+            ]
+        } else {
+            [
                 (OmniboxGroup::Forest, forest_rows),
                 (OmniboxGroup::Bookmarks, bookmark_rows),
                 (OmniboxGroup::Elsewhere, web_rows),
                 (OmniboxGroup::SavedText, saved_rows),
-            ],
+            ]
         };
         let mut sections: Vec<OmniboxSection> = ordered
             .into_iter()

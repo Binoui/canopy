@@ -4,8 +4,11 @@ use url::Url;
 
 use crate::{
     address::{destination_with, Destination, SearchEngine},
-    browser::{match_bookmarks, Bookmark, ImportedPage, SearchHit, TreeId, VisitId},
+    browser::{
+        match_bookmarks, Bookmark, BookmarkMatches, ImportedPage, SearchHit, TreeId, VisitId,
+    },
     forest::ForestProjection,
+    naming::site_key,
 };
 
 pub(crate) const GROUP_LIMIT: usize = 8;
@@ -124,11 +127,93 @@ impl Group {
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum DefaultRow {
+    First,
+    Bookmark,
+    TypedAddress,
+    SiteOrSearch,
+}
+
+pub(crate) struct WebResults {
+    pub go: Option<Url>,
+    pub search: Url,
+    pub default: DefaultRow,
+}
+
+pub(crate) fn web_results<'a>(
+    query: &str,
+    engine: &SearchEngine,
+    pages: impl Iterator<Item = &'a Url>,
+    bookmarks: &BookmarkMatches<'a>,
+    new_tree: bool,
+) -> anyhow::Result<WebResults> {
+    let search = match destination_with(query, engine)? {
+        Destination::Address(url) => {
+            return Ok(WebResults {
+                go: Some(url),
+                search: engine.search_url(query),
+                default: DefaultRow::TypedAddress,
+            })
+        }
+        Destination::Search(url) => url,
+    };
+    let mut results = WebResults {
+        go: None,
+        search,
+        default: if new_tree && bookmarks.opens_first_in_new_tree {
+            DefaultRow::Bookmark
+        } else {
+            DefaultRow::First
+        },
+    };
+    if !query
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || (new_tree
+            && bookmarks
+                .rows
+                .first()
+                .is_some_and(|b| b.title.trim().eq_ignore_ascii_case(query)))
+    {
+        return Ok(results);
+    }
+
+    let mut best: Option<(&str, &Url)> = None;
+    for url in pages.chain(bookmarks.rows.iter().map(|b| &b.url)) {
+        let Some(domain) = url.domain().and_then(psl::domain_str) else {
+            continue;
+        };
+        if !domain
+            .split_once('.')
+            .is_some_and(|(name, _)| name.eq_ignore_ascii_case(query))
+        {
+            continue;
+        }
+        results.default = DefaultRow::SiteOrSearch;
+        if let Some((previous_domain, previous)) = best {
+            if previous_domain != domain {
+                return Ok(results);
+            }
+            let rank = |u: &Url| (site_key(u) == domain, u.scheme() == "https");
+            if rank(previous) >= rank(url) {
+                continue;
+            }
+        }
+        best = Some((domain, url));
+    }
+    if let Some((_, url)) = best {
+        // The origin excludes the visit's path, query, fragment and credentials.
+        results.go = Some(Url::parse(&url.origin().ascii_serialization())?);
+    }
+    Ok(results)
+}
+
 /// The palette's results for `query`, in display order, and the item Enter runs first.
 /// Pages and saved text stay distinct: a saved-text hit opens the local reader. Imported
 /// pages already in the forest are left out, so the forest's own visit wins.
 ///
-/// Enter runs a typed address, or else the first row. From a page, the palette finds what
+/// Enter runs a typed address or a known site's home page. From a page, the palette finds what
 /// the forest already holds, so its pages come first. A new tree starts from what was typed,
 /// so the address or the web search comes first, and words that name a bookmark open it.
 pub fn results(
@@ -155,6 +240,18 @@ pub fn results(
         return (items, 0);
     }
     let (pages, saved): (Vec<_>, Vec<_>) = hits.into_iter().partition(|h| h.capture_id.is_none());
+    let matched = match_bookmarks(bookmarks, query, bookmarks.len());
+    let web = web_results(
+        query,
+        engine,
+        pages
+            .iter()
+            .filter_map(|hit| forest.visit(hit.visit).map(|v| &v.url))
+            .chain(imported.iter().map(|p| &p.url)),
+        &matched,
+        scope == PaletteScope::NewTree,
+    )
+    .ok();
     items.extend(
         pages
             .into_iter()
@@ -169,8 +266,6 @@ pub fn results(
             _ => None,
         })
         .collect();
-    let matched = match_bookmarks(bookmarks, query, bookmarks.len());
-    let named = matched.opens_first_in_new_tree;
     shown.extend(matched.rows.iter().map(|b| &b.url));
     let history: Vec<_> = imported
         .into_iter()
@@ -215,8 +310,11 @@ pub fn results(
             .take(GROUP_LIMIT)
             .map(|page| (imported_group, PaletteItem::Imported(page))),
     );
-    let (order, typed) = match scope {
-        PaletteScope::NewTree => (
+    let site_query = web
+        .as_ref()
+        .is_some_and(|w| w.default == DefaultRow::SiteOrSearch);
+    let (order, typed) = if scope == PaletteScope::NewTree || site_query {
+        (
             [
                 Group::Web,
                 Group::Bookmarks,
@@ -226,8 +324,9 @@ pub fn results(
                 imported_group,
             ],
             Group::Web,
-        ),
-        PaletteScope::From(_) => (
+        )
+    } else {
+        (
             [
                 Group::Forest,
                 Group::Bookmarks,
@@ -237,32 +336,25 @@ pub fn results(
                 Group::Elsewhere,
             ],
             Group::Elsewhere,
-        ),
+        )
     };
-    let enter = match destination_with(query, engine) {
-        Ok(Destination::Address(url)) => {
+    let enter = web.and_then(|web| {
+        if let Some(url) = web.go {
             items.push((typed, PaletteItem::Go(url)));
-            items.push((
-                typed,
-                PaletteItem::WebSearch {
-                    url: engine.search_url(query),
-                    query: query.to_owned(),
-                },
-            ));
-            Some(typed)
         }
-        Ok(Destination::Search(url)) => {
-            items.push((
-                typed,
-                PaletteItem::WebSearch {
-                    url,
-                    query: query.to_owned(),
-                },
-            ));
-            (named && scope == PaletteScope::NewTree).then_some(Group::Bookmarks)
+        items.push((
+            typed,
+            PaletteItem::WebSearch {
+                url: web.search,
+                query: query.to_owned(),
+            },
+        ));
+        match web.default {
+            DefaultRow::TypedAddress => Some(typed),
+            DefaultRow::Bookmark => Some(Group::Bookmarks),
+            DefaultRow::First | DefaultRow::SiteOrSearch => None,
         }
-        Err(_) => None,
-    };
+    });
     items.sort_by_key(|(group, _)| order.iter().position(|listed| listed == group));
     let first = enter
         .and_then(|group| items.iter().position(|(listed, _)| *listed == group))

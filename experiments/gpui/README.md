@@ -14,6 +14,8 @@ Type an address and press Enter. Follow a link, press **Alt+Left**, then follow 
 
 Launching again brings the existing window forward. Each supplied URL opens in a new tree. Canopy shows the last one unless Sync, Settings or the password manager is open. The `session` CLI still requires GTK.
 
+Type a known site name such as `reddit` and press **Enter** to open its home page. To return to a specific page, choose it from the results. If the name matches several domains, Canopy highlights a web search. In a new tree an exact bookmark name takes priority.
+
 | Control | Action |
 | --- | --- |
 | **Ctrl+K** or the toolbar search field | Search from this page. Pick an existing result to reopen it or type an address to grow a child. |

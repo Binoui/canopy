@@ -225,6 +225,33 @@ mod tests {
     }
 
     #[test]
+    fn a_site_name_opens_home_without_reopening_a_closed_tree() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        let page = Url::parse("https://www.reddit.com/r/gardening/")?;
+        follow(&mut tree, Act::Go(page, NavigationTarget::Root))?;
+        let closed = tree.forest()?.tabs()[0].id;
+        follow(
+            &mut tree,
+            Act::Go(Url::parse("https://other.test/")?, NavigationTarget::Root),
+        )?;
+        tree.change(&tree.forest()?, Change::Close(closed))?;
+        let forest = tree.forest()?;
+        let parent = forest.current().unwrap();
+        let mut p = Palette::new(Scope::Search(PaletteScope::From(parent)), "reddit".into());
+        p.refresh(&tree.browser, &forest, &[], &SearchEngine::default())?;
+        follow(
+            &mut tree,
+            p.action(&forest, &p.items[p.index].1, false).unwrap(),
+        )?;
+        let after = tree.forest()?;
+        let opened = after.visit(after.current().unwrap()).unwrap();
+        assert_eq!(opened.url.as_str(), "https://www.reddit.com/");
+        assert_eq!(opened.parent, Some(parent));
+        assert_eq!(after.history()[0].id, closed);
+        Ok(())
+    }
+
+    #[test]
     fn search_reuses_a_visit_while_alt_and_branch_create_new_ones() -> Result<()> {
         let mut tree = Tree::open(Path::new(":memory:"))?;
         let root = Url::parse("https://example.test/")?;

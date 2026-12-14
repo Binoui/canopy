@@ -26,6 +26,7 @@ anyhow = "1"
 adblock = { version = "=0.13.6", default-features = false, features = ["content-blocking", "embedded-domain-resolver", "full-regex-handling"], optional = true }
 async-channel = { version = "2", optional = true }
 rusqlite = "0.37"
+psl = "2"
 ulid = "1"
 url = { version = "2.5", features = ["serde"] }
 gtk = { version = "0.18", optional = true }

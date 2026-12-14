@@ -192,6 +192,44 @@ fn empty_omnibox_shows_waiting_on_page_and_omits_it_on_start() {
 }
 
 #[test]
+fn a_site_name_navigates_home_in_the_requested_scope() {
+    let mut phone = Phone::new();
+    let page = "https://www.reddit.com/r/gardening/?sort=new#today";
+    let view = phone.type_address(page, AddressScope::NewTree);
+    phone.load(view, page);
+    let id = phone.id(page);
+    for scope in [
+        AddressScope::ThisTree,
+        AddressScope::NewTree,
+        AddressScope::Branch {
+            tree: TreeId(id),
+            parent: None,
+        },
+    ] {
+        let results = phone
+            .views
+            .omnibox(OmniboxQuery {
+                text: "reddit".into(),
+                scope,
+            })
+            .unwrap();
+        assert_eq!(
+            results.default_pick,
+            Some(OmniboxPick::Navigate {
+                url: url("https://www.reddit.com/"),
+                scope,
+            })
+        );
+        assert!(results.sections[0].rows[0].is_default);
+        assert!(results
+            .sections
+            .iter()
+            .flat_map(|s| &s.rows)
+            .any(|row| row.pick == OmniboxPick::Visit(id) && !row.is_default));
+    }
+}
+
+#[test]
 fn typed_omnibox_respects_scope_url_named_bookmark_and_invalid_input() {
     let mut phone = Phone::new();
     let view = phone.type_address(EXAMPLE, AddressScope::NewTree);

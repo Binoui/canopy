@@ -817,6 +817,7 @@ dependencies = [
  "hmac 0.12.1",
  "miniz_oxide 0.8.9",
  "pbkdf2 0.12.2",
+ "psl",
  "roxmltree",
  "rusqlite",
  "rustls",

@@ -246,6 +246,110 @@ mod tests {
     }
 
     #[test]
+    fn a_site_name_opens_home_and_leaves_the_visit_selectable_until_deleted() {
+        use crate::browser::{Browser, ForestScope};
+
+        let mut browser = Browser::open(std::path::Path::new(":memory:")).unwrap();
+        let page = Url::parse("https://www.reddit.com/r/gardening/?sort=new#today").unwrap();
+        let home = Url::parse("https://www.reddit.com/").unwrap();
+        let visit = browser.add_roots(&[page]).unwrap()[0];
+        let forest = browser.forest(ForestScope::All).unwrap();
+        let query = " ReDdIt ";
+        let engine = SearchEngine::default();
+        for scope in [PaletteScope::From(visit), PaletteScope::NewTree] {
+            let (items, first) = results(
+                query,
+                browser.search_pages_and_captures(query).unwrap(),
+                vec![],
+                &[],
+                &forest,
+                scope,
+                &engine,
+            );
+            assert_eq!(items[first].1, PaletteItem::Go(home.clone()));
+            assert_eq!(first, 0);
+            assert!(items.contains(&(Group::Forest, PaletteItem::Page(visit))));
+            assert!(matches!(
+                &items[1].1,
+                PaletteItem::WebSearch { query, .. } if query == "ReDdIt"
+            ));
+        }
+
+        browser.delete_branch(visit).unwrap().unwrap();
+        let (items, first) = results(
+            query,
+            browser.search_pages_and_captures(query).unwrap(),
+            vec![],
+            &[],
+            &browser.forest(ForestScope::All).unwrap(),
+            PaletteScope::NewTree,
+            &engine,
+        );
+        assert_eq!(items.len(), 1);
+        assert!(matches!(items[first].1, PaletteItem::WebSearch { .. }));
+    }
+
+    #[test]
+    fn imported_and_bookmarked_paths_do_not_take_over_a_site_name() {
+        let (forest, root, _) = forest();
+        let path = "https://reddit.com/r/gardening/";
+        for (history, saved) in [
+            (vec![imported(path)], vec![]),
+            (vec![], bookmarks(&[("Gardening", path)])),
+        ] {
+            for scope in [PaletteScope::From(root), PaletteScope::NewTree] {
+                let (items, first) = results(
+                    "reddit",
+                    vec![],
+                    history.clone(),
+                    &saved,
+                    &forest,
+                    scope,
+                    &SearchEngine::default(),
+                );
+                assert_eq!(
+                    items[first].1,
+                    PaletteItem::Go(Url::parse("https://reddit.com/").unwrap())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_site_name_must_identify_one_domain_and_never_overrides_an_address() {
+        let (forest, root, _) = forest();
+        let pick = |query, urls: &[&str]| {
+            let (items, first) = results(
+                query,
+                vec![],
+                urls.iter().map(|url| imported(url)).collect(),
+                &[],
+                &forest,
+                PaletteScope::From(root),
+                &SearchEngine::default(),
+            );
+            items[first].1.clone()
+        };
+        let pages = [
+            "https://example.other.org/example",
+            "https://news.example.co.uk/article",
+            "https://www.example.co.uk:8443/path?q=1#heading",
+        ];
+        assert_eq!(
+            pick("example", &pages),
+            PaletteItem::Go(Url::parse("https://www.example.co.uk:8443/").unwrap())
+        );
+        assert_eq!(
+            pick("example.co.uk/path", &pages),
+            PaletteItem::Go(Url::parse("https://example.co.uk/path").unwrap())
+        );
+        assert!(matches!(
+            pick("example", &[pages[1], "https://example.com/article"]),
+            PaletteItem::WebSearch { .. }
+        ));
+    }
+
+    #[test]
     fn words_only_offer_a_web_search_and_select_the_first_hit() {
         let (forest, root, _) = forest();
         let from = PaletteScope::From(root);
