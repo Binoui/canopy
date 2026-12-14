@@ -481,6 +481,26 @@ mod tests {
     }
 
     #[test]
+    fn a_commit_carries_the_native_cursor_and_both_document_ids() {
+        let json = br#"{"event":"commit","request":18,"previous":7,"document":9,"url":"https://example.test/","entries":[2,6,8],"index":1,"post":true,"submission":false,"traversal":true}"#;
+        let mut bytes = [u32::MAX, json.len() as u32].map(u32::to_le_bytes).concat();
+        bytes.extend(json);
+        let Record::Navigation(Event::Commit {
+            request,
+            previous,
+            document,
+            history,
+            ..
+        }) = Record::read(&mut bytes.as_slice()).unwrap()
+        else {
+            panic!("expected commit")
+        };
+        assert_eq!((request, previous, document), (18, 7, 9));
+        assert_eq!(history.current(), Some(EntryId(6)));
+        assert!(history.post && history.traversal && !history.submission);
+    }
+
+    #[test]
     fn rejects_truncated_cef_pixels() {
         let mut frame = [1u32, 1, 2, 0, 0, 0].map(u32::to_le_bytes).concat();
         frame.extend([0; 3]);

@@ -5,6 +5,15 @@ key() { "$V" key "$1"; }
 current() { sql 'select current_id from session'; }
 events() { sql 'select count(*) from visit_events'; }
 
+expect_visit() {
+    for _ in {1..70}; do
+        [[ $(current) != "$1" ]] || return 0
+        sleep .1
+    done
+    echo "Expected visit $1, saw $(current)"
+    exit 1
+}
+
 click() {
     local -A cell=(
         [draft]=0 [next]=1 [last]=2 [send]=3
@@ -210,16 +219,14 @@ second_post=$(current)
 [[ $first_post != "$second_post" ]]
 click next
 expect Next
-click back
-key Tab
-key Return
-expect Result
-[[ $(current) == "$second_post" ]]
-click back
-key Tab
-key Return
-expect Result
-[[ $(current) == "$first_post" ]]
+for visit in "$second_post" "$first_post"; do
+    click back
+    sleep .4
+    key Tab
+    key Return
+    expect_visit "$visit"
+    expect Result
+done
 [[ $(grep -c '^POST /trail$' "$RUN/port.trail") == "$((posts + 2))" ]]
 echo 'PASS page Back distinguished two form results at the same address without resubmitting'
 close_window
@@ -265,6 +272,41 @@ click forward
 sleep .7
 [[ $(current) == "$home" && $(events) == "$before" ]]
 echo 'PASS page Forward could not reopen a closed branch'
+close_window
+
+profile="$RUN/parked"
+db="$profile/gpui.sqlite3"
+mkdir "$profile"
+posts=$(grep -c '^POST /trail$' "$RUN/port.trail" || true)
+open_window "$url/trail"
+expect Start
+click send
+expect Result
+result=$(current)
+click next
+expect Next
+next=$(current)
+click draft
+"$V" type keepme
+load "$url/target" Target
+key ctrl+k
+"$V" type 'Result'
+key Return
+sleep .8
+key Escape
+expect Next
+[[ $(current) == "$next" ]]
+click check
+expect 'Next returned keepme 0'
+echo 'PASS canceling a return to a hidden form selected its source and kept its draft'
+key alt+Left
+sleep .45
+key Tab
+key Return
+expect Result
+[[ $(current) == "$result" ]]
+[[ $(grep -c '^POST /trail$' "$RUN/port.trail") == "$((posts + 1))" ]]
+echo 'PASS consenting after cancellation restored the original form result'
 close_window
 
 export CANOPY_MEMORY_BUDGET_MB=0

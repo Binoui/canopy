@@ -114,6 +114,17 @@ impl History {
             .map(|(id, entry)| (entry.visit, id))
     }
 
+    fn nearest(&self, visit: VisitId) -> Option<EntryId> {
+        self.ids
+            .iter()
+            .enumerate()
+            .filter(|(index, id)| {
+                *index != self.cursor && self.entry(**id).is_some_and(|e| e.visit == visit)
+            })
+            .min_by_key(|(index, _)| index.abs_diff(self.cursor))
+            .map(|(_, &id)| id)
+    }
+
     pub fn step(&self, id: EntryId, back: Step) -> Step {
         if self.earlier().any(|(_, earlier, _)| earlier == id) {
             back
@@ -126,14 +137,7 @@ impl History {
 impl LivePage {
     pub fn traversal(&self, visit: VisitId, wanted: Option<EntryId>, step: Step) -> Option<Target> {
         let history = &self.history;
-        let entry = wanted.or_else(|| {
-            history
-                .earlier()
-                .map(|(_, id, e)| (id, e))
-                .chain(history.later())
-                .find(|(_, e)| e.visit == visit)
-                .map(|(id, _)| id)
-        })?;
+        let entry = wanted.or_else(|| history.nearest(visit))?;
         let bound = history.entry(entry)?;
         (bound.visit == visit && history.current() != Some(entry)).then_some(Target::Traverse {
             document: self.document,
@@ -257,6 +261,25 @@ mod tests {
         assert_eq!(tree.location().unwrap().as_str(), C);
         assert_eq!(tree.browser.visit(a)?.url.as_str(), A);
         assert_eq!(tree.browser.arrivals(&tree.forest()?, 0)?.len(), 5);
+        Ok(())
+    }
+
+    #[test]
+    fn a_visit_pick_uses_the_closest_entry_on_either_side_of_the_cursor() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        let mut page = start(&mut tree, 1)?;
+        let first = page.committed.visit;
+        arrive(&mut tree, &mut page, 2, None, B, snapshot(&[5, 6], 1))?;
+        arrive(&mut tree, &mut page, 3, None, C, snapshot(&[5, 6, 7], 2))?;
+        arrive(&mut tree, &mut page, 4, None, A, snapshot(&[5, 6, 7, 8], 3))?;
+        arrive(&mut tree, &mut page, 5, None, C, snapshot(&[5, 6, 7, 8], 2))?;
+        assert!(matches!(
+            tree.request(Act::Select(first), &[page])?.unwrap().1,
+            Target::Traverse {
+                entry: EntryId(8),
+                ..
+            }
+        ));
         Ok(())
     }
 
