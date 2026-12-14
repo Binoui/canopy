@@ -495,7 +495,47 @@ impl Tree {
     }
 
     pub fn request(&mut self, act: Act, live: &[LivePage]) -> Result<Option<(Url, Target)>> {
-        self.flush_scroll();
+        self.view
+            .request(&mut self.browser, &self.audible, act, live)
+    }
+
+    pub fn restore_peer(&mut self, view: &mut View, visit: VisitId) -> Result<(Url, Target)> {
+        let target = View::cold_restore(&self.browser, visit)?;
+        let url = self.browser.restore(&mut view.navigation, visit)?;
+        check_address(&url)?;
+        Ok((url, target))
+    }
+
+    pub fn missing_document(&self) -> Result<Target> {
+        let visit = self
+            .browser
+            .requested_restore(&self.view.navigation)
+            .context("No visit to reopen.")?;
+        View::cold_restore(&self.browser, visit)
+    }
+
+    #[cfg(test)]
+    pub fn act(&mut self, act: Act) -> Result<Option<Url>> {
+        Ok(self.request(act, &[])?.map(|(url, _)| url))
+    }
+}
+
+impl View {
+    pub fn queue(&self, browser: &mut Browser, url: Url) -> Result<()> {
+        if let Some(doc) = self.current() {
+            browser.queue_from_document(&self.navigation, doc, url, "")?;
+        }
+        Ok(())
+    }
+
+    pub fn request(
+        &mut self,
+        browser: &mut Browser,
+        audible: &HashSet<VisitId>,
+        act: Act,
+        live: &[LivePage],
+    ) -> Result<Option<(Url, Target)>> {
+        self.flush_scroll(browser);
         let fragment = match (&act, self.location()) {
             (Act::Go(url, NavigationTarget::Root), Some(page)) => {
                 use url::Position::AfterQuery;
@@ -503,14 +543,13 @@ impl Tree {
             }
             _ => false,
         };
-        self.view.press = None;
+        self.press = None;
         let current = self
             .current()
             .and_then(|doc| live.iter().find(|p| p.committed.visit == doc.visit));
-        let back = self.back_step();
+        let back = self.back_step(audible);
         let mut wanted = None;
-        let browser = &mut self.browser;
-        let navigation = &mut self.view.navigation;
+        let navigation = &mut self.navigation;
         let mut step = Step::Switch;
         let url = match act {
             Act::Resume => match startup_choice(browser)?.page {
@@ -547,7 +586,7 @@ impl Tree {
                 else {
                     return Ok(None);
                 };
-                let local = self.view.forward.get(&shown).copied().filter(|id| {
+                let local = self.forward.get(&shown).copied().filter(|id| {
                     forest
                         .visit(*id)
                         .is_some_and(|v| v.navigation_parent() == Some(shown))
@@ -591,9 +630,9 @@ impl Tree {
                 }) {
                     Some(page) => Target::Reload {
                         document: page.document,
-                        scroll: self.saved_scroll(visit)?,
+                        scroll: Self::saved_scroll(browser, visit)?,
                     },
-                    None => self.cold_restore(visit)?,
+                    None => Self::cold_restore(browser, visit)?,
                 }
             }
             Some(visit) => {
@@ -621,54 +660,33 @@ impl Tree {
                 };
                 match target {
                     Some(target) => target,
-                    None => self.cold_restore(visit)?,
+                    None => Self::cold_restore(browser, visit)?,
                 }
             }
             None if fragment => Target::Fragment,
             None => Target::Load { scroll: 0 },
         };
-        self.view.step = Some(step);
+        self.step = Some(step);
         Ok(Some((url, target)))
     }
 
-    fn saved_scroll(&self, visit: VisitId) -> Result<i64> {
-        Ok(self
-            .browser
+    fn saved_scroll(browser: &Browser, visit: VisitId) -> Result<i64> {
+        Ok(browser
             .scroll(visit)?
             .unwrap_or_default()
             .clamp(0, 100_000_000))
     }
 
-    fn cold_restore(&self, visit: VisitId) -> Result<Target> {
+    fn cold_restore(browser: &Browser, visit: VisitId) -> Result<Target> {
         Ok(Target::Load {
-            scroll: self.saved_scroll(visit)?,
+            scroll: Self::saved_scroll(browser, visit)?,
         })
     }
 
-    pub fn restore_peer(&mut self, view: &mut View, visit: VisitId) -> Result<(Url, Target)> {
-        let target = self.cold_restore(visit)?;
-        let url = self.browser.restore(&mut view.navigation, visit)?;
-        check_address(&url)?;
-        Ok((url, target))
-    }
-
-    pub fn missing_document(&self) -> Result<Target> {
-        let visit = self
-            .browser
-            .requested_restore(&self.view.navigation)
-            .context("No visit to reopen.")?;
-        self.cold_restore(visit)
-    }
-
-    #[cfg(test)]
-    pub fn act(&mut self, act: Act) -> Result<Option<Url>> {
-        Ok(self.request(act, &[])?.map(|(url, _)| url))
-    }
-
-    fn back_step(&self) -> Step {
+    fn back_step(&self, audible: &HashSet<VisitId>) -> Step {
         let playing = self
             .current()
-            .is_some_and(|doc| self.audible.contains(&doc.visit));
+            .is_some_and(|doc| audible.contains(&doc.visit));
         Step::Back {
             left: if playing {
                 Sound::Playing
@@ -677,7 +695,8 @@ impl Tree {
             },
         }
     }
-
+}
+impl Tree {
     pub fn arrive(
         &mut self,
         owner: Option<&LivePage>,
@@ -745,11 +764,7 @@ impl Tree {
     }
 
     pub fn queue(&mut self, url: Url) -> Result<()> {
-        if let Some(doc) = self.view.navigation.current.as_ref() {
-            self.browser
-                .queue_from_document(&self.view.navigation, doc, url, "")?;
-        }
-        Ok(())
+        self.view.queue(&mut self.browser, url)
     }
 
     pub fn forest(&self) -> Result<ForestProjection> {
