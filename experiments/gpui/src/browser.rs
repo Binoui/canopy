@@ -305,7 +305,7 @@ fn main() -> Result<()> {
                             loading: None,
                             document: None,
                             error: None,
-                            delete_down: false,
+                            history_delete_held: false,
                             pointer: None,
                             pressed: false,
                         };
@@ -466,7 +466,7 @@ struct Shell {
     loading: Option<Load>,
     document: Option<u32>,
     error: Option<Failure>,
-    delete_down: bool,
+    history_delete_held: bool,
     pointer: Option<Point<Pixels>>,
     pressed: bool,
 }
@@ -1163,7 +1163,6 @@ impl Shell {
         let ctrl = k.modifiers.control || k.modifiers.platform;
         let shift = k.modifiers.shift;
         let alt = k.modifiers.alt;
-        let delete_repeat = key == "delete" && std::mem::replace(&mut self.delete_down, true);
         cx.notify();
         if ctrl && !alt && key == "q" {
             return window.remove_window();
@@ -1335,10 +1334,11 @@ impl Shell {
                 return;
             }
             if edit.scope == Scope::History && !ctrl && shift && key == "delete" {
-                if !delete_repeat
+                if !self.history_delete_held
                     && !event.is_held
                     && let Some((_, PaletteItem::Tree(id))) = edit.items.get(edit.index)
                 {
+                    self.history_delete_held = true;
                     let id = *id;
                     self.history_action(HistoryAction::Delete(id), cx);
                 }
@@ -1602,11 +1602,13 @@ impl Render for Shell {
             .font_family("Inter Variable")
             .text_size(px(12.5))
             .text_color(rgb(c.text))
-            .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, _| {
-                if event.keystroke.key == "delete" {
-                    this.delete_down = false;
-                }
-            }))
+            .on_modifiers_changed(
+                cx.listener(|this, event: &gpui::ModifiersChangedEvent, _, _| {
+                    if !event.modifiers.shift {
+                        this.history_delete_held = false;
+                    }
+                }),
+            )
             .on_key_down(cx.listener(Self::key))
             .on_mouse_up(
                 MouseButton::Left,
