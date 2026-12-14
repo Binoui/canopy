@@ -23,13 +23,96 @@ pub struct Update {
     pub size: (u32, u32),
     pub source: Source,
     pub origin: Option<String>,
+    pub document: Option<u32>,
+    pub popup: bool,
     pub read_us: u32,
     pub started_us: u64,
+}
+
+#[derive(Debug, Default, serde::Deserialize, PartialEq)]
+pub struct MenuTarget {
+    pub link: String,
+    pub image: String,
+    pub selection: String,
+    pub editable: bool,
+}
+
+#[cfg(feature = "browser")]
+#[derive(Debug, serde::Deserialize, PartialEq)]
+#[serde(tag = "action", rename_all = "lowercase")]
+pub enum DesktopRequest {
+    Notify {
+        title: String,
+        body: String,
+        tag: String,
+    },
+    Close,
+    Locate {
+        precise: bool,
+    },
+    Clear,
 }
 
 #[derive(Debug, serde::Deserialize, PartialEq)]
 #[serde(tag = "event", rename_all = "lowercase")]
 pub enum Event {
+    #[cfg(feature = "browser")]
+    Desktop {
+        document: u32,
+        origin: String,
+        id: u32,
+        #[serde(flatten)]
+        request: DesktopRequest,
+    },
+    #[cfg(feature = "browser")]
+    DesktopEnd {
+        document: u32,
+    },
+    #[cfg(feature = "browser")]
+    CaptureDevices {
+        document: u32,
+        origin: String,
+        id: u32,
+    },
+    #[cfg(feature = "browser")]
+    Permission {
+        document: u32,
+        id: u64,
+        origin: String,
+        kind: String,
+        capture: Option<String>,
+    },
+    #[cfg(feature = "browser")]
+    PermissionEnd {
+        id: u64,
+        answered: bool,
+    },
+    #[cfg(feature = "browser")]
+    CaptureEnd {
+        id: u64,
+        kind: canopy::permissions::PermissionKind,
+        failed: bool,
+    },
+    #[cfg(feature = "browser")]
+    PlayerClosed {
+        document: u32,
+    },
+    #[cfg(feature = "browser")]
+    Audio {
+        document: u32,
+        playing: bool,
+    },
+    #[cfg(feature = "browser")]
+    Download {
+        id: u32,
+        name: String,
+        url: Option<String>,
+    },
+    #[cfg(feature = "browser")]
+    Downloaded {
+        id: u32,
+        complete: bool,
+    },
     #[cfg(feature = "browser")]
     Fields {
         document: u32,
@@ -51,6 +134,28 @@ pub enum Event {
         document: u32,
         origin: String,
         success: bool,
+    },
+    Popup {
+        document: u32,
+        url: String,
+        width: u32,
+        height: u32,
+    },
+    Queue {
+        document: u32,
+        url: String,
+    },
+    Menu {
+        document: u32,
+        x: i32,
+        y: i32,
+        #[serde(flatten)]
+        target: MenuTarget,
+    },
+    Matches {
+        document: u32,
+        active: u32,
+        count: u32,
     },
     Commit {
         request: u32,
@@ -110,6 +215,7 @@ impl Record {
             0 => Source::WpeShm,
             1 => Source::WpeDmaBuf,
             2 | 5 => Source::CefPaint,
+            6 | 7 if read_us != 0 => Source::CefPaint,
             3 | 4 => Source::Servo,
             _ => {
                 return Err(io::Error::new(
@@ -146,7 +252,9 @@ impl Record {
             size: (w, h),
             source,
             origin,
-            read_us,
+            document: matches!(kind, 6 | 7).then_some(read_us),
+            popup: kind == 6,
+            read_us: if matches!(kind, 6 | 7) { 0 } else { read_us },
             started_us: u64::from_le_bytes(stamp),
         }))
     }
@@ -260,12 +368,29 @@ mod tests {
             [1, 2161, 1, 0],
             [3841, 1, 2, 0],
             [1, 1, 6, 0],
+            [1, 1, 7, 0],
+            [1, 1, 8, 1],
         ] {
             let mut frame = header.map(u32::to_le_bytes).concat();
             frame.extend([0; 12]);
             assert!(
                 matches!(Record::read(&mut frame.as_slice()), Err(e) if e.kind() == io::ErrorKind::InvalidData)
             );
+        }
+    }
+
+    #[test]
+    fn keeps_pixels_with_their_own_document() {
+        for kind in [6, 7] {
+            let bytes = [1u32, 1, kind, 42, 0, 0, 0xff998877]
+                .map(u32::to_le_bytes)
+                .concat();
+            let Record::Frame(frame) = Record::read(&mut bytes.as_slice()).unwrap() else {
+                panic!("expected popup")
+            };
+            assert_eq!(frame.popup, kind == 6);
+            assert_eq!(frame.document, Some(42));
+            assert_eq!(frame.read_us, 0);
         }
     }
 

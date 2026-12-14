@@ -8,7 +8,11 @@ use gpui::{Div, FontWeight, Stateful, svg};
 
 pub(crate) mod account;
 mod fields;
+pub(crate) mod menu;
 pub(crate) mod passwords;
+pub(crate) mod permissions;
+pub(crate) mod popup;
+pub(crate) mod reading;
 pub(crate) mod settings;
 mod start;
 mod theme;
@@ -45,8 +49,13 @@ fn button(
         }))
 }
 
+const VOICE: u32 = 0xa579f5;
+
 fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
     let path = match name {
+        "speaker" => {
+            r#"<path d="M3 9h4l5-4v14l-5-4H3zM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14" stroke-width="1.8"/>"#
+        }
         "settings" => {
             r#"<path d="M3 6h3m5 0h10M3 12h10m5 0h3M3 18h3m5 0h10" stroke-width="1.7"/><g stroke-width="1.7"><circle cx="8.5" cy="6" r="2.4"/><circle cx="15.5" cy="12" r="2.4"/><circle cx="8.5" cy="18" r="2.4"/></g>"#
         }
@@ -166,6 +175,23 @@ fn close_tree(id: TreeId, cx: &mut Context<Shell>) -> Stateful<Div> {
 impl Shell {
     pub(super) fn toolbar(&self, side: f32, cx: &mut Context<Self>) -> Div {
         let c = colors(cx);
+        let capture = self.capture.label(self.document);
+        let location = self.location_label();
+        let sharing = usize::from(capture.is_some()) + usize::from(location.is_some());
+        let available = self.requested.0 as f32 - 400.;
+        let label_width = (available / sharing.max(1) as f32).clamp(120., 280.);
+        let service_caption = |label: &str| {
+            if label_width < 170. {
+                label
+                    .split_once(" · ")
+                    .map_or(label, |(action, _)| action)
+                    .to_owned()
+            } else {
+                label.to_owned()
+            }
+        };
+        let narrow = (side > 0. || sharing > 0)
+            && self.requested.0 as f32 - label_width * (sharing as f32) < 650.;
         let bar = row()
             .absolute()
             .left(px(side))
@@ -176,7 +202,35 @@ impl Shell {
             .px(px(8.))
             .border_b_1()
             .border_color(rgb(c.border))
-            .when(self.collapsed, |s| s.child(Self::collapse(cx)));
+            .when(self.collapsed, |s| s.child(Self::collapse(cx)))
+            .when_some(capture, |s, label| {
+                let caption = service_caption(&label);
+                s.child(
+                    button("stop-capture", cx, |s, cx| {
+                        s.capture.stop();
+                        s.page.send("capture-stop 0".into());
+                        cx.notify();
+                    })
+                    .px_2()
+                    .h(px(28.))
+                    .flex_shrink_0()
+                    .text_color(rgb(c.danger))
+                    .tooltip(move |_, cx| cx.new(|_| Tip(label.clone())).into())
+                    .child(div().max_w(px(label_width)).truncate().child(caption)),
+                )
+            })
+            .when_some(location, |s, label| {
+                let caption = service_caption(&label);
+                s.child(
+                    button("stop-location", cx, Self::stop_location)
+                        .px_2()
+                        .h(px(28.))
+                        .flex_shrink_0()
+                        .text_color(rgb(c.danger))
+                        .tooltip(move |_, cx| cx.new(|_| Tip(label.clone())).into())
+                        .child(div().max_w(px(label_width)).truncate().child(caption)),
+                )
+            });
         let title = match &self.mode {
             Mode::Find(p) => Some(p.scope.title()),
             Mode::Reader(_) => Some("Saved text"),
@@ -230,7 +284,6 @@ impl Shell {
                 .map(|v| format!("{} · {}", site_key(&v.url), v.label()))
                 .unwrap_or_else(|| "Search or enter an address".into())
         };
-        let narrow = side > 0. && self.requested.0 < 650;
         let mut bar = bar
             .child(
                 button("back", cx, |s, cx| s.navigate(Act::Back, cx))
@@ -283,6 +336,9 @@ impl Shell {
                     .when(!narrow, |s| s.child(c.shortcut("Ctrl K"))),
             )
             .child(div().flex_grow(1.).min_w(px(6.)))
+            .children(self.playing_button(cx))
+            .children(self.sound_button(cx))
+            .children(self.scale_button(cx))
             .child(
                 button("reload", cx, |s, cx| s.navigate(Act::Reload, cx))
                     .size(px(30.))
@@ -323,7 +379,7 @@ impl Shell {
             .justify_center()
             .flex_shrink_0()
             .child(icon("settings", 17., colors(cx).text))
-            .tooltip(|_, cx| cx.new(|_| SettingsTip).into())
+            .tooltip(|_, cx| cx.new(|_| Tip("Settings    Ctrl+,".to_owned())).into())
     }
 
     fn sync_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -484,6 +540,10 @@ impl Shell {
                 s.navigate(Act::Select(page), cx)
             }
         })
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |s, e: &MouseDownEvent, _, cx| s.sidebar_menu(page, e.position, cx)),
+        )
         .h(px(if simple { 28. } else { 42. }))
         .pl(px(8.))
         .pr(px(4.))
@@ -500,6 +560,13 @@ impl Shell {
                 .when(!simple, |s| {
                     s.child(c.muted().truncate().child(tab.line.clone()))
                 }),
+        )
+        .when(
+            self.tree
+                .audible
+                .iter()
+                .any(|v| self.forest.tree_of(*v) == Some(id)),
+            |s| s.child(icon("speaker", 15., VOICE)),
         )
         .when(t.place.pinned(), |s| s.child(icon("pinned", 13., c.muted)))
         .child(close_tree(id, cx))
@@ -570,6 +637,12 @@ impl Shell {
                     button(format!("page-{id}"), cx, move |s, cx| {
                         s.navigate(Act::Select(id), cx)
                     })
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                            s.sidebar_menu(id, e.position, cx)
+                        }),
+                    )
                     .w_full()
                     .h(px(34.))
                     .pr(px(10.))
@@ -588,6 +661,9 @@ impl Shell {
                         s.child(div().rounded_full().bg(rgb(c.green)).size(px(5.)))
                     })
                     .child(label(short_name(&self.forest, id)).flex_1())
+                    .when(self.tree.audible.contains(&id), |s| {
+                        s.child(icon("speaker", 15., VOICE))
+                    })
                     .when(pinned, |s| s.child(icon("pinned", 13., c.muted)))
                     .when(line.skip > 0, |s| {
                         s.child(
@@ -635,8 +711,8 @@ impl Shell {
     }
 }
 
-struct SettingsTip;
-impl Render for SettingsTip {
+struct Tip(String);
+impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);
         div()
@@ -647,6 +723,6 @@ impl Render for SettingsTip {
             .text_color(rgb(c.text))
             .border_1()
             .border_color(rgb(c.border))
-            .child("Settings    Ctrl+,")
+            .child(self.0.clone())
     }
 }

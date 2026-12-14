@@ -23,6 +23,213 @@ class Login(BaseHTTPRequestHandler):
 <h2>{title}</h2>{body}""".encode())
 
     def do_GET(self):
+        if self.path == "/worker/notifications.js":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript")
+            self.end_headers()
+            self.wfile.write(b"""
+self.onnotificationclick = event => {
+    event.notification.close();
+    event.waitUntil(self.clients.matchAll({includeUncontrolled:true}).then(clients => {
+        for (const client of clients)
+            if (client.url.endsWith('/worker/')) client.postMessage(event.notification.data);
+    }));
+};
+""")
+            return
+        if self.path == "/worker/":
+            self.page("Worker", """
+<script>
+navigator.serviceWorker.onmessage = event => document.title = event.data;
+navigator.serviceWorker.register('notifications.js')
+    .then(() => navigator.serviceWorker.ready)
+    .then(registration => registration.showNotification('Worker message', {data:'Worker clicked'}))
+    .then(() => document.title = 'Worker shown', error => document.title = error.name);
+</script>""")
+            return
+        if self.path in ("/desktop", "/desktop?watch"):
+            self.page("Desktop", """
+<style>h2{display:none} button{margin:0;width:270px;height:56px}</style>
+<button onclick="Notification.requestPermission().then(report)">Permission</button>
+<button onclick="notify()">Send</button>
+<button onclick="last.close()">Close</button>
+<button onclick="report('Locating');geo.getCurrentPosition(position, failure, {enableHighAccuracy:true})">Locate</button>
+<button onclick="watch()">Watch</button>
+<button onclick="geo.clearWatch(watchId);report('Cleared')">Clear</button>
+<button onclick="geo.getCurrentPosition(position, failure, {timeout:500})">Timeout</button>
+<button onclick="watch();geo.clearWatch(watchId);report('Cancelled')">Cancel</button>
+<button onclick="shared()">Shared</button>
+<script>
+const report = t => document.title = t;
+const geo = navigator.geolocation;
+let watchId;
+function failure(e) { report('Location error ' + e.code); }
+function position(p) {
+    const c = p.coords;
+    report([c.latitude,c.longitude,c.accuracy,p.timestamp,c.speed === null].join(' '));
+}
+function shared() {
+    let first = 0;
+    geo.getCurrentPosition(p => { first += p.coords.latitude; }, failure);
+    watchId = geo.watchPosition(p => {
+        if (p.coords.latitude !== 11) return;
+        geo.clearWatch(watchId);
+        report('Shared ' + first);
+    }, failure);
+}
+function watch() {
+    let n = 0;
+    watchId = geo.watchPosition(p => {
+        n++;
+        if (n === 3 && location.hash === '#cross-tree') report('Background ' + p.coords.latitude);
+        if (n <= 2 || document.title === 'Cleared') report('Watch ' + n + ' ' + p.coords.latitude);
+    }, failure);
+}
+let last, count = 0;
+function notify() {
+    const n = last = new Notification("Message " + ++count, {body:"<i>Tea & cake</i>",tag:" inbox "});
+    n.onclick = () => {
+        report('Clicked ' + count);
+        n.close();
+        if (count === 1 && location.hash === '#cross-tree') {
+            document.addEventListener('visibilitychange', () => {
+                if (document.hidden) notify();
+            }, {once:true});
+        }
+    };
+    n.onshow = () => report('Shown ' + count);
+    n.onerror = () => report('Blocked ' + count);
+    n.onclose = () => { if (last === n && !document.title.startsWith('Clicked')) report('Closed ' + count); };
+}
+</script>""")
+            return
+        if self.path == "/call":
+            self.page("Call", """
+<script>
+let stream;
+onclick = async () => {
+    if (stream?.active) {
+        stream.getAudioTracks()[0].stop();
+        document.title = 'Camera only';
+        return;
+    }
+    try {
+        stream = await navigator.mediaDevices.getUserMedia({video:location.hash !== '#mic', audio:true});
+        for (const track of stream.getTracks())
+            track.onended = () => document.title = 'Capture stopped';
+        document.title = 'Live';
+    } catch (e) { document.title = e.name; }
+};
+</script>""")
+            return
+        if self.path == "/end-track":
+            for _ in range(150):
+                if Path(sys.argv[1]).with_suffix(".next").exists():
+                    break
+                sleep(.1)
+            self.page("Done", "")
+            return
+        if self.path == "/playlist":
+            self.page("Playlist", """
+<script>
+function play(title) {
+    const audio = new AudioContext();
+    const tone = audio.createOscillator();
+    tone.connect(audio.destination);
+    tone.start();
+    audio.resume().then(() => document.title = title);
+    return audio;
+}
+onclick = () => {
+    const first = play('First track');
+    fetch('/end-track').then(async () => {
+        await first.close();
+        setTimeout(() => play('Next track'), 6500);
+    });
+};
+</script>""")
+            return
+        if self.path in ("/radio", "/radio?second"):
+            self.page("Radio", """
+<script>
+let radio;
+onclick = async () => {
+    if (radio) {
+        await radio.close();
+        document.title = 'Stopped';
+        return;
+    }
+    radio = new AudioContext();
+    const source = radio.createOscillator();
+    source.connect(radio.destination);
+    source.start();
+    await radio.resume();
+    document.title = location.search ? 'Second player' : 'On air';
+};
+</script>""")
+            return
+        if self.path == "/everyday":
+            self.page("Everyday", """
+<style>
+button,a { display:block; margin:0; width:270px; height:56px }
+h2 { display:none }
+</style>
+<a href="/target" target="_blank">Read later</a>
+<button onclick="window.open('/popup','test','width=400,height=400')">Popup</button>
+<a href="/file">Download</a>
+<button onclick="Notification.requestPermission().then(v=>document.title=v)">Notify</button>
+<button onclick="tone()">Play</button>
+<div style="position:absolute;left:420px;top:60px">
+<button onclick="window.open('/plain','plain','popup')">Sign in</button>
+<button onclick="window.open('','blank','popup')">Blank popup</button>
+<a href="/broken">Interrupted</a>
+</div>
+<p>needle</p><p style="margin-top:140vh">needle</p>
+<script>
+oncontextmenu = e => { if (!e.target.closest('a')) e.preventDefault(); };
+function zoom() { document.title = 'Zoom ' + Math.round(devicePixelRatio*100) }
+onresize = zoom; zoom();
+onmessage = e => { if (e.origin === location.origin) document.title = e.data; };
+function tone() {
+    const ctx = new AudioContext();
+    const wave = ctx.createOscillator(), gain = ctx.createGain();
+    gain.gain.value = 0.02;
+    wave.connect(gain).connect(ctx.destination);
+    wave.start();
+    wave.stop(ctx.currentTime+30);
+    ctx.resume().then(()=>document.title='Playing');
+}
+</script>""")
+            return
+        if self.path == "/popup":
+            self.page("Popup", """<button onclick="opener.postMessage('Returned', location.origin); close()">Done</button>""")
+            return
+        if self.path == "/capture-devices":
+            self.page("Devices", Path(__file__).with_name("src").joinpath("capture/devices.html").read_text())
+            return
+        if self.path == "/plain":
+            self.page("Sign in", """
+<input autofocus oninput="if(this.value===location.origin+'/file') opener.postMessage('Pasted', location.origin)">
+<a href="/file">Download</a> <a href="/terms" target="_blank">Terms</a>""")
+            return
+        if self.path == "/broken":
+            self.send_response(200)
+            self.send_header("Content-Disposition", 'attachment; filename="broken.txt"')
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", "4096")
+            self.end_headers()
+            self.wfile.write(b"incomplete")
+            return
+        if self.path == "/target":
+            self.page("Target", "A new page")
+            return
+        if self.path == "/file":
+            self.send_response(200)
+            self.send_header("Content-Disposition", 'attachment; filename="report.txt"')
+            self.send_header("Content-Type", "application/octet-stream")
+            self.end_headers()
+            self.wfile.write(b"Canopy download")
+            return
         if self.path == "/list.txt":
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
@@ -61,6 +268,20 @@ function probe() {
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(f"window.{name}=true".encode())
+            return
+        if self.path == "/slow-file":
+            self.send_response(200)
+            self.send_header("Content-Disposition", 'attachment; filename="live.txt"')
+            self.send_header("Content-Type", "application/octet-stream")
+            body = b"Live " * 16384
+            self.send_header("Content-Length", str(len(body) + 8))
+            self.end_headers()
+            self.wfile.write(body)
+            for _ in range(150):
+                if Path(sys.argv[1]).with_suffix(".finish").exists():
+                    break
+                sleep(.1)
+            self.wfile.write(b"download")
             return
         if self.path == "/slow":
             Path(sys.argv[1]).with_suffix(".loading").touch()

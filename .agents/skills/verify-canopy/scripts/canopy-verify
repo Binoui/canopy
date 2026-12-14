@@ -70,9 +70,10 @@ quit_app() {
 }
 
 cmd_launch() {
-  local bin="" seed=stress size=1240x800
+  local bin="" seed=stress size=1240x800 private=false
   while [ $# -gt 0 ]; do
     case $1 in
+      --private) private=true; shift ;;
       --bin) bin=$(readlink -f "$2"); shift 2 ;;
       --seed) seed=$2; shift 2 ;;
       --size) size=$2; shift 2 ;;
@@ -122,7 +123,7 @@ XVFB_PID=$xvfb
 SERVER_PID=$server
 REPO=$REPO
 EOF
-  echo "$RUN" >"$POINTER"
+  if ! "$private"; then echo "$RUN" >"$POINTER"; fi
   # shellcheck disable=SC1091
   . "$RUN/run.env"
 
@@ -133,6 +134,7 @@ EOF
       || die "seed.py failed (schema change?): $(tail -3 "$RUN/seed.log")"
     start_app
   fi
+  if "$private"; then echo "$RUN"; return; fi
   echo "run $RUN_ID on $DISPLAY_NUM, fixture port $PORT, seed $seed"
   echo "binary $BIN"
   echo "evidence $EVIDENCE"

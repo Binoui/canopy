@@ -9,6 +9,7 @@ use canopy::{
 };
 use std::sync::Arc;
 
+#[derive(Clone, Copy)]
 pub(super) enum Store {
     Keyring,
     #[cfg(debug_assertions)]
@@ -179,7 +180,7 @@ impl Shell {
         }
         if forgotten.current {
             self.reset_logins();
-            self.document = None;
+            self.set_document(None);
             self.error = None;
             if self.loading.is_none() {
                 self.page.send("blank".into());

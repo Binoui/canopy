@@ -19,7 +19,12 @@ pub struct Column {
 }
 
 impl Column {
-    pub fn new(forest: &ForestProjection, tree: TreeId, whole: bool) -> Self {
+    pub fn new(
+        forest: &ForestProjection,
+        tree: TreeId,
+        whole: bool,
+        audible: &std::collections::HashSet<VisitId>,
+    ) -> Self {
         struct Node {
             id: VisitId,
             parent: Option<usize>,
@@ -35,7 +40,8 @@ impl Column {
             stack.truncate(depth);
             let parent = stack.last().copied().flatten();
             let current = Some(page.id) == forest.current();
-            if !forest.is_drawn(page.id) && !current {
+            let playing = audible.contains(&page.id);
+            if !forest.is_drawn(page.id) && !current && !playing {
                 stack.push(parent);
                 continue;
             }
@@ -43,6 +49,7 @@ impl Column {
                 id: page.id,
                 parent,
                 keep: whole
+                    || playing
                     || current
                     || forest.standing(page.id).is_some_and(Standing::in_session),
                 forks: 0,
@@ -128,7 +135,7 @@ mod tests {
         link.seat = None;
         let forest = ForestProjection::from_snapshot(snapshot, tree.browser.tree_states()?)?;
         assert!(!forest.is_drawn(middle));
-        let full = Column::new(&forest, tab, true);
+        let full = Column::new(&forest, tab, true, &tree.audible);
         let rows: Vec<_> = full.rows.iter().map(|r| (r.id, r.depth, r.path)).collect();
         assert_eq!(rows, [(tab.root(), 0, true), (a, 1, false), (b, 1, true)]);
         Ok(())

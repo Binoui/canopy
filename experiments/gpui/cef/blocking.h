@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <chrono>
 #include <fcntl.h>
+#include <map>
 #include <poll.h>
 #include <string>
 #include <string_view>
@@ -27,7 +28,7 @@ class Blocker final : public CefBaseRefCounted {
     std::atomic_bool connected_{true};
     size_t pending_ = 0;
     bool awaiting_reply_ = false;
-    std::string loading_origin_;
+    std::map<int, std::string> loading_origins_;
 
     explicit Blocker(CefRefPtr<CefThread> worker) : worker_(worker), runner_(worker->GetTaskRunner()) {}
 
@@ -193,7 +194,7 @@ class Blocker final : public CefBaseRefCounted {
         const auto type = request->GetResourceType();
         if (type == RT_MAIN_FRAME || type == RT_NAVIGATION_PRELOAD_MAIN_FRAME) {
             // The previous document can still be the main frame during an early preload.
-            loading_origin_ = origin(request->GetURL());
+            loading_origins_[browser->GetIdentifier()] = origin(request->GetURL());
             return nullptr;
         }
         // The old page can still issue requests while its replacement loads.
@@ -203,13 +204,14 @@ class Blocker final : public CefBaseRefCounted {
         if (!web(top)) {
             auto main = browser->GetMainFrame();
             top = main ? origin(main->GetURL()) : "";
-            if (!loading_origin_.empty() && (initiator_is_top || !web(top)))
-                top = loading_origin_;
+            auto loading = loading_origins_.find(browser->GetIdentifier());
+            if (loading != loading_origins_.end() && !loading->second.empty() && (initiator_is_top || !web(top)))
+                top = loading->second;
         }
         return web(top) ? new Resource(this, std::move(top)) : nullptr;
     }
 
-    void clear_loading_origin() { loading_origin_.clear(); }
+    void clear_loading_origin(int browser) { loading_origins_.erase(browser); }
 
   private:
     IMPLEMENT_REFCOUNTING(Blocker);

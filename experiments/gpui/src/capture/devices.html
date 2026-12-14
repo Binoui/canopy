@@ -1,0 +1,76 @@
+<!doctype html>
+<link rel="icon" href="data:,">
+<script>
+const media = navigator.mediaDevices;
+function check(condition, message) {
+    if (!condition) throw Error(message);
+}
+
+async function reject(constraints, name, constraint) {
+    try {
+        await media.getUserMedia(constraints);
+    } catch (error) {
+        check(error.name === name && error.constraint === constraint,
+            'unexpected error ' + error + ' for ' + constraint);
+        return;
+    }
+    throw Error('accepted ' + JSON.stringify(constraints));
+}
+
+async function run() {
+    const devices = await media.enumerateDevices();
+    check(devices.length === 4 && devices.every(d => d instanceof MediaDeviceInfo && !d.label && !d.groupId),
+        'unexpected pre-grant devices ' + JSON.stringify(devices));
+    check(new Set(devices.map(d => d.deviceId)).size === 4 &&
+        devices.every(d => d.deviceId && !d.deviceId.includes('/') && d.deviceId !== 'high'), 'raw IDs');
+    const [, camera] = devices.filter(d => d.kind === 'videoinput');
+    const [, mic] = devices.filter(d => d.kind === 'audioinput');
+    for (const id of ['/dev/video12', '--device=high', mic.deviceId])
+        await reject({video: {deviceId: {exact: id}}}, 'OverconstrainedError', 'deviceId');
+    await reject({video: {width: {min: 4096}}}, 'OverconstrainedError', 'width');
+    await reject({audio: {sampleRate: {exact: 96000}}}, 'OverconstrainedError', 'sampleRate');
+
+    document.title = 'Choose camera';
+    const video = await media.getUserMedia({video: {
+        deviceId: {exact: ['missing', camera.deviceId]}, width: {exact: 320},
+        height: {ideal: 240}, frameRate: {min: 10, ideal: 12, max: 15}
+    }});
+    const [v] = video.getVideoTracks();
+    const settings = v.getSettings();
+    check(settings.deviceId === camera.deviceId && settings.frameRate === 12 &&
+        v.label === 'Blue camera', 'camera settings ' + JSON.stringify(settings) + ' ' + v.label);
+    const labels = await media.enumerateDevices();
+    check(labels.every(d => d.kind === 'audioinput' ? !d.label : !!d.label), 'per-kind labels');
+    const frames = new MediaStreamTrackProcessor({track: v}).readable.getReader();
+    const {value: frame} = await frames.read();
+    check(frame.displayWidth === 320 && frame.displayHeight === 240, 'video size');
+    const canvas = new OffscreenCanvas(1, 1).getContext('2d');
+    canvas.drawImage(frame, 160, 120, 1, 1, 0, 0, 1, 1);
+    const [r, g, b] = canvas.getImageData(0, 0, 1, 1).data;
+    check(r < 20 && g < 20 && b > 220, 'wrong camera ' + [r, g, b]);
+    frame.close();
+    frames.releaseLock();
+    await reject({video: true}, 'NotReadableError');
+
+    document.title = 'Choose mic';
+    const audio = await media.getUserMedia({audio: {
+        deviceId: {ideal: ['missing', mic.deviceId]}, sampleRate: {exact: 44100}, channelCount: 2
+    }});
+    const [a] = audio.getAudioTracks();
+    check(a.getSettings().deviceId === mic.deviceId && a.label === 'High tone', 'mic selection');
+    const reader = new MediaStreamTrackProcessor({track: a}).readable.getReader();
+    const {value: packet} = await reader.read();
+    check(packet.sampleRate === 44100 && packet.numberOfChannels === 2, 'audio format');
+    const pcm = new Float32Array(packet.numberOfFrames);
+    packet.copyTo(pcm, {planeIndex: 0, format: 'f32-planar'});
+    const cycles = pcm.filter((x, i) => x > 0 && pcm[i - 1] <= 0).length;
+    const hz = cycles * packet.sampleRate / pcm.length;
+    check(Math.abs(hz - 880) < 110, 'wrong mic ' + hz);
+    packet.close();
+    reader.releaseLock();
+    check((await media.enumerateDevices()).every(d => d.label), 'missing labels');
+    window.onclick = () => { v.stop(); a.stop(); };
+    document.title = 'blue and high';
+}
+run().catch(error => document.title = 'failed ' + error);
+</script>

@@ -26,6 +26,10 @@ Launching again brings the existing window forward. Each supplied URL opens in a
 | **Ctrl+D**, **Ctrl+Shift+K** | Toggle a bookmark or pin the page in its tree. |
 | **Ctrl+W**, **Ctrl+Shift+W** | Dismiss the overlay or close a branch. Add Shift to put the tree in History while reading. |
 | **Ctrl+Shift+L** or the key button | Fill the saved login for this site. If several accounts match, choose one. |
+| **Ctrl+F**, **Enter**, **Shift+Enter** | Find text and move between matches. Use **F3** or **Ctrl+G** to continue searching. **Esc** closes Find. |
+| **Ctrl++**, **Ctrl+−**, **Ctrl+0**, **Ctrl+wheel** | Zoom in, zoom out or reset. Canopy remembers the size for each scheme, host and port. |
+| **Ctrl+M**, **Ctrl+Shift+M** | Mute or unmute the current page or its entire tree. |
+| **Ctrl+J** | Show this visit’s downloads. Choose a filename to open it or its details to open the folder. |
 | **Ctrl+,** or the sliders button | Open Settings and privacy. |
 | **Ctrl+Shift+S** or **Sync** | Sign in, check sync status, sync now or manage devices. |
 | **Ctrl+H**, **Ctrl+Shift+T** | Find closed trees or undo the most recent close. |
@@ -35,10 +39,21 @@ The start page has Continue cards, tree notes, bookmarks and suggestions. Search
 
 **Sync** uses the same encrypted account as Android. On a new profile, enter your server URL, email and password. On a copied profile, check the account shown and enter its password. The choice applies to every open tree, including any you opened in GPUI before signing in. Choose to move them here or leave them on the previous device. The original browser stays signed in. It shows transferred trees under Elsewhere after sync. Canopy skips trees that another device has closed or moved. Use **Continue here** on a remote tree to move it individually.
 
+### Everyday browsing
+
+Use **Shift+right-click** to open the page menu when a website hides it. **Shift+F10** opens the menu for the focused page or tab. Right-click a link to open a branch, start a tree, queue it for later, copy its address or download it. Right-click a page in the sidebar for mute controls and its downloads. New-tab links become waiting children. A sign-in popup that you open can talk to its opener. **Ctrl+V** pastes text into it and **Ctrl+W** closes it. Canopy allows one popup at a time.
+
+Downloads go to the desktop’s Downloads directory. Chromium writes into a private temporary directory. Canopy copies completed files to Downloads and adds a number if a name is taken. Large files need space for both copies.
+
+A page playing sound stays live when you open another tree or branch. Click the violet **Playing** button to return to the most recently viewed background player. If several pages are playing, the button shows how many. A speaker marks each audible page and tree. Closing a tree stops its players. Silent background players can resume between tracks. Under memory pressure, Canopy can release silent pages and dismiss their notifications. Active calls and location watches stay live.
+
+Canopy plays sound through `pacat` on a PulseAudio or PipeWire Pulse server. If the command is missing, it uses `pw-cat` with native PipeWire. The comparison previews remain muted.
+
 ### Settings and privacy
 
 Open **Settings and privacy** with **Ctrl+,**. Use **Tab** to move between rows and the arrow keys to change a choice. **Esc** returns to the previous screen.
 
+* **Site permissions** lists saved choices. Revoke a choice to stop access and ask again. Clear **Remember** on a prompt to limit access to the current page. Use **Ctrl+V** to paste from the desktop clipboard.
 * **Theme** changes the window and tells websites which color scheme you prefer. Choose **System** to follow the desktop.
 * **Search engine** applies to the palette and queries sent from the command line. Choose a preset or save an HTTPS URL with `%s` for the query, such as `https://example.com/search?q=%s`.
 * **Block ads and trackers** applies to new requests. Changing **Block on this site** reloads the page. The exception matches its scheme, host and port.
@@ -48,7 +63,26 @@ The blocker uses EasyList, EasyPrivacy and Liste FR. Set `CANOPY_BLOCKLISTS` to 
 
 CEF filters network requests associated with a page. It does not hide page elements or cover requests that run without a browser, such as some service worker traffic.
 
+### Camera, microphone, location and notifications
+
+Only the visible top-level page can request new permissions. Use HTTPS or localhost. Canopy checks the page and its origin before contacting the desktop. The CEF sandbox has no direct access to desktop buses, audio servers or capture devices.
+
+* **Camera and microphone**. Sites can select inputs using device IDs specific to the site and browser session. Labels appear after you allow that kind of input. The toolbar stops active capture across trees. One camera and one microphone can run at once, even on different pages.
+* **Capture formats**. FFmpeg reads V4L2 cameras. Sites can request up to 1280×720 at 30 fps, or 640×360 when the socket buffer is smaller. Microphones support 8–48 kHz mono or stereo through `parec` or `pw-cat`. Canopy uses `udevadm`, `pactl` and `pw-dump` to discover inputs. Echo cancellation, noise suppression and automatic gain control are unavailable.
+* **Location**. The desktop Location portal supplies positions and may ask you to confirm access. **Stop location** ends all active watches, including those in other trees. Without a location provider, sites receive a location error.
+* **Notifications**. Desktop notifications show the sending site. On desktops with notification actions, clicking a notification returns to its tree and runs its click handler. A service worker can use `showNotification` while a top-level page from the same origin is live. Canopy forwards the click to the worker as a synthetic event without native user activation. Push subscriptions and delivery after all site pages close are unavailable.
+
+Switching trees keeps an approved call, location watch or notification active. The toolbar identifies background capture. Reloading or closing the owning page ends its services and clears its temporary grants. Revoking a saved choice in Settings affects all live pages at that origin.
+
 ### Website sign-ins
+
+Quit GTK, then launch the GPUI browser with its default profile. Canopy imports three kinds of data from `$XDG_DATA_HOME/canopy` independently, once each. Profiles opened with `--data-dir` skip migration. The original GTK data stays in place.
+
+* **Passwords** from the GTK vault are re-encrypted with the new profile’s key and listed under **Manage passwords**. The import stays local. Existing accounts and deletions take precedence. Unlock the system keyring if prompted.
+* **Cookies** come from `profile/cookies`. Chromium imports unexpired persistent cookies offline and keeps existing cookies with the same domain, path and name.
+* **Local storage** comes from WebKit’s `profile/localstorage` databases. An offline Chromium helper restores missing keys for each HTTP or HTTPS origin before opening pages. Existing values win.
+
+Canopy records each completed import beside `web`. A previous cookie import won’t prevent the other two. If an import fails, Canopy retries it on the next launch. Signing out or clearing `web` won’t repeat completed imports. Some sites may still require sign-in because of expired sessions, device checks, rejected cookies or data in IndexedDB or memory.
 
 Canopy keeps cookies, including session cookies, and site storage across restarts. A forced quit can lose recent changes. Websites can still expire a session or require another sign-in. Cookies stay on this device. Sign out on the website to end its session. Signing out of Canopy Sync leaves the websites signed in.
 
@@ -68,9 +102,17 @@ Page titles, full URLs, search terms, notes and bookmarks persist in `$XDG_DATA_
 
 Treat the contents of `web` as sensitive. The Chromium sandbox has no access to the system keyring. Anyone who can read the profile may be able to reuse its cookies. To clear all local website sessions and site storage, quit Canopy fully and move `web` outside the profile. Keep the moved directory private. Canopy will create an empty one next time.
 
-This version has one live page. Returning to a branch loads its saved address again. Form contents and scroll positions are lost. A click that adds a new page through JavaScript can create a branch. Jumping to a section stays on the current visit. Audio is muted. Popups and permission requests are blocked. Text input is basic.
+When you return to a branch that has no live player, Canopy reloads the saved address. Form contents and scroll positions can be lost. A click that adds a new page through JavaScript can create a branch. Jumping to a section stays on the current visit. Text input is basic.
+
+Run `experiments/gpui/check-background-audio` to test switching trees, returning to a live player, cancelling navigation, downloading an attachment, mixing two players, recovering from a failed audio output, resuming a playlist after a silent gap, muting one tree and closing both. The check measures non-silent samples for each player.
+
+Run `experiments/gpui/check-capture` to test device grants and shutdown with FFmpeg test sources. Run `experiments/gpui/check-capture-devices` for input selection and format negotiation. Run `experiments/gpui/check-desktop` to test notifications and location on a private D-Bus session. It requires Python's D-Bus and GLib bindings. Run `experiments/gpui/check-worker` for service worker delivery and stale replies. These tests use private profiles and require no physical devices or location provider.
+
+Run `experiments/gpui/check-everyday` for the private browser test. It checks visible Find highlights, site zoom, context menus, downloaded bytes and visit history, sign-in popups, mute and permission choices. It captures the PCM sent to a test player without using your speakers.
 
 Run `experiments/gpui/check-tree` to test the window against local pages. It uses the repository's desktop verification helper, Xvfb, xdotool, ImageMagick and sqlite3. It checks Back, restart, reopened branches, reload, failed requests, tree tabs, search by keyboard and mouse, bookmarks, notes, History and undo. It also checks saved text, bookmark placement and whether Escape reaches the page. It compares the saved visit IDs, parents, titles and URLs before and after reopening the branches. The temporary profile is removed on exit.
+
+Run `experiments/gpui/check-gtk-cookies` to test migration with a synthetic login, cookies and local storage in a private XDG data directory against a loopback website.
 
 Run `experiments/gpui/check-logins` with the same tools and Python 3 to check sign-in persistence, explicit fill, saving, updating and account selection. It uses a loopback website, synthetic accounts and a private file-backed test vault.
 
@@ -180,9 +222,9 @@ Two other Linux findings still apply.
 
 The comparison executable takes a helper command after `--` and sends newline-delimited resize, click, scroll and section commands on stdin. For a live session, GPUI provides the initial HTTPS address at launch and sends `site <url>` for subsequent shortcuts. Both live helpers support history, reload, key presses, pointer movement, press and release.
 
-The optional `browser` feature builds `canopy-gpui` against Canopy's Rust core. Both desktops use the shared Rust palette, tab summaries, session page order and Continue cards. Canopy chooses the destination for Back, Forward, reload and restore. The window sends `load <request> <url>`, `stop` or `blank` to CEF. Closing the final tree unloads its document. On stdout, a width of `0xffffffff` introduces a byte length and a JSON event for navigation, titles or login events. For autofill, CEF runs the shared field helper in an isolated JavaScript context. The private command pipe carries the chosen login as JSON. CEF sends subresource URLs and their top-level origins to the Rust filter over a separate private socket. Keep both pipes and the socket out of logs. Request IDs distinguish issued loads from page navigation. Document IDs tie later updates to the right page. Navigation events stay in order even when GPUI skips images.
+The optional `browser` feature builds `canopy-gpui` against Canopy's Rust core. Both desktops use the shared Rust palette, tab summaries, session page order and Continue cards. Canopy chooses the destination for Back, Forward, reload and restore. The window sends `visit <document-or-zero> <request> <url>` to select a live player or open a page. An explicit reload uses `load <request> <url>`. A separate private socket carries stereo PCM tagged with the document ID. The host opens an output stream for each player. Closing the final tree unloads its document. On stdout, a width of `0xffffffff` introduces a byte length and a JSON event for navigation, titles or login events. For autofill, CEF runs the shared field helper in an isolated JavaScript context. The private command pipe carries the chosen login as JSON. CEF sends subresource URLs and their top-level origins to the Rust filter over a separate private socket. Keep both pipes and the socket out of logs. Request IDs distinguish issued loads from page navigation. Document IDs tie later updates to the right page. Navigation events stay in order even when GPUI skips images.
 
-The helper replies on stdout with four little-endian 32-bit words (width, height, source and readback microseconds), a little-endian 64-bit Unix timestamp in microseconds, then packed BGRA pixels. Source 0 means WPE shared memory, 1 means WPE DMA-BUF, 2 means CEF OnPaint and 3 means Servo GL readback. Live Servo (4) and live CEF (5) include the site origin between the timestamp and pixels as a little-endian 16-bit byte count followed by the origin string. CEF writes zero for unavailable readback timing.
+The helper replies on stdout with four little-endian 32-bit words (width, height, source and readback microseconds), a little-endian 64-bit Unix timestamp in microseconds, then packed BGRA pixels. Source 0 means WPE shared memory, 1 means WPE DMA-BUF, 2 means CEF OnPaint and 3 means Servo GL readback. Live Servo (4) and live CEF (5) include the site origin between the timestamp and pixels as a little-endian 16-bit byte count followed by the origin string. Popup frames (6) and main browser frames (7) carry the document ID in the fourth word. The previews write zero for unavailable readback timing.
 
 Only Linux helpers are implemented. The [CEF build feed](https://cef-builds.spotifycdn.com/index.html) also carries this release for Windows and macOS. An earlier version of the Rust shell type-checked from Linux for x86-64 Windows and Apple Silicon macOS. The latter required running GPUI's runtime shader generator separately. Neither target was linked or run.
 

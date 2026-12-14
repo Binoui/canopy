@@ -842,15 +842,18 @@ dependencies = [
  "async-io",
  "async-process",
  "canopy",
+ "dirs",
  "futures-lite",
  "gpui",
  "gpui_platform",
  "image",
  "libc",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "url",
+ "zbus 5.19.0",
 ]
 
 [[package]]

@@ -1,0 +1,141 @@
+use super::*;
+use canopy::address::{WebOrigin, web_url};
+
+pub(crate) struct Popup {
+    pub(super) document: u32,
+    pub(super) url: Option<Url>,
+    width: f32,
+    height: f32,
+}
+
+impl Shell {
+    pub(crate) fn popup_changed(
+        &mut self,
+        document: u32,
+        url: &str,
+        width: u32,
+        height: u32,
+        window: &mut Window,
+    ) {
+        self.cancel_permission();
+        self.reset_logins();
+        self.menu = None;
+        self.pressed = false;
+        if document == 0 {
+            self.popup = None;
+            if let Some(frame) = self.popup_frame.take() {
+                let _ = window.drop_image(frame.image);
+            }
+            return;
+        }
+        if self.loading.is_some() || self.mode.overlay() || self.document.is_none() {
+            self.page.send(format!("popup {document} close"));
+            return;
+        }
+        self.mode = Mode::Read;
+        self.popup = Some(Popup {
+            document,
+            url: web_url(url).ok(),
+            width: width as f32,
+            height: height as f32,
+        });
+    }
+
+    pub(crate) fn popup_input(&mut self, input: &str) {
+        if let Some(p) = &self.popup {
+            self.page.send(format!("popup {} {input}", p.document));
+        }
+    }
+
+    pub(crate) fn popup_view(
+        &self,
+        size: gpui::Size<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let p = self.popup.as_ref()?;
+        let c = colors(cx);
+        let width = f32::from(size.width);
+        let height = f32::from(size.height);
+        let w = p.width.min((width - 32.).max(1.));
+        let h = p.height.min((height - BAR - 32.).max(1.));
+        let left = (width - w) * 0.5;
+        let top = (height - h - BAR) * 0.5;
+        let (sx, sy) = (p.width / w, p.height / h);
+        let local = move |point: Point<Pixels>| {
+            (
+                (f32::from(point.x) - left) * sx,
+                (f32::from(point.y) - top - BAR) * sy,
+            )
+        };
+        let origin = p
+            .url
+            .as_ref()
+            .and_then(WebOrigin::of)
+            .map_or_else(|| "Blank window".to_owned(), |o| o.as_str().to_owned());
+        let title = row()
+            .w_full()
+            .h(px(BAR))
+            .px_2()
+            .gap_2()
+            .child(label(origin).flex_1().font_weight(FontWeight::SEMIBOLD))
+            .children(self.login_button(true, cx))
+            .child(
+                button("close-popup", cx, |s, _| s.popup_input("close"))
+                    .p_1()
+                    .child(icon("close", 16., c.text)),
+            );
+        let frame = self
+            .popup_frame
+            .as_ref()
+            .filter(|f| f.document == Some(p.document));
+        let content = div()
+            .w(px(w))
+            .h(px(h))
+            .children(frame.map(|f| img(f.image.clone()).size_full().object_fit(ObjectFit::Fill)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                    s.login_panel = None;
+                    let (x, y) = local(e.position);
+                    s.popup_input(&format!("down {x} {y}"));
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, _| {
+                let (x, y) = local(e.position);
+                s.popup_input(&format!("move {x} {y}"));
+            }))
+            .on_scroll(cx.listener(move |s, e: &ScrollEvent, _, _| {
+                let (x, y) = local(e.position);
+                let delta = f32::from(e.delta.pixel_delta(px(40.)).y);
+                s.popup_input(&format!("scroll {x} {y} {delta}"));
+            }));
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .bg(gpui::rgba(0x00000088))
+                .occlude()
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |s, e: &MouseUpEvent, _, _| {
+                        let (x, y) = local(e.position);
+                        s.popup_input(&format!("up {x} {y}"));
+                    }),
+                )
+                .child(
+                    stack()
+                        .absolute()
+                        .left(px(left))
+                        .top(px(top))
+                        .w(px(w))
+                        .rounded_lg()
+                        .overflow_hidden()
+                        .bg(rgb(c.chrome))
+                        .shadow_lg()
+                        .child(title)
+                        .child(content),
+                ),
+        )
+    }
+}

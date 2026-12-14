@@ -1,0 +1,249 @@
+use super::*;
+use canopy::{address::WebOrigin, browser::PageScale};
+
+#[derive(Default)]
+pub(crate) struct Tools {
+    find: Option<Find>,
+    scale: PageScale,
+    wheel: f32,
+    notice: Option<String>,
+}
+
+struct Find {
+    query: Address,
+    focused: bool,
+    matches: Option<(u32, u32)>,
+}
+
+impl Shell {
+    pub(crate) fn notice(&mut self, message: String) {
+        self.tools.notice = Some(message);
+    }
+
+    pub(crate) fn end_reading(&mut self) {
+        self.menu = None;
+        self.close_find();
+        self.tools.wheel = 0.;
+        self.tools.scale = PageScale::default();
+    }
+
+    pub(crate) fn apply_scale(&mut self, document: u32) {
+        let scale = self
+            .tree
+            .location()
+            .and_then(WebOrigin::of)
+            .and_then(|origin| self.tree.browser.page_scale(&origin).ok())
+            .unwrap_or_default();
+        self.tools.scale = scale;
+        self.page
+            .send(format!("zoom {document} {}", scale.percent()));
+    }
+
+    pub(super) fn zoom(&mut self, step: i32, cx: &mut Context<Self>) {
+        let (Some(document), Some(origin)) =
+            (self.document, self.tree.location().and_then(WebOrigin::of))
+        else {
+            return;
+        };
+        let mut scale = self.tools.scale;
+        if step == 0 {
+            scale = PageScale::default();
+        }
+        for _ in 0..step.unsigned_abs().min(20) {
+            scale = if step > 0 {
+                scale.larger()
+            } else {
+                scale.smaller()
+            };
+        }
+        match self.tree.browser.set_page_scale(&origin, scale) {
+            Ok(()) => self.apply_scale(document),
+            Err(e) => self.notice(e.to_string()),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn zoom_wheel(&mut self, delta: gpui::ScrollDelta, cx: &mut Context<Self>) {
+        self.tools.wheel += match delta {
+            gpui::ScrollDelta::Lines(lines) => lines.y.clamp(-1., 1.),
+            gpui::ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / 40.,
+        };
+        let steps = self.tools.wheel.trunc() as i32;
+        if steps != 0 {
+            self.tools.wheel -= steps as f32;
+            self.zoom(steps, cx);
+        }
+    }
+
+    pub(super) fn scale_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        (self.tools.scale != PageScale::default()).then(|| {
+            button("reset-size", cx, |s, cx| s.zoom(0, cx))
+                .h(px(26.))
+                .px_2()
+                .text_color(rgb(colors(cx).ink))
+                .child(format!("{}%", self.tools.scale.percent()))
+        })
+    }
+
+    pub(super) fn open_find(&mut self, cx: &mut Context<Self>) {
+        self.mode = Mode::Read;
+        self.login_panel = None;
+        let f = self.tools.find.get_or_insert_with(|| Find {
+            query: Address::selected(String::new()),
+            focused: true,
+            matches: None,
+        });
+        f.query.key("select-all", false);
+        f.focused = true;
+        cx.notify();
+    }
+
+    fn close_find(&mut self) {
+        if self.tools.find.take().is_some()
+            && let Some(document) = self.document
+        {
+            self.page.send(format!("find {document} 0"));
+        }
+    }
+
+    pub(crate) fn focus_page(&mut self) {
+        if let Some(f) = &mut self.tools.find {
+            f.focused = false;
+        }
+        self.tools.notice = None;
+    }
+
+    pub(crate) fn found(&mut self, active: u32, count: u32) {
+        if let Some(f) = &mut self.tools.find
+            && !f.query.text().is_empty()
+        {
+            f.matches = Some((active, count));
+        }
+    }
+
+    fn find(&mut self, direction: i32) {
+        if let (Some(f), Some(document)) = (&mut self.tools.find, self.document) {
+            if direction == 0 {
+                f.matches = None;
+            }
+            self.page
+                .send(format!("find {document} {direction} {}", f.query.text()));
+        }
+    }
+
+    pub(crate) fn reading_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let k = &event.keystroke;
+        let ctrl = k.modifiers.control || k.modifiers.platform;
+        let shift = k.modifiers.shift;
+        let key = k.key.as_str();
+        if k.modifiers.alt {
+            return false;
+        }
+        match (ctrl, key) {
+            (true, "m") => self.toggle_mute(shift, cx),
+            (true, "j") => {
+                if let Some(id) = self.forest.current() {
+                    self.show_downloads(id, cx)
+                }
+            }
+            (true, "f") => self.open_find(cx),
+            (true, "+" | "=" | "plus" | "equal" | "add" | "kp_add") => self.zoom(1, cx),
+            (true, "-" | "minus" | "subtract" | "kp_subtract") => self.zoom(-1, cx),
+            (true, "0" | "à" | "kp_0") => self.zoom(0, cx),
+            (false, "escape") if self.tools.find.is_some() => self.close_find(),
+            (false, "f3") | (true, "g") if self.tools.find.is_some() => {
+                self.find(if shift { -1 } else { 1 })
+            }
+            _ => {
+                let Some(f) = &mut self.tools.find else {
+                    return false;
+                };
+                if !f.focused {
+                    return false;
+                }
+                match key {
+                    "enter" => self.find(if shift { -1 } else { 1 }),
+                    "f6" => self.focus_page(),
+                    _ if ctrl && !matches!(key, "a" | "c" | "v" | "x") => return false,
+                    _ => {
+                        let before = f.query.text().to_owned();
+                        edit(&mut f.query, None, event, cx);
+                        if f.query.text() != before {
+                            self.find(0);
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    pub(crate) fn reading_panel(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.mode.overlay() {
+            return None;
+        }
+        let c = colors(cx);
+        let panel = row()
+            .absolute()
+            .top(px(BAR + 6.))
+            .right(px(12.))
+            .rounded_lg()
+            .bg(rgb(c.chrome))
+            .border_1()
+            .border_color(rgb(c.border))
+            .shadow_lg()
+            .gap_1()
+            .p_2()
+            .occlude();
+        let Some(f) = &self.tools.find else {
+            let message = self.tools.notice.clone()?;
+            return Some(
+                panel.max_w(px(450.)).child(label(message)).child(
+                    button("close-notice", cx, |s, cx| {
+                        s.tools.notice = None;
+                        cx.notify();
+                    })
+                    .child(icon("close", 16., c.muted)),
+                ),
+            );
+        };
+        let count = match f.matches {
+            None => String::new(),
+            Some((_, 0)) => "No matches".into(),
+            Some((active, total)) => format!("{active} of {total}"),
+        };
+        Some(
+            panel
+                .w(px(340.))
+                .child(
+                    button("query", cx, Self::open_find)
+                        .flex_1()
+                        .min_w_0()
+                        .bg(rgb(c.bg))
+                        .border_1()
+                        .border_color(rgb(if f.focused { c.green } else { c.border }))
+                        .p_2()
+                        .child(editor(&f.query, "Find in page", cx))
+                        .child(c.muted().child(count)),
+                )
+                .child(
+                    button("previous-match", cx, |s, _| s.find(-1))
+                        .p_1()
+                        .child(icon("back", 16., c.text)),
+                )
+                .child(
+                    button("next-match", cx, |s, _| s.find(1))
+                        .p_1()
+                        .child(icon("forward", 16., c.text)),
+                )
+                .child(
+                    button("close-find", cx, |s, cx| {
+                        s.close_find();
+                        cx.notify();
+                    })
+                    .p_1()
+                    .child(icon("close", 16., c.muted)),
+                ),
+        )
+    }
+}

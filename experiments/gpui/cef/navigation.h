@@ -1,6 +1,8 @@
 #pragma once
+#include "include/base/cef_bind.h"
 #include "include/cef_client.h"
 #include "include/cef_parser.h"
+#include "include/wrapper/cef_closure_task.h"
 #include <charconv>
 #include <cstdio>
 #include <optional>
@@ -8,6 +10,10 @@
 #include <string_view>
 
 inline void SendEvent(CefRefPtr<CefDictionaryValue> event) {
+    if (!CefCurrentlyOn(TID_UI)) {
+        CefPostTask(TID_UI, base::BindOnce(&SendEvent, event));
+        return;
+    }
     auto value = CefValue::Create();
     value->SetDictionary(event);
     auto json = CefWriteJSON(value, JSON_WRITER_DEFAULT).ToString();
@@ -35,6 +41,11 @@ class Navigation {
     }
 
   public:
+    static int next_document() {
+        static int id = 0;
+        return ++id;
+    }
+
     int document() const { return document_url_.empty() ? 0 : document_; }
 
     void load(CefRefPtr<CefBrowser> browser, std::string_view args) {
@@ -88,13 +99,18 @@ class Navigation {
         const bool issued =
             pending_ && pending_->accepted && (pending_->url == url || pending_->url == original);
         document_url_ = url;
-        auto event = CefDictionaryValue::Create();
-        event->SetString("event", "commit");
-        event->SetInt("request", issued ? pending_->id : 0);
-        event->SetInt("document", ++document_);
-        event->SetString("url", url);
+        document_ = next_document();
+        resume(issued ? pending_->id : 0);
         if (issued)
             pending_.reset();
+    }
+
+    void resume(int request) const {
+        auto event = CefDictionaryValue::Create();
+        event->SetString("event", "commit");
+        event->SetInt("request", request);
+        event->SetInt("document", document_);
+        event->SetString("url", document_url_);
         SendEvent(event);
     }
 

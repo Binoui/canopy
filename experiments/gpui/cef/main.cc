@@ -1,4 +1,4 @@
-// One off-screen CEF page. Chromium owns the message loop and renderer processes.
+// Chromium owns the message loop and renderer processes for off-screen pages.
 #include "include/base/cef_bind.h"
 #include "include/base/cef_callback.h"
 #include "include/cef_app.h"
@@ -7,10 +7,16 @@
 #include "include/cef_parser.h"
 #include "include/wrapper/cef_closure_task.h"
 
+#include "audio.h"
 #include "blocking.h"
+#include "downloads.h"
+#include "gtk_cookies.h"
+#include "gtk_storage.h"
 #include "logins.h"
 #include "navigation.h"
+#include "permissions.h"
 #include "texture.h"
+#include "worker.h"
 
 #include <bit>
 #include <cerrno>
@@ -20,13 +26,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <map>
 #include <poll.h>
 #include <string>
 #include <string_view>
 #include <thread>
 
 namespace {
-enum class Mode { Fixture, Sites, Browser };
+enum class Mode { Fixture, Sites, Browser, Popup };
 // GPUI supplies named keys or a Unicode scalar. Chromium expects a virtual key
 // for keydown/up, and separate UTF-16 character events for text input.
 void SendKey(CefBrowserHost &host, std::string_view token) {
@@ -80,33 +87,71 @@ void SendKey(CefBrowserHost &host, std::string_view token) {
     host.SendKeyEvent(event);
 }
 
+class Page;
+
+class Session final : public CefBaseRefCounted {
+  public:
+    CefRefPtr<Page> active;
+    CefRefPtr<Page> provisional;
+    std::map<int, CefRefPtr<Page>> parked;
+    std::map<int, CefRefPtr<Page>> transfers;
+    int live = 0;
+    bool failed = false;
+
+    void Select(CefRefPtr<Page> next, bool retain);
+    void Input(const std::string &line);
+    void Close();
+
+  private:
+    std::string theme_;
+    IMPLEMENT_REFCOUNTING(Session);
+};
+
 class Page final : public CefClient,
                    public CefRenderHandler,
                    public CefDisplayHandler,
+                   public CefFindHandler,
+                   public CefContextMenuHandler,
                    public CefNavigationEntryVisitor,
                    public CefLoadHandler,
-                   public CefPermissionHandler,
                    public CefLifeSpanHandler,
                    public CefRequestHandler {
   public:
-    Page(Mode mode, CefRefPtr<Blocker> blocker) : mode_(mode), blocker_(blocker) {}
+    Page(Session &session, Mode mode, CefRefPtr<Blocker> blocker, CefRefPtr<Audio> audio)
+        : session_(session), mode_(mode), blocker_(blocker), audio_(audio) {}
+    bool Create(const std::string &url, bool textures_enabled = false) {
+        CefWindowInfo window;
+        window.SetAsWindowless(0);
+        window.shared_texture_enabled = textures_enabled;
+        CefBrowserSettings options;
+        options.windowless_frame_rate = 60;
+        auto extra = CefDictionaryValue::Create();
+        extra->SetBool("permissions", mode_ == Mode::Browser);
+        return CefBrowserHost::CreateBrowserSync(window, this, url, options, extra, nullptr) != nullptr;
+    }
+
+    CefRefPtr<CefAudioHandler> GetAudioHandler() override { return audio_; }
     CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
     CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
+    CefRefPtr<CefDownloadHandler> GetDownloadHandler() override { return downloads_; }
     CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
-    CefRefPtr<CefPermissionHandler> GetPermissionHandler() override { return this; }
+    CefRefPtr<CefPermissionHandler> GetPermissionHandler() override { return permissions_; }
     CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
     CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
     void GetViewRect(CefRefPtr<CefBrowser>, CefRect &rect) override { rect = CefRect(0, 0, width_, height_); }
 
     void OnPaint(CefRefPtr<CefBrowser>, PaintElementType type, const RectList &, const void *bgra, int width,
                  int height) override {
-        if (type != PET_VIEW || closing_)
+        if (type != PET_VIEW || closing_ || (mode_ == Mode::Browser && session_.active != this) ||
+            (popup_ && popup_->popup_document_) || (mode_ == Mode::Popup && !popup_document_))
             return;
         // OnPaint already owns a CPU image. Any Chromium readback preceded this callback.
         using namespace std::chrono;
         const uint64_t stamp = duration_cast<microseconds>(system_clock::now().time_since_epoch()).count();
         static_assert(std::endian::native == std::endian::little);
-        const uint32_t header[] = {uint32_t(width), uint32_t(height), mode_ == Mode::Sites ? 5u : 2u, 0};
+        const uint32_t document = popup_document_ ? popup_document_ : navigation_.document();
+        const uint32_t kind = mode_ == Mode::Sites ? 5 : popup_document_ ? 6 : document ? 7 : 2;
+        const uint32_t header[] = {uint32_t(width), uint32_t(height), kind, document};
         const uint16_t length = origin_.size();
         if (fwrite(header, sizeof header, 1, stdout) != 1 || fwrite(&stamp, sizeof stamp, 1, stdout) != 1 ||
             (mode_ == Mode::Sites && (fwrite(&length, sizeof length, 1, stdout) != 1 ||
@@ -116,6 +161,46 @@ class Page final : public CefClient,
         }
     }
 
+    CefRefPtr<CefContextMenuHandler> GetContextMenuHandler() override { return this; }
+
+    void OnBeforeContextMenu(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, CefRefPtr<CefContextMenuParams> params,
+                             CefRefPtr<CefMenuModel> model) override {
+        model->Clear();
+        if (mode_ != Mode::Browser || !navigation_.document())
+            return;
+        auto event = CefDictionaryValue::Create();
+        event->SetString("event", "menu");
+        event->SetInt("document", navigation_.document());
+        event->SetInt("x", params->GetXCoord());
+        event->SetInt("y", params->GetYCoord());
+        event->SetString("link", params->GetLinkUrl());
+        event->SetString("image", params->HasImageContents() ? params->GetSourceUrl() : CefString());
+        event->SetString("selection", params->GetSelectionText());
+        event->SetBool("editable", params->IsEditable());
+        SendEvent(event);
+    }
+
+    CefRefPtr<CefFindHandler> GetFindHandler() override { return this; }
+
+    void OnFindResult(CefRefPtr<CefBrowser> browser, int, int count, const CefRect &rect, int active,
+                      bool final) override {
+        if (!finding_ || !final)
+            return;
+        // Off-screen Chromium can select a match without scrolling it into view.
+        if (active > 0 && rect.height && (rect.y < 0 || rect.y + rect.height > height_)) {
+            const double scale = std::pow(1.2, browser->GetHost()->GetZoomLevel());
+            const int delta = std::lround((rect.y - height_ / 2.) / scale);
+            browser->GetMainFrame()->ExecuteJavaScript(
+                "window.scrollBy({top:" + std::to_string(delta) + ",behavior:'instant'})", {}, 0);
+        }
+        auto event = CefDictionaryValue::Create();
+        event->SetString("event", "matches");
+        event->SetInt("document", navigation_.document());
+        event->SetInt("count", std::max(count, 0));
+        event->SetInt("active", std::max(active, 0));
+        SendEvent(event);
+    }
+
     void OnAcceleratedPaint(CefRefPtr<CefBrowser>, PaintElementType type, const RectList &,
                             const CefAcceleratedPaintInfo &info) override {
         if (type == PET_VIEW)
@@ -123,11 +208,11 @@ class Page final : public CefClient,
     }
 
     TextureCheck textures;
-    bool failed = false;
+
 
     void OnAddressChange(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
                          const CefString &url) override {
-        if (mode_ == Mode::Browser && frame->IsMain())
+        if (mode_ == Mode::Browser && session_.active == this && frame->IsMain())
             browser->GetHost()->GetNavigationEntries(this, true);
         if (mode_ != Mode::Sites || !frame->IsMain())
             return;
@@ -143,27 +228,50 @@ class Page final : public CefClient,
     }
 
     bool Visit(CefRefPtr<CefNavigationEntry> entry, bool current, int index, int) override {
-        if (current && browser_) {
+        if (current && browser_ && session_.active == this) {
             const int previous = navigation_.document();
             navigation_.address(browser_, entry->GetURL().ToString(), index);
-            if (navigation_.document() != previous)
+            if (navigation_.document() != previous) {
+                if (audio_)
+                    audio_->document(navigation_.document());
+                permissions_->document(navigation_.document());
                 logins_->inspect(browser_, navigation_.document());
+            }
         }
         return false;
     }
 
     void OnLoadStart(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, TransitionType) override {
-        if (mode_ == Mode::Browser && frame->IsMain()) {
+        if (frame->IsMain() && mode_ == Mode::Popup) {
+            popup_document_ = Navigation::next_document();
+            logins_->reset();
+            PopupEvent(frame->GetURL());
+        }
+        if (mode_ == Mode::Browser && frame->IsMain() && !closing_) {
+            if (session_.provisional == this && frame->GetURL() != "about:blank")
+                session_.Select(this, true);
+            if (session_.active != this) {
+                if (session_.parked.erase(navigation_.document()))
+                    Retire();
+                return;
+            }
+            if (popup_)
+                popup_->Close();
             if (blocker_)
-                CefPostTask(TID_IO, base::BindOnce(&Blocker::clear_loading_origin, blocker_));
+                CefPostTask(TID_IO, base::BindOnce(&Blocker::clear_loading_origin, blocker_, browser->GetIdentifier()));
+            finding_ = false;
+            retired_ = false;
             navigation_.commit(browser, frame->GetURL().ToString());
+            if (audio_)
+                audio_->document(navigation_.document());
+            permissions_->document(navigation_.document());
             logins_->reset();
         }
     }
 
-    void OnLoadingStateChange(CefRefPtr<CefBrowser>, bool loading, bool, bool) override {
+    void OnLoadingStateChange(CefRefPtr<CefBrowser> browser, bool loading, bool, bool) override {
         if (blocker_ && !loading)
-            CefPostTask(TID_IO, base::BindOnce(&Blocker::clear_loading_origin, blocker_));
+            CefPostTask(TID_IO, base::BindOnce(&Blocker::clear_loading_origin, blocker_, browser->GetIdentifier()));
     }
 
     CefRefPtr<CefResourceRequestHandler> GetResourceRequestHandler(
@@ -173,16 +281,23 @@ class Page final : public CefClient,
     }
 
     void OnDocumentAvailableInMainFrame(CefRefPtr<CefBrowser> browser) override {
-        if (mode_ == Mode::Browser)
-            logins_->inspect(browser, navigation_.document());
+        if (logins_)
+            logins_->inspect(browser, popup_document_ ? popup_document_ : navigation_.document());
     }
 
     void OnLoadError(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, ErrorCode code, const CefString &,
                      const CefString &failed_url) override {
-        if (mode_ == Mode::Browser && frame->IsMain()) {
-            if (code != ERR_ABORTED)
+        if (mode_ == Mode::Browser && frame->IsMain() && !closing_ &&
+            (session_.active == this || session_.provisional == this)) {
+            if (code != ERR_ABORTED) {
+                permissions_->document(0);
                 logins_->reset();
+            }
             navigation_.failed(code, failed_url.ToString());
+            if (session_.provisional == this && code != ERR_ABORTED) {
+                session_.provisional = nullptr;
+                CefPostTask(TID_UI, base::BindOnce(&Page::Close, CefRefPtr<Page>(this)));
+            }
         }
     }
 
@@ -195,34 +310,84 @@ class Page final : public CefClient,
             fprintf(stderr, "CEF Complete %s (%d)\n", origin_.c_str(), status);
     }
 
-    bool OnBeforeBrowse(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request, bool,
+    bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request, bool,
                         bool redirect) override {
         if (mode_ == Mode::Fixture || !frame->IsMain())
             return false;
         const auto url = request->GetURL().ToString();
-        if (mode_ == Mode::Browser)
-            return !navigation_.allow(url, redirect);
+        if (mode_ == Mode::Browser) {
+            if (session_.transfers.contains(browser->GetIdentifier()))
+                return url != "about:blank";
+            if ((session_.active != this && session_.provisional != this) || !navigation_.allow(url, redirect))
+                return true;
+            permissions_->cancel();
+            return false;
+        }
+        if (mode_ == Mode::Popup)
+            return !url.starts_with("https://") && !url.starts_with("http://") && url != "about:blank";
         return !url.starts_with("https://") && url != "about:blank" && !url.starts_with("blob:https://");
     }
 
-    // The preview owns a single page and offers no permission dialogs.
-    bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int, const CefString &, const CefString &,
-                       WindowOpenDisposition, bool, const CefPopupFeatures &, CefWindowInfo &,
-                       CefRefPtr<CefClient> &, CefBrowserSettings &, CefRefPtr<CefDictionaryValue> &,
+    void Queue(const CefString &url) {
+        if (opener_)
+            return opener_->Queue(url);
+        auto event = CefDictionaryValue::Create();
+        event->SetString("event", "queue");
+        event->SetInt("document", navigation_.document());
+        event->SetString("url", url);
+        SendEvent(event);
+    }
+
+    bool OnOpenURLFromTab(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, const CefString &url,
+                          WindowOpenDisposition, bool gesture) override {
+        if (gesture && (mode_ == Mode::Browser || opener_))
+            Queue(url);
+        return true;
+    }
+
+    bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int, const CefString &url, const CefString &,
+                       WindowOpenDisposition, bool gesture, const CefPopupFeatures &features, CefWindowInfo &window,
+                       CefRefPtr<CefClient> &client, CefBrowserSettings &, CefRefPtr<CefDictionaryValue> &,
                        bool *) override {
-        return true;
+        if (!gesture || (!opener_ && (mode_ != Mode::Browser || session_.active != this)))
+            return true;
+        if (!features.isPopup && !features.widthSet && !features.heightSet && !url.empty() && url != "about:blank") {
+            Queue(url);
+            return true;
+        }
+        if (opener_ || popup_ || !navigation_.document())
+            return true;
+        const auto target = url.ToString();
+        if (!target.empty() && target != "about:blank" && !target.starts_with("https://") &&
+            !target.starts_with("http://"))
+            return true;
+        window.SetAsWindowless(0);
+        popup_ = new Page(session_, Mode::Popup, blocker_, nullptr);
+        popup_->opener_ = this;
+        popup_->width_ = std::clamp(features.widthSet ? features.width : 520, 320, 1400);
+        popup_->height_ = std::clamp(features.heightSet ? features.height : 680, 240, 1000);
+        client = popup_;
+        return false;
     }
 
-    bool OnShowPermissionPrompt(CefRefPtr<CefBrowser>, uint64_t, const CefString &, uint32_t,
-                                CefRefPtr<CefPermissionPromptCallback> callback) override {
-        callback->Continue(CEF_PERMISSION_RESULT_DENY);
-        return true;
+    void OnBeforePopupAborted(CefRefPtr<CefBrowser>, int) override {
+        popup_ = nullptr;
     }
 
-    bool OnRequestMediaAccessPermission(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, const CefString &,
-                                        uint32_t, CefRefPtr<CefMediaAccessCallback> callback) override {
-        callback->Cancel();
-        return true;
+    void PopupEvent(const CefString &url) {
+        auto event = CefDictionaryValue::Create();
+        event->SetString("event", "popup");
+        event->SetInt("document", popup_document_);
+        event->SetString("url", url);
+        event->SetInt("width", width_);
+        event->SetInt("height", height_);
+        SendEvent(event);
+    }
+
+    bool OnProcessMessageReceived(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
+                                  CefProcessId source, CefRefPtr<CefProcessMessage> message) override {
+        return mode_ == Mode::Browser && source == PID_RENDERER &&
+               permissions_->request(browser, frame, message);
     }
 
     void OnTitleChange(CefRefPtr<CefBrowser>, const CefString &title) override {
@@ -241,30 +406,89 @@ class Page final : public CefClient,
 
     void OnAfterCreated(CefRefPtr<CefBrowser> browser) override {
         browser_ = browser;
-        if (mode_ == Mode::Browser) {
+        ++session_.live;
+        if (mode_ == Mode::Browser || mode_ == Mode::Popup) {
             logins_ = new Logins;
             observer_ = browser->GetHost()->AddDevToolsMessageObserver(logins_);
             logins_->attach(browser);
+            if (mode_ == Mode::Browser)
+                worker_observer_ = WorkerNotifications::attach(browser);
+            if (opener_) {
+                if (opener_->closing_ || !opener_->browser_) {
+                    Close();
+                    return;
+                }
+                opener_->browser_->GetHost()->SetFocus(false);
+                popup_document_ = Navigation::next_document();
+                PopupEvent("about:blank");
+                logins_->enable(browser, popup_document_, opener_->logins_enabled_);
+            }
         }
-        browser->GetHost()->SetFocus(true);
+        browser->GetHost()->SetFocus(session_.provisional != this);
     }
 
-    void OnBeforeClose(CefRefPtr<CefBrowser>) override {
+    void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
+        if (blocker_)
+            CefPostTask(TID_IO, base::BindOnce(&Blocker::clear_loading_origin, blocker_, browser->GetIdentifier()));
+        permissions_->document(0);
         observer_ = nullptr;
+        worker_observer_ = nullptr;
         browser_ = nullptr;
-        CefQuitMessageLoop();
+        if (opener_) {
+            popup_document_ = 0;
+            PopupEvent({});
+            opener_->popup_ = nullptr;
+            if (opener_->browser_ && !opener_->closing_ && session_.active == opener_) {
+                auto host = opener_->browser_->GetHost();
+                host->SetFocus(true);
+                host->Invalidate(PET_VIEW);
+                opener_->logins_->inspect(opener_->browser_, opener_->navigation_.document());
+            }
+        }
+        if (audio_)
+            audio_->document(0);
+        session_.transfers.erase(browser->GetIdentifier());
+        session_.parked.erase(navigation_.document());
+        if (session_.provisional == this)
+            session_.provisional = nullptr;
+        if (session_.active == this)
+            session_.Close();
+        if (--session_.live == 0)
+            CefQuitMessageLoop();
     }
 
     void OnRenderProcessTerminated(CefRefPtr<CefBrowser>, TerminationStatus, int code,
                                    const CefString &reason) override {
-        failed = true;
+        session_.failed = true;
         fprintf(stderr, "CEF renderer terminated (%d) %s\n", code, reason.ToString().c_str());
         Close();
+    }
+
+    void Retire() {
+        if (closing_ || !browser_ || !downloads_->finish_before_close())
+            return Close();
+        // Closing the CEF browser also cancels its downloads. Keep only a blank
+        // browser until the last transfer completes or the user quits.
+        session_.transfers.emplace(browser_->GetIdentifier(), this);
+        if (audio_) {
+            audio_->mute(true);
+            audio_->document(0);
+        }
+        permissions_->document(0);
+        logins_->enable(browser_, 0, false);
+        browser_->GetHost()->SetFocus(false);
+        browser_->GetHost()->WasHidden(true);
+        navigation_.blank(browser_);
     }
 
     void Close() {
         if (!closing_ && browser_) {
             closing_ = true;
+            if (audio_)
+                audio_->mute(true);
+            permissions_->document(0);
+            if (popup_)
+                popup_->Close();
             browser_->GetHost()->CloseBrowser(true);
         }
     }
@@ -275,10 +499,22 @@ class Page final : public CefClient,
         auto host = browser_->GetHost();
         int w, h, section;
         const auto action = std::string_view(line).substr(0, line.find(' '));
-        if (sscanf(line.c_str(), "resize %d %d", &w, &h) == 2 && w > 0 && h > 0 && w <= 3840 && h <= 2160) {
+        if (mode_ == Mode::Browser && action == "popup") {
+            int document, offset = 0;
+            if (sscanf(line.c_str(), "popup %d %n", &document, &offset) == 1 && popup_ &&
+                popup_->popup_document_ == document && offset > 0) {
+                const auto input = line.substr(offset);
+                if (input == "close")
+                    popup_->Close();
+                else
+                    popup_->Input(input);
+            }
+        } else if (sscanf(line.c_str(), "resize %d %d", &w, &h) == 2 && w > 0 && h > 0 && w <= 3840 && h <= 2160) {
             width_ = w;
             height_ = h;
             host->WasResized();
+        } else if (audio_ && (line == "mute 0" || line == "mute 1")) {
+            audio_->mute(line == "mute 1");
         } else if (mode_ == Mode::Browser && (line == "theme dark" || line == "theme light")) {
             auto scheme = CefDictionaryValue::Create();
             scheme->SetString("name", "prefers-color-scheme");
@@ -288,14 +524,52 @@ class Page final : public CefClient,
             auto params = CefDictionaryValue::Create();
             params->SetList("features", features);
             host->ExecuteDevToolsMethod(0, "Emulation.setEmulatedMedia", params);
+        } else if (mode_ == Mode::Browser && line.starts_with("zoom ")) {
+            int document, percent;
+            if (sscanf(line.c_str(), "zoom %d %d", &document, &percent) == 2 &&
+                document == navigation_.document() && percent >= 25 && percent <= 500)
+                host->SetZoomLevel(std::log(percent / 100.) / std::log(1.2));
+        } else if (mode_ == Mode::Browser && line.starts_with("find ")) {
+            int document, direction, offset = 0;
+            if (sscanf(line.c_str(), "find %d %d%n", &document, &direction, &offset) != 2 ||
+                document != navigation_.document())
+                return;
+            finding_ = line.size() > size_t(offset + 1);
+            if (finding_)
+                host->Find(line.substr(offset + 1), direction >= 0, false, true);
+            else
+                host->StopFinding(true);
+        } else if (mode_ == Mode::Browser && line.starts_with("download ")) {
+            Downloads::start(host, line.substr(9));
         } else if (mode_ == Mode::Browser && line.starts_with("load ")) {
+            if (popup_)
+                popup_->Close();
+            permissions_->cancel();
             navigation_.load(browser_, std::string_view(line).substr(5));
+        } else if (mode_ == Mode::Browser && line.starts_with("desktop ")) {
+            permissions_->desktop_reply(browser_, std::string_view(line).substr(8));
+        } else if (mode_ == Mode::Browser && line.starts_with("permission ")) {
+            permissions_->reply(browser_, std::string_view(line).substr(11));
+        } else if (mode_ == Mode::Browser && line.starts_with("revoke ")) {
+            permissions_->revoke(std::string_view(line).substr(7));
+        } else if (mode_ == Mode::Browser && line.starts_with("capture-devices ")) {
+            permissions_->capture_devices(browser_, std::string_view(line).substr(16));
+        } else if (mode_ == Mode::Browser && action == "capture-stop") {
+            int id;
+            if (sscanf(line.c_str(), "capture-stop %d", &id) == 1)
+                permissions_->stop_capture(id);
         } else if (mode_ == Mode::Browser && (line == "logins on" || line == "logins off")) {
-            logins_->enable(browser_, navigation_.document(), line == "logins on");
+            logins_enabled_ = line == "logins on";
+            logins_->enable(browser_, navigation_.document(), logins_enabled_);
+            if (popup_ && popup_->browser_)
+                popup_->logins_->enable(popup_->browser_, popup_->popup_document_, logins_enabled_);
         } else if (mode_ == Mode::Browser && line.starts_with("fill ")) {
-            logins_->fill(browser_, navigation_.document(), std::string_view(line).substr(5));
+            auto page = popup_ && popup_->browser_ ? popup_.get() : this;
+            page->logins_->fill(page->browser_, page == this ? navigation_.document() : page->popup_document_,
+                                std::string_view(line).substr(5));
         } else if (mode_ == Mode::Browser && line == "blank") {
             logins_->reset();
+            permissions_->document(0);
             navigation_.blank(browser_);
         } else if (mode_ == Mode::Browser && line == "stop") {
             navigation_.stop(browser_);
@@ -310,6 +584,40 @@ class Page final : public CefClient,
             browser_->Reload();
         } else if (mode_ != Mode::Fixture && line.starts_with("key ")) {
             SendKey(*host, std::string_view(line).substr(4));
+        } else if ((mode_ == Mode::Browser || mode_ == Mode::Popup) && action == "edit") {
+            int document, offset = 0;
+            if (sscanf(line.c_str(), "edit %d %n", &document, &offset) != 1 ||
+                document != (opener_ ? popup_document_ : navigation_.document()) || !document)
+                return;
+            auto frame = browser_->GetFocusedFrame();
+            if (!frame)
+                return;
+            const auto operation = line.substr(offset);
+            if (operation == "select")
+                frame->SelectAll();
+            else if (operation == "undo")
+                frame->Undo();
+            else if (operation == "redo")
+                frame->Redo();
+            else if (operation.starts_with("paste ")) {
+                auto text = CefParseJSON(operation.substr(6), JSON_PARSER_RFC);
+                if (text && text->GetType() == VTYPE_STRING) {
+                    auto params = CefDictionaryValue::Create();
+                    params->SetString("text", text->GetString());
+                    host->ExecuteDevToolsMethod(0, "Input.insertText", params);
+                }
+            }
+        } else if (mode_ == Mode::Browser && (action == "right" || action == "middle")) {
+            CefMouseEvent mouse;
+            int document;
+            if (sscanf(line.c_str(), "%*s %d %d %d", &document, &mouse.x, &mouse.y) != 3 ||
+                document != navigation_.document())
+                return;
+            const auto button = action == "right" ? MBT_RIGHT : MBT_MIDDLE;
+            mouse.modifiers = action == "right" ? EVENTFLAG_RIGHT_MOUSE_BUTTON : EVENTFLAG_MIDDLE_MOUSE_BUTTON;
+            host->SendMouseClickEvent(mouse, button, false, 1);
+            mouse.modifiers = 0;
+            host->SendMouseClickEvent(mouse, button, true, 1);
         } else if (action == "click" || action == "scroll" ||
                    (mode_ != Mode::Fixture && (action == "down" || action == "up" || action == "move"))) {
             double x, y, delta;
@@ -326,6 +634,7 @@ class Page final : public CefClient,
             }
             host->SendMouseMoveEvent(mouse, false);
             if (action == "click" || action == "down") {
+                host->SetFocus(true);
                 pressed_ = true;
                 mouse.modifiers = EVENTFLAG_LEFT_MOUSE_BUTTON;
                 host->SendMouseClickEvent(mouse, MBT_LEFT, false, 1);
@@ -344,18 +653,158 @@ class Page final : public CefClient,
     }
 
   private:
+    friend class Session;
+    Session &session_;
     CefRefPtr<CefBrowser> browser_;
     const Mode mode_;
     const CefRefPtr<Blocker> blocker_;
+    const CefRefPtr<Audio> audio_;
     Navigation navigation_;
+    CefRefPtr<Permissions> permissions_ = new Permissions;
+    const CefRefPtr<Downloads> downloads_ =
+        mode_ == Mode::Browser || mode_ == Mode::Popup ? new Downloads : nullptr;
     CefRefPtr<Logins> logins_;
     CefRefPtr<CefRegistration> observer_;
+    CefRefPtr<CefRegistration> worker_observer_;
     std::string origin_;
+    CefRefPtr<Page> opener_, popup_;
+    int popup_document_ = 0;
+    bool logins_enabled_ = false;
+    bool finding_ = false;
     bool pressed_ = false;
     int width_ = 900, height_ = 600;
+    bool retired_ = false;
     bool closing_ = false;
     IMPLEMENT_REFCOUNTING(Page);
 };
+
+void Session::Select(CefRefPtr<Page> next, bool retain) {
+    auto previous = active;
+    active = next;
+    provisional = nullptr;
+    auto host = previous->browser_->GetHost();
+    if (previous->popup_)
+        previous->popup_->Close();
+    if (!previous->retired_ && retain && previous->navigation_.document()) {
+        parked.emplace(previous->navigation_.document(), previous);
+        previous->downloads_->active = false;
+        previous->permissions_->foreground(false);
+        previous->logins_->enable(previous->browser_, 0, false);
+        previous->pressed_ = false;
+        host->SetFocus(false);
+        host->WasHidden(true);
+    } else {
+        previous->Retire();
+    }
+    active->permissions_->foreground(true);
+    active->downloads_->active = true;
+    active->width_ = previous->width_;
+    active->height_ = previous->height_;
+    active->logins_enabled_ = previous->logins_enabled_;
+    active->logins_->enable(active->browser_, active->navigation_.document(), active->logins_enabled_);
+    auto foreground = active->browser_->GetHost();
+    foreground->WasHidden(false);
+    foreground->WasResized();
+    foreground->SetFocus(true);
+    foreground->Invalidate(PET_VIEW);
+    if (!theme_.empty())
+        active->Input(theme_);
+}
+
+void Session::Input(const std::string &line) {
+    if (!active || active->closing_ || !active->browser_)
+        return;
+    if (line.starts_with("theme "))
+        theme_ = line;
+    int document, request, muted, offset = 0;
+    if (sscanf(line.c_str(), "discard %d", &document) == 1) {
+        if (auto player = parked.extract(document))
+            player.mapped()->Retire();
+        else if (active->navigation_.document() == document && active->audio_) {
+            active->retired_ = true;
+            active->permissions_->document(0);
+            active->audio_->mute(true);
+        }
+        return;
+    }
+    if (sscanf(line.c_str(), "desktop %d", &document) == 1 ||
+        sscanf(line.c_str(), "capture-devices %d", &document) == 1) {
+        auto parked_page = parked.find(document);
+        auto page = parked_page == parked.end() ? active : parked_page->second;
+        if (page->browser_ && !page->closing_ && page->navigation_.document() == document)
+            page->Input(line);
+        return;
+    }
+    if (line.starts_with("revoke ") || line.starts_with("capture-stop ")) {
+        for (auto &[id, page] : parked)
+            page->Input(line);
+        active->Input(line);
+        return;
+    }
+    if (sscanf(line.c_str(), "mute %d %d", &document, &muted) == 2) {
+        auto player = parked.find(document);
+        auto page = player == parked.end() ? active : player->second;
+        if (page->audio_ && page->navigation_.document() == document)
+            page->audio_->mute(muted != 0);
+        return;
+    }
+    if (provisional && (line == "stop" || line == "blank" || line.starts_with("visit ") || line.starts_with("load "))) {
+        provisional->Retire();
+        provisional = nullptr;
+        if (line == "stop")
+            return;
+    }
+    int keep;
+    if (active->mode_ != Mode::Browser ||
+        sscanf(line.c_str(), "visit %d %d %n%d", &document, &keep, &offset, &request) != 3 || request <= 0) {
+        active->Input(line);
+        return;
+    }
+
+    const bool retain = !active->retired_ && active->navigation_.document() &&
+                        (active->navigation_.document() == keep || (active->audio_ && active->audio_->playing()));
+    if (document > 0) {
+        if (auto player = parked.extract(document)) {
+            auto next = player.mapped();
+            if (next->browser_ && !next->closing_)
+                Select(next, retain);
+        }
+        if (active->navigation_.document() == document) {
+            active->navigation_.resume(request);
+            active->permissions_->document(document);
+            active->logins_->inspect(active->browser_, document);
+            if (auto entry = active->browser_->GetHost()->GetVisibleNavigationEntry())
+                active->navigation_.title(entry->GetTitle());
+            return;
+        }
+    }
+
+    const auto load = "load " + line.substr(offset);
+    if (!retain) {
+        active->Input(load);
+        return;
+    }
+    provisional = new Page(*this, Mode::Browser, active->blocker_, active->audio_ ? new Audio : nullptr);
+    provisional->width_ = active->width_;
+    provisional->height_ = active->height_;
+    if (!provisional->Create("about:blank")) {
+        provisional = nullptr;
+        Navigation::reject(request, ERR_FAILED);
+        return;
+    }
+    provisional->Input(load);
+}
+
+void Session::Close() {
+    if (provisional)
+        provisional->Close();
+    for (auto &[id, page] : std::exchange(parked, {}))
+        page->Close();
+    for (auto &[id, transfer] : std::exchange(transfers, {}))
+        transfer->Close();
+    if (active)
+        active->Close();
+}
 
 int RunBrowser(const CefMainArgs &args, std::string_view mode) {
     const bool check_textures = mode == "--check-textures";
@@ -366,26 +815,37 @@ int RunBrowser(const CefMainArgs &args, std::string_view mode) {
     const std::string start = kind == Mode::Sites     ? std::string(mode.substr(prefix.size()))
                               : kind == Mode::Browser ? "about:blank"
                                                       : "file:///tmp/fixture.html";
+    const bool importing = mode == "--import-gtk";
     CefSettings settings;
     settings.windowless_rendering_enabled = true;
     CefString(&settings.root_cache_path) = "/tmp/probe/profile";
-    if (kind == Mode::Browser) {
+    if (kind == Mode::Browser || importing || mode == "--import-storage") {
         CefString(&settings.cache_path) = "/tmp/probe/profile";
         settings.persist_session_cookies = true;
     }
     settings.log_severity = LOGSEVERITY_WARNING;
     const bool filtering = kind == Mode::Browser && Blocker::inherit();
+    auto audio = kind == Mode::Browser ? Audio::inherit() : nullptr;
+    if (kind == Mode::Browser)
+        Capture::inherit();
     if (!CefInitialize(args, settings, nullptr, nullptr))
         return CefGetExitCode();
-    CefWindowInfo window;
-    window.SetAsWindowless(0);
-    window.shared_texture_enabled = check_textures;
-    CefBrowserSettings options;
-    options.windowless_frame_rate = 60;
+    if (mode == "--import-storage") {
+        const bool ok = GtkStorage::run();
+        CefShutdown();
+        return ok ? 0 : 1;
+    }
+    if (importing) {
+        const bool ok = gtk_cookies::run();
+        CefShutdown();
+        return ok ? 0 : 1;
+    }
     auto blocker = filtering ? Blocker::start() : nullptr;
-    CefRefPtr<Page> page = new Page(kind, blocker);
+    CefRefPtr<Session> session = new Session;
+    auto &page = session->active;
+    page = new Page(*session, kind, blocker, audio);
     int result = 0;
-    if (!CefBrowserHost::CreateBrowserSync(window, page, start, options, nullptr, nullptr)) {
+    if (!page->Create(start, check_textures)) {
         fprintf(stderr, "Failed to create CEF page\n");
         result = 1;
     } else if (check_textures) {
@@ -396,7 +856,7 @@ int RunBrowser(const CefMainArgs &args, std::string_view mode) {
     } else {
         // Don't block CEF's UI thread waiting for input. A renderer failure can
         // also stop the message loop while the host still has the pipe open.
-        std::jthread reader([page](std::stop_token stop) {
+        std::jthread reader([session](std::stop_token stop) {
             setvbuf(stdin, nullptr, _IONBF, 0);
             pollfd input{fileno(stdin), POLLIN, 0};
             std::string line;
@@ -405,19 +865,19 @@ int RunBrowser(const CefMainArgs &args, std::string_view mode) {
                 if (ready == 0 || (ready < 0 && errno == EINTR))
                     continue;
                 if (ready < 0 || !std::getline(std::cin, line)) {
-                    CefPostTask(TID_UI, base::BindOnce(&Page::Close, page));
+                    CefPostTask(TID_UI, base::BindOnce(&Session::Close, session));
                     return;
                 }
-                CefPostTask(TID_UI, base::BindOnce(&Page::Input, page, line));
+                CefPostTask(TID_UI, base::BindOnce(&Session::Input, session, line));
             }
         });
         CefRunMessageLoop();
     }
-    if (page->failed)
+    if (session->failed)
         result = 1;
     if (blocker)
         blocker->stop();
-    page = nullptr;
+    session = nullptr;
     blocker = nullptr;
     CefShutdown();
     fprintf(stderr, "CEF shutdown complete\n");
@@ -427,7 +887,7 @@ int RunBrowser(const CefMainArgs &args, std::string_view mode) {
 
 int main(int argc, char **argv) {
     CefMainArgs args(argc, argv);
-    const int subprocess = CefExecuteProcess(args, nullptr, nullptr);
+    const int subprocess = CefExecuteProcess(args, new PermissionRenderer, nullptr);
     // Chromium can reset the Linux stack guard after forking. Finish a child
     // here, without returning through the pre-fork main frame.
     if (subprocess >= 0)

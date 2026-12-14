@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS=""
+mkdir -p "$RUN/files" "$RUN/bin"
+export PATH="$RUN/bin:$PATH" AUDIO_CAPTURE="$RUN/tone"
+printf '%s\n' '#!/bin/sh' 'exec cat >> "$AUDIO_CAPTURE"' > "$RUN/bin/pacat"
+chmod +x "$RUN/bin/pacat"
+echo "XDG_DOWNLOAD_DIR=\"$RUN/files\"" > "$XDG_CONFIG_HOME/user-dirs.dirs"
+key() { "$V" key "$1"; }
+open_window "$url/everyday"
+expect 'Zoom 100'
+"$V" shot before window
+key ctrl+equal
+expect 'Zoom 110'
+close_window
+open_window
+expect 'Zoom 110'
+load "http://127.0.0.1:$other/everyday" 'Zoom 100'
+load "$url/everyday" 'Zoom 110'
+key ctrl+0
+expect 'Zoom 100'
+xdotool mousemove 550 415 keydown ctrl click 4 keyup ctrl
+expect 'Zoom 110'
+key ctrl+0
+expect 'Zoom 100'
+xdotool mousemove 840 464 keydown Shift click 3 keyup Shift
+sleep .4
+"$V" shot forced-menu window
+key End
+key Up
+key Up
+key Up
+key Up
+key Return
+expect 'Zoom 90'
+key ctrl+0
+expect 'Zoom 100'
+key ctrl+f
+"$V" type Needle
+sleep .5
+"$V" shot first window
+key Return
+sleep 1
+"$V" shot second window
+key shift+Return
+sleep 1
+"$V" shot previous window
+active_match() {
+    magick "$EVIDENCE/$1.png" -crop "$2" -format %c histogram:info: | grep '#FF9632' >/dev/null
+}
+active_match first 140x140+300+345
+active_match second 140x150+300+650
+active_match previous 140x140+300+345
+echo 'PASS find, advance and return to the highlighted word'
+key Escape
+key ctrl+r
+expect 'Zoom 100'
+origin=$(sql 'select current_id from session')
+"$V" click 367 115
+sleep .7
+"$V" shot queued window
+test "$(sql "select count(*) from visits where parent_id='$origin' and url='$url/target' and opened_at is null")" = 1
+expect 'Zoom 100'
+xdotool mousemove 365 115 click 3
+sleep .6
+"$V" shot link-menu window
+key Down
+key Return
+expect Target
+load "$url/everyday" 'Zoom 100'
+origin=$(sql 'select current_id from session')
+count=$(sql 'select count(*) from visits')
+"$V" click 367 225
+for _ in {1..70}; do [[ -f $RUN/files/report.txt ]] && break; sleep .1; done
+[[ $(cat "$RUN/files/report.txt") == "Canopy download" ]]
+xdotool mousemove 367 225 click 3
+sleep .5
+key End
+key Return
+for _ in {1..70}; do [[ $(sql 'select count(*) from downloads') == 2 ]] && break; sleep .1; done
+[[ $(cat "$RUN/files/report (1).txt") == "Canopy download" ]]
+[[ $(sql "select count(*) from downloads where visit_id='$origin'") == 2 ]]
+[[ $(sql 'select count(*) from visits') == "$count" ]]
+expect 'Zoom 100'
+key ctrl+j
+"$V" shot downloads window
+key Escape
+echo 'PASS download bytes, duplicate names, source visit, context menu'
+"$V" click 367 184
+sleep 1
+"$V" shot popup window
+"$V" click 545 375
+expect Returned
+[[ $(sql 'select count(*) from visits') == "$count" ]]
+echo 'PASS related popup, opener message, automatic close and no visit'
+"$V" click 367 184
+sleep .8
+key ctrl+w
+expect Returned
+"$V" click 765 180
+sleep .7
+"$V" shot blank window
+key ctrl+w
+sleep .5
+xdotool mousemove 367 225 click 3
+sleep .4
+key End
+key Up
+key Return
+"$V" click 765 123
+sleep .8
+"$V" shot unsized window
+"$V" click 550 231
+key ctrl+v
+expect Pasted
+key Tab
+key Return
+for _ in {1..70}; do [[ $(sql 'select count(*) from downloads') == 3 ]] && break; sleep .1; done
+[[ $(sql "select count(*) from downloads where visit_id='$origin'") == 3 ]]
+key Tab
+key Return
+sleep .7
+[[ $(sql "select count(*) from visits where parent_id='$origin' and url='$url/terms' and opened_at is null") == 1 ]]
+key ctrl+w
+sleep .5
+echo 'PASS blank and unsized popups, clipboard paste, download and waiting link'
+"$V" click 765 225
+sleep 1
+"$V" shot interrupted window
+[[ ! -e $RUN/files/broken.txt && $(sql 'select count(*) from downloads') == 3 ]]
+echo 'PASS interrupted download left no published file or record'
+"$V" click 367 350
+expect Playing
+"$V" shot playing window
+[[ -s $AUDIO_CAPTURE ]]
+key ctrl+m
+sleep .35
+"$V" shot muted window
+muted=$(stat -c %s "$AUDIO_CAPTURE")
+sleep .35
+[[ $(stat -c %s "$AUDIO_CAPTURE") == "$muted" ]]
+key ctrl+m
+sleep .6
+(( $(stat -c %s "$AUDIO_CAPTURE") > muted ))
+key ctrl+shift+m
+sleep .4
+muted=$(stat -c %s "$AUDIO_CAPTURE")
+sleep .35
+[[ $(stat -c %s "$AUDIO_CAPTURE") == "$muted" ]]
+key ctrl+shift+m
+sleep .55
+(( $(stat -c %s "$AUDIO_CAPTURE") > muted ))
+echo 'PASS close popup, play audio, mute and unmute page and tree'
+"$V" click 367 298
+sleep .5
+"$V" shot permissions window
+key Tab
+key space
+key shift+Tab
+key Return
+expect granted
+if [[ -f $profile/permissions.json ]] && grep -q '"allow"' "$profile/permissions.json"; then exit 1; fi
+key ctrl+r
+expect 'Zoom 100'
+"$V" click 367 298
+sleep .5
+expect 'Zoom 100'
+key ctrl+r
+sleep .7
+expect 'Zoom 100'
+"$V" click 367 298
+sleep .5
+key shift+Tab
+key Return
+expect granted
+echo 'PASS one-time grant expires and navigation cancels a pending request'
+grep -q '"allow"' "$profile/permissions.json"
+close_window
+open_window
+expect 'Zoom 100'
+"$V" click 367 298
+expect granted
+key ctrl+comma
+key shift+Tab
+"$V" shot revoke window
+key Return
+key Escape
+if grep -q '"allow"' "$profile/permissions.json"; then exit 1; fi
+"$V" click 367 298
+sleep .5
+key Tab
+key Tab
+key Return
+expect denied
+grep -q '"deny"' "$profile/permissions.json"
+echo 'PASS permission grant, restart, revoke and block'

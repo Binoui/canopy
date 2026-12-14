@@ -309,14 +309,22 @@ mod tests {
         tree.commit(false, root.join("second")?)?;
         tree.commit(false, root.join("third")?)?;
         let forest = tree.forest()?;
-        let compact = Column::new(&forest, id, false);
+        let compact = Column::new(&forest, id, false, &tree.audible);
         assert_eq!(compact.hidden, 1);
         assert_eq!(
             compact.rows.iter().map(|r| r.id).collect::<Vec<_>>(),
             [id.root(), leaf, forest.current().unwrap()]
         );
         assert_eq!(compact.rows.last().unwrap().skip, 1);
-        let full = Column::new(&forest, id, true);
+        let parent = forest
+            .visit(forest.current().unwrap())
+            .unwrap()
+            .parent
+            .unwrap();
+        tree.audible.insert(parent);
+        let playing = Column::new(&forest, id, false, &tree.audible);
+        assert!(playing.rows.iter().any(|r| r.id == parent));
+        let full = Column::new(&forest, id, true, &tree.audible);
         assert_eq!(full.rows.len(), 4);
         assert!(full.rows.iter().all(|r| forest.tree_of(r.id) == Some(id)));
         Ok(())

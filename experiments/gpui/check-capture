@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" GENERATOR="$(command -v ffmpeg)" DEVICES="$RUN/devices"
+[[ -x $GENERATOR ]]
+mkdir -p "$RUN/bin" "$DEVICES"
+cat > "$RUN/bin/udevadm" <<'DEVICES'
+#!/bin/sh
+printf 'E: DEVNAME=/dev/video2\nE: ID_V4L_CAPABILITIES=:capture:\n'
+DEVICES
+cat > "$RUN/bin/ffmpeg" <<'VIDEO'
+#!/bin/sh
+[ "$7" = /dev/video2 ] || exit 1
+echo $$ >> "$DEVICES/video"
+exec "$GENERATOR" -nostdin -loglevel error -re -f lavfi -i color=red:s=640x360:r=24 -pix_fmt yuv420p -f rawvideo pipe:1
+VIDEO
+cat > "$RUN/bin/parec" <<'AUDIO'
+#!/bin/sh
+if [ "${0##*/}" = pw-cat ]; then
+    [ "$*" = "--record --raw --rate=48000 --format=s16 --channels=1 --latency=40ms -" ] || exit 1
+fi
+echo $$ >> "$DEVICES/audio"
+exec "$GENERATOR" -nostdin -loglevel error -re -f lavfi -i sine=frequency=440:sample_rate=48000 -f s16le pipe:1
+AUDIO
+printf '%s\n' '#!/bin/sh' 'exec /bin/cat >/dev/null' > "$RUN/bin/pacat"
+chmod +x "$RUN/bin/"*
+for tool in bash bwrap; do ln -s "$(command -v "$tool")" "$RUN/bin/$tool"; done
+gpui=(env "PATH=$RUN/bin" "${gpui[@]}")
+stopped() {
+    local process
+    while read -r process; do
+        if kill -0 "$process" 2>/dev/null; then
+            echo "Capture process $process still running" >&2
+            exit 1
+        fi
+    done < "$DEVICES/$1"
+}
+open_window "$url/call"
+expect Call
+"$V" click 500 300
+sleep .8
+[[ ! -e $DEVICES/video && ! -e $DEVICES/audio ]]
+"$V" key Tab
+"$V" key space
+"$V" key shift+Tab
+"$V" key Return
+expect Live
+"$V" shot live window
+"$V" key ctrl+1
+expect Live
+"${gpui[@]}" --data-dir "$profile" "$url/slow"
+for _ in {1..40}; do [[ -f $RUN/port.loading ]] && break; sleep .1; done
+[[ -f $RUN/port.loading ]]
+"$V" key Escape
+expect Live
+kill -0 "$(tail -1 "$DEVICES/video")" "$(tail -1 "$DEVICES/audio")"
+"${gpui[@]}" --data-dir "$profile" "http://127.0.0.1:1/unreachable"
+sleep .8
+expect Live
+kill -0 "$(tail -1 "$DEVICES/video")" "$(tail -1 "$DEVICES/audio")"
+"$V" click 500 300
+expect 'Camera only'
+stopped audio
+kill -0 "$(tail -1 "$DEVICES/video")"
+"$V" click 325 20
+expect 'Capture stopped'
+stopped video
+mv "$RUN/bin/parec" "$RUN/bin/pw-cat"
+echo 'PASS approval, page ends microphone and toolbar ends camera'
+"$V" click 500 300
+expect Live
+video=$(tail -1 "$DEVICES/video")
+audio=$(tail -1 "$DEVICES/audio")
+load "$url/target" Target
+kill -0 "$video" "$audio"
+"$V" shot background-call window
+"$V" resize 760 640
+"$V" shot compact-call window
+"$V" resize 1280 800
+"$V" key ctrl+1
+expect Live
+kill -0 "$video" "$audio"
+"$V" key ctrl+2
+expect Target
+"$V" click 325 20
+sleep .5
+stopped audio
+stopped video
+"$V" key ctrl+1
+expect 'Capture stopped'
+echo 'PASS silent call survives tree switches, toolbar ends both devices from a different tree'
+"$V" click 500 300
+expect Live
+"$V" key ctrl+r
+expect Call
+stopped audio
+stopped video
+"$V" click 500 300
+sleep .7
+stopped audio
+stopped video
+"$V" key shift+Tab
+"$V" key Return
+expect Live
+"$V" click 500 300
+expect 'Camera only'
+video=$(tail -1 "$DEVICES/video")
+load "$url/call#mic" Call
+"$V" click 500 300
+expect Live
+audio=$(tail -1 "$DEVICES/audio")
+"$V" key ctrl+1
+expect 'Camera only'
+sleep 7
+kill -0 "$video" "$audio"
+"$V" key ctrl+3
+expect Live
+"$V" key ctrl+shift+w
+sleep .8
+stopped audio
+kill -0 "$video"
+echo 'PASS separate pages own the camera and microphone, closing one releases only its device'
+"$V" key ctrl+2
+expect Target
+"$V" key ctrl+comma
+"$V" key shift+Tab
+"$V" key Return
+"$V" key Return
+"$V" key Escape
+sleep .5
+stopped video
+"$V" key ctrl+1
+expect 'Capture stopped'
+"$V" click 500 300
+sleep .7
+stopped video
+stopped audio
+"$V" key shift+Tab
+"$V" key Return
+expect Live
+echo 'PASS revocation stops a background camera and requires fresh permission'
+"$V" key ctrl+2
+expect Target
+close_window
+stopped audio
+stopped video
+echo 'PASS temporary grant expires on reload, quit releases background devices'

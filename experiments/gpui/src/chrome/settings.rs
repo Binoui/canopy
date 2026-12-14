@@ -4,11 +4,13 @@ use canopy::{
     browser::ThemeMode,
     login_helper::LoginHelper,
     logins::provider::{self, ConfiguredProvider},
+    permissions::SitePermissionEntry,
 };
 
 pub(crate) struct Form {
     focus: Field,
     providers: Vec<(String, ConfiguredProvider)>,
+    permissions: Vec<(WebOrigin, SitePermissionEntry)>,
     cursor: usize,
     template: Address,
     error: Option<String>,
@@ -24,6 +26,7 @@ enum Field {
     Site,
     Autofill,
     Manage,
+    Permission(usize),
 }
 
 const THEMES: [(ThemeMode, &str); 3] = [
@@ -41,10 +44,12 @@ enum Choice {
     Site,
     Provider(usize),
     Manage,
+    Revoke(usize),
 }
 
 impl Shell {
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.cancel_permission();
         self.login_panel = None;
         let template = match self.search_engine.get() {
             SearchEngine::Custom(custom) => custom.as_str().to_owned(),
@@ -66,9 +71,20 @@ impl Shell {
         self.mode = Mode::Settings(Box::new(Form {
             focus: Field::Theme,
             providers,
+            permissions: self
+                .permissions
+                .store
+                .list()
+                .into_iter()
+                .flat_map(|site| {
+                    site.permissions
+                        .into_iter()
+                        .map(move |entry| (site.origin.clone(), entry))
+                })
+                .collect(),
             cursor,
             template: Address::selected(template),
-            error: None,
+            error: self.permissions.save_error.take(),
             scroll: gpui::ScrollHandle::new(),
         }));
         cx.notify();
@@ -140,6 +156,21 @@ impl Shell {
                 self.provider = next;
                 self.apply_provider(logins);
             }
+            Choice::Revoke(index) => {
+                let Some((origin, entry)) = form.permissions.get(index) else {
+                    return Ok(());
+                };
+                let (origin, kind) = (origin.clone(), entry.kind);
+                self.revoke_permission(&origin, kind)?;
+                if let Mode::Settings(form) = &mut self.mode {
+                    form.permissions.remove(index);
+                    form.focus = if form.permissions.is_empty() {
+                        Field::Manage
+                    } else {
+                        Field::Permission(index.min(form.permissions.len() - 1))
+                    };
+                }
+            }
             Choice::Manage => self.mode = Mode::Vault(Box::new(vault::Form::new())),
         }
         Ok(())
@@ -172,13 +203,15 @@ impl Shell {
         };
         if matches!(name, "up" | "down" | "tab") {
             let mut fields = vec![Theme, Search, Custom, Blocking, Site, Autofill, Manage];
+            fields.extend((0..form.permissions.len()).map(Permission));
             if !site {
                 fields.retain(|f| *f != Site);
             }
             let index = fields.iter().position(|f| *f == form.focus).unwrap_or(0);
             let next = cycle(index, fields.len());
             form.focus = fields[next];
-            form.scroll.scroll_to_item(next + 1);
+            form.scroll
+                .scroll_to_item(next + 1 + usize::from(matches!(form.focus, Permission(_))));
             return;
         }
         if form.focus == Custom && name != "enter" {
@@ -218,6 +251,8 @@ impl Shell {
             }
             Autofill => Choice::Provider(form.cursor),
             Manage => Choice::Manage,
+            Permission(index) if matches!(name, "enter" | "space") => Choice::Revoke(index),
+            Permission(_) => return,
         };
         self.choose_setting(choice, cx);
     }
@@ -366,6 +401,49 @@ impl Shell {
                         .child(icon("forward", 15., c.ink)),
                 ),
             );
+        panel = panel.child(
+            frame()
+                .mt_4()
+                .mb_2()
+                .child(label("Site permissions").font_weight(FontWeight::SEMIBOLD)),
+        );
+        if form.permissions.is_empty() {
+            panel = panel.child(frame().child(c.muted().child("No saved permissions.")));
+        }
+        for (index, (origin, entry)) in form.permissions.iter().enumerate() {
+            panel = panel.child(
+                frame().child(
+                    row()
+                        .py_2()
+                        .gap_2()
+                        .child(
+                            stack()
+                                .flex_1()
+                                .child(div().child(origin.as_str().to_owned()))
+                                .child(c.muted().child(format!(
+                                    "{} · {}",
+                                    entry.kind.label(),
+                                    entry.decision.label()
+                                ))),
+                        )
+                        .child(
+                            button(("revoke", index), cx, move |s, cx| {
+                                s.choose_setting(Choice::Revoke(index), cx)
+                            })
+                            .px_3()
+                            .h(px(32.))
+                            .bg(rgb(c.tile))
+                            .border_1()
+                            .border_color(rgb(if form.focus == Permission(index) {
+                                c.green
+                            } else {
+                                c.border
+                            }))
+                            .child("Revoke"),
+                        ),
+                ),
+            );
+        }
         stack()
             .size_full()
             .child(panel)

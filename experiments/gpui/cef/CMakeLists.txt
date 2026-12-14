@@ -16,3 +16,8 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${FIELDS}")
 file(READ "${FIELDS}" LOGIN_FIELDS)
 configure_file(login_script.h.in login_script.h @ONLY)
 target_include_directories(cef-page PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/capture.js")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/capture.js" CAPTURE)
+file(CONFIGURE OUTPUT capture_script.h CONTENT
+     [=[constexpr char captureScript[] = R"js(@CAPTURE@)js";]=] @ONLY)

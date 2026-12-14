@@ -4,10 +4,8 @@ export CANOPY_BLOCKLISTS=""
 cd "$(dirname "$0")/../.."
 V="$PWD/.agents/skills/verify-canopy/scripts/canopy-verify"
 preview="$PWD/experiments/gpui"
-[[ ! -e .cache/verify/current ]] || { echo "A verification session is active" >&2; exit 1; }
 "$preview/run" --browser --help >/dev/null
-"$V" launch --seed empty --size 1360x860
-CANOPY_RUN=$(cat .cache/verify/current)
+CANOPY_RUN=$("$V" launch --private --seed empty --size 1360x860)
 export CANOPY_RUN
 cleanup() {
     if [[ -n ${pid:-} ]]; then
@@ -41,11 +39,17 @@ open_window() {
     exit 1
 }
 close_window() {
+    local previous
+    previous=$(grep -c '^CEF shutdown complete' "$EVIDENCE/gpui.log" || true)
     "$V" key ctrl+q
     for _ in {1..70}; do
         if ! kill -0 "$pid" 2>/dev/null; then
             wait "$pid"
             unset pid
+            if [[ $(grep -c '^CEF shutdown complete' "$EVIDENCE/gpui.log") -le $previous ]]; then
+                tail -n 5 "$EVIDENCE/gpui.log" >&2
+                exit 1
+            fi
             return
         fi
         sleep .1

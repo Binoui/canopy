@@ -24,7 +24,7 @@ pub mod chrome;
 pub mod login_helper;
 #[cfg(feature = "desktop")]
 pub mod pages;
-#[cfg(feature = "desktop")]
+#[cfg(feature = "desktop-profile")]
 pub mod permissions;
 #[cfg(feature = "desktop")]
 mod pixels;

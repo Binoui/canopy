@@ -7,17 +7,21 @@ publish = false
 [workspace]
 
 [features]
-browser = ["dep:anyhow", "dep:async-io", "dep:async-process", "dep:futures-lite", "dep:canopy", "dep:libc", "dep:url"]
+browser = ["dep:anyhow", "dep:async-io", "dep:async-process", "dep:futures-lite", "dep:canopy", "dep:dirs", "dep:libc", "dep:tempfile", "dep:rusqlite", "dep:url", "dep:zbus"]
 
 [dependencies]
 anyhow = { version = "1", optional = true }
 async-io = { version = "2", optional = true }
 async-process = { version = "2", optional = true }
+dirs = { version = "6", optional = true }
+tempfile = { version = "3", optional = true }
 futures-lite = { version = "2", optional = true }
 libc = { version = "0.2", optional = true }
 canopy = { optional = true, path = "../..", default-features = false, features = ["desktop-profile", "sync", "content-blocking"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+zbus = { version = "5", default-features = false, features = ["async-io"], optional = true }
+rusqlite = { version = "0.37", optional = true }
 url = { version = "2", optional = true }
 async-channel = "2"
 gpui = "=0.3.0"

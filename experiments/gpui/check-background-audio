@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" TMPDIR="$RUN"
+mkdir -p "$RUN/bin" "$RUN/audio" "$RUN/files"
+echo "XDG_DOWNLOAD_DIR=\"$RUN/files\"" > "$XDG_CONFIG_HOME/user-dirs.dirs"
+export PATH="$RUN/bin:$PATH" AUDIO_CAPTURE="$RUN/audio"
+export SINK_FAILURE="$RUN/failed-output"
+cat > "$RUN/bin/pacat" <<'PLAYER'
+#!/bin/sh
+if [ -e "$SINK_FAILURE" ]; then
+    echo "$0" >> "$SINK_FAILURE"
+    exit 1
+fi
+exec cat >> "$AUDIO_CAPTURE/$$"
+PLAYER
+chmod +x "$RUN/bin/pacat"
+ln -s pacat "$RUN/bin/pw-cat"
+sound() {
+    python3 - "$AUDIO_CAPTURE" "$1" <<'PYTHON'
+import array, sys, time
+from pathlib import Path
+time.sleep(.45)
+directory = Path(sys.argv[1])
+starts = {f:f.stat().st_size for f in directory.iterdir()}
+time.sleep(.6)
+counts = []
+for f in directory.iterdir():
+    with f.open('rb') as source:
+        source.seek(starts.get(f,0))
+        pcm = array.array('f', source.read())
+        counts.append(sum(abs(v) > .01 for v in pcm))
+print(f'Non-silent samples per player: {counts}')
+assert sum(n > 4800 for n in counts) == int(sys.argv[2])
+if sys.argv[2] == '0':
+    assert not any(counts)
+PYTHON
+}
+open_window "$url/radio"
+expect Radio
+"$V" click 500 300
+expect 'On air'
+sound 1
+"$V" key ctrl+1
+expect 'On air'
+"${gpui[@]}" --data-dir "$profile" "$url/slow"
+for _ in {1..40}; do [[ -f $RUN/port.loading ]] && break; sleep .1; done
+[[ -f $RUN/port.loading ]]
+"$V" key Escape
+expect 'On air'
+"${gpui[@]}" --data-dir "$profile" "$url/file"
+for _ in {1..70}; do [[ -f $RUN/files/report.txt ]] && break; sleep .1; done
+[[ $(cat "$RUN/files/report.txt") == "Canopy download" ]]
+expect 'On air'
+sound 1
+echo 'PASS selecting the player, cancelling a load and downloading an attachment kept the player'
+"${gpui[@]}" --data-dir "$profile" "$url/slow-file"
+for _ in {1..60}; do compgen -G "$RUN/canopy-incoming-*/*" >/dev/null && break; sleep .1; done
+compgen -G "$RUN/canopy-incoming-*/*"
+load "$url/target" Target
+touch "$RUN/port.finish"
+for _ in {1..70}; do [[ -f $RUN/files/live.txt ]] && break; sleep .1; done
+python3 - "$RUN/files/live.txt" <<'PYTHON'
+import sys
+from pathlib import Path
+assert Path(sys.argv[1]).read_bytes() == b"Live " * 16384 + b"download"
+PYTHON
+echo 'PASS download from an audible page finishes after switching trees'
+"$V" shot background window
+sound 1
+"$V" click 992 20
+expect 'On air'
+"$V" click 500 300
+expect Stopped
+sound 0
+echo 'PASS return to the same player without reloading'
+"$V" key ctrl+r
+expect Radio
+"$V" click 500 300
+expect 'On air'
+load "$url/radio?second" Radio
+"$V" click 500 300
+expect 'Second player'
+"$V" key ctrl+2
+expect Target
+sound 2
+"$V" shot two-players window
+mute_first_tree() {
+    xdotool mousemove 100 98 click 3
+    sleep .4
+    "$V" key End
+    "$V" key Up
+    "$V" key Return
+}
+mute_first_tree
+sound 1
+touch "$SINK_FAILURE"
+mute_first_tree
+sound 1
+grep -q 'pw-cat' "$SINK_FAILURE"
+rm "$SINK_FAILURE"
+sleep 2.2
+sound 2
+echo 'PASS one failed output leaves the other playing and recovers'
+"$V" click 992 20
+expect 'Second player'
+"$V" key ctrl+shift+w
+sound 1
+"$V" key ctrl+1
+expect 'On air'
+"$V" key ctrl+shift+w
+expect Target
+sound 0
+echo 'PASS closing a tree stops its background audio'
+load "$url/playlist" Playlist
+"$V" click 500 300
+expect 'First track'
+sound 1
+"$V" key ctrl+1
+expect Target
+touch "$RUN/port.next"
+sleep 2
+sound 0
+sleep 4
+sound 1
+"$V" click 992 20
+expect 'Next track'
+close_window
+echo 'PASS a background playlist resumes after a silent gap'

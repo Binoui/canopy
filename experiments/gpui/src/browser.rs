@@ -1,11 +1,17 @@
 mod address;
+mod audio;
 mod blocking;
+mod capture;
 mod chrome;
 mod column;
+mod downloads;
 mod filter;
 mod logins;
+mod migration;
 mod palette;
 mod replication;
+#[cfg(test)]
+mod test_page;
 mod tree;
 
 use canopy::{
@@ -67,6 +73,7 @@ fn main() -> Result<()> {
             _ => bail!("Unexpected argument {arg}"),
         }
     }
+    let default_profile = profile.is_none();
     let dir = match profile {
         Some(path) => path,
         None => std::env::var_os("XDG_DATA_HOME")
@@ -107,13 +114,25 @@ fn main() -> Result<()> {
     let forest = tree.forest()?;
     let bookmarks = tree.browser.bookmarks()?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut command = Command::new(root.join("cef/helper"));
-    command
-        .current_dir(root)
-        .env("PROBE_DIR", root.join("target/probe"))
-        .env("CANOPY_WEB_DIR", web)
-        .arg("--canopy");
+    let helper = || {
+        let mut command = Command::new(root.join("cef/helper"));
+        command
+            .current_dir(root)
+            .env("PROBE_DIR", root.join("target/probe"))
+            .env("CANOPY_WEB_DIR", &web);
+        command
+    };
+    let migration_notice = if default_profile {
+        migration::run(&dir, helper, replication.logins.as_ref(), store)
+    } else {
+        None
+    };
+    let mut command = helper();
+    command.arg("--canopy");
+    let transfers = downloads::Transfers::attach(&mut command)?;
     let disconnected = filter::attach(&mut command, blocker)?;
+    let audio_errors = audio::attach(&mut command)?;
+    let capture = capture::Capture::attach(&mut command)?;
     let (page, frames) = Page::spawn(command).context("Start the CEF helper")?;
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
@@ -180,6 +199,16 @@ fn main() -> Result<()> {
                             }
                         })
                         .detach();
+                        cx.spawn_in(window, async move |this, cx| {
+                            if let Ok(message) = audio_errors.recv().await {
+                                let _ = this.update_in(cx, |app, _, cx| {
+                                    app.notice(message);
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .detach();
+                        Shell::watch_live_pages(cx);
                         let events = page.events.clone();
                         cx.spawn_in(window, async move |this, cx| {
                             while let Ok(event) = events.recv().await {
@@ -195,13 +224,25 @@ fn main() -> Result<()> {
                                     break;
                                 }
                             }
+                            let _ = this.update(cx, |app, cx| {
+                                app.capture.stop();
+                                app.permissions.shutdown();
+                                app.live_pages.clear();
+                                app.document = None;
+                                cx.notify();
+                            });
                         })
                         .detach();
                         cx.spawn_in(window, async move |this, cx| {
                             while let Ok(frame) = frames.recv().await {
                                 if this
                                     .update_in(cx, |app, win, cx| {
-                                        if let Some(old) = app.frame.replace(frame) {
+                                        let slot = if frame.popup {
+                                            &mut app.popup_frame
+                                        } else {
+                                            &mut app.frame
+                                        };
+                                        if let Some(old) = slot.replace(frame) {
                                             let _ = win.drop_image(old.image);
                                         }
                                         cx.notify();
@@ -228,6 +269,7 @@ fn main() -> Result<()> {
                             theme,
                             blocking,
                             provider,
+                            permissions: chrome::permissions::Permissions::load(&dir),
                             dir,
                             appearance: window.appearance(),
                             replication,
@@ -236,7 +278,9 @@ fn main() -> Result<()> {
                             sync_status: canopy::sync::Status::default(),
                             sync_message: None,
                             tree,
+                            capture,
                             page,
+                            transfers,
                             tabs: chrome::Tab::all(&forest),
                             forest,
                             bookmarks,
@@ -250,7 +294,13 @@ fn main() -> Result<()> {
                             hide_cards: false,
                             mode: Mode::Read,
                             frame: None,
+                            popup_frame: None,
+                            popup: None,
                             requested: (0, 0),
+                            tools: chrome::reading::Tools::default(),
+                            menu: None,
+                            mute: canopy::browser::MutePolicy::default(),
+                            live_pages: Vec::new(),
                             next_request: 0,
                             loading: None,
                             document: None,
@@ -277,6 +327,9 @@ fn main() -> Result<()> {
                         .detach();
                         app.replication.foreground(true);
                         app.rebuild();
+                        if let Some(message) = migration_notice {
+                            app.notice(message);
+                        }
                         if request.urls.is_empty() {
                             app.navigate(Act::Resume, cx);
                         } else if let Err(error) = app.open_urls(&request.urls, cx) {
@@ -368,6 +421,13 @@ struct Failure {
     address: Option<Url>,
 }
 
+struct LivePage {
+    site: Option<canopy::address::WebOrigin>,
+    document: u32,
+    visit: VisitId,
+    playing: bool,
+}
+
 struct Shell {
     focus: FocusHandle,
     dir: PathBuf,
@@ -380,6 +440,7 @@ struct Shell {
     replication: replication::Session,
     logins: logins::LoginsUi,
     login_panel: Option<chrome::passwords::Panel>,
+    permissions: chrome::permissions::Permissions,
     sync_status: canopy::sync::Status,
     sync_message: Option<String>,
     forest: ForestProjection,
@@ -394,9 +455,17 @@ struct Shell {
     tab_scroll: gpui::ScrollHandle,
     page_scroll: gpui::ScrollHandle,
     result_scroll: gpui::ScrollHandle,
+    capture: capture::Capture,
     page: Page,
+    transfers: downloads::Transfers,
     frame: Option<Update>,
+    popup_frame: Option<Update>,
+    popup: Option<chrome::popup::Popup>,
     requested: (u32, u32),
+    tools: chrome::reading::Tools,
+    menu: Option<chrome::menu::Menu>,
+    mute: canopy::browser::MutePolicy,
+    live_pages: Vec<LivePage>,
     next_request: u32,
     loading: Option<Load>,
     document: Option<u32>,
@@ -407,16 +476,27 @@ struct Shell {
 
 impl Shell {
     fn open_urls(&mut self, urls: &[Url], cx: &mut Context<Self>) -> Result<()> {
-        if let Some(&last) = self.tree.browser.add_roots(urls)?.last() {
-            self.refresh()?;
-            match &mut self.mode {
-                Mode::Sync(form) => {
-                    form.update_tab_count(self.forest.tabs().len());
-                    cx.notify();
-                }
-                Mode::Settings(_) | Mode::Vault(_) => cx.notify(),
-                _ => self.navigate(Act::Select(last), cx),
+        let Some((last, background)) = urls.split_last() else {
+            return Ok(());
+        };
+        let defer = matches!(
+            self.mode,
+            Mode::Sync(_) | Mode::Settings(_) | Mode::Vault(_)
+        );
+        self.tree
+            .browser
+            .add_roots(if defer { urls } else { background })?;
+        self.refresh()?;
+        if defer {
+            if let Mode::Sync(form) = &mut self.mode {
+                form.update_tab_count(self.forest.tabs().len());
             }
+            cx.notify();
+        } else {
+            self.navigate(
+                Act::Go(last.clone(), canopy::browser::NavigationTarget::Root),
+                cx,
+            );
         }
         Ok(())
     }
@@ -434,7 +514,7 @@ impl Shell {
     fn rebuild(&mut self) {
         self.column = self
             .active()
-            .map(|t| Column::new(&self.forest, t.id, self.whole))
+            .map(|t| Column::new(&self.forest, t.id, self.whole, &self.tree.audible))
             .unwrap_or_default();
         if let Some(i) = self
             .column
@@ -456,9 +536,87 @@ impl Shell {
         self.refresh_from_store()
     }
 
+    fn watch_live_pages(cx: &mut Context<Self>) {
+        use canopy::budget::{self, Budget, Droppable};
+        let Ok(budget) = Budget::of_machine() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            loop {
+                async_io::Timer::after(std::time::Duration::from_secs(2)).await;
+                let Ok(needed) = this.read_with(cx, |s, _| {
+                    s.live_pages.iter().any(|p| {
+                        !p.playing && Some(p.document) != s.document && !s.in_use(p.document)
+                    })
+                }) else {
+                    return;
+                };
+                if !needed {
+                    continue;
+                }
+                let Ok(used) = cx.background_spawn(async { budget::measure() }).await else {
+                    continue;
+                };
+                if used <= budget.bytes() {
+                    continue;
+                }
+                let _ = this.update(cx, |s, _| {
+                    if s.loading.is_some() {
+                        return;
+                    }
+                    let pages = s
+                        .live_pages
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| Some(p.document) != s.document && !s.in_use(p.document))
+                        .map(|(index, p)| Droppable {
+                            page: p.document,
+                            last_shown: index as u64,
+                            never_seen: false,
+                            audible: p.playing,
+                            standing: s
+                                .forest
+                                .standing(p.visit)
+                                .unwrap_or(canopy::browser::Standing::Archived),
+                        })
+                        .collect::<Vec<_>>();
+                    if let Some(document) = budget::next_to_drop(used, budget, &pages) {
+                        s.end_document(document);
+                        s.page.send(format!("discard {document}"));
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     fn refresh_from_store(&mut self) -> Result<()> {
         let was = self.active().map(|t| t.id);
         self.forest = self.tree.forest()?;
+        self.mute.clear_matching(|visit| {
+            self.forest
+                .tree_of(visit)
+                .and_then(|id| self.forest.tree(id))
+                .is_none_or(|t| !t.place.is_tab())
+        });
+        self.live_pages.retain(
+            |&LivePage {
+                 document, visit, ..
+             }| {
+                let open = self
+                    .forest
+                    .tree_of(visit)
+                    .and_then(|id| self.forest.tree(id))
+                    .is_some_and(|t| t.place.is_tab());
+                if !open {
+                    self.capture.end_document(document);
+                    self.permissions.end_document(document);
+                    self.page.send(format!("discard {document}"));
+                    self.tree.audible.remove(&visit);
+                }
+                open
+            },
+        );
         self.tabs = chrome::Tab::all(&self.forest);
         if self.active().map(|t| t.id) != was {
             self.whole = false;
@@ -508,8 +666,9 @@ impl Shell {
             Landing::Start => {
                 self.cancel();
                 self.reset_logins();
-                self.document = None;
+                self.set_document(None);
                 self.error = None;
+                self.end_reading();
                 self.page.send("blank".into());
                 self.open(Scope::Search(PaletteScope::NewTree), false, cx);
             }
@@ -529,9 +688,11 @@ impl Shell {
     }
 
     fn failure(&mut self, message: String) {
+        self.cancel_permission();
+        self.end_reading();
         self.tree.failed();
         self.reset_logins();
-        self.document = None;
+        self.set_document(None);
         self.error = Some(Failure {
             address: self.loading.take().map(|load| load.url),
             message,
@@ -539,6 +700,7 @@ impl Shell {
     }
 
     fn cancel(&mut self) {
+        self.cancel_permission();
         if self.loading.take().is_some() {
             self.page.send("stop".into());
             self.tree.failed();
@@ -549,11 +711,31 @@ impl Shell {
         self.cancel();
         self.login_panel = None;
         self.mode = Mode::Read;
+        let reload = matches!(act, Act::Reload);
         match self.tree.act(act) {
             Ok(Some(url)) => {
+                self.end_reading();
                 self.reset_logins();
                 self.next_request += 1;
-                self.page.send(format!("load {} {url}", self.next_request));
+                let restore = self.tree.requested_visit();
+                let target = self
+                    .live_pages
+                    .iter()
+                    .find(|player| Some(player.visit) == restore)
+                    .map(|player| player.document);
+                if reload {
+                    self.page.send(format!("load {} {url}", self.next_request));
+                } else {
+                    let keep = self
+                        .document
+                        .filter(|&doc| self.keep_live(doc))
+                        .unwrap_or_default();
+                    self.page.send(format!(
+                        "visit {} {keep} {} {url}",
+                        target.unwrap_or_default(),
+                        self.next_request
+                    ));
+                }
                 self.loading = Some(Load {
                     id: self.next_request,
                     url,
@@ -568,7 +750,46 @@ impl Shell {
 
     fn observe(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         let expected = self.loading.as_ref().map_or(0, |load| load.id);
+        let navigated = matches!(event, Event::Commit { .. } | Event::Location { .. });
         match event {
+            Event::CaptureEnd { id, kind, failed } => {
+                if self.capture.ended(id, kind) && failed {
+                    self.notice(format!(
+                        "Could not read the {}. Check the device and its permissions.",
+                        kind.as_str()
+                    ));
+                }
+                return Ok(());
+            }
+            Event::PlayerClosed { document } | Event::DesktopEnd { document } => {
+                self.end_document(document);
+                self.apply_mute();
+                return Ok(());
+            }
+            Event::Audio { document, playing } => {
+                if let Some(page) = self.live_pages.iter_mut().find(|p| p.document == document) {
+                    page.playing = playing;
+                    self.apply_mute();
+                }
+                return Ok(());
+            }
+            Event::Download { id, name, url } => {
+                self.download_started(id, name, url);
+                return Ok(());
+            }
+            Event::Downloaded { id, complete } => {
+                self.download_finished(id, complete, cx);
+                return Ok(());
+            }
+            // Chromium aborts a navigation before handing an attachment to the download handler.
+            Event::Failed { request, code: -3 } if request == expected && request != 0 => {
+                self.tree.failed();
+                self.loading = None;
+                if self.document.is_none() {
+                    self.open(Scope::Search(PaletteScope::NewTree), false, cx);
+                }
+                return Ok(());
+            }
             Event::Commit {
                 request,
                 document,
@@ -577,9 +798,80 @@ impl Shell {
                 let url = canopy::address::web_url(&url)?;
                 self.tree.commit(request != 0, url)?;
                 self.reset_logins();
-                self.document = Some(document);
+                self.end_reading();
+                self.cancel_permission();
+                self.set_document(Some(document));
+                self.apply_scale(document);
                 self.loading = None;
                 self.error = None;
+            }
+            Event::Desktop {
+                document,
+                origin,
+                id,
+                request,
+            } => {
+                self.desktop_request(document, &origin, id, request, window, cx);
+                return Ok(());
+            }
+            Event::CaptureDevices {
+                document,
+                origin,
+                id,
+            } => {
+                self.capture_devices(document, origin, id, cx);
+                return Ok(());
+            }
+            Event::Permission {
+                id,
+                document,
+                origin,
+                kind,
+                capture,
+            } => {
+                self.request_permission(id, document, &origin, &kind, capture);
+                return Ok(());
+            }
+            Event::PermissionEnd { id, answered } => {
+                self.end_permission(id, answered);
+                return Ok(());
+            }
+            Event::Popup {
+                document,
+                url,
+                width,
+                height,
+            } => {
+                self.popup_changed(document, &url, width, height, window);
+                return Ok(());
+            }
+            Event::Queue { document, url }
+                if self.document == Some(document) && self.loading.is_none() =>
+            {
+                if let Ok(url) = canopy::address::web_url(&url) {
+                    self.tree.queue(url)?;
+                }
+            }
+            Event::Menu {
+                document,
+                x,
+                y,
+                target,
+            } if self.document == Some(document)
+                && self.popup.is_none()
+                && self.loading.is_none()
+                && !self.mode.overlay() =>
+            {
+                self.show_menu(x as f32, y as f32, target);
+                return Ok(());
+            }
+            Event::Matches {
+                document,
+                active,
+                count,
+            } if self.document == Some(document) => {
+                self.found(active, count);
+                return Ok(());
             }
             Event::Fields { .. } | Event::Sent { .. } | Event::Filled { .. } => {
                 self.login_event(event, cx);
@@ -608,15 +900,40 @@ impl Shell {
             Event::Failed { request, code }
                 if request == expected && (request != 0 || self.document.is_some()) =>
             {
-                self.failure(format!(
-                    "Chromium couldn't load this page ({code}). Try another address."
-                ));
+                let message =
+                    format!("Chromium couldn't load this page ({code}). Try another address.");
+                if request != 0 && self.document.is_some_and(|doc| self.keep_live(doc)) {
+                    self.tree.failed();
+                    self.loading = None;
+                    self.notice(message);
+                    return Ok(());
+                }
+                self.failure(message);
                 window.set_window_title("Page unavailable · Canopy");
                 return Ok(());
             }
             _ => return Ok(()),
         }
         self.refresh()?;
+        if navigated {
+            if let Some(doc) = self.document
+                && let Some(visit) = self.forest.current()
+            {
+                let playing = self
+                    .live_pages
+                    .iter()
+                    .position(|p| p.document == doc)
+                    .is_some_and(|index| self.live_pages.remove(index).playing);
+                let site = self.tree.location().and_then(Self::trusted_site);
+                self.live_pages.push(LivePage {
+                    document: doc,
+                    site,
+                    visit,
+                    playing,
+                });
+            }
+            self.apply_mute();
+        }
         if let Some(row) = self.current() {
             window.set_window_title(&format!("{} · Canopy", row.label()));
         }
@@ -733,6 +1050,38 @@ impl Shell {
         if ctrl && !alt && key == "q" {
             return window.remove_window();
         }
+        if self.popup.is_some() {
+            if !alt && self.login_key(key, ctrl, shift, cx) {
+                return;
+            }
+            if ctrl && key == "w" {
+                self.popup_input("close");
+            } else if ctrl && !alt {
+                self.edit_page(key, shift, cx);
+            } else if !ctrl
+                && !alt
+                && let Some(input) = canopy_gpui_probe::key_input(k)
+            {
+                self.popup_input(&input);
+            }
+            return;
+        }
+        if self.menu.is_some() && self.menu_key(key, cx) {
+            return;
+        }
+        if !ctrl && !alt && (key == "menu" || (key == "f10" && shift)) {
+            let page = match self.mode {
+                Mode::Row(id) => Some(id),
+                Mode::Tab(id) => self.forest.tree(id).map(|t| t.last_visit),
+                Mode::Read if self.document.is_some() && self.loading.is_none() => {
+                    return self.show_menu(12., 12., Default::default());
+                }
+                _ => None,
+            };
+            if let Some(id) = page {
+                return self.sidebar_menu(id, gpui::point(px(12.), px(BAR)), cx);
+            }
+        }
         if matches!(self.mode, Mode::Vault(_)) {
             if ctrl && key == "w" {
                 return self.dismiss(cx);
@@ -750,6 +1099,16 @@ impl Shell {
                 return self.dismiss(cx);
             }
             return self.account_key(event, cx);
+        }
+        if matches!(self.mode, Mode::Read) && !ctrl && !alt && self.permission_key(event) {
+            return;
+        }
+        if !self.mode.overlay()
+            && self.document.is_some()
+            && self.loading.is_none()
+            && self.reading_key(event, cx)
+        {
+            return;
         }
         if matches!(self.mode, Mode::Read) && !alt && self.login_key(key, ctrl, shift, cx) {
             return;
@@ -885,6 +1244,13 @@ impl Shell {
             return;
         }
         match (ctrl, alt, key) {
+            (true, false, _)
+                if matches!(self.mode, Mode::Read)
+                    && self.loading.is_none()
+                    && matches!(key, "v" | "a" | "z" | "y") =>
+            {
+                return self.edit_page(key, shift, cx);
+            }
             (true, false, "r") | (_, false, "f5") => return self.navigate(Act::Reload, cx),
             (false, true, "left") => return self.navigate(Act::Back, cx),
             (false, true, "right") => return self.navigate(Act::Forward, cx),
@@ -973,7 +1339,10 @@ impl Render for Shell {
             self.requested = target;
             self.page.send(format!("resize {} {}", target.0, target.1));
         }
-        let frame = self.frame.as_ref();
+        let frame = self
+            .frame
+            .as_ref()
+            .filter(|frame| frame.document == self.document);
         let (fw, fh) = frame.map_or(target, |f| f.size);
         let local = move |p: Point<Pixels>| {
             (
@@ -1001,11 +1370,35 @@ impl Render for Shell {
                     cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                         this.mode = Mode::Read;
                         this.login_panel = None;
+                        this.focus_page();
                         this.pressed = true;
                         this.tree.page_press();
                         let (x, y) = local(event.position);
                         this.page.send(format!("down {x} {y}"));
                         cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        let (x, y) = local(event.position);
+                        if let Some(doc) = this.document {
+                            if event.modifiers.shift {
+                                this.show_menu(x, y, Default::default());
+                            } else {
+                                this.page.send(format!("right {doc} {x:.0} {y:.0}"));
+                            }
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                        let (x, y) = local(event.position);
+                        if let Some(doc) = this.document {
+                            this.page.send(format!("middle {doc} {x:.0} {y:.0}"));
+                        }
                     }),
                 )
                 .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, _| {
@@ -1015,10 +1408,14 @@ impl Render for Shell {
                         this.page.send(format!("move {x} {y}"));
                     }
                 }))
-                .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, _| {
+                .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
                     let (x, y) = local(event.position);
-                    let delta = f32::from(event.delta.pixel_delta(px(40.)).y);
-                    this.page.send(format!("scroll {x} {y} {delta}"));
+                    if event.modifiers.control {
+                        this.zoom_wheel(event.delta, cx);
+                    } else {
+                        let delta = f32::from(event.delta.pixel_delta(px(40.)).y);
+                        this.page.send(format!("scroll {x} {y} {delta}"));
+                    }
                 }));
         } else {
             let (headline, hint) = if let Some(error) = &self.error {
@@ -1090,6 +1487,9 @@ impl Render for Shell {
             })
             .child(self.toolbar(side, cx))
             .child(surface)
-            .children(self.login_popup(cx))
+            .children(self.reading_panel(cx))
+            .children(self.popup_view(size, cx))
+            .children(self.permission_popup(cx).or_else(|| self.login_popup(cx)))
+            .children(self.context_menu(size, cx))
     }
 }

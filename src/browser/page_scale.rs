@@ -27,11 +27,11 @@ impl PageScale {
             .context("Invalid stored page scale.")
     }
 
-    pub(crate) fn larger(self) -> Self {
+    pub fn larger(self) -> Self {
         Self((self.0 + 1).min(STEPS.len() as u8 - 1))
     }
 
-    pub(crate) fn smaller(self) -> Self {
+    pub fn smaller(self) -> Self {
         Self(self.0.saturating_sub(1))
     }
 }

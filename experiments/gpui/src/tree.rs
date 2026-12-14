@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::Instant;
 
@@ -14,6 +15,7 @@ use url::Url;
 
 pub struct Tree {
     pub browser: Browser,
+    pub audible: HashSet<VisitId>,
     undo: Option<Closed>,
     navigation: Navigation,
     press: Option<Instant>,
@@ -67,6 +69,7 @@ impl Tree {
     pub fn open(db: &Path) -> Result<Self> {
         Ok(Self {
             browser: Browser::open(db)?,
+            audible: HashSet::new(),
             undo: None,
             navigation: Navigation::default(),
             press: None,
@@ -90,7 +93,18 @@ impl Tree {
                 check_address(&url)?;
                 browser.navigate(navigation, url, target).map(Some)
             }
-            Act::Back => browser.back(navigation, Sound::Silent),
+            Act::Back => {
+                let left = if navigation
+                    .current
+                    .as_ref()
+                    .is_some_and(|doc| self.audible.contains(&doc.visit))
+                {
+                    Sound::Playing
+                } else {
+                    Sound::Silent
+                };
+                browser.back(navigation, left)
+            }
             Act::Forward => {
                 let forest = browser.forest(ForestScope::Open)?;
                 let Some(current) = forest.current() else {
@@ -152,8 +166,20 @@ impl Tree {
         Forgotten { pending, current }
     }
 
+    pub fn requested_visit(&self) -> Option<VisitId> {
+        self.browser.requested_restore(&self.navigation)
+    }
+
     pub fn location(&self) -> Option<&Url> {
         self.navigation.current.as_ref().map(|doc| &doc.page_url)
+    }
+
+    pub fn queue(&mut self, url: Url) -> Result<()> {
+        if let Some(doc) = self.navigation.current.as_ref() {
+            self.browser
+                .queue_from_document(&self.navigation, doc, url, "")?;
+        }
+        Ok(())
     }
 
     pub fn page_press(&mut self) {
@@ -232,7 +258,7 @@ impl Tree {
                 let Some(here) = forest.current() else {
                     return Ok(landing);
                 };
-                if let Some(head) = forest.closable_branch(&Default::default())
+                if let Some(head) = forest.closable_branch(&self.audible)
                     && let Some(put) = browser.put_away_branches(&[head])?
                 {
                     landing = Waiting::of_at(forest, here)
@@ -300,7 +326,7 @@ mod tests {
             Ok(forest
                 .tabs()
                 .iter()
-                .flat_map(|t| Column::new(&forest, t.id, true).rows)
+                .flat_map(|t| Column::new(&forest, t.id, true, &self.audible).rows)
                 .map(|row| {
                     let v = forest.visit(row.id).unwrap();
                     Row {

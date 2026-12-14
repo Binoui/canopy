@@ -693,6 +693,87 @@ impl Logins {
         Ok(origins)
     }
 
+    /// Re-encrypt visible accounts from another desktop profile as local imports.
+    /// Keep the source read-only and never override a local edit or deletion.
+    #[cfg(feature = "desktop-profile")]
+    pub fn import_desktop_vault(&self, dir: &Path, secrets: &dyn SecretStore) -> Result<usize> {
+        use rusqlite::OpenFlags;
+        let source = Connection::open_with_flags(
+            dir.join("logins.sqlite3"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        let mut query = source.prepare(
+            "SELECT origin, username, sealed, last_used, source FROM items AS i
+             WHERE kind='login' AND gone_ms IS NULL AND
+                (source='canopy' OR NOT EXISTS (
+                    SELECT 1 FROM items AS s WHERE s.kind='login' AND s.source='canopy'
+                    AND s.origin=i.origin AND s.username=i.username))
+             ORDER BY last_used DESC, id",
+        )?;
+        if !query.exists([])? {
+            return Ok(0);
+        }
+        let saved = secrets
+            .load()
+            .map_err(|_| LoginsError::KeyringUnavailable)?
+            .ok_or(LoginsError::KeyLost)?;
+        let old_key: &[u8; 32] = saved
+            .as_slice()
+            .try_into()
+            .map_err(|_| LoginsError::KeyLost)?;
+        let expected: Vec<u8> =
+            source.query_row("SELECT key_id FROM vault WHERE singleton=1", [], |r| {
+                r.get(0)
+            })?;
+        if expected != seal::key_id(old_key) {
+            return Err(LoginsError::KeyLost);
+        }
+        self.commit_write(false, |inner, _| {
+            let existing: HashSet<_> = inner
+                .load_login_rows(None)?
+                .into_iter()
+                .map(|r| (r.origin, r.username))
+                .collect();
+            let mut count = 0;
+            let device = inner.device.to_string();
+            let now = now_ms();
+            let key = inner.vault_key()?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                let origin = parse_origin(&row.get::<_, String>(0)?)?;
+                let username: String = row.get(1)?;
+                if !existing.contains(&(origin.clone(), username.clone())) {
+                    let password =
+                        seal::open_local(old_key, &origin, &username, &row.get::<_, Vec<u8>>(2)?)?;
+                    let sealed = seal::seal_local(&key, &origin, &username, &password)?;
+                    let last_used: i64 = row.get(3)?;
+                    let from: String = row.get(4)?;
+                    let label = if from == SAVED {
+                        "Canopy GTK".to_owned()
+                    } else {
+                        from
+                    };
+                    count += inner.db.execute(
+                        "INSERT INTO items(uid,kind,source,origin,username,sealed,made_ms,gone_ms,
+                            last_used,stamp_ms,stamp_n,stamp_dev)
+                         VALUES(NULL,'login',?1,?2,?3,?4,?5,NULL,?5,?6,0,?7)
+                         ON CONFLICT DO NOTHING",
+                        params![
+                            label,
+                            origin.as_str(),
+                            username,
+                            sealed,
+                            last_used,
+                            now,
+                            device
+                        ],
+                    )?;
+                }
+            }
+            Ok((count, count > 0))
+        })
+    }
+
     /// Imports logins under a local-only external `source` (such as `"chrome:Default"` or `"chrome:Default#<hash>"`).
     /// Tombstoned imported rows stay deleted and are not resurrected by re-import.
     pub fn upsert_imported(&self, source: &str, logins: &[Login]) -> Result<usize> {

@@ -4,11 +4,9 @@ umask 077
 cd "$(dirname "$0")/../.."
 V=$PWD/.agents/skills/verify-canopy/scripts/canopy-verify
 d=$PWD/experiments/gpui
-[[ ! -e .cache/verify/current ]] || { echo "A verification session is active" >&2; exit 1; }
 "$d/run" --browser --help >/dev/null
 gpui=("$d/target/debug/canopy-gpui" --secret-store file)
-"$V" launch --seed empty --size 1360x860
-CANOPY_RUN=$(cat .cache/verify/current)
+CANOPY_RUN=$("$V" launch --private --seed empty --size 1360x860)
 export CANOPY_RUN
 cleanup() {
     if [[ -n ${pid:-} ]]; then
@@ -29,7 +27,10 @@ mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
 profile="$RUN/gpui"; db="$profile/gpui.sqlite3"; mkdir "$profile"
 sql() { sqlite3 -readonly -cmd '.timeout 1500' "$db" "$1"; }
 open_window() {
-    "${gpui[@]}" --data-dir "$profile" "$@" >>"$EVIDENCE/gpui.log" 2>&1 & pid=$!
+    launch_window --data-dir "$profile" "$@"
+}
+launch_window() {
+    "${gpui[@]}" "$@" >>"$EVIDENCE/gpui.log" 2>&1 & pid=$!
     for _ in {1..160}; do
         if id=$(xdotool search --onlyvisible --name 'Canopy' | head -1) && [[ -n $id ]]; then
             xdotool windowmove "$id" 0 0
@@ -44,11 +45,17 @@ open_window() {
     exit 1
 }
 close_window() {
+    local previous
+    previous=$(grep -c '^CEF shutdown complete' "$EVIDENCE/gpui.log" || true)
     "$V" key ctrl+q
     for _ in {1..120}; do
         if ! kill -0 "$pid" 2>/dev/null; then
             wait "$pid"
             unset pid
+            if [[ $(grep -c '^CEF shutdown complete' "$EVIDENCE/gpui.log") -le $previous ]]; then
+                tail -n 5 "$EVIDENCE/gpui.log" >&2
+                exit 1
+            fi
             return
         fi
         sleep .1

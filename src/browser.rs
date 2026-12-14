@@ -9,6 +9,8 @@ mod bookmarks;
 mod history;
 pub(crate) mod ledger;
 mod moves;
+mod mute;
+pub use mute::MutePolicy;
 mod page_scale;
 pub mod policy;
 mod settle;

@@ -70,14 +70,13 @@ impl Budget {
 /// The caller lists hidden seen pages that have committed, and never-seen pages including
 /// unfinished loads. The page on screen and the switch candidate are never in the list.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Droppable {
-    pub page: ViewId,
+pub struct Droppable<Id = ViewId> {
+    pub page: Id,
     /// Last shown on the window clock, or queued on the shared queue clock when never seen.
     /// Higher is more recent; the two clocks are compared only within their own tier.
     pub last_shown: u64,
     pub never_seen: bool,
-    /// WebKit reports the page playing audio. Read from the webview at each decision, never
-    /// cached, so the exemption ends when the sound does. Never-seen pages ignore this flag.
+    /// The engine reports active playback. Never-seen pages ignore this flag.
     pub audible: bool,
     /// Session standing: Archived views drop before Active, and Pinned views drop last.
     pub standing: Standing,
@@ -95,7 +94,7 @@ const fn standing_rank(standing: Standing) -> u8 {
 ///
 /// One page at a time: a dropped page's memory returns only once its web process exits, about a
 /// second later, so the caller measures again before dropping another.
-pub fn next_to_drop(used: u64, budget: Budget, pages: &[Droppable]) -> Option<ViewId> {
+pub fn next_to_drop<Id: Copy>(used: u64, budget: Budget, pages: &[Droppable<Id>]) -> Option<Id> {
     if used <= budget.bytes() {
         return None;
     }
@@ -196,7 +195,7 @@ mod tests {
         let pages = [page(1, false), page(2, false)];
         assert_eq!(next_to_drop(budget.bytes(), budget, &pages), None);
         assert_eq!(next_to_drop(budget.bytes() - 1, budget, &pages), None);
-        assert_eq!(next_to_drop(u64::MAX, budget, &[]), None);
+        assert_eq!(next_to_drop::<ViewId>(u64::MAX, budget, &[]), None);
         let ties = [page(1, false), page(1, false)];
         assert_eq!(next_to_drop(u64::MAX, budget, &ties), Some(ties[0].page));
     }

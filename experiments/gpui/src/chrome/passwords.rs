@@ -35,6 +35,10 @@ impl Shell {
         }
     }
 
+    fn login_document(&self) -> Option<u32> {
+        self.popup.as_ref().map(|p| p.document).or(self.document)
+    }
+
     fn login_page(&self) -> Option<&Url> {
         if !self.provider_enabled() {
             return None;
@@ -43,7 +47,10 @@ impl Shell {
         if self.loading.is_some() || self.error.is_some() {
             return None;
         }
-        let page = self.tree.location()?;
+        let page = match &self.popup {
+            Some(p) => p.url.as_ref()?,
+            None => self.tree.location()?,
+        };
         let local = match page.host()? {
             url::Host::Ipv4(ip) => ip.is_loopback(),
             url::Host::Ipv6(ip) => ip.is_loopback(),
@@ -71,7 +78,7 @@ impl Shell {
         let Some(origin) = WebOrigin::of(page) else {
             return;
         };
-        if Some(doc) != self.document || site != origin.as_str() {
+        if Some(doc) != self.login_document() || site != origin.as_str() {
             return;
         }
         let Some(vault) = self.replication.logins.as_ref() else {
@@ -150,7 +157,7 @@ impl Shell {
     fn fill_login(&mut self, offer: u64, index: usize, cx: &mut Context<Self>) {
         self.login_panel = None;
         if let (Some(document), Some(origin), Some(vault)) = (
-            self.document,
+            self.login_document(),
             self.login_page().and_then(WebOrigin::of),
             self.replication.logins.as_ref(),
         ) {

@@ -2328,3 +2328,41 @@ mod sync_exchange_tests {
             .unwrap());
     }
 }
+
+#[cfg(feature = "desktop-profile")]
+#[test]
+fn desktop_import_reencrypts_without_syncing_or_overwriting() {
+    let old = tempfile::tempdir().unwrap();
+    let new = tempfile::tempdir().unwrap();
+    let keys = || FileSecret::new(old.path(), Purpose::Logins);
+    let source = Logins::open_with(old.path(), Box::new(keys())).unwrap();
+    let dest = Logins::open_with(
+        new.path(),
+        Box::new(FileSecret::new(new.path(), Purpose::Logins)),
+    )
+    .unwrap();
+    let site = "https://local.test";
+    source
+        .upsert_imported(
+            "fixture",
+            &[login(site, "a", "sample"), login(site, "b", "older")],
+        )
+        .unwrap();
+    source.keep(login(site, "c", "saved")).unwrap();
+    dest.keep(login(site, "b", "newer")).unwrap();
+    dest.take_changed();
+    assert!(dest
+        .import_desktop_vault(old.path(), &FailingStore(Arc::default()))
+        .is_err());
+    assert_eq!(dest.entries("").unwrap().len(), 1);
+    assert_eq!(dest.import_desktop_vault(old.path(), &keys()).unwrap(), 2);
+    assert!(!dest.take_changed());
+    let entries = dest.entries("").unwrap();
+    assert_eq!(entries.len(), 3);
+    for (entry, expected) in entries.iter().zip(["sample", "newer", "saved"]) {
+        assert_eq!(dest.secret(entry.id).unwrap().expose(), expected);
+    }
+    dest.delete(entries[0].id).unwrap();
+    assert_eq!(dest.import_desktop_vault(old.path(), &keys()).unwrap(), 0);
+    assert_eq!(source.entries("").unwrap().len(), 3);
+}
