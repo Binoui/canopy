@@ -711,6 +711,11 @@ impl Shell {
         self.cancel();
         self.login_panel = None;
         self.mode = Mode::Read;
+        let direction = match act {
+            Act::Back => Some(-1),
+            Act::Forward => Some(1),
+            _ => None,
+        };
         let reload = matches!(act, Act::Reload);
         match self.tree.act(act) {
             Ok(Some(url)) => {
@@ -742,7 +747,11 @@ impl Shell {
                 });
                 self.error = None;
             }
-            Ok(None) => {}
+            Ok(None) => {
+                if let (Some(document), Some(direction)) = (self.document, direction) {
+                    self.page.send(format!("history {document} {direction}"));
+                }
+            }
             Err(error) => self.failure(error.to_string()),
         }
         cx.notify();

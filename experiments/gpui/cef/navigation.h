@@ -34,6 +34,8 @@ class Navigation {
     std::optional<Request> pending_;
     int document_ = 0;
     int entry_index_ = -1;
+    int first_section_ = -1;
+    int last_section_ = -1;
     std::string document_url_;
 
     static bool web(std::string_view url) {
@@ -100,6 +102,7 @@ class Navigation {
             pending_ && pending_->accepted && (pending_->url == url || pending_->url == original);
         document_url_ = url;
         document_ = next_document();
+        entry_index_ = -1;
         resume(issued ? pending_->id : 0);
         if (issued)
             pending_.reset();
@@ -114,8 +117,22 @@ class Navigation {
         SendEvent(event);
     }
 
+    void section(CefRefPtr<CefBrowser> browser, int direction) const {
+        if (pending_ || entry_index_ < 0)
+            return;
+        if (direction == -1 && entry_index_ > first_section_ && browser->CanGoBack())
+            browser->GoBack();
+        if (direction == 1 && entry_index_ < last_section_ && browser->CanGoForward())
+            browser->GoForward();
+    }
+
     void address(CefRefPtr<CefBrowser> browser, const std::string &url, int index) {
         const bool added = entry_index_ >= 0 && index > entry_index_;
+        const auto resource = [](std::string_view s) { return s.substr(0, s.find('#')); };
+        if (entry_index_ < 0 || index < first_section_ || resource(url) != resource(document_url_))
+            first_section_ = last_section_ = index;
+        else if (index > last_section_)
+            last_section_ = index;
         entry_index_ = index;
         if (document_url_.empty() || !web(url) || url == document_url_)
             return;

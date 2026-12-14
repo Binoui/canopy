@@ -574,6 +574,11 @@ class Page final : public CefClient,
         } else if (mode_ == Mode::Browser && line == "stop") {
             navigation_.stop(browser_);
             logins_->inspect(browser_, navigation_.document());
+        } else if (mode_ == Mode::Browser && action == "history") {
+            int document, direction;
+            if (sscanf(line.c_str(), "history %d %d", &document, &direction) == 2 &&
+                document && document == navigation_.document())
+                navigation_.section(browser_, direction);
         } else if (mode_ == Mode::Sites && line.starts_with("site https://")) {
             browser_->GetMainFrame()->LoadURL(line.substr(5));
         } else if (mode_ == Mode::Sites && line == "back" && browser_->CanGoBack()) {
