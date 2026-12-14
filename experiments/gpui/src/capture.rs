@@ -351,7 +351,7 @@ mod tests {
         capture: Capture,
         url: Url,
         _profile: tempfile::TempDir,
-        _frames: async_channel::Receiver<canopy_gpui_probe::page::Update>,
+        _frames: canopy_gpui_probe::page::Frames,
     }
 
     impl Helper {

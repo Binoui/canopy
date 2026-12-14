@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS=""
+open_window "$url/everyday"
+expect 'Zoom 100'
+"$V" key ctrl+comma
+"$V" key shift+Tab
+"$V" key Return
+sleep .5
+"$V" shot setting window
+[[ $(cat "$profile/experimental-page-windows") == on ]]
+"$V" key Escape
+sleep .5
+origin=$(sql 'select current_id from session')
+"$V" drag 365 115 1260 305
+expect Target
+"$V" shot link window
+[[ $(sql 'select parent_id from visits join session on current_id=id') == "$origin" ]]
+"$V" click 500 450
+sleep .4
+[[ $(sql 'select current_id from session') == "$origin" ]]
+echo 'PASS drag web link to right edge'
+"$V" key ctrl+alt+s
+sleep .5
+"$V" click 365 115 right
+"$V" shot link-menu window
+"$V" key Down
+"$V" key Down
+"$V" key Return
+expect Target
+"$V" key ctrl+alt+Left
+sleep .5
+[[ $(sql 'select current_id from session') == "$origin" ]]
+echo 'PASS Open beside and keyboard focus'
+"$V" key ctrl+comma
+"$V" key shift+Tab
+"$V" key Return
+sleep .4
+[[ $(cat "$profile/experimental-page-windows") == off ]]
+"$V" key Escape
+"$V" shot disabled window
+[[ $(sql 'select current_id from session') == "$origin" ]]
+close_window

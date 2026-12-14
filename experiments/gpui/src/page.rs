@@ -1,8 +1,9 @@
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub struct Page {
@@ -56,7 +57,7 @@ pub enum DesktopRequest {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Deserialize)]
 pub struct EntryId(pub u32);
 
-#[derive(Debug, PartialEq, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub struct HistorySnapshot {
     pub entries: Vec<EntryId>,
     pub index: usize,
@@ -158,6 +159,10 @@ pub enum Event {
         url: String,
         width: u32,
         height: u32,
+    },
+    DragLink {
+        document: u32,
+        url: String,
     },
     Queue {
         document: u32,
@@ -296,15 +301,64 @@ impl Record {
     }
 }
 
+#[derive(Default)]
+struct PendingFrames(VecDeque<Update>);
+
+const PAGE_AND_POPUP_SLOTS: usize = 2 + 1;
+
+impl PendingFrames {
+    fn push(&mut self, frame: Update) -> bool {
+        if let Some(slot) = self
+            .0
+            .iter_mut()
+            .find(|f| f.document == frame.document && f.popup == frame.popup)
+        {
+            *slot = frame;
+            return false;
+        }
+        self.0.push_back(frame);
+        if self.0.len() > PAGE_AND_POPUP_SLOTS {
+            self.0.pop_front();
+            return false;
+        }
+        true
+    }
+}
+
+pub struct Frames {
+    ready: async_channel::Receiver<()>,
+    pending: Arc<Mutex<PendingFrames>>,
+}
+
+impl Frames {
+    fn take(&self) -> Update {
+        self.pending.lock().unwrap().0.pop_front().unwrap()
+    }
+
+    pub async fn recv(&self) -> Result<Update, async_channel::RecvError> {
+        self.ready.recv().await?;
+        Ok(self.take())
+    }
+
+    pub fn try_recv(&self) -> Result<Update, async_channel::TryRecvError> {
+        self.ready.try_recv()?;
+        Ok(self.take())
+    }
+}
+
 impl Page {
-    pub fn spawn(mut command: Command) -> io::Result<(Self, async_channel::Receiver<Update>)> {
+    pub fn spawn(mut command: Command) -> io::Result<(Self, Frames)> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
         let mut output = child.stdout.take().unwrap();
-        // Keep only the most recent complete frame if the window falls behind.
-        let (tx, rx) = async_channel::bounded(1);
+        let (tx, ready) = async_channel::bounded(PAGE_AND_POPUP_SLOTS);
+        let pending = Arc::new(Mutex::new(PendingFrames::default()));
+        let rx = Frames {
+            ready,
+            pending: pending.clone(),
+        };
         let (notices, events) = async_channel::bounded(256);
         std::thread::spawn(move || {
             loop {
@@ -316,7 +370,9 @@ impl Page {
                         }
                     }
                     Ok(Record::Frame(frame)) => {
-                        if tx.force_send(frame).is_err() {
+                        if tx.is_closed()
+                            || (pending.lock().unwrap().push(frame) && tx.try_send(()).is_err())
+                        {
                             // Allow the helper to flush any in-flight frames during shutdown.
                             let _ = io::copy(&mut output, &mut io::sink());
                             break;
@@ -413,6 +469,28 @@ mod tests {
                 matches!(Record::read(&mut frame.as_slice()), Err(e) if e.kind() == io::ErrorKind::InvalidData)
             );
         }
+    }
+
+    #[test]
+    fn busy_page_cannot_displace_its_neighbors_only_paint() {
+        let mut frames = PendingFrames::default();
+        for (doc, stamp) in [(1, 1), (2, 2), (1, 3), (1, 4)] {
+            let bytes = [1u32, 1, 7, doc, stamp, 0, 0]
+                .map(u32::to_le_bytes)
+                .concat();
+            let Record::Frame(frame) = Record::read(&mut bytes.as_slice()).unwrap() else {
+                unreachable!()
+            };
+            frames.push(frame);
+        }
+        assert_eq!(
+            frames
+                .0
+                .iter()
+                .map(|f| (f.document, f.started_us))
+                .collect::<Vec<_>>(),
+            [(Some(1), 4), (Some(2), 2)]
+        );
     }
 
     #[test]

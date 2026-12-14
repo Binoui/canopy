@@ -49,6 +49,7 @@ pub enum PendingTarget {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Visibility {
     Selected,
+    Unfocused,
     Hidden,
 }
 

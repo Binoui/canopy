@@ -41,9 +41,21 @@ Type a known site name such as `reddit` and press **Enter** to open its home pag
 
 In **History**, search by page title or URL, or click the arrow beside a closed tree to see its pages. **Delete page** removes just that visit. **Delete branch** also removes every page opened from it. **Delete tree** removes the entire tree. **Undo** restores the last deletion until you leave History or delete something else. Bookmarks and downloaded files stay in place.
 
-The start page has Continue cards, tree notes, bookmarks and suggestions. Search can open existing saved text offline. **Open source** returns to the original visit. **Esc** dismisses the active screen or stops a pending load. While reading, **Esc** goes to the website. This experiment covers the left sidebar and the start and search screens. The spatial map and split panes are still missing.
+The start page has Continue cards, tree notes, bookmarks and suggestions. Search can open existing saved text offline. **Open source** returns to the original visit. **Esc** dismisses the active screen or stops a pending load. While reading, **Esc** goes to the website.
 
 **Sync** uses the same encrypted account as Android. On a new profile, enter your server URL, email and password. On a copied profile, check the account shown and enter its password. The choice applies to every open tree, including any you opened in GPUI before signing in. Choose to move them here or leave them on the previous device. The original browser stays signed in. It shows transferred trees under Elsewhere after sync. Canopy skips trees that another device has closed or moved. Use **Continue here** on a remote tree to move it individually.
+
+### Arrange two pages
+
+Turn on **Page windows** in **Settings**. This experimental setting starts off and stays on this device.
+
+- Choose **Split** or press **Ctrl+Alt+S**. Select a second page in the same tree or enter its address with **Ctrl+L**. Choose **Single** to keep the focused page in view. Both pages stay in the tree.
+- Right-click a link or another page in the sidebar and choose **Open beside** or **Open in pop-out**. You can also drag a text link to the left or right edge of the page.
+- Click a page to focus it. The shaded half of the two-page button marks the focused side. Click the button to switch sides, or use **Ctrl+Alt+Left** and **Ctrl+Alt+Right**. Scrolling over a page leaves keyboard focus where it was.
+- Press **Ctrl+E** to open the current tree’s map. Drag the background to pan, use the wheel to zoom, or choose **Fit**. Click a card to open it. Drag a card to **Left**, **Right** or **Pop out** to place it. Moving a visible page to the opposite side swaps the pages.
+- Click or drag the six dots beside an address to place that page. **Ctrl+Alt+P** detaches the focused page. Press it again, click **Dock** or close the separate window to bring the page back.
+
+Canopy remembers the arrangement while both pages stay in memory. Restarting clears the arrangement. Both pages can load and follow redirects at the same time, including in a separate window. Switching sides leaves both loads running. Back, Forward and Escape act on the focused page. Only that page can prompt for permissions or sign-in details.
 
 ### Everyday browsing
 
@@ -104,7 +116,7 @@ Canopy lists executable `canopy-login-NAME` helpers next to the browser or on `P
 
 ### Profile
 
-Page titles, full URLs, search terms, notes and bookmarks persist in `$XDG_DATA_HOME/canopy-gpui/gpui.sqlite3` (normally `~/.local/share/canopy-gpui/gpui.sqlite3`). Choose another directory with `--data-dir DIR`. Only one window can use a profile at a time. Chromium keeps its data in a private `web` directory under the same profile. The helper can reach the host network. It has no mount for Canopy’s login vault or tree database. The separate comparison modes still use disposable profiles.
+Page titles, full URLs, search terms, notes and bookmarks persist in `$XDG_DATA_HOME/canopy-gpui/gpui.sqlite3` (normally `~/.local/share/canopy-gpui/gpui.sqlite3`). Choose another directory with `--data-dir DIR`. Only one browser process can use a profile at a time. A detached page shares that process and profile. Chromium keeps its data in a private `web` directory under the same profile. The helper can reach the host network. It has no mount for Canopy’s login vault or tree database. The separate comparison modes still use disposable profiles.
 
 Treat the contents of `web` as sensitive. The Chromium sandbox has no access to the system keyring. Anyone who can read the profile may be able to reuse its cookies. To clear all local website sessions and site storage, quit Canopy fully and move `web` outside the profile. Keep the moved directory private. Canopy will create an empty one next time.
 
@@ -119,6 +131,8 @@ A click that adds a new address through JavaScript can create a child visit. Sec
 Canopy asks before returning to a live form result. **Escape** cancels. If the result has left the cache, Canopy opens the saved address by GET. The website may show a different page.
 
 Run `experiments/gpui/check-native-history` to check link navigation, JavaScript history, drafts, visit IDs, redirects, form returns, cancellation and reload in a private window.
+
+Run `experiments/gpui/check-panes` for two live drafts, map placement, docking and tree switching. Run `experiments/gpui/check-independent-panes` for concurrent redirects, cancellation, history and automatic navigation. Run `experiments/gpui/check-pane-links` for Settings and link placement.
 
 Run `experiments/gpui/check-retention` to check drafts, scripts, scroll position, and request counts across switches, cancellation, reload, restart, and memory pressure.
 

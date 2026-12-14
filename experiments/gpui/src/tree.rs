@@ -19,7 +19,14 @@ pub struct Tree {
     pub browser: Browser,
     pub audible: HashSet<VisitId>,
     undo: Option<Closed>,
+    pub view: View,
+}
+
+#[derive(Default)]
+pub struct View {
     navigation: Navigation,
+    forward: std::collections::HashMap<VisitId, VisitId>,
+    step: Option<Step>,
     pending_scroll: Option<(Document, i64)>,
     press: Option<Instant>,
 }
@@ -143,15 +150,343 @@ impl Drop for Tree {
     }
 }
 
+pub struct Arrival<'a> {
+    pub owner: Option<&'a LivePage>,
+    pub document: u32,
+    pub target: Option<Target>,
+    pub url: Url,
+    pub snapshot: &'a HistorySnapshot,
+}
+
+impl View {
+    pub fn arrive(
+        &mut self,
+        browser: &mut Browser,
+        visibility: Visibility,
+        arrival: Arrival<'_>,
+    ) -> Result<()> {
+        let Arrival {
+            owner,
+            document,
+            target,
+            url,
+            snapshot,
+        } = arrival;
+        check_address(&url)?;
+        if let Some(page) = owner {
+            let history = &page.history;
+            let current = snapshot.current();
+            let moved = current != history.current();
+            let known = current.and_then(|id| history.entry(id));
+            if let Some(Target::Traverse {
+                document,
+                entry,
+                step,
+                post,
+            }) = target
+            {
+                ensure!(
+                    page.document == document && current == Some(entry) && moved,
+                    "History changed before the page opened."
+                );
+                let bound = known.context("History entry expired.")?;
+                ensure!(
+                    browser.requested_restore(&self.navigation) == Some(bound.visit)
+                        && bound.post == post,
+                    "The requested visit changed."
+                );
+                return self.restore_entry(browser, visibility, page, bound.visit, step, url);
+            }
+            if target.is_none() {
+                if moved && let (Some(id), Some(bound)) = (current, known) {
+                    ensure!(
+                        !bound.post,
+                        "Use Back or Forward to return to a form result."
+                    );
+                    return self.restore_entry(
+                        browser,
+                        visibility,
+                        page,
+                        bound.visit,
+                        history.step(
+                            id,
+                            Step::Back {
+                                left: if page.playing {
+                                    Sound::Playing
+                                } else {
+                                    Sound::Silent
+                                },
+                            },
+                        ),
+                        url,
+                    );
+                }
+                ensure!(
+                    !snapshot.traversal || known.is_some(),
+                    "This history entry is no longer available."
+                );
+                if page.document == document {
+                    self.same_document(
+                        browser,
+                        url,
+                        moved && current.is_some() && known.is_none(),
+                        visibility,
+                    )?;
+                    return Ok(());
+                }
+            }
+        }
+        self.commit_load(
+            browser,
+            target.is_some(),
+            url,
+            snapshot.submission,
+            visibility,
+        )
+    }
+
+    fn restore_entry(
+        &mut self,
+        browser: &mut Browser,
+        visibility: Visibility,
+        owner: &LivePage,
+        visit: VisitId,
+        step: Step,
+        url: Url,
+    ) -> Result<()> {
+        let forest = browser.forest(ForestScope::Open)?;
+        ensure!(
+            same_open_tree(&forest, owner.committed.visit, visit) && !forest.is_settled(visit),
+            "This visit is no longer open."
+        );
+        let stored = forest.visit(visit).context("Visit removed.")?.url.clone();
+        self.flush_scroll(browser);
+        self.failed();
+        let previous = self.navigation.current.take();
+        self.navigation.publish_history(visit, stored, url);
+        let document = self
+            .navigation
+            .current
+            .as_ref()
+            .context("Missing restored document.")?;
+        if visibility == Visibility::Selected
+            && let Err(error) = browser.select_document(&self.navigation, document, step)
+        {
+            self.navigation.current = previous;
+            return Err(error);
+        }
+        self.record_step(previous.map(|d| d.visit), Some(step));
+        Ok(())
+    }
+}
+
+impl View {
+    pub fn from_document(doc: Document) -> Self {
+        let mut view = Self::default();
+        view.navigation.current = Some(doc);
+        view
+    }
+
+    fn record_step(&mut self, old: Option<VisitId>, step: Option<Step>) {
+        if let (Some(old), Some(page)) = (old, self.current().map(|p| p.visit)) {
+            if matches!(step, Some(Step::Back { .. })) {
+                self.forward.insert(page, old);
+            } else if old != page {
+                self.forward.remove(&old);
+            }
+        }
+    }
+
+    pub fn focus(&self, browser: &mut Browser) -> Result<()> {
+        let doc = self.current().context("Page has closed")?;
+        browser.select_document(&self.navigation, doc, Step::Switch)
+    }
+    fn commit_load(
+        &mut self,
+        browser: &mut Browser,
+        issued: bool,
+        url: Url,
+        submission: bool,
+        visibility: Visibility,
+    ) -> Result<()> {
+        self.flush_scroll(browser);
+        self.press = None;
+        check_address(&url)?;
+        let stored = browser
+            .requested_restore(&self.navigation)
+            .map(|visit| browser.visit(visit))
+            .transpose()?
+            .filter(|visit| visit.opened_at.is_some())
+            .map(|visit| visit.url);
+        let ticket = if issued {
+            self.navigation
+                .pending_ticket()
+                .context("No pending navigation to commit.")?
+        } else {
+            self.navigation.native_request(url.clone())
+        };
+        let old = self.current().map(|d| d.visit);
+        self.navigation.started(ticket);
+        if submission {
+            self.navigation.mark_form_post(ticket);
+        }
+        ensure!(
+            browser.commit_load(
+                &mut self.navigation,
+                ticket,
+                stored.unwrap_or_else(|| url.clone()),
+                visibility
+            )?,
+            "The navigation ticket expired before commit."
+        );
+        if let Some(document) = &mut self.navigation.current {
+            document.page_url = url;
+        }
+        let step = self.step.take().filter(|_| issued);
+        self.record_step(old, step);
+        Ok(())
+    }
+
+    pub fn failed(&mut self) {
+        self.step = None;
+        self.press = None;
+        if let Some(ticket) = self.navigation.pending_ticket() {
+            self.navigation.failed(ticket);
+        }
+    }
+
+    pub fn pending(&self) -> bool {
+        self.navigation.pending_ticket().is_some()
+    }
+
+    pub fn current(&self) -> Option<&Document> {
+        self.navigation.current.as_ref()
+    }
+
+    pub fn select(
+        &mut self,
+        browser: &mut Browser,
+        page: &Document,
+        step: Step,
+        url: Url,
+        visibility: Visibility,
+    ) -> Result<()> {
+        ensure!(
+            browser.requested_restore(&self.navigation) == Some(page.visit),
+            "The live page no longer matches the requested visit."
+        );
+        check_address(&url)?;
+        self.failed();
+        let previous = self.navigation.current.replace(page.clone());
+        if visibility == Visibility::Selected
+            && let Err(error) = browser.select_document(&self.navigation, page, step)
+        {
+            self.navigation.current = previous;
+            return Err(error);
+        }
+        self.record_step(previous.map(|d| d.visit), Some(step));
+        self.navigation.same_document(url);
+        Ok(())
+    }
+
+    pub fn record_scroll(&mut self, y: i64) -> bool {
+        if let Some((_, latest)) = &mut self.pending_scroll {
+            *latest = y;
+            return false;
+        }
+        self.pending_scroll = self.navigation.current.clone().map(|doc| (doc, y));
+        self.pending_scroll.is_some()
+    }
+
+    pub fn flush_scroll(&mut self, browser: &mut Browser) {
+        if let Some((doc, y)) = self.pending_scroll.take() {
+            let _ = browser.scroll_for_document(&self.navigation, &doc, y);
+        }
+    }
+
+    pub fn location(&self) -> Option<&Url> {
+        self.navigation.current.as_ref().map(|doc| &doc.page_url)
+    }
+
+    pub fn page_press(&mut self) {
+        self.press = Some(Instant::now());
+    }
+
+    pub fn same_document(
+        &mut self,
+        browser: &mut Browser,
+        url: Url,
+        added: bool,
+        visibility: Visibility,
+    ) -> Result<bool> {
+        self.flush_scroll(browser);
+        check_address(&url)?;
+        if added
+            && let Some(press) = self.press.take()
+            && let Some(page) = self.location()
+            && let Some(route) = clicked_route(press.elapsed(), false, page, url.as_str())
+        {
+            self.commit_load(browser, false, route, false, visibility)?;
+            return Ok(true);
+        }
+        self.navigation.same_document(url);
+        Ok(false)
+    }
+
+    pub fn title(&mut self, browser: &mut Browser, title: &str) -> Result<()> {
+        if let Some(doc) = &self.navigation.current {
+            browser.title_for_document(&self.navigation, doc, title)?;
+        }
+        Ok(())
+    }
+}
+
 impl Tree {
+    pub fn current(&self) -> Option<&Document> {
+        self.view.current()
+    }
+    pub fn location(&self) -> Option<&Url> {
+        self.view.location()
+    }
+    pub fn page_press(&mut self) {
+        self.view.page_press()
+    }
+    pub fn pending(&self) -> bool {
+        self.view.pending()
+    }
+    pub fn failed(&mut self) {
+        self.view.failed()
+    }
+    pub fn flush_scroll(&mut self) {
+        self.view.flush_scroll(&mut self.browser)
+    }
+    pub fn record_scroll(&mut self, y: i64) -> bool {
+        self.view.record_scroll(y)
+    }
+    #[cfg(test)]
+    pub fn commit(&mut self, issued: bool, url: Url) -> Result<()> {
+        self.view
+            .commit_load(&mut self.browser, issued, url, false, Visibility::Selected)
+    }
+    pub fn select(&mut self, page: &Document, step: Step, url: Url) -> Result<()> {
+        self.view
+            .select(&mut self.browser, page, step, url, Visibility::Selected)
+    }
+    pub fn title(&mut self, title: &str) -> Result<()> {
+        self.view.title(&mut self.browser, title)
+    }
+    #[cfg(test)]
+    pub fn same_document(&mut self, url: Url, added: bool) -> Result<bool> {
+        self.view
+            .same_document(&mut self.browser, url, added, Visibility::Selected)
+    }
+
     pub fn open(db: &Path) -> Result<Self> {
         Ok(Self {
             browser: Browser::open(db)?,
             audible: HashSet::new(),
             undo: None,
-            navigation: Navigation::default(),
-            pending_scroll: None,
-            press: None,
+            view: View::default(),
         })
     }
 
@@ -164,17 +499,14 @@ impl Tree {
             }
             _ => false,
         };
-        self.press = None;
+        self.view.press = None;
         let current = self
             .current()
             .and_then(|doc| live.iter().find(|p| p.committed.visit == doc.visit));
         let back = self.back_step();
         let mut wanted = None;
-        let Self {
-            browser,
-            navigation,
-            ..
-        } = self;
+        let browser = &mut self.browser;
+        let navigation = &mut self.view.navigation;
         let mut step = Step::Switch;
         let url = match act {
             Act::Resume => match startup_choice(browser)?.page {
@@ -203,10 +535,21 @@ impl Tree {
             Act::Forward => {
                 step = Step::Advance;
                 let forest = browser.forest(ForestScope::Open)?;
-                let Some(shown) = forest.current() else {
+                let Some(shown) = navigation
+                    .current
+                    .as_ref()
+                    .map(|d| d.visit)
+                    .or(forest.current())
+                else {
                     return Ok(None);
                 };
-                let child = browser.forward(&forest, shown)?;
+                let local = self.view.forward.get(&shown).copied().filter(|id| {
+                    forest
+                        .visit(*id)
+                        .is_some_and(|v| v.navigation_parent() == Some(shown))
+                        && !forest.is_settled(*id)
+                });
+                let child = local.or(browser.forward(&forest, shown)?);
                 let native = current.and_then(|page| page.history.forward(&forest, shown));
                 let next = child.or_else(|| native.map(|(visit, _)| visit));
                 if let Some((visit, entry)) = native
@@ -280,6 +623,7 @@ impl Tree {
             None if fragment => Target::Fragment,
             None => Target::Load { scroll: 0 },
         };
+        self.view.step = Some(step);
         Ok(Some((url, target)))
     }
 
@@ -300,7 +644,7 @@ impl Tree {
     pub fn missing_document(&self) -> Result<Target> {
         let visit = self
             .browser
-            .requested_restore(&self.navigation)
+            .requested_restore(&self.view.navigation)
             .context("No visit to reopen.")?;
         self.cold_restore(visit)
     }
@@ -331,145 +675,26 @@ impl Tree {
         url: Url,
         snapshot: &HistorySnapshot,
     ) -> Result<()> {
-        check_address(&url)?;
-        if let Some(page) = owner {
-            let history = &page.history;
-            let current = snapshot.current();
-            let moved = current != history.current();
-            let known = current.and_then(|id| history.entry(id));
-            if let Some(Target::Traverse {
+        self.view.arrive(
+            &mut self.browser,
+            Visibility::Selected,
+            Arrival {
+                owner,
                 document,
-                entry,
-                step,
-                post,
-            }) = target
-            {
-                ensure!(
-                    page.document == document && current == Some(entry) && moved,
-                    "History changed before the page opened."
-                );
-                let bound = known.context("History entry expired.")?;
-                ensure!(
-                    self.browser.requested_restore(&self.navigation) == Some(bound.visit)
-                        && bound.post == post,
-                    "The requested visit changed."
-                );
-                return self.restore_entry(page, bound.visit, step, url);
-            }
-            if target.is_none() {
-                if moved && let (Some(id), Some(bound)) = (current, known) {
-                    ensure!(
-                        !bound.post,
-                        "Use Back or Forward to return to a form result."
-                    );
-                    return self.restore_entry(
-                        page,
-                        bound.visit,
-                        history.step(id, self.back_step()),
-                        url,
-                    );
-                }
-                ensure!(
-                    !snapshot.traversal || known.is_some(),
-                    "This history entry is no longer available."
-                );
-                if page.document == document {
-                    self.same_document(url, moved && current.is_some() && known.is_none())?;
-                    return Ok(());
-                }
-            }
-        }
-        self.commit_load(target.is_some(), url, snapshot.submission)
+                target,
+                url,
+                snapshot,
+            },
+        )
     }
-
-    fn restore_entry(
-        &mut self,
-        owner: &LivePage,
-        visit: VisitId,
-        step: Step,
-        url: Url,
-    ) -> Result<()> {
-        let forest = self.forest()?;
-        ensure!(
-            same_open_tree(&forest, owner.committed.visit, visit) && !forest.is_settled(visit),
-            "This visit is no longer open."
-        );
-        let stored = forest.visit(visit).context("Visit removed.")?.url.clone();
-        self.flush_scroll();
-        self.failed();
-        let previous = self.navigation.current.take();
-        self.navigation.publish_history(visit, stored, url);
-        let document = self
-            .navigation
-            .current
-            .as_ref()
-            .context("Missing restored document.")?;
-        if let Err(error) = self
-            .browser
-            .select_document(&self.navigation, document, step)
-        {
-            self.navigation.current = previous;
-            return Err(error);
-        }
-        Ok(())
-    }
-
-    #[cfg(test)]
-    pub fn commit(&mut self, issued: bool, url: Url) -> Result<()> {
-        self.commit_load(issued, url, false)
-    }
-
-    fn commit_load(&mut self, issued: bool, url: Url, submission: bool) -> Result<()> {
-        self.flush_scroll();
-        self.press = None;
-        check_address(&url)?;
-        let stored = self
-            .browser
-            .requested_restore(&self.navigation)
-            .map(|visit| self.browser.visit(visit))
-            .transpose()?
-            .filter(|visit| visit.opened_at.is_some())
-            .map(|visit| visit.url);
-        let ticket = if issued {
-            self.navigation
-                .pending_ticket()
-                .context("No pending navigation to commit.")?
-        } else {
-            self.navigation.native_request(url.clone())
-        };
-        self.navigation.started(ticket);
-        if submission {
-            self.navigation.mark_form_post(ticket);
-        }
-        ensure!(
-            self.browser.commit_load(
-                &mut self.navigation,
-                ticket,
-                stored.unwrap_or_else(|| url.clone()),
-                Visibility::Selected
-            )?,
-            "The navigation ticket expired before commit."
-        );
-        if let Some(document) = &mut self.navigation.current {
-            document.page_url = url;
-        }
-        Ok(())
-    }
-
-    pub fn failed(&mut self) {
-        self.press = None;
-        if let Some(ticket) = self.navigation.pending_ticket() {
-            self.navigation.failed(ticket);
-        }
-    }
-
     pub fn forget(&mut self, removed: &HashSet<VisitId>) -> Forgotten {
         self.forget_if(|id| removed.contains(&id))
     }
 
     fn forget_if(&mut self, removed: impl Fn(VisitId) -> bool) -> Forgotten {
-        let pending = self.navigation.pending_anchor().is_some_and(&removed);
+        let pending = self.view.navigation.pending_anchor().is_some_and(&removed);
         let current = self
+            .view
             .navigation
             .current
             .as_ref()
@@ -478,8 +703,8 @@ impl Tree {
             self.failed();
         }
         if current {
-            self.press = None;
-            self.navigation.current = None;
+            self.view.press = None;
+            self.view.navigation.current = None;
         }
         Forgotten { pending, current }
     }
@@ -508,80 +733,10 @@ impl Tree {
         Ok(Some((deleted, landing)))
     }
 
-    pub fn pending(&self) -> bool {
-        self.navigation.pending_ticket().is_some()
-    }
-
-    pub fn current(&self) -> Option<&Document> {
-        self.navigation.current.as_ref()
-    }
-
-    pub fn select(&mut self, page: &Document, step: Step, url: Url) -> Result<()> {
-        ensure!(
-            self.browser.requested_restore(&self.navigation) == Some(page.visit),
-            "The live page no longer matches the requested visit."
-        );
-        check_address(&url)?;
-        self.failed();
-        let previous = self.navigation.current.replace(page.clone());
-        if let Err(error) = self.browser.select_document(&self.navigation, page, step) {
-            self.navigation.current = previous;
-            return Err(error);
-        }
-        self.navigation.same_document(url);
-        Ok(())
-    }
-
-    pub fn record_scroll(&mut self, y: i64) -> bool {
-        if let Some((_, latest)) = &mut self.pending_scroll {
-            *latest = y;
-            return false;
-        }
-        self.pending_scroll = self.navigation.current.clone().map(|doc| (doc, y));
-        self.pending_scroll.is_some()
-    }
-
-    pub fn flush_scroll(&mut self) {
-        if let Some((doc, y)) = self.pending_scroll.take() {
-            let _ = self.browser.scroll_for_document(&self.navigation, &doc, y);
-        }
-    }
-
-    pub fn location(&self) -> Option<&Url> {
-        self.navigation.current.as_ref().map(|doc| &doc.page_url)
-    }
-
     pub fn queue(&mut self, url: Url) -> Result<()> {
-        if let Some(doc) = self.navigation.current.as_ref() {
+        if let Some(doc) = self.view.navigation.current.as_ref() {
             self.browser
-                .queue_from_document(&self.navigation, doc, url, "")?;
-        }
-        Ok(())
-    }
-
-    pub fn page_press(&mut self) {
-        self.press = Some(Instant::now());
-    }
-
-    pub fn same_document(&mut self, url: Url, added: bool) -> Result<bool> {
-        self.flush_scroll();
-        check_address(&url)?;
-        if added
-            && let Some(press) = self.press.take()
-            && let Some(page) = self.location()
-            && let Some(route) = clicked_route(press.elapsed(), false, page, url.as_str())
-        {
-            self.commit_load(false, route, false)?;
-            return Ok(true);
-        }
-        self.navigation.same_document(url);
-        Ok(false)
-    }
-
-    pub fn title(&mut self, title: &str) -> Result<()> {
-        if let Some(doc) = &self.navigation.current {
-            self.browser
-                .title_for_document(&self.navigation, doc, title)?;
+                .queue_from_document(&self.view.navigation, doc, url, "")?;
         }
         Ok(())
     }
@@ -632,9 +787,10 @@ impl Tree {
                 let here = forest.current().filter(|&v| forest.tree_of(v) == Some(id));
                 landing = browser.place_tree(id, Move::History)?;
                 if here.is_some() {
-                    self.navigation.current = None;
+                    self.view.navigation.current = None;
                 }
                 if self
+                    .view
                     .navigation
                     .pending_anchor()
                     .is_some_and(|visit| forest.tree_of(visit) == Some(id))
@@ -684,8 +840,8 @@ impl Tree {
             }
         }
         if landing == Landing::Start {
-            self.press = None;
-            self.navigation = Navigation::default();
+            self.view.press = None;
+            self.view.navigation = Navigation::default();
         }
         Ok(landing)
     }
@@ -759,6 +915,51 @@ mod tests {
             playing: false,
             site: None,
         }
+    }
+
+    #[test]
+    fn unfocused_redirect_preserves_both_history_and_selection() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        load(&mut tree, go(A), A)?;
+        let root = tree.current().unwrap().visit;
+        let mut other = View::from_document(tree.current().unwrap().clone());
+        load(
+            &mut tree,
+            Act::Go(B.parse()?, NavigationTarget::ChildOf(root)),
+            B,
+        )?;
+        let right = tree.current().unwrap().visit;
+        tree.act(Act::Go(C.parse()?, NavigationTarget::ChildOf(right)))?;
+        other.focus(&mut tree.browser)?;
+        std::mem::swap(&mut other, &mut tree.view);
+        tree.act(Act::Go(C.parse()?, NavigationTarget::ChildOf(root)))?;
+        other.commit_load(
+            &mut tree.browser,
+            true,
+            C.parse()?,
+            false,
+            Visibility::Unfocused,
+        )?;
+        let child = other.current().unwrap().visit;
+        assert_eq!(tree.forest()?.current(), Some(root));
+        assert_eq!(
+            tree.forest()?.visit(child).unwrap().navigation_parent(),
+            Some(right)
+        );
+        assert!(tree.pending());
+        tree.commit(true, C.parse()?)?;
+        let sibling = tree.current().unwrap().visit;
+        assert_ne!(sibling, child);
+        assert_eq!(
+            tree.forest()?.visit(sibling).unwrap().navigation_parent(),
+            Some(root)
+        );
+        load(&mut tree, Act::Back, A)?;
+        other.focus(&mut tree.browser)?;
+        tree.view.focus(&mut tree.browser)?;
+        load(&mut tree, Act::Forward, C)?;
+        assert_eq!(tree.current().unwrap().visit, sibling);
+        Ok(())
     }
 
     #[test]

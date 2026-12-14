@@ -8,8 +8,10 @@ mod downloads;
 mod filter;
 mod history;
 mod logins;
+mod map;
 mod migration;
 mod palette;
+mod panes;
 mod replication;
 #[cfg(test)]
 mod test_page;
@@ -180,8 +182,8 @@ fn main() -> Result<()> {
                             }
                         })
                         .detach();
-                        cx.observe_window_activation(window, |app, window, _| {
-                            app.replication.foreground(window.is_window_active());
+                        cx.observe_window_activation(window, |app, window, cx| {
+                            app.window_activated(window, cx);
                         })
                         .detach();
                         cx.spawn_in(window, async move |this, cx| {
@@ -240,11 +242,17 @@ fn main() -> Result<()> {
                                     .update_in(cx, |app, win, cx| {
                                         let slot = if frame.popup {
                                             &mut app.popup_frame
-                                        } else {
+                                        } else if frame.document == app.document {
                                             &mut app.frame
+                                        } else if frame.document == app.panes.peer
+                                            && frame.document.is_some()
+                                        {
+                                            &mut app.panes.frame
+                                        } else {
+                                            return;
                                         };
                                         if let Some(old) = slot.replace(frame) {
-                                            let _ = win.drop_image(old.image);
+                                            cx.drop_image(old.image, Some(win));
                                         }
                                         cx.notify();
                                     })
@@ -262,6 +270,12 @@ fn main() -> Result<()> {
                             });
                         })
                         .detach();
+                        let main_id = window.window_handle().window_id();
+                        let shell = cx.weak_entity();
+                        cx.on_window_closed(move |cx, id| {
+                            let _ = shell.update(cx, |s, cx| s.closed_window(main_id, id, cx));
+                        })
+                        .detach();
                         let focus = cx.focus_handle();
                         focus.focus(window, cx);
                         let mut app = Shell {
@@ -271,6 +285,7 @@ fn main() -> Result<()> {
                             blocking,
                             provider,
                             permissions: chrome::permissions::Permissions::load(&dir),
+                            panes: panes::Panes::load(&dir),
                             dir,
                             appearance: window.appearance(),
                             replication,
@@ -308,7 +323,8 @@ fn main() -> Result<()> {
                             error: None,
                             history_delete_held: false,
                             pointer: None,
-                            pressed: false,
+                            pressed: None,
+                            map: None,
                         };
                         app.apply_theme(cx);
                         let ui = match &app.provider {
@@ -425,6 +441,7 @@ struct Load {
     target: Target,
     url: Url,
     notification: Option<u32>,
+    placement: Option<panes::Placement>,
     then_form: Option<EntryId>,
 }
 
@@ -442,6 +459,7 @@ impl Load {
             target,
             notification: None,
             then_form: None,
+            placement: None,
         }
     }
 
@@ -526,7 +544,9 @@ struct Shell {
     error: Option<Failure>,
     history_delete_held: bool,
     pointer: Option<Point<Pixels>>,
-    pressed: bool,
+    pressed: Option<u32>,
+    panes: panes::Panes,
+    map: Option<map::Map>,
 }
 
 impl Shell {
@@ -601,7 +621,10 @@ impl Shell {
                 async_io::Timer::after(std::time::Duration::from_secs(2)).await;
                 let Ok(needed) = this.read_with(cx, |s, _| {
                     s.live_pages.iter().any(|p| {
-                        !p.playing && Some(p.document) != s.document && !s.in_use(p.document)
+                        !p.playing
+                            && Some(p.document) != s.document
+                            && Some(p.document) != s.panes.peer
+                            && !s.in_use(p.document)
                     })
                 }) else {
                     return;
@@ -623,7 +646,11 @@ impl Shell {
                         .live_pages
                         .iter()
                         .enumerate()
-                        .filter(|(_, p)| Some(p.document) != s.document && !s.in_use(p.document))
+                        .filter(|(_, p)| {
+                            Some(p.document) != s.document
+                                && Some(p.document) != s.panes.peer
+                                && !s.in_use(p.document)
+                        })
                         .map(|(index, p)| Droppable {
                             page: p.document,
                             last_shown: index as u64,
@@ -806,8 +833,8 @@ impl Shell {
         self.end_reading();
         self.tree.failed();
         self.reset_logins();
-        if self.loading.is_some() {
-            self.page.send("stop".into());
+        if let Some(load) = &self.loading {
+            self.page.send(format!("stop {}", load.id));
             self.document = None;
         } else {
             self.set_document(None);
@@ -822,13 +849,22 @@ impl Shell {
         self.cancel_permission();
         if let Some(load) = self.loading.take() {
             if load.attempt == Attempt::Issued {
-                self.page.send("stop".into());
+                self.page.send(format!("stop {}", load.id));
             }
             self.tree.failed();
         }
     }
 
     fn navigate(&mut self, act: Act, cx: &mut Context<Self>) {
+        self.map = None;
+        self.panes.menu = None;
+        self.panes.link = None;
+        if let Act::Select(visit) = &act
+            && self.panes.peer.is_some()
+            && self.doc_for(*visit) == self.panes.peer
+        {
+            return self.focus_peer(cx);
+        }
         self.cancel();
         self.login_panel = None;
         self.mode = Mode::Read;
@@ -865,6 +901,12 @@ impl Shell {
                     }
                     other => other,
                 };
+                if let Target::Select { document, .. } = target
+                    && Some(document) == self.panes.peer
+                {
+                    self.tree.failed();
+                    return self.focus_peer(cx);
+                }
                 self.issue(url, target);
                 self.error = None;
             }
@@ -913,16 +955,28 @@ impl Shell {
     fn retry(&mut self, target: Target) -> Result<()> {
         let load = self.loading.take().context("No pending page to reopen.")?;
         self.issue(load.url, target);
+        if let Some(retry) = &mut self.loading {
+            retry.placement = load.placement;
+        }
         Ok(())
     }
 
-    fn show(&mut self, document: u32) {
+    fn show(&mut self, document: u32, previous: Option<VisitId>) {
         self.reset_logins();
         self.end_reading();
         self.cancel_permission();
+        let peer = self.commit_pane(previous, self.loading.as_ref().and_then(|l| l.placement));
+        if self.document != Some(document) {
+            if peer.is_some() && (peer == self.document || self.panes.peer == Some(document)) {
+                std::mem::swap(&mut self.frame, &mut self.panes.frame);
+            }
+            self.panes.sizes.clear();
+        }
+        self.bind_peer(peer);
         self.set_document(Some(document));
         if let Some(load) = self.loading.take() {
-            self.page.send(format!("show {document}"));
+            self.page
+                .send(format!("show {document} {}", peer.unwrap_or_default()));
             if let Some(id) = load.notification {
                 self.activate_notification(document, id);
             }
@@ -932,6 +986,16 @@ impl Shell {
     }
 
     fn observe(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        match self.observe_peer(&event) {
+            Ok(true) => return Ok(()),
+            Err(error) => {
+                self.peer_failure(error.to_string());
+                return Ok(());
+            }
+            Ok(false) => {}
+        }
+        let previous = self.forest.current();
+        let mut shown = None;
         if self.form_question().is_some()
             && matches!(event,
                 Event::Commit { request: 0, previous, .. } | Event::Browsing { document: previous }
@@ -946,13 +1010,15 @@ impl Shell {
         let mut then_form = None;
         match event {
             Event::Scroll { document, y } => {
-                if self.document == Some(document)
-                    && self.loading.is_none()
-                    && self.tree.record_scroll(y)
+                if (self.document == Some(document) && self.tree.record_scroll(y))
+                    || (self.panes.peer == Some(document) && self.panes.view.record_scroll(y))
                 {
                     cx.spawn(async move |this, cx| {
                         async_io::Timer::after(std::time::Duration::from_millis(250)).await;
-                        let _ = this.update(cx, |shell, _| shell.tree.flush_scroll());
+                        let _ = this.update(cx, |shell, _| {
+                            shell.tree.flush_scroll();
+                            shell.panes.view.flush_scroll(&mut shell.tree.browser)
+                        });
                     })
                     .detach();
                 }
@@ -1063,7 +1129,7 @@ impl Shell {
                 self.tree
                     .select(&page.committed, step, canopy::address::web_url(&url)?)?;
                 then_form = self.loading.as_ref().and_then(|load| load.then_form);
-                self.show(document);
+                shown = Some(document);
                 arrival = Some((document, None));
             }
             Event::Commit {
@@ -1135,7 +1201,7 @@ impl Shell {
                     return Err(error);
                 }
                 if previous != document || request != 0 {
-                    self.show(document);
+                    shown = Some(document);
                 }
                 arrival = Some((previous, Some(history)));
             }
@@ -1177,6 +1243,14 @@ impl Shell {
                 height,
             } => {
                 self.popup_changed(document, &url, width, height, window);
+                return Ok(());
+            }
+            Event::DragLink { document, url }
+                if self.panes.enabled
+                    && self.pressed == Some(document)
+                    && self.document == Some(document) =>
+            {
+                self.panes.link = canopy::address::web_url(&url).ok();
                 return Ok(());
             }
             Event::Queue { document, url }
@@ -1226,7 +1300,11 @@ impl Shell {
             } if request == expected && (request != 0 || self.document == Some(document)) => {
                 let message =
                     format!("Chromium couldn't load this page ({code}). Try another address.");
-                if request != 0 && self.document.is_some_and(|doc| self.keep_live(doc)) {
+                if self.panes.peer.is_some()
+                    || (request != 0
+                        && (self.loading.as_ref().is_some_and(|l| l.placement.is_some())
+                            || self.document.is_some_and(|doc| self.keep_live(doc))))
+                {
                     self.tree.failed();
                     self.loading = None;
                     self.notice(message);
@@ -1239,40 +1317,16 @@ impl Shell {
             _ => return Ok(()),
         }
         self.refresh()?;
+        if let Some(document) = shown {
+            self.show(document, previous);
+        } else if arrival.is_some() {
+            self.commit_pane(previous, None);
+        }
         if let Some((previous, snapshot)) = arrival {
             if let Some(doc) = self.document
                 && let Some(page) = self.tree.current().cloned()
             {
-                let owner = self
-                    .live_pages
-                    .iter()
-                    .position(|p| p.document == previous)
-                    .map(|index| self.live_pages.remove(index));
-                let playing = previous == doc && owner.as_ref().is_some_and(|p| p.playing);
-                let mut history = owner.map(|p| p.history).unwrap_or_default();
-                if let Some(snapshot) = snapshot {
-                    history.bind(snapshot, &page);
-                    if history.restrict_to_tree(&self.forest, page.visit) {
-                        self.page.send(format!("prune {doc}"));
-                    }
-                }
-                if let Some(old) = self
-                    .live_pages
-                    .iter()
-                    .find(|p| p.committed.visit == page.visit && p.document != doc)
-                {
-                    let old = old.document;
-                    self.end_document(old);
-                    self.page.send(format!("discard {old}"));
-                }
-                let site = Self::trusted_site(&page.page_url);
-                self.live_pages.push(LivePage {
-                    history,
-                    document: doc,
-                    site,
-                    committed: page,
-                    playing,
-                });
+                self.remember_document(doc, page, previous, snapshot.as_ref());
             }
             self.apply_mute();
         }
@@ -1285,7 +1339,48 @@ impl Shell {
         Ok(())
     }
 
+    fn remember_document(
+        &mut self,
+        doc: u32,
+        page: canopy::browser::Document,
+        previous: u32,
+        snapshot: Option<&canopy_gpui_probe::page::HistorySnapshot>,
+    ) {
+        let owner = self
+            .live_pages
+            .iter()
+            .position(|p| p.document == previous)
+            .map(|index| self.live_pages.remove(index));
+        let playing = previous == doc && owner.as_ref().is_some_and(|p| p.playing);
+        let mut history = owner.map(|p| p.history).unwrap_or_default();
+        if let Some(snapshot) = snapshot {
+            history.bind(snapshot.clone(), &page);
+            if history.restrict_to_tree(&self.forest, page.visit) {
+                self.page.send(format!("prune {doc}"));
+            }
+        }
+        if let Some(old) = self
+            .live_pages
+            .iter()
+            .find(|p| p.committed.visit == page.visit && p.document != doc)
+        {
+            let old = old.document;
+            self.end_document(old);
+            self.page.send(format!("discard {old}"));
+        }
+        let site = Self::trusted_site(&page.page_url);
+        self.live_pages.push(LivePage {
+            history,
+            document: doc,
+            site,
+            committed: page,
+            playing,
+        });
+    }
+
     fn open(&mut self, scope: Scope, address: bool, cx: &mut Context<Self>) {
+        self.map = None;
+        self.panes.menu = None;
         let value = if address {
             self.location().to_owned()
         } else {
@@ -1416,6 +1511,30 @@ impl Shell {
                 }
                 (true, _, _) | (false, true, "left" | "right") | (_, _, "f5") => self.cancel(),
                 _ => return,
+            }
+        }
+        if self.panes.enabled && self.popup.is_none() && !self.mode.overlay() {
+            if key == "escape"
+                && (self.panes.link.take().is_some()
+                    || self.panes.menu.take().is_some()
+                    || self.map.take().is_some())
+            {
+                return;
+            }
+            if ctrl && alt && matches!(key, "left" | "right") {
+                return self.focus_side(usize::from(key == "right"), cx);
+            }
+            if ctrl && alt && key == "s" {
+                return self.toggle_split(cx);
+            }
+            if ctrl && alt && key == "p" {
+                return self.toggle_window(cx);
+            }
+            if ctrl && !alt && !shift && key == "e" && self.active().is_some() {
+                return self.toggle_map(cx);
+            }
+            if self.map.is_some() && !ctrl {
+                return;
             }
         }
         if self.popup.is_some() {
@@ -1717,6 +1836,9 @@ fn step(index: usize, back: bool, len: usize) -> usize {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.is_detached(window) {
+            return self.detached_view(window, cx);
+        }
         if self.forest.current().is_none()
             && self.error.is_none()
             && window.window_title() != "Canopy"
@@ -1732,22 +1854,14 @@ impl Render for Shell {
         };
         let w = (f32::from(size.width) - side).max(1.);
         let h = (f32::from(size.height) - BAR).max(1.);
-        let target = (w.min(3840.) as u32, h.min(2160.) as u32);
-        if target != self.requested {
-            self.requested = target;
-            self.page.send(format!("resize {} {}", target.0, target.1));
+        self.requested = (w as u32, h as u32);
+        self.prune_pairs();
+        if self.panes.peer.is_none()
+            && let Some(old) = self.panes.frame.take()
+        {
+            cx.drop_image(old.image, Some(window));
         }
-        let frame = self
-            .frame
-            .as_ref()
-            .filter(|frame| frame.document == self.document);
-        let (fw, fh) = frame.map_or(target, |f| f.size);
-        let local = move |p: Point<Pixels>| {
-            (
-                (f32::from(p.x) - side) * fw as f32 / w,
-                (f32::from(p.y) - BAR) * fh as f32 / h,
-            )
-        };
+        self.sync_windows(cx);
         let mut surface = div()
             .absolute()
             .top(px(BAR))
@@ -1756,77 +1870,16 @@ impl Render for Shell {
             .h(px(h))
             .overflow_hidden()
             .bg(rgb(c.bg));
-        if self.mode.overlay() {
+        if self.map.is_some() {
+            surface = surface.child(self.map_view(w, h, cx));
+        } else if self.mode.overlay() && !self.detached_focused() {
             surface = surface.child(self.overlay(cx));
-        } else if self.form_question().is_some() {
-            surface = surface.children(
-                frame.map(|f| img(f.image.clone()).size_full().object_fit(ObjectFit::Fill)),
-            );
-        } else if self.document.is_some() && self.loading.is_none() {
-            surface = surface
-                .children(
-                    frame.map(|f| img(f.image.clone()).size_full().object_fit(ObjectFit::Fill)),
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                        this.mode = Mode::Read;
-                        this.login_panel = None;
-                        this.focus_page();
-                        this.pressed = true;
-                        this.tree.page_press();
-                        let (x, y) = local(event.position);
-                        this.page.send(format!("down {x} {y}"));
-                        cx.notify();
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                        let (x, y) = local(event.position);
-                        if let Some(doc) = this.document {
-                            if event.modifiers.shift {
-                                this.show_menu(x, y, Default::default());
-                            } else {
-                                this.page.send(format!("right {doc} {x:.0} {y:.0}"));
-                            }
-                            cx.notify();
-                        }
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Middle,
-                    cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                        let (x, y) = local(event.position);
-                        if let Some(doc) = this.document {
-                            this.page.send(format!("middle {doc} {x:.0} {y:.0}"));
-                        }
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Navigate(NavigationDirection::Back),
-                    cx.listener(|this, _, _, cx| this.navigate(Act::Back, cx)),
-                )
-                .on_mouse_down(
-                    MouseButton::Navigate(NavigationDirection::Forward),
-                    cx.listener(|this, _, _, cx| this.navigate(Act::Forward, cx)),
-                )
-                .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, _| {
-                    if this.pointer != Some(event.position) {
-                        this.pointer = Some(event.position);
-                        let (x, y) = local(event.position);
-                        this.page.send(format!("move {x} {y}"));
-                    }
-                }))
-                .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
-                    let (x, y) = local(event.position);
-                    if event.modifiers.control {
-                        this.zoom_wheel(event.delta, cx);
-                    } else {
-                        let delta = f32::from(event.delta.pixel_delta(px(40.)).y);
-                        this.page.send(format!("scroll {x} {y} {delta}"));
-                    }
-                }));
+        } else if self.document.is_some()
+            && (self.loading.is_none()
+                || self.form_question().is_some()
+                || self.panes.peer.is_some())
+        {
+            surface = surface.child(self.page_area(side, BAR, w, h, false, cx));
         } else {
             let (headline, hint) = if let Some(error) = &self.error {
                 ("Page unavailable", error.message.as_str())
@@ -1889,25 +1942,18 @@ impl Render for Shell {
                 }),
             )
             .on_key_down(cx.listener(Self::key))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseUpEvent, _, _| {
-                    if this.pressed {
-                        this.pressed = false;
-                        let (x, y) = local(event.position);
-                        this.page.send(format!("up {x} {y}"));
-                    }
-                }),
-            )
             .when(side > 0., |s| {
                 s.child(self.rail(f32::from(size.height), cx))
             })
             .child(self.toolbar(side, cx))
             .child(surface)
+            .children(self.placement_menu(side, w, h, cx))
             .children(self.reading_panel(cx))
             .children(self.popup_view(size, cx))
-            .children(self.permission_popup(cx).or_else(|| self.login_popup(cx)))
-            .children(self.context_menu(size, cx))
-            .children(self.form_dialog(cx))
+            .when(!self.detached_focused(), |root| {
+                root.children(self.permission_popup(cx).or_else(|| self.login_popup(cx)))
+                    .children(self.context_menu(size, cx))
+                    .children(self.form_dialog(cx))
+            })
     }
 }

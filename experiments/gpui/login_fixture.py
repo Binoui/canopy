@@ -376,6 +376,36 @@ function probe() {
                 sleep(.1)
             self.wfile.write(b"download")
             return
+        if self.path in ("/hold-left", "/hold-right", "/hold-cancel", "/hold-other", "/hold-window"):
+            name = self.path[6:]
+            gate = Path(sys.argv[1]).with_suffix("." + name)
+            gate.touch()
+            for _ in range(600):
+                if gate.with_suffix("." + name + ".release").exists():
+                    break
+                sleep(.1)
+            self.send_response(302)
+            self.send_header("Location", "/done-" + name)
+            self.end_headers()
+            return
+        if self.path.startswith("/done-"):
+            self.page(self.path[6:], '<input autofocus>')
+            return
+        if self.path == "/automatic":
+            self.page("Armed", """<script>
+            async function check() {
+                if (await (await fetch('/trigger')).text() === 'yes') location.replace('/done-auto');
+                else setTimeout(check, 150);
+            }
+            check();
+            </script>""")
+            return
+        if self.path == "/trigger":
+            self.send_response(200)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(b"yes" if Path(sys.argv[1]).with_suffix(".go").exists() else b"no")
+            return
         if self.path == "/slow":
             Path(sys.argv[1]).with_suffix(".loading").touch()
             sleep(4)

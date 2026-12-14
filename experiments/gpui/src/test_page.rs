@@ -28,12 +28,37 @@ pub fn serve(html: &'static [u8]) -> io::Result<String> {
     Ok(site)
 }
 
+use canopy_gpui_probe::page::{Event, Frames, Page};
+use std::{process::Command, time::Instant};
+
+fn helper(profile: &std::path::Path) -> io::Result<(Page, Frames)> {
+    let mut command = Command::new("cef/helper");
+    command
+        .arg("--canopy")
+        .env("CANOPY_WEB_DIR", profile)
+        .env("PROBE_DIR", std::env::current_dir()?.join("target/cef"));
+    Page::spawn(command)
+}
+
+fn wait(page: &Page, expected: &str) -> u32 {
+    let start = Instant::now();
+    loop {
+        if let Ok(Event::Title { document, title }) = page.events.try_recv()
+            && title == expected
+        {
+            return document;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "missing {expected}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 #[ignore = "requires cef/build and bubblewrap"]
 fn cancel_after_cef_commits_keeps_input_on_the_source() -> anyhow::Result<()> {
-    use canopy_gpui_probe::page::{Event, Page};
-    use std::{process::Command, time::Instant};
-
     let source = serve(
         br#"<body style="height:100vh"><script>
             document.onclick = () => document.title = 'source clicked';
@@ -42,32 +67,11 @@ fn cancel_after_cef_commits_keeps_input_on_the_source() -> anyhow::Result<()> {
     )?;
     let target = serve(b"<title>destination</title>")?;
     let profile = tempfile::tempdir()?;
-    let mut command = Command::new("cef/helper");
-    command
-        .arg("--canopy")
-        .env("CANOPY_WEB_DIR", profile.path())
-        .env("PROBE_DIR", std::env::current_dir()?.join("target/cef"));
-    let (mut page, frames) = Page::spawn(command)?;
-    let events = page.events.clone();
-    let wait = |expected: &str| {
-        let start = Instant::now();
-        loop {
-            if let Ok(Event::Title { document, title }) = events.try_recv()
-                && title == expected
-            {
-                return document;
-            }
-            assert!(
-                start.elapsed() < Duration::from_secs(8),
-                "missing {expected}"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
-    };
+    let (mut page, frames) = helper(profile.path())?;
     page.send(format!("load 1 {source}"));
-    let a = wait("source ready");
+    let a = wait(&page, "source ready");
     page.send(format!("open 2 0 {target}"));
-    let b = wait("destination");
+    let b = wait(&page, "destination");
     assert_ne!(a, b);
     page.send("stop".into());
     let start = Instant::now();
@@ -79,6 +83,58 @@ fn cancel_after_cef_commits_keeps_input_on_the_source() -> anyhow::Result<()> {
         thread::sleep(Duration::from_millis(10));
     }
     page.send("click 100 130".into());
-    assert_eq!(wait("source clicked"), a);
+    assert_eq!(wait(&page, "source clicked"), a);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires cef/build and bubblewrap"]
+fn presenting_a_companion_keeps_keyboard_and_click_focus_on_the_selected_page() -> anyhow::Result<()>
+{
+    let first = serve(b"<title>first</title>")?;
+    let second = serve(
+        br#"<body style="height:100vh"><script>
+    document.onclick=()=>document.title="second click";
+    document.onkeydown=()=>document.title="second key";
+    document.title="second";
+    </script>"#,
+    )?;
+    let third = serve(
+        br#"<body style="height:100vh"><script>
+    document.onclick=()=>document.title="third click";
+    document.title="third";
+    </script>"#,
+    )?;
+    let profile = tempfile::tempdir()?;
+    let (mut page, frames) = helper(profile.path())?;
+    page.send(format!("load 1 {first}"));
+    let a = wait(&page, "first");
+    page.send(format!("open 2 0 {second}"));
+    let b = wait(&page, "second");
+    page.send(format!("show {b} {a}"));
+    page.send(format!("open 3 0 {third}"));
+    let c = wait(&page, "third");
+    page.send(format!("present {c} {a}"));
+    page.send(format!("viewport {c} 450 310"));
+    page.send(format!("viewport {b} 550 410"));
+    let mut pending = vec![(Some(c), (450, 310)), (Some(b), (550, 410))];
+    let start = Instant::now();
+    while !pending.is_empty() {
+        if let Ok(frame) = frames.try_recv() {
+            pending.retain(|pair| *pair != (frame.document, frame.size));
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "missing frames {pending:?}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    page.send("click 100 130".into());
+    assert_eq!(wait(&page, "second click"), b);
+    page.send("key enter".into());
+    assert_eq!(wait(&page, "second key"), b);
+    page.send(format!("show {c} {b}"));
+    page.send("click 100 130".into());
+    assert_eq!(wait(&page, "third click"), c);
     Ok(())
 }

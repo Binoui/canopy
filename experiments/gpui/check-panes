@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+key() { "$V" key "$1"; sleep .3; }
+echo on > "$profile/experimental-page-windows"
+open_window "$url/live"
+expect Notebook
+first=$(sql 'select current_id from session')
+"$V" click 415 166
+"$V" type tester
+key ctrl+alt+s
+key ctrl+l
+"$V" type "$url/live/child"
+key Return
+for _ in {1..60}; do
+    [[ $(sql 'select current_id from session') != "$first" ]] && break
+    sleep .1
+done
+expect Notebook
+second=$(sql 'select current_id from session')
+"$V" shot split window
+[[ $first != "$second" ]]
+"$V" click 900 196
+"$V" type tester
+"$V" click 940 450
+expect '1 draft new 0'
+"$V" click 450 450
+expect '1 draft new 0'
+[[ $(sql 'select current_id from session') == "$first" ]]
+key ctrl+alt+Right
+[[ $(sql 'select current_id from session') == "$second" ]]
+"$V" wheel 450 450 down 5
+[[ $(sql 'select current_id from session') == "$second" ]]
+sleep .5
+"$V" click 450 450
+sleep .6
+read -r checks field tick y <<<"$(state)"
+[[ $checks == 2 && $field == draft && $y -gt 0 ]]
+"$V" click 940 450
+expect '2 draft new 0'
+[[ $(sql 'select current_id from session') == "$second" ]]
+echo 'PASS independent drafts, focus and scroll'
+key ctrl+e
+"$V" shot map window
+"$V" drag 585 410 820 766
+"$V" shot swapped window
+"$V" click 450 450
+expect '3 draft new 0'
+[[ $(sql 'select current_id from session') == "$second" ]]
+key ctrl+e
+"$V" drag 585 410 648 766
+echo 'PASS map swaps both pages'
+key ctrl+alt+p
+sleep .6
+detached=$(xdotool search --onlyvisible --name 'Canopy.*Page window' | head -1)
+xdotool windowfocus "$detached" mousemove --window "$detached" 310 380 click 1
+expect '4 draft new 0'
+"$V" shot detached
+xdotool key ctrl+alt+p
+sleep .5
+if xdotool search --onlyvisible --name 'Canopy.*Page window' >/dev/null; then exit 1; fi
+"$V" click 450 450
+expect "3 draft new $y"
+[[ $(wc -l < "$RUN/port.hits") == 2 ]]
+echo 'PASS detach and dock without reload'
+load "$url/target" Target
+sleep 1.5
+key ctrl+1
+expect "3 draft new $y"
+"$V" click 940 450
+expect '5 draft ran 0'
+[[ $(wc -l < "$RUN/port.hits") == 2 ]]
+echo 'PASS pair restored after switching trees'
+key ctrl+alt+s
+close_window

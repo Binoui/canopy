@@ -1540,7 +1540,7 @@ impl Browser {
                 if let Some(source) = source {
                     write_source(&transaction, id, &source)?;
                 }
-                if parent.is_none() && visibility == Visibility::Hidden {
+                if parent.is_none() && visibility != Visibility::Selected {
                     places::append_tab(&transaction, id, id, now)?;
                 }
                 id
@@ -1548,7 +1548,7 @@ impl Browser {
             Intent::Restore { visit, .. } => {
                 let changed = transaction.execute(
                     "UPDATE visits SET url = ?1, opened_at=CASE WHEN ?4 THEN COALESCE(opened_at, ?3) ELSE opened_at END WHERE id = ?2",
-                    params![url.as_str(), visit.to_string(), now, visibility == Visibility::Selected],
+                    params![url.as_str(), visit.to_string(), now, visibility != Visibility::Hidden],
                 )?;
                 if changed != 1 {
                     bail!("This visit no longer exists.")
@@ -3525,6 +3525,35 @@ mod tests {
         b.title_changed(&url("pull/32"), "404 Not Found").unwrap();
         let other = follow_child(&mut b, "pulls");
         assert_eq!(b.visit(other).unwrap().parent, Some(child));
+    }
+
+    #[test]
+    fn unfocused_pane_opens_a_waiting_page_without_selecting_it() {
+        let mut b = memory();
+        let source_visit = follow(&mut b, "source", NavigationTarget::Root);
+        let q = b
+            .queue_link(
+                source_visit,
+                url("queued"),
+                SourceContext {
+                    page_url: url("source"),
+                    citation_url: None,
+                    link_text: String::new(),
+                    excerpt: String::new(),
+                },
+            )
+            .unwrap();
+        let arrivals = events(&b.browser);
+        let mut background = Navigation::default();
+        b.browser.restore(&mut background, q).unwrap();
+        let ticket = background.pending_ticket().unwrap();
+        background.started(ticket);
+        b.browser
+            .commit_load(&mut background, ticket, url("final"), Visibility::Unfocused)
+            .unwrap();
+        assert!(b.visit(q).unwrap().opened_at.is_some());
+        assert_eq!(b.current_id().unwrap(), Some(source_visit));
+        assert_eq!(events(&b.browser), arrivals);
     }
 
     #[test]

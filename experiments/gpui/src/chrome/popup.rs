@@ -20,7 +20,7 @@ impl Shell {
         self.cancel_permission();
         self.reset_logins();
         self.menu = None;
-        self.pressed = false;
+        self.pressed = None;
         if document == 0 {
             self.popup = None;
             if let Some(frame) = self.popup_frame.take() {

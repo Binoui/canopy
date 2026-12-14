@@ -39,4 +39,6 @@ if [[ ! -e $runtime/.version-$sha ]]; then
     rm -rf "$runtime"
     mv "$staging" "$runtime"
 fi
-install -m 755 "$out/build/cef-page" "$runtime/cef-page"
+if ! cmp -s "$out/build/cef-page" "$runtime/cef-page"; then
+    install -m 755 "$out/build/cef-page" "$runtime/cef-page"
+fi

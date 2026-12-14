@@ -51,7 +51,7 @@ fn button(
 
 const VOICE: u32 = 0xa579f5;
 
-fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
+pub(super) fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
     let path = match name {
         "speaker" => {
             r#"<path d="M3 9h4l5-4v14l-5-4H3zM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14" stroke-width="1.8"/>"#
@@ -73,6 +73,15 @@ fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
         }
         "spark" => {
             r#"<path d="M11 2.5l1.9 5.6 5.6 1.9-5.6 1.9L11 17.5l-1.9-5.6L3.5 10l5.6-1.9z" fill="currentColor" stroke="none"/><path d="M18.5 14l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9z" fill="currentColor" stroke="none" opacity=".7"/>"#
+        }
+        "grip" => {
+            r#"<path d="M8 5h.1M16 5h.1M8 12h.1M16 12h.1M8 19h.1M16 19h.1" stroke-width="3.5"/>"#
+        }
+        "focus-left" => {
+            r#"<rect x="2" y="4" width="20" height="16" rx="2" stroke-width="1.6"/><path d="M5 7h6v10H5z" fill="currentColor"/>"#
+        }
+        "focus-right" => {
+            r#"<rect x="2" y="4" width="20" height="16" rx="2" stroke-width="1.6"/><path d="M13 7h6v10h-6z" fill="currentColor"/>"#
         }
         "column" => {
             r#"<rect x="3" y="4" width="18" height="16" rx="2" stroke-width="1.8"/><path d="M10 4v16" stroke-width="1.8"/>"#
@@ -337,6 +346,33 @@ impl Shell {
                     .when(!narrow, |s| s.child(c.shortcut("Ctrl K"))),
             )
             .child(div().flex_grow(1.).min_w(px(6.)))
+            .when(self.panes.enabled && self.document.is_some(), |bar| {
+                let Some(v) = self.forest.current() else {
+                    return bar;
+                };
+                let split = self.pane_label(v).is_some();
+                bar.child(self.grip(v, 2, cx))
+                    .when_some(self.other_side(), |bar, other| {
+                        let icon_name = if other == 1 {
+                            "focus-left"
+                        } else {
+                            "focus-right"
+                        };
+                        bar.child(
+                            button("switch-pane", cx, move |s, cx| s.focus_side(other, cx))
+                                .size(px(28.))
+                                .justify_center()
+                                .child(icon(icon_name, 18., c.ink)),
+                        )
+                    })
+                    .child(
+                        button("split", cx, |s, cx| s.toggle_split(cx))
+                            .h(px(28.))
+                            .px_2()
+                            .flex_shrink_0()
+                            .child(if split { "Single" } else { "Split" }),
+                    )
+            })
             .children(self.playing_button(cx))
             .children(self.sound_button(cx))
             .children(self.scale_button(cx))

@@ -26,6 +26,7 @@ enum Field {
     Site,
     Autofill,
     Manage,
+    PageWindows,
     Permission(usize),
 }
 
@@ -44,6 +45,7 @@ enum Choice {
     Site,
     Provider(usize),
     Manage,
+    PageWindows,
     Revoke(usize),
 }
 
@@ -122,6 +124,10 @@ impl Shell {
                 form.focus = Field::Custom;
                 let template = CustomSearchTemplate::parse(form.template.text())?;
                 self.search_engine.set(SearchEngine::Custom(template))?;
+            }
+            Choice::PageWindows => {
+                form.focus = Field::PageWindows;
+                self.set_page_windows(!self.panes.enabled)?;
             }
             Choice::Blocking => {
                 form.focus = Field::Blocking;
@@ -202,7 +208,16 @@ impl Shell {
             }
         };
         if matches!(name, "up" | "down" | "tab") {
-            let mut fields = vec![Theme, Search, Custom, Blocking, Site, Autofill, Manage];
+            let mut fields = vec![
+                Theme,
+                Search,
+                Custom,
+                Blocking,
+                Site,
+                Autofill,
+                Manage,
+                PageWindows,
+            ];
             fields.extend((0..form.permissions.len()).map(Permission));
             if !site {
                 fields.retain(|f| *f != Site);
@@ -251,6 +266,7 @@ impl Shell {
             }
             Autofill => Choice::Provider(form.cursor),
             Manage => Choice::Manage,
+            PageWindows => Choice::PageWindows,
             Permission(index) if matches!(name, "enter" | "space") => Choice::Revoke(index),
             Permission(_) => return,
         };
@@ -402,6 +418,13 @@ impl Shell {
                 ),
             );
         panel = panel.child(
+            form.section(PageWindows, "Page windows · Experimental", cx)
+                .child(toggle(self.panes.enabled, Choice::PageWindows, cx))
+                .child(c.muted().child(
+                    "Arrange two pages side by side or in separate windows. Ctrl+E opens the map.",
+                )),
+        );
+        panel = panel.child(
             frame()
                 .mt_4()
                 .mb_2()
@@ -509,6 +532,7 @@ fn toggle(on: bool, action: Choice, cx: &mut Context<Shell>) -> Stateful<Div> {
     button(
         match action {
             Choice::Site => "site",
+            Choice::PageWindows => "page-windows",
             _ => "blocking",
         },
         cx,

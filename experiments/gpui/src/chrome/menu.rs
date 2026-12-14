@@ -14,6 +14,7 @@ enum Action {
     Paste,
     Open(Url, NavigationTarget),
     Queue(Url),
+    Beside(Act, bool),
     Download(Url),
     Downloads(VisitId),
     File(PathBuf),
@@ -132,6 +133,13 @@ impl Shell {
         };
         let mut menu = Menu::new(position.x.into(), position.y.into());
         menu.add("Open", Action::Select(id));
+        if self.panes.enabled
+            && self.forest.current() != Some(id)
+            && self.forest.tree_of(id) == self.active().map(|t| t.id)
+        {
+            menu.add("Open beside", Action::Beside(Act::Select(id), false));
+            menu.add("Open in pop-out", Action::Beside(Act::Select(id), true));
+        }
         menu.add(
             "Open in a new tree",
             Action::Open(v.url.clone(), NavigationTarget::Root),
@@ -214,7 +222,7 @@ impl Shell {
         self.mode = Mode::Read;
         self.login_panel = None;
         self.focus_page();
-        let mut menu = Menu::new(x + if self.collapsed { 0. } else { RAIL }, y + BAR);
+        let mut menu = Menu::new(x + self.panes.offset.0, y + self.panes.offset.1);
         if !selection.is_empty() {
             menu.add("Copy", Action::Copy(selection));
         }
@@ -230,6 +238,16 @@ impl Shell {
                 "Open link in a new tree",
                 Action::Open(url.clone(), NavigationTarget::Root),
             );
+            if self.panes.enabled {
+                menu.add(
+                    "Open beside",
+                    Action::Beside(Act::Go(url.clone(), NavigationTarget::ChildOf(id)), false),
+                );
+                menu.add(
+                    "Open in pop-out",
+                    Action::Beside(Act::Go(url.clone(), NavigationTarget::ChildOf(id)), true),
+                );
+            }
             menu.add("Read later", Action::Queue(url.clone()));
             menu.add("Copy link address", Action::Copy(link));
             menu.add("Download linked file", Action::Download(url));
@@ -321,6 +339,7 @@ impl Shell {
             Action::Paste => self.edit_page("v", false, cx),
             Action::Open(url, target) => self.navigate(Act::Go(url, target), cx),
             Action::Download(url) => self.page.send(format!("download {url}")),
+            Action::Beside(act, window) => self.beside(act, window, cx),
             Action::Queue(url) => {
                 if let Err(e) = self.tree.queue(url).and_then(|_| self.refresh()) {
                     self.notice(e.to_string());

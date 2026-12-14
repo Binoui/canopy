@@ -149,19 +149,20 @@ class Navigation {
         flush();
     }
 
-    void load(CefRefPtr<CefBrowser> browser, int id, const std::string &address) {
+    bool load(CefRefPtr<CefBrowser> browser, int id, const std::string &address) {
         CefURLParts parts;
         if (!CefParseURL(address, parts)) {
             reject(id, ERR_INVALID_URL);
-            return;
+            return false;
         }
         std::string url = CefString(&parts.spec).ToString();
         if (!web(url)) {
             reject(id, ERR_INVALID_URL);
-            return;
+            return false;
         }
         load_ = Load{id, url, false};
         browser->GetMainFrame()->LoadURL(url);
+        return true;
     }
 
     void traverse(CefRefPtr<CefBrowser> browser, int request, int entry, bool consent) {
@@ -180,12 +181,14 @@ class Navigation {
         });
     }
 
-    void stop(CefRefPtr<CefBrowser> browser) {
-        if (!load_ && !traversal_)
-            return;
+    bool stop(CefRefPtr<CefBrowser> browser, int request = 0) {
+        if ((!load_ || (request && request != load_->request)) &&
+            (!traversal_ || (request && request != traversal_->request)))
+            return false;
         load_.reset();
         traversal_.reset();
         browser->StopLoad();
+        return true;
     }
 
     void blank(CefRefPtr<CefBrowser> browser) {
@@ -283,18 +286,15 @@ class Navigation {
         flush();
     }
 
-    void failed(int code, const std::string &url) {
-        if (traversal_) {
-            reject(traversal_->request, code);
+    int failed(int code, const std::string &url) {
+        const int request = traversal_ ? traversal_->request : load_ && load_->url == url ? load_->request : 0;
+        if (request || code != ERR_ABORTED)
+            reject(request, code, document_);
+        if (request) {
             traversal_.reset();
-            return;
-        }
-        const bool issued = load_ && load_->url == url;
-        if (!issued && code == ERR_ABORTED)
-            return;
-        reject(issued ? load_->request : 0, code, document_);
-        if (issued)
             load_.reset();
+        }
+        return request;
     }
 
     static void reject(int id, int code, int document = 0) {

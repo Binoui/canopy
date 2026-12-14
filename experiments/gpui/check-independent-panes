@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+key() { "$V" key "$1"; sleep .3; }
+go() { key ctrl+l; "$V" type "$url/$1"; key Return; }
+hold() {
+    go "hold-$1"
+    for _ in {1..70}; do [[ ! -f $RUN/port.$1 ]] || return 0; sleep .1; done
+    echo "No request for $1"; exit 1
+}
+await_visit() {
+    for _ in {1..80}; do
+        [[ $(sql "select count(*) from visits where url='$url/done-$1' and parent_id='$2' and title='$1'") == 1 ]] && return 0
+        sleep .1
+    done
+    "$V" shot failed window
+    sql 'select id,parent_id,url,title from visits'
+    echo "Missing $1 under $2"; exit 1
+}
+current() { sql 'select current_id from session'; }
+echo on > "$profile/experimental-page-windows"
+open_window "$url/live"
+expect Notebook
+left=$(current)
+key ctrl+alt+s
+go target
+expect Target
+right=$(current)
+key ctrl+alt+Left
+hold left
+key ctrl+alt+Right
+hold right
+touch "$RUN/port.left.release"
+await_visit left "$left"
+[[ $(current) == "$right" ]]
+touch "$RUN/port.right.release"
+await_visit right "$right"
+expect right
+"$V" shot concurrent window
+echo 'PASS both pending redirects finished under their own parents without stealing focus'
+key ctrl+alt+Left
+expect left
+key alt+Left
+expect Notebook
+key alt+Right
+expect left
+key ctrl+alt+Right
+expect right
+key alt+Left
+expect Target
+key alt+Right
+expect right
+echo 'PASS each pane traverses its own history'
+hold cancel
+key ctrl+alt+Left
+left=$(current)
+hold other
+key ctrl+alt+Right
+key Escape
+touch "$RUN/port.cancel.release" "$RUN/port.other.release"
+await_visit other "$left"
+expect right
+[[ $(sql "select count(*) from visits where url='$url/done-cancel'") == 0 ]]
+echo 'PASS cancelling one load preserves the other'
+go automatic
+expect Armed
+auto=$(current)
+key ctrl+alt+Left
+expect other
+touch "$RUN/port.go"
+await_visit auto "$auto"
+expect other
+key ctrl+alt+Right
+expect auto
+echo 'PASS automatic navigation in the unfocused pane'
+parent=$(current)
+hold window
+key ctrl+alt+p
+detached=$(xdotool search --onlyvisible --name 'Canopy.*Page window' | head -1)
+xdotool windowfocus "$detached"
+sleep .3
+xdotool windowfocus "$id"
+key ctrl+alt+Left
+expect other
+touch "$RUN/port.window.release"
+await_visit window "$parent"
+expect other
+key ctrl+alt+Right
+expect window
+key ctrl+alt+p
+echo 'PASS detached page finishes while the main window stays selected'
+close_window
