@@ -35,6 +35,11 @@
 namespace {
 enum class Mode { Fixture, Sites, Browser, Popup };
 
+bool ReferenceInput(std::string_view action) {
+    return action == "down" || action == "up" || action == "key" || action == "edit" ||
+           action == "right" || action == "middle";
+}
+
 std::string RestoreScroll(int y) {
     return R"js((target => {
         const cancel = new AbortController();
@@ -114,21 +119,28 @@ class Page;
 
 class Session final : public CefBaseRefCounted {
   public:
-    CefRefPtr<Page> active;
+    CefRefPtr<Page> active, companion, reference;
     std::map<int, CefRefPtr<Page>> provisional;
     std::map<int, CefRefPtr<Page>> parked;
     std::map<int, CefRefPtr<Page>> transfers;
     int live = 0;
     bool failed = false;
 
-    int companion = 0;
-    CefRefPtr<Page> Take(int document);
-    void Companion(int document);
-    void Select(CefRefPtr<Page> next, int peer);
+    Page *Focused() const { return (reference_focused_ ? reference : active).get(); }
+    void Detach(Page *page);
     void Input(const std::string &line);
     void Close();
 
   private:
+    CefRefPtr<Page> Take(int document);
+    void SetRole(CefRefPtr<Page> &role, CefRefPtr<Page> page);
+    void Refocus(bool focus_reference);
+    void Companion(int document);
+    void Reference(int document);
+    void Select(CefRefPtr<Page> next, int peer);
+    void ViewInput(std::string_view command, std::string_view args);
+
+    bool reference_focused_ = false;
     std::string theme_;
     IMPLEMENT_REFCOUNTING(Session);
 };
@@ -165,8 +177,8 @@ class Page final : public CefClient,
     CefRefPtr<CefFocusHandler> GetFocusHandler() override { return this; }
 
     bool OnSetFocus(CefRefPtr<CefBrowser>, FocusSource) override {
-        return closing_ || (mode_ == Mode::Browser && (session_.active != this || popup_)) ||
-               (mode_ == Mode::Popup && session_.active != opener_);
+        return closing_ || (mode_ == Mode::Browser && (session_.Focused() != this || popup_)) ||
+               (mode_ == Mode::Popup && (session_.active != opener_ || session_.Focused() != opener_.get()));
     }
 
     CefRefPtr<CefDownloadHandler> GetDownloadHandler() override { return downloads_ ? this : nullptr; }
@@ -408,7 +420,7 @@ class Page final : public CefClient,
             return;
         if (opener_)
             return opener_->Queue(url);
-        if (session_.active != this || !navigation_.document())
+        if (session_.Focused() != this || !navigation_.document())
             return;
         auto event = CefDictionaryValue::Create();
         event->SetString("event", "queue");
@@ -428,13 +440,13 @@ class Page final : public CefClient,
                        WindowOpenDisposition, bool gesture, const CefPopupFeatures &features, CefWindowInfo &window,
                        CefRefPtr<CefClient> &client, CefBrowserSettings &, CefRefPtr<CefDictionaryValue> &,
                        bool *) override {
-        if (closing_ || !gesture || (!opener_ && (mode_ != Mode::Browser || session_.active != this)))
+        if (closing_ || !gesture || (!opener_ && (mode_ != Mode::Browser || session_.Focused() != this)))
             return true;
         if (!features.isPopup && !features.widthSet && !features.heightSet && !url.empty() && url != "about:blank") {
             Queue(url);
             return true;
         }
-        if (opener_ || popup_ || !navigation_.document())
+        if (opener_ || session_.active != this || popup_ || !navigation_.document())
             return true;
         const auto target = url.ToString();
         if (!target.empty() && target != "about:blank" && !target.starts_with("https://") &&
@@ -495,7 +507,8 @@ class Page final : public CefClient,
                 worker_observer_ = WorkerNotifications::attach(browser);
             }
             if (opener_) {
-                if (opener_->closing_ || !opener_->browser_ || session_.active != opener_) {
+                if (opener_->closing_ || !opener_->browser_ || session_.active != opener_ ||
+                    session_.Focused() != opener_.get()) {
                     Close();
                     return;
                 }
@@ -506,7 +519,7 @@ class Page final : public CefClient,
                 logins_->enable(browser, popup_document_, opener_->logins_enabled_);
             }
         }
-        browser->GetHost()->SetFocus(mode_ != Mode::Browser || session_.active == this);
+        browser->GetHost()->SetFocus(mode_ != Mode::Browser || session_.Focused() == this);
     }
 
     void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
@@ -524,7 +537,7 @@ class Page final : public CefClient,
                 PopupEvent({});
             if (opener_->browser_ && !opener_->closing_ && session_.active == opener_) {
                 auto host = opener_->browser_->GetHost();
-                host->SetFocus(true);
+                host->SetFocus(session_.Focused() == opener_.get());
                 host->Invalidate(PET_VIEW);
                 opener_->logins_->enable(opener_->browser_, opener_->navigation_.document(), opener_->logins_enabled_);
             }
@@ -533,8 +546,7 @@ class Page final : public CefClient,
             audio_->document(0);
         session_.transfers.erase(browser->GetIdentifier());
         session_.parked.erase(navigation_.document());
-        if (session_.companion == navigation_.document())
-            session_.companion = 0;
+        session_.Detach(this);
         std::erase_if(session_.provisional, [this](const auto &entry) { return entry.second == this; });
         if (session_.active == this)
             session_.Close();
@@ -589,6 +601,8 @@ class Page final : public CefClient,
         auto host = browser_->GetHost();
         int w, h, section;
         const auto action = std::string_view(line).substr(0, line.find(' '));
+        if (mode_ == Mode::Browser && session_.Focused() != this && (ReferenceInput(action) || action == "click"))
+            return;
         if (action == "scroll" || action == "down" || action == "key" || action == "click")
             restore_y_ = 0;
         if (mode_ == Mode::Browser && action == "popup") {
@@ -663,6 +677,7 @@ class Page final : public CefClient,
             page->logins_->fill(page->browser_, page == this ? navigation_.document() : page->popup_document_,
                                 std::string_view(line).substr(5));
         } else if (mode_ == Mode::Browser && line == "blank") {
+            session_.Detach(this);
             if (popup_)
                 popup_->Close();
             logins_->reset();
@@ -750,7 +765,7 @@ class Page final : public CefClient,
     friend class Session;
 
     bool Visible() const {
-        return session_.active == this || (session_.companion && session_.companion == navigation_.document());
+        return session_.active == this || session_.companion == this || session_.reference == this;
     }
 
     void RefreshNavigation() {
@@ -766,8 +781,6 @@ class Page final : public CefClient,
         if (auto page = session_.parked.extract(previous)) {
             page.key() = document;
             session_.parked.insert(std::move(page));
-            if (session_.companion == previous)
-                session_.companion = document;
         }
         downloads_->active = session_.active == this;
         if (audio_)
@@ -816,17 +829,38 @@ CefRefPtr<Page> Session::Take(int document) {
     return nullptr;
 }
 
-void Session::Companion(int document) {
-    if (companion == document)
+void Session::Refocus(bool focus_reference) {
+    if (reference_focused_ == focus_reference)
         return;
-    if (auto old = parked.find(companion); old != parked.end())
-        old->second->browser_->GetHost()->WasHidden(true);
-    companion = 0;
-    if (auto peer = parked.find(document); peer != parked.end()) {
-        auto page = peer->second;
-        if (page->closing_ || !page->browser_)
-            return;
-        companion = document;
+    auto previous = Focused();
+    reference_focused_ = focus_reference;
+    auto next = Focused();
+    if (previous == next)
+        return;
+    previous->pressed_ = false;
+    if (previous->browser_ && !previous->closing_)
+        previous->browser_->GetHost()->SetFocus(false);
+    if (next->browser_ && !next->closing_ && !next->popup_)
+        next->browser_->GetHost()->SetFocus(true);
+}
+
+void Session::Detach(Page *page) {
+    if (companion == page)
+        companion = nullptr;
+    if (reference == page) {
+        Refocus(false);
+        reference = nullptr;
+    }
+}
+
+void Session::SetRole(CefRefPtr<Page> &role, CefRefPtr<Page> page) {
+    if (role == page)
+        return;
+    const bool show = page && !page->Visible();
+    auto old = std::exchange(role, page);
+    if (old && !old->Visible() && old->browser_ && !old->closing_)
+        old->browser_->GetHost()->WasHidden(true);
+    if (show) {
         auto host = page->browser_->GetHost();
         host->WasHidden(false);
         host->SetFocus(false);
@@ -837,9 +871,30 @@ void Session::Companion(int document) {
     }
 }
 
+void Session::Companion(int document) {
+    auto peer = parked.find(document);
+    if (peer == parked.end() || !peer->second->browser_ || peer->second->closing_)
+        return SetRole(companion, nullptr);
+    SetRole(companion, peer->second);
+}
+
+void Session::Reference(int document) {
+    CefRefPtr<Page> page;
+    if (document) {
+        page = active->navigation_.document() == document ? active : Take(document);
+        if (!page || !page->browser_ || page->closing_)
+            return;
+        if (page != active)
+            parked.emplace(page->navigation_.document(), page);
+    }
+    if (page != reference)
+        Refocus(false);
+    SetRole(reference, page);
+}
+
 void Session::Select(CefRefPtr<Page> next, int peer) {
-    auto previous = active;
-    active = next;
+    const bool visible = next->Visible();
+    auto previous = std::exchange(active, next);
     auto host = previous->browser_->GetHost();
     if (previous->popup_)
         previous->popup_->Close();
@@ -848,29 +903,63 @@ void Session::Select(CefRefPtr<Page> next, int peer) {
         previous->downloads_->active = false;
         previous->permissions_->foreground(false);
         previous->logins_->enable(previous->browser_, 0, false);
-        previous->pressed_ = false;
-        host->SetFocus(false);
-        if (previous->navigation_.document() != peer)
-            host->WasHidden(true);
+        if (previous.get() != Focused()) {
+            previous->pressed_ = false;
+            host->SetFocus(false);
+        }
     } else {
         previous->Retire();
     }
     active->permissions_->foreground(true);
     active->downloads_->active = true;
-    if (active->navigation_.document() != companion) {
+    if (!visible) {
         active->width_ = previous->width_;
         active->height_ = previous->height_;
     }
-    Companion(peer == active->navigation_.document() ? 0 : peer);
+    Companion(peer);
+    if (previous->navigation_.document() && !previous->Visible())
+        host->WasHidden(true);
     active->logins_enabled_ = previous->logins_enabled_;
     active->logins_->enable(active->browser_, active->navigation_.document(), active->logins_enabled_);
     auto foreground = active->browser_->GetHost();
-    foreground->WasHidden(false);
+    if (!visible)
+        foreground->WasHidden(false);
     foreground->WasResized();
-    foreground->SetFocus(true);
+    foreground->SetFocus(Focused() == active.get());
     foreground->Invalidate(PET_VIEW);
     if (!theme_.empty())
         active->Input(theme_);
+}
+
+void Session::ViewInput(std::string_view command, std::string_view args) {
+    int document;
+    const auto end = args.data() + args.size();
+    const auto [rest, error] = std::from_chars(args.data(), end, document);
+    if (error != std::errc{} || document < 0)
+        return;
+    if (command == "reference" && rest == end)
+        return Reference(document);
+    if (command == "refocus" && rest == end && !document)
+        return Refocus(false);
+    auto it = parked.find(document);
+    auto page = it == parked.end() ? active : it->second;
+    if (!document || page->navigation_.document() != document || !page->Visible() || !page->browser_ || page->closing_)
+        return;
+    if (rest == end) {
+        if (command == "refocus" && page == reference && !active->popup_)
+            Refocus(true);
+        return;
+    }
+    if (*rest != ' ')
+        return;
+    const std::string_view input(rest + 1, end);
+    if (command == "viewport")
+        page->Input("resize " + std::string(input));
+    else if (command == "pointer" && (input.starts_with("move ") || input.starts_with("scroll ")))
+        page->Input(std::string(input));
+    else if (command == "refinput" && page == reference && reference_focused_ && !active->popup_ &&
+             ReferenceInput(input.substr(0, input.find(' '))))
+        page->Input(std::string(input));
 }
 
 void Session::Input(const std::string &line) {
@@ -878,8 +967,10 @@ void Session::Input(const std::string &line) {
         return;
     if (line.starts_with("theme ")) {
         theme_ = line;
-        if (auto peer = parked.find(companion); peer != parked.end())
-            peer->second->Input(line);
+        if (companion)
+            companion->Input(line);
+        if (reference && reference != active && reference != companion)
+            reference->Input(line);
     }
     int document, request, muted, offset = 0;
     if (sscanf(line.c_str(), "prune %d", &document) == 1) {
@@ -891,8 +982,7 @@ void Session::Input(const std::string &line) {
     }
     if (sscanf(line.c_str(), "discard %d", &document) == 1) {
         if (auto page = Take(document)) {
-            if (document == companion)
-                companion = 0;
+            Detach(page.get());
             page->Retire();
         } else if (active->navigation_.document() == document) {
             if (active->audio_)
@@ -926,30 +1016,19 @@ void Session::Input(const std::string &line) {
         return active->Input(line);
     if (sscanf(line.c_str(), "companion %d", &document) == 1)
         return Companion(document);
-    if (sscanf(line.c_str(), "pointer %d %n", &document, &offset) == 1 && offset > 0) {
-        auto peer = parked.find(document);
-        auto page = document == companion && peer != parked.end() ? peer->second : active;
-        const auto input = line.substr(offset);
-        if (page->navigation_.document() == document && (input.starts_with("move ") || input.starts_with("scroll ")))
-            page->Input(input);
-        return;
-    }
-    int w, h;
-    if (sscanf(line.c_str(), "viewport %d %d %d", &document, &w, &h) == 3) {
-        auto peer = parked.find(document);
-        auto page = document == companion && peer != parked.end() ? peer->second : active;
-        if (page->navigation_.document() == document)
-            page->Input("resize " + std::to_string(w) + " " + std::to_string(h));
-        return;
-    }
+    const auto command = std::string_view(line).substr(0, line.find(' '));
+    if (command.size() < line.size() &&
+        (command == "reference" || command == "refocus" || command == "refinput" ||
+         command == "pointer" || command == "viewport"))
+        return ViewInput(command, std::string_view(line).substr(command.size() + 1));
     int peer = 0;
     if (sscanf(line.c_str(), "present %d %d", &document, &peer) == 2) {
-        if (peer != companion || document == companion)
+        if (peer != (companion ? companion->navigation_.document() : 0) || document == peer)
             return;
         if (auto page = Take(document); page && page->browser_ && !page->closing_) {
-            if (auto old = parked.find(companion); old != parked.end()) {
-                page->width_ = old->second->width_;
-                page->height_ = old->second->height_;
+            if (companion && page != reference) {
+                page->width_ = companion->width_;
+                page->height_ = companion->height_;
                 page->browser_->GetHost()->WasResized();
             }
             document = page->navigation_.document();
@@ -1045,7 +1124,8 @@ void Session::Input(const std::string &line) {
 void Session::Close() {
     for (auto &[id, page] : std::exchange(provisional, {}))
         page->Close();
-    companion = 0;
+    companion = reference = nullptr;
+    reference_focused_ = false;
     for (auto &[id, page] : std::exchange(parked, {}))
         page->Close();
     for (auto &[id, transfer] : std::exchange(transfers, {}))
