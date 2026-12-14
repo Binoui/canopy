@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS=""
+current() { sql 'select current_id from session'; }
+highlighted_sides() {
+    magick "$EVIDENCE/$1.png" -format '%[fx:p{490,652}.g>p{490,652}.r] %[fx:p{1030,652}.g>p{1030,652}.r]' info:
+}
+open_window "$url/everyday"
+expect 'Zoom 100'
+origin=$(current)
+"$V" click 365 115
+queued=$(sql 'select id from visits where opened_at is null')
+[[ -n $queued ]]
+
+xdotool mousemove 110 165 mousedown 1 sleep .15 mousemove 960 340 sleep .2 mouseup 1
+expect 'Zoom 100'
+[[ $(sql 'select id from visits where opened_at is null') == "$queued" ]]
+echo 'PASS sidebar drops are off by default'
+"$V" key ctrl+comma
+"$V" key shift+Tab
+"$V" key Return
+"$V" key Escape
+[[ $(cat "$profile/experimental-page-windows") == on ]]
+
+xdotool mousemove 110 165 mousedown 1 sleep .15 mousemove 140 165 sleep .15 mousemove 470 390 sleep .25
+"$V" shot drag-left window
+xdotool mousemove 1060 338 sleep .25
+"$V" shot drag-right window
+xdotool key Escape sleep .15 mouseup 1
+expect 'Zoom 100'
+"$V" shot cancelled window
+[[ $(highlighted_sides drag-left) == '1 0' ]]
+[[ $(highlighted_sides drag-right) == '0 1' ]]
+[[ $(highlighted_sides cancelled) == '0 0' ]]
+echo 'PASS the preview follows the pointer and clears on Escape'
+[[ $(current) == "$origin" && $(sql 'select id from visits where opened_at is null') == "$queued" ]]
+echo 'PASS Escape leaves the page waiting'
+
+"$V" drag 110 165 1060 338
+expect Target
+[[ $(current) == "$queued" ]]
+"$V" shot beside window
+"$V" key ctrl+alt+Left
+expect 'Zoom 100'
+[[ $(current) == "$origin" ]]
+echo 'PASS the sidebar opens the waiting page on the right'
+
+"$V" drag 285 60 1080 360
+"$V" key ctrl+alt+Left
+expect Target
+[[ $(current) == "$queued" ]]
+"$V" key ctrl+alt+Right
+expect 'Zoom 100'
+[[ $(current) == "$origin" && $(sql 'select count(*) from visits') == 2 ]]
+echo 'PASS the grip swaps both pages without new visits'
+
+"$V" key ctrl+alt+s
+"$V" click 350 20
+"$V" shot chooser window
+"$V" click 880 420
+timeout 5 xdotool search --sync --onlyvisible --name 'Canopy.*Page window' >/dev/null
+echo 'PASS a click on the grip offers Pop out'
+"$V" key ctrl+alt+p
+close_window

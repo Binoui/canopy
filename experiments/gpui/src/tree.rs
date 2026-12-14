@@ -359,6 +359,10 @@ impl View {
         self.navigation.pending_ticket().is_some()
     }
 
+    pub fn restoring(&self, browser: &Browser) -> Option<VisitId> {
+        browser.requested_restore(&self.navigation)
+    }
+
     pub fn current(&self) -> Option<&Document> {
         self.navigation.current.as_ref()
     }
@@ -641,6 +645,13 @@ impl Tree {
         })
     }
 
+    pub fn restore_peer(&mut self, view: &mut View, visit: VisitId) -> Result<(Url, Target)> {
+        let target = self.cold_restore(visit)?;
+        let url = self.browser.restore(&mut view.navigation, visit)?;
+        check_address(&url)?;
+        Ok((url, target))
+    }
+
     pub fn missing_document(&self) -> Result<Target> {
         let visit = self
             .browser
@@ -915,6 +926,31 @@ mod tests {
             playing: false,
             site: None,
         }
+    }
+
+    #[test]
+    fn restoring_the_other_page_reuses_its_visit_and_scroll_without_selecting_it() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        load(&mut tree, go(A), A)?;
+        let left = tree.current().unwrap().visit;
+        tree.record_scroll(415);
+        load(
+            &mut tree,
+            Act::Go(B.parse()?, NavigationTarget::ChildOf(left)),
+            B,
+        )?;
+        let right = tree.current().unwrap().visit;
+
+        let mut other = View::default();
+        let (url, target) = tree.restore_peer(&mut other, left)?;
+        assert_eq!(url.as_str(), A);
+        assert_eq!(target, Target::Load { scroll: 415 });
+        assert_eq!(other.restoring(&tree.browser), Some(left));
+        other.commit_load(&mut tree.browser, true, url, false, Visibility::Unfocused)?;
+        assert_eq!(other.current().unwrap().visit, left);
+        assert_eq!(tree.forest()?.current(), Some(right));
+        assert_eq!(tree.rows()?.len(), 2);
+        Ok(())
     }
 
     #[test]

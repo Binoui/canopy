@@ -1,6 +1,22 @@
 use super::*;
 use gpui::{AnyWindowHandle, Div};
+use split::{Layout, Split};
 use std::collections::HashMap;
+
+mod drag;
+mod resize;
+mod saved;
+mod split;
+
+const PANE_BAR: f32 = 36.;
+
+fn content_bounds(mut bounds: Bounds<Pixels>, paired: bool) -> Bounds<Pixels> {
+    if paired {
+        bounds.origin.y += px(PANE_BAR);
+        bounds.size.height = (bounds.size.height - px(PANE_BAR)).max(Pixels::ZERO);
+    }
+    bounds
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Placement {
@@ -9,13 +25,23 @@ pub(crate) enum Placement {
     Window,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Pair {
     slots: [Option<VisitId>; 2],
+    #[serde(skip)]
     detached: bool,
+    split: Split,
 }
 
 impl Pair {
+    fn new(visit: VisitId) -> Self {
+        Self {
+            slots: [Some(visit), None],
+            detached: false,
+            split: Split::default(),
+        }
+    }
+
     fn side(self, visit: VisitId) -> Option<usize> {
         self.slots.iter().position(|v| *v == Some(visit))
     }
@@ -35,24 +61,31 @@ impl Pair {
 pub(crate) struct Panes {
     pub enabled: bool,
     pairs: HashMap<TreeId, Pair>,
+    resize: Option<resize::Resize>,
     pub frame: Option<Update>,
     pub peer: Option<u32>,
     pub view: tree::View,
     pub(super) loading: Option<Load>,
-    pub(super) failure: Option<String>,
+    failure: Option<(VisitId, String)>,
     pub sizes: HashMap<u32, (u32, u32)>,
     window: Option<AnyWindowHandle>,
     opening: bool,
-    pub menu: Option<VisitId>,
+    pub menu: Option<(VisitId, gpui::WindowId)>,
     pub link: Option<Url>,
     pub offset: (f32, f32),
 }
 
 impl Panes {
     pub fn load(dir: &Path) -> Self {
+        let enabled = std::fs::read_to_string(dir.join("experimental-page-windows"))
+            .is_ok_and(|s| s.trim() == "on");
         Self {
-            enabled: std::fs::read_to_string(dir.join("experimental-page-windows"))
-                .is_ok_and(|s| s.trim() == "on"),
+            enabled,
+            pairs: if enabled {
+                saved::load(dir)
+            } else {
+                HashMap::new()
+            },
             ..Default::default()
         }
     }
@@ -70,7 +103,7 @@ impl Shell {
         self.panes.link = None;
         self.map = None;
         self.sync_peer();
-        Ok(())
+        self.panes.save_splits(&self.dir)
     }
 
     fn pair(&self) -> Option<Pair> {
@@ -97,31 +130,32 @@ impl Shell {
             .map(|p| p.document)
     }
 
-    fn peer_for(&self, visit: VisitId) -> Option<u32> {
-        let pair = self.panes.pairs.get(&self.forest.tree_of(visit)?)?;
-        self.doc_for(pair.slots[1 - pair.side(visit)?]?)
+    pub(super) fn other_visit(&self) -> Option<VisitId> {
+        let pair = self.pair()?;
+        pair.slots[1 - pair.side(self.forest.current()?)?]
     }
 
     pub(super) fn sync_peer(&mut self) {
-        let peer = self.forest.current().and_then(|v| self.peer_for(v));
+        let peer = self
+            .document
+            .and(self.other_visit())
+            .and_then(|v| self.doc_for(v));
         if peer != self.panes.peer {
             self.page
                 .send(format!("companion {}", peer.unwrap_or_default()));
-            self.bind_peer(peer);
             self.panes.sizes.clear();
         }
+        self.bind_peer(peer);
     }
 
     pub(super) fn prune_pairs(&mut self) {
-        if self.panes.pairs.is_empty() && self.panes.peer.is_none() {
+        if self.panes.pairs.is_empty() && self.panes.peer.is_none() && self.panes.loading.is_none()
+        {
             return;
         }
-        self.panes.pairs.retain(|tree, pair| {
-            pair.slots.iter().flatten().all(|v| {
-                self.forest.tree_of(*v) == Some(*tree)
-                    && self.live_pages.iter().any(|p| p.committed.visit == *v)
-            })
-        });
+        self.panes
+            .pairs
+            .retain(|tree, pair| pair.valid(*tree, &self.forest));
         self.sync_peer();
     }
 
@@ -137,10 +171,7 @@ impl Shell {
         let tree = self.forest.tree_of(visit)?;
         if let Some(old) = previous.filter(|v| self.forest.tree_of(*v) == Some(tree)) {
             if let Some(target) = placement {
-                let pair = self.panes.pairs.entry(tree).or_insert(Pair {
-                    slots: [Some(old), None],
-                    detached: false,
-                });
+                let pair = self.panes.pairs.entry(tree).or_insert(Pair::new(old));
                 let side = usize::from(target != Placement::Left);
                 if pair.side(visit).is_none()
                     && (pair.slots[1 - side].is_none()
@@ -161,7 +192,7 @@ impl Shell {
                 pair.slots[replace] = Some(visit);
             }
         }
-        self.peer_for(visit)
+        self.other_visit().and_then(|visit| self.doc_for(visit))
     }
 
     pub(crate) fn beside(&mut self, act: Act, window: bool, cx: &mut Context<Self>) {
@@ -200,10 +231,7 @@ impl Shell {
         {
             return self.navigate_placed(Act::Select(visit), target, cx);
         }
-        let pair = self.panes.pairs.entry(tree).or_insert(Pair {
-            slots: [Some(visit), None],
-            detached: false,
-        });
+        let pair = self.panes.pairs.entry(tree).or_insert(Pair::new(visit));
         *pair = pair.place(visit, target);
         self.sync_peer();
         cx.notify();
@@ -246,10 +274,17 @@ impl Shell {
         }
     }
 
-    pub(super) fn window_activated(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn window_activated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replication.foreground(window.is_window_active());
-        if window.is_window_active()
-            && self.pair().is_some_and(|p| p.detached)
+        if !window.is_window_active() {
+            cx.stop_active_drag(window);
+            let resized = self.cancel_resize();
+            if self.panes.menu.take().is_some() || resized {
+                cx.notify();
+            }
+            return;
+        }
+        if self.pair().is_some_and(|p| p.detached)
             && !self.mode.overlay()
             && self.map.is_none()
             && self.popup.is_none()
@@ -312,6 +347,7 @@ impl Shell {
     }
 
     pub(super) fn sync_windows(&mut self, cx: &mut Context<Self>) {
+        self.cancel_hidden_resize();
         if !self.pair().is_some_and(|p| p.detached) {
             self.close_detached(cx);
         } else if self.panes.window.is_none() && !self.panes.opening {
@@ -380,9 +416,9 @@ impl Shell {
             .child(if self.detached_focused() && self.mode.overlay() {
                 self.overlay(cx)
             } else {
-                self.page_area(0., 0., size.width.into(), size.height.into(), true, cx)
+                self.page_area(self.page_bounds(window), true, cx)
             })
-            .children(self.placement_menu(0., size.width.into(), f32::from(size.height) - BAR, cx))
+            .children(self.placement_menu(window, cx))
             .when(
                 self.pair()
                     .is_some_and(|p| p.slots[1] == self.forest.current()),
@@ -464,6 +500,7 @@ impl Shell {
             };
         div()
             .relative()
+            .flex_shrink_0()
             .w(px(w))
             .h(px(h))
             .overflow_hidden()
@@ -524,8 +561,8 @@ impl Shell {
                     s.input_for(doc, format!("middle {doc} {x:.0} {y:.0}"), cx);
                 }),
             )
-            .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, _| {
-                if s.pointer != Some(e.position) {
+            .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
+                if !cx.has_active_drag() && s.pointer != Some(e.position) {
                     s.pointer = Some(e.position);
                     let (x, y) = local(e.position);
                     s.page.send(format!("pointer {doc} move {x} {y}"));
@@ -544,22 +581,50 @@ impl Shell {
             }))
     }
 
+    pub(super) fn pages_visible(&self) -> bool {
+        self.document.is_some()
+            && (self
+                .loading
+                .as_ref()
+                .is_none_or(|load| load.placement.is_some())
+                || self.form_question().is_some()
+                || self.panes.peer.is_some()
+                || self.selecting_other_page())
+    }
+
+    pub(super) fn page_bounds(&self, window: &Window) -> Bounds<Pixels> {
+        let size = window.viewport_size();
+        if self.is_detached(window) {
+            return Bounds::new(Point::default(), size);
+        }
+        let side = if self.collapsed || (self.mode.overlay() && self.forest.tabs().is_empty()) {
+            0.
+        } else {
+            RAIL
+        };
+        Bounds::new(
+            gpui::point(px(side), px(BAR)),
+            gpui::size(
+                (size.width - px(side)).max(px(1.)),
+                (size.height - px(BAR)).max(px(1.)),
+            ),
+        )
+    }
+
     pub(super) fn page_area(
         &mut self,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
+        bounds: Bounds<Pixels>,
         detached: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let c = chrome::colors(cx);
         let pair = self.pair();
-        let split = pair.is_some_and(|p| !p.detached);
-        let width = if split { ((w - 2.) / 2.).floor() } else { w };
-        let bar = if pair.is_some() { 36. } else { 0. };
-        let mut area = div().flex().size_full().gap(px(2.)).bg(rgb(c.border));
-        for i in 0..=usize::from(split) {
+        let layout = pair.filter(|p| !p.detached).map(|p| p.split.layout(bounds));
+        let rects = layout
+            .as_ref()
+            .map_or(std::slice::from_ref(&bounds), |layout| &layout.panes);
+        let mut area = div().relative().size_full().bg(rgb(c.border));
+        for (i, &rect) in rects.iter().enumerate() {
             let slot = if detached { 1 } else { i };
             let visit = match pair {
                 Some(p) => p.slots[slot],
@@ -568,18 +633,21 @@ impl Shell {
             let doc = visit
                 .and_then(|v| self.doc_for(v))
                 .or_else(|| if pair.is_none() { self.document } else { None });
-            let left = x + i as f32 * (width + 2.);
             let mut pane = div()
+                .absolute()
+                .left(rect.left() - bounds.left())
+                .top_0()
                 .flex()
                 .flex_col()
-                .w(px(width))
-                .h(px(h))
+                .w(rect.size.width)
+                .h(rect.size.height)
                 .overflow_hidden()
                 .bg(rgb(c.bg));
             if let (Some(v), Some(doc)) = (visit, doc) {
                 let active = self.document == Some(doc);
+                let view = content_bounds(rect, pair.is_some());
                 if active {
-                    self.panes.offset = (left, y + bar);
+                    self.panes.offset = (view.left().into(), view.top().into());
                 }
                 if pair.is_some() {
                     let load = if active {
@@ -589,7 +657,7 @@ impl Shell {
                     };
                     let address = if let Some(load) = load {
                         format!("Loading {}", load.url)
-                    } else if !active && let Some(message) = &self.panes.failure {
+                    } else if !active && let Some((_, message)) = &self.panes.failure {
                         message.clone()
                     } else if active {
                         self.location().to_owned()
@@ -600,25 +668,61 @@ impl Shell {
                             .map(Url::to_string)
                             .unwrap_or_default()
                     };
+                    let window_button = div()
+                        .id(("window", slot))
+                        .cursor_pointer()
+                        .rounded_md()
+                        .hover(|s| s.bg(rgb(c.hover)))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if detached {
+                                s.dock(cx)
+                            } else {
+                                s.place(v, Placement::Window, cx)
+                            }
+                        }));
+                    let window_button = if detached {
+                        window_button
+                            .px_2()
+                            .py_1()
+                            .text_color(rgb(c.ink))
+                            .child("Dock")
+                    } else {
+                        window_button
+                            .size(px(28.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(chrome::icon("pop-out", 16., c.muted))
+                            .tooltip(|_, cx| {
+                                cx.new(|_| chrome::Tip("Pop out this page".into())).into()
+                            })
+                    };
                     pane = pane.child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .px_2()
-                            .h(px(bar))
+                            .gap(px(5.))
+                            .px(px(7.))
+                            .w_full()
+                            .h(px(PANE_BAR))
                             .flex_shrink_0()
-                            .bg(rgb(if active { c.active } else { c.chrome }))
-                            .border_b_1()
+                            .bg(rgb(c.chrome))
+                            .border_b(px(if active { 2. } else { 1. }))
                             .border_color(rgb(if active { c.green } else { c.border }))
-                            .child(self.grip(v, slot, cx))
+                            .child(self.grip(v, cx))
+                            .when_some(self.forest.visit(v), |bar, page| {
+                                bar.child(chrome::monogram(&page.url, 15.))
+                            })
                             .child(
                                 div()
                                     .id(("address", slot))
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
+                                    .px_1()
+                                    .text_color(rgb(if active { c.text } else { c.muted }))
                                     .cursor_pointer()
+                                    .hover(|s| s.text_color(rgb(c.ink)))
                                     .child(address)
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         if s.document != Some(doc) {
@@ -628,36 +732,67 @@ impl Shell {
                                         }
                                     })),
                             )
-                            .child(
-                                div()
-                                    .id(("window", slot))
-                                    .cursor_pointer()
-                                    .text_color(rgb(c.ink))
-                                    .child(if detached { "Dock" } else { "Pop out" })
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        if detached {
-                                            s.dock(cx)
-                                        } else {
-                                            s.place(v, Placement::Window, cx)
-                                        }
-                                    })),
-                            ),
+                            .child(window_button),
                     );
                 }
-                pane = pane.child(self.web_view(
-                    doc,
-                    Bounds::new(
-                        gpui::point(px(left), px(y + bar)),
-                        gpui::size(px(width), px(h - bar)),
-                    ),
-                    cx,
-                ));
+                pane = pane.child(self.web_view(doc, view, cx));
+            } else if let Some(v) = visit {
+                let opening = self.panes.loading.is_some()
+                    || self.tree.view.restoring(&self.tree.browser) == Some(v);
+                pane = pane
+                    .items_center()
+                    .justify_center()
+                    .p_3()
+                    .gap_3()
+                    .when_some(self.forest.visit(v), |pane, page| {
+                        pane.child(
+                            div()
+                                .max_w_full()
+                                .truncate()
+                                .text_size(px(16.))
+                                .child(page.label().to_owned()),
+                        )
+                    })
+                    .child(if opening {
+                        "Opening page…".into()
+                    } else {
+                        self.panes
+                            .failure
+                            .as_ref()
+                            .map(|(_, message)| message.clone())
+                            .unwrap_or_else(|| "Loading stopped.".into())
+                    })
+                    .when(!opening, |pane| {
+                        pane.child(
+                            div()
+                                .id("retry-pane")
+                                .cursor_pointer()
+                                .rounded_md()
+                                .bg(rgb(c.active))
+                                .px_3()
+                                .py_2()
+                                .child("Try again")
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    if s.other_visit() == Some(v) {
+                                        s.restore_other_page();
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    });
             } else {
                 pane = pane
                     .items_center()
                     .justify_center()
                     .gap_3()
-                    .child("Choose another page in this tree")
+                    .child(div().text_size(px(16.)).child("Open a page here"))
+                    .when(!self.collapsed && !detached, |pane| {
+                        pane.child(
+                            div()
+                                .text_color(rgb(c.muted))
+                                .child("Drag a page from the sidebar"),
+                        )
+                    })
                     .child(
                         div()
                             .id("new-side")
@@ -672,111 +807,180 @@ impl Shell {
             }
             area = area.child(pane);
         }
-        area
+        if let Some(layout) = layout {
+            area = area.child(self.divider(bounds, layout.center, cx));
+        }
+        area.on_drop(cx.listener(Self::drop_page))
     }
 }
 
 impl Shell {
-    pub(crate) fn grip(
-        &self,
-        visit: VisitId,
-        slot: usize,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
+    pub(crate) fn grip(&self, visit: VisitId, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let c = chrome::colors(cx);
-        div()
-            .id(("place", slot))
-            .w(px(25.))
-            .h(px(27.))
+        let focused = self.forest.current() == Some(visit) && self.pair().is_some();
+        let grip = div()
+            .id(format!("place-{visit}"))
+            .size(px(28.))
+            .flex_shrink_0()
             .rounded_md()
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(c.hover)))
-            .child(chrome::icon("grip", 16., c.muted))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |s, _, _, cx| {
-                    s.panes.menu = if s.panes.menu == Some(visit) {
-                        None
-                    } else {
-                        Some(visit)
-                    };
-                    cx.notify();
-                }),
+            .group("page-grip")
+            .when(self.panes.menu.is_none(), |grip| {
+                grip.tooltip(|_, cx| {
+                    cx.new(|_| chrome::Tip("Drag or click to move this page".into()))
+                        .into()
+                })
+            })
+            .hover(|s| s.bg(rgb(c.active)))
+            .child(
+                chrome::icon("grip", 19., if focused { c.ink } else { c.muted })
+                    .group_hover("page-grip", |s| s.text_color(rgb(c.ink))),
             )
+            .on_click(cx.listener(move |s, _, window, cx| {
+                let menu = (visit, window.window_handle().window_id());
+                s.panes.menu = (s.panes.menu != Some(menu)).then_some(menu);
+                cx.notify();
+            }));
+        self.draggable_page(grip, visit, cx)
     }
 
-    pub(super) fn placement_menu(
-        &self,
-        x: f32,
-        w: f32,
-        h: f32,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let v = self.panes.menu?;
+    pub(super) fn placement_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let (v, owner) = self.panes.menu?;
+        if owner != window.window_handle().window_id() {
+            return None;
+        }
+        let bounds = self.page_bounds(window);
         let c = chrome::colors(cx);
         let mut menu = div()
-            .absolute()
-            .left(px(x))
-            .top(px(BAR))
-            .w(px(w))
-            .h(px(h))
             .flex()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .bg(gpui::rgba(0x00000048))
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, _, _, cx| {
-                    s.panes.menu = None;
-                    cx.notify();
-                }),
-            );
-        for (i, (title, target)) in [
-            ("Left", Placement::Left),
-            ("Right", Placement::Right),
-            ("Pop out", Placement::Window),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+            .w(px(330.))
+            .max_w_full()
+            .gap(px(6.))
+            .p(px(8.))
+            .rounded(px(16.))
+            .bg(rgb(c.chrome))
+            .border_1()
+            .border_color(rgb(c.border))
+            .shadow_md()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        for (target, title, icon) in [
+            (Placement::Left, "Left", "focus-left"),
+            (Placement::Right, "Right", "focus-right"),
+            (Placement::Window, "Pop out", "pop-out"),
+        ] {
             menu = menu.child(
                 div()
-                    .id(("place-box", i))
-                    .w(px((w / 3. - 12.).min(170.)))
-                    .h(px(100.))
+                    .id(icon)
+                    .group("placement")
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(76.))
                     .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
-                    .rounded_lg()
+                    .gap(px(6.))
+                    .rounded(px(9.))
                     .border_1()
                     .border_color(rgb(c.border))
                     .bg(rgb(c.tile))
+                    .text_size(px(13.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(c.active)).border_color(rgb(c.green)))
-                    .child(title)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                    .hover(|s| {
+                        s.bg(rgb(c.active))
+                            .border_color(rgb(c.green))
+                            .text_color(rgb(c.ink))
+                    })
+                    .child(
+                        chrome::icon(icon, 26., c.muted)
+                            .group_hover("placement", |s| s.text_color(rgb(c.ink))),
                     )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(move |s, _, _, cx| s.place(v, target, cx)),
-                    ),
+                    .child(title)
+                    .on_click(cx.listener(move |s, _, _, cx| s.place(v, target, cx))),
             );
         }
-        Some(menu)
+        Some(
+            div()
+                .absolute()
+                .left(bounds.left())
+                .top(bounds.top())
+                .w(bounds.size.width)
+                .h(bounds.size.height)
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, cx| {
+                        s.panes.menu = None;
+                        cx.notify();
+                    }),
+                )
+                .child(menu),
+        )
     }
 }
 
 impl Shell {
+    pub(super) fn selecting_other_page(&self) -> bool {
+        self.tree
+            .view
+            .restoring(&self.tree.browser)
+            .is_some_and(|visit| self.other_visit() == Some(visit))
+    }
+
+    pub(super) fn take_peer_restore(&mut self) -> Option<Load> {
+        let visit = self.tree.view.restoring(&self.tree.browser)?;
+        if self.panes.peer.is_some() || self.panes.view.restoring(&self.tree.browser) != Some(visit)
+        {
+            return None;
+        }
+        let load = self.panes.loading.take()?;
+        self.panes.view.failed();
+        Some(load)
+    }
+
+    fn restore_target(&self) -> Option<VisitId> {
+        self.document?;
+        let tree = self.active()?.id;
+        let pair = self.panes.pairs.get(&tree)?;
+        if !pair.valid(tree, &self.forest) {
+            return None;
+        }
+        self.other_visit()
+    }
+
+    pub(super) fn restore_other_page(&mut self) {
+        if self.panes.peer.is_some() || self.panes.loading.is_some() {
+            return;
+        }
+        let Some(visit) = self.restore_target() else {
+            return;
+        };
+        self.panes.failure = None;
+        match self.tree.restore_peer(&mut self.panes.view, visit) {
+            Ok((url, target)) => self.panes.loading = Some(self.start_load(url, target)),
+            Err(error) => self.peer_failure(error.to_string()),
+        }
+    }
+
     pub(super) fn bind_peer(&mut self, peer: Option<u32>) {
         if self.panes.peer == peer {
-            return;
+            if peer.is_some() || (self.panes.loading.is_none() && self.panes.failure.is_none()) {
+                return;
+            }
+            let restoring = self.panes.view.restoring(&self.tree.browser);
+            let failed = self.panes.failure.as_ref().map(|(visit, _)| *visit);
+            if let Some(visit) = restoring.or(failed)
+                && self.restore_target() == Some(visit)
+            {
+                return;
+            }
         }
         if let Some(load) = self.panes.loading.take() {
             self.page.send(format!("stop {}", load.id));
@@ -790,6 +994,7 @@ impl Shell {
             .unwrap_or_default();
         self.panes.peer = peer;
         self.panes.failure = None;
+        self.rebuild();
     }
 
     pub(super) fn focus_peer(&mut self, cx: &mut Context<Self>) {
@@ -815,7 +1020,7 @@ impl Shell {
         std::mem::swap(&mut self.frame, &mut self.panes.frame);
         self.page.send(format!("show {next} {old}"));
         self.apply_scale(next);
-        if let Some(message) = self.panes.failure.take() {
+        if let Some((_, message)) = self.panes.failure.take() {
             self.notice(message);
         }
         if let Err(error) = self.refresh() {
@@ -829,15 +1034,19 @@ impl Shell {
             self.page.send(format!("stop {}", load.id));
         }
         self.panes.view.failed();
-        self.panes.failure = Some(message);
+        self.panes.failure = self.other_visit().map(|visit| (visit, message));
     }
 
     pub(super) fn observe_peer(&mut self, event: &Event) -> Result<bool> {
         use canopy::address::web_url;
         use canopy::browser::Visibility::Unfocused;
-        let Some(old) = self.panes.peer else {
-            return Ok(false);
-        };
+        if self.panes.peer.is_none() {
+            self.bind_peer(None);
+            if self.panes.loading.is_none() {
+                return Ok(false);
+            }
+        }
+        let old = self.panes.peer.unwrap_or_default();
         let expected = self.panes.loading.as_ref().map_or(0, |l| l.id);
         let matches_request =
             |request: u32, source: u32| request == expected && (request != 0 || source == old);
@@ -901,7 +1110,7 @@ impl Shell {
                 document,
                 code,
             } if matches_request(*request, *document) => {
-                if *code == -3 {
+                if *code == -3 && self.panes.peer.is_some() {
                     view.failed();
                     self.panes.loading = None;
                 } else {
@@ -936,5 +1145,15 @@ impl Shell {
         self.refresh()?;
         self.apply_mute();
         Ok(true)
+    }
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        self.cancel_resize();
+        self.panes.view.flush_scroll(&mut self.tree.browser);
+        if let Err(error) = self.panes.save_splits(&self.dir) {
+            eprintln!("Could not save page splits: {error}");
+        }
     }
 }

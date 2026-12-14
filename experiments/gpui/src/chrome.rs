@@ -83,6 +83,9 @@ pub(super) fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
         "focus-right" => {
             r#"<rect x="2" y="4" width="20" height="16" rx="2" stroke-width="1.6"/><path d="M13 7h6v10h-6z" fill="currentColor"/>"#
         }
+        "pop-out" => {
+            r#"<path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M10 14 21 3m-8 0h8v8" stroke-width="1.8"/>"#
+        }
         "column" => {
             r#"<rect x="3" y="4" width="18" height="16" rx="2" stroke-width="1.8"/><path d="M10 4v16" stroke-width="1.8"/>"#
         }
@@ -141,7 +144,7 @@ impl Tab {
     }
 }
 
-fn monogram(url: &Url, size: f32) -> Div {
+pub(super) fn monogram(url: &Url, size: f32) -> Div {
     let site = site_key(url);
     let hash = site
         .bytes()
@@ -286,14 +289,16 @@ impl Shell {
                     )
                 });
         }
-        let text =
-            if self.error.is_some() || (self.loading.is_some() && self.form_question().is_none()) {
-                self.location().to_owned()
-            } else {
-                self.current()
-                    .map(|v| format!("{} · {}", site_key(&v.url), v.label()))
-                    .unwrap_or_else(|| "Search or enter an address".into())
-            };
+        let text = if let Some(load) = self.loading.as_ref().filter(|l| l.placement.is_some()) {
+            format!("Opening {}…", load.url)
+        } else if self.error.is_some() || (self.loading.is_some() && self.form_question().is_none())
+        {
+            self.location().to_owned()
+        } else {
+            self.current()
+                .map(|v| format!("{} · {}", site_key(&v.url), v.label()))
+                .unwrap_or_else(|| "Search or enter an address".into())
+        };
         let live = self
             .live_pages
             .iter()
@@ -309,6 +314,11 @@ impl Shell {
         }) || self
             .current()
             .is_some_and(|v| !self.forest.children(v.id).is_empty());
+        let visit = self
+            .forest
+            .current()
+            .filter(|_| self.panes.enabled && self.document.is_some());
+        let split = visit.is_some_and(|v| self.pane_label(v).is_some());
         let mut bar = bar
             .child(
                 button("back", cx, |s, cx| s.navigate(Act::Back, cx))
@@ -330,6 +340,9 @@ impl Shell {
                         if forward { c.muted } else { c.faint },
                     )),
             )
+            .when_some(visit.filter(|_| !split), |bar, v| {
+                bar.child(self.grip(v, cx))
+            })
             .child(
                 button("search", cx, |s, cx| s.search(false, cx))
                     .w(px(680.))
@@ -346,32 +359,27 @@ impl Shell {
                     .when(!narrow, |s| s.child(c.shortcut("Ctrl K"))),
             )
             .child(div().flex_grow(1.).min_w(px(6.)))
-            .when(self.panes.enabled && self.document.is_some(), |bar| {
-                let Some(v) = self.forest.current() else {
-                    return bar;
-                };
-                let split = self.pane_label(v).is_some();
-                bar.child(self.grip(v, 2, cx))
-                    .when_some(self.other_side(), |bar, other| {
-                        let icon_name = if other == 1 {
-                            "focus-left"
-                        } else {
-                            "focus-right"
-                        };
-                        bar.child(
-                            button("switch-pane", cx, move |s, cx| s.focus_side(other, cx))
-                                .size(px(28.))
-                                .justify_center()
-                                .child(icon(icon_name, 18., c.ink)),
-                        )
-                    })
-                    .child(
-                        button("split", cx, |s, cx| s.toggle_split(cx))
-                            .h(px(28.))
-                            .px_2()
-                            .flex_shrink_0()
-                            .child(if split { "Single" } else { "Split" }),
+            .when(visit.is_some(), |bar| {
+                bar.when_some(self.other_side(), |bar, other| {
+                    let icon_name = if other == 1 {
+                        "focus-left"
+                    } else {
+                        "focus-right"
+                    };
+                    bar.child(
+                        button("switch-pane", cx, move |s, cx| s.focus_side(other, cx))
+                            .size(px(28.))
+                            .justify_center()
+                            .child(icon(icon_name, 18., c.ink)),
                     )
+                })
+                .child(
+                    button("split", cx, |s, cx| s.toggle_split(cx))
+                        .h(px(28.))
+                        .px_2()
+                        .flex_shrink_0()
+                        .child(if split { "Single" } else { "Split" }),
+                )
             })
             .children(self.playing_button(cx))
             .children(self.sound_button(cx))
@@ -674,6 +682,7 @@ impl Shell {
                     button(format!("page-{id}"), cx, move |s, cx| {
                         s.navigate(Act::Select(id), cx)
                     })
+                    .map(|row| self.draggable_page(row, id, cx))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |s, e: &MouseDownEvent, _, cx| {
@@ -698,6 +707,9 @@ impl Shell {
                         s.child(div().rounded_full().bg(rgb(c.green)).size(px(5.)))
                     })
                     .child(label(short_name(&self.forest, id)).flex_1())
+                    .when_some(self.pane_label(id), |s, side| {
+                        s.child(c.muted().child(side))
+                    })
                     .when(self.tree.audible.contains(&id), |s| {
                         s.child(icon("speaker", 15., VOICE))
                     })
@@ -748,7 +760,7 @@ impl Shell {
     }
 }
 
-struct Tip(String);
+pub(super) struct Tip(pub(super) String);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = colors(cx);

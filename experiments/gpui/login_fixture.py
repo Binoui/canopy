@@ -292,6 +292,20 @@ function tone() {
             self.end_headers()
             self.wfile.write(b"incomplete")
             return
+        if self.path in ("/resize/left", "/resize/right"):
+            with Path(sys.argv[1]).with_suffix(".hits").open("a") as hits:
+                print(self.path, file=hits)
+            self.page("Resize", """
+<script>
+let clicks = 0, x = 0;
+function report() {
+    document.title = [location.pathname.split('/').pop(), innerWidth, clicks, x].join(' ');
+}
+onresize = report;
+onclick = event => { clicks++; x = event.clientX; report(); };
+report();
+</script>""")
+            return
         if self.path in ("/live", "/live/child"):
             with Path(sys.argv[1]).with_suffix(".hits").open("a") as hits:
                 print("live", file=hits)

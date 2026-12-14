@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+echo on > "$profile/experimental-page-windows"
+current() { sql 'select current_id from session'; }
+expect_requests() {
+    local count
+    for _ in {1..65}; do
+        count=$(wc -l < "$RUN/port.hits")
+        if (( count == $1 )); then return; fi
+        if (( count > $1 )); then break; fi
+        sleep .15
+    done
+    echo "Expected $1 page requests, saw $count" >&2
+    exit 1
+}
+split() {
+    "$V" key ctrl+alt+s
+    "$V" key ctrl+l
+    "$V" type "$url/resize/right"
+    "$V" key Return
+    expect 'right 507 0 0'
+    xdotool mousemove 772 400 mousedown 1 sleep .1 mousemove "$1" 400 mouseup 1
+}
+open_window "$url/resize/left"
+expect 'left 1016 0 0'
+first=$(current)
+split 930
+expect 'right 349 0 0'
+second=$(current)
+
+load "$url/resize/left" 'left 1016 0 0'
+third=$(current)
+split 600
+expect 'right 679 0 0'
+"$V" click 415 400
+expect 'left 335 1 151'
+close_window
+
+open_window
+expect_requests 6
+expect 'left 335 0 0'
+[[ $(current) == "$third" ]]
+"$V" click 701 400
+expect 'right 679 1 100'
+echo 'PASS only the active tree loads at startup, with the left page focused'
+
+"$V" key ctrl+1
+expect_requests 8
+expect 'right 349 0 0'
+[[ $(current) == "$second" ]]
+"$V" click 860 400
+expect 'left 665 1 596'
+[[ $(current) == "$first" && $(sql 'select count(*) from visits') == 4 ]]
+echo 'PASS the other tree restores its own split, focus and visits on demand'
+
+"$V" key ctrl+alt+s
+expect 'left 1016 1 596'
+close_window
+open_window
+expect 'left 1016 0 0'
+[[ $(current) == "$first" ]]
+expect_requests 9
+"$V" key ctrl+2
+expect_requests 11
+expect 'right 679 0 0'
+echo 'PASS Single clears just one split across restart'
+close_window
+
+open_window "$url/trail/slow"
+expect Slow
+split 930
+expect 'right 349 0 0'
+close_window
+resume_slow() {
+    : > "$RUN/port.waiting"
+    open_window
+    for _ in {1..50}; do
+        if [[ $(cat "$RUN/port.waiting") == pending ]]; then return; fi
+        sleep .05
+    done
+    echo 'The second page did not start reopening' >&2
+    exit 1
+}
+resume_slow
+"${gpui[@]}" --data-dir "$profile" "http://127.0.0.1:1/unreachable"
+timeout 5 xdotool search --sync --onlyvisible --name '^Page unavailable .*Canopy' >/dev/null
+sleep 2.5
+seen=$(sql "select title from visits where url='$url/trail/slow'")
+echo "Slow page title after foreground failure: $seen"
+[[ $seen == Slow ]]
+close_window
+before=$(grep -c '^GET /trail/slow' "$RUN/port.trail")
+resume_slow
+"$V" key ctrl+alt+Left
+expect Late
+"$V" key ctrl+alt+Right
+expect 'right 349 0 0'
+[[ $(grep -c '^GET /trail/slow' "$RUN/port.trail") == $((before + 1)) ]]
+echo 'PASS selecting a page mid-restore reuses the pending request'
+close_window
