@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 inline void SendEvent(CefRefPtr<CefDictionaryValue> event) {
     if (!CefCurrentlyOn(TID_UI)) {
@@ -45,6 +46,13 @@ class Navigation {
         Dict event;
         std::optional<Traversal> traversal;
     };
+    struct Reply {
+        int id;
+        bool ok;
+        std::string data;
+    };
+    std::vector<Reply> early_;
+    int submitting_ = 0;
     std::optional<Load> load_;
     std::optional<Traversal> traversal_;
     std::deque<Notice> notices_;
@@ -96,17 +104,27 @@ class Navigation {
         event->SetInt("index", index);
     }
 
+    template <class Register>
+    void submit(CefRefPtr<CefBrowser> browser, const char *method, Dict params, Register register_id) {
+        // CEF can report results from any observer before returning this call's ID.
+        ++submitting_;
+        register_id(browser->GetHost()->ExecuteDevToolsMethod(0, method, params));
+        if (--submitting_)
+            return;
+        for (const auto &reply : std::exchange(early_, {}))
+            result(reply.id, reply.ok, reply.data.data(), reply.data.size());
+    }
+
     void read_history(CefRefPtr<CefBrowser> browser, Dict event, std::optional<Traversal> target) {
-        // Chromium can deliver the reply before ExecuteDevToolsMethod returns.
         notices_.push_back({-1, event, target});
-        int method = browser->GetHost()->ExecuteDevToolsMethod(0, "Page.getNavigationHistory", nullptr);
-        if (!notices_.empty() && notices_.back().method == -1) {
-            notices_.back().method = method;
-            if (!method) {
+        auto &notice = notices_.back();
+        submit(browser, "Page.getNavigationHistory", nullptr, [&](int id) {
+            notice.method = id;
+            if (!id) {
                 snapshot(event, nullptr);
                 flush();
             }
-        }
+        });
     }
 
   public:
@@ -150,13 +168,16 @@ class Navigation {
         auto params = CefDictionaryValue::Create();
         params->SetInt("entryId", entry);
         traversal_ = Traversal{request, 0, entry, consent};
-        int method = browser->GetHost()->ExecuteDevToolsMethod(0, "Page.navigateToHistoryEntry", params);
-        if (!method) {
-            traversal_.reset();
-            reject(request, ERR_FAILED);
-        } else if (traversal_) {
-            traversal_->method = method;
-        }
+        submit(browser, "Page.navigateToHistoryEntry", params, [&](int id) {
+            if (!traversal_ || traversal_->request != request)
+                return;
+            if (id) {
+                traversal_->method = id;
+            } else {
+                traversal_.reset();
+                reject(request, ERR_FAILED);
+            }
+        });
     }
 
     void stop(CefRefPtr<CefBrowser> browser) {
@@ -242,14 +263,18 @@ class Navigation {
     }
 
     void result(int id, bool ok, const void *data, size_t size) {
-        if (traversal_ && (id == traversal_->method || !traversal_->method)) {
+        if (submitting_) {
+            early_.push_back({id, ok, size ? std::string(static_cast<const char *>(data), size) : std::string()});
+            return;
+        }
+        if (traversal_ && id == traversal_->method) {
             if (!ok) {
                 reject(traversal_->request, ERR_FAILED);
                 traversal_.reset();
             }
             return;
         }
-        auto notice = std::find_if(notices_.begin(), notices_.end(), [id](const Notice &n) { return n.method == id || n.method == -1; });
+        auto notice = std::find_if(notices_.begin(), notices_.end(), [id](const Notice &n) { return n.method == id; });
         if (notice == notices_.end())
             return;
         auto value = ok ? CefParseJSON(data, size, JSON_PARSER_RFC) : nullptr;
