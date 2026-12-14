@@ -42,9 +42,9 @@ Open **Settings and privacy** with **Ctrl+,**. Use **Tab** to move between rows 
 * **Theme** changes the window and tells websites which color scheme you prefer. Choose **System** to follow the desktop.
 * **Search engine** applies to the palette and queries sent from the command line. Choose a preset or save an HTTPS URL with `%s` for the query, such as `https://example.com/search?q=%s`.
 * **Block ads and trackers** applies to new requests. Changing **Block on this site** reloads the page. The exception matches its scheme, host and port.
-* **Offer to fill and save passwords** controls sign-in detection. Turn it off to stop offers while keeping access to **Manage passwords**. GPUI supports the Canopy vault. If a profile names an external password helper, offers stay off until you select the vault.
+* **Offer to fill and save passwords** controls sign-in detection. Turn it off to stop offers while keeping access to **Manage passwords**. Choose **Canopy vault** or an installed password helper. Use the arrow keys to highlight a provider and **Enter** to select it.
 
-The blocker uses EasyList, EasyPrivacy and Liste FR. Set `CANOPY_BLOCKLISTS` to space-separated list URLs to replace them, or to an empty string to disable lists. Canopy loads cached rules before opening a page. On first use, requests can go through while lists download. Requests also go through if the filter times out, disconnects or reaches its queue limit. Settings reports a lost connection.
+The blocker uses EasyList, EasyPrivacy and Liste FR. Set `CANOPY_BLOCKLISTS` to space-separated list URLs to replace them, or to an empty string to disable lists. Canopy loads cached rules before opening a page. On first use, requests can go through while lists download. Requests also go through if the filter times out, disconnects or reaches its queue limit. A late reply is discarded and filtering resumes. If the connection breaks, Settings asks you to restart Canopy.
 
 CEF filters network requests associated with a page. It does not hide page elements or cover requests that run without a browser, such as some service worker traffic.
 
@@ -56,7 +56,9 @@ When the site stops asking for a password, choose **Save**, **Not now** or **Nev
 
 On a sign-in page, click the key button or press **Ctrl+Shift+L**. For a two-step login, use it on each page. Canopy waits for you to submit the form. It matches the exact scheme, host and port of the main page. It skips embedded frames and insecure sites, except local addresses such as localhost and loopback.
 
-In **Manage passwords**, search by site or username, add or edit logins, and manage sites where Canopy should never save a password. You have ten seconds to undo a deletion. Revealed passwords hide after 30 seconds. Canopy also clears a copied password after 30 seconds if it still owns the clipboard entry.
+Canopy lists executable `canopy-login-NAME` helpers next to the browser or on `PATH`. Only choose helpers you trust. The selected helper receives the page address for lookups and the credentials you agree to save. If it is locked, use **Ctrl+Shift+L** to unlock it, then use the shortcut again to fill. The unlock state lasts until you quit or switch providers. If the selected helper is missing, offers stay off. See the [Bitwarden setup](../../docs/guide.md#bitwarden-reference-helper).
+
+**Manage passwords** always edits the Canopy vault. Search by site or username, add or edit logins, and manage sites where Canopy should never save a password. You have ten seconds to undo a deletion. Revealed passwords hide after 30 seconds. Canopy also clears a copied password after 30 seconds if it still owns the clipboard entry.
 
 **Import CSV** previews the changes and lets you skip or replace conflicting logins. **Export CSV** asks for confirmation before writing the file. The file is readable only by its owner, but **the passwords are in plain text**. Delete it after use.
 
@@ -73,6 +75,8 @@ Run `experiments/gpui/check-tree` to test the window against local pages. It use
 Run `experiments/gpui/check-logins` with the same tools and Python 3 to check sign-in persistence, explicit fill, saving, updating and account selection. It uses a loopback website, synthetic accounts and a private file-backed test vault.
 
 Run `experiments/gpui/check-settings` with the same tools and Python's Tk bindings. It checks theme changes inside Chromium, search preferences, server-side request counts, site exceptions, password editing and persistence across restarts.
+
+Run `experiments/gpui/check-passwords` to check CSV confirmation, file permissions and password expiry. It uses a private D-Bus session with Python’s dbus, GLib and Tk bindings. Run `experiments/gpui/check-helper` to test the Bitwarden helper with a stand-in for `bw` and a private test vault. Run `experiments/gpui/check-filter` to check timeout recovery and a burst of blocked requests in the sandboxed CEF helper.
 
 ## Compare the six website shortcuts
 
