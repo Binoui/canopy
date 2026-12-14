@@ -373,7 +373,7 @@ impl Shell {
             let open = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    app_id: Some("dev.binoui.canopy.gpui".into()),
+                    app_id: Some(APP_ID.into()),
                     ..Default::default()
                 },
                 move |window, cx| {

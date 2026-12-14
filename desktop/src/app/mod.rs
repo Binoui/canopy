@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 use tree::{Act, Change, Draft, HistoryTarget, LivePage, Target, Tree};
 use url::Url;
 
+const APP_ID: &str = "dev.binoui.canopy.gpui";
 const RAIL: f32 = 264.;
 const BAR: f32 = 42.;
 
@@ -119,7 +120,7 @@ pub(super) fn run() -> Result<()> {
                         cx,
                     ))),
                     window_min_size: Some(gpui::size(px(740.), px(480.))),
-                    app_id: Some("dev.binoui.canopy".into()),
+                    app_id: Some(APP_ID.into()),
                     ..Default::default()
                 },
                 move |window, cx| {
