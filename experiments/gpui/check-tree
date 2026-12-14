@@ -181,15 +181,16 @@ timeout 10 xdotool search --sync --onlyvisible --name '^Canopy$' >/dev/null
 "$V" shot 24-empty window
 [[ -z $(sql 'SELECT current_id FROM session') ]]
 "$V" click 1220 21
-"$V" type Meadow
 "$V" shot 25-history window
-"$V" key shift+Delete
+xdotool keydown Shift_L key Delete sleep 0.15 key Delete keyup Shift_L
+sleep 0.4
 "$V" shot 25-deleted window
 [[ $(sql "SELECT count(*) FROM visits WHERE title='Meadow'") == 0 ]]
 [[ $(sql 'SELECT count(*) FROM visits') == 3 ]]
 [[ $(sql 'SELECT count(*) FROM bookmarks') == 2 ]]
 "$V" click 360 165
 "$V" shot 25-undo window
+"$V" type Meadow
 [[ $(sql "SELECT place FROM visits JOIN tree_state ON root_id=id WHERE title='Meadow'") == history ]]
 [[ -z $(sql 'SELECT current_id FROM session') ]]
 "$V" key Return

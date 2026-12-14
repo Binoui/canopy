@@ -35,7 +35,7 @@ Type a known site name such as `reddit` and press **Enter** to open its home pag
 | **Ctrl+,** or the sliders button | Open Settings and privacy. |
 | **Ctrl+Shift+S** or **Sync** | Sign in, check sync status, sync now or manage devices. |
 | **Ctrl+H**, **Ctrl+Shift+T** | Find closed trees or undo the most recent close. |
-| **Delete** beside a tree in History, or **Shift+Delete** | Remove the closed tree and all its pages from History and search. **Undo** restores the last deletion until you leave History or delete another tree. |
+| **Delete** beside a tree in History, or **Shift+Delete** | Remove the closed tree and all its pages from History and search. Release Shift between deletions. **Undo** restores the last deletion until you leave History or delete another tree. |
 | **Alt+Left**, **Alt+Right**, **Ctrl+R**, **Ctrl+Q** | Go to the parent, open the most recent child, reload or quit. |
 
 The start page has Continue cards, tree notes, bookmarks and suggestions. Search can open existing saved text offline. **Open source** returns to the original visit. **Esc** dismisses the active screen or stops a pending load. While reading, **Esc** goes to the website. This experiment covers the left sidebar and the start and search screens. The spatial map and split panes are still missing.
