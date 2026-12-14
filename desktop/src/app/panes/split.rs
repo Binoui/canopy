@@ -73,6 +73,27 @@ impl Split {
     }
 }
 
+pub(super) fn pair_bounds(mut bounds: Bounds<Pixels>, third: bool) -> Bounds<Pixels> {
+    if third && bounds.size.width >= px(960.) {
+        bounds.size.width -= ((bounds.size.width - GAP * 2.) / 3.).floor() + GAP;
+    }
+    bounds
+}
+
+pub(super) fn with_third(bounds: Bounds<Pixels>, split: Split) -> (Layout, Bounds<Pixels>) {
+    let area = pair_bounds(bounds, true);
+    let mut pair = split.layout(area);
+    let third = if area != bounds {
+        Bounds::from_corners(point(area.right() + GAP, area.top()), bounds.bottom_right())
+    } else {
+        let right = &mut pair.panes[1];
+        right.size.height = ((bounds.size.height - GAP).max(Pixels::ZERO) / 2.).floor();
+        let top = (right.bottom() + GAP).min(bounds.bottom());
+        Bounds::from_corners(point(right.left(), top), bounds.bottom_right())
+    };
+    (pair, third)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,5 +161,24 @@ mod tests {
             );
             assert_eq!(split.layout(area(802.)).center, px(665.));
         }
+    }
+
+    #[test]
+    fn third_is_a_column_or_shares_the_right_side() {
+        let wide = area(1016.);
+        let (pair, third) = with_third(wide, Split::default());
+        assert_eq!(third.left(), pair.panes[1].right() + GAP);
+        assert_eq!(third.top(), wide.top());
+        assert_eq!(third.bottom_right(), wide.bottom_right());
+        assert_eq!(
+            pair.center,
+            Split::default().layout(pair_bounds(wide, true)).center
+        );
+        let narrow = area(740.);
+        let (pair, third) = with_third(narrow, Split::default());
+        assert_eq!(third.left(), pair.panes[1].left());
+        assert_eq!(third.top(), pair.panes[1].bottom() + GAP);
+        assert_eq!(third.bottom_right(), narrow.bottom_right());
+        assert_eq!(pair.panes[0].size.height, narrow.size.height);
     }
 }

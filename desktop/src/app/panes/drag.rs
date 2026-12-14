@@ -132,7 +132,10 @@ impl Shell {
 
     fn drop_area(&self, window: &Window) -> DropArea {
         let pair = self.pair();
-        let area = content_bounds(self.page_bounds(window), pair.is_some());
+        let area = content_bounds(
+            split::pair_bounds(self.page_bounds(window), self.third_visible()),
+            pair.is_some(),
+        );
         DropArea::new(area, pair.map(|p| p.split).unwrap_or_default())
     }
 }
@@ -159,7 +162,7 @@ impl DropArea {
 
     fn target(&self, pointer: Point<Pixels>, detached: bool) -> Option<Placement> {
         if !detached && self.area.contains(&pointer) && self.pop_out.contains(&pointer) {
-            Some(Placement::Window)
+            Some(Placement::Float)
         } else {
             self.side(pointer)
         }
@@ -179,7 +182,7 @@ impl DropArea {
         let pane = match target {
             Placement::Left => self.layout.panes[0],
             Placement::Right => self.layout.panes[1],
-            Placement::Window => {
+            Placement::Float | Placement::Window => {
                 let size = self.area.size;
                 return self.area.inset(size.height.min(size.width) * 0.1);
             }
@@ -251,7 +254,7 @@ impl Render for Preview {
         let target = area.target(pointer, detached);
         if let Some(target) = target {
             let pane = area.preview(target);
-            let pop = target == Placement::Window;
+            let pop = target == Placement::Float;
             overlay = overlay.child(anchored().position(pane.origin).child(outline(target)));
             if !detached {
                 overlay = overlay.child(
@@ -271,11 +274,11 @@ impl Render for Preview {
                             .text_size(px(13.))
                             .text_color(rgb(if pop { c.ink } else { c.text }))
                             .child(chrome::icon(
-                                "pop-out",
+                                "float",
                                 16.,
                                 if pop { c.ink } else { c.muted },
                             ))
-                            .child("Pop out"),
+                            .child("Float"),
                     ),
                 );
             }
@@ -324,7 +327,7 @@ mod tests {
         assert_eq!(target(565., 200.), Some(Placement::Right));
         assert_eq!(area.preview(Placement::Left).right(), px(556.));
         assert_eq!(area.preview(Placement::Right).left(), px(574.));
-        assert_eq!(target(765., 110.), Some(Placement::Window));
+        assert_eq!(target(765., 110.), Some(Placement::Float));
         assert_eq!(
             area.target(point(px(765.), px(110.)), true),
             Some(Placement::Right)

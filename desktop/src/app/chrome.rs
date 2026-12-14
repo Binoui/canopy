@@ -84,6 +84,9 @@ pub(super) fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
             r#"<rect x="2" y="4" width="20" height="16" rx="2" stroke-width="1.6"/><path d="M13 7h6v10h-6z" fill="currentColor"/>"#
         }
         "expand" => r#"<path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5" stroke-width="1.8"/>"#,
+        "float" => {
+            r#"<path d="M9 5H5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-3" stroke-width="1.7"/><rect x="11" y="3" width="11" height="9" rx="1.6" stroke-width="1.7"/>"#
+        }
         "pop-out" => {
             r#"<path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M10 14 21 3m-8 0h8v8" stroke-width="1.8"/>"#
         }
@@ -374,12 +377,43 @@ impl Shell {
                             .child(icon(icon_name, 18., c.ink)),
                     )
                 })
+                .when(self.can_add_third(), |bar| {
+                    bar.child(
+                        button("add-pane", cx, |s, cx| {
+                            if s.active().is_some_and(|t| t.page_count <= 2)
+                                && let Some(parent) = s.forest.current()
+                            {
+                                s.open(Scope::Third(parent), false, cx);
+                            } else if let Some(map) = s.map.as_mut()
+                                && !map.adding
+                            {
+                                map.adding = true;
+                                cx.notify();
+                            } else {
+                                s.toggle_map(cx);
+                                if let Some(map) = s.map.as_mut() {
+                                    map.adding = true;
+                                }
+                            }
+                        })
+                        .h(px(28.))
+                        .px_2()
+                        .flex_shrink_0()
+                        .child("Add pane"),
+                    )
+                })
                 .child(
                     button("split", cx, |s, cx| s.toggle_split(cx))
                         .h(px(28.))
                         .px_2()
                         .flex_shrink_0()
-                        .child(if split { "Single" } else { "Split" }),
+                        .child(if self.document == self.reference_doc() {
+                            "Dock"
+                        } else if split {
+                            "Single"
+                        } else {
+                            "Split"
+                        }),
                 )
             })
             .children(self.playing_button(cx))

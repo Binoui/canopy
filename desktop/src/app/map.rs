@@ -10,14 +10,15 @@ use gpui::{
 };
 use std::collections::HashMap;
 
-const HEADER: f32 = 44.;
-const FOOTER: f32 = 64.;
+pub(super) const HEADER: f32 = 44.;
+pub(super) const FOOTER: f32 = 64.;
 
 const ACROSS: f32 = 2.;
 const DOWN: f32 = 1.6;
 
 #[derive(Default)]
 pub(super) struct Map {
+    pub(super) adding: bool,
     camera: Option<Camera>,
     pan: Option<Point<Pixels>>,
 }
@@ -122,7 +123,11 @@ impl Shell {
             .and_then(|map| map.camera)
             .unwrap_or(pages);
         let header = map_header(
-            tree.title.clone(),
+            if self.map.as_ref().is_some_and(|m| m.adding) {
+                "Choose a page for the third pane".into()
+            } else {
+                tree.title.clone()
+            },
             layout.cards.len(),
             width,
             camera,
@@ -162,6 +167,7 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, _| {
+                    this.blur_reference();
                     if let Some(map) = &mut this.map {
                         map.pan = Some(event.position);
                     }
@@ -249,6 +255,9 @@ impl Shell {
 
         root.track_focus(&self.focus)
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if this.reference_input().is_some() {
+                    return;
+                }
                 let Some(map) = &mut this.map else { return };
                 let current = map.camera.unwrap_or(pages);
                 let view = match event.keystroke.key.as_str() {
@@ -264,7 +273,42 @@ impl Shell {
             }))
             .child(header)
             .child(plane)
-            .child(map_targets(width, cx))
+            .child(if self.map.as_ref().is_some_and(|m| m.adding) {
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .h(px(FOOTER))
+                    .border_t_1()
+                    .border_color(rgb(c.border))
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .id("new-third")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .bg(rgb(c.active))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(c.hover)))
+                            .child("Enter address    Ctrl + L")
+                            .on_click(cx.listener(|s, _, _, cx| s.search(false, cx))),
+                    )
+                    .child(
+                        div()
+                            .id("cancel-third")
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(c.hover)))
+                            .child("Cancel")
+                            .on_click(cx.listener(|s, _, _, cx| s.toggle_map(cx))),
+                    )
+            } else {
+                map_targets(width, cx)
+            })
     }
 
     fn map_card(
@@ -322,8 +366,14 @@ impl Shell {
             .hover(|s| s.border_color(rgb(c.green)).bg(rgb(c.hover)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.map = None;
-                this.navigate(Act::Select(id), cx);
+                if this.map.as_ref().is_some_and(|m| m.adding) && this.can_add_third() {
+                    if this.pane_label(id).is_none() {
+                        this.add_pane(Act::Select(id), cx);
+                    }
+                } else {
+                    this.map = None;
+                    this.navigate(Act::Select(id), cx);
+                }
             }))
             .on_drag(id, {
                 let title = title.clone();
@@ -359,7 +409,7 @@ impl Shell {
 
         let frame = self
             .doc_for(id)
-            .filter(|doc| Some(*doc) == self.document || Some(*doc) == self.panes.peer)
+            .filter(|doc| self.viewing(*doc))
             .and_then(|doc| self.frame_for(doc));
         let preview = div()
             .flex_1()
@@ -442,7 +492,7 @@ fn map_targets(width: f32, cx: &mut Context<Shell>) -> Div {
     for (label, target) in [
         ("Left", Placement::Left),
         ("Right", Placement::Right),
-        ("Pop out", Placement::Window),
+        ("Float", Placement::Float),
     ] {
         footer = footer.child(
             div()

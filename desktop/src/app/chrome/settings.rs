@@ -421,7 +421,7 @@ impl Shell {
             form.section(PageWindows, "Page windows · Experimental", cx)
                 .child(toggle(self.panes.enabled, Choice::PageWindows, cx))
                 .child(c.muted().child(
-                    "Arrange two pages side by side or in separate windows. Ctrl+E opens the map.",
+                    "Float a page, arrange up to three panes, or open a separate window. Ctrl+E opens the map.",
                 )),
         );
         panel = panel.child(

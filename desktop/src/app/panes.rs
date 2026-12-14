@@ -4,6 +4,9 @@ use split::{Layout, Split};
 use std::collections::HashMap;
 
 mod drag;
+mod floating;
+mod reference;
+use reference::Reference;
 mod resize;
 mod saved;
 mod split;
@@ -22,6 +25,7 @@ fn content_bounds(mut bounds: Bounds<Pixels>, paired: bool) -> Bounds<Pixels> {
 pub(crate) enum Placement {
     Left,
     Right,
+    Float,
     Window,
 }
 
@@ -58,15 +62,23 @@ impl Pair {
 }
 
 #[derive(Default)]
+pub(super) struct Secondary {
+    pub frame: Option<Update>,
+    pub doc: Option<u32>,
+    pub view: tree::View,
+    pub(super) loading: Option<Load>,
+    failure: Option<(VisitId, String)>,
+}
+
+#[derive(Default)]
 pub(crate) struct Panes {
     pub enabled: bool,
     pairs: HashMap<TreeId, Pair>,
     resize: Option<resize::Resize>,
-    pub frame: Option<Update>,
-    pub peer: Option<u32>,
-    pub view: tree::View,
-    pub(super) loading: Option<Load>,
-    failure: Option<(VisitId, String)>,
+    pub(super) other: Secondary,
+    pub(super) retired: Option<Update>,
+    pub(super) reference: Option<Reference>,
+    pub(super) float_box: floating::FloatBox,
     pub sizes: HashMap<u32, (u32, u32)>,
     window: Option<AnyWindowHandle>,
     returning: Option<drag::PageDrag>,
@@ -98,6 +110,7 @@ impl Shell {
             self.dir.join("experimental-page-windows"),
             if enabled { "on" } else { "off" },
         )?;
+        self.clear_reference();
         self.panes.enabled = enabled;
         self.panes.pairs.clear();
         self.panes.menu = None;
@@ -115,6 +128,9 @@ impl Shell {
     }
 
     pub(crate) fn pane_label(&self, visit: VisitId) -> Option<&'static str> {
+        if self.reference_visit() == Some(visit) {
+            return self.panes.reference.as_ref().map(|r| r.position.label());
+        }
         let pair = self.pair()?;
         Some(match (pair.detached, pair.side(visit)?) {
             (false, 0) => "Left",
@@ -141,7 +157,7 @@ impl Shell {
             .document
             .and(self.other_visit())
             .and_then(|v| self.doc_for(v));
-        if peer != self.panes.peer {
+        if peer != self.panes.other.doc {
             self.page
                 .send(format!("companion {}", peer.unwrap_or_default()));
             self.panes.sizes.clear();
@@ -150,7 +166,10 @@ impl Shell {
     }
 
     pub(super) fn prune_pairs(&mut self) {
-        if self.panes.pairs.is_empty() && self.panes.peer.is_none() && self.panes.loading.is_none()
+        self.prune_reference();
+        if self.panes.pairs.is_empty()
+            && self.panes.other.doc.is_none()
+            && self.panes.other.loading.is_none()
         {
             return;
         }
@@ -196,10 +215,8 @@ impl Shell {
         self.other_visit().and_then(|visit| self.doc_for(visit))
     }
 
-    pub(crate) fn beside(&mut self, act: Act, window: bool, cx: &mut Context<Self>) {
-        let target = if window {
-            Placement::Window
-        } else if self.forest.current().and_then(|v| self.pair()?.side(v)) == Some(1) {
+    pub(crate) fn beside(&mut self, act: Act, cx: &mut Context<Self>) {
+        let target = if self.forest.current().and_then(|v| self.pair()?.side(v)) == Some(1) {
             Placement::Left
         } else {
             Placement::Right
@@ -227,6 +244,20 @@ impl Shell {
         if self.active().is_none_or(|t| t.id != tree) {
             return;
         }
+        if target == Placement::Float {
+            return self.float_page(Act::Select(visit), cx);
+        }
+        if target == Placement::Window
+            && self.panes.reference.is_some()
+            && self.reference_visit() != Some(visit)
+        {
+            self.notice("Dock or close the reference first.".into());
+            cx.notify();
+            return;
+        }
+        if self.reference_visit() == Some(visit) {
+            self.clear_reference();
+        }
         if self.forest.current() != Some(visit)
             && self.pair().is_none_or(|p| p.side(visit).is_none())
         {
@@ -239,6 +270,20 @@ impl Shell {
     }
 
     pub(crate) fn toggle_split(&mut self, cx: &mut Context<Self>) {
+        if self.document.is_some() && self.document == self.reference_doc() {
+            return self.dock_float(cx);
+        }
+        if self.third_visible() {
+            let focus = self.reference_input().and(self.reference_visit());
+            self.clear_reference();
+            if let Some(visit) = focus
+                && let Some(tree) = self.forest.tree_of(visit)
+            {
+                self.panes.pairs.remove(&tree);
+                self.sync_peer();
+                return self.navigate(Act::Select(visit), cx);
+            }
+        }
         if let Some(tree) = self.active().map(|t| t.id) {
             if self.panes.pairs.remove(&tree).is_none() {
                 if let Some(v) = self.forest.current() {
@@ -253,8 +298,9 @@ impl Shell {
     }
 
     fn show_only(&mut self, visit: VisitId, cx: &mut Context<Self>) {
+        self.blur_reference();
         if self.other_visit() == Some(visit) {
-            if self.panes.peer.is_none() {
+            if self.panes.other.doc.is_none() {
                 self.notice("The other page isn't ready yet.".into());
                 cx.notify();
                 return;
@@ -267,6 +313,9 @@ impl Shell {
     }
 
     fn dock(&mut self, cx: &mut Context<Self>) {
+        if self.has_window_reference() {
+            return self.close_float(cx);
+        }
         if let Some(tree) = self.active().map(|t| t.id)
             && let Some(pair) = self.panes.pairs.get_mut(&tree)
         {
@@ -282,6 +331,7 @@ impl Shell {
     }
 
     pub(crate) fn focus_side(&mut self, side: usize, cx: &mut Context<Self>) {
+        self.blur_reference();
         if let Some(visit) = self.pair().and_then(|p| p.slots[side])
             && self.forest.current() != Some(visit)
         {
@@ -291,9 +341,16 @@ impl Shell {
 
     pub(super) fn window_activated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replication.foreground(window.is_window_active());
+        if window.is_window_active() && self.has_window_reference() {
+            if self.is_detached(window) {
+                self.focus_float(cx);
+            } else {
+                self.blur_reference();
+            }
+        }
         if !window.is_window_active() {
             cx.stop_active_drag(window);
-            let resized = self.cancel_resize();
+            let resized = self.cancel_resize() | self.panes.float_box.cancel();
             if self.panes.menu.take().is_some() || resized {
                 cx.notify();
             }
@@ -309,7 +366,7 @@ impl Shell {
     }
 
     pub(crate) fn toggle_window(&mut self, cx: &mut Context<Self>) {
-        if self.pair().is_some_and(|p| p.detached) {
+        if self.pair().is_some_and(|p| p.detached) || self.has_window_reference() {
             self.dock(cx);
         } else if let Some(v) = self.forest.current() {
             self.place(v, Placement::Window, cx);
@@ -317,6 +374,7 @@ impl Shell {
     }
 
     pub(crate) fn toggle_map(&mut self, cx: &mut Context<Self>) {
+        self.blur_reference();
         self.panes.menu = None;
         self.mode = Mode::Read;
         self.map = if self.map.is_some() {
@@ -364,7 +422,11 @@ impl Shell {
 
     pub(super) fn sync_windows(&mut self, cx: &mut Context<Self>) {
         self.cancel_hidden_resize();
-        if !self.pair().is_some_and(|p| p.detached) {
+        let detached = self.pair().is_some_and(|p| p.detached);
+        if detached && self.has_window_reference() {
+            self.clear_reference();
+        }
+        if !detached && !self.has_window_reference() {
             self.close_detached(cx);
         } else if self.panes.window.is_none() && !self.panes.opening {
             self.panes.opening = true;
@@ -424,13 +486,16 @@ impl Shell {
                     && matches!(event.keystroke.key.as_str(), "q" | "w")
                 {
                     s.dock(cx);
-                } else if s.pair().is_some_and(|p| p.slots[1] == s.forest.current())
+                } else if s.has_window_reference()
+                    || s.pair().is_some_and(|p| p.slots[1] == s.forest.current())
                     || event.keystroke.modifiers.alt
                 {
                     s.key(event, win, cx);
                 }
             }))
-            .child(if self.detached_focused() && self.mode.overlay() {
+            .child(if self.has_window_reference() {
+                self.reference_pane(self.page_bounds(window), Point::default(), cx)
+            } else if self.detached_focused() && self.mode.overlay() {
                 self.overlay(cx)
             } else {
                 self.page_area(self.page_bounds(window), true, cx)
@@ -448,11 +513,34 @@ impl Shell {
             )
     }
 
+    fn history_for(&mut self, doc: u32, act: Act, cx: &mut Context<Self>) {
+        if self.reference_doc() == Some(doc) {
+            self.focus_float(cx);
+            self.reference_navigation(act, cx);
+        } else {
+            if self.panes.other.doc == Some(doc) {
+                self.focus_peer(cx);
+            }
+            self.navigate(act, cx);
+        }
+    }
+
     fn input_for(&mut self, doc: u32, command: String, cx: &mut Context<Self>) {
-        if self.popup.is_some() || self.mode.overlay() || self.map.is_some() {
+        if self.popup.is_some() || self.mode.overlay() {
             return;
         }
-        if self.panes.peer == Some(doc) {
+        if self.reference_doc() == Some(doc) {
+            self.focus_float(cx);
+            if command.starts_with("down ") {
+                self.reference_press();
+            }
+            return self.page.send(format!("refinput {doc} {command}"));
+        }
+        if self.map.is_some() {
+            return;
+        }
+        self.blur_reference();
+        if self.panes.other.doc == Some(doc) {
             self.focus_peer(cx);
         }
         if self.document == Some(doc) {
@@ -464,9 +552,15 @@ impl Shell {
     }
 
     pub(super) fn frame_for(&self, doc: u32) -> Option<&Update> {
-        [&self.frame, &self.panes.frame]
-            .into_iter()
-            .flatten()
+        self.frame
+            .iter()
+            .chain(&self.panes.other.frame)
+            .chain(
+                self.panes
+                    .reference
+                    .iter()
+                    .filter_map(|r| r.page.frame.as_ref()),
+            )
             .find(|f| f.document == Some(doc))
     }
 
@@ -565,11 +659,11 @@ impl Shell {
             )
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
-                cx.listener(|this, _, _, cx| this.navigate(Act::Back, cx)),
+                cx.listener(move |s, _, _, cx| s.history_for(doc, Act::Back, cx)),
             )
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Forward),
-                cx.listener(|this, _, _, cx| this.navigate(Act::Forward, cx)),
+                cx.listener(move |s, _, _, cx| s.history_for(doc, Act::Forward, cx)),
             )
             .on_mouse_down(
                 MouseButton::Middle,
@@ -605,7 +699,7 @@ impl Shell {
                 .as_ref()
                 .is_none_or(|load| load.placement.is_some())
                 || self.form_question().is_some()
-                || self.panes.peer.is_some()
+                || self.panes.other.doc.is_some()
                 || self.selecting_other_page())
     }
 
@@ -636,7 +730,16 @@ impl Shell {
     ) -> Div {
         let c = chrome::colors(cx);
         let pair = self.pair();
-        let layout = pair.filter(|p| !p.detached).map(|p| p.split.layout(bounds));
+        let mut third = None;
+        let layout = pair.filter(|p| !p.detached).map(|p| {
+            if self.third_visible() {
+                let (layout, rect) = split::with_third(bounds, p.split);
+                third = Some(rect);
+                layout
+            } else {
+                p.split.layout(bounds)
+            }
+        });
         let rects = layout
             .as_ref()
             .map_or(std::slice::from_ref(&bounds), |layout| &layout.panes);
@@ -662,6 +765,7 @@ impl Shell {
                 .bg(rgb(c.bg));
             if let (Some(v), Some(doc)) = (visit, doc) {
                 let active = self.document == Some(doc);
+                let highlighted = active && self.reference_input().is_none();
                 let view = content_bounds(rect, pair.is_some());
                 if active {
                     self.panes.offset = (view.left().into(), view.top().into());
@@ -670,16 +774,17 @@ impl Shell {
                     let load = if active {
                         &self.loading
                     } else {
-                        &self.panes.loading
+                        &self.panes.other.loading
                     };
                     let address = if let Some(load) = load {
                         format!("Loading {}", load.url)
-                    } else if !active && let Some((_, message)) = &self.panes.failure {
+                    } else if !active && let Some((_, message)) = &self.panes.other.failure {
                         message.clone()
                     } else if active {
                         self.location().to_owned()
                     } else {
                         self.panes
+                            .other
                             .view
                             .location()
                             .map(Url::to_string)
@@ -708,16 +813,22 @@ impl Shell {
                             .child("Dock")
                             .on_click(cx.listener(|s, _, _, cx| s.dock(cx)))
                     } else {
-                        button("window", "Pop out this page")
-                            .child(chrome::icon("pop-out", 16., c.muted))
+                        button("window", "Float this page inside Canopy")
+                            .child(chrome::icon("float", 16., c.muted))
                             .on_click(
-                                cx.listener(move |s, _, _, cx| s.place(v, Placement::Window, cx)),
+                                cx.listener(move |s, _, _, cx| s.place(v, Placement::Float, cx)),
                             )
                     };
                     let other = pair.slots[1 - slot].unwrap_or(v);
                     let close = button("close-pane", "Close pane")
                         .child(chrome::icon("close", 16., c.muted))
-                        .on_click(cx.listener(move |s, _, _, cx| s.show_only(other, cx)));
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if s.lift_from_three(v, cx) {
+                                s.close_float(cx);
+                            } else {
+                                s.show_only(other, cx);
+                            }
+                        }));
                     pane = pane.child(
                         div()
                             .flex()
@@ -728,8 +839,8 @@ impl Shell {
                             .h(px(PANE_BAR))
                             .flex_shrink_0()
                             .bg(rgb(c.chrome))
-                            .border_b(px(if active { 2. } else { 1. }))
-                            .border_color(rgb(if active { c.green } else { c.border }))
+                            .border_b(px(if highlighted { 2. } else { 1. }))
+                            .border_color(rgb(if highlighted { c.green } else { c.border }))
                             .child(self.grip(v, cx))
                             .when_some(self.forest.visit(v), |bar, page| {
                                 bar.child(chrome::monogram(&page.url, 15.))
@@ -760,7 +871,7 @@ impl Shell {
                 }
                 pane = pane.child(self.web_view(doc, view, cx));
             } else if let Some(v) = visit {
-                let opening = self.panes.loading.is_some()
+                let opening = self.panes.other.loading.is_some()
                     || self.tree.view.restoring(&self.tree.browser) == Some(v);
                 pane = pane
                     .items_center()
@@ -780,6 +891,7 @@ impl Shell {
                         "Opening page…".into()
                     } else {
                         self.panes
+                            .other
                             .failure
                             .as_ref()
                             .map(|(_, message)| message.clone())
@@ -830,6 +942,9 @@ impl Shell {
             }
             area = area.child(pane);
         }
+        if let Some(rect) = third {
+            area = area.child(self.reference_pane(rect, bounds.origin, cx));
+        }
         if let Some(layout) = layout {
             area = area.child(self.divider(bounds, layout.center, cx));
         }
@@ -878,7 +993,7 @@ impl Shell {
         let c = chrome::colors(cx);
         let mut menu = div()
             .flex()
-            .w(px(330.))
+            .w(px(400.))
             .max_w_full()
             .gap(px(6.))
             .p(px(8.))
@@ -891,7 +1006,8 @@ impl Shell {
         for (target, title, icon) in [
             (Placement::Left, "Left", "focus-left"),
             (Placement::Right, "Right", "focus-right"),
-            (Placement::Window, "Pop out", "pop-out"),
+            (Placement::Float, "Float", "float"),
+            (Placement::Window, "Window", "pop-out"),
         ] {
             menu = menu.child(
                 div()
@@ -959,12 +1075,13 @@ impl Shell {
 
     pub(super) fn take_peer_restore(&mut self) -> Option<Load> {
         let visit = self.tree.view.restoring(&self.tree.browser)?;
-        if self.panes.peer.is_some() || self.panes.view.restoring(&self.tree.browser) != Some(visit)
+        if self.panes.other.doc.is_some()
+            || self.panes.other.view.restoring(&self.tree.browser) != Some(visit)
         {
             return None;
         }
-        let load = self.panes.loading.take()?;
-        self.panes.view.failed();
+        let load = self.panes.other.loading.take()?;
+        self.panes.other.view.failed();
         Some(load)
     }
 
@@ -979,52 +1096,55 @@ impl Shell {
     }
 
     pub(super) fn restore_other_page(&mut self) {
-        if self.panes.peer.is_some() || self.panes.loading.is_some() {
+        if self.panes.other.doc.is_some() || self.panes.other.loading.is_some() {
             return;
         }
         let Some(visit) = self.restore_target() else {
             return;
         };
-        self.panes.failure = None;
-        match self.tree.restore_peer(&mut self.panes.view, visit) {
-            Ok((url, target)) => self.panes.loading = Some(self.start_load(url, target)),
+        self.panes.other.failure = None;
+        match self.tree.restore_peer(&mut self.panes.other.view, visit) {
+            Ok((url, target)) => self.panes.other.loading = Some(self.start_load(url, target)),
             Err(error) => self.peer_failure(error.to_string()),
         }
     }
 
     pub(super) fn bind_peer(&mut self, peer: Option<u32>) {
-        if self.panes.peer == peer {
-            if peer.is_some() || (self.panes.loading.is_none() && self.panes.failure.is_none()) {
+        if self.panes.other.doc == peer {
+            if peer.is_some()
+                || (self.panes.other.loading.is_none() && self.panes.other.failure.is_none())
+            {
                 return;
             }
-            let restoring = self.panes.view.restoring(&self.tree.browser);
-            let failed = self.panes.failure.as_ref().map(|(visit, _)| *visit);
+            let restoring = self.panes.other.view.restoring(&self.tree.browser);
+            let failed = self.panes.other.failure.as_ref().map(|(visit, _)| *visit);
             if let Some(visit) = restoring.or(failed)
                 && self.restore_target() == Some(visit)
             {
                 return;
             }
         }
-        if let Some(load) = self.panes.loading.take() {
+        if let Some(load) = self.panes.other.loading.take() {
             self.page.send(format!("stop {}", load.id));
         }
-        self.panes.view.flush_scroll(&mut self.tree.browser);
-        self.panes.view = self
+        self.panes.other.view.flush_scroll(&mut self.tree.browser);
+        self.panes.other.view = self
             .live_pages
             .iter()
             .find(|p| Some(p.document) == peer)
             .map(|p| tree::View::from_document(p.committed.clone()))
             .unwrap_or_default();
-        self.panes.peer = peer;
-        self.panes.failure = None;
+        self.panes.other.doc = peer;
+        self.panes.other.failure = None;
         self.rebuild();
     }
 
     pub(super) fn focus_peer(&mut self, cx: &mut Context<Self>) {
-        let (Some(next), Some(old)) = (self.panes.peer, self.document) else {
+        let (Some(next), Some(old)) = (self.panes.other.doc, self.document) else {
             return;
         };
-        if let Err(error) = self.panes.view.focus(&mut self.tree.browser) {
+        self.blur_reference();
+        if let Err(error) = self.panes.other.view.focus(&mut self.tree.browser) {
             self.notice(error.to_string());
             return;
         }
@@ -1037,13 +1157,13 @@ impl Shell {
         self.login_panel = None;
         self.mode = Mode::Read;
         self.error = None;
-        std::mem::swap(&mut self.tree.view, &mut self.panes.view);
-        std::mem::swap(&mut self.loading, &mut self.panes.loading);
-        std::mem::swap(&mut self.document, &mut self.panes.peer);
-        std::mem::swap(&mut self.frame, &mut self.panes.frame);
+        std::mem::swap(&mut self.tree.view, &mut self.panes.other.view);
+        std::mem::swap(&mut self.loading, &mut self.panes.other.loading);
+        std::mem::swap(&mut self.document, &mut self.panes.other.doc);
+        std::mem::swap(&mut self.frame, &mut self.panes.other.frame);
         self.page.send(format!("show {next} {old}"));
         self.apply_scale(next);
-        if let Some((_, message)) = self.panes.failure.take() {
+        if let Some((_, message)) = self.panes.other.failure.take() {
             self.notice(message);
         }
         if let Err(error) = self.refresh() {
@@ -1053,29 +1173,45 @@ impl Shell {
     }
 
     pub(super) fn peer_failure(&mut self, message: String) {
-        if let Some(load) = self.panes.loading.take() {
+        if let Some(load) = self.panes.other.loading.take() {
             self.page.send(format!("stop {}", load.id));
         }
-        self.panes.view.failed();
-        self.panes.failure = self.other_visit().map(|visit| (visit, message));
+        self.panes.other.view.failed();
+        self.panes.other.failure = self.other_visit().map(|visit| (visit, message));
     }
 
     pub(super) fn observe_peer(&mut self, event: &Event) -> Result<bool> {
-        use canopy::address::web_url;
-        use canopy::browser::Visibility::Unfocused;
-        if self.panes.peer.is_none() {
+        if self.panes.other.doc.is_none() {
             self.bind_peer(None);
-            if self.panes.loading.is_none() {
+            if self.panes.other.loading.is_none() {
                 return Ok(false);
             }
         }
-        let old = self.panes.peer.unwrap_or_default();
-        let expected = self.panes.loading.as_ref().map_or(0, |l| l.id);
+        self.observe_secondary(event, false)
+    }
+
+    fn observe_secondary(&mut self, event: &Event, reference: bool) -> Result<bool> {
+        use canopy::address::web_url;
+        use canopy::browser::Visibility::Unfocused;
+        let side = if reference {
+            &mut self.panes.reference.as_mut().unwrap().page
+        } else {
+            &mut self.panes.other
+        };
+        let old = side.doc.unwrap_or_default();
+        let expected = side.loading.as_ref().map_or(0, |l| l.id);
         let matches_request =
             |request: u32, source: u32| request == expected && (request != 0 || source == old);
-        let view = &mut self.panes.view;
+        let view = &mut side.view;
         let prior = view.current().map(|d| d.visit);
         let (doc, present) = match event {
+            Event::Queue { document, url } if reference && *document == old && expected == 0 => {
+                if let Ok(url) = web_url(url) {
+                    view.queue(&mut self.tree.browser, url)?;
+                    self.refresh()?;
+                }
+                return Ok(true);
+            }
             Event::Title { document, title } if *document == old && expected == 0 => {
                 view.title(&mut self.tree.browser, title)?;
                 self.refresh()?;
@@ -1089,7 +1225,7 @@ impl Shell {
                 history,
             } if matches_request(*request, *previous) => {
                 let owner = self.live_pages.iter().find(|p| p.document == *previous);
-                let target = self.panes.loading.as_ref().map(|l| l.target);
+                let target = side.loading.as_ref().map(|l| l.target);
                 view.arrive(
                     &mut self.tree.browser,
                     Unfocused,
@@ -1111,7 +1247,7 @@ impl Shell {
                 && let Some(Target::Select {
                     document: wanted,
                     step,
-                }) = self.panes.loading.as_ref().map(|l| l.target)
+                }) = side.loading.as_ref().map(|l| l.target)
                 && *document == wanted =>
             {
                 let page = self
@@ -1133,11 +1269,11 @@ impl Shell {
                 document,
                 code,
             } if matches_request(*request, *document) => {
-                if *code == -3 && self.panes.peer.is_some() {
+                if *code == -3 && side.doc.is_some() {
                     view.failed();
-                    self.panes.loading = None;
+                    side.loading = None;
                 } else {
-                    self.peer_failure(format!("Chromium couldn't load this page ({code})."));
+                    bail!("Chromium couldn't load this page ({code}).");
                 }
                 return Ok(true);
             }
@@ -1157,15 +1293,22 @@ impl Shell {
             } => (*previous, Some(history)),
             _ => (doc, None),
         };
-        self.panes.loading = None;
-        self.panes.failure = None;
-        self.panes.peer = Some(doc);
+        side.loading = None;
+        side.failure = None;
+        side.doc = Some(doc);
         if present {
-            self.page.send(format!("present {doc} {old}"));
+            self.page.send(if reference {
+                format!("reference {doc}")
+            } else {
+                format!("present {doc} {old}")
+            });
+        }
+        if reference && self.reference_input() == Some(doc) && present {
+            self.page.send(format!("refocus {doc}"));
         }
         self.panes.sizes.remove(&old);
-        self.remember_document(doc, page, source, history);
         self.refresh()?;
+        self.remember_document(doc, page, source, history);
         self.apply_mute();
         Ok(true)
     }
@@ -1174,7 +1317,8 @@ impl Shell {
 impl Drop for Shell {
     fn drop(&mut self) {
         self.cancel_resize();
-        self.panes.view.flush_scroll(&mut self.tree.browser);
+        self.clear_reference();
+        self.panes.other.view.flush_scroll(&mut self.tree.browser);
         if let Err(error) = self.panes.save_splits(&self.dir) {
             eprintln!("Could not save page splits: {error}");
         }

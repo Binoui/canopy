@@ -204,10 +204,15 @@ pub(super) fn run() -> Result<()> {
                                             &mut app.popup_frame
                                         } else if frame.document == app.document {
                                             &mut app.frame
-                                        } else if frame.document == app.panes.peer
+                                        } else if frame.document == app.panes.other.doc
                                             && frame.document.is_some()
                                         {
-                                            &mut app.panes.frame
+                                            &mut app.panes.other.frame
+                                        } else if let Some(r) = &mut app.panes.reference
+                                            && frame.document.is_some()
+                                            && frame.document == r.page.doc
+                                        {
+                                            &mut r.page.frame
                                         } else {
                                             return;
                                         };
@@ -523,6 +528,7 @@ impl Shell {
     fn rebuild(&mut self) {
         let mut keep_visible = self.tree.audible.clone();
         keep_visible.extend(self.other_visit());
+        keep_visible.extend(self.reference_visit());
         self.column = self
             .active()
             .map(|t| Column::new(&self.forest, t.id, self.whole, &keep_visible))
@@ -556,12 +562,9 @@ impl Shell {
             loop {
                 async_io::Timer::after(std::time::Duration::from_secs(2)).await;
                 let Ok(needed) = this.read_with(cx, |s, _| {
-                    s.live_pages.iter().any(|p| {
-                        !p.playing
-                            && Some(p.document) != s.document
-                            && Some(p.document) != s.panes.peer
-                            && !s.in_use(p.document)
-                    })
+                    s.live_pages
+                        .iter()
+                        .any(|p| !p.playing && !s.viewing(p.document) && !s.in_use(p.document))
                 }) else {
                     return;
                 };
@@ -582,11 +585,7 @@ impl Shell {
                         .live_pages
                         .iter()
                         .enumerate()
-                        .filter(|(_, p)| {
-                            Some(p.document) != s.document
-                                && Some(p.document) != s.panes.peer
-                                && !s.in_use(p.document)
-                        })
+                        .filter(|(_, p)| !s.viewing(p.document) && !s.in_use(p.document))
                         .map(|(index, p)| Droppable {
                             page: p.document,
                             last_shown: index as u64,
@@ -793,12 +792,36 @@ impl Shell {
     }
 
     fn navigate(&mut self, act: Act, cx: &mut Context<Self>) {
+        if let Mode::Find(p) = &self.mode
+            && let Scope::Third(parent) = p.scope
+            && self.can_add_third()
+            && self.forest.current() == Some(parent)
+        {
+            let eligible = match &act {
+                Act::Go(_, canopy::browser::NavigationTarget::ChildOf(id)) => *id == parent,
+                Act::Select(id) => {
+                    self.forest.tree_of(*id) == self.forest.tree_of(parent)
+                        && self.pane_label(*id).is_none()
+                }
+                _ => false,
+            };
+            if eligible {
+                self.mode = Mode::Read;
+                return self.add_pane(act, cx);
+            }
+        }
         self.map = None;
         self.panes.menu = None;
         self.panes.link = None;
         if let Act::Select(visit) = &act
-            && self.panes.peer.is_some()
-            && self.doc_for(*visit) == self.panes.peer
+            && self.raise_reference(*visit, cx)
+        {
+            return;
+        }
+        self.blur_reference();
+        if let Act::Select(visit) = &act
+            && self.panes.other.doc.is_some()
+            && self.doc_for(*visit) == self.panes.other.doc
         {
             return self.focus_peer(cx);
         }
@@ -830,6 +853,15 @@ impl Shell {
                 self.end_reading();
                 self.reset_logins();
                 let target = match target {
+                    Target::Traverse { document, .. }
+                        if Some(document) == self.reference_doc()
+                            && self.document != Some(document) =>
+                    {
+                        match self.tree.missing_document() {
+                            Ok(target) => target,
+                            Err(error) => return self.failure(error.to_string()),
+                        }
+                    }
                     Target::Reload { document, scroll } if self.document != Some(document) => {
                         Target::Load { scroll }
                     }
@@ -839,7 +871,7 @@ impl Shell {
                     other => other,
                 };
                 if let Target::Select { document, .. } = target
-                    && Some(document) == self.panes.peer
+                    && Some(document) == self.panes.other.doc
                 {
                     self.tree.failed();
                     return self.focus_peer(cx);
@@ -904,10 +936,11 @@ impl Shell {
         self.reset_logins();
         self.end_reading();
         self.cancel_permission();
+        self.transfer_reference(document, previous);
         let peer = self.commit_pane(previous, self.loading.as_ref().and_then(|l| l.placement));
         if self.document != Some(document) {
-            if peer.is_some() && (peer == self.document || self.panes.peer == Some(document)) {
-                std::mem::swap(&mut self.frame, &mut self.panes.frame);
+            if peer.is_some() && (peer == self.document || self.panes.other.doc == Some(document)) {
+                std::mem::swap(&mut self.frame, &mut self.panes.other.frame);
             }
             self.panes.sizes.clear();
         }
@@ -925,6 +958,9 @@ impl Shell {
     }
 
     fn observe(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        if self.observe_reference(&event) {
+            return Ok(());
+        }
         match self.observe_peer(&event) {
             Ok(true) => return Ok(()),
             Err(error) => {
@@ -950,13 +986,21 @@ impl Shell {
         match event {
             Event::Scroll { document, y } => {
                 if (self.document == Some(document) && self.tree.record_scroll(y))
-                    || (self.panes.peer == Some(document) && self.panes.view.record_scroll(y))
+                    || (self.panes.other.doc == Some(document)
+                        && self.panes.other.view.record_scroll(y))
+                    || (self.document != Some(document)
+                        && self.panes.reference.as_mut().is_some_and(|r| {
+                            r.page.doc == Some(document) && r.page.view.record_scroll(y)
+                        }))
                 {
                     cx.spawn(async move |this, cx| {
                         async_io::Timer::after(std::time::Duration::from_millis(250)).await;
                         let _ = this.update(cx, |shell, _| {
                             shell.tree.flush_scroll();
-                            shell.panes.view.flush_scroll(&mut shell.tree.browser)
+                            shell.panes.other.view.flush_scroll(&mut shell.tree.browser);
+                            if let Some(r) = &mut shell.panes.reference {
+                                r.page.view.flush_scroll(&mut shell.tree.browser);
+                            }
                         });
                     })
                     .detach();
@@ -1239,7 +1283,7 @@ impl Shell {
             } if request == expected && (request != 0 || self.document == Some(document)) => {
                 let message =
                     format!("Chromium couldn't load this page ({code}). Try another address.");
-                if self.panes.peer.is_some()
+                if self.panes.other.doc.is_some()
                     || self.selecting_other_page()
                     || (request != 0
                         && (self.loading.as_ref().is_some_and(|l| l.placement.is_some())
@@ -1311,6 +1355,13 @@ impl Shell {
             self.end_document(old);
             self.page.send(format!("discard {old}"));
         }
+        if let Some(r) = &mut self.panes.reference
+            && r.page.doc == Some(previous)
+            && self.document == Some(doc)
+        {
+            r.page.doc = Some(doc);
+            r.page.view = tree::View::from_document(page.clone());
+        }
         let site = Self::trusted_site(&page.page_url);
         self.live_pages.push(LivePage {
             history,
@@ -1346,6 +1397,11 @@ impl Shell {
     }
 
     fn search(&mut self, address: bool, cx: &mut Context<Self>) {
+        if self.map.as_ref().is_some_and(|map| map.adding)
+            && let Some(parent) = self.forest.current()
+        {
+            return self.open(Scope::Third(parent), false, cx);
+        }
         let scope = self
             .forest
             .current()
@@ -1442,7 +1498,11 @@ impl Shell {
         if ctrl && !alt && key == "q" {
             return window.remove_window();
         }
-        if key == "escape" && (self.cancel_resize() || cx.stop_active_drag(window)) {
+        if key == "escape"
+            && (self.panes.float_box.cancel()
+                || self.cancel_resize()
+                || cx.stop_active_drag(window))
+        {
             return;
         }
         if let Some((id, proceed)) = self.form_question() {
@@ -1473,11 +1533,42 @@ impl Shell {
             if ctrl && alt && key == "s" {
                 return self.toggle_split(cx);
             }
+            if ctrl && alt && key == "f" {
+                return self.toggle_float(cx);
+            }
+            if ctrl && alt && key == "m" && self.reference_doc().is_some() {
+                return self.collapse_float(cx);
+            }
             if ctrl && alt && key == "p" {
                 return self.toggle_window(cx);
             }
             if ctrl && !alt && !shift && key == "e" && self.active().is_some() {
                 return self.toggle_map(cx);
+            }
+            if let Some(doc) = self.reference_input()
+                && self.menu.is_none()
+            {
+                match (ctrl, alt, key) {
+                    (true, false, "w") => return self.close_float(cx),
+                    (false, true, "left") => return self.reference_navigation(Act::Back, cx),
+                    (false, true, "right") => return self.reference_navigation(Act::Forward, cx),
+                    (true, false, "r") | (false, false, "f5") => {
+                        return self.reference_navigation(Act::Reload, cx);
+                    }
+                    _ => {}
+                }
+                if ctrl && !alt && matches!(key, "a" | "v" | "z" | "y") {
+                    return self.edit_page(key, shift, cx);
+                }
+                if !ctrl && !alt {
+                    if key == "enter" {
+                        self.reference_press();
+                    }
+                    if let Some(input) = canopy_desktop::key_input(k) {
+                        self.page.send(format!("refinput {doc} {input}"));
+                    }
+                    return;
+                }
             }
             if self.map.is_some() && !ctrl {
                 return;
@@ -1798,13 +1889,19 @@ impl Render for Shell {
         let w = f32::from(bounds.size.width);
         let h = f32::from(bounds.size.height);
         self.requested = (w as u32, h as u32);
+        if !matches!(self.mode, Mode::Read) {
+            self.blur_reference();
+        }
         self.prune_pairs();
-        if self.panes.peer.is_none()
-            && let Some(old) = self.panes.frame.take()
+        if self.panes.other.doc.is_none()
+            && let Some(old) = self.panes.other.frame.take()
         {
             cx.drop_image(old.image, Some(window));
         }
         self.sync_windows(cx);
+        if let Some(old) = self.panes.retired.take() {
+            cx.drop_image(old.image, Some(window));
+        }
         let mut surface = div()
             .absolute()
             .top(px(BAR))
@@ -1813,17 +1910,23 @@ impl Render for Shell {
             .h(px(h))
             .overflow_hidden()
             .bg(rgb(c.bg));
+        let floating_only = self.document.is_some() && self.document == self.reference_doc();
         if self.map.is_some() {
             surface = surface.child(self.map_view(w, h, cx));
         } else if self.mode.overlay() && !self.detached_focused() {
             surface = surface.child(self.overlay(cx));
-        } else if self.pages_visible() {
+        } else if self.pages_visible() && !floating_only {
             surface = surface.child(self.page_area(bounds, false, cx));
         } else {
             let (headline, hint) = if let Some(error) = &self.error {
                 ("Page unavailable", error.message.as_str())
             } else if self.loading.is_some() {
                 ("Opening page…", "")
+            } else if floating_only {
+                (
+                    "Open another page",
+                    "Choose a page in the sidebar or enter an address.",
+                )
             } else if !self.forest.tabs().is_empty() {
                 (
                     "Choose a saved page",
@@ -1839,6 +1942,7 @@ impl Render for Shell {
                 .justify_center()
                 .gap_3()
                 .px_6()
+                .when(floating_only && w > 650., |s| s.pr(px(w * 0.48)))
                 .child(
                     div()
                         .text_2xl()
@@ -1865,6 +1969,23 @@ impl Render for Shell {
                         .child("Enter address    Ctrl + L")
                         .on_click(cx.listener(|this, _, _, cx| this.search(false, cx))),
                 );
+        }
+        let mut float_bounds = bounds;
+        if self.map.is_some() {
+            float_bounds.origin.y += px(map::HEADER);
+            float_bounds.size.height =
+                (bounds.size.height - px(map::HEADER + map::FOOTER)).max(px(1.));
+        }
+        if let Some(overlay) = self.reference_overlay(float_bounds, cx) {
+            surface = surface.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(float_bounds.top() - bounds.top())
+                    .w(float_bounds.size.width)
+                    .h(float_bounds.size.height)
+                    .child(overlay),
+            );
         }
         div()
             .relative()
