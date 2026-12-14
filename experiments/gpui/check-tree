@@ -176,6 +176,19 @@ expect_page 'Orchard 1' 20-restored 16
 expect_page 'Orchard 2' 22-result-click 17
 "$V" key ctrl+shift+w
 expect_page Meadow 23-last-tree 18
+"$V" key ctrl+h
+"$V" type 'Orchard 1'
+"$V" shot 23-find-leaf window
+"$V" key shift+Delete
+"$V" shot 23-delete-leaf window
+[[ $(sql "SELECT count(*) FROM visits WHERE title='Orchard 1'") == 0 ]]
+[[ $(sql "SELECT parent_id FROM visits WHERE title='Orchard 2'") == "$root" ]]
+[[ $(sql "SELECT count(*) FROM captures WHERE title='Field notes'") == 0 ]]
+[[ $(sql 'SELECT title FROM visits JOIN session ON id = current_id') == Meadow ]]
+"$V" click 490 165
+"$V" shot 23-undo-leaf window
+[[ $(sql "SELECT parent_id FROM visits JOIN captures ON visit_id=visits.id WHERE visits.title='Orchard 1' AND captures.title='Field notes'") == "$root" ]]
+"$V" key Escape
 "$V" key ctrl+shift+w
 timeout 10 xdotool search --sync --onlyvisible --name '^Canopy$' >/dev/null
 "$V" shot 24-empty window
@@ -248,6 +261,26 @@ relaunch "http://127.0.0.1:$PORT/p/Incoming"
 [[ $(sql 'SELECT title FROM visits JOIN session ON id = current_id') == Ash ]]
 "$V" key Escape
 expect_page Ash 37-dismiss-sync 27
+"$V" key ctrl+k
+"$V" type "http://127.0.0.1:$PORT/p/Cedar"
+"$V" key Return
+expect_page Cedar 38-parent 28
+"$V" key ctrl+k
+"$V" type "http://127.0.0.1:$PORT/p/Juniper"
+"$V" key Return
+expect_page Juniper 39-leaf 29
+"$V" key ctrl+shift+w
+"$V" key ctrl+h
+"$V" type Cedar
+"$V" shot 40-find-branch window
+"$V" key shift+Delete
+"$V" shot 41-delete-branch window
+[[ $(sql "SELECT count(*) FROM visits WHERE title IN ('Cedar','Juniper')") == 0 ]]
+[[ $(sql "SELECT v.title FROM visits v JOIN tree_state t ON v.id=t.last_visit_id WHERE t.place='history' AND v.id=t.root_id AND v.title='Ash'") == Ash ]]
+"$V" key Escape
+"$V" key ctrl+shift+t
+timeout 10 xdotool search --sync --onlyvisible --name '^Ash .*Canopy' >/dev/null
+[[ $(sql 'SELECT title FROM visits JOIN session ON id = current_id') == Ash ]]
 close_window
 [[ $(grep -cF 'CEF shutdown complete' "$log") == 2 ]]
 if grep -E 'stack smashing|CEF renderer terminated|Page helper (did not|exited)|panicked at' "$log"; then exit 1; fi
