@@ -1,6 +1,6 @@
 use crate::{
     address::Address,
-    tree::{Act, Tree},
+    tree::{Act, HistoryTarget, Tree},
 };
 use anyhow::Result;
 use canopy::{
@@ -53,8 +53,41 @@ impl Scope {
 
 #[derive(Clone, Copy)]
 pub enum HistoryAction {
-    Delete(TreeId),
+    Delete(HistoryTarget),
     Undo(DeleteId),
+}
+
+impl HistoryTarget {
+    pub fn for_item(forest: &ForestProjection, item: &PaletteItem) -> Option<Self> {
+        match item {
+            PaletteItem::Tree(id) => Self::at(forest, id.root()),
+            PaletteItem::Page(id) => Self::at(forest, *id).filter(|t| !matches!(t, Self::Tree(_))),
+            _ => None,
+        }
+    }
+
+    fn item(self) -> PaletteItem {
+        match self {
+            Self::Tree(id) => PaletteItem::Tree(id),
+            Self::Page(_, id) | Self::Branch(_, id, _) => PaletteItem::Page(id),
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Tree(_) => "Delete tree".into(),
+            Self::Page(..) => "Delete page".into(),
+            Self::Branch(_, _, pages) => format!("Delete branch ({pages} pages)"),
+        }
+    }
+
+    pub fn feedback(self) -> &'static str {
+        match self {
+            Self::Tree(_) => "Tree deleted.",
+            Self::Page(_, _) => "Page deleted.",
+            Self::Branch(..) => "Branch deleted.",
+        }
+    }
 }
 
 pub struct Palette {
@@ -64,7 +97,8 @@ pub struct Palette {
     pub index: usize,
     pub cards: Vec<Continuation>,
     pub suggested: Vec<Suggestion>,
-    pub deleted: Option<Deleted>,
+    pub expanded: Option<TreeId>,
+    pub deleted: Option<(HistoryTarget, Deleted)>,
     pub history_error: Option<&'static str>,
 }
 
@@ -77,6 +111,7 @@ impl Palette {
             index: 0,
             cards: vec![],
             suggested: vec![],
+            expanded: None,
             deleted: None,
             history_error: None,
         }
@@ -95,26 +130,7 @@ impl Palette {
     ) -> Result<()> {
         let q = self.address.text().trim();
         if self.scope.directory() {
-            let trees = if self.scope == Scope::Trees {
-                forest.tabs()
-            } else {
-                forest.history()
-            };
-            let needle = q.to_lowercase();
-            self.items = trees
-                .iter()
-                .filter(|t| {
-                    t.title.to_lowercase().contains(&needle)
-                        || t.root_host.to_lowercase().contains(&needle)
-                        || t.matches_note(&needle)
-                })
-                .map(|t| (Group::Trees, PaletteItem::Tree(t.id)))
-                .collect();
-            self.index = if self.scope == Scope::History {
-                self.index.min(self.items.len().saturating_sub(1))
-            } else {
-                0
-            };
+            self.refresh_directory(forest);
             return Ok(());
         }
         let scope = match self.scope {
@@ -157,25 +173,90 @@ impl Palette {
         Ok(())
     }
 
+    fn refresh_directory(&mut self, forest: &ForestProjection) {
+        let history = self.scope == Scope::History;
+        let trees = if history {
+            forest.history()
+        } else {
+            forest.tabs()
+        };
+        let needle = self.address.text().trim().to_lowercase();
+        let selected = self.items.get(self.index).cloned();
+        self.items.clear();
+        let mut fallback = if history && needle.is_empty() {
+            self.index
+        } else {
+            0
+        };
+        for t in trees {
+            let summary = needle.is_empty()
+                || t.title.to_lowercase().contains(&needle)
+                || t.root_host.to_lowercase().contains(&needle)
+                || t.matches_note(&needle);
+            let start = self.items.len();
+            self.items.push((Group::Trees, PaletteItem::Tree(t.id)));
+            let expanded = self.expanded == Some(t.id);
+            let mut first_match = None;
+            if history && (expanded || !needle.is_empty()) {
+                for (v, _) in forest.session_pages(t.id) {
+                    let matched = !needle.is_empty()
+                        && (v.title.to_lowercase().contains(&needle)
+                            || v.url.as_str().to_lowercase().contains(&needle));
+                    if matched {
+                        first_match.get_or_insert(self.items.len());
+                    }
+                    if t.page_count > 1 && (expanded || matched) {
+                        self.items.push((Group::Trees, PaletteItem::Page(v.id)));
+                    }
+                }
+            }
+            if !summary {
+                match first_match {
+                    None => self.items.truncate(start),
+                    Some(i) if start == 0 && t.page_count > 1 => fallback = i,
+                    _ => {}
+                }
+            }
+        }
+        self.index = selected
+            .filter(|_| history)
+            .and_then(|row| self.items.iter().position(|r| *r == row))
+            .unwrap_or_else(|| fallback.min(self.items.len().saturating_sub(1)));
+    }
+
+    pub fn disclose(&mut self, forest: &ForestProjection, id: TreeId, expand: bool) {
+        if self.scope == Scope::History
+            && forest.tree(id).is_some_and(|t| t.page_count > 1)
+            && let Some(i) = self
+                .items
+                .iter()
+                .position(|(_, item)| *item == PaletteItem::Tree(id))
+        {
+            self.index = i;
+            self.expanded = expand.then_some(id);
+            self.refresh_directory(forest);
+        }
+    }
+
     pub fn history_action(&mut self, tree: &mut Tree, action: HistoryAction) -> Result<Landing> {
         if self.scope != Scope::History {
             return Ok(Landing::Unchanged);
         }
         match action {
-            HistoryAction::Delete(id) => {
+            HistoryAction::Delete(target) => {
                 if let Some(index) = self
                     .items
                     .iter()
-                    .position(|(_, item)| *item == PaletteItem::Tree(id))
-                    && let Some((deleted, landing)) = tree.delete_history(id)?
+                    .position(|(_, item)| *item == target.item())
+                    && let Some((deleted, landing)) = tree.delete_history(target)?
                 {
-                    self.deleted = Some(deleted);
+                    self.deleted = Some((target, deleted));
                     self.index = index;
                     return Ok(landing);
                 }
             }
             HistoryAction::Undo(id) => {
-                if let Some(d) = &self.deleted
+                if let Some((_, d)) = &self.deleted
                     && d.id() == id
                 {
                     let copies = tree.browser.undo_delete(d.id(), d)?;
@@ -235,6 +316,7 @@ mod tests {
     use super::*;
     use crate::{column::Column, tree::Change};
     use anyhow::Context;
+    use canopy::browser::{Move, Slot, VisitId};
     use std::path::Path;
     use url::Url;
 
@@ -258,6 +340,161 @@ mod tests {
         )
     }
 
+    fn fork(tree: &mut Tree) -> Result<(TreeId, VisitId, VisitId, VisitId)> {
+        let id = root(tree, "https://garden.test/")?;
+        tree.commit(false, "https://garden.test/sibling".parse()?)?;
+        let sibling = tree.forest()?.current().unwrap();
+        follow(tree, Act::Back)?;
+        tree.commit(false, "https://garden.test/branch".parse()?)?;
+        tree.title("Blackberry")?;
+        let branch = tree.forest()?.current().unwrap();
+        tree.commit(false, "https://garden.test/leaf".parse()?)?;
+        let leaf = tree.forest()?.current().unwrap();
+        Ok((id, sibling, branch, leaf))
+    }
+
+    #[test]
+    fn history_search_selects_the_exact_child_and_undo_restores_the_leaf_closed() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        let (id, sibling, branch, leaf) = fork(&mut tree)?;
+        tree.change(&tree.forest()?, Change::Close(id))?;
+        let mut p = Palette::new(Scope::History, "/LEAF".into());
+        refresh(&mut p, &tree)?;
+        assert_eq!(p.items[p.index].1, PaletteItem::Page(leaf));
+        let target = HistoryTarget::for_item(&tree.forest()?, &p.items[p.index].1).unwrap();
+        assert_eq!(target.label(), "Delete page");
+        p.history_action(&mut tree, HistoryAction::Delete(target))?;
+        refresh(&mut p, &tree)?;
+        assert_eq!(p.address.text(), "/LEAF");
+        assert!(p.items.is_empty());
+        let forest = tree.forest()?;
+        assert!(forest.visit(leaf).is_none());
+        assert_eq!(forest.tree_of(sibling), Some(id));
+        assert_eq!(forest.history()[0].last_visit, branch);
+
+        p.address.insert("bLaCkBeRrY");
+        refresh(&mut p, &tree)?;
+        assert_eq!(p.items[p.index].1, PaletteItem::Page(branch));
+        let undo = HistoryAction::Undo(p.deleted.as_ref().unwrap().1.id());
+        p.history_action(&mut tree, undo)?;
+        refresh(&mut p, &tree)?;
+        let forest = tree.forest()?;
+        let restored = forest.history()[0].last_visit;
+        assert_ne!(restored, leaf);
+        assert_eq!(forest.visit(restored).unwrap().parent, Some(branch));
+        assert_eq!(forest.visit(restored).unwrap().url.path(), "/leaf");
+        assert!(forest.tabs().is_empty());
+        follow(
+            &mut tree,
+            p.action(&forest, &p.items[p.index].1, false).unwrap(),
+        )?;
+        assert_eq!(tree.forest()?.current(), Some(branch));
+        Ok(())
+    }
+
+    #[test]
+    fn expanded_history_deletes_a_branch_and_reopens_at_the_surviving_ancestor() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        let (id, sibling, branch, leaf) = fork(&mut tree)?;
+        tree.change(&tree.forest()?, Change::Close(id))?;
+        let mut p = Palette::new(Scope::History, String::new());
+        refresh(&mut p, &tree)?;
+        let forest = tree.forest()?;
+        p.disclose(&forest, id, true);
+        p.step(false);
+        assert_eq!(p.items[p.index].1, PaletteItem::Page(id.root()));
+        assert!(HistoryTarget::for_item(&forest, &p.items[p.index].1).is_none());
+        let i = p
+            .items
+            .iter()
+            .position(|(_, row)| *row == PaletteItem::Page(branch))
+            .unwrap();
+        assert_eq!(p.items[i + 1].1, PaletteItem::Page(leaf));
+        let target = HistoryTarget::for_item(&forest, &p.items[i].1).unwrap();
+        assert_eq!(target.label(), "Delete branch (2 pages)");
+        p.history_action(&mut tree, HistoryAction::Delete(target))?;
+        let forest = tree.forest()?;
+        assert_eq!(forest.history()[0].page_count, 2);
+        assert_eq!(forest.tree_of(sibling), Some(id));
+        assert!(forest.visit(branch).is_none());
+        assert!(forest.visit(leaf).is_none());
+        assert_eq!(
+            tree.change(&forest, Change::Undo)?,
+            Landing::Restore(id.root())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn undo_restores_the_closed_branch_and_its_last_visit_with_fresh_ids() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        let (id, sibling, branch, leaf) = fork(&mut tree)?;
+        tree.change(&tree.forest()?, Change::Close(id))?;
+        let mut p = Palette::new(Scope::History, "blackberry".into());
+        refresh(&mut p, &tree)?;
+        let target = HistoryTarget::for_item(&tree.forest()?, &p.items[p.index].1).unwrap();
+        p.history_action(&mut tree, HistoryAction::Delete(target))?;
+        refresh(&mut p, &tree)?;
+        assert!(p.items.is_empty());
+        let undo = HistoryAction::Undo(p.deleted.as_ref().unwrap().1.id());
+        p.history_action(&mut tree, undo)?;
+        refresh(&mut p, &tree)?;
+        let forest = tree.forest()?;
+        let last = forest.history()[0].last_visit;
+        let parent = forest.visit(last).unwrap().parent.unwrap();
+        assert_ne!(last, leaf);
+        assert_ne!(parent, branch);
+        assert_eq!(forest.path(last), [id.root(), parent, last]);
+        assert_eq!(forest.tree_of(sibling), Some(id));
+        assert_eq!(p.items[p.index].1, PaletteItem::Page(parent));
+        assert_eq!(tree.change(&forest, Change::Undo)?, Landing::Restore(last));
+        Ok(())
+    }
+
+    #[test]
+    fn history_rejects_hidden_reopened_saved_and_newly_branched_pages() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        let (id, _, branch, leaf) = fork(&mut tree)?;
+        let active = root(&mut tree, "https://other.test/")?;
+        tree.change(&tree.forest()?, Change::Close(id))?;
+        let mut p = Palette::new(Scope::History, String::new());
+        refresh(&mut p, &tree)?;
+        let forest = tree.forest()?;
+        p.disclose(&forest, id, true);
+        let delete = HistoryAction::Delete(
+            HistoryTarget::for_item(&forest, &PaletteItem::Page(leaf)).unwrap(),
+        );
+        let delete_branch = HistoryAction::Delete(HistoryTarget::at(&forest, branch).unwrap());
+        p.disclose(&forest, id, false);
+        p.history_action(&mut tree, delete)?;
+        assert!(tree.forest()?.visit(leaf).is_some());
+        p.disclose(&forest, id, true);
+        p.history_action(
+            &mut tree,
+            HistoryAction::Delete(HistoryTarget::Page(active, leaf)),
+        )?;
+        assert_eq!(tree.forest()?.tree_of(leaf), Some(id));
+        tree.browser.place_tree(id, Move::Shelf(Slot::First))?;
+        p.history_action(&mut tree, delete)?;
+        assert!(tree.forest()?.visit(leaf).is_some());
+        tree.browser.place_tree(id, Move::History)?;
+        assert_eq!(
+            tree.change(&tree.forest()?, Change::Undo)?,
+            Landing::Unchanged
+        );
+        assert_eq!(tree.forest()?.current(), Some(active.root()));
+        p.history_action(&mut tree, delete)?;
+        follow(&mut tree, Act::Select(leaf))?;
+        tree.commit(false, "https://garden.test/bud".parse()?)?;
+        tree.change(&tree.forest()?, Change::Close(id))?;
+        p.history_action(&mut tree, delete)?;
+        assert_eq!(tree.forest()?.children(leaf).len(), 1);
+        p.history_action(&mut tree, delete_branch)?;
+        assert_eq!(tree.forest()?.descendant_count(branch), Some(2));
+        assert!(p.deleted.is_none());
+        Ok(())
+    }
+
     #[test]
     fn history_deletes_the_whole_filtered_tree_and_undo_restores_it_closed() -> Result<()> {
         let mut tree = Tree::open(Path::new(":memory:"))?;
@@ -269,11 +506,15 @@ mod tests {
         tree.change(&tree.forest()?, Change::Close(target))?;
         let mut p = Palette::new(Scope::History, "jasmine".into());
         refresh(&mut p, &tree)?;
-        assert_eq!(p.items.len(), 1);
+        assert_eq!(p.items[p.index].1, PaletteItem::Tree(target));
+        assert_eq!(p.items.len(), 3);
         assert_eq!(tree.browser.search_pages_and_captures("jasmine")?.len(), 2);
         let pending = tree.act(Act::Select(target.root()))?.unwrap();
         assert_eq!(
-            p.history_action(&mut tree, HistoryAction::Delete(target))?,
+            p.history_action(
+                &mut tree,
+                HistoryAction::Delete(HistoryTarget::Tree(target))
+            )?,
             Landing::Unchanged
         );
         assert!(!tree.pending());
@@ -293,7 +534,7 @@ mod tests {
         assert_eq!(tree.change(&forest, Change::Undo)?, Landing::Unchanged);
         p.address.insert("");
         refresh(&mut p, &tree)?;
-        let undo = HistoryAction::Undo(p.deleted.as_ref().unwrap().id());
+        let undo = HistoryAction::Undo(p.deleted.as_ref().unwrap().1.id());
         p.history_action(&mut tree, undo)?;
         refresh(&mut p, &tree)?;
         assert!(p.deleted.is_none());
@@ -318,14 +559,17 @@ mod tests {
         tree.change(&tree.forest()?, Change::Close(second))?;
         let mut p = Palette::new(Scope::History, String::new());
         refresh(&mut p, &tree)?;
-        p.history_action(&mut tree, HistoryAction::Delete(first))?;
+        p.history_action(&mut tree, HistoryAction::Delete(HistoryTarget::Tree(first)))?;
         refresh(&mut p, &tree)?;
         assert_eq!(p.index, 0);
         assert!(matches!(p.items[p.index].1, PaletteItem::Tree(t) if t == second));
         tree.change(&tree.forest()?, Change::Undo)?;
         assert!(tree.forest()?.tree(second).unwrap().place.is_tab());
-        p.history_action(&mut tree, HistoryAction::Delete(second))?;
-        let undo = HistoryAction::Undo(p.deleted.as_ref().unwrap().id());
+        p.history_action(
+            &mut tree,
+            HistoryAction::Delete(HistoryTarget::Tree(second)),
+        )?;
+        let undo = HistoryAction::Undo(p.deleted.as_ref().unwrap().1.id());
         p.history_action(&mut tree, undo)?;
         let forest = tree.forest()?;
         assert!(forest.tree(second).unwrap().place.is_tab());
@@ -345,19 +589,19 @@ mod tests {
         let mut search = Palette::new(Scope::Search(PaletteScope::NewTree), "woodland".into());
         refresh(&mut search, &tree)?;
         assert!(search.items.contains(&(Group::Trees, PaletteItem::Tree(b))));
-        search.history_action(&mut tree, HistoryAction::Delete(b))?;
+        search.history_action(&mut tree, HistoryAction::Delete(HistoryTarget::Tree(b)))?;
         let mut p = Palette::new(Scope::History, "alder".into());
         refresh(&mut p, &tree)?;
-        p.history_action(&mut tree, HistoryAction::Delete(a))?;
-        let old = HistoryAction::Undo(p.deleted.as_ref().unwrap().id());
-        p.history_action(&mut tree, HistoryAction::Delete(b))?;
+        p.history_action(&mut tree, HistoryAction::Delete(HistoryTarget::Tree(a)))?;
+        let old = HistoryAction::Undo(p.deleted.as_ref().unwrap().1.id());
+        p.history_action(&mut tree, HistoryAction::Delete(HistoryTarget::Tree(b)))?;
         assert!(tree.forest()?.tree(b).is_some());
         p.address.insert("birch");
         refresh(&mut p, &tree)?;
-        p.history_action(&mut tree, HistoryAction::Delete(b))?;
+        p.history_action(&mut tree, HistoryAction::Delete(HistoryTarget::Tree(b)))?;
         p.history_action(&mut tree, old)?;
         assert!(tree.forest()?.history().is_empty());
-        let latest = HistoryAction::Undo(p.deleted.as_ref().unwrap().id());
+        let latest = HistoryAction::Undo(p.deleted.as_ref().unwrap().1.id());
         p.history_action(&mut tree, latest)?;
         assert_eq!(tree.forest()?.history()[0].root_host, "birch.test");
         Ok(())
@@ -372,8 +616,11 @@ mod tests {
         tree.change(&tree.forest()?, Change::Close(target))?;
         let mut p = Palette::new(Scope::History, String::new());
         refresh(&mut p, &tree)?;
-        p.history_action(&mut tree, HistoryAction::Delete(target))?;
-        let undo = HistoryAction::Undo(p.deleted.as_ref().unwrap().id());
+        p.history_action(
+            &mut tree,
+            HistoryAction::Delete(HistoryTarget::Tree(target)),
+        )?;
+        let undo = HistoryAction::Undo(p.deleted.as_ref().unwrap().1.id());
         let db = rusqlite::Connection::open(path)?;
         db.execute_batch("CREATE TRIGGER reject_restore BEFORE INSERT ON visits BEGIN SELECT RAISE(ABORT,'refused'); END")?;
         assert!(p.history_action(&mut tree, undo).is_err());

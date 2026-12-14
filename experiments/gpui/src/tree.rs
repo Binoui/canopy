@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use canopy::{
     browser::{
         BookmarkDraft, BranchBatch, Browser, Deleted, Document, ForestScope, Landing, Move,
-        Navigation, NavigationTarget, Sound, Standing, Step, TreeId, Visibility, VisitId,
+        Navigation, NavigationTarget, Place, Sound, Standing, Step, TreeId, Visibility, VisitId,
         policy::{StartupPage, clicked_route, startup_choice},
     },
     forest::{ForestProjection, waiting::Waiting},
@@ -59,6 +59,34 @@ pub enum Target {
     Select { document: u32, step: Step },
     Load { scroll: i64 },
     Fragment,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryTarget {
+    Tree(TreeId),
+    Page(TreeId, VisitId),
+    Branch(TreeId, VisitId, usize),
+}
+
+impl HistoryTarget {
+    pub fn at(forest: &ForestProjection, visit: VisitId) -> Option<Self> {
+        let tree = forest.tree_of(visit)?;
+        if !matches!(forest.tree(tree)?.place, Place::History { .. }) {
+            return None;
+        }
+        Some(match forest.descendant_count(visit)? {
+            _ if visit == tree.root() => Self::Tree(tree),
+            0 => Self::Page(tree, visit),
+            n => Self::Branch(tree, visit, n + 1),
+        })
+    }
+
+    pub fn visit(self) -> VisitId {
+        match self {
+            Self::Tree(tree) => tree.root(),
+            Self::Page(_, id) | Self::Branch(_, id, _) => id,
+        }
+    }
 }
 
 enum Closed {
@@ -249,9 +277,18 @@ impl Tree {
         Forgotten { pending, current }
     }
 
-    pub fn delete_history(&mut self, id: TreeId) -> Result<Option<(Deleted, Landing)>> {
+    pub fn delete_history(&mut self, target: HistoryTarget) -> Result<Option<(Deleted, Landing)>> {
         self.flush_scroll();
-        let Some((_, deleted, landing)) = self.browser.delete_trees(&[id])? else {
+        if HistoryTarget::at(&self.forest()?, target.visit()) != Some(target) {
+            return Ok(None);
+        }
+        let deletion = match target {
+            HistoryTarget::Tree(id) => self.browser.delete_trees(&[id])?,
+            HistoryTarget::Page(_, id) | HistoryTarget::Branch(_, id, _) => {
+                self.browser.delete_branch(id)?
+            }
+        };
+        let Some((_, deleted, landing)) = deletion else {
             return Ok(None);
         };
         self.forget_if(|visit| deleted.holds(visit));
@@ -420,7 +457,12 @@ impl Tree {
                     Some(Closed::Tree(id, here)) => {
                         browser.place_tree(*id, Move::Open)?;
                         if let Some(page) = here {
-                            landing = Landing::Restore(*page);
+                            let tree = forest.tree(*id).context("Tree no longer exists")?;
+                            landing = Landing::Restore(if forest.tree_of(*page) == Some(*id) {
+                                *page
+                            } else {
+                                tree.last_visit
+                            });
                         }
                     }
                     Some(Closed::Branch(batch, page)) => {
