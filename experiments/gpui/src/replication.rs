@@ -133,6 +133,7 @@ impl Shell {
             && let Some(vault) = self.replication.logins.as_ref()
         {
             self.logins.refresh(vault);
+            self.refresh_vault();
             self.close_login_picker();
         }
         let devices_changed = pump.status.as_ref().is_some_and(|status| {

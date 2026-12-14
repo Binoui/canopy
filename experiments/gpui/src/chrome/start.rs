@@ -7,6 +7,13 @@ use canopy::{
 
 impl Shell {
     pub(crate) fn overlay(&self, cx: &mut Context<Self>) -> Div {
+        let c = colors(cx);
+        if let Mode::Vault(form) = &self.mode {
+            return self.vault_panel(form, cx);
+        }
+        if let Mode::Settings(form) = &self.mode {
+            return self.settings_panel(form, cx);
+        }
         if let Mode::Sync(form) = &self.mode {
             return self.account_panel(form, cx);
         }
@@ -38,14 +45,14 @@ impl Shell {
                             .h(px(52.))
                             .px(px(18.))
                             .rounded(px(12.))
-                            .bg(rgb(TILE))
+                            .bg(rgb(c.tile))
                             .border_1()
-                            .border_color(rgb(GREEN))
+                            .border_color(rgb(c.green))
                             .text_size(px(15.))
-                            .child(input(address, hint)),
+                            .child(editor(address, hint, cx)),
                     )
                     .when_some(error.as_ref(), |s, e| {
-                        s.child(div().text_color(rgb(0xffaaaa)).child(e.clone()))
+                        s.child(div().text_color(rgb(c.danger)).child(e.clone()))
                     })
                     .child(
                         row()
@@ -54,8 +61,8 @@ impl Shell {
                                 button("save", cx, Self::save)
                                     .h(px(34.))
                                     .px(px(14.))
-                                    .bg(rgb(INK))
-                                    .text_color(rgb(BG))
+                                    .bg(rgb(c.ink))
+                                    .text_color(rgb(c.bg))
                                     .child("Save"),
                             )
                             .child(
@@ -67,20 +74,20 @@ impl Shell {
                     ),
             );
         }
-        if let Mode::Reader(c) = &self.mode {
-            let page = c.visit;
+        if let Mode::Reader(capture) = &self.mode {
+            let page = capture.visit;
             return container.child(
                 stack()
                     .w_full()
                     .max_w(px(720.))
                     .h_full()
                     .gap(px(20.))
-                    .child(label(c.title.clone()).text_size(px(23.)))
+                    .child(label(capture.title.clone()).text_size(px(23.)))
                     .child(
                         button("source", cx, move |s, cx| s.navigate(Act::Select(page), cx))
-                            .text_color(rgb(INK))
+                            .text_color(rgb(c.ink))
                             .child("Open source")
-                            .child(icon("forward", 15., INK)),
+                            .child(icon("forward", 15., c.ink)),
                     )
                     .child(
                         div()
@@ -90,7 +97,7 @@ impl Shell {
                             .text_size(px(16.))
                             .line_height(px(26.))
                             .pb(px(42.))
-                            .child(c.text.clone()),
+                            .child(capture.text.clone()),
                     ),
             );
         }
@@ -110,7 +117,7 @@ impl Shell {
                     .h(px(44.))
                     .flex_shrink_0()
                     .gap(px(7.))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(c.muted))
                     .child("From")
                     .child(monogram(&v.url, 12.))
                     .child(label(v.label().to_owned())),
@@ -125,28 +132,29 @@ impl Shell {
     }
 
     fn field(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let c = colors(cx);
         let value = p.address.text();
         let hint = match p.scope {
             Scope::History => "Search history",
             Scope::Trees => "Search open trees",
             _ => "Search everything or enter a URL",
         };
-        let text = input(&p.address, hint);
+        let text = editor(&p.address, hint, cx);
         row()
             .h(px(54.))
             .flex_shrink_0()
             .border_1()
-            .border_color(rgb(GREEN))
+            .border_color(rgb(c.green))
             .rounded(px(15.))
-            .bg(rgb(TILE))
+            .bg(rgb(c.tile))
             .pl(px(17.))
             .pr(px(10.))
             .gap(px(12.))
             .text_size(px(15.))
             .cursor_text()
-            .child(icon("search", 19., MUTED))
+            .child(icon("search", 19., c.muted))
             .child(text)
-            .when(value.is_empty(), |s| s.child(shortcut("Ctrl K")))
+            .when(value.is_empty(), |s| s.child(c.shortcut("Ctrl K")))
             .when(!value.is_empty(), |s| {
                 s.child(
                     button("clear", cx, |s, cx| {
@@ -156,7 +164,7 @@ impl Shell {
                     })
                     .size(px(24.))
                     .justify_center()
-                    .child(icon("close", 16., MUTED)),
+                    .child(icon("close", 16., c.muted)),
                 )
             })
             .when(
@@ -167,8 +175,8 @@ impl Shell {
                             .h(px(32.))
                             .px(px(12.))
                             .text_size(px(12.5))
-                            .bg(rgb(ACTIVE))
-                            .text_color(rgb(INK))
+                            .bg(rgb(c.active))
+                            .text_color(rgb(c.ink))
                             .child("Google  Shift ↵"),
                     )
                 },
@@ -176,6 +184,7 @@ impl Shell {
     }
 
     fn results(&self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let c = colors(cx);
         div()
             .id("results")
             .min_h_0()
@@ -183,7 +192,7 @@ impl Shell {
             .overflow_y_scroll()
             .track_scroll(&self.result_scroll)
             .when(p.items.is_empty(), |s| {
-                s.child(muted().mt(px(24.)).child(
+                s.child(c.muted().mt(px(24.)).child(
                     if p.scope == Scope::History && self.forest.history().is_empty() {
                         "Trees you close will appear here."
                     } else {
@@ -206,7 +215,7 @@ impl Shell {
                                 .mt(px(18.))
                                 .mb(px(6.))
                                 .pl(px(12.))
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(c.muted))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(group),
                         )
@@ -222,6 +231,7 @@ impl Shell {
         selected: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let c = colors(cx);
         let (mark, title, detail) = match item {
             PaletteItem::Page(id) => {
                 let v = self.forest.visit(*id).unwrap();
@@ -235,7 +245,7 @@ impl Shell {
             PaletteItem::Tree(id) => {
                 let t = self.forest.tree(*id).unwrap();
                 (
-                    icon("forest", 16., MUTED).into_any_element(),
+                    icon("forest", 16., c.muted).into_any_element(),
                     t.title.clone(),
                     format!("{} · {}", t.root_host, count(t.page_count)),
                 )
@@ -246,7 +256,7 @@ impl Shell {
                 "Go to address".into(),
             ),
             PaletteItem::WebSearch { query, .. } => (
-                icon("search", 16., MUTED).into_any_element(),
+                icon("search", 16., c.muted).into_any_element(),
                 format!("Search the web for “{query}”"),
                 self.search_engine.get().label(),
             ),
@@ -261,7 +271,7 @@ impl Shell {
                 site_key(&p.url).to_owned(),
             ),
             PaletteItem::Saved { title, excerpt, .. } => (
-                icon("file", 16., MUTED).into_any_element(),
+                icon("file", 16., c.muted).into_any_element(),
                 title.clone(),
                 excerpt.split_whitespace().collect::<Vec<_>>().join(" "),
             ),
@@ -271,7 +281,7 @@ impl Shell {
             .h(px(40.))
             .gap(px(12.))
             .px(px(12.))
-            .when(selected, |s| s.bg(rgb(ACTIVE)))
+            .when(selected, |s| s.bg(rgb(c.active)))
             .child(mark)
             .child(
                 label(title)
@@ -279,23 +289,24 @@ impl Shell {
                     .text_size(px(13.5))
                     .font_weight(FontWeight::MEDIUM),
             )
-            .child(label(detail).flex_1().text_color(rgb(MUTED)))
+            .child(label(detail).flex_1().text_color(rgb(c.muted)))
             .when(selected, |s| {
                 s.child(
                     div()
                         .text_size(px(11.))
-                        .text_color(rgb(INK))
+                        .text_color(rgb(c.ink))
                         .child("Enter ↵"),
                 )
             })
     }
     fn start(&self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let c = colors(cx);
         let heading = |name: &'static str, title: &'static str| {
             row()
                 .gap(px(8.))
                 .mt(px(24.))
                 .mb(px(12.))
-                .child(icon(name, 16., INK))
+                .child(icon(name, 16., c.ink))
                 .child(
                     div()
                         .text_size(px(15.))
@@ -319,18 +330,18 @@ impl Shell {
                 .mt(px(12.))
                 .h(px(32.))
                 .gap(px(8.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(c.muted))
                 .child(icon(
                     if self.help { "chevron" } else { "forward" },
                     13.,
-                    MUTED,
+                    c.muted,
                 ))
                 .child("How trees work"),
             )
             .when(self.help, |s| {
                 s.child(
                     div()
-                        .bg(rgb(TILE))
+                        .bg(rgb(c.tile))
                         .rounded(px(9.))
                         .p(px(18.))
                         .line_height(px(22.))
@@ -344,9 +355,9 @@ impl Shell {
                         s.hide_cards = !s.hide_cards;
                         cx.notify();
                     })
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(c.muted))
                     .child(if self.hide_cards { "Show" } else { "Hide" })
-                    .child(icon("chevron", 14., MUTED)),
+                    .child(icon("chevron", 14., c.muted)),
                 ),
             );
             if !self.hide_cards {
@@ -368,16 +379,16 @@ impl Shell {
                 button("add-bookmark", cx, |s, cx| s.edit(Draft::Bookmark, cx))
                     .h(px(28.))
                     .px(px(9.))
-                    .bg(rgb(ACTIVE))
-                    .text_color(rgb(INK))
-                    .child(icon("plus", 14., INK))
+                    .bg(rgb(c.active))
+                    .text_color(rgb(c.ink))
+                    .child(icon("plus", 14., c.ink))
                     .child("Add"),
             ),
         );
         let shortcut_target = p.scope.shortcut_target();
         if self.bookmarks.is_empty() {
             start = start.child(
-                muted()
+                c.muted()
                     .text_size(px(12.5))
                     .child("Ctrl+D bookmarks the page you are on."),
             );
@@ -398,7 +409,7 @@ impl Shell {
         }
         if !p.suggested.is_empty() {
             start = start
-                .child(heading("spark", "Suggested").child(muted().child("From your history")))
+                .child(heading("spark", "Suggested").child(c.muted().child("From your history")))
                 .child(row().flex_wrap().gap(px(10.)).children(
                     p.suggested.iter().enumerate().filter_map(|(i, item)| {
                         let why = item.why();
@@ -438,6 +449,7 @@ impl Shell {
     }
 
     fn card(&self, card: &Continuation, cx: &mut Context<Self>) -> Stateful<Div> {
+        let c = colors(cx);
         let id = card.resume.id;
         let tree = card.tree.id;
         let link = |page: &PageBadge, resume: bool, cx: &mut Context<Shell>| {
@@ -449,7 +461,7 @@ impl Shell {
             .px(px(8.))
             .gap(px(8.))
             .when(resume, |s| {
-                s.ml(px(24.)).text_color(rgb(INK)).bg(rgb(ACTIVE))
+                s.ml(px(24.)).text_color(rgb(c.ink)).bg(rgb(c.active))
             })
             .child(monogram(&page.url, 16.))
             .child(
@@ -460,17 +472,17 @@ impl Shell {
             .when(resume, |s| {
                 s.child(div().text_size(px(11.)).child("Last open"))
             })
-            .child(icon("forward", 13., MUTED))
+            .child(icon("forward", 13., c.muted))
         };
         let narrow = self.requested.0 < 660;
         row()
             .id(format!("continue-{id}"))
-            .bg(rgb(TILE))
+            .bg(rgb(c.tile))
             .mb(px(10.))
             .rounded(px(14.))
             .overflow_hidden()
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(c.border))
             .items_stretch()
             .when(narrow, |s| s.flex_col())
             .child(
@@ -480,9 +492,9 @@ impl Shell {
                     .items_start()
                     .gap(px(10.))
                     .p(px(18.))
-                    .bg(rgb(0x1d231f))
+                    .bg(rgb(c.active))
                     .child(
-                        muted()
+                        c.muted()
                             .child(match &card.device {
                                 Some(name) => format!("On {name} · {}", card.when),
                                 None => card.when.clone(),
@@ -499,8 +511,8 @@ impl Shell {
                         button("note", cx, move |s, cx| s.edit(Draft::Note(tree), cx))
                             .w_full()
                             .h(px(26.))
-                            .text_color(rgb(MUTED))
-                            .child(icon("file", 14., INK))
+                            .text_color(rgb(c.muted))
+                            .child(icon("file", 14., c.ink))
                             .child(label(
                                 card.note.clone().unwrap_or_else(|| "Add a note".into()),
                             )),
@@ -524,15 +536,15 @@ impl Shell {
                         })
                         .px(px(13.))
                         .h(px(34.))
-                        .bg(rgb(INK))
-                        .text_color(rgb(BG))
+                        .bg(rgb(c.ink))
+                        .text_color(rgb(c.bg))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(if card.device.is_some() {
                             "Continue here"
                         } else {
                             "Resume"
                         })
-                        .child(icon("forward", 15., BG)),
+                        .child(icon("forward", 15., c.bg)),
                     ),
             )
             .child(
@@ -543,7 +555,7 @@ impl Shell {
                     .gap(px(6.))
                     .when_some(card.source.as_ref(), |s, p| s.child(link(p, false, cx)))
                     .when_some(card.excerpt.as_ref(), |s, text| {
-                        s.child(muted().ml(px(32.)).truncate().child(format!("“{text}”")))
+                        s.child(c.muted().ml(px(32.)).truncate().child(format!("“{text}”")))
                     })
                     .child(link(&card.resume, true, cx))
                     .children(card.related.iter().take(2).map(|p| link(p, false, cx))),
@@ -559,10 +571,11 @@ fn tile(
     cx: &mut Context<Shell>,
     action: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
 ) -> Stateful<Div> {
+    let c = colors(cx);
     button(id, cx, action)
-        .bg(rgb(TILE))
+        .bg(rgb(c.tile))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(c.border))
         .w(px(265.))
         .max_w_full()
         .gap(px(12.))
@@ -573,40 +586,6 @@ fn tile(
             stack()
                 .flex_1()
                 .child(label(title.to_owned()).font_weight(FontWeight::MEDIUM))
-                .child(muted().truncate().child(detail.to_owned())),
-        )
-}
-
-fn input(address: &Address, hint: &'static str) -> Div {
-    let value = address.text();
-    let selection = address.selection();
-    row()
-        .flex_1()
-        .min_w_0()
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .child(
-            row().min_w_0().overflow_hidden().justify_end().child(
-                div()
-                    .flex_shrink_0()
-                    .child(value[..selection.start].to_owned()),
-            ),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .bg(rgb(0x325940))
-                .when(selection.is_empty(), |s| {
-                    s.w(px(1.)).h(px(21.)).bg(rgb(GREEN))
-                })
-                .child(value[selection.clone()].to_owned()),
-        )
-        .when(value.is_empty(), |s| {
-            s.child(label(hint).text_color(rgb(MUTED)))
-        })
-        .child(
-            div()
-                .flex_shrink_0()
-                .child(value[selection.end..].to_owned()),
+                .child(c.muted().truncate().child(detail.to_owned())),
         )
 }

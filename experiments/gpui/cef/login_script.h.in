@@ -1,13 +1,14 @@
 constexpr char loginScript[] = R"js(
 function () {
     if (window !== top || !isSecureContext || self.origin !== location.origin) return;
+    globalThis.canopyLoginsEnabled = true;
     const emit = globalThis.canopyLoginEvent;
     const send = (event, data) => emit(JSON.stringify({...data, event, origin: location.origin}));
     const report = () => globalThis.__canopyLogins.report();
     if (Object.hasOwn(globalThis, '__canopyLogins')) return report();
     const webkit = {messageHandlers: {
         canopyLoginFields: {postMessage() {
-            if (document.readyState === 'loading') return;
+            if (!globalThis.canopyLoginsEnabled || document.readyState === 'loading') return;
             const {username, password, asks} = globalThis.__canopyLogins.state();
             send('fields', {username, password, asks});
         }},
@@ -19,7 +20,7 @@ function () {
     }};
     const canopyLoginBridge = null;
     const addEventListener = (name, fn, options) => window.addEventListener(name, event => {
-        if (event.isTrusted) fn(event);
+        if (globalThis.canopyLoginsEnabled && event.isTrusted) fn(event);
     }, options);
     @LOGIN_FIELDS@
     if (document.readyState === 'loading') {

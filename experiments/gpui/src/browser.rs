@@ -1,6 +1,8 @@
 mod address;
+mod blocking;
 mod chrome;
 mod column;
+mod filter;
 mod logins;
 mod palette;
 mod replication;
@@ -99,6 +101,9 @@ fn main() -> Result<()> {
     let web = web_storage(&dir)?;
     let tree = Tree::open(&dir.join("gpui.sqlite3"))?;
     let (replication, wakes) = replication::Session::start(&dir, &tree.browser, store)?;
+    let theme = tree.browser.theme_mode()?;
+    let provider = canopy::logins::provider::configured(&dir);
+    let (blocking, blocker) = blocking::Blocking::open(&dir);
     let forest = tree.forest()?;
     let bookmarks = tree.browser.bookmarks()?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -108,6 +113,7 @@ fn main() -> Result<()> {
         .env("PROBE_DIR", root.join("target/probe"))
         .env("CANOPY_WEB_DIR", web)
         .arg("--canopy");
+    let disconnected = filter::attach(&mut command, blocker)?;
     let (page, frames) = Page::spawn(command).context("Start the CEF helper")?;
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
@@ -219,6 +225,11 @@ fn main() -> Result<()> {
                         let mut app = Shell {
                             focus,
                             search_engine,
+                            theme,
+                            blocking,
+                            provider,
+                            dir,
+                            appearance: window.appearance(),
                             replication,
                             logins: logins::LoginsUi::new(),
                             login_panel: None,
@@ -247,6 +258,16 @@ fn main() -> Result<()> {
                             pointer: None,
                             pressed: false,
                         };
+                        app.apply_theme(cx);
+                        app.apply_provider();
+                        app.start_blocking(disconnected, cx);
+                        cx.observe_window_appearance(window, |app, window, cx| {
+                            app.appearance = window.appearance();
+                            if app.theme == canopy::browser::ThemeMode::System {
+                                app.apply_theme(cx);
+                            }
+                        })
+                        .detach();
                         app.replication.foreground(true);
                         app.rebuild();
                         if request.urls.is_empty() {
@@ -306,6 +327,8 @@ enum Mode {
     Find(Box<Palette>),
     Reader(Box<Capture>),
     Sync(Box<chrome::account::Form>),
+    Settings(Box<chrome::settings::Form>),
+    Vault(Box<chrome::vault::Form>),
     Edit {
         source: Scope,
         draft: Draft,
@@ -318,7 +341,12 @@ impl Mode {
     fn overlay(&self) -> bool {
         matches!(
             self,
-            Self::Find(_) | Self::Reader(_) | Self::Edit { .. } | Self::Sync(_)
+            Self::Find(_)
+                | Self::Reader(_)
+                | Self::Edit { .. }
+                | Self::Sync(_)
+                | Self::Settings(_)
+                | Self::Vault(_)
         )
     }
 }
@@ -335,6 +363,11 @@ struct Failure {
 
 struct Shell {
     focus: FocusHandle,
+    dir: PathBuf,
+    provider: canopy::logins::provider::ConfiguredProvider,
+    blocking: blocking::Blocking,
+    theme: canopy::browser::ThemeMode,
+    appearance: gpui::WindowAppearance,
     search_engine: SearchEngineStore,
     tree: Tree,
     replication: replication::Session,
@@ -369,11 +402,13 @@ impl Shell {
     fn open_urls(&mut self, urls: &[Url], cx: &mut Context<Self>) -> Result<()> {
         if let Some(&last) = self.tree.browser.add_roots(urls)?.last() {
             self.refresh()?;
-            if let Mode::Sync(form) = &mut self.mode {
-                form.update_tab_count(self.forest.tabs().len());
-                cx.notify();
-            } else {
-                self.navigate(Act::Select(last), cx);
+            match &mut self.mode {
+                Mode::Sync(form) => {
+                    form.update_tab_count(self.forest.tabs().len());
+                    cx.notify();
+                }
+                Mode::Settings(_) | Mode::Vault(_) => cx.notify(),
+                _ => self.navigate(Act::Select(last), cx),
             }
         }
         Ok(())
@@ -691,6 +726,18 @@ impl Shell {
         if ctrl && !alt && key == "q" {
             return window.remove_window();
         }
+        if matches!(self.mode, Mode::Vault(_)) {
+            if ctrl && key == "w" {
+                return self.dismiss(cx);
+            }
+            return self.vault_key(event, cx);
+        }
+        if matches!(self.mode, Mode::Settings(_)) {
+            if key == "escape" || (ctrl && key == "w") {
+                return self.dismiss(cx);
+            }
+            return self.settings_key(event, cx);
+        }
         if matches!(self.mode, Mode::Sync(_)) {
             if key == "escape" || (ctrl && key == "w") {
                 return self.dismiss(cx);
@@ -701,6 +748,7 @@ impl Shell {
             return;
         }
         match (ctrl, alt, key) {
+            (true, false, "," | "comma") => return self.open_settings(cx),
             (true, false, "s") if shift => return self.open_sync(cx),
             (true, false, "l") if !shift => return self.search(true, cx),
             (true, false, "k") if !shift => return self.search(false, cx),
@@ -818,36 +866,7 @@ impl Shell {
         };
         if let Some(address) = input {
             let before = address.text().to_owned();
-            if ctrl {
-                match key {
-                    "a" => {
-                        address.key("select-all", false);
-                    }
-                    "c" | "x" => {
-                        let selection = address.selection();
-                        if !selection.is_empty() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                address.text()[selection].to_owned(),
-                            ));
-                            if key == "x" {
-                                address.insert("");
-                            }
-                        }
-                    }
-                    "v" => {
-                        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                            address.insert(&text)
-                        }
-                    }
-                    _ => {}
-                }
-            } else if !address.key(key, shift) {
-                if key == "space" {
-                    address.insert(" ")
-                } else if let Some(s) = k.key_char.as_deref() {
-                    address.insert(s)
-                }
-            }
+            chrome::edit(address, None, event, cx);
             if before != address.text()
                 && let Err(e) = self.update_results()
             {
@@ -933,6 +952,7 @@ impl Render for Shell {
         {
             window.set_window_title("Canopy");
         }
+        let c = chrome::colors(cx);
         let size = window.viewport_size();
         let side = if self.collapsed || (self.mode.overlay() && self.forest.tabs().is_empty()) {
             0.
@@ -961,7 +981,7 @@ impl Render for Shell {
             .w(px(w))
             .h(px(h))
             .overflow_hidden()
-            .bg(rgb(chrome::BG));
+            .bg(rgb(c.bg));
         if self.mode.overlay() {
             surface = surface.child(self.overlay(cx));
         } else if self.document.is_some() && self.loading.is_none() {
@@ -1022,7 +1042,7 @@ impl Render for Shell {
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(chrome::MUTED))
+                        .text_color(rgb(c.muted))
                         .child(hint.to_owned()),
                 )
                 .child(
@@ -1033,9 +1053,9 @@ impl Render for Shell {
                         .py_2()
                         .rounded_lg()
                         .text_sm()
-                        .bg(rgb(0x1a3024))
+                        .bg(rgb(c.active))
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(0x2a4634)))
+                        .hover(|s| s.bg(rgb(c.hover)))
                         .child("Enter address    Ctrl + L")
                         .on_click(cx.listener(|this, _, _, cx| this.search(false, cx))),
                 );
@@ -1046,7 +1066,7 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .font_family("Inter Variable")
             .text_size(px(12.5))
-            .text_color(rgb(chrome::TEXT))
+            .text_color(rgb(c.text))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_up(
                 MouseButton::Left,

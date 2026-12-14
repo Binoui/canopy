@@ -7,28 +7,21 @@ use canopy::{
 use gpui::{Div, FontWeight, Stateful, svg};
 
 pub(crate) mod account;
+mod fields;
 pub(crate) mod passwords;
+pub(crate) mod settings;
 mod start;
-
-pub const BG: u32 = 0x0f0f0f;
-pub const TEXT: u32 = 0xececec;
-pub const MUTED: u32 = 0x959595;
-const CHROME: u32 = 0x141414;
-const BORDER: u32 = 0x292929;
-const TILE: u32 = 0x1c1c1c;
-const HOVER: u32 = 0x242424;
-const GREEN: u32 = 0x3fcf7d;
-const INK: u32 = 0x7fe3a9;
-const ACTIVE: u32 = 0x1a3024;
+mod theme;
+pub(crate) mod vault;
+pub(crate) use fields::edit;
+use fields::editor;
+pub(crate) use theme::colors;
 
 fn row() -> Div {
     div().flex().items_center()
 }
 fn stack() -> Div {
     div().flex().flex_col().min_h_0().min_w_0()
-}
-fn muted() -> Div {
-    div().text_color(rgb(MUTED)).text_size(px(11.5))
 }
 fn label(text: impl Into<gpui::SharedString>) -> Div {
     div().min_w_0().truncate().child(text.into())
@@ -39,12 +32,13 @@ fn button(
     cx: &mut Context<Shell>,
     action: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
 ) -> Stateful<Div> {
+    let c = colors(cx);
     row()
         .id(id)
         .rounded(px(6.))
         .cursor_pointer()
         .gap(px(5.))
-        .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(TEXT)))
+        .hover(|s| s.bg(rgb(c.hover)).text_color(rgb(c.text)))
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             action(this, cx);
@@ -53,6 +47,9 @@ fn button(
 
 fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
     let path = match name {
+        "settings" => {
+            r#"<path d="M3 6h3m5 0h10M3 12h10m5 0h3M3 18h3m5 0h10" stroke-width="1.7"/><g stroke-width="1.7"><circle cx="8.5" cy="6" r="2.4"/><circle cx="15.5" cy="12" r="2.4"/><circle cx="8.5" cy="18" r="2.4"/></g>"#
+        }
         "key" => {
             r#"<path d="M13.5 10.5a5 5 0 1 0-3.1-3.1L2 15.8V21h5v-3h3v-3h2l2-2" stroke-width="1.8"/><circle cx="17" cy="6" r="1" fill="currentColor"/>"#
         }
@@ -158,30 +155,34 @@ fn count(n: usize) -> String {
 }
 
 fn close_tree(id: TreeId, cx: &mut Context<Shell>) -> Stateful<Div> {
+    let c = colors(cx);
     button("close", cx, move |s, cx| s.change(Change::Close(id), cx))
         .size(px(22.))
         .flex_shrink_0()
         .justify_center()
-        .child(icon("close", 13., MUTED))
+        .child(icon("close", 13., c.muted))
 }
 
 impl Shell {
     pub(super) fn toolbar(&self, side: f32, cx: &mut Context<Self>) -> Div {
+        let c = colors(cx);
         let bar = row()
             .absolute()
             .left(px(side))
             .right_0()
             .top_0()
             .h(px(BAR))
-            .bg(rgb(CHROME))
+            .bg(rgb(c.chrome))
             .px(px(8.))
             .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(c.border))
             .when(self.collapsed, |s| s.child(Self::collapse(cx)));
         let title = match &self.mode {
             Mode::Find(p) => Some(p.scope.title()),
             Mode::Reader(_) => Some("Saved text"),
             Mode::Sync(_) => Some("Sync"),
+            Mode::Settings(_) => Some("Settings"),
+            Mode::Vault(_) => Some("Passwords"),
             Mode::Edit { draft, .. } => Some(draft.title()),
             _ => None,
         };
@@ -193,28 +194,31 @@ impl Shell {
                         .px(px(7.))
                         .gap(px(5.))
                         .rounded_t(px(8.))
-                        .bg(rgb(BG))
+                        .bg(rgb(c.bg))
                         .border_t_2()
-                        .border_color(rgb(GREEN))
-                        .child(icon("forest", 14., TEXT))
+                        .border_color(rgb(c.green))
+                        .child(icon("forest", 14., c.text))
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                         .when(self.current().is_some() || title != "New tree", |d| {
                             d.child(
                                 button("dismiss", cx, Self::dismiss)
                                     .size(px(20.))
                                     .justify_center()
-                                    .child(icon("close", 15., TEXT)),
+                                    .child(icon("close", 15., c.text)),
                             )
                         }),
                 )
                 .child(div().flex_1())
+                .when(title != "Settings", |bar| {
+                    bar.child(Self::settings_button(cx))
+                })
                 .when(title != "Sync", |bar| bar.child(self.sync_button(cx)))
                 .when(side == 0. && title != "History", |s| {
                     s.child(
                         button("history", cx, |s, cx| s.open(Scope::History, false, cx))
                             .h(px(28.))
                             .px(px(10.))
-                            .child(icon("history", 14., MUTED))
+                            .child(icon("history", 14., c.muted))
                             .child("History"),
                     )
                 });
@@ -238,9 +242,9 @@ impl Shell {
                         "back",
                         16.,
                         if self.current().and_then(|v| v.navigation_parent()).is_some() {
-                            MUTED
+                            c.muted
                         } else {
-                            0x5c5c5c
+                            c.faint
                         },
                     )),
             )
@@ -257,9 +261,9 @@ impl Shell {
                             .current()
                             .is_some_and(|v| !self.forest.children(v.id).is_empty())
                         {
-                            MUTED
+                            c.muted
                         } else {
-                            0x5c5c5c
+                            c.faint
                         },
                     )),
             )
@@ -268,15 +272,15 @@ impl Shell {
                     .w(px(680.))
                     .min_w_0()
                     .h(px(28.))
-                    .bg(rgb(BG))
+                    .bg(rgb(c.bg))
                     .border_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(c.border))
                     .px(px(8.))
                     .gap(px(8.))
-                    .text_color(rgb(MUTED))
-                    .child(icon("search", 14., MUTED))
+                    .text_color(rgb(c.muted))
+                    .child(icon("search", 14., c.muted))
                     .child(label(text).flex_1())
-                    .when(!narrow, |s| s.child(shortcut("Ctrl K"))),
+                    .when(!narrow, |s| s.child(c.shortcut("Ctrl K"))),
             )
             .child(div().flex_grow(1.).min_w(px(6.)))
             .child(
@@ -284,7 +288,7 @@ impl Shell {
                     .size(px(30.))
                     .flex_shrink_0()
                     .justify_center()
-                    .child(icon("reload", 15., MUTED)),
+                    .child(icon("reload", 15., c.muted)),
             );
         if let Some(page) = self.current() {
             let id = page.id;
@@ -295,7 +299,7 @@ impl Shell {
                     button("pin", cx, move |s, cx| s.change(Change::PinPage(id), cx))
                         .h(px(28.))
                         .px(px(7.))
-                        .child(icon("pinned", 16., if pinned { INK } else { TEXT }))
+                        .child(icon("pinned", 16., if pinned { c.ink } else { c.text }))
                         .when(!narrow, |s| {
                             s.child(if pinned { "Unpin page" } else { "Pin page" })
                         }),
@@ -305,19 +309,30 @@ impl Shell {
                         .size(px(30.))
                         .flex_shrink_0()
                         .justify_center()
-                        .child(icon("bookmark", 16., if saved { INK } else { MUTED })),
+                        .child(icon("bookmark", 16., if saved { c.ink } else { c.muted })),
                 );
         }
-        bar.children(self.login_button(narrow, cx))
+        bar.child(Self::settings_button(cx))
+            .children(self.login_button(narrow, cx))
             .child(self.sync_button(cx))
     }
 
+    fn settings_button(cx: &mut Context<Self>) -> Stateful<Div> {
+        button("settings", cx, Self::open_settings)
+            .size(px(30.))
+            .justify_center()
+            .flex_shrink_0()
+            .child(icon("settings", 17., colors(cx).text))
+            .tooltip(|_, cx| cx.new(|_| SettingsTip).into())
+    }
+
     fn sync_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let c = colors(cx);
         use canopy::sync::State;
         let color = match self.sync_status.state {
-            State::Off => MUTED,
+            State::Off => c.muted,
             State::Working => 0x7dbcf7,
-            State::UpToDate { .. } => GREEN,
+            State::UpToDate { .. } => c.green,
             _ => 0xf2b56c,
         };
         button("sync", cx, Self::open_sync)
@@ -329,6 +344,7 @@ impl Shell {
     }
 
     fn collapse(cx: &mut Context<Self>) -> Stateful<Div> {
+        let c = colors(cx);
         button("column", cx, |s, cx| {
             s.collapsed = !s.collapsed;
             if !s.mode.overlay() {
@@ -338,18 +354,19 @@ impl Shell {
         })
         .size(px(26.))
         .justify_center()
-        .child(icon("column", 15., MUTED))
+        .child(icon("column", 15., c.muted))
     }
 
     pub(super) fn rail(&self, height: f32, cx: &mut Context<Self>) -> Div {
+        let c = colors(cx);
         let tabs = self.forest.tabs();
         let simple = self.mode.overlay();
         let mut rail = stack()
             .h_full()
             .w(px(RAIL))
-            .bg(rgb(CHROME))
+            .bg(rgb(c.chrome))
             .border_r_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(c.border))
             .child(
                 row()
                     .h(px(BAR))
@@ -357,9 +374,9 @@ impl Shell {
                     .pl(px(16.))
                     .pr(px(8.))
                     .border_b_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(c.border))
                     .gap(px(7.))
-                    .child(icon("forest", 16., INK))
+                    .child(icon("forest", 16., c.ink))
                     .child(
                         div()
                             .flex_1()
@@ -372,7 +389,7 @@ impl Shell {
                         })
                         .h(px(28.))
                         .px(px(4.))
-                        .child(icon("plus", 15., TEXT))
+                        .child(icon("plus", 15., c.text))
                         .child("New tree"),
                     )
                     .child(Self::collapse(cx)),
@@ -385,7 +402,7 @@ impl Shell {
                     s.max_h(px((height * 0.41).floor()))
                         .pb(px(8.))
                         .border_b_1()
-                        .border_color(rgb(0x393939))
+                        .border_color(rgb(c.border))
                 })
                 .when(simple, |s| s.flex_1())
                 .child(
@@ -395,13 +412,13 @@ impl Shell {
                         .flex_shrink_0()
                         .gap(px(6.))
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Open trees"))
-                        .child(muted().flex_1().child(tabs.len().to_string()))
+                        .child(c.muted().flex_1().child(tabs.len().to_string()))
                         .when(!simple, |d| {
                             d.child(
                                 button("trees", cx, |s, cx| s.open(Scope::Trees, false, cx))
                                     .size(px(22.))
                                     .justify_center()
-                                    .child(icon("search", 13., MUTED)),
+                                    .child(icon("search", 13., c.muted)),
                             )
                         }),
                 )
@@ -430,7 +447,7 @@ impl Shell {
                 .flex_shrink_0()
                 .px(px(8.))
                 .gap(px(8.))
-                .child(icon("history", 14., MUTED))
+                .child(icon("history", 14., c.muted))
                 .child("History"),
         )
     }
@@ -442,6 +459,7 @@ impl Shell {
         simple: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let c = colors(cx);
         let id = t.id;
         let page = t.last_visit;
         let active = self.active().is_some_and(|t| t.id == id);
@@ -470,9 +488,9 @@ impl Shell {
         .pl(px(8.))
         .pr(px(4.))
         .gap(px(6.))
-        .when(active, |s| s.bg(rgb(ACTIVE)).text_color(rgb(INK)))
+        .when(active, |s| s.bg(rgb(c.active)).text_color(rgb(c.ink)))
         .when(matches!(self.mode,Mode::Tab(v) if v==id), |s| {
-            s.border_1().border_color(rgb(GREEN))
+            s.border_1().border_color(rgb(c.green))
         })
         .child(images)
         .child(
@@ -480,20 +498,21 @@ impl Shell {
                 .flex_1()
                 .child(label(t.title.clone()).font_weight(FontWeight::MEDIUM))
                 .when(!simple, |s| {
-                    s.child(muted().truncate().child(tab.line.clone()))
+                    s.child(c.muted().truncate().child(tab.line.clone()))
                 }),
         )
-        .when(t.place.pinned(), |s| s.child(icon("pinned", 13., MUTED)))
+        .when(t.place.pinned(), |s| s.child(icon("pinned", 13., c.muted)))
         .child(close_tree(id, cx))
     }
     fn pages(&self, t: &TreeSummary, cx: &mut Context<Self>) -> Div {
+        let c = colors(cx);
         let tree = t.id;
         let heading = row()
             .h(px(72.))
             .flex_shrink_0()
             .px(px(6.))
             .gap(px(8.))
-            .child(icon("forest", 23., GREEN))
+            .child(icon("forest", 23., c.green))
             .child(
                 stack()
                     .flex_1()
@@ -507,7 +526,7 @@ impl Shell {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(t.title.clone()),
                     )
-                    .child(muted().child(count(t.page_count))),
+                    .child(c.muted().child(count(t.page_count))),
             )
             .child(
                 button("pin-tree", cx, move |s, cx| {
@@ -518,7 +537,7 @@ impl Shell {
                 .child(icon(
                     "pinned",
                     14.,
-                    if t.place.pinned() { INK } else { MUTED },
+                    if t.place.pinned() { c.ink } else { c.muted },
                 )),
             )
             .child(close_tree(tree, cx));
@@ -547,7 +566,7 @@ impl Shell {
                     };
                     path.push_str(&format!(r#"<path d="M{x} 0v11q0 6 6 6h7"{dash}/>"#));
                     let guide = drawing(&path, (x + 13) as f32, 34.)
-                        .text_color(rgb(if line.path { INK } else { 0x545454 }));
+                        .text_color(rgb(if line.path { c.ink } else { c.faint }));
                     button(format!("page-{id}"), cx, move |s, cx| {
                         s.navigate(Act::Select(id), cx)
                     })
@@ -556,26 +575,26 @@ impl Shell {
                     .pr(px(10.))
                     .gap(px(5.))
                     .when(active, |s| {
-                        s.bg(rgb(ACTIVE))
-                            .text_color(rgb(INK))
+                        s.bg(rgb(c.active))
+                            .text_color(rgb(c.ink))
                             .font_weight(FontWeight::SEMIBOLD)
                     })
                     .when(matches!(self.mode,Mode::Row(v) if v==id), |s| {
-                        s.border_1().border_color(rgb(GREEN))
+                        s.border_1().border_color(rgb(c.green))
                     })
                     .child(guide)
                     .child(monogram(&v.url, 16.))
                     .when(self.forest.is_waiting(id), |s| {
-                        s.child(div().rounded_full().bg(rgb(GREEN)).size(px(5.)))
+                        s.child(div().rounded_full().bg(rgb(c.green)).size(px(5.)))
                     })
                     .child(label(short_name(&self.forest, id)).flex_1())
-                    .when(pinned, |s| s.child(icon("pinned", 13., MUTED)))
+                    .when(pinned, |s| s.child(icon("pinned", 13., c.muted)))
                     .when(line.skip > 0, |s| {
                         s.child(
                             button("trail", cx, Self::toggle_whole)
                                 .px(px(4.))
                                 .text_size(px(11.))
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(c.muted))
                                 .child(format!("+{}", line.skip)),
                         )
                     })
@@ -586,8 +605,8 @@ impl Shell {
                     })
                     .h(px(34.))
                     .pl(px(34.))
-                    .text_color(rgb(MUTED))
-                    .child(icon("plus", 14., MUTED))
+                    .text_color(rgb(c.muted))
+                    .child(icon("plus", 14., c.muted))
                     .child("New branch"),
                 )
                 .when(self.whole || self.column.hidden > 0, |s| {
@@ -597,9 +616,9 @@ impl Shell {
                             .mt(px(8.))
                             .px(px(8.))
                             .gap(px(7.))
-                            .bg(rgb(0x222222))
+                            .bg(rgb(c.hover))
                             .text_size(px(12.))
-                            .child(icon("forest", 14., TEXT))
+                            .child(icon("forest", 14., c.text))
                             .child(div().flex_1().child(if self.whole {
                                 "Show open pages"
                             } else {
@@ -608,7 +627,7 @@ impl Shell {
                             .child(icon(
                                 if self.whole { "chevron" } else { "forward" },
                                 13.,
-                                TEXT,
+                                c.text,
                             )),
                     )
                 });
@@ -616,11 +635,18 @@ impl Shell {
     }
 }
 
-fn shortcut(text: &'static str) -> Div {
-    muted()
-        .border_1()
-        .border_color(rgb(BORDER))
-        .rounded(px(4.))
-        .px(px(5.))
-        .child(text)
+struct SettingsTip;
+impl Render for SettingsTip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = colors(cx);
+        div()
+            .rounded_md()
+            .px_2()
+            .py_1()
+            .bg(rgb(c.tile))
+            .text_color(rgb(c.text))
+            .border_1()
+            .border_color(rgb(c.border))
+            .child("Settings    Ctrl+,")
+    }
 }

@@ -8,6 +8,7 @@ class Logins final : public CefDevToolsMessageObserver {
     using Dict = CefRefPtr<CefDictionaryValue>;
     static constexpr char world[] = "Canopy logins";
     static constexpr char binding[] = "canopyLoginEvent";
+    bool enabled_ = false;
     int document_ = 0;
     int frame_request_ = 0;
     int world_request_ = 0;
@@ -56,8 +57,17 @@ class Logins final : public CefDevToolsMessageObserver {
         host->ExecuteDevToolsMethod(0, "Runtime.addBinding", params);
     }
 
+    void enable(CefRefPtr<CefBrowser> browser, int document, bool enabled) {
+        enabled_ = enabled;
+        if (!enabled && context_)
+            call(browser, "function () { globalThis.canopyLoginsEnabled = false; }");
+        inspect(browser, document);
+    }
+
     void inspect(CefRefPtr<CefBrowser> browser, int document) {
         reset();
+        if (!enabled_)
+            return;
         document_ = document;
         if (document)
             frame_request_ = browser->GetHost()->ExecuteDevToolsMethod(0, "Page.getFrameTree", nullptr);

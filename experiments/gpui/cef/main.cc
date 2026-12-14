@@ -7,6 +7,7 @@
 #include "include/cef_parser.h"
 #include "include/wrapper/cef_closure_task.h"
 
+#include "blocking.h"
 #include "logins.h"
 #include "navigation.h"
 #include "texture.h"
@@ -88,7 +89,7 @@ class Page final : public CefClient,
                    public CefLifeSpanHandler,
                    public CefRequestHandler {
   public:
-    explicit Page(Mode mode) : mode_(mode) {}
+    Page(Mode mode, CefRefPtr<Blocker> blocker) : mode_(mode), blocker_(blocker) {}
     CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
     CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
     CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
@@ -153,9 +154,22 @@ class Page final : public CefClient,
 
     void OnLoadStart(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, TransitionType) override {
         if (mode_ == Mode::Browser && frame->IsMain()) {
+            if (blocker_)
+                CefPostTask(TID_IO, base::BindOnce(&Blocker::clear_loading_origin, blocker_));
             navigation_.commit(browser, frame->GetURL().ToString());
             logins_->reset();
         }
+    }
+
+    void OnLoadingStateChange(CefRefPtr<CefBrowser>, bool loading, bool, bool) override {
+        if (blocker_ && !loading)
+            CefPostTask(TID_IO, base::BindOnce(&Blocker::clear_loading_origin, blocker_));
+    }
+
+    CefRefPtr<CefResourceRequestHandler> GetResourceRequestHandler(
+        CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request, bool, bool download,
+        const CefString &initiator, bool &) override {
+        return blocker_ && !download ? blocker_->handler(browser, frame, request, initiator) : nullptr;
     }
 
     void OnDocumentAvailableInMainFrame(CefRefPtr<CefBrowser> browser) override {
@@ -265,8 +279,19 @@ class Page final : public CefClient,
             width_ = w;
             height_ = h;
             host->WasResized();
+        } else if (mode_ == Mode::Browser && (line == "theme dark" || line == "theme light")) {
+            auto scheme = CefDictionaryValue::Create();
+            scheme->SetString("name", "prefers-color-scheme");
+            scheme->SetString("value", line.substr(6));
+            auto features = CefListValue::Create();
+            features->SetDictionary(0, scheme);
+            auto params = CefDictionaryValue::Create();
+            params->SetList("features", features);
+            host->ExecuteDevToolsMethod(0, "Emulation.setEmulatedMedia", params);
         } else if (mode_ == Mode::Browser && line.starts_with("load ")) {
             navigation_.load(browser_, std::string_view(line).substr(5));
+        } else if (mode_ == Mode::Browser && (line == "logins on" || line == "logins off")) {
+            logins_->enable(browser_, navigation_.document(), line == "logins on");
         } else if (mode_ == Mode::Browser && line.starts_with("fill ")) {
             logins_->fill(browser_, navigation_.document(), std::string_view(line).substr(5));
         } else if (mode_ == Mode::Browser && line == "blank") {
@@ -321,6 +346,7 @@ class Page final : public CefClient,
   private:
     CefRefPtr<CefBrowser> browser_;
     const Mode mode_;
+    const CefRefPtr<Blocker> blocker_;
     Navigation navigation_;
     CefRefPtr<Logins> logins_;
     CefRefPtr<CefRegistration> observer_;
@@ -348,6 +374,7 @@ int RunBrowser(const CefMainArgs &args, std::string_view mode) {
         settings.persist_session_cookies = true;
     }
     settings.log_severity = LOGSEVERITY_WARNING;
+    const bool filtering = kind == Mode::Browser && Blocker::inherit();
     if (!CefInitialize(args, settings, nullptr, nullptr))
         return CefGetExitCode();
     CefWindowInfo window;
@@ -355,15 +382,13 @@ int RunBrowser(const CefMainArgs &args, std::string_view mode) {
     window.shared_texture_enabled = check_textures;
     CefBrowserSettings options;
     options.windowless_frame_rate = 60;
-    CefRefPtr<Page> page = new Page(kind);
+    auto blocker = filtering ? Blocker::start() : nullptr;
+    CefRefPtr<Page> page = new Page(kind, blocker);
+    int result = 0;
     if (!CefBrowserHost::CreateBrowserSync(window, page, start, options, nullptr, nullptr)) {
         fprintf(stderr, "Failed to create CEF page\n");
-        CefShutdown();
-        return 1;
-    }
-
-    int result = 0;
-    if (check_textures) {
+        result = 1;
+    } else if (check_textures) {
         CefPostDelayedTask(TID_UI, base::BindOnce(&Page::Close, page), 4000);
         CefRunMessageLoop();
         fprintf(stderr, "CEF EGL imports %d/%d\n", page->textures.imported, page->textures.received);
@@ -390,7 +415,10 @@ int RunBrowser(const CefMainArgs &args, std::string_view mode) {
     }
     if (page->failed)
         result = 1;
+    if (blocker)
+        blocker->stop();
     page = nullptr;
+    blocker = nullptr;
     CefShutdown();
     fprintf(stderr, "CEF shutdown complete\n");
     return result;

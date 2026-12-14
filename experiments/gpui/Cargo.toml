@@ -7,12 +7,13 @@ publish = false
 [workspace]
 
 [features]
-browser = ["dep:anyhow", "dep:async-io", "dep:canopy", "dep:url"]
+browser = ["dep:anyhow", "dep:async-io", "dep:canopy", "dep:libc", "dep:url"]
 
 [dependencies]
+libc = { version = "0.2", optional = true }
 anyhow = { version = "1", optional = true }
 async-io = { version = "2", optional = true }
-canopy = { optional = true, path = "../..", default-features = false, features = ["desktop-profile", "sync"] }
+canopy = { optional = true, path = "../..", default-features = false, features = ["desktop-profile", "sync", "content-blocking"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = { version = "2", optional = true }

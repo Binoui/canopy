@@ -1,0 +1,411 @@
+use super::*;
+use canopy::{
+    address::{CustomSearchTemplate, SearchEngine, SearchPreset, WebOrigin},
+    browser::ThemeMode,
+    logins::provider::{self, ConfiguredProvider},
+};
+
+pub(crate) struct Form {
+    focus: Field,
+    template: Address,
+    error: Option<String>,
+    scroll: gpui::ScrollHandle,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Field {
+    Theme,
+    Search,
+    Custom,
+    Blocking,
+    Site,
+    Autofill,
+    Manage,
+}
+
+const THEMES: [(ThemeMode, &str); 3] = [
+    (ThemeMode::Dark, "Dark"),
+    (ThemeMode::Light, "Light"),
+    (ThemeMode::System, "System"),
+];
+
+#[derive(Clone, Copy)]
+enum Choice {
+    Theme(ThemeMode),
+    Preset(SearchPreset),
+    Custom,
+    Blocking,
+    Site,
+    Autofill,
+    Manage,
+}
+
+impl Shell {
+    pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.login_panel = None;
+        let template = match self.search_engine.get() {
+            SearchEngine::Custom(custom) => custom.as_str().to_owned(),
+            SearchEngine::Preset(_) => String::new(),
+        };
+        self.mode = Mode::Settings(Box::new(Form {
+            focus: Field::Theme,
+            template: Address::selected(template),
+            error: None,
+            scroll: gpui::ScrollHandle::new(),
+        }));
+        cx.notify();
+    }
+
+    fn site_switch(&self) -> Option<(WebOrigin, bool)> {
+        self.document?;
+        if self.loading.is_some() || self.error.is_some() {
+            return None;
+        }
+        let page = self.tree.location()?;
+        Some((
+            WebOrigin::of(page)?,
+            self.blocking.prefs.site_blocking(page)?,
+        ))
+    }
+
+    fn change_setting(&mut self, choice: Choice, cx: &mut Context<Self>) -> Result<()> {
+        let Mode::Settings(form) = &mut self.mode else {
+            return Ok(());
+        };
+        form.error = None;
+        match choice {
+            Choice::Theme(mode) => {
+                form.focus = Field::Theme;
+                self.tree.browser.set_theme_mode(mode)?;
+                self.theme = mode;
+                self.apply_theme(cx);
+            }
+            Choice::Preset(preset) => {
+                form.focus = Field::Search;
+                self.search_engine.set(SearchEngine::Preset(preset))?;
+            }
+            Choice::Custom => {
+                form.focus = Field::Custom;
+                let template = CustomSearchTemplate::parse(form.template.text())?;
+                self.search_engine.set(SearchEngine::Custom(template))?;
+            }
+            Choice::Blocking => {
+                form.focus = Field::Blocking;
+                let enabled = !self.blocking.prefs.status().on;
+                self.blocking.prefs.set_on(enabled)?;
+                if enabled {
+                    self.refresh_lists(cx);
+                }
+            }
+            Choice::Site => {
+                form.focus = Field::Site;
+                if let Some((site, on)) = self.site_switch()
+                    && self.blocking.prefs.set_site(site, !on)?
+                {
+                    self.navigate(Act::Reload, cx);
+                }
+            }
+            Choice::Autofill => {
+                form.focus = Field::Autofill;
+                let next = if self.provider == ConfiguredProvider::Vault {
+                    ConfiguredProvider::Off
+                } else {
+                    ConfiguredProvider::Vault
+                };
+                provider::configure(&self.dir, &next)?;
+                self.provider = next;
+                self.apply_provider();
+            }
+            Choice::Manage => self.mode = Mode::Vault(Box::new(vault::Form::new())),
+        }
+        Ok(())
+    }
+
+    fn choose_setting(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        if let Err(error) = self.change_setting(choice, cx)
+            && let Mode::Settings(form) = &mut self.mode
+        {
+            form.error = Some(error.to_string());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn settings_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        use Field::*;
+        let key = &event.keystroke;
+        let site = self.site_switch().is_some();
+        let Mode::Settings(form) = &mut self.mode else {
+            return;
+        };
+        let name = key.key.as_str();
+        let backwards = name == "up" || name == "left" || (name == "tab" && key.modifiers.shift);
+        let cycle = |i: usize, n: usize| {
+            if backwards {
+                (i + n - 1) % n
+            } else {
+                (i + 1) % n
+            }
+        };
+        if matches!(name, "up" | "down" | "tab") {
+            let mut fields = vec![Theme, Search, Custom, Blocking, Site, Autofill, Manage];
+            if !site {
+                fields.retain(|f| *f != Site);
+            }
+            let index = fields.iter().position(|f| *f == form.focus).unwrap_or(0);
+            let next = cycle(index, fields.len());
+            form.focus = fields[next];
+            form.scroll.scroll_to_item(next + 1);
+            return;
+        }
+        if form.focus == Custom && name != "enter" {
+            form.error = None;
+            return edit(&mut form.template, None, event, cx);
+        }
+        if event.is_held
+            || key.modifiers.control
+            || key.modifiers.platform
+            || key.modifiers.alt
+            || !matches!(name, "enter" | "space" | "left" | "right")
+        {
+            return;
+        }
+        let choice = match form.focus {
+            Theme => {
+                let index = THEMES
+                    .iter()
+                    .position(|(mode, _)| *mode == self.theme)
+                    .unwrap();
+                Choice::Theme(THEMES[cycle(index, THEMES.len())].0)
+            }
+            Search => {
+                let presets = SearchPreset::ALL;
+                let index = presets
+                    .iter()
+                    .position(|p| Some(*p) == self.search_engine.get().preset());
+                let next = index.map_or(0, |i| cycle(i, presets.len()));
+                Choice::Preset(presets[next])
+            }
+            Custom => Choice::Custom,
+            Blocking => Choice::Blocking,
+            Site => Choice::Site,
+            Autofill => Choice::Autofill,
+            Manage => Choice::Manage,
+        };
+        self.choose_setting(choice, cx);
+    }
+
+    pub(super) fn settings_panel(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+        use Field::*;
+        let c = colors(cx);
+        let engine = self.search_engine.get();
+        let heading = row()
+            .justify_between()
+            .mb(px(12.))
+            .child(
+                label("Settings and privacy")
+                    .text_size(px(22.))
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                button("done", cx, Self::dismiss)
+                    .px_3()
+                    .h(px(32.))
+                    .bg(rgb(c.tile))
+                    .child("Done"),
+            );
+        let mut themes = row().gap_1();
+        for (mode, name) in THEMES {
+            themes = themes.child(choice(name, self.theme == mode, Choice::Theme(mode), cx));
+        }
+        let mut engines = row().flex_wrap().gap_1();
+        for preset in SearchPreset::ALL {
+            engines = engines.child(choice(
+                preset.label(),
+                engine.preset() == Some(preset),
+                Choice::Preset(preset),
+                cx,
+            ));
+        }
+        let custom = button("template", cx, |s, cx| {
+            if let Mode::Settings(form) = &mut s.mode {
+                form.focus = Field::Custom;
+                cx.notify();
+            }
+        })
+        .cursor_text()
+        .flex_1()
+        .min_w_0()
+        .h(px(34.))
+        .px_2()
+        .bg(rgb(c.bg))
+        .border_1()
+        .border_color(rgb(if form.focus == Custom {
+            c.green
+        } else {
+            c.border
+        }))
+        .child(if form.focus == Custom {
+            editor(&form.template, "https://example.com/search?q=%s", cx)
+        } else if form.template.text().is_empty() {
+            c.muted()
+                .truncate()
+                .child("https://example.com/search?q=%s")
+        } else {
+            label(form.template.text().to_owned())
+        });
+        let on = self.blocking.prefs.status().on;
+        let mut panel = stack()
+            .id("settings-panel")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&form.scroll)
+            .items_center()
+            .p(px(24.))
+            .child(frame().child(heading))
+            .child(form.section(Theme, "Theme", cx).child(themes))
+            .child(
+                form.section(Search, &format!("Search engine · {}", engine.label()), cx)
+                    .child(engines),
+            )
+            .child(
+                form.section(Custom, "Custom search URL · Use %s for the query", cx)
+                    .child(row().gap_2().child(custom).child(choice(
+                        "Save",
+                        false,
+                        Choice::Custom,
+                        cx,
+                    ))),
+            )
+            .child(
+                form.section(Blocking, "Block ads and trackers", cx)
+                    .child(toggle(on, Choice::Blocking, cx))
+                    .when_some(self.blocking.detail.as_ref().filter(|_| on), |s, detail| {
+                        s.child(c.muted().child(detail.clone()))
+                    }),
+            );
+        if let Some((origin, blocked)) = self.site_switch() {
+            panel = panel.child(
+                form.section(Site, "Block on this site", cx).child(
+                    row()
+                        .gap_2()
+                        .child(toggle(blocked, Choice::Site, cx))
+                        .child(c.muted().truncate().child(origin.as_str().to_owned())),
+                ),
+            );
+        }
+        let vault = self.provider == ConfiguredProvider::Vault;
+        let hint = if self.replication.logins.is_none() {
+            "Canopy couldn’t open the login vault."
+        } else if matches!(self.provider, ConfiguredProvider::Helper(_)) {
+            "External password helpers are unavailable."
+        } else if vault {
+            "Canopy vault"
+        } else {
+            "Saved logins stay in your vault."
+        };
+        panel = panel
+            .child(
+                form.section(Autofill, "Offer to fill and save passwords", cx)
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(toggle(vault, Choice::Autofill, cx))
+                            .child(c.muted().child(hint)),
+                    ),
+            )
+            .child(
+                frame().mt_2().child(
+                    button("manage", cx, |s, cx| s.choose_setting(Choice::Manage, cx))
+                        .h(px(38.))
+                        .px_3()
+                        .bg(rgb(c.tile))
+                        .text_color(rgb(c.ink))
+                        .border_1()
+                        .border_color(rgb(if form.focus == Manage {
+                            c.green
+                        } else {
+                            c.border
+                        }))
+                        .child("Manage passwords")
+                        .child(icon("forward", 15., c.ink)),
+                ),
+            );
+        stack()
+            .size_full()
+            .child(panel)
+            .when_some(form.error.as_ref(), |s, error| {
+                s.child(
+                    div()
+                        .px_6()
+                        .py_2()
+                        .text_color(rgb(c.danger))
+                        .child(error.clone()),
+                )
+            })
+    }
+}
+
+fn frame() -> Div {
+    stack().w_full().max_w(px(620.)).flex_shrink_0()
+}
+
+impl Form {
+    fn section(&self, field: Field, title: &str, cx: &App) -> Div {
+        let c = colors(cx);
+        frame()
+            .py(px(10.))
+            .px(px(14.))
+            .gap(px(7.))
+            .border_l_2()
+            .border_color(rgb(if self.focus == field {
+                c.green
+            } else {
+                c.border
+            }))
+            .child(label(title.to_owned()).font_weight(FontWeight::SEMIBOLD))
+    }
+}
+
+fn choice(
+    name: &'static str,
+    active: bool,
+    action: Choice,
+    cx: &mut Context<Shell>,
+) -> Stateful<Div> {
+    let c = colors(cx);
+    button(name, cx, move |s, cx| s.choose_setting(action, cx))
+        .px(px(11.))
+        .h(px(31.))
+        .border_1()
+        .border_color(rgb(if active { c.green } else { c.border }))
+        .bg(rgb(if active { c.active } else { c.tile }))
+        .when(active, |s| {
+            s.text_color(rgb(c.ink)).font_weight(FontWeight::SEMIBOLD)
+        })
+        .child(name)
+}
+
+fn toggle(on: bool, action: Choice, cx: &mut Context<Shell>) -> Stateful<Div> {
+    let c = colors(cx);
+    button(
+        match action {
+            Choice::Site => "site",
+            Choice::Blocking => "blocking",
+            _ => "autofill",
+        },
+        cx,
+        move |s, cx| s.choose_setting(action, cx),
+    )
+    .gap_2()
+    .h(px(26.))
+    .child(
+        row()
+            .rounded_full()
+            .p(px(3.))
+            .w(px(32.))
+            .bg(rgb(if on { c.green } else { c.faint }))
+            .when(on, |s| s.justify_end())
+            .child(div().rounded_full().size(px(13.)).bg(rgb(c.bg))),
+    )
+    .child(if on { "On" } else { "Off" })
+}

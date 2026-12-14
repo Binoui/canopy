@@ -12,6 +12,15 @@ pub(crate) enum Panel {
 }
 
 impl Shell {
+    pub(crate) fn apply_provider(&mut self) {
+        self.logins = logins::LoginsUi::new();
+        self.login_panel = None;
+        let enabled = self.provider == canopy::logins::provider::ConfiguredProvider::Vault
+            && self.replication.logins.is_some();
+        self.page
+            .send(if enabled { "logins on" } else { "logins off" }.into());
+    }
+
     pub(crate) fn reset_logins(&mut self) {
         self.logins.new_document();
         self.login_panel = None;
@@ -24,6 +33,9 @@ impl Shell {
     }
 
     fn login_page(&self) -> Option<&Url> {
+        if self.provider != canopy::logins::provider::ConfiguredProvider::Vault {
+            return None;
+        }
         self.document?;
         if self.loading.is_some() || self.error.is_some() {
             return None;
@@ -220,6 +232,7 @@ impl Shell {
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
+        let c = colors(cx);
         self.login_page()?;
         let (title, chip) = if let Some(save) = &self.logins.save {
             let id = save.id;
@@ -252,14 +265,15 @@ impl Shell {
                 .flex_shrink_0()
                 .max_w(px(155.))
                 .px(px(8.))
-                .bg(rgb(ACTIVE))
-                .text_color(rgb(INK))
-                .child(icon("key", 15., INK))
+                .bg(rgb(c.active))
+                .text_color(rgb(c.ink))
+                .child(icon("key", 15., c.ink))
                 .when(!narrow, |b| b.child(label(title))),
         )
     }
 
     pub(crate) fn login_popup(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let c = colors(cx);
         if !matches!(self.mode, Mode::Read) {
             return None;
         }
@@ -270,10 +284,10 @@ impl Shell {
             .top(px(BAR + 6.))
             .right(px(12.))
             .w(px(332.))
-            .bg(rgb(CHROME))
+            .bg(rgb(c.chrome))
             .rounded_lg()
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(c.border))
             .shadow_lg()
             .p(px(14.))
             .gap(px(10.))
@@ -284,7 +298,7 @@ impl Shell {
         })
         .size(px(20.))
         .justify_center()
-        .child(icon("close", 14., MUTED));
+        .child(icon("close", 14., c.muted));
         let header = |title: &str| {
             row()
                 .child(
@@ -311,7 +325,7 @@ impl Shell {
                 } else {
                     "Save this login?"
                 }))
-                .child(label(format!("{} · {}", save.site, save.keeper)).text_color(rgb(MUTED)))
+                .child(label(format!("{} · {}", save.site, save.keeper)).text_color(rgb(c.muted)))
                 .when(!save.username.is_empty(), |v| {
                     v.child(label(save.username.clone()))
                 })
@@ -320,11 +334,13 @@ impl Shell {
                         .gap(px(4.))
                         .child(
                             choice(action, Answer::Save)
-                                .bg(rgb(ACTIVE))
-                                .text_color(rgb(INK)),
+                                .bg(rgb(c.active))
+                                .text_color(rgb(c.ink)),
                         )
                         .child(choice("Not now", Answer::NotNow))
-                        .child(choice("Never for this site", Answer::Never).text_color(rgb(MUTED))),
+                        .child(
+                            choice("Never for this site", Answer::Never).text_color(rgb(c.muted)),
+                        ),
                 )
             }
             Panel::Choose { offer, index } => {
@@ -339,7 +355,7 @@ impl Shell {
                             .h(px(32.))
                             .px(px(8.))
                             .flex_shrink_0()
-                            .when(i == *index, |b| b.bg(rgb(ACTIVE)).text_color(rgb(INK)))
+                            .when(i == *index, |b| b.bg(rgb(c.active)).text_color(rgb(c.ink)))
                             .child(label(if name.is_empty() {
                                 "Saved password".into()
                             } else {
@@ -349,7 +365,7 @@ impl Shell {
                 pane.child(header("Choose a login"))
                     .child(
                         label(self.login_page()?.origin().ascii_serialization())
-                            .text_color(rgb(MUTED)),
+                            .text_color(rgb(c.muted)),
                     )
                     .child(items)
             }

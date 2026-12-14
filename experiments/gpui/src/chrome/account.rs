@@ -137,78 +137,6 @@ impl Form {
     }
 }
 
-fn edit(
-    input: &mut Address,
-    secret: Option<&mut Zeroizing<String>>,
-    event: &KeyDownEvent,
-    cx: &mut Context<Shell>,
-) {
-    let k = &event.keystroke;
-    let key = k.key.as_str();
-    let shift = k.modifiers.shift;
-    let paste;
-    let text = if k.modifiers.control || k.modifiers.platform {
-        match key {
-            "a" => {
-                input.key("select-all", false);
-                return;
-            }
-            "v" => {
-                let Some(value) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-                    return;
-                };
-                paste = Zeroizing::new(value);
-                paste.as_str()
-            }
-            "x" | "c" if secret.is_none() && !input.selection().is_empty() => {
-                cx.write_to_clipboard(ClipboardItem::new_string(
-                    input.text()[input.selection()].to_owned(),
-                ));
-                if key == "c" {
-                    return;
-                }
-                ""
-            }
-            _ => return,
-        }
-    } else {
-        match key {
-            "backspace" | "delete" => {
-                if input.selection().is_empty() {
-                    input.key(if key == "backspace" { "left" } else { "right" }, true);
-                }
-                ""
-            }
-            "space" => " ",
-            _ if input.key(key, shift) => return,
-            _ => match &k.key_char {
-                Some(s) => s.as_str(),
-                None => return,
-            },
-        }
-    };
-    let Some(value) = secret else {
-        return input.insert(text);
-    };
-    let selection = input.selection();
-    let offset = |end| {
-        value
-            .char_indices()
-            .nth(input.text()[..end].chars().count())
-            .map_or(value.len(), |(i, _)| i)
-    };
-    let (start, end) = (offset(selection.start), offset(selection.end));
-    let mut next = Zeroizing::new(String::with_capacity(value.len() + text.len()));
-    next.push_str(&value[..start]);
-    next.extend(
-        text.chars()
-            .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}')),
-    );
-    input.insert(&"•".repeat(next[start..].chars().count()));
-    next.push_str(&value[end..]);
-    *value = next;
-}
-
 impl Shell {
     pub(crate) fn account_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let Mode::Sync(form) = &mut self.mode else {
@@ -315,15 +243,16 @@ impl Shell {
     }
 
     pub(crate) fn account_panel(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+        let c = colors(cx);
         let status = &self.sync_status;
         let close = action("close-sync", "Close", cx, Self::dismiss);
         let title = label("Sync")
             .text_size(px(21.))
             .font_weight(FontWeight::SEMIBOLD);
         let color = if matches!(status.state, State::Failed { .. }) {
-            0xffaaaa
+            c.danger
         } else {
-            INK
+            c.ink
         };
         let mut pane = stack()
             .w_full()
@@ -337,7 +266,7 @@ impl Shell {
                 p.child(div().child(message.clone()))
             });
         if let Some(notice) = &status.notice {
-            pane = pane.child(div().text_color(rgb(MUTED)).child(notice_text(notice)));
+            pane = pane.child(div().text_color(rgb(c.muted)).child(notice_text(notice)));
             if matches!(
                 notice,
                 Notice::CredentialsNotSaved(_) | Notice::PasswordChanged | Notice::RecoveryKey(_)
@@ -355,7 +284,7 @@ impl Shell {
         } else if !matches!(status.state, State::Working) {
             pane = pane.child(sign_in(form, status, cx));
         }
-        stack().size_full().bg(rgb(BG)).child(
+        stack().size_full().bg(rgb(c.bg)).child(
             stack()
                 .id("sync-panel")
                 .size_full()
@@ -373,10 +302,11 @@ fn action(
     cx: &mut Context<Shell>,
     run: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
 ) -> Stateful<Div> {
+    let c = colors(cx);
     button(id, cx, run)
         .px(px(12.))
         .h(px(34.))
-        .bg(rgb(TILE))
+        .bg(rgb(c.tile))
         .child(label(title))
 }
 
@@ -387,8 +317,9 @@ fn field(
     form: &Form,
     cx: &mut Context<Shell>,
 ) -> Div {
+    let c = colors(cx);
     let focused = focus.is_none_or(|f| f == form.focus);
-    stack().gap(px(5.)).child(muted().child(title)).child(
+    stack().gap(px(5.)).child(c.muted().child(title)).child(
         button(title, cx, move |s, cx| {
             if let (Mode::Sync(form), Some(focus)) = (&mut s.mode, focus) {
                 form.focus = focus;
@@ -398,42 +329,19 @@ fn field(
         .cursor_text()
         .px(px(12.))
         .h(px(38.))
-        .bg(rgb(TILE))
+        .bg(rgb(c.tile))
         .border_1()
-        .border_color(rgb(if focused { GREEN } else { BORDER }))
+        .border_color(rgb(if focused { c.green } else { c.border }))
         .child(if focused {
-            editor(text)
+            editor(text, "", cx)
         } else {
             label(text.text().to_owned())
         }),
     )
 }
 
-fn editor(input: &Address) -> Div {
-    let text = input.text();
-    let range = input.selection();
-    row()
-        .min_w_0()
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .child(
-            row()
-                .min_w_0()
-                .overflow_hidden()
-                .justify_end()
-                .child(div().flex_shrink_0().child(text[..range.start].to_owned())),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .bg(rgb(0x325940))
-                .when(range.is_empty(), |s| s.w(px(1.)).h(px(19.)).bg(rgb(GREEN)))
-                .child(text[range.clone()].to_owned()),
-        )
-        .child(div().flex_shrink_0().child(text[range.end..].to_owned()))
-}
-
 fn sign_in(form: &Form, status: &Status, cx: &mut Context<Shell>) -> Div {
+    let c = colors(cx);
     use Field::*;
     let unlock = form.unlock(status);
     let mut pane = stack().gap(px(12.));
@@ -450,14 +358,14 @@ fn sign_in(form: &Form, status: &Status, cx: &mut Context<Shell>) -> Div {
         action(id, title, cx, move |s, cx| s.authenticate(transfer, cx))
             .justify_between()
             .when(active, |s| {
-                s.bg(rgb(ACTIVE))
-                    .text_color(rgb(INK))
+                s.bg(rgb(c.active))
+                    .text_color(rgb(c.ink))
                     .border_1()
-                    .border_color(rgb(GREEN))
+                    .border_color(rgb(c.green))
                     .child(
-                        shortcut("Enter")
-                            .border_color(rgb(GREEN))
-                            .text_color(rgb(INK)),
+                        c.shortcut("Enter")
+                            .border_color(rgb(c.green))
+                            .text_color(rgb(c.ink)),
                     )
             })
     };
@@ -466,7 +374,7 @@ fn sign_in(form: &Form, status: &Status, cx: &mut Context<Shell>) -> Div {
         let here = format!("Sign in and move {n} open {trees} here");
         let leave = "Sign in and leave trees on the previous device";
         let hint = "Your previous browser stays signed in. Trees you move here will appear under Elsewhere there. You can also leave them open on the previous device.";
-        pane.child(div().text_color(rgb(MUTED)).child(hint))
+        pane.child(div().text_color(rgb(c.muted)).child(hint))
             .child(choice("move-trees", here, true, form.focus != Leave, cx))
             .child(choice(
                 "leave-trees",
@@ -482,6 +390,7 @@ fn sign_in(form: &Form, status: &Status, cx: &mut Context<Shell>) -> Div {
 }
 
 fn devices(account: &Account, form: &Form, cx: &mut Context<Shell>) -> Div {
+    let c = colors(cx);
     let mut pane = stack().gap(px(12.));
     if let Some(prompt) = &form.prompt {
         let (body, title) = match prompt {
@@ -516,14 +425,14 @@ fn devices(account: &Account, form: &Form, cx: &mut Context<Shell>) -> Div {
     let sync = action("sync-now", "Sync now", cx, |s, cx| {
         s.submit_sync(SyncRequest::SyncNow, false, cx)
     })
-    .bg(rgb(ACTIVE))
-    .text_color(rgb(INK));
+    .bg(rgb(c.active))
+    .text_color(rgb(c.ink));
     let out = action("sign-out", "Sign out", cx, |s, cx| {
         s.prompt(Some(Prompt::SignOut), cx)
     });
     pane = pane
         .child(row().gap(px(8.)).child(sync).child(out))
-        .child(muted().child("Devices"));
+        .child(c.muted().child("Devices"));
     for (i, device) in account
         .devices
         .iter()
@@ -534,7 +443,7 @@ fn devices(account: &Account, form: &Form, cx: &mut Context<Shell>) -> Div {
         let name = device.name.clone();
         let mut line = row().gap(px(10.)).child(label(name.clone()).flex_1());
         if id == account.this_device {
-            line = line.child(muted().child("This device")).child(action(
+            line = line.child(c.muted().child("This device")).child(action(
                 "rename",
                 "Rename",
                 cx,
