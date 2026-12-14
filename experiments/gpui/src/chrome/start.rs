@@ -133,10 +133,14 @@ impl Shell {
                     .border_b_1()
                     .border_color(rgb(c.border))
                     .child(
-                        label(p.history_error.unwrap_or("Tree deleted."))
-                            .when(p.history_error.is_some(), |s| s.text_color(rgb(c.danger))),
+                        label(
+                            p.history_error
+                                .or_else(|| p.deleted.as_ref().map(|(target, _)| target.feedback()))
+                                .unwrap_or_default(),
+                        )
+                        .when(p.history_error.is_some(), |s| s.text_color(rgb(c.danger))),
                     )
-                    .when_some(p.deleted.as_ref(), |s, deleted| {
+                    .when_some(p.deleted.as_ref(), |s, (_, deleted)| {
                         let id = deleted.id();
                         s.child(
                             button("undo-delete", cx, move |s, cx| {
@@ -236,25 +240,10 @@ impl Shell {
                 };
                 let heading =
                     (*g != Group::Elsewhere || i == 0) && (i == 0 || p.items[i - 1].0 != *g);
-                let result = self.result(item, i, p.index == i, cx);
-                let entry = if let (Scope::History, PaletteItem::Tree(id)) = (p.scope, item) {
-                    let id = *id;
-                    row()
-                        .gap(px(6.))
-                        .child(result.flex_1().min_w_0())
-                        .child(
-                            button(format!("delete-{}", id.root()), cx, move |s, cx| {
-                                s.history_action(HistoryAction::Delete(id), cx)
-                            })
-                            .flex_shrink_0()
-                            .h(px(32.))
-                            .px(px(12.))
-                            .text_color(rgb(c.danger))
-                            .child("Delete"),
-                        )
-                        .into_any_element()
+                let entry = if p.scope == Scope::History {
+                    self.history_row(p, item, i, cx).into_any_element()
                 } else {
-                    result.into_any_element()
+                    self.result(item, i, p.index == i, cx).into_any_element()
                 };
                 stack()
                     .when(heading, |s| {
@@ -270,6 +259,93 @@ impl Shell {
                     })
                     .child(entry)
             }))
+    }
+
+    fn history_row(
+        &self,
+        p: &Palette,
+        item: &PaletteItem,
+        i: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let c = colors(cx);
+        let entry = row().gap(px(6.));
+        let selected = p.index == i;
+        let entry = match item {
+            PaletteItem::Tree(id) => {
+                let id = *id;
+                let expanded = p.expanded == Some(id);
+                let entry = if self.forest.tree(id).unwrap().page_count > 1 {
+                    entry.child(
+                        button(format!("disclose-{}", id.root()), cx, move |s, cx| {
+                            s.disclose_history(id, !expanded, cx)
+                        })
+                        .size(px(32.))
+                        .flex_shrink_0()
+                        .justify_center()
+                        .child(icon(
+                            if expanded { "chevron" } else { "forward" },
+                            18.,
+                            c.ink,
+                        )),
+                    )
+                } else {
+                    entry.pl(px(38.))
+                };
+                entry.child(self.result(item, i, selected, cx).flex_1().min_w_0())
+            }
+            PaletteItem::Page(id) => {
+                let id = *id;
+                let v = self.forest.visit(id).unwrap();
+                let depth = std::iter::successors(Some(v), |v| self.forest.visit(v.parent?))
+                    .take(7)
+                    .count();
+                entry.pl(px(38. + 16. * depth as f32)).child(
+                    button(format!("history-page-{id}"), cx, move |s, cx| {
+                        s.navigate(Act::Select(id), cx)
+                    })
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(46.))
+                    .gap(px(12.))
+                    .px(px(12.))
+                    .when(selected, |s| s.bg(rgb(c.active)))
+                    .child(monogram(&v.url, 16.))
+                    .child(
+                        stack()
+                            .flex_1()
+                            .child(
+                                label(v.label().to_owned())
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::MEDIUM),
+                            )
+                            .child(label(v.url.to_string()).text_color(rgb(c.muted))),
+                    )
+                    .when(selected, |s| {
+                        s.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(c.ink))
+                                .child("Enter ↵"),
+                        )
+                    }),
+                )
+            }
+            _ => unreachable!("history contains only trees and pages"),
+        };
+        entry.when_some(HistoryTarget::for_item(&self.forest, item), |s, target| {
+            let action = target.label();
+            s.child(
+                button(format!("{action}-{}", target.visit()), cx, move |s, cx| {
+                    s.history_action(HistoryAction::Delete(target), cx)
+                })
+                .flex_shrink_0()
+                .h(px(32.))
+                .px(px(12.))
+                .text_color(rgb(c.danger))
+                .child(action),
+            )
+        })
     }
 
     fn result(

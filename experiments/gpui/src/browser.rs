@@ -38,7 +38,7 @@ use std::fs::OpenOptions;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use tree::{Act, Change, Draft, LivePage, Target, Tree};
+use tree::{Act, Change, Draft, HistoryTarget, LivePage, Target, Tree};
 use url::Url;
 
 const RAIL: f32 = 264.;
@@ -734,6 +734,14 @@ impl Shell {
         Ok(())
     }
 
+    fn disclose_history(&mut self, id: TreeId, expand: bool, cx: &mut Context<Self>) {
+        if let Mode::Find(p) = &mut self.mode {
+            p.disclose(&self.forest, id, expand);
+            self.result_scroll.scroll_to_item(p.index);
+            cx.notify();
+        }
+    }
+
     fn history_action(&mut self, action: HistoryAction, cx: &mut Context<Self>) {
         let Mode::Find(p) = &mut self.mode else {
             return;
@@ -744,7 +752,9 @@ impl Shell {
         cx.notify();
         let Ok(landing) = p.history_action(&mut self.tree, action) else {
             p.history_error = Some(match action {
-                HistoryAction::Delete(_) => "Could not delete tree.",
+                HistoryAction::Delete(HistoryTarget::Tree(_)) => "Could not delete tree.",
+                HistoryAction::Delete(HistoryTarget::Page(..)) => "Could not delete page.",
+                HistoryAction::Delete(HistoryTarget::Branch(..)) => "Could not delete branch.",
                 HistoryAction::Undo(_) => "Could not undo deletion.",
             });
             return;
@@ -1286,6 +1296,7 @@ impl Shell {
             && p.scope == scope
         {
             p.address = Address::selected(value);
+            p.items.clear();
             p.index = 0;
         } else {
             self.mode = Mode::Find(Box::new(Palette::new(scope, value)));
@@ -1571,16 +1582,31 @@ impl Shell {
                 };
             }
             if alt {
+                if edit.scope == Scope::History
+                    && !ctrl
+                    && !shift
+                    && matches!(key, "left" | "right")
+                    && let Some((_, item)) = edit.items.get(edit.index)
+                {
+                    let tree = match item {
+                        PaletteItem::Tree(id) => Some(*id),
+                        PaletteItem::Page(id) => self.forest.tree_of(*id),
+                        _ => None,
+                    };
+                    if let Some(id) = tree {
+                        self.disclose_history(id, key == "right", cx);
+                    }
+                }
                 return;
             }
             if edit.scope == Scope::History && !ctrl && shift && key == "delete" {
                 if !self.history_delete_held
                     && !event.is_held
-                    && let Some((_, PaletteItem::Tree(id))) = edit.items.get(edit.index)
+                    && let Some((_, item)) = edit.items.get(edit.index)
+                    && let Some(target) = HistoryTarget::for_item(&self.forest, item)
                 {
                     self.history_delete_held = true;
-                    let id = *id;
-                    self.history_action(HistoryAction::Delete(id), cx);
+                    self.history_action(HistoryAction::Delete(target), cx);
                 }
                 return;
             }
@@ -1603,6 +1629,7 @@ impl Shell {
             chrome::edit(address, None, event, cx);
             if before != address.text() {
                 if let Mode::Find(p) = &mut self.mode {
+                    p.items.clear();
                     p.index = 0;
                 }
                 if let Err(e) = self.update_results() {
