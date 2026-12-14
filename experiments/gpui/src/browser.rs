@@ -842,6 +842,7 @@ impl Shell {
         } else {
             self.set_document(None);
         }
+        self.sync_peer();
         self.error = Some(Failure {
             address: self.loading.take().map(|load| load.url),
             message,

@@ -66,7 +66,7 @@ pub(crate) struct Panes {
     pub peer: Option<u32>,
     pub view: tree::View,
     pub(super) loading: Option<Load>,
-    pub(super) failure: Option<String>,
+    failure: Option<(VisitId, String)>,
     pub sizes: HashMap<u32, (u32, u32)>,
     window: Option<AnyWindowHandle>,
     opening: bool,
@@ -136,7 +136,10 @@ impl Shell {
     }
 
     pub(super) fn sync_peer(&mut self) {
-        let peer = self.other_visit().and_then(|visit| self.doc_for(visit));
+        let peer = self
+            .document
+            .and(self.other_visit())
+            .and_then(|v| self.doc_for(v));
         if peer != self.panes.peer {
             self.page
                 .send(format!("companion {}", peer.unwrap_or_default()));
@@ -654,7 +657,7 @@ impl Shell {
                     };
                     let address = if let Some(load) = load {
                         format!("Loading {}", load.url)
-                    } else if !active && let Some(message) = &self.panes.failure {
+                    } else if !active && let Some((_, message)) = &self.panes.failure {
                         message.clone()
                     } else if active {
                         self.location().to_owned()
@@ -755,7 +758,8 @@ impl Shell {
                     } else {
                         self.panes
                             .failure
-                            .clone()
+                            .as_ref()
+                            .map(|(_, message)| message.clone())
                             .unwrap_or_else(|| "Loading stopped.".into())
                     })
                     .when(!opening, |pane| {
@@ -941,11 +945,21 @@ impl Shell {
         Some(load)
     }
 
+    fn restore_target(&self) -> Option<VisitId> {
+        self.document?;
+        let tree = self.active()?.id;
+        let pair = self.panes.pairs.get(&tree)?;
+        if !pair.valid(tree, &self.forest) {
+            return None;
+        }
+        self.other_visit()
+    }
+
     pub(super) fn restore_other_page(&mut self) {
         if self.panes.peer.is_some() || self.panes.loading.is_some() {
             return;
         }
-        let Some(visit) = self.other_visit() else {
+        let Some(visit) = self.restore_target() else {
             return;
         };
         self.panes.failure = None;
@@ -956,12 +970,17 @@ impl Shell {
     }
 
     pub(super) fn bind_peer(&mut self, peer: Option<u32>) {
-        if self.panes.peer == peer
-            && (peer.is_some()
-                || self.panes.loading.is_none()
-                || self.panes.view.restoring(&self.tree.browser) == self.other_visit())
-        {
-            return;
+        if self.panes.peer == peer {
+            if peer.is_some() || (self.panes.loading.is_none() && self.panes.failure.is_none()) {
+                return;
+            }
+            let restoring = self.panes.view.restoring(&self.tree.browser);
+            let failed = self.panes.failure.as_ref().map(|(visit, _)| *visit);
+            if let Some(visit) = restoring.or(failed)
+                && self.restore_target() == Some(visit)
+            {
+                return;
+            }
         }
         if let Some(load) = self.panes.loading.take() {
             self.page.send(format!("stop {}", load.id));
@@ -1001,7 +1020,7 @@ impl Shell {
         std::mem::swap(&mut self.frame, &mut self.panes.frame);
         self.page.send(format!("show {next} {old}"));
         self.apply_scale(next);
-        if let Some(message) = self.panes.failure.take() {
+        if let Some((_, message)) = self.panes.failure.take() {
             self.notice(message);
         }
         if let Err(error) = self.refresh() {
@@ -1015,14 +1034,17 @@ impl Shell {
             self.page.send(format!("stop {}", load.id));
         }
         self.panes.view.failed();
-        self.panes.failure = Some(message);
+        self.panes.failure = self.other_visit().map(|visit| (visit, message));
     }
 
     pub(super) fn observe_peer(&mut self, event: &Event) -> Result<bool> {
         use canopy::address::web_url;
         use canopy::browser::Visibility::Unfocused;
-        if self.panes.peer.is_none() && self.panes.loading.is_none() {
-            return Ok(false);
+        if self.panes.peer.is_none() {
+            self.bind_peer(None);
+            if self.panes.loading.is_none() {
+                return Ok(false);
+            }
         }
         let old = self.panes.peer.unwrap_or_default();
         let expected = self.panes.loading.as_ref().map_or(0, |l| l.id);
