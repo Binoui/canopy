@@ -10,6 +10,7 @@
 #include "audio.h"
 #include "blocking.h"
 #include "downloads.h"
+#include "favicon.h"
 #include "gtk_cookies.h"
 #include "gtk_storage.h"
 #include "logins.h"
@@ -481,6 +482,35 @@ class Page final : public CefClient,
                permissions_->request(browser, frame, message);
     }
 
+    void OnFaviconURLChange(CefRefPtr<CefBrowser> browser, const std::vector<CefString> &urls) override {
+        if (mode_ != Mode::Browser || closing_)
+            return;
+        CefURLParts page;
+        auto main = browser->GetMainFrame();
+        if (!main || !CefParseURL(main->GetURL(), page))
+            return;
+        auto origin = CefString(&page.origin).ToString();
+        if (!origin.starts_with("https://") && !origin.starts_with("http://"))
+            return;
+        favicon_ = origin + "favicon.ico";
+        for (const auto &url : urls) {
+            CefURLParts icon;
+            if (url.length() <= 8192 && CefParseURL(url, icon) && CefString(&icon.origin) == origin &&
+                CefString(&icon.scheme) == CefString(&page.scheme) && !icon.username.length && !icon.password.length) {
+                favicon_ = url;
+                break;
+            }
+        }
+        if (favicon_requested_)
+            RequestFavicon();
+    }
+
+    void RequestFavicon() {
+        favicon_requested_ = favicon_.empty();
+        if (!favicon_requested_)
+            browser_->GetHost()->DownloadImage(favicon_, true, 32, false, new Favicon(navigation_.document()));
+    }
+
     void OnTitleChange(CefRefPtr<CefBrowser>, const CefString &title) override {
         if (mode_ == Mode::Browser && !closing_)
             navigation_.title(title);
@@ -775,6 +805,8 @@ class Page final : public CefClient,
     }
 
     void DocumentChanged(int previous) {
+        favicon_.clear();
+        favicon_requested_ = false;
         const int document = navigation_.document();
         if (!previous && session_.active != this)
             provisional_document_ = document;
@@ -803,6 +835,8 @@ class Page final : public CefClient,
     CefRefPtr<CefRegistration> worker_observer_;
     CefRefPtr<CefRegistration> navigation_observer_;
     std::string origin_;
+    CefString favicon_;
+    bool favicon_requested_ = false;
     CefRefPtr<Page> opener_, popup_;
     int provisional_document_ = 0;
     int popup_document_ = 0;
@@ -948,6 +982,8 @@ void Session::ViewInput(std::string_view command, std::string_view args) {
     if (rest == end) {
         if (command == "refocus" && page == reference && !active->popup_)
             Refocus(true);
+        else if (command == "favicon")
+            page->RequestFavicon();
         return;
     }
     if (*rest != ' ')
@@ -1019,7 +1055,7 @@ void Session::Input(const std::string &line) {
     const auto command = std::string_view(line).substr(0, line.find(' '));
     if (command.size() < line.size() &&
         (command == "reference" || command == "refocus" || command == "refinput" ||
-         command == "pointer" || command == "viewport"))
+         command == "pointer" || command == "viewport" || command == "favicon"))
         return ViewInput(command, std::string_view(line).substr(command.size() + 1));
     int peer = 0;
     if (sscanf(line.c_str(), "present %d %d", &document, &peer) == 2) {

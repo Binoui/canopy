@@ -1,3 +1,4 @@
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use std::collections::VecDeque;
@@ -28,6 +29,26 @@ pub struct Update {
     pub popup: bool,
     pub read_us: u32,
     pub started_us: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct Favicon {
+    width: u32,
+    height: u32,
+    bgra: String,
+}
+
+impl Favicon {
+    pub fn image(&self) -> Option<Arc<RenderImage>> {
+        if !(1..=64).contains(&self.width) || !(1..=64).contains(&self.height) {
+            return None;
+        }
+        let mut pixels = RgbaImage::new(self.width, self.height);
+        if BASE64_STANDARD.decode_slice(&self.bgra, &mut pixels).ok()? != pixels.len() {
+            return None;
+        }
+        Some(Arc::new(RenderImage::new([Frame::new(pixels)])))
+    }
 }
 
 #[derive(Debug, Default, serde::Deserialize, PartialEq)]
@@ -182,6 +203,11 @@ pub enum Event {
         url: String,
         #[serde(flatten)]
         history: HistorySnapshot,
+    },
+    Favicon {
+        document: u32,
+        #[serde(flatten)]
+        icon: Favicon,
     },
     Title {
         document: u32,
@@ -515,6 +541,21 @@ mod tests {
             assert_eq!(frame.image.as_bytes(0).unwrap(), &[blue, 2, 3, 255]);
         }
         assert!(stream.is_empty());
+    }
+
+    #[test]
+    fn favicon_keeps_its_document_and_requires_a_complete_bounded_bitmap() {
+        let json = br#"{"event":"favicon","document":7,"width":1,"height":1,"bgra":"AQID/w=="}"#;
+        let Event::Favicon { document, mut icon } = serde_json::from_slice(json).unwrap() else {
+            panic!("expected favicon")
+        };
+        assert_eq!(document, 7);
+        assert_eq!(icon.image().unwrap().as_bytes(0).unwrap(), &[1, 2, 3, 255]);
+        icon.bgra = "AQIDBAU=".into();
+        assert!(icon.image().is_none());
+        icon.width = 65;
+        icon.bgra = BASE64_STANDARD.encode([0; 65 * 4]);
+        assert!(icon.image().is_none());
     }
 
     #[test]

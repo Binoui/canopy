@@ -1091,6 +1091,7 @@ dependencies = [
  "async-channel",
  "async-io",
  "async-process",
+ "base64",
  "canopy",
  "dirs 6.0.0",
  "futures-lite",
