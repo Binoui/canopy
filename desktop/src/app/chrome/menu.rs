@@ -17,6 +17,8 @@ pub(crate) struct Menu {
 enum Action {
     Copy(String),
     Bookmark(Url),
+    Favorite(FavoriteEdit),
+    OpenFavorite(Url),
     Share(Url),
     Email(Url),
     PlaceLink(VisitId, Url, panes::Placement),
@@ -146,6 +148,40 @@ impl Shell {
         menu.add("Downloads", Action::Downloads(id));
     }
 
+    fn favorite_item(&self, menu: &mut Menu, page: &Visit) {
+        if self.loading.is_none() {
+            let (title, edit) = self.favorites.toggle(page);
+            menu.add(title, Action::Favorite(edit));
+        }
+    }
+
+    pub(super) fn favorite_menu(&mut self, home: &Url, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(i) = self.favorites.index(home) else {
+            return;
+        };
+        let mut menu = Menu::new(at.x.into(), at.y.into());
+        menu.add("Open saved address", Action::OpenFavorite(home.clone()));
+        if i > 0 {
+            menu.add(
+                "Move left",
+                Action::Favorite(FavoriteEdit::Move(home.clone(), -1)),
+            );
+        }
+        if i + 1 < self.favorites.items().len() {
+            menu.add(
+                "Move right",
+                Action::Favorite(FavoriteEdit::Move(home.clone(), 1)),
+            );
+        }
+        menu.divider();
+        menu.add(
+            "Remove from favorites",
+            Action::Favorite(FavoriteEdit::Remove(home.clone())),
+        );
+        self.menu = Some(menu);
+        cx.notify();
+    }
+
     pub(super) fn toolbar_menu(&mut self, cx: &mut Context<Self>) {
         let menu = Menu::new(
             self.requested.0 as f32 + if self.collapsed { 0. } else { RAIL } - 250.,
@@ -188,6 +224,7 @@ impl Shell {
                 },
                 Action::Change(Change::Bookmark(page.id)),
             );
+            self.favorite_item(&mut menu, page);
             menu.divider();
         }
         menu.add("Settings", Action::Settings);
@@ -320,6 +357,7 @@ impl Shell {
             },
             Action::Change(Change::PinPage(id)),
         );
+        self.favorite_item(&mut menu, v);
         menu.divider();
         self.page_items(&mut menu, id);
         self.menu = Some(menu);
@@ -438,6 +476,9 @@ impl Shell {
             menu.add("Forward", Action::Forward);
             menu.add("Reload", Action::Reload);
             menu.add("Copy address", Action::Copy(self.location().to_owned()));
+            if let Some(page) = self.forest.visit(id) {
+                self.favorite_item(&mut menu, page);
+            }
             menu.add("Find in page", Action::Find);
             menu.add("Make page larger", Action::Zoom(1));
             menu.add("Make page smaller", Action::Zoom(-1));
@@ -515,7 +556,11 @@ impl Shell {
             || (self.loading.is_some()
                 && !matches!(
                     menu.items[index].1,
-                    Action::Pane(_) | Action::Settings | Action::Sync
+                    Action::Pane(_)
+                        | Action::Settings
+                        | Action::Sync
+                        | Action::Favorite(_)
+                        | Action::OpenFavorite(_)
                 ))
         {
             return;
@@ -525,6 +570,8 @@ impl Shell {
             Action::PlaceLink(parent, url, target) => self.place_link(parent, url, target, cx),
             Action::Share(url) => self.menu = Some(Menu::share(url)),
             Action::Email(url) => self.email_link(url, cx),
+            Action::Favorite(edit) => self.edit_favorite(edit),
+            Action::OpenFavorite(home) => self.open_favorite(&home, FavoriteIntent::Home, cx),
             Action::Bookmark(url) => {
                 if self.bookmarks.iter().any(|b| b.url == url) {
                     self.notice("Link already bookmarked.".into());

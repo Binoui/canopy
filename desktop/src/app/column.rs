@@ -1,12 +1,13 @@
+use super::local;
 use canopy::{
     browser::{Standing, TreeId, VisitId},
     forest::ForestProjection,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use std::fs;
 use std::{
     collections::{HashMap, HashSet},
-    fs,
-    io::{ErrorKind, Write},
     path::Path,
 };
 
@@ -83,44 +84,24 @@ impl Column {
 
 impl Organization {
     pub fn load(dir: &Path) -> Self {
-        let data = match fs::read(dir.join(FILE)) {
-            Ok(data) => data,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Self::default(),
-            Err(_) => Vec::new(),
-        };
-        serde_json::from_slice(&data).unwrap_or_else(|_| Self {
+        local::load(dir, FILE).unwrap_or_else(|_| Self {
             preserve_original: true,
             ..Self::default()
         })
     }
 
     pub fn save(&mut self, dir: &Path) -> anyhow::Result<()> {
-        let path = dir.join(FILE);
-        if self.preserve_original {
-            let mut original = fs::File::open(&path)?;
-            let mut backup = tempfile::Builder::new()
-                .prefix("sidebar-recovery-")
-                .suffix(".json")
-                .tempfile_in(dir)?;
-            std::io::copy(&mut original, &mut backup)?;
-            backup.keep()?;
-            self.preserve_original = false;
-        }
-        if self.labels.is_empty()
+        let empty = self.labels.is_empty()
             && self.hidden.is_empty()
             && self.folded.is_empty()
-            && self.positions.is_empty()
-        {
-            if let Err(error) = fs::remove_file(path)
-                && error.kind() != ErrorKind::NotFound
-            {
-                return Err(error.into());
-            }
-        } else {
-            let mut file = tempfile::NamedTempFile::new_in(dir)?;
-            file.write_all(&serde_json::to_vec(self)?)?;
-            file.persist(path)?;
-        }
+            && self.positions.is_empty();
+        local::save(
+            dir,
+            FILE,
+            self.preserve_original,
+            (!empty).then_some(&*self),
+        )?;
+        self.preserve_original = false;
         Ok(())
     }
 

@@ -1,0 +1,210 @@
+use super::*;
+use canopy::{address::web_url, browser::NavigationTarget};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+#[cfg(test)]
+mod tests;
+
+const FILE: &str = "favorites.json";
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Favorite {
+    pub home: Url,
+    pub title: String,
+    anchor: Option<VisitId>,
+}
+
+#[derive(Default)]
+pub(super) struct Favorites {
+    items: Vec<Favorite>,
+    preserve_original: bool,
+}
+
+#[derive(Clone)]
+pub(super) enum FavoriteEdit {
+    Add(Favorite),
+    Remove(Url),
+    Move(Url, isize),
+    Bind(Url, VisitId),
+}
+
+#[derive(PartialEq)]
+pub(super) enum FavoriteIntent {
+    Resume,
+    Home,
+}
+
+impl Load {
+    pub(super) fn favorite_binding(&self, forest: &ForestProjection) -> Option<FavoriteEdit> {
+        if !self.bind_favorite {
+            return None;
+        }
+        Some(FavoriteEdit::Bind(self.url.clone(), forest.current()?))
+    }
+}
+
+impl Favorite {
+    pub fn session<'a>(&self, forest: &'a ForestProjection) -> Option<&'a TreeSummary> {
+        let tree = forest.tree(forest.tree_of(self.anchor?)?)?;
+        tree.place.is_tab().then_some(tree)
+    }
+
+    fn destination(
+        &self,
+        intent: FavoriteIntent,
+        forest: &ForestProjection,
+        loading: Option<&Load>,
+        main_visit: impl FnOnce(&TreeSummary) -> VisitId,
+    ) -> Option<Act> {
+        if loading.is_some_and(|load| load.bind_favorite && load.url == self.home) {
+            return None;
+        }
+        if intent == FavoriteIntent::Resume
+            && let Some(tree) = self.session(forest)
+        {
+            return Some(Act::Select(main_visit(tree)));
+        }
+        Some(Act::Go(self.home.clone(), NavigationTarget::Root))
+    }
+}
+
+impl Favorites {
+    pub fn load(dir: &Path) -> Self {
+        let mut seen = HashSet::new();
+        match local::load::<Vec<Favorite>>(dir, FILE) {
+            Ok(items)
+                if items
+                    .iter()
+                    .all(|f| Self::valid(&f.home) && seen.insert(f.home.clone())) =>
+            {
+                Self {
+                    items,
+                    preserve_original: false,
+                }
+            }
+            _ => Self {
+                preserve_original: true,
+                ..Self::default()
+            },
+        }
+    }
+
+    fn valid(url: &Url) -> bool {
+        web_url(url.as_str()).is_ok() && url.username().is_empty() && url.password().is_none()
+    }
+
+    pub fn items(&self) -> &[Favorite] {
+        &self.items
+    }
+
+    pub fn index(&self, home: &Url) -> Option<usize> {
+        self.items.iter().position(|f| &f.home == home)
+    }
+
+    pub fn toggle(&self, page: &Visit) -> (&'static str, FavoriteEdit) {
+        if self.index(&page.url).is_some() {
+            (
+                "Remove from favorites",
+                FavoriteEdit::Remove(page.url.clone()),
+            )
+        } else {
+            (
+                "Add to favorites",
+                FavoriteEdit::Add(Favorite {
+                    home: page.url.clone(),
+                    title: page.label().to_owned(),
+                    anchor: Some(page.id),
+                }),
+            )
+        }
+    }
+
+    fn edit(&mut self, dir: &Path, edit: FavoriteEdit) -> Result<Option<usize>> {
+        let mut items = self.items.clone();
+        let reveal = match edit {
+            FavoriteEdit::Add(favorite) => {
+                ensure!(
+                    Self::valid(&favorite.home),
+                    "Choose a web address without credentials."
+                );
+                if self.index(&favorite.home).is_some() {
+                    return Ok(None);
+                }
+                items.push(favorite);
+                Some(items.len() - 1)
+            }
+            FavoriteEdit::Remove(home) => {
+                items.retain(|f| f.home != home);
+                None
+            }
+            FavoriteEdit::Move(home, step) => {
+                let Some(i) = self.index(&home) else {
+                    return Ok(None);
+                };
+                let Some(j) = i.checked_add_signed(step).filter(|&j| j < items.len()) else {
+                    return Ok(None);
+                };
+                items.swap(i, j);
+                Some(j)
+            }
+            FavoriteEdit::Bind(home, visit) => {
+                let Some(i) = self.index(&home) else {
+                    return Ok(None);
+                };
+                items[i].anchor = Some(visit);
+                None
+            }
+        };
+        local::save(
+            dir,
+            FILE,
+            self.preserve_original,
+            (!items.is_empty()).then_some(&items),
+        )?;
+        self.items = items;
+        self.preserve_original = false;
+        Ok(reveal)
+    }
+}
+
+impl Shell {
+    pub(super) fn edit_favorite(&mut self, edit: FavoriteEdit) {
+        match self.favorites.edit(&self.dir, edit) {
+            Ok(Some(i)) => self.favorites_scroll.scroll_to_item(i),
+            Ok(None) => {}
+            Err(e) => self.notice(format!("Could not save favorites. {e}")),
+        }
+    }
+
+    pub(super) fn open_favorite(
+        &mut self,
+        home: &Url,
+        intent: FavoriteIntent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(i) = self.favorites.index(home) else {
+            return;
+        };
+        let Some(act) =
+            self.favorites.items[i].destination(intent, &self.forest, self.loading.as_ref(), |t| {
+                self.main_visit(t)
+            })
+        else {
+            return;
+        };
+        if let Act::Select(id) = act {
+            if self.tree.view.restoring(&self.tree.browser) != Some(id) {
+                self.navigate(act, cx);
+            }
+            return;
+        }
+        self.navigate(act, cx);
+        if let Some(load) = &mut self.loading
+            && load.url == *home
+        {
+            load.bind_favorite = true;
+        }
+    }
+}

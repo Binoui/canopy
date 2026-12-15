@@ -2,7 +2,9 @@ mod address;
 mod blocking;
 mod chrome;
 mod column;
+mod favorites;
 mod history;
+mod local;
 mod logins;
 mod map;
 mod palette;
@@ -24,6 +26,7 @@ use canopy::{
 };
 use chrome::SidebarItem;
 use column::{Column, Organization};
+use favorites::{FavoriteEdit, FavoriteIntent, Favorites};
 use palette::{HistoryAction, Palette, Scope};
 
 use address::Address;
@@ -253,6 +256,8 @@ pub(super) fn run() -> Result<()> {
                             permissions: chrome::permissions::Permissions::load(&dir),
                             panes: panes::Panes::load(&dir),
                             organization: Organization::load(&dir),
+                            favorites: Favorites::load(&dir),
+                            favorites_scroll: gpui::ScrollHandle::new(),
                             dir,
                             appearance: window.appearance(),
                             replication,
@@ -383,6 +388,7 @@ struct Load {
     id: u32,
     target: Target,
     url: Url,
+    bind_favorite: bool,
     notification: Option<u32>,
     placement: Option<panes::Placement>,
     then_form: Option<EntryId>,
@@ -400,6 +406,7 @@ impl Load {
             attempt,
             url,
             target,
+            bind_favorite: false,
             notification: None,
             then_form: None,
             placement: None,
@@ -461,6 +468,8 @@ struct Shell {
     sync_message: Option<String>,
     forest: ForestProjection,
     organization: Organization,
+    favorites: Favorites,
+    favorites_scroll: gpui::ScrollHandle,
     bookmarks: Vec<Bookmark>,
     column: Column,
     mode: Mode,
@@ -1070,6 +1079,9 @@ impl Shell {
         if let Some(load) = self.loading.take() {
             self.page
                 .send(format!("show {document} {}", peer.unwrap_or_default()));
+            if let Some(edit) = load.favorite_binding(&self.forest) {
+                self.edit_favorite(edit);
+            }
             if let Some(id) = load.notification {
                 self.activate_notification(document, id);
             }

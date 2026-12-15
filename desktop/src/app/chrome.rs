@@ -77,6 +77,9 @@ pub(super) fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
         "key" => {
             r#"<path d="M13.5 10.5a5 5 0 1 0-3.1-3.1L2 15.8V21h5v-3h3v-3h2l2-2" stroke-width="1.8"/><circle cx="17" cy="6" r="1" fill="currentColor"/>"#
         }
+        "favorite" => {
+            r#"<path d="m12 3 2.8 5.7 6.3.9-4.55 4.45 1.07 6.25L12 17.35 6.38 20.3l1.07-6.25L2.9 9.6l6.3-.9Z" stroke-width="1.8"/>"#
+        }
         "bookmark" => r#"<path d="M6 3h12v18l-6-4-6 4z" stroke-width="1.7"/>"#,
         "pinned" => r#"<path d="M9 3h6l-1 7 4 4v2H6v-2l4-4zM12 16v6" stroke-width="1.6"/>"#,
         "plus" => r#"<path d="M12 5v14M5 12h14" stroke-width="1.9"/>"#,
@@ -433,6 +436,8 @@ impl Shell {
             let id = page.id;
             let pinned = self.forest.standing(id) == Some(Standing::Pinned);
             let saved = self.bookmarks.iter().any(|b| b.url == page.url);
+            let (title, edit) = self.favorites.toggle(page);
+            let favorite = matches!(edit, FavoriteEdit::Remove(_));
             bar = bar
                 .child(
                     button("pin", cx, move |s, cx| s.change(Change::PinPage(id), cx))
@@ -443,6 +448,23 @@ impl Shell {
                             cx.new(|_| Tip(if pinned { "Unpin page" } else { "Pin page" }.into()))
                                 .into()
                         }),
+                )
+                .child(
+                    button("favorite", cx, move |s, cx| {
+                        if s.loading.is_none() {
+                            s.edit_favorite(edit.clone());
+                            cx.notify();
+                        }
+                    })
+                    .size(px(30.))
+                    .flex_shrink_0()
+                    .justify_center()
+                    .tooltip(move |_, cx| cx.new(|_| Tip(title.into())).into())
+                    .child(icon(
+                        "favorite",
+                        17.,
+                        if favorite { c.ink } else { c.muted },
+                    )),
                 )
                 .child(
                     button("bookmark", cx, move |s, cx| {

@@ -197,6 +197,72 @@ impl Shell {
             }))
     }
 
+    fn favorites_row(&self, cx: &mut Context<Self>) -> Div {
+        let c = colors(cx);
+        let items = self.favorites.items();
+        let overflow = items.len() > 4;
+        let active = self.active().map(|tree| tree.id);
+        let strip = row()
+            .id("favorites")
+            .flex_1()
+            .min_w_0()
+            .h(px(38.))
+            .gap(px(6.))
+            .overflow_x_scroll()
+            .track_scroll(&self.favorites_scroll)
+            .children(items.iter().enumerate().map(|(i, favorite)| {
+                let selected = favorite
+                    .session(&self.forest)
+                    .is_some_and(|t| Some(t.id) == active);
+                let home = favorite.home.clone();
+                let menu_home = home.clone();
+                let tip = format!("{}\n{}", favorite.title, home);
+                button(("favorite", i), cx, move |s, cx| {
+                    s.open_favorite(&home, FavoriteIntent::Resume, cx);
+                })
+                .w(px(56.))
+                .h(px(38.))
+                .flex_shrink_0()
+                .justify_center()
+                .rounded(px(9.))
+                .bg(rgb(if selected { c.active } else { c.tile }))
+                .border_1()
+                .border_color(rgb(if selected { c.green } else { c.border }))
+                .child(monogram(&favorite.home, 22.))
+                .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                        s.favorite_menu(&menu_home, e.position, cx)
+                    }),
+                )
+            }));
+        let arrow = |id, icon_name, dx, cx: &mut Context<Self>| {
+            button(id, cx, move |s, cx| {
+                let mut offset = s.favorites_scroll.offset();
+                offset.x += px(dx);
+                s.favorites_scroll.set_offset(offset);
+                cx.notify();
+            })
+            .w(px(25.))
+            .h(px(38.))
+            .justify_center()
+            .child(icon(icon_name, 16., c.muted))
+        };
+        row()
+            .flex_shrink_0()
+            .mt(px(10.))
+            .mx(px(10.))
+            .gap(px(6.))
+            .when(overflow, |r| {
+                r.child(arrow("earlier-favorites", "back", 62., cx))
+            })
+            .child(strip)
+            .when(overflow, |r| {
+                r.child(arrow("later-favorites", "forward", -62., cx))
+            })
+    }
+
     pub(in crate::app) fn rail(&self, cx: &mut Context<Self>) -> Div {
         let c = colors(cx);
         let tabs = self.forest.tabs();
@@ -268,6 +334,9 @@ impl Shell {
                     )
                     .child(Self::collapse(cx)),
             )
+            .when(!self.favorites.items().is_empty(), |rail| {
+                rail.child(self.favorites_row(cx))
+            })
             .child(
                 row()
                     .h(px(34.))
