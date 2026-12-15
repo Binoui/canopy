@@ -176,7 +176,6 @@ impl Shell {
         if let Some(load) = r.page.loading.take() {
             self.page.send(format!("stop {}", load.id));
         }
-        self.panes.retired = r.page.frame.take();
         r.page.view.flush_scroll(&mut self.tree.browser);
         self.page.send("reference 0".into());
         if let Some(doc) = r.page.doc {
@@ -506,14 +505,14 @@ impl Shell {
         cx.notify();
     }
 
-    pub(crate) fn observe_reference(&mut self, event: &Event) -> bool {
+    pub(crate) fn observe_reference(&mut self, event: &Event, cx: &mut Context<Self>) -> bool {
         let Some(r) = &self.panes.reference else {
             return false;
         };
         if r.page.doc.is_some() && r.page.doc == self.document {
             return false;
         }
-        match self.observe_secondary(event, true) {
+        match self.observe_secondary(event, true, cx) {
             Ok(handled) => handled,
             Err(error) => {
                 self.clear_reference();
@@ -618,7 +617,7 @@ impl Shell {
         true
     }
 
-    pub(crate) fn transfer_reference(&mut self, next: u32, previous: Option<VisitId>) {
+    pub(crate) fn transfer_reference(&mut self, previous: Option<VisitId>) {
         if let Some(tree) = previous.and_then(|id| self.forest.tree_of(id))
             && self.active().is_some_and(|t| t.id != tree)
             && self.panes.reference.is_none()
@@ -643,13 +642,6 @@ impl Shell {
                 original: Some((1, pair.split)),
                 focus: Focus::Inactive,
             });
-        }
-        if let Some(r) = &mut self.panes.reference
-            && r.page.doc == self.document
-            && self.document.is_some()
-            && self.document != Some(next)
-        {
-            r.page.frame = self.frame.take();
         }
     }
 

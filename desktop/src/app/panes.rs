@@ -97,7 +97,6 @@ impl Pair {
 
 #[derive(Default)]
 pub(super) struct Secondary {
-    pub frame: Option<Update>,
     pub doc: Option<u32>,
     pub view: tree::View,
     pub(super) loading: Option<Load>,
@@ -112,7 +111,6 @@ pub(crate) struct Panes {
     maximized: Option<TreeId>,
     resize: Option<resize::Resize>,
     pub(super) other: Secondary,
-    pub(super) retired: Option<Update>,
     pub(super) reference: Option<Reference>,
     pub(super) float_box: floating::FloatBox,
     pub sizes: HashMap<u32, (u32, u32)>,
@@ -731,14 +729,16 @@ impl Shell {
         if self.panes.menu.is_some() || self.mode.overlay() {
             return None;
         }
-        self.reference_input().or_else(|| {
-            self.document.filter(|doc| {
-                !self.map_covers(*doc)
-                    && self.pages_visible()
-                    && self.loading.is_none()
-                    && Some(*doc) != self.reference_doc()
+        self.reference_input()
+            .or_else(|| {
+                self.document.filter(|doc| {
+                    !self.map_covers(*doc)
+                        && self.pages_visible()
+                        && self.loading.is_none()
+                        && Some(*doc) != self.reference_doc()
+                })
             })
-        })
+            .filter(|doc| self.surfaces.live(*doc).is_some())
     }
 
     pub(super) fn page_command(&mut self, act: Act, cx: &mut Context<Self>) {
@@ -797,16 +797,7 @@ impl Shell {
     }
 
     pub(super) fn frame_for(&self, doc: u32) -> Option<&Update> {
-        self.frame
-            .iter()
-            .chain(&self.panes.other.frame)
-            .chain(
-                self.panes
-                    .reference
-                    .iter()
-                    .filter_map(|r| r.page.frame.as_ref()),
-            )
-            .find(|f| f.document == Some(doc))
+        self.surfaces.live(doc)
     }
 
     fn web_view(&mut self, doc: u32, bounds: Bounds<Pixels>, cx: &mut Context<Self>) -> Div {
@@ -820,7 +811,20 @@ impl Shell {
             self.page
                 .send(format!("viewport {doc} {} {}", target.0, target.1));
         }
-        let frame = self.frame_for(doc);
+        let view = div()
+            .relative()
+            .flex_shrink_0()
+            .w(px(w))
+            .h(px(h))
+            .overflow_hidden();
+        let image = |f: &Update| img(f.image.clone()).size_full().object_fit(ObjectFit::Fill);
+        let Some(frame) = self.frame_for(doc) else {
+            return view.occlude().children(
+                self.surfaces
+                    .held(doc, std::time::Instant::now())
+                    .map(image),
+            );
+        };
         // CEF processes the viewport request before input. The bitmap can still be one resize behind.
         let local = move |p: Point<Pixels>| {
             (
@@ -858,13 +862,7 @@ impl Shell {
                 }
             }
         };
-        div()
-            .relative()
-            .flex_shrink_0()
-            .w(px(w))
-            .h(px(h))
-            .overflow_hidden()
-            .children(frame.map(|f| img(f.image.clone()).size_full().object_fit(ObjectFit::Fill)))
+        view.child(image(frame))
             .when(
                 self.panes.link.is_some() && self.pressed == Some(doc),
                 |view| {
@@ -902,6 +900,9 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                    if !s.viewing(doc) || s.frame_for(doc).is_none() {
+                        return;
+                    }
                     s.mode = Mode::Read;
                     s.login_panel = None;
                     s.focus_page();
@@ -1396,7 +1397,6 @@ impl Shell {
         std::mem::swap(&mut self.tree.view, &mut self.panes.other.view);
         std::mem::swap(&mut self.loading, &mut self.panes.other.loading);
         std::mem::swap(&mut self.document, &mut self.panes.other.doc);
-        std::mem::swap(&mut self.frame, &mut self.panes.other.frame);
         self.page.send(format!("show {next} {old}"));
         self.apply_scale(next);
         if let Some((_, message)) = self.panes.other.failure.take() {
@@ -1416,17 +1416,22 @@ impl Shell {
         self.panes.other.failure = self.other_visit().map(|visit| (visit, message));
     }
 
-    pub(super) fn observe_peer(&mut self, event: &Event) -> Result<bool> {
+    pub(super) fn observe_peer(&mut self, event: &Event, cx: &mut Context<Self>) -> Result<bool> {
         if self.panes.other.doc.is_none() {
             self.bind_peer(None);
             if self.panes.other.loading.is_none() {
                 return Ok(false);
             }
         }
-        self.observe_secondary(event, false)
+        self.observe_secondary(event, false, cx)
     }
 
-    fn observe_secondary(&mut self, event: &Event, reference: bool) -> Result<bool> {
+    fn observe_secondary(
+        &mut self,
+        event: &Event,
+        reference: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<bool> {
         use canopy::address::web_url;
         use canopy::browser::Visibility::Unfocused;
         let side = if reference {
@@ -1544,7 +1549,7 @@ impl Shell {
         }
         self.panes.sizes.remove(&old);
         self.refresh()?;
-        self.remember_document(doc, page, source, history);
+        self.remember_document(doc, page, Some(old), source, history, cx);
         self.apply_mute();
         Ok(true)
     }

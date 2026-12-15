@@ -11,6 +11,7 @@ mod panes;
 #[path = "../platform/linux/mod.rs"]
 mod platform;
 mod replication;
+mod surfaces;
 #[cfg(test)]
 mod test_page;
 mod tree;
@@ -201,28 +202,7 @@ pub(super) fn run() -> Result<()> {
                         cx.spawn_in(window, async move |this, cx| {
                             while let Ok(frame) = frames.recv().await {
                                 if this
-                                    .update_in(cx, |app, win, cx| {
-                                        let slot = if frame.popup {
-                                            &mut app.popup_frame
-                                        } else if frame.document == app.document {
-                                            &mut app.frame
-                                        } else if frame.document == app.panes.other.doc
-                                            && frame.document.is_some()
-                                        {
-                                            &mut app.panes.other.frame
-                                        } else if let Some(r) = &mut app.panes.reference
-                                            && frame.document.is_some()
-                                            && frame.document == r.page.doc
-                                        {
-                                            &mut r.page.frame
-                                        } else {
-                                            return;
-                                        };
-                                        if let Some(old) = slot.replace(frame) {
-                                            cx.drop_image(old.image, Some(win));
-                                        }
-                                        cx.notify();
-                                    })
+                                    .update_in(cx, |app, _, cx| app.paint(frame, cx))
                                     .is_err()
                                 {
                                     return;
@@ -295,7 +275,7 @@ pub(super) fn run() -> Result<()> {
                             help: false,
                             hide_cards: false,
                             mode: Mode::Read,
-                            frame: None,
+                            surfaces: surfaces::Surfaces::default(),
                             popup_frame: None,
                             popup: None,
                             requested: (0, 0),
@@ -494,7 +474,7 @@ struct Shell {
     capture: capture::Capture,
     page: Page,
     transfers: downloads::Transfers,
-    frame: Option<Update>,
+    surfaces: surfaces::Surfaces,
     popup_frame: Option<Update>,
     popup: Option<chrome::popup::Popup>,
     requested: (u32, u32),
@@ -632,7 +612,7 @@ impl Shell {
                 if used <= budget.bytes() {
                     continue;
                 }
-                let _ = this.update(cx, |s, _| {
+                let _ = this.update(cx, |s, cx| {
                     if s.loading.is_some() {
                         return;
                     }
@@ -654,6 +634,7 @@ impl Shell {
                         .collect::<Vec<_>>();
                     if let Some(document) = budget::next_to_drop(used, budget, &pages) {
                         s.end_document(document);
+                        s.prune_surfaces(cx);
                         s.page.send(format!("discard {document}"));
                     }
                 });
@@ -1079,12 +1060,9 @@ impl Shell {
         self.reset_logins();
         self.end_reading();
         self.cancel_permission();
-        self.transfer_reference(document, previous);
+        self.transfer_reference(previous);
         let peer = self.commit_pane(previous, self.loading.as_ref().and_then(|l| l.placement));
         if self.document != Some(document) {
-            if peer.is_some() && (peer == self.document || self.panes.other.doc == Some(document)) {
-                std::mem::swap(&mut self.frame, &mut self.panes.other.frame);
-            }
             self.panes.sizes.clear();
         }
         self.bind_peer(peer);
@@ -1101,10 +1079,10 @@ impl Shell {
     }
 
     fn observe(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
-        if self.observe_reference(&event) {
+        if self.observe_reference(&event, cx) {
             return Ok(());
         }
-        match self.observe_peer(&event) {
+        match self.observe_peer(&event, cx) {
             Ok(true) => return Ok(()),
             Err(error) => {
                 self.peer_failure(error.to_string());
@@ -1161,6 +1139,7 @@ impl Shell {
             }
             Event::Released { document } => {
                 self.end_document(document);
+                self.surfaces.release(document, cx);
                 if matches!(target, Some(Target::Traverse { document: owner, .. }) if owner == document)
                 {
                     self.cancel();
@@ -1444,6 +1423,7 @@ impl Shell {
             _ => return Ok(()),
         }
         self.refresh()?;
+        let old = self.document;
         if let Some(document) = shown {
             self.show(document, previous);
         } else if arrival.is_some() {
@@ -1453,7 +1433,7 @@ impl Shell {
             if let Some(doc) = self.document
                 && let Some(page) = self.tree.current().cloned()
             {
-                self.remember_document(doc, page, previous, snapshot.as_ref());
+                self.remember_document(doc, page, old, previous, snapshot.as_ref(), cx);
             }
             self.apply_mute();
         }
@@ -1480,14 +1460,21 @@ impl Shell {
         &mut self,
         doc: u32,
         page: canopy::browser::Document,
+        old: Option<u32>,
         previous: u32,
         snapshot: Option<&canopy_desktop::page::HistorySnapshot>,
+        cx: &mut Context<Self>,
     ) {
         let owner = self
             .live_pages
             .iter()
             .position(|p| p.document == previous)
             .map(|index| self.live_pages.remove(index));
+        let continuing = owner
+            .as_ref()
+            .filter(|p| Some(p.document) == old)
+            .map(|p| &p.committed.page_url);
+        self.commit_surface(previous, doc, continuing, &page.page_url, cx);
         let playing = previous == doc && owner.as_ref().is_some_and(|p| p.playing);
         let mut history = owner.map(|p| p.history).unwrap_or_default();
         if let Some(snapshot) = snapshot {
@@ -1520,6 +1507,7 @@ impl Shell {
             committed: page,
             playing,
         });
+        self.prune_surfaces(cx);
     }
 
     fn open(&mut self, scope: Scope, address: bool, cx: &mut Context<Self>) {
@@ -1799,6 +1787,9 @@ impl Shell {
                     if key == "escape" && self.third_visible() && self.restore_panes() {
                         return;
                     }
+                    if self.surfaces.live(doc).is_none() {
+                        return;
+                    }
                     if key == "enter" {
                         self.reference_press();
                     }
@@ -1836,7 +1827,7 @@ impl Shell {
             let page = match self.mode {
                 Mode::Row { id, .. } => Some(id),
                 Mode::Tab(id) => return self.session_menu(id, gpui::point(px(12.), px(BAR)), cx),
-                Mode::Read if self.document.is_some() && self.loading.is_none() => {
+                Mode::Read if self.page_input().is_some() => {
                     return self.show_menu(12., 12., Default::default());
                 }
                 _ => None,
@@ -1866,11 +1857,7 @@ impl Shell {
         if matches!(self.mode, Mode::Read) && !ctrl && !alt && self.permission_key(event) {
             return;
         }
-        if !self.mode.overlay()
-            && self.document.is_some()
-            && self.loading.is_none()
-            && self.reading_key(event, cx)
-        {
+        if self.page_input().is_some() && self.reading_key(event, cx) {
             return;
         }
         if matches!(self.mode, Mode::Read) && !alt && self.login_key(key, ctrl, shift, cx) {
@@ -2148,15 +2135,8 @@ impl Render for Shell {
             self.map = None;
         }
         self.prune_pairs();
-        if self.panes.other.doc.is_none()
-            && let Some(old) = self.panes.other.frame.take()
-        {
-            cx.drop_image(old.image, Some(window));
-        }
         self.sync_windows(cx);
-        if let Some(old) = self.panes.retired.take() {
-            cx.drop_image(old.image, Some(window));
-        }
+        self.prune_surfaces(cx);
         let bounds = self.page_bounds(window);
         let side = f32::from(bounds.left());
         let w = f32::from(bounds.size.width);
@@ -2178,6 +2158,18 @@ impl Render for Shell {
             surface = surface.child(self.overlay(cx));
         } else if self.pages_visible() && !floating_only {
             surface = surface.child(self.page_area(bounds, false, cx));
+        } else if let Some(load) = &self.loading
+            && let Target::Select { document, .. } = load.target
+            && let Some(frame) = self.frame_for(document)
+            && self.live_pages.iter().any(|p| {
+                p.document == document && p.committed.page_url.origin() == load.url.origin()
+            })
+        {
+            surface = surface.child(
+                img(frame.image.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Fill),
+            );
         } else {
             let (headline, hint) = if let Some(error) = &self.error {
                 ("Page unavailable", error.message.as_str())
