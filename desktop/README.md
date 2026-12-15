@@ -35,13 +35,19 @@ The map and **Back** still follow the links you took. The map shows page nicknam
 
 Launching again brings the existing window forward. Each supplied URL opens in a new session. Canopy shows the last one unless Sync, Settings or the password manager is open. The `session` CLI still requires GTK.
 
-Type a known site name such as `reddit` and press **Enter** to open its home page. To return to a specific page, choose it from the results. If the name matches several domains, Canopy highlights a web search. In a new session an exact bookmark name takes priority.
+Press **Ctrl+T** to see your bookmarks. Canopy fills six shortcuts automatically. It counts the days you visited each bookmark over the past 30 days, breaking ties by the last visit day and then by when you saved it. With no visits, your newest bookmarks come first. Under **More bookmarks**, click **Newest** to switch to **A to Z**.
+
+To keep a shortcut in place, click its pin. Drag a bookmark onto a shortcut to put it there, or choose **Arrange**, select a bookmark and click a position. Unpin it to let Canopy choose again. Pins and sort order stay on this device in `launcher.json`. They are separate from sidebar favorites. Canopy caches bookmark icons locally and shows a letter when an icon is missing.
+
+**Often visited** shows up to three pages you visited on at least two different days in the past month. Each row shows how often you came back. Click the bookmark icon to save the page or **×** to dismiss it. Canopy counts days in UTC.
+
+Type a known site name such as `reddit` and press **Enter** to open its home page. An exact bookmark name takes priority over that home page in **New session** and **Quick Open**. If the name matches several domains, Canopy highlights a web search.
 
 | Control | Action |
 | --- | --- |
-| **Ctrl+K** | Search from this page. Pick an existing result to reopen it or type an address to grow a child. |
+| **Ctrl+K** | Open **Quick Open** over the current page. Pick a shortcut, browse **All bookmarks** or type to search. A bookmark opens a new session. An address opens a child of the current page. |
 | **Ctrl+L** or click a pane title | Select the current address for editing. |
-| **Ctrl+T** or **New session** | Start a separate session. An optional URL on the command line does the same. |
+| **Ctrl+T** or **New session** | Start a separate session from a bookmark, a suggestion, a search or an address. |
 | **New branch** | Start a new path in this session by typing an address, clicking a bookmark or choosing a suggested page. |
 | **Up**, **Down**, **Enter**, **Esc** | Select and open a search result or dismiss the palette. **Alt+Enter** opens a page in a new session. **Shift+Enter** searches Google. |
 | **Ctrl+1** to **Ctrl+9**, **F6** | Switch sessions by number, or focus the session list and use the arrow keys and Enter. |
@@ -63,7 +69,7 @@ Type a known site name such as `reddit` and press **Enter** to open its home pag
 
 In **History**, search by page title or URL, or click the arrow beside a closed session to see its pages. **Delete page** removes just that visit. **Delete branch** also removes every page opened from it. **Delete session** removes the entire session. **Undo** restores the last deletion until you leave History or delete something else. Bookmarks and downloaded files stay in place.
 
-The start page has Continue cards, session notes, bookmarks and suggestions. Search can open existing saved text offline. **Open source** returns to the original visit. **Esc** dismisses the active screen, stops a pending load or restores maximized panes. Otherwise, while reading, **Esc** goes to the website.
+Choose **Find** beside **Sessions** to edit a session note or to continue a session from another device. Search can open existing saved text offline. **Open source** returns to the original visit. **Esc** dismisses the active screen, stops a pending load or restores maximized panes. Otherwise, while reading, **Esc** goes to the website.
 
 **Sync** uses the same encrypted account as Android. On a new profile, enter your server URL, email and password. On a copied profile, check the account shown and enter its password. The choice applies to every open session, including any you opened in GPUI before signing in. Choose to move them here or leave them on the previous device. The original browser stays signed in. It shows transferred sessions under Elsewhere after sync. Canopy skips sessions that another device has closed or moved. Use **Continue here** on a remote session to move it individually.
 
@@ -199,6 +205,8 @@ Canopy asks before returning to a live form result. **Escape** cancels. If the r
 
 Run `desktop/check-continuity` to seed a private GTK forest and open it twice through the default Cargo command. It compares visit IDs, parents, URLs, the current page and the window title. Install the GTK build dependencies listed in the [development guide](../docs/development.md) for this check.
 
+Run `desktop/check-launcher` to check suggestions across days, saving and dismissing pages, arranging shortcuts, and opening them with **Ctrl+K** after a restart.
+
 Run `desktop/check-presentation` with Python Xlib to check for blank frames across five links and ten session switches. Run `desktop/check-favorites` with Pillow to check site icons, bookmark shortcuts, reopening a session and restarting Canopy.
 
 Run `desktop/check-native-history` to check link navigation, JavaScript history, drafts, visit IDs, redirects, form returns, cancellation and reload in a private window.
@@ -237,9 +245,9 @@ Run `desktop/check-passwords` to check CSV confirmation, file permissions and pa
 
 ## CEF protocol
 
-Both desktops use the shared Rust palette, tab summaries, session page order and Continue cards. Canopy chooses the destination for Back, Forward, reload and restore. The window sends `select <request> <document>` for a live page. For a fresh load, including an explicit reload, it sends `open <request> <scroll-y> <url>`. The helper waits for `show <document>` before it changes the visible page. Canceling a pending switch leaves the original document active. A fragment jump in the current document uses `load <request> <url>`.
+Both desktops use the shared Rust palette, tab summaries and session page order. Canopy chooses the destination for Back, Forward, reload and restore. The window sends `select <request> <document>` for a live page. For a fresh load, including an explicit reload, it sends `open <request> <scroll-y> <url>`. The helper waits for `show <document>` before it changes the visible page. Canceling a pending switch leaves the original document active. A fragment jump in the current document uses `load <request> <url>`.
 
-The window requests a missing favorite icon with `favicon <document>`. CEF checks the visible document and chooses an icon from the page’s origin. It downloads the icon in favicon mode without cookies. The reply contains the document ID, dimensions and base64-encoded BGRA pixels. The window accepts it only for a matching visit and origin.
+The window requests a missing favorite or bookmark icon with `favicon <document>`. CEF checks the visible document and chooses an icon from the page’s origin. It downloads the icon in favicon mode without cookies. The reply contains the document ID, dimensions and base64-encoded BGRA pixels. The window accepts it only for a matching visit and origin.
 
 GPUI keeps the most recent paint for each visible document and up to three more for recent switches or paints that arrived before their navigation events. When a link replaces a document in the same pane and origin, its last image can remain visible for up to 150 ms. It accepts no input. The first paint for the destination replaces it.
 

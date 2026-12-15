@@ -87,7 +87,7 @@ for _ in {1..80}; do
     sleep .1
 done
 (( colors > 1 )) || { echo "Start page did not paint" >&2; exit 1; }
-"$V" click 1018 222
+"$V" click 1145 148
 "$V" type "http://127.0.0.1:$PORT/p/Acorn"
 "$V" shot 00-add window
 "$V" key Return
@@ -133,11 +133,13 @@ root=$(sql "SELECT id FROM visits WHERE title='Orchard'")
 "$V" key ctrl+d
 "$V" key ctrl+t
 "$V" shot 11-start window
-"$V" click 424 345
+"$V" click 223 58
+"$V" click 1120 204
 "$V" type 'Remember both branches'
 "$V" shot 11-note window
 "$V" click 456 212
 [[ $(sql "SELECT note FROM tree_state WHERE root_id='$root'") == "Remember both branches" ]]
+"$V" key ctrl+t
 "$V" type "http://127.0.0.1:$PORT/p/Meadow"
 "$V" key Return
 expect_page Meadow 12-trees 10
@@ -169,7 +171,7 @@ expect_page 'Orchard 1' 20-restored 16
 [[ $(sql 'SELECT count(*) FROM visits') == 4 ]]
 "$V" key ctrl+k
 "$V" type 'Orchard 2'
-"$V" click 458 245
+"$V" click 621 262
 expect_page 'Orchard 2' 22-result-click 17
 "$V" key ctrl+shift+w
 expect_page Meadow 23-last-tree 18
@@ -209,7 +211,7 @@ expect_page Meadow 26-history-restore 19
 [[ $(sql 'SELECT count(*) FROM bookmarks') == 2 ]]
 "$V" click 96 165
 "$V" shot 26-branch-choices window
-"$V" click 444 258
+"$V" click 532 197
 expect_page Acorn 26-bookmark-branch 20
 [[ $(sql "SELECT parent_id=(SELECT id FROM visits WHERE title='Meadow') AND branch_start FROM visits WHERE title='Acorn'") == 1 ]]
 "$V" key ctrl+w

@@ -17,12 +17,13 @@ sql() { sqlite3 -readonly -cmd '.timeout 1500' "$RUN/data/forest.sqlite3" "$1"; 
 title() { sql 'SELECT title FROM session JOIN visits ON current_id=id'; }
 icon() {
     "$V" shot "$1" window
-    python3 - "$EVIDENCE/$1.png" <<'PY'
+    python3 - "$EVIDENCE/$1.png" "$1" <<'PY'
 from PIL import Image
 import sys
-rail = Image.open(sys.argv[1]).convert("RGB").crop((8, 42, 256, 96))
+area = (306, 166, 394, 225) if sys.argv[2] == "bookmark-restored" else (8, 42, 256, 96)
+rail = Image.open(sys.argv[1]).convert("RGB").crop(area)
 if not any(color == (219, 39, 119) for _, color in rail.getcolors(rail.width * rail.height)):
-    sys.exit("The saved site's pink favicon is missing above Sessions")
+    sys.exit("The saved site's pink favicon is missing in " + sys.argv[2])
 PY
 }
 position
@@ -31,14 +32,15 @@ base="http://127.0.0.1:$PORT/p"
 "$V" shot empty window
 "$V" key ctrl+d
 "$V" key ctrl+t
-"$V" click 421 270 right
-"$V" click 482 292
+"$V" click 350 199 right
+"$V" click 410 219
 icon bookmarked
 "$V" click 37 67
 [[ $(title) == "Favorite proof" ]]
 [[ $(sql 'SELECT count(*) FROM bookmarks') == 1 ]]
 echo "PASS a saved bookmark can also appear above Sessions"
 "$V" click 36 66 right
+"$V" shot remove-menu window
 "$V" click 120 126
 [[ ! -e "$RUN/data/favorites.json" ]]
 [[ $(sql 'SELECT count(*) FROM bookmarks') == 1 ]]
@@ -65,4 +67,6 @@ icon restored
 "$V" click 120 126
 "$V" shot removed window
 [[ ! -e "$RUN/data/favorites.json" ]]
+"$V" key ctrl+t
+icon bookmark-restored
 echo "PASS favorite icon survives restart and the saved address opens from its menu"

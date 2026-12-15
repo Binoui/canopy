@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export CANOPY_BLOCKLISTS=""
+cd "$(dirname "$0")/.."
+V="$PWD/.agents/skills/verify-canopy/scripts/canopy-verify"
+CANOPY_RUN=$("$V" launch --private --size 1360x860 --seed empty "$@")
+export CANOPY_RUN
+trap '"$V" cleanup' EXIT
+"$V" doctor
+source "$CANOPY_RUN/run.env"
+export DISPLAY="$DISPLAY_NUM"
+position() {
+    xdotool search --onlyvisible --name Canopy windowmove --sync 0 0
+    "$V" resize 1280 800
+}
+sql() { sqlite3 -readonly -cmd '.timeout 1500' "$RUN/data/forest.sqlite3" "$1"; }
+pin() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pins"][int(sys.argv[2]) - 1] or "")' "$RUN/data/launcher.json" "$1"; }
+"$V" quit
+python3 -I - .agents/skills/verify-canopy/fixtures/seed.py "$RUN/data/forest.sqlite3" "$PORT" <<'PY'
+import runpy, sys, time
+two_days_ago = time.time() - 2 * 86400
+time.time = lambda: two_days_ago
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+PY
+"$V" start
+position
+for i in 1 2 4 5 6 7 8 9; do "$V" key ctrl+"$i"; done
+"$V" key ctrl+t
+"$V" shot recommendations window
+"$V" click 1234 373
+"$V" click 1208 302
+[[ $(sql 'SELECT count(*) FROM declined_suggestions') == 1 ]]
+[[ $(sql 'SELECT count(*) FROM bookmarks') == 1 ]]
+echo "PASS dismiss and save pages visited on different days"
+"$V" click 1147 148
+"$V" click 376 198
+"$V" click 1007 198
+[[ $(pin 5) == "$(sql 'SELECT url FROM bookmarks')" ]]
+"$V" key Escape Escape
+for name in Acorn Birch Chestnut Elm Fig Maple Oak Plum Willow; do
+    "$V" open "http://127.0.0.1:$PORT/p/$name"
+    "$V" key ctrl+d
+done
+"$V" key ctrl+t
+"$V" shot bookmarks window
+"$V" drag 341 339 534 201
+second=$(pin 2)
+[[ -n "$second" ]]
+"$V" quit
+"$V" start
+position
+"$V" key ctrl+k
+"$V" shot quick window
+"$V" key Down Return
+[[ $(sql 'SELECT url FROM visits JOIN session ON id=current_id WHERE parent_id IS NULL') == "$second" ]]
+[[ $(sql 'SELECT count(*) FROM declined_suggestions') == 1 ]]
+[[ $(sql 'SELECT count(*) FROM bookmarks') == 10 ]]
+echo "PASS Arrange and drag persist across restart, and Quick Open opens the pinned bookmark in a new session"
+"$V" key ctrl+d
+[[ -z $(pin 2) ]]
+echo "PASS deleting a bookmark releases its pinned position"
+"$V" key ctrl+k
+"$V" click 978 219
+"$V" key Up
+"$V" shot all-bookmarks window
+"$V" key Return
+[[ $(sql 'SELECT title FROM visits JOIN session ON id=current_id WHERE parent_id IS NULL') == Acorn ]]
+echo "PASS Up in All bookmarks wraps to the last bookmark"
