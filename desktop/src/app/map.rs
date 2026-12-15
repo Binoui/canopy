@@ -6,7 +6,7 @@ use canopy::{
 use gpui::{
     Bounds, Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ObjectFit, PathBuilder, PinchEvent, Pixels, Point, ScrollEvent, Stateful, Window,
-    canvas, div, img, point, prelude::*, px, rgb,
+    canvas, div, point, prelude::*, px, rgb,
 };
 use std::collections::HashMap;
 
@@ -920,11 +920,27 @@ impl Shell {
                 c.chrome
             }));
         let preview = match frame {
-            Some(f) => preview.child(
-                img(f.image.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Contain),
-            ),
+            Some(f) => {
+                let image = f.image.clone();
+                let size = gpui::size(f.size.0.into(), f.size.1.into());
+                preview.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            let fitted = ObjectFit::Contain.get_bounds(bounds, size);
+                            let _ = window.paint_image(
+                                bounds,
+                                fitted,
+                                Default::default(),
+                                image,
+                                0,
+                                false,
+                            );
+                        },
+                    )
+                    .size_full(),
+                )
+            }
             None => preview
                 .text_size(px(15. * scale))
                 .text_color(rgb(c.ink))

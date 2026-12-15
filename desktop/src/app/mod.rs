@@ -110,7 +110,7 @@ pub(super) fn run() -> Result<()> {
     let disconnected = platform::filter::attach(&mut command, blocker)?;
     let audio_errors = platform::audio::attach(&mut command)?;
     let capture = capture::Capture::attach(&mut command)?;
-    let (page, frames) = Page::spawn(command).context("Start the CEF helper")?;
+    let (page, frames) = Page::spawn_cef(command).context("Start the CEF helper")?;
     gpui_platform::application()
         // Closing the main window quits, after its teardown (see `on_window_closed` below).
         .with_quit_mode(QuitMode::Explicit)

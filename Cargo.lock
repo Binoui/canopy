@@ -1104,6 +1104,7 @@ dependencies = [
  "qrcode",
  "raw-window-handle",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

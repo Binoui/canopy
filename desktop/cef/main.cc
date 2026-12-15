@@ -232,7 +232,8 @@ class Page final : public CefClient,
             return textures.Inspect(info);
         if (!PaintHeader(width_, height_, true) || fflush(stdout) || !session_.gpu->Paint(info, width_, height_)) {
             fprintf(stderr, "CEF GPU frame transfer failed\n");
-            std::exit(1);
+            session_.failed = true;
+            session_.Close();
         }
     }
 

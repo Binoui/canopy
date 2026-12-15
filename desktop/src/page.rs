@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+mod gpu;
+
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
@@ -9,6 +12,8 @@ use std::time::{Duration, Instant};
 
 pub struct Page {
     child: Child,
+    #[cfg(target_os = "linux")]
+    _display: Option<gpu::Display>,
     pub events: async_channel::Receiver<Event>,
 }
 
@@ -17,6 +22,7 @@ pub enum Source {
     WpeShm,
     WpeDmaBuf,
     CefPaint,
+    CefTexture,
     Servo,
 }
 
@@ -246,7 +252,15 @@ fn word(stream: &mut impl Read) -> io::Result<u32> {
 }
 
 impl Record {
+    #[cfg(test)]
     fn read(stream: &mut impl Read) -> io::Result<Self> {
+        Self::read_with(stream, |_, _| Err(io::ErrorKind::InvalidData.into()))
+    }
+
+    fn read_with(
+        stream: &mut impl Read,
+        texture: impl FnOnce(u32, u32) -> io::Result<Option<Arc<RenderImage>>>,
+    ) -> io::Result<Self> {
         let w = word(stream)?;
         let h = word(stream)?;
         if w == u32::MAX {
@@ -262,6 +276,8 @@ impl Record {
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid page event"));
         }
         let kind = word(stream)?;
+        let accelerated = matches!(kind, 0x102 | 0x106 | 0x107);
+        let kind = if accelerated { kind & !0x100 } else { kind };
         let read_us = word(stream)?;
         let source = match kind {
             0 => Source::WpeShm,
@@ -297,10 +313,15 @@ impl Record {
         } else {
             None
         };
-        let mut bgra = RgbaImage::new(w, h);
-        stream.read_exact(&mut bgra)?;
+        let (image, source) = if accelerated && let Some(image) = texture(w, h)? {
+            (image, Source::CefTexture)
+        } else {
+            let mut bgra = RgbaImage::new(w, h);
+            stream.read_exact(&mut bgra)?;
+            (Arc::new(RenderImage::new([Frame::new(bgra)])), source)
+        };
         Ok(Self::Frame(Update {
-            image: Arc::new(RenderImage::new([Frame::new(bgra)])),
+            image,
             size: (w, h),
             source,
             origin,
@@ -358,7 +379,22 @@ impl Frames {
 }
 
 impl Page {
-    pub fn spawn(mut command: Command) -> io::Result<(Self, Frames)> {
+    pub fn spawn(command: Command) -> io::Result<(Self, Frames)> {
+        Self::start(command, false)
+    }
+
+    pub fn spawn_cef(command: Command) -> io::Result<(Self, Frames)> {
+        Self::start(command, true)
+    }
+
+    fn start(mut command: Command, accelerated: bool) -> io::Result<(Self, Frames)> {
+        command.env_remove("CANOPY_GPU_DISPLAY");
+        #[cfg(target_os = "linux")]
+        let (display, socket) = if accelerated {
+            gpu::Display::connect(&mut command).unzip()
+        } else {
+            (None, None)
+        };
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -372,21 +408,25 @@ impl Page {
         };
         let (notices, events) = async_channel::bounded(256);
         std::thread::spawn(move || {
+            #[cfg(target_os = "linux")]
+            let mut channel = socket.map(gpu::Channel::new);
             loop {
-                match Record::read(&mut output) {
+                match Record::read_with(&mut output, |width, height| {
+                    #[cfg(target_os = "linux")]
+                    if let Some(channel) = &mut channel {
+                        return channel.frame(width, height);
+                    }
+                    Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "unexpected CEF texture",
+                    ))
+                }) {
                     Ok(Record::Navigation(event)) => {
-                        if notices.send_blocking(event).is_err() {
-                            let _ = io::copy(&mut output, &mut io::sink());
-                            break;
-                        }
+                        let _ = notices.send_blocking(event);
                     }
                     Ok(Record::Frame(frame)) => {
-                        if tx.is_closed()
-                            || (pending.lock().unwrap().push(frame) && tx.try_send(()).is_err())
-                        {
-                            // Allow the helper to flush any in-flight frames during shutdown.
-                            let _ = io::copy(&mut output, &mut io::sink());
-                            break;
+                        if !tx.is_closed() && pending.lock().unwrap().push(frame) {
+                            let _ = tx.try_send(());
                         }
                     }
                     Err(error) => {
@@ -398,7 +438,15 @@ impl Page {
                 }
             }
         });
-        Ok((Self { child, events }, rx))
+        Ok((
+            Self {
+                child,
+                #[cfg(target_os = "linux")]
+                _display: display,
+                events,
+            },
+            rx,
+        ))
     }
 
     pub fn send(&mut self, command: String) {
@@ -464,6 +512,49 @@ impl Drop for Page {
 mod tests {
     use super::*;
     #[test]
+    fn shared_images_keep_their_document_and_readback_consumes_exactly_one_frame() {
+        let header = |kind, document| {
+            [1u32, 1, kind, document, 42, 0]
+                .map(u32::to_le_bytes)
+                .concat()
+        };
+        let data = [
+            header(0x107, 9),
+            header(0x106, 8),
+            vec![3, 4, 5, 255],
+            header(7, 10),
+            vec![7, 8, 9, 255],
+        ]
+        .concat();
+        let mut stream = data.as_slice();
+        let image = Arc::new(RenderImage::new([Frame::new(RgbaImage::new(1, 1))]));
+        let Record::Frame(shared) = Record::read_with(&mut stream, |w, h| {
+            assert_eq!((w, h), (1, 1));
+            Ok(Some(image.clone()))
+        })
+        .unwrap() else {
+            panic!("missing GPU frame")
+        };
+        assert_eq!(shared.document, Some(9));
+        assert_eq!(shared.started_us, 42);
+        assert_eq!(shared.source, Source::CefTexture);
+        assert!(Arc::ptr_eq(&image, &shared.image));
+        let Record::Frame(fallback) = Record::read_with(&mut stream, |_, _| Ok(None)).unwrap()
+        else {
+            panic!("missing readback")
+        };
+        assert!(fallback.popup);
+        assert_eq!(fallback.document, Some(8));
+        assert_eq!(fallback.source, Source::CefPaint);
+        assert_eq!(fallback.image.as_bytes(0).unwrap(), &[3, 4, 5, 255]);
+        let Record::Frame(next) = Record::read(&mut stream).unwrap() else {
+            panic!("missing next frame")
+        };
+        assert_eq!(next.document, Some(10));
+        assert!(stream.is_empty());
+    }
+
+    #[test]
     fn rejects_bad_sizes_and_unknown_sources() {
         for header in [
             [0u32, 1, 1, 0],
@@ -472,6 +563,10 @@ mod tests {
             [1, 1, 6, 0],
             [1, 1, 7, 0],
             [1, 1, 8, 1],
+            [1, 1, 0x107, 0],
+            [1, 1, 0x106, 0],
+            [1, 1, 0x105, 1],
+            [1, 1, 0x107, 1],
         ] {
             let mut frame = header.map(u32::to_le_bytes).concat();
             frame.extend([0; 12]);
