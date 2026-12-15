@@ -12,6 +12,14 @@ cargo run --locked
 
 Type an address and press **Enter**. Follow a link, press **Alt+Left**, then follow another link. Both branches appear under the active session in the sidebar. Click a session to resume its pages, layout, and keyboard focus. Use **Find** above the list to search sessions and renamed pages.
 
+### Keep favorite sites above Sessions
+
+Choose **Add to favorites** from a page’s **…** menu. You can also right-click a page in the sidebar or a bookmark on **New session**. The first favorite adds a row above **Sessions**. A letter stands in for a missing site icon.
+
+Click a favorite to resume its open session where you left off. If the session has closed, Canopy opens the saved address in a new session. To go straight to the original page, right-click the favorite and choose **Open saved address**.
+
+Right-click a favorite to move it left or right or to remove it. Removing the last one hides the row. Your bookmarks and pinned pages stay as they were. Favorites and their icons stay on this device in `favorites.json` in your profile.
+
 ### Organize a session
 
 - Double-click a page name or choose **Rename** from its **…** menu. To rename the session, choose **Rename session** on its row. Press **Enter** to save or **Esc** to cancel. Clear the name to use the original title.
@@ -191,6 +199,8 @@ Canopy asks before returning to a live form result. **Escape** cancels. If the r
 
 Run `desktop/check-continuity` to seed a private GTK forest and open it twice through the default Cargo command. It compares visit IDs, parents, URLs, the current page and the window title. Install the GTK build dependencies listed in the [development guide](../docs/development.md) for this check.
 
+Run `desktop/check-presentation` with Python Xlib to check for blank frames across five links and ten session switches. Run `desktop/check-favorites` with Pillow to check site icons, bookmark shortcuts, reopening a session and restarting Canopy.
+
 Run `desktop/check-native-history` to check link navigation, JavaScript history, drafts, visit IDs, redirects, form returns, cancellation and reload in a private window.
 
 Run `desktop/check-page-drag` for sidebar drops, cancellation, and the grip menu. Run `desktop/check-pane-resize` for live page widths, click coordinates and sidebar drops after a resize. Run `desktop/check-panes` for two live drafts, map placement, docking and tree switching. Run `desktop/check-independent-panes` for concurrent redirects, cancellation, history and automatic navigation. Run `desktop/check-pane-links` for Settings and link placement.
@@ -228,6 +238,10 @@ Run `desktop/check-passwords` to check CSV confirmation, file permissions and pa
 ## CEF protocol
 
 Both desktops use the shared Rust palette, tab summaries, session page order and Continue cards. Canopy chooses the destination for Back, Forward, reload and restore. The window sends `select <request> <document>` for a live page. For a fresh load, including an explicit reload, it sends `open <request> <scroll-y> <url>`. The helper waits for `show <document>` before it changes the visible page. Canceling a pending switch leaves the original document active. A fragment jump in the current document uses `load <request> <url>`.
+
+The window requests a missing favorite icon with `favicon <document>`. CEF checks the visible document and chooses an icon from the page’s origin. It downloads the icon in favicon mode without cookies. The reply contains the document ID, dimensions and base64-encoded BGRA pixels. The window accepts it only for a matching visit and origin.
+
+GPUI keeps the most recent paint for each visible document and up to three more for recent switches or paints that arrived before their navigation events. When a link replaces a document in the same pane and origin, its last image can remain visible for up to 150 ms. It accepts no input. The first paint for the destination replaces it.
 
 A separate private socket carries stereo PCM tagged with the document ID. The host opens an output stream for each player. Closing the final tree unloads its document. On stdout, a width of `0xffffffff` introduces a byte length and a JSON event for navigation, titles or login events. For autofill, CEF runs the shared field helper in an isolated JavaScript context. The private command pipe carries the chosen login as JSON. CEF sends subresource URLs and their top-level origins to the Rust filter over a separate private socket. Keep both pipes and the socket out of logs. Request IDs distinguish issued loads from page navigation. Document IDs tie later updates to the right page. Navigation events stay in order even when GPUI skips images.
 
