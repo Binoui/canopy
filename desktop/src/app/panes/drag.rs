@@ -234,26 +234,28 @@ impl Render for Preview {
                     (Placement::Right, "Dock right"),
                 ] {
                     let pane = area.preview(target);
-                    overlay = overlay.child(
-                        anchored().position(pane.origin).child(
-                            outline(target)
-                                .flex()
-                                .items_start()
-                                .when(target == Placement::Right, |d| d.justify_end())
-                                .p_3()
-                                .child(
-                                    div()
-                                        .rounded_lg()
-                                        .shadow_md()
-                                        .bg(rgb(c.tile))
-                                        .px_3()
-                                        .py_2()
-                                        .text_size(px(13.))
-                                        .text_color(rgb(c.text))
-                                        .child(label),
-                                ),
-                        ),
+                    let at = point(
+                        pane.center().x - px(50.),
+                        shell.page_bounds(window).top() + px(3.),
                     );
+                    overlay = overlay
+                        .child(anchored().position(pane.origin).child(outline(target)))
+                        .child(
+                            anchored().position(at).child(
+                                div()
+                                    .w(px(100.))
+                                    .h(px(30.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_lg()
+                                    .shadow_md()
+                                    .bg(rgb(c.active))
+                                    .text_size(px(13.))
+                                    .text_color(rgb(c.ink))
+                                    .child(label),
+                            ),
+                        );
                 }
             }
             return overlay;

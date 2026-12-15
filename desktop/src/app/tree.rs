@@ -138,7 +138,7 @@ impl Draft {
 pub enum Change {
     PinPage(VisitId),
     PinTree(TreeId),
-    Bookmark,
+    Bookmark(VisitId),
     Close(TreeId),
     CloseBranch,
     Undo,
@@ -795,8 +795,8 @@ impl Tree {
         let browser = &mut self.browser;
         let mut landing = Landing::Unchanged;
         match action {
-            Change::Bookmark => {
-                browser.toggle_current_bookmark()?;
+            Change::Bookmark(id) => {
+                browser.toggle_bookmark(id)?;
             }
             Change::PinPage(id) => {
                 browser.set_later(id, forest.standing(id) != Some(Standing::Pinned))?;

@@ -573,8 +573,26 @@ impl Browser {
     }
 
     pub fn toggle_current_bookmark(&mut self) -> Result<BookmarkToggle> {
+        self.toggle_bookmark_at(None)
+    }
+
+    pub fn toggle_bookmark(&mut self, visit: VisitId) -> Result<BookmarkToggle> {
+        self.toggle_bookmark_at(Some(visit))
+    }
+
+    fn toggle_bookmark_at(&mut self, visit: Option<VisitId>) -> Result<BookmarkToggle> {
         let tx = self.connection.transaction()?;
-        let Some((raw_url, title)) = current_page(&tx)? else {
+        let page = match visit {
+            None => current_page(&tx)?,
+            Some(id) => tx
+                .query_row(
+                    "SELECT url,title FROM visits WHERE id=?1",
+                    [id.to_string()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?,
+        };
+        let Some((raw_url, title)) = page else {
             return Ok(BookmarkToggle::NoPage);
         };
         if let Some(removed) = load_full_by_url(&tx, &raw_url)? {

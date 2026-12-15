@@ -319,8 +319,7 @@ impl Shell {
             .popup
             .as_ref()
             .map(|p| p.document)
-            .or(self.reference_input())
-            .or(self.document)
+            .or_else(|| self.page_input())
         else {
             return;
         };

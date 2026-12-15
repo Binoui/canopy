@@ -206,7 +206,15 @@ impl Shell {
                         19.,
                         if focused { c.ink } else { c.muted },
                     ))
-                    .child(div().min_w_0().truncate().child(title))
+                    .child(
+                        if let (Some(visit), Some(doc)) = (self.reference_visit(), doc) {
+                            self.pane_identity(visit, doc, cx)
+                                .cursor_grab()
+                                .into_any_element()
+                        } else {
+                            div().min_w_0().truncate().child(title).into_any_element()
+                        },
+                    )
                     .on_mouse_down(MouseButton::Left, begin(Gesture::Move)),
             )
             .child(

@@ -328,7 +328,7 @@ impl Shell {
 
         root.track_focus(&self.focus)
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                if this.reference_input().is_some() {
+                if this.panes.menu.is_some() || this.reference_input().is_some() {
                     return;
                 }
                 let Some(map) = &mut this.map else { return };
