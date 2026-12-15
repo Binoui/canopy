@@ -1039,12 +1039,21 @@ impl Sync {
     }
 }
 
+impl Sync {
+    /// Asks the workers to stop and returns the pusher thread without waiting for it. The pusher
+    /// finishes its current keyring or network call first, which can take a while.
+    pub fn stop(&self) -> Option<std::thread::JoinHandle<()>> {
+        let handles = self.handles.borrow_mut().take()?;
+        handles.stop_puller();
+        let _ = self.to_worker.send(worker::Command::Shutdown);
+        Some(handles.pusher)
+    }
+}
+
 impl Drop for Sync {
     fn drop(&mut self) {
-        if let Some(handles) = self.handles.borrow_mut().take() {
-            handles.stop_puller();
-            let _ = self.to_worker.send(worker::Command::Shutdown);
-            let _ = handles.pusher.join();
+        if let Some(pusher) = self.stop() {
+            let _ = pusher.join();
         }
     }
 }

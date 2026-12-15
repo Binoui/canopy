@@ -56,6 +56,24 @@ impl Session {
     }
 }
 
+impl Drop for Session {
+    /// The session ends when Canopy quits. A keyring prompt or a slow server must not keep the
+    /// process (and its instance socket) alive, so wait a little, then leave the pusher behind.
+    /// Its unsent changes stay in the outbox for the next start.
+    fn drop(&mut self) {
+        let Some(pusher) = self.engine.stop() else {
+            return;
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !pusher.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if pusher.is_finished() {
+            let _ = pusher.join();
+        }
+    }
+}
+
 impl Shell {
     pub(super) fn open_sync(&mut self, cx: &mut Context<Self>) {
         match ProfileAccount::read(&self.tree.browser, self.replication.installation.as_ref()) {
@@ -205,7 +223,10 @@ fn previous_gpui_profile_keeps_its_visits_vault_and_installation() -> Result<()>
     let (session, _wakes) =
         Session::start(profile.directory(), &tree.browser, platform::Store::File)?;
     assert_eq!(tree.browser.visit(visit)?.url, url);
-    assert_eq!(session.logins.unwrap().secret(login)?.expose(), "fixture");
+    assert_eq!(
+        session.logins.as_ref().unwrap().secret(login)?.expose(),
+        "fixture"
+    );
     assert_eq!(
         Installation::from_id("machine", profile.directory()),
         Some(installation)
