@@ -21,7 +21,7 @@ single_source() {
     "$V" key "ctrl+alt+$1"
     expect 'Zoom 100'
     [[ $(sql 'select current_id from session') == "$origin" ]]
-    "$V" key ctrl+alt+s
+    "$V" key ctrl+alt+shift+s
 }
 check_qr() {
     if command -v zbarimg >/dev/null; then

@@ -78,5 +78,5 @@ expect "3 draft new $y"
 expect '5 draft ran 0'
 [[ $(wc -l < "$RUN/port.hits") == 2 ]]
 echo 'PASS pair restored after switching trees'
-key ctrl+alt+s
+key ctrl+alt+shift+s
 close_window

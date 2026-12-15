@@ -30,14 +30,36 @@ expect 'Zoom 100'
 "$V" click 1202 78
 sleep .45
 "$V" shot docked-pair window
-"$V" click 945 22
+"$V" click 1022 22
 sleep .35
 "$V" shot choose-address window
 "$V" type "$url/resize/right"
 "$V" key Return
 sleep .8
 "$V" shot new-third window
-[[ $(sql "select count(*) from visits where title='right 337 0 0'") == 1 ]]
+third_width() {
+    for _ in {1..30}; do
+        if [[ $(sql "select count(*) from visits where title='right $1 0 0'") == 1 ]]; then return; fi
+        sleep .1
+    done
+    "$V" shot failed-third window
+    sql 'select title from visits'
+    exit 1
+}
+third_width 337
+"$V" resize 740 480
+third_width 237
+"$V" click 637 279
+third_width 476
+"$V" shot maximized-third window
+"$V" key ctrl+e
+"$V" key Escape
+"$V" key Escape
+third_width 237
+"$V" shot restored-third window
+"$V" resize 1280 800
+third_width 337
+echo 'PASS a stacked third pane fills the reading area and restores after leaving the map'
 "$V" click 1258 60
 sleep .4
 "$V" key ctrl+l
@@ -45,7 +67,7 @@ sleep .4
 "$V" key Return
 expect 'left 507 0 0'
 "$V" shot add window
-"$V" click 945 22
+"$V" click 1022 22
 sleep .35
 "$V" shot choose-third window
 "$V" click 551 405

@@ -418,7 +418,7 @@ impl Shell {
                 ),
             );
         panel = panel.child(
-            form.section(PageWindows, "Page windows · Experimental", cx)
+            form.section(PageWindows, "Page windows", cx)
                 .child(toggle(self.panes.enabled, Choice::PageWindows, cx))
                 .child(c.muted().child(
                     "Float a page, arrange up to three panes, or open a separate window. Ctrl+E opens the map.",

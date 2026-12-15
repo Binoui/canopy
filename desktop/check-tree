@@ -113,7 +113,7 @@ sqlite3 "$db" "INSERT INTO captures(visit_id,document_url,title,body,captured_at
     FROM visits WHERE title='Orchard 1'"
 open_window
 expect_page 'Orchard 2' 05-restored 5
-"$V" click 100 205
+"$V" click 85 87
 "$V" shot 05-expanded window
 "$V" click 106 165
 expect_page 'Orchard 1' 06-first-again 6

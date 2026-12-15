@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+open_window "$url/live"
+expect Notebook
+main=$id
+first=$(sql 'select current_id from session')
+"$V" key ctrl+alt+s
+"$V" key ctrl+l
+"$V" type "$url/live/child"
+"$V" key Return
+expect Notebook
+second=$(sql 'select current_id from session')
+[[ $first != "$second" ]]
+"$V" key ctrl+alt+p
+popup=$(timeout 8 xdotool search --sync --onlyvisible --name 'Canopy.*Page window' | head -1)
+xdotool windowsize "$main" 780 760 windowmove "$popup" 600 40
+focus() { xdotool windowfocus --sync "$1" sleep .35; }
+press() { xdotool key --clearmodifiers "$1" sleep .4; }
+hit() { xdotool mousemove --window "$1" "$2" 420 click 1 sleep .45; }
+check_clicks() {
+    local page=$1 count=$2
+    for _ in {1..30}; do
+        if [[ $(sql "select title from visits where id='$page'") == "$count "* ]]; then return; fi
+        sleep .1
+    done
+    "$V" shot failed
+    sql 'select title,url from visits'
+    exit 1
+}
+focus "$popup"
+press ctrl+e
+"$V" shot popout-map
+focus "$main"
+hit "$main" 418
+check_clicks "$first" 1
+focus "$popup"
+press Escape
+hit "$popup" 342
+check_clicks "$second" 1
+echo 'PASS opening a map in the separate window keeps the main page usable'
+focus "$main"
+press ctrl+e
+"$V" shot main-map
+focus "$popup"
+hit "$popup" 342
+check_clicks "$second" 2
+focus "$main"
+press Escape
+hit "$main" 418
+check_clicks "$first" 2
+echo 'PASS opening a map in the main window keeps the separate page usable'
+press ctrl+alt+p
+close_window

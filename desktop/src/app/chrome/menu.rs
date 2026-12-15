@@ -39,6 +39,8 @@ enum Action {
     Zoom(i32),
     MutePage(VisitId),
     MuteTree(TreeId),
+    Settings,
+    Sync,
 }
 
 impl Menu {
@@ -137,6 +139,34 @@ impl Shell {
         menu.add("Downloads", Action::Downloads(id));
     }
 
+    pub(super) fn toolbar_menu(&mut self, cx: &mut Context<Self>) {
+        let mut menu = Menu::new(
+            self.requested.0 as f32 + if self.collapsed { 0. } else { RAIL } - 250.,
+            BAR,
+        );
+        if let Some(page) = self.focused_page() {
+            let pinned = self.forest.standing(page.id) == Some(Standing::Pinned);
+            let saved = self.bookmarks.iter().any(|b| b.url == page.url);
+            menu.add(
+                if pinned { "Unpin page" } else { "Pin page" },
+                Action::Change(Change::PinPage(page.id)),
+            );
+            menu.add(
+                if saved {
+                    "Remove bookmark"
+                } else {
+                    "Bookmark page"
+                },
+                Action::Change(Change::Bookmark(page.id)),
+            );
+            menu.divider();
+        }
+        menu.add("Settings", Action::Settings);
+        menu.add("Sync", Action::Sync);
+        self.menu = Some(menu);
+        cx.notify();
+    }
+
     pub(crate) fn sidebar_menu(
         &mut self,
         id: VisitId,
@@ -166,6 +196,7 @@ impl Shell {
             Action::Open(v.url.clone(), NavigationTarget::Root),
         );
         menu.add("New branch here", Action::Branch(id));
+        menu.divider();
         menu.add("Copy address", Action::Copy(v.url.to_string()));
         menu.add(
             if self.forest.standing(id) == Some(Standing::Pinned) {
@@ -185,6 +216,7 @@ impl Shell {
                 Action::Change(Change::PinTree(tree.id)),
             );
         }
+        menu.divider();
         self.page_items(&mut menu, id);
         self.menu = Some(menu);
         cx.notify();
@@ -419,7 +451,9 @@ impl Shell {
                 }
             }
             Action::Downloads(id) => self.show_downloads(id, cx),
-            Action::Select(id) => self.navigate(Act::Select(id), cx),
+            Action::Settings => self.open_settings(cx),
+            Action::Sync => self.open_sync(cx),
+            Action::Select(id) => self.select_page(id, false, cx),
             Action::Branch(id) => self.open(Scope::Search(PaletteScope::From(id)), false, cx),
             Action::Change(action) => self.change(action, cx),
             Action::File(path) if path.is_file() => cx.open_with_system(&path),

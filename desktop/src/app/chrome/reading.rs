@@ -12,6 +12,7 @@ pub(crate) struct Tools {
 enum Notice {
     Message(String),
     Reference,
+    PanesFull,
 }
 
 struct Find {
@@ -30,8 +31,28 @@ impl Shell {
         self.tools.notice = Some(Notice::Reference);
     }
 
+    pub(crate) fn panes_full(&mut self, cx: &mut Context<Self>) {
+        if self.tools.notice.is_some() {
+            return;
+        }
+        self.tools.notice = Some(Notice::PanesFull);
+        cx.spawn(async move |this, cx| {
+            async_io::Timer::after(std::time::Duration::from_secs(2)).await;
+            let _ = this.update(cx, |shell, cx| {
+                if matches!(shell.tools.notice, Some(Notice::PanesFull)) {
+                    shell.tools.notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn clear_reference_notice(&mut self) {
-        if matches!(self.tools.notice, Some(Notice::Reference)) {
+        if matches!(
+            self.tools.notice,
+            Some(Notice::Reference | Notice::PanesFull)
+        ) {
             self.tools.notice = None;
         }
     }
@@ -220,6 +241,7 @@ impl Shell {
             .justify_center()
             .child(icon("close", 16., c.muted));
             return match self.tools.notice.as_ref()? {
+                Notice::PanesFull => Some(panel.bottom(px(12.)).child("All three panes are open.")),
                 Notice::Message(message) => Some(
                     panel
                         .top(px(BAR + 6.))

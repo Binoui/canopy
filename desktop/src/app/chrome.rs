@@ -18,7 +18,7 @@ mod start;
 mod theme;
 pub(crate) mod vault;
 pub(crate) use fields::edit;
-use fields::editor;
+pub(super) use fields::editor;
 pub(crate) use theme::colors;
 
 fn row() -> Div {
@@ -47,6 +47,20 @@ fn button(
             cx.stop_propagation();
             action(this, cx);
         }))
+}
+
+pub(crate) fn pane_number(number: &'static str, focused: bool, cx: &gpui::App) -> Div {
+    let c = colors(cx);
+    row()
+        .justify_center()
+        .size(px(18.))
+        .flex_shrink_0()
+        .rounded(px(5.))
+        .bg(rgb(if focused { c.active } else { c.hover }))
+        .text_color(rgb(if focused { c.ink } else { c.muted }))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(11.))
+        .child(number)
 }
 
 const VOICE: u32 = 0xa579f5;
@@ -83,6 +97,10 @@ pub(super) fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
         "focus-right" => {
             r#"<rect x="2" y="4" width="20" height="16" rx="2" stroke-width="1.6"/><path d="M13 7h6v10h-6z" fill="currentColor"/>"#
         }
+        "cycle" => {
+            r#"<path d="M3 11V9a3 3 0 0 1 3-3h14m-4-4 4 4-4 4M21 13v2a3 3 0 0 1-3 3H4m4-4-4 4 4 4" stroke-width="1.8"/>"#
+        }
+        "restore" => r#"<path d="M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5" stroke-width="1.8"/>"#,
         "expand" => r#"<path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5" stroke-width="1.8"/>"#,
         "float" => {
             r#"<path d="M9 5H5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-3" stroke-width="1.7"/><rect x="11" y="3" width="11" height="9" rx="1.6" stroke-width="1.7"/>"#
@@ -206,8 +224,7 @@ impl Shell {
                 label.to_owned()
             }
         };
-        let narrow = (side > 0. || sharing > 0)
-            && self.requested.0 as f32 - label_width * (sharing as f32) < 650.;
+        let narrow = self.requested.0 as f32 - label_width * (sharing as f32) < 720.;
         let bar = row()
             .absolute()
             .left(px(side))
@@ -293,6 +310,29 @@ impl Shell {
                     )
                 });
         }
+        if self.map_in(false) {
+            let adding = self.map.as_ref().is_some_and(|m| m.adding);
+            return bar
+                .gap_2()
+                .child(
+                    button("return-page", cx, Self::close_map)
+                        .h(px(30.))
+                        .px_2()
+                        .child(icon("back", 16., c.ink))
+                        .child(if adding { "Cancel" } else { "Back to page" }),
+                )
+                .child(c.shortcut("Esc"))
+                .when(adding && narrow, |s| s.child(c.muted().child("Pane 3")))
+                .child(div().flex_1())
+                .child(
+                    button("map-address", cx, |s, cx| s.search(false, cx))
+                        .h(px(30.))
+                        .px_2()
+                        .child(icon("search", 14., c.muted))
+                        .child("Enter address")
+                        .child(c.shortcut("Ctrl L")),
+                );
+        }
         let reference = self.reference_input();
         let focused = reference.or(self.document);
         let page = self.focused_page();
@@ -344,12 +384,20 @@ impl Shell {
                         if forward { c.muted } else { c.faint },
                     )),
             )
-            .when_some(visit.filter(|_| !split), |bar, v| {
-                bar.child(self.grip(v, cx))
+            .child(
+                button("reload", cx, |s, cx| s.page_command(Act::Reload, cx))
+                    .size(px(30.))
+                    .flex_shrink_0()
+                    .justify_center()
+                    .tooltip(|_, cx| cx.new(|_| Tip("Reload    Ctrl+R".into())).into())
+                    .child(icon("reload", 15., c.muted)),
+            )
+            .when(self.collapsed && visit.is_some(), |bar| {
+                bar.child(Self::map_button(cx))
             })
             .child(
                 button("search", cx, |s, cx| s.search(false, cx))
-                    .w(px(680.))
+                    .flex_1()
                     .min_w_0()
                     .h(px(28.))
                     .bg(rgb(c.bg))
@@ -362,77 +410,82 @@ impl Shell {
                     .child(label(text).flex_1())
                     .when(!narrow, |s| s.child(c.shortcut("Ctrl K"))),
             )
-            .child(div().flex_grow(1.).min_w(px(6.)))
+            .child(div().w(px(6.)).flex_shrink_0())
             .when(visit.is_some(), |bar| {
                 bar.when_some(self.other_side(), |bar, other| {
-                    let icon_name = if other == 1 {
-                        "focus-left"
+                    let number = if self.third_visible() && self.reference_input().is_some() {
+                        "3"
+                    } else if other == 1 {
+                        "1"
                     } else {
-                        "focus-right"
+                        "2"
                     };
                     bar.child(
                         button("switch-pane", cx, Self::switch_pane)
                             .tooltip(|_, cx| cx.new(|_| Tip("Focus next pane".into())).into())
-                            .size(px(28.))
+                            .flex_shrink_0()
+                            .h(px(28.))
+                            .px(px(6.))
                             .justify_center()
-                            .child(icon(icon_name, 18., c.ink)),
+                            .child(pane_number(number, true, cx))
+                            .child(icon("cycle", 16., c.ink)),
                     )
                 })
                 .when(
-                    self.can_add_third() || (self.parked_third() && self.other_side().is_some()),
+                    (!split && self.document != self.reference_doc())
+                        || self.can_add_third()
+                        || (self.parked_third() && self.other_side().is_some()),
                     |bar| {
                         bar.child(
-                            button("add-pane", cx, |s, cx| {
-                                if !s.can_add_third() {
-                                    s.reference_conflict();
-                                    cx.notify();
-                                } else if s.active().is_some_and(|t| t.page_count <= 2)
-                                    && let Some(parent) = s.forest.current()
-                                {
-                                    s.open(Scope::Third(parent), false, cx);
-                                } else if let Some(map) = s.map.as_mut()
-                                    && !map.adding
-                                {
-                                    map.adding = true;
-                                    cx.notify();
-                                } else {
-                                    s.toggle_map(cx);
-                                    if let Some(map) = s.map.as_mut() {
-                                        map.adding = true;
-                                    }
-                                }
-                            })
-                            .h(px(28.))
-                            .px_2()
-                            .flex_shrink_0()
-                            .child("Add pane"),
+                            button("add-pane", cx, Self::begin_add)
+                                .h(px(28.))
+                                .px_2()
+                                .flex_shrink_0()
+                                .bg(rgb(c.active))
+                                .text_color(rgb(c.ink))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(icon("plus", 14., c.ink))
+                                .child("Add pane")
+                                .tooltip(|_, cx| {
+                                    cx.new(|_| Tip("Add pane    Ctrl+Alt+S".into())).into()
+                                }),
                         )
                     },
                 )
-                .child(
-                    button("split", cx, |s, cx| s.toggle_split(cx))
-                        .h(px(28.))
-                        .px_2()
-                        .flex_shrink_0()
-                        .child(if self.document == self.reference_doc() {
-                            "Dock"
-                        } else if split {
-                            "Single"
-                        } else {
-                            "Split"
-                        }),
+                .when(split, |bar| {
+                    let button = if self.document == self.reference_doc() {
+                        button("dock", cx, Self::dock_float).child("Dock")
+                    } else {
+                        button("end-split", cx, Self::end_split)
+                            .child("End split")
+                            .tooltip(|_, cx| {
+                                cx.new(|_| {
+                                    Tip("Keep only this page in view    Ctrl+Alt+Shift+S".into())
+                                })
+                                .into()
+                            })
+                    };
+                    bar.child(button.h(px(28.)).px_2().flex_shrink_0())
+                })
+                .when_some(
+                    visit.filter(|_| !split && self.document != self.reference_doc()),
+                    |bar, v| bar.child(self.grip(v, cx)),
                 )
             })
             .children(self.playing_button(cx))
             .children(self.sound_button(cx))
-            .children(self.scale_button(cx))
-            .child(
-                button("reload", cx, |s, cx| s.page_command(Act::Reload, cx))
-                    .size(px(30.))
-                    .flex_shrink_0()
+            .children(self.scale_button(cx));
+        if narrow {
+            return bar.children(self.login_button(true, cx)).child(
+                button("more", cx, Self::toolbar_menu)
+                    .size(px(32.))
                     .justify_center()
-                    .child(icon("reload", 15., c.muted)),
+                    .when(self.menu.is_none(), |s| {
+                        s.tooltip(|_, cx| cx.new(|_| Tip("More actions".into())).into())
+                    })
+                    .child("•••"),
             );
+        }
         if let Some(page) = page {
             let id = page.id;
             let pinned = self.forest.standing(id) == Some(Standing::Pinned);
@@ -443,8 +496,9 @@ impl Shell {
                         .h(px(28.))
                         .px(px(7.))
                         .child(icon("pinned", 16., if pinned { c.ink } else { c.text }))
-                        .when(!narrow, |s| {
-                            s.child(if pinned { "Unpin page" } else { "Pin page" })
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| Tip(if pinned { "Unpin page" } else { "Pin page" }.into()))
+                                .into()
                         }),
                 )
                 .child(
@@ -454,6 +508,17 @@ impl Shell {
                     .size(px(30.))
                     .flex_shrink_0()
                     .justify_center()
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| {
+                            Tip(if saved {
+                                "Remove bookmark"
+                            } else {
+                                "Bookmark page"
+                            }
+                            .into())
+                        })
+                        .into()
+                    })
                     .child(icon(
                         "bookmark",
                         16.,
@@ -464,6 +529,16 @@ impl Shell {
         bar.child(Self::settings_button(cx))
             .children(self.login_button(narrow, cx))
             .child(self.sync_button(cx))
+    }
+
+    fn map_button(cx: &mut Context<Self>) -> Stateful<Div> {
+        button("show-map", cx, |s, cx| s.toggle_map(false, cx))
+            .h(px(24.))
+            .px(px(5.))
+            .flex_shrink_0()
+            .text_color(rgb(colors(cx).ink))
+            .tooltip(|_, cx| cx.new(|_| Tip("Tree map    Ctrl+E".into())).into())
+            .child("Map")
     }
 
     fn settings_button(cx: &mut Context<Self>) -> Stateful<Div> {
@@ -628,7 +703,11 @@ impl Shell {
             );
         button(format!("tab-{}", id.root()), cx, move |s, cx| {
             if active && s.error.is_none() && s.document.is_some() {
-                s.dismiss(cx)
+                if s.map_in(false) {
+                    s.close_map(cx);
+                } else {
+                    s.dismiss(cx);
+                }
             } else {
                 s.navigate(Act::Select(page), cx)
             }
@@ -651,7 +730,13 @@ impl Shell {
                 .flex_1()
                 .child(label(t.title.clone()).font_weight(FontWeight::MEDIUM))
                 .when(!simple, |s| {
-                    s.child(c.muted().truncate().child(tab.line.clone()))
+                    let resume =
+                        active && self.focused_page().is_some_and(|visit| visit.id != page);
+                    s.child(c.muted().truncate().child(if resume {
+                        format!("Resume · {}", tab.line)
+                    } else {
+                        tab.line.clone()
+                    }))
                 }),
         )
         .when(
@@ -670,6 +755,15 @@ impl Shell {
     fn pages(&self, t: &TreeSummary, cx: &mut Context<Self>) -> Div {
         let c = colors(cx);
         let tree = t.id;
+        let full = self.outlines.get(&tree).is_some_and(|o| o.full);
+        let adding = self.map.as_ref().is_some_and(|m| m.adding)
+            || matches!(&self.mode, Mode::Find(p) if matches!(p.scope, Scope::Third(_)));
+        let focused = self
+            .map
+            .as_ref()
+            .filter(|m| !m.detached)
+            .and_then(|m| m.origin)
+            .or_else(|| self.focused_page().map(|p| p.id));
         let heading = row()
             .h(px(72.))
             .flex_shrink_0()
@@ -689,7 +783,27 @@ impl Shell {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(t.title.clone()),
                     )
-                    .child(c.muted().child(count(t.page_count))),
+                    .child(
+                        row()
+                            .gap(px(3.))
+                            .when(full || self.column.hidden > 0, |row| {
+                                row.child(
+                                    button("whole", cx, Self::toggle_whole)
+                                        .h(px(24.))
+                                        .px(px(4.))
+                                        .text_size(px(11.5))
+                                        .child(if full {
+                                            "Compact".into()
+                                        } else {
+                                            format!("All {} pages", t.page_count)
+                                        }),
+                                )
+                            })
+                            .when(!full && self.column.hidden == 0, |r| {
+                                r.child(c.muted().child(count(t.page_count)))
+                            })
+                            .when(self.panes.enabled, |r| r.child(Self::map_button(cx))),
+                    ),
             )
             .child(
                 button("pin-tree", cx, move |s, cx| {
@@ -713,7 +827,8 @@ impl Shell {
                 .children(self.column.rows.iter().map(|line| {
                     let id = line.id;
                     let v = self.forest.visit(id).unwrap();
-                    let active = Some(id) == self.forest.current();
+                    let active = Some(id) == focused;
+                    let occupied = adding && self.pane_label(id).is_some();
                     let pinned = self.forest.standing(id) == Some(Standing::Pinned);
                     let x = 14 + 15 * line.depth;
                     let mut path = String::new();
@@ -722,7 +837,7 @@ impl Shell {
                             path.push_str(&format!(r#"<path d="M{} 0v34"/>"#, 14 + 15 * i));
                         }
                     }
-                    let dash = if line.skip > 0 {
+                    let dash = if !line.skipped.is_empty() {
                         r#" stroke-dasharray="3 2""#
                     } else {
                         ""
@@ -731,9 +846,14 @@ impl Shell {
                     let guide = drawing(&path, (x + 13) as f32, 34.)
                         .text_color(rgb(if line.path { c.ink } else { c.faint }));
                     button(format!("page-{id}"), cx, move |s, cx| {
-                        s.navigate(Act::Select(id), cx)
+                        if !occupied {
+                            s.select_page(id, false, cx);
+                        }
                     })
-                    .map(|row| self.draggable_page(row, id, cx))
+                    .when(!adding, |row| self.draggable_page(row, id, cx))
+                    .when(occupied, |row| {
+                        row.cursor_default().text_color(rgb(c.muted))
+                    })
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |s, e: &MouseDownEvent, _, cx| {
@@ -749,9 +869,10 @@ impl Shell {
                             .text_color(rgb(c.ink))
                             .font_weight(FontWeight::SEMIBOLD)
                     })
-                    .when(matches!(self.mode,Mode::Row(v) if v==id), |s| {
-                        s.border_1().border_color(rgb(c.green))
-                    })
+                    .when(
+                        matches!(self.mode, Mode::Row { id: v, .. } if v == id),
+                        |s| s.border_1().border_color(rgb(c.green)),
+                    )
                     .child(guide)
                     .child(monogram(&v.url, 16.))
                     .when(self.forest.is_waiting(id), |s| {
@@ -759,19 +880,32 @@ impl Shell {
                     })
                     .child(label(short_name(&self.forest, id)).flex_1())
                     .when_some(self.pane_label(id), |s, side| {
-                        s.child(c.muted().child(side))
+                        s.when(occupied, |s| {
+                            s.child(c.muted().text_size(px(11.)).child("Open"))
+                        })
+                        .child(if matches!(side, "1" | "2" | "3") {
+                            pane_number(side, active, cx)
+                        } else {
+                            c.muted().child(side)
+                        })
                     })
                     .when(self.tree.audible.contains(&id), |s| {
                         s.child(icon("speaker", 15., VOICE))
                     })
                     .when(pinned, |s| s.child(icon("pinned", 13., c.muted)))
-                    .when(line.skip > 0, |s| {
+                    .when(!line.skipped.is_empty(), |s| {
                         s.child(
-                            button("trail", cx, Self::toggle_whole)
-                                .px(px(4.))
-                                .text_size(px(11.))
-                                .text_color(rgb(c.muted))
-                                .child(format!("+{}", line.skip)),
+                            button(format!("trail-{id}"), cx, move |s, cx| {
+                                s.reveal_path(id, cx)
+                            })
+                            .px(px(4.))
+                            .text_size(px(11.))
+                            .text_color(rgb(c.muted))
+                            .tooltip(|_, cx| {
+                                cx.new(|_| Tip("Reveal the pages on this path".into()))
+                                    .into()
+                            })
+                            .child(format!("+{}", line.skipped.len())),
                         )
                     })
                 }))
@@ -784,29 +918,7 @@ impl Shell {
                     .text_color(rgb(c.muted))
                     .child(icon("plus", 14., c.muted))
                     .child("New branch"),
-                )
-                .when(self.whole || self.column.hidden > 0, |s| {
-                    s.child(
-                        button("whole", cx, Self::toggle_whole)
-                            .h(px(30.))
-                            .mt(px(8.))
-                            .px(px(8.))
-                            .gap(px(7.))
-                            .bg(rgb(c.hover))
-                            .text_size(px(12.))
-                            .child(icon("forest", 14., c.text))
-                            .child(div().flex_1().child(if self.whole {
-                                "Show open pages"
-                            } else {
-                                "Show whole tree"
-                            }))
-                            .child(icon(
-                                if self.whole { "chevron" } else { "forward" },
-                                13.,
-                                c.text,
-                            )),
-                    )
-                });
+                );
         stack().px(px(8.)).child(heading).child(list)
     }
 }

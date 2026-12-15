@@ -3,11 +3,13 @@ use std::path::Path;
 use std::time::Instant;
 
 use crate::app::history::History;
+use crate::app::panes::{ClosedPanes, Panes};
 use anyhow::{Context, Result, ensure};
 use canopy::{
     browser::{
-        BookmarkDraft, BranchBatch, Browser, Deleted, Document, ForestScope, Landing, Move,
-        Navigation, NavigationTarget, Place, Sound, Standing, Step, TreeId, Visibility, VisitId,
+        BookmarkDraft, BranchBatch, Browser, ClosedTab, Deleted, Document, ForestScope, Landing,
+        Move, Navigation, NavigationTarget, PendingTarget, Place, Sound, Standing, Step, TreeId,
+        Visibility, VisitId,
         policy::{StartupPage, clicked_route, same_open_tree, startup_choice},
     },
     forest::{ForestProjection, waiting::Waiting},
@@ -116,8 +118,53 @@ impl HistoryTarget {
 }
 
 enum Closed {
-    Tree(TreeId, Option<VisitId>),
+    Tree {
+        tab: ClosedTab,
+        selected: Option<VisitId>,
+        layout: Option<ClosedPanes>,
+    },
     Branch(BranchBatch, VisitId),
+}
+
+impl Closed {
+    fn restore(
+        &self,
+        browser: &mut Browser,
+        forest: &ForestProjection,
+        panes: &mut Panes,
+    ) -> Result<Landing> {
+        match self {
+            Self::Tree {
+                tab,
+                selected,
+                layout,
+            } => {
+                if !browser.undo_close_tab(tab)? {
+                    return Ok(Landing::Unchanged);
+                }
+                let id = tab.tree();
+                if let Some(layout) = layout {
+                    panes.restore(id, *layout);
+                }
+                let Some(page) = selected else {
+                    return Ok(Landing::Unchanged);
+                };
+                let visit = if forest.tree_of(*page) == Some(id) && !forest.is_settled(*page) {
+                    *page
+                } else {
+                    forest.tree(id).context("Tree no longer exists")?.last_visit
+                };
+                Ok(Landing::Restore(visit))
+            }
+            Self::Branch(batch, page) => {
+                if browser.undo_put_away(batch)?.is_empty() {
+                    Ok(Landing::Unchanged)
+                } else {
+                    Ok(Landing::Restore(*page))
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -361,6 +408,16 @@ impl View {
 
     pub fn restoring(&self, browser: &Browser) -> Option<VisitId> {
         browser.requested_restore(&self.navigation)
+    }
+
+    pub fn visit(&self) -> Option<VisitId> {
+        if let Some(doc) = self.current() {
+            return Some(doc.visit);
+        }
+        match self.navigation.pending_target()? {
+            PendingTarget::Visit(visit) => Some(visit),
+            PendingTarget::NewTree(_) => None,
+        }
     }
 
     pub fn current(&self) -> Option<&Document> {
@@ -755,7 +812,7 @@ impl Tree {
         };
         self.forget_if(|visit| deleted.holds(visit));
         self.undo.take_if(|closed| match closed {
-            Closed::Tree(tree, _) => deleted.holds(tree.root()),
+            Closed::Tree { tab, .. } => deleted.holds(tab.tree().root()),
             Closed::Branch(batch, page) => {
                 deleted.holds(*page) || batch.heads().iter().any(|&head| deleted.holds(head))
             }
@@ -790,7 +847,17 @@ impl Tree {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn change(&mut self, forest: &ForestProjection, action: Change) -> Result<Landing> {
+        self.change_with_panes(forest, action, &mut Panes::default())
+    }
+
+    pub(super) fn change_with_panes(
+        &mut self,
+        forest: &ForestProjection,
+        action: Change,
+        panes: &mut Panes,
+    ) -> Result<Landing> {
         self.flush_scroll();
         let browser = &mut self.browser;
         let mut landing = Landing::Unchanged;
@@ -810,8 +877,11 @@ impl Tree {
                 landing = browser.place_tree(id, Move::Pin(!pinned))?;
             }
             Change::Close(id) => {
+                let Some((tab, next)) = browser.close_tab(id)? else {
+                    return Ok(landing);
+                };
                 let here = forest.current().filter(|&v| forest.tree_of(v) == Some(id));
-                landing = browser.place_tree(id, Move::History)?;
+                landing = next;
                 if here.is_some() {
                     self.view.navigation.current = None;
                 }
@@ -823,7 +893,11 @@ impl Tree {
                 {
                     self.failed();
                 }
-                self.undo = Some(Closed::Tree(id, here));
+                self.undo = Some(Closed::Tree {
+                    tab,
+                    selected: here,
+                    layout: panes.capture(id),
+                });
             }
             Change::CloseBranch => {
                 let Some(here) = forest.current() else {
@@ -842,25 +916,8 @@ impl Tree {
                 }
             }
             Change::Undo => {
-                match &self.undo {
-                    Some(Closed::Tree(id, here)) => {
-                        browser.place_tree(*id, Move::Open)?;
-                        if let Some(page) = here {
-                            let tree = forest.tree(*id).context("Tree no longer exists")?;
-                            landing = Landing::Restore(if forest.tree_of(*page) == Some(*id) {
-                                *page
-                            } else {
-                                tree.last_visit
-                            });
-                        }
-                    }
-                    Some(Closed::Branch(batch, page)) => {
-                        let restored = browser.undo_put_away(batch)?;
-                        if !restored.is_empty() {
-                            landing = Landing::Restore(*page);
-                        }
-                    }
-                    None => {}
+                if let Some(closed) = &self.undo {
+                    landing = closed.restore(browser, forest, panes)?;
                 }
                 self.undo = None;
             }
@@ -1096,6 +1153,40 @@ mod tests {
                 .1,
             Target::Fragment
         );
+        Ok(())
+    }
+
+    #[test]
+    fn undo_close_returns_the_third_tree_to_its_slot_and_selected_page() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        for _ in 0..20 {
+            load(&mut tree, go(A), A)?;
+        }
+        let before = tree.forest()?;
+        let third = before.tabs()[2].id;
+        load(&mut tree, Act::Select(third.root()), A)?;
+        tree.commit(false, B.parse()?)?;
+        let selected = tree.current().unwrap().visit;
+        for pinned in [false, true] {
+            if pinned {
+                for tab in &before.tabs()[..4] {
+                    tree.browser.place_tree(tab.id, Move::Pin(true))?;
+                }
+            }
+            let Landing::Restore(next) = tree.change(&tree.forest()?, Change::Close(third))? else {
+                panic!("expected another open tree");
+            };
+            load(&mut tree, Act::Select(next), A)?;
+            assert_eq!(
+                tree.change(&tree.forest()?, Change::Undo)?,
+                Landing::Restore(selected)
+            );
+            load(&mut tree, Act::Select(selected), B)?;
+            let after = tree.forest()?;
+            assert_eq!(after.tabs().iter().position(|tab| tab.id == third), Some(2));
+            assert_eq!(after.tabs()[2].place.pinned(), pinned);
+            assert_eq!(after.current(), Some(selected));
+        }
         Ok(())
     }
 

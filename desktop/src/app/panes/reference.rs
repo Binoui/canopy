@@ -11,17 +11,36 @@ impl Position {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Floating => "Floating",
-            Self::Third(_) => "Third",
+            Self::Third(_) => "3",
             Self::Window => "Window",
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Focus {
+    Inactive,
+    Active,
+    Parked,
 }
 
 pub(crate) struct Reference {
     pub(crate) page: Secondary,
     pub(super) position: Position,
     original: Option<(usize, Split)>,
-    focused: bool,
+    focus: Focus,
+}
+
+impl Reference {
+    pub(super) fn docked(&self, tree: TreeId) -> Option<ThirdPane> {
+        if self.position != Position::Third(tree) {
+            return None;
+        }
+        Some(ThirdPane {
+            visit: self.page.view.visit()?,
+            focused: self.focus != Focus::Inactive,
+        })
+    }
 }
 
 impl Shell {
@@ -30,15 +49,14 @@ impl Shell {
     }
 
     pub(crate) fn reference_visit(&self) -> Option<VisitId> {
-        let view = &self.panes.reference.as_ref()?.page.view;
-        view.current()
-            .map(|d| d.visit)
-            .or_else(|| view.restoring(&self.tree.browser))
+        self.panes.reference.as_ref()?.page.view.visit()
     }
 
     pub(crate) fn reference_input(&self) -> Option<u32> {
         let r = self.panes.reference.as_ref()?;
-        r.page.doc.filter(|_| r.focused && self.reference_visible())
+        r.page
+            .doc
+            .filter(|_| r.focus == Focus::Active && self.reference_visible())
     }
 
     fn home(&self) -> Option<&TreeSummary> {
@@ -63,11 +81,11 @@ impl Shell {
             Position::Third(_) => {
                 self.third_visible()
                     && self.pages_visible()
-                    && self.map.is_none()
+                    && !self.map_in(false)
                     && !self.mode.overlay()
             }
             Position::Floating => !self.panes.float_box.collapsed && !self.mode.overlay(),
-            Position::Window => true,
+            Position::Window => !self.map_in(true),
         }
     }
 
@@ -79,10 +97,39 @@ impl Shell {
     }
 
     pub(crate) fn blur_reference(&mut self) {
-        if let Some(r) = &mut self.panes.reference
-            && r.focused
+        self.release_reference(Focus::Inactive);
+    }
+
+    pub(crate) fn leave_reference(&mut self, act: &Act) {
+        let leaves_tree = match act {
+            Act::Select(id) => self.forest.tree_of(*id) != self.active().map(|t| t.id),
+            Act::Go(_, canopy::browser::NavigationTarget::Root) => true,
+            _ => false,
+        };
+        if leaves_tree && self.third_visible() {
+            self.release_reference(Focus::Parked);
+        } else {
+            self.blur_reference();
+        }
+    }
+
+    pub(crate) fn resume_third_focus(&mut self, cx: &mut Context<Self>) {
+        if self
+            .panes
+            .reference
+            .as_ref()
+            .is_some_and(|r| r.focus == Focus::Parked)
+            && self.third_visible()
         {
-            r.focused = false;
+            self.focus_float(cx);
+        }
+    }
+
+    fn release_reference(&mut self, next: Focus) {
+        if let Some(r) = &mut self.panes.reference
+            && r.focus == Focus::Active
+        {
+            r.focus = next;
             self.page.send("refocus 0".into());
             if self.pressed == r.page.doc {
                 self.pressed = None;
@@ -94,9 +141,9 @@ impl Shell {
         if self.reference_visible()
             && let Some(r) = &mut self.panes.reference
             && let Some(doc) = r.page.doc
-            && !r.focused
+            && r.focus != Focus::Active
         {
-            r.focused = true;
+            r.focus = Focus::Active;
             self.mode = Mode::Read;
             self.panes.menu = None;
             self.menu = None;
@@ -118,9 +165,12 @@ impl Shell {
         let Some(mut r) = self.panes.reference.take() else {
             return;
         };
+        if matches!(r.position, Position::Third(_)) {
+            self.restore_panes();
+        }
         self.clear_reference_notice();
         self.panes.float_box.cancel();
-        if r.focused {
+        if r.focus == Focus::Active {
             self.page.send("refocus 0".into());
         }
         if let Some(load) = r.page.loading.take() {
@@ -233,7 +283,9 @@ impl Shell {
         if self.can_add_third()
             && let Some(tree) = self.active()
         {
-            self.open_reference(act, Position::Third(tree.id), cx);
+            let tree = tree.id;
+            self.mode = Mode::Read;
+            self.open_reference(act, Position::Third(tree), cx);
         }
     }
 
@@ -274,6 +326,7 @@ impl Shell {
     }
 
     fn open_reference(&mut self, act: Act, position: Position, cx: &mut Context<Self>) {
+        self.restore_panes();
         self.panes.menu = None;
         self.map = None;
         cx.notify();
@@ -349,10 +402,14 @@ impl Shell {
         };
 
         self.panes.reference = Some(Reference {
+            focus: if page.doc.is_none() && matches!(position, Position::Third(_)) {
+                Focus::Active
+            } else {
+                Focus::Inactive
+            },
             page,
             position,
             original,
-            focused: false,
         });
         self.rebuild();
         self.focus_float(cx);
@@ -380,6 +437,7 @@ impl Shell {
             .get(&tree)
             .is_some_and(|p| p.side(anchor).is_some() && p.slots.iter().all(Option::is_some))
         {
+            self.restore_panes();
             self.panes.reference.as_mut().unwrap().position = Position::Third(tree);
         } else {
             let r = self.panes.reference.as_ref().unwrap();
@@ -523,7 +581,14 @@ impl Shell {
         }
         let (title, _) = self.reference_details()?;
         let dock = self.dock_label();
-        Some(self.floating_view(bounds, r.page.doc, title, dock, r.focused, cx))
+        Some(self.floating_view(
+            bounds,
+            r.page.doc,
+            title,
+            dock,
+            r.focus == Focus::Active,
+            cx,
+        ))
     }
 }
 
@@ -576,7 +641,7 @@ impl Shell {
                 page,
                 position: Position::Window,
                 original: Some((1, pair.split)),
-                focused: false,
+                focus: Focus::Inactive,
             });
         }
         if let Some(r) = &mut self.panes.reference
@@ -657,6 +722,9 @@ impl Shell {
             .items_center()
             .border_b(px(if focused { 2. } else { 1. }))
             .border_color(rgb(if focused { c.green } else { c.border }))
+            .when(!external, |s| {
+                s.child(chrome::pane_number("3", focused, cx))
+            })
             .child(
                 self.pane_identity(visit, doc, cx)
                     .on_click(cx.listener(move |s, _, _, cx| {
@@ -664,6 +732,7 @@ impl Shell {
                         s.search(true, cx);
                     })),
             )
+            .when(!external, |bar| bar.child(self.maximize_button(visit, cx)))
             .child(
                 button("move-reference")
                     .px_2()

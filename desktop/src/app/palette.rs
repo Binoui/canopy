@@ -5,7 +5,7 @@ use crate::app::{
 use anyhow::Result;
 use canopy::{
     address::{SearchEngine, SearchPreset},
-    browser::{Bookmark, Browser, DeleteId, Deleted, Landing, NavigationTarget, TreeId},
+    browser::{Bookmark, Browser, DeleteId, Deleted, Landing, NavigationTarget, TreeId, VisitId},
     days::now_ms,
     forest::ForestProjection,
     palette::{Group, PaletteItem, PaletteScope, results},
@@ -17,8 +17,8 @@ use canopy::{
 pub enum Scope {
     Search(PaletteScope),
     Branch(TreeId),
-    Third(canopy::browser::VisitId),
-    Reference(canopy::browser::VisitId),
+    Third(VisitId),
+    Reference(VisitId),
     History,
     Trees,
 }
@@ -177,6 +177,30 @@ impl Palette {
             .collect();
         }
         Ok(())
+    }
+
+    pub(super) fn restrict_to_free_pages(
+        &mut self,
+        forest: &ForestProjection,
+        parent: VisitId,
+        peer: Option<VisitId>,
+    ) {
+        let tree = forest.tree_of(parent);
+        let selected = self.items.get(self.index).cloned();
+        self.items.retain(|(_, item)| match item {
+            PaletteItem::Page(id) => {
+                *id != parent && Some(*id) != peer && forest.tree_of(*id) == tree
+            }
+            PaletteItem::Saved { .. } | PaletteItem::Tree(_) => false,
+            _ => true,
+        });
+        self.index = self
+            .items
+            .iter()
+            .position(|row| Some(row) == selected.as_ref())
+            .unwrap_or_default();
+        self.suggested
+            .retain(|item| matches!(item, Suggestion::Page { .. }));
     }
 
     fn refresh_directory(&mut self, forest: &ForestProjection) {
@@ -761,6 +785,23 @@ mod tests {
     }
 
     #[test]
+    fn adding_a_third_pane_skips_occupied_pages_and_other_trees() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        let other = root(&mut tree, "https://another.test/")?;
+        let (_, sibling, branch, leaf) = fork(&mut tree)?;
+        let mut p = Palette::new(Scope::Third(leaf), String::new());
+        p.items = [other.root(), leaf, sibling, branch]
+            .into_iter()
+            .map(|id| (Group::Trees, PaletteItem::Page(id)))
+            .collect();
+        p.index = 2;
+        p.restrict_to_free_pages(&tree.forest()?, leaf, Some(branch));
+        assert_eq!(p.index, 0);
+        assert_eq!(p.items, [(Group::Trees, PaletteItem::Page(sibling))]);
+        Ok(())
+    }
+
+    #[test]
     fn compact_column_keeps_pinned_forks_and_whole_tree_is_local() -> Result<()> {
         let mut tree = Tree::open(Path::new(":memory:"))?;
         let root = Url::parse("https://example.test/")?;
@@ -780,12 +821,12 @@ mod tests {
             compact.rows.iter().map(|r| r.id).collect::<Vec<_>>(),
             [id.root(), leaf, forest.current().unwrap()]
         );
-        assert_eq!(compact.rows.last().unwrap().skip, 1);
         let parent = forest
             .visit(forest.current().unwrap())
             .unwrap()
             .parent
             .unwrap();
+        assert_eq!(compact.rows.last().unwrap().skipped, [parent]);
         tree.audible.insert(parent);
         let playing = Column::new(&forest, id, false, &tree.audible);
         assert!(playing.rows.iter().any(|r| r.id == parent));

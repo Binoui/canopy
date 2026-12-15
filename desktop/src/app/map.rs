@@ -1,4 +1,4 @@
-use crate::app::{Act, Shell, chrome, panes::Placement};
+use crate::app::{Shell, chrome, panes::Placement};
 use canopy::{
     browser::VisitId,
     map::{FlowCard, FlowMap, Room, flow},
@@ -18,10 +18,30 @@ const DOWN: f32 = 1.6;
 
 #[derive(Default)]
 pub(super) struct Map {
+    pub(super) detached: bool,
+    pub(super) origin: Option<VisitId>,
     pub(super) adding: bool,
+    previous: Option<VisitId>,
+    hovered: Option<VisitId>,
+    query: super::Address,
     selected: Option<VisitId>,
-    camera: Option<Camera>,
+    framing: Framing,
     pan: Option<Point<Pixels>>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Framing {
+    #[default]
+    Pages,
+    Fit,
+    Manual(Camera),
+}
+
+#[derive(Clone, Copy)]
+struct Viewport {
+    size: Point<f32>,
+    pages: Camera,
+    fit: Camera,
 }
 
 struct Choice {
@@ -31,12 +51,165 @@ struct Choice {
 }
 
 impl Map {
-    fn start_selection(&mut self, choices: &[Choice], pages: Camera, viewport: Point<f32>) {
+    fn heading(&self, title: String, width: f32, count: usize, cx: &mut Context<Shell>) -> Div {
+        let c = chrome::colors(cx);
+        let searching = !self.query.text().is_empty();
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .when(width > 590., |bar| {
+                bar.child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+            })
+            .child(
+                div()
+                    .id("map-find")
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .max_w(px(330.))
+                    .gap_2()
+                    .items_center()
+                    .mr_2()
+                    .px_2()
+                    .h(px(28.))
+                    .bg(rgb(c.bg))
+                    .border_1()
+                    .border_color(rgb(if searching { c.green } else { c.border }))
+                    .rounded_md()
+                    .cursor_text()
+                    .child(chrome::icon("search", 14., c.muted))
+                    .child(chrome::editor(&self.query, "Find a page", cx))
+                    .when(searching, |s| {
+                        s.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(rgb(c.muted))
+                                .child(count.to_string()),
+                        )
+                    })
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.blur_reference();
+                        s.mode = super::Mode::Read;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn details(
+        &self,
+        forest: &super::ForestProjection,
+        width: f32,
+        scale: f32,
+        cx: &gpui::App,
+    ) -> Div {
+        let c = chrome::colors(cx);
+        let searching = !self.query.text().is_empty();
+        let name = |id: VisitId| {
+            forest
+                .visit(id)
+                .map(|v| v.label().to_owned())
+                .unwrap_or_default()
+        };
+        let mut detail = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .w_full()
+            .h(px(26.))
+            .flex_shrink_0()
+            .bg(rgb(c.chrome))
+            .text_color(rgb(c.muted))
+            .text_size(px(12.));
+        if let Some(id) = self.selected {
+            detail = detail.child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_color(rgb(c.ink))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!(
+                        "{}  {}",
+                        if self.adding { "Add" } else { "Enter" },
+                        name(id)
+                    )),
+            );
+        } else {
+            detail = detail.child(div().flex_1().child(if searching {
+                "No matches"
+            } else {
+                "Enter a new address"
+            }));
+        }
+        if let Some(id) = self.origin
+            && (scale < 0.75 || searching)
+        {
+            detail = detail.child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .child(format!("Current  {}", name(id))),
+            );
+            if let Some(prev) = self.previous
+                && width >= 600.
+            {
+                detail = detail.child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .child(format!("Previous  {}", name(prev))),
+                );
+            }
+        } else if width >= 460. {
+            detail = detail.child(if self.adding {
+                "Tab to choose"
+            } else {
+                "Tab to choose · Enter to open"
+            });
+        }
+        detail
+    }
+
+    fn camera(&self, viewport: Viewport) -> Camera {
+        match self.framing {
+            Framing::Pages => viewport.pages,
+            Framing::Fit => viewport.fit,
+            Framing::Manual(camera) => camera,
+        }
+    }
+
+    fn zoom(&mut self, viewport: Viewport, factor: f32, anchor: Point<f32>) {
+        if factor != 1. {
+            self.framing = Framing::Manual(self.camera(viewport).zoom(factor, anchor));
+        }
+    }
+
+    fn reveal(&mut self, choice: &Choice, viewport: Viewport) {
+        if matches!(self.framing, Framing::Fit) {
+            return;
+        }
+        let camera = self.camera(viewport);
+        let revealed = camera.reveal(choice, viewport.size);
+        if revealed.center != camera.center {
+            self.framing = Framing::Manual(revealed);
+        }
+    }
+
+    fn start_selection(&mut self, choices: &[Choice], viewport: Viewport) {
         if choices.iter().any(|c| Some(c.visit) == self.selected) {
             return;
         }
-        let camera = self.camera.unwrap_or(pages);
-        let room = viewport / camera.scale;
+        let camera = self.camera(viewport);
+        let room = viewport.size / camera.scale;
         let visible = |choice: &Choice| {
             let offset = choice.center - camera.center;
             offset.x.abs() * 2. < room.x + choice.size.x
@@ -44,20 +217,18 @@ impl Map {
         };
         let best = choices.iter().min_by_key(|choice| {
             let offset = choice.center - camera.center;
-            let clipped = camera.reveal(choice, viewport).center != camera.center;
+            let clipped = camera.reveal(choice, viewport.size).center != camera.center;
             (clipped, !visible(choice), offset.x.hypot(offset.y) as u32)
         });
         self.selected = best.map(|c| c.visit);
-        if let Some(choice) = best {
-            self.camera = Some(if visible(choice) {
-                camera
-            } else {
-                camera.reveal(choice, viewport)
-            });
+        if let Some(choice) = best
+            && !visible(choice)
+        {
+            self.reveal(choice, viewport);
         }
     }
 
-    fn step(&mut self, choices: &[Choice], reverse: bool, viewport: Point<f32>) {
+    fn step(&mut self, choices: &[Choice], reverse: bool, viewport: Viewport) {
         let Some(index) = choices.iter().position(|c| Some(c.visit) == self.selected) else {
             return;
         };
@@ -68,7 +239,7 @@ impl Map {
         };
         let choice = &choices[next];
         self.selected = Some(choice.visit);
-        self.camera = self.camera.map(|view| view.reveal(choice, viewport));
+        self.reveal(choice, viewport);
     }
 }
 
@@ -138,6 +309,67 @@ fn desktop_size(card: &FlowCard) -> Point<f32> {
     )
 }
 
+const FORK_WIDTH: f32 = 138.;
+
+struct Caption {
+    rect: Bounds<f32>,
+    from: Point<f32>,
+    to: Point<f32>,
+}
+
+// Work in screen coordinates so a title stays legible at any zoom.
+fn place_caption(
+    card: Bounds<f32>,
+    viewport: Point<f32>,
+    occupied: &[Bounds<f32>],
+    fork: bool,
+) -> Option<Caption> {
+    let width = (if fork { FORK_WIDTH } else { 212. }).min(viewport.x - 8.);
+    let height = 28.;
+    if width < 48. || viewport.y < height + 8. {
+        return None;
+    }
+    let center = card.center();
+    let x = (center.x - width / 2.).clamp(4., viewport.x - width - 4.);
+    let y = (center.y - height / 2.).clamp(4., viewport.y - height - 4.);
+    for gap in [22., 58., 94.] {
+        let below = point(x, card.bottom() + gap);
+        let above = point(x, card.top() - gap - height);
+        let [first, second] = if fork { [below, above] } else { [above, below] };
+        for origin in [
+            first,
+            second,
+            point(card.left() - gap - width, y),
+            point(card.right() + gap, y),
+        ] {
+            let rect = Bounds::new(origin, gpui::size(width, height));
+            if rect.left() < 4.
+                || rect.right() > viewport.x - 4.
+                || rect.top() < 4.
+                || rect.bottom() > viewport.y - 4.
+                || occupied
+                    .iter()
+                    .any(|other| other.intersects(&rect.dilate(4.)))
+            {
+                continue;
+            }
+            let to = point(
+                center.x.clamp(rect.left(), rect.right()),
+                center.y.clamp(rect.top(), rect.bottom()),
+            );
+            let from = point(
+                to.x.clamp(card.left(), card.right()),
+                to.y.clamp(card.top(), card.bottom()),
+            );
+            let line = Bounds::from_corners(from.min(&to), from.max(&to));
+            if !fork || !occupied.iter().any(|r| *r != card && r.intersects(&line)) {
+                return Some(Caption { rect, from, to });
+            }
+        }
+    }
+    None
+}
+
 struct DragPage {
     title: String,
     offset: Point<Pixels>,
@@ -163,54 +395,118 @@ impl Render for DragPage {
 }
 
 impl Shell {
+    pub(super) fn map_in(&self, detached: bool) -> bool {
+        self.map
+            .as_ref()
+            .is_some_and(|map| map.detached == detached)
+    }
+
+    pub(super) fn toggle_map(&mut self, detached: bool, cx: &mut Context<Self>) {
+        if self.map_in(detached) {
+            self.close_map(cx);
+            return;
+        }
+        let origin = self.focused_page().map(|page| page.id);
+        let previous = self
+            .tree
+            .browser
+            .recent_pages(&self.forest, 2)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|id| Some(*id) != origin);
+        self.blur_reference();
+        self.panes.menu = None;
+        self.mode = super::Mode::Read;
+        self.map = Some(Map {
+            detached,
+            origin,
+            previous,
+            selected: origin,
+            ..Default::default()
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_map(&mut self, cx: &mut Context<Self>) {
+        if let Some(map) = self.map.take()
+            && map.origin.is_some()
+            && map.origin == self.reference_visit()
+        {
+            self.focus_float(cx);
+        }
+        self.mode = super::Mode::Read;
+        cx.notify();
+    }
+
     pub(super) fn map_view(&mut self, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let c = chrome::colors(cx);
         let root = div().size_full().flex().flex_col().bg(rgb(c.chrome));
-        let Some(tree) = self.active().or_else(|| self.forest.tabs().first()) else {
+        let map = self.map.as_ref().unwrap();
+        let origin = map.origin;
+        let Some(tree) = origin
+            .and_then(|id| self.forest.tree_of(id))
+            .and_then(|id| self.forest.tree(id))
+            .or_else(|| self.active())
+        else {
             return root.items_center().justify_center().child("No open pages");
         };
         let viewport = point(width, (height - HEADER - FOOTER).max(1.));
         let layout = flow(
             &self.forest,
             tree.id,
-            self.forest.current(),
+            origin,
             Room {
                 width: (viewport.y / DOWN) as f64,
                 height: (viewport.x / ACROSS) as f64,
             },
         );
-        let pages = Camera::pages(&layout, viewport);
-        let fit = Camera {
-            center: desktop_extent(&layout) / 2.,
-            scale: (layout.scale as f32).min(1.),
+        let view = Viewport {
+            size: viewport,
+            pages: Camera::pages(&layout, viewport),
+            fit: Camera {
+                center: desktop_extent(&layout) / 2.,
+                scale: (layout.scale as f32).min(1.),
+            },
         };
-        let adding = self.map.as_ref().is_some_and(|m| m.adding);
+        let adding = map.adding;
+        let detached = map.detached;
+        let query = map.query.text().to_lowercase();
         let title = if adding {
-            "Choose a page for the third pane".into()
+            "Choose a page for pane 3".into()
         } else {
             tree.title.clone()
         };
-        let mut choices = Vec::new();
-        if adding && self.can_add_third() {
-            choices.extend(
-                layout
-                    .cards
-                    .iter()
-                    .filter(|card| self.pane_label(card.visit).is_none())
-                    .map(|card| Choice {
-                        visit: card.visit,
-                        center: desktop_center(card),
-                        size: desktop_size(card),
-                    }),
-            );
-        }
+        let choices: Vec<_> = layout
+            .cards
+            .iter()
+            .filter(|card| {
+                !adding || (self.can_add_third() && self.pane_label(card.visit).is_none())
+            })
+            .filter(|card| {
+                query.is_empty()
+                    || card.label.to_lowercase().contains(&query)
+                    || self.forest.visit(card.visit).is_some_and(|v| {
+                        v.url.as_str().to_lowercase().contains(&query)
+                            || v.source
+                                .as_ref()
+                                .is_some_and(|s| s.link_text.to_lowercase().contains(&query))
+                    })
+            })
+            .map(|card| Choice {
+                visit: card.visit,
+                center: desktop_center(card),
+                size: desktop_size(card),
+            })
+            .collect();
         let map = self.map.as_mut().unwrap();
-        if adding {
-            map.start_selection(&choices, pages, viewport);
-        }
-        let camera = map.camera.unwrap_or(pages);
-        let has_selection = map.selected.is_some();
-        let header = map_header(title, layout.cards.len(), width, camera, fit, pages, cx);
+        map.start_selection(&choices, view);
+        let camera = map.camera(view);
+        let selected = map.selected;
+        let hovered = map.hovered;
+        let searching = !query.is_empty();
+        let heading = map.heading(title, width, choices.len(), cx);
+        let header = map_header(heading, detached, camera, cx);
+        let mut detail = map.details(&self.forest, width, camera.scale, cx);
         let zoom_at = move |this: &mut Shell,
                             position: Point<Pixels>,
                             factor: f32,
@@ -220,11 +516,7 @@ impl Shell {
                 let size = window.viewport_size();
                 let middle =
                     point(f32::from(size.width), f32::from(size.height) - FOOTER) - viewport / 2.;
-                map.camera = Some(
-                    map.camera
-                        .unwrap_or(pages)
-                        .zoom(factor, position.map(f32::from) - middle),
-                );
+                map.zoom(view, factor, position.map(f32::from) - middle);
                 cx.notify();
             }
         };
@@ -254,9 +546,10 @@ impl Shell {
                     && let Some(previous) = map.pan
                 {
                     map.pan = event.dragging().then_some(event.position);
-                    if event.dragging() {
-                        let view = map.camera.get_or_insert(pages);
-                        view.center -= (event.position - previous).map(f32::from) / view.scale;
+                    if event.dragging() && event.position != previous {
+                        let mut camera = map.camera(view);
+                        camera.center -= (event.position - previous).map(f32::from) / camera.scale;
+                        map.framing = Framing::Manual(camera);
                         cx.notify();
                     }
                 }
@@ -277,6 +570,15 @@ impl Shell {
         let mut centers = HashMap::new();
         let mut edges = Vec::new();
         let mut cards = Vec::new();
+        let mut children = HashMap::new();
+        if camera.scale < 0.5 {
+            for edge in &layout.edges {
+                *children.entry(edge.from).or_insert(0_usize) += 1;
+            }
+        }
+        let mut occupied = Vec::new();
+        let mut labels = Vec::new();
+        let preview = hovered.or(selected);
         for card in layout.cards {
             let at = viewport / 2. + (desktop_center(&card) - camera.center) * camera.scale;
             let size = desktop_size(&card) * camera.scale;
@@ -296,7 +598,73 @@ impl Shell {
             }
 
             let bounds = Bounds::new(corner, gpui::size(size.x, size.y));
+            if camera.scale < 0.75 {
+                occupied.push(bounds);
+                let degree = children.get(&card.visit).copied().unwrap_or_default();
+                if degree > 1 || Some(card.visit) == preview {
+                    labels.push((degree, card.visit, bounds, card.label.clone()));
+                }
+            }
             cards.push(self.map_card(card, bounds, camera.scale, cx));
+        }
+
+        // Place the main forks first so moving the pointer cannot move their targets.
+        labels.sort_by_key(|(degree, ..)| std::cmp::Reverse(*degree));
+        // Bound collision checks even when thousands of forks fit on screen.
+        let limit = 2 * (viewport.x / FORK_WIDTH).ceil() as usize;
+        let mut captions = Vec::new();
+        for (index, (degree, id, card, title)) in labels.into_iter().enumerate() {
+            let active = Some(id) == preview;
+            if index >= limit && !active {
+                continue;
+            }
+            let fork = degree > 1 && index < limit;
+            let Some(Caption { rect, from, to }) = place_caption(card, viewport, &occupied, fork)
+            else {
+                if active && hovered.is_some() && hovered != selected {
+                    detail = detail.child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .text_color(rgb(c.text))
+                            .child(title),
+                    );
+                }
+                continue;
+            };
+            occupied.push(rect);
+            occupied.push(Bounds::from_corners(from.min(&to), from.max(&to)));
+            let color = if active { c.ink } else { c.text };
+            let selectable = (fork || Some(id) == selected)
+                && (!adding || (self.can_add_third() && self.pane_label(id).is_none()));
+            captions.push(
+                div()
+                    .id(format!("map-caption-{id}"))
+                    .absolute()
+                    .left(px(rect.left()))
+                    .top(px(rect.top()))
+                    .w(px(rect.size.width))
+                    .h(px(rect.size.height))
+                    .bg(rgb(if active { c.active } else { c.tile }))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(if active { c.green } else { c.border }))
+                    .text_color(rgb(color))
+                    .text_center()
+                    .line_height(px(rect.size.height - 2.))
+                    .text_size(px(12.))
+                    .px_1()
+                    .child(div().truncate().child(title))
+                    .when(selectable, |s| {
+                        s.cursor_pointer()
+                            .hover(|s| s.bg(rgb(c.hover)).border_color(rgb(c.muted)))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(
+                                cx.listener(move |s, _, _, cx| s.select_page(id, detached, cx)),
+                            )
+                    }),
+            );
+            edges.push((from, to, false));
         }
 
         let plane = plane
@@ -324,32 +692,50 @@ impl Shell {
                 .absolute()
                 .size_full(),
             )
-            .children(cards);
+            .children(cards)
+            .children(captions);
 
         root.track_focus(&self.focus)
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                if this.panes.menu.is_some() || this.reference_input().is_some() {
+                if this.panes.menu.is_some()
+                    || this.menu.is_some()
+                    || this.reference_input().is_some()
+                    || matches!(this.mode, super::Mode::Row { .. })
+                {
                     return;
                 }
                 let Some(map) = &mut this.map else { return };
                 let key = event.keystroke.key.as_str();
                 let mods = event.keystroke.modifiers;
-                let choosing = map.adding && !mods.control && !mods.platform && !mods.alt;
-                let current = map.camera.unwrap_or(pages);
+                let choosing = !mods.control && !mods.platform && !mods.alt;
                 match key {
                     "left" | "up" | "right" | "down" | "tab" if choosing => {
                         let reverse = matches!(key, "left" | "up") || (key == "tab" && mods.shift);
-                        map.step(&choices, reverse, viewport);
+                        map.hovered = None;
+                        map.step(&choices, reverse, view);
                     }
                     "enter" if choosing => {
                         if let Some(id) = map.selected {
-                            this.activate_map_card(id, cx);
+                            this.select_page(id, detached, cx);
                         }
                     }
-                    "+" | "=" => map.camera = Some(current.zoom(1.25, Point::default())),
-                    "-" => map.camera = Some(current.zoom(0.8, Point::default())),
-                    "0" => map.camera = Some(fit),
+                    "+" | "=" if !searching => map.zoom(view, 1.25, Point::default()),
+                    "-" if !searching => map.zoom(view, 0.8, Point::default()),
+                    "0" if !searching => map.framing = Framing::Fit,
                     "escape" if cx.stop_active_drag(window) => {}
+                    "escape" if searching => {
+                        map.query = Default::default();
+                        map.selected = map.origin;
+                        map.hovered = None;
+                    }
+                    "escape" => this.close_map(cx),
+                    "f" if mods.control => {
+                        map.query.key("select-all", false);
+                    }
+                    _ if choosing || (mods.control && matches!(key, "a" | "x" | "v" | "c")) => {
+                        chrome::edit(&mut map.query, None, event, cx);
+                        map.hovered = None;
+                    }
                     _ => return,
                 }
                 cx.stop_propagation();
@@ -357,61 +743,22 @@ impl Shell {
             }))
             .child(header)
             .child(plane)
+            .child(detail)
             .child(if adding {
                 div()
                     .flex()
                     .flex_shrink_0()
-                    .h(px(FOOTER))
-                    .border_t_1()
-                    .border_color(rgb(c.border))
+                    .h(px(FOOTER - 26.))
                     .items_center()
                     .justify_center()
-                    .gap_3()
-                    .when(width > 600. && has_selection, |bar| {
-                        bar.child(
-                            div()
-                                .text_color(rgb(c.muted))
-                                .child("Arrows or Tab to choose, Enter to add"),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("new-third")
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .bg(rgb(c.active))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(c.hover)))
-                            .child("Enter address    Ctrl + L")
-                            .on_click(cx.listener(|s, _, _, cx| s.search(false, cx))),
-                    )
-                    .child(
-                        div()
-                            .id("cancel-third")
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(c.hover)))
-                            .child("Cancel")
-                            .on_click(cx.listener(|s, _, _, cx| s.toggle_map(cx))),
-                    )
+                    .child(div().text_color(rgb(c.muted)).child(if selected.is_some() {
+                        "Click a page or press Enter to add it"
+                    } else {
+                        "Try another search or enter an address"
+                    }))
             } else {
-                map_targets(width, cx)
+                map_targets(width, selected, cx)
             })
-    }
-
-    fn activate_map_card(&mut self, id: VisitId, cx: &mut Context<Self>) {
-        let Some(map) = &self.map else { return };
-        if map.adding {
-            if self.can_add_third() && self.pane_label(id).is_none() {
-                self.add_pane(Act::Select(id), cx);
-            }
-        } else {
-            self.map = None;
-            self.navigate(Act::Select(id), cx);
-        }
     }
 
     fn map_card(
@@ -432,6 +779,7 @@ impl Shell {
             .map_or(card.label, |s| s.link_text.clone());
         let pane = self.pane_label(id);
         let map = self.map.as_ref().unwrap();
+        let detached = map.detached;
         let occupied = map.adding && pane.is_some();
         let selectable = !map.adding || (pane.is_none() && self.can_add_third());
         let selected = map.selected == Some(id);
@@ -463,20 +811,30 @@ impl Shell {
             .overflow_hidden()
             .rounded(px(9. * scale))
             .bg(rgb(if selected { c.active } else { c.tile }))
-            .border_color(rgb(if selected || (card.here && !map.adding) {
+            .border_color(rgb(if selected {
                 c.green
-            } else if pane.is_some() {
-                c.ink
+            } else if pane.is_some() || card.here {
+                c.muted
             } else {
                 c.border
             }))
-            .border(px(if selected || card.here { 2. } else { 1. }))
+            .border(px(if selected { 2. } else { 1. }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .cursor_default()
+            .on_hover(cx.listener(move |s, over: &bool, _, cx| {
+                if let Some(m) = &mut s.map {
+                    if *over {
+                        m.hovered = Some(id);
+                    } else if m.hovered == Some(id) {
+                        m.hovered = None;
+                    }
+                    cx.notify();
+                }
+            }))
             .when(selectable, |tile| {
                 tile.cursor_pointer()
-                    .hover(|s| s.border_color(rgb(c.green)).bg(rgb(c.hover)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.activate_map_card(id, cx)))
+                    .hover(|s| s.bg(rgb(c.hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_page(id, detached, cx)))
             })
             .when(!map.adding, |tile| {
                 tile.on_drag(id, {
@@ -490,7 +848,10 @@ impl Shell {
                 })
             });
         if scale < 0.2 {
-            return tile.when(waiting, |s| s.bg(rgb(c.active)));
+            return tile
+                .bg(rgb(c.faint))
+                .when(selected, |s| s.bg(rgb(c.green)))
+                .when(!selected && card.here, |s| s.bg(rgb(c.ink)));
         }
         if scale < 0.75 {
             let label = match pane {
@@ -577,7 +938,7 @@ impl Shell {
     }
 }
 
-fn map_targets(width: f32, cx: &mut Context<Shell>) -> Div {
+fn map_targets(width: f32, selected: Option<VisitId>, cx: &mut Context<Shell>) -> Div {
     let c = chrome::colors(cx);
     let mut footer = div()
         .flex()
@@ -585,16 +946,16 @@ fn map_targets(width: f32, cx: &mut Context<Shell>) -> Div {
         .justify_center()
         .gap_2()
         .px_3()
-        .h(px(FOOTER))
+        .h(px(FOOTER - 26.))
         .flex_shrink_0()
         .border_t_1()
         .border_color(rgb(c.border))
-        .when(width > 600., |s| {
+        .when(width > 335., |s| {
             s.child(
                 div()
                     .text_color(rgb(c.muted))
                     .mr_2()
-                    .child("Drag a page to"),
+                    .child(if width > 600. { "Place page" } else { "Place" }),
             )
         });
     for (label, target) in [
@@ -607,7 +968,7 @@ fn map_targets(width: f32, cx: &mut Context<Shell>) -> Div {
                 .id(format!("map-drop-{label}"))
                 .flex_1()
                 .max_w(px(160.))
-                .py_2()
+                .py_1()
                 .text_center()
                 .rounded_md()
                 .border_1()
@@ -620,6 +981,11 @@ fn map_targets(width: f32, cx: &mut Context<Shell>) -> Div {
                         .text_color(rgb(c.ink))
                 })
                 .child(label)
+                .when_some(selected, |s, id| {
+                    s.cursor_pointer()
+                        .hover(|s| s.bg(rgb(c.hover)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.place(id, target, cx)))
+                })
                 .on_drop(cx.listener(move |this, id: &VisitId, _, cx| {
                     this.map = None;
                     this.place(*id, target, cx);
@@ -631,15 +997,7 @@ fn map_targets(width: f32, cx: &mut Context<Shell>) -> Div {
     footer
 }
 
-fn map_header(
-    title: String,
-    count: usize,
-    width: f32,
-    camera: Camera,
-    fit: Camera,
-    pages: Camera,
-    cx: &mut Context<Shell>,
-) -> Div {
+fn map_header(heading: Div, detached: bool, camera: Camera, cx: &mut Context<Shell>) -> Div {
     let c = chrome::colors(cx);
     let mut header = div()
         .flex()
@@ -650,25 +1008,25 @@ fn map_header(
         .flex_shrink_0()
         .border_b_1()
         .border_color(rgb(c.border))
-        .child(
-            div()
-                .truncate()
-                .flex_1()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title),
-        )
-        .when(width > 440., |s| {
-            s.child(div().mr_3().text_color(rgb(c.muted)).child(format!(
-                "{} page{}",
-                count,
-                if count == 1 { "" } else { "s" }
-            )))
+        .child(heading)
+        .when(detached, |s| {
+            s.child(
+                div()
+                    .id("close-map")
+                    .cursor_pointer()
+                    .rounded_md()
+                    .px_2()
+                    .py_1()
+                    .hover(|s| s.bg(rgb(c.hover)))
+                    .child("Back")
+                    .on_click(cx.listener(|s, _, _, cx| s.close_map(cx))),
+            )
         });
-    for (label, view) in [
-        ("−", camera.zoom(0.8, Point::default())),
-        ("+", camera.zoom(1.25, Point::default())),
-        ("Fit", fit),
-        ("Pages", pages),
+    for (label, framing) in [
+        ("−", Framing::Manual(camera.zoom(0.8, Point::default()))),
+        ("+", Framing::Manual(camera.zoom(1.25, Point::default()))),
+        ("Fit", Framing::Fit),
+        ("Pages", Framing::Pages),
     ] {
         header = header.child(
             div()
@@ -681,7 +1039,7 @@ fn map_header(
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(map) = &mut this.map {
-                        map.camera = Some(view);
+                        map.framing = framing;
                         cx.notify();
                     }
                 })),
@@ -704,67 +1062,146 @@ mod tests {
     }
 
     #[test]
+    fn fork_titles_fit_around_the_trail_without_hiding_pages_or_one_another() {
+        for width in [476., 1016.] {
+            let viewport = point(width, 330.);
+            let step = width / 34.;
+            let mut occupied: Vec<_> = (0..34)
+                .map(|i| Bounds::new(point(i as f32 * step, 156.), gpui::size(step * 0.65, 12.)))
+                .collect();
+            for index in (4..30).step_by(5) {
+                let card = occupied[index];
+                let label = place_caption(card, viewport, &occupied, true).unwrap();
+                assert!(label.rect.left() >= 0. && label.rect.right() <= width);
+                assert!(label.rect.top() >= 0. && label.rect.bottom() <= viewport.y);
+                assert!(occupied.iter().all(|other| !other.intersects(&label.rect)));
+                occupied.push(label.rect);
+                occupied.push(Bounds::from_corners(
+                    label.from.min(&label.to),
+                    label.from.max(&label.to),
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn crowded_forks_use_side_space_or_skip_a_title_instead_of_covering_a_page() {
+        let card = Bounds::new(point(190., 46.), gpui::size(20., 12.));
+        let viewport = point(400., 100.);
+        let label = place_caption(card, viewport, &[card], true).unwrap();
+        assert!(label.rect.right() < card.left());
+        let covered = Bounds::new(point(0., 0.), gpui::size(viewport.x, viewport.y));
+        assert!(place_caption(card, viewport, &[covered], true).is_none());
+    }
+
+    fn viewport(width: f32, height: f32) -> Viewport {
+        Viewport {
+            size: point(width, height),
+            pages: Camera {
+                center: point(600., 300.),
+                scale: 1.,
+            },
+            fit: Camera {
+                center: point(1200., 600.),
+                scale: (width / 2400.).min(height / 1200.),
+            },
+        }
+    }
+
+    #[test]
+    fn fit_keeps_all_pages_visible_through_find_stepping_and_resize_until_manual_zoom() {
+        let mut map = Map {
+            framing: Framing::Fit,
+            ..Default::default()
+        };
+        let choices = [choice(1, 120., 74.), choice(2, 2280., 1126.)];
+        let wide = viewport(1200., 800.);
+        let narrow = viewport(476., 200.);
+        map.start_selection(&choices[..1], wide);
+        map.step(&choices, false, wide);
+        assert!(map.camera(narrow).scale < map.camera(wide).scale);
+
+        for viewport in [wide, narrow] {
+            map.start_selection(&choices, viewport);
+            let camera = map.camera(viewport);
+            for choice in &choices {
+                let offset = (choice.center - camera.center) * camera.scale;
+                let half = choice.size * (camera.scale / 2.);
+                assert!(offset.x.abs() + half.x <= viewport.size.x / 2. + 0.01);
+                assert!(offset.y.abs() + half.y <= viewport.size.y / 2. + 0.01);
+            }
+            assert_eq!(map.selected, Some(choices[1].visit));
+        }
+
+        let before = map.camera(narrow);
+        map.zoom(narrow, 1.25, point(50., 20.));
+        let zoomed = map.camera(narrow);
+        assert_eq!(zoomed.scale, before.scale * 1.25);
+        assert_ne!(zoomed.center, before.center);
+        map.start_selection(&choices, wide);
+        assert_eq!(map.camera(wide).center, zoomed.center);
+        assert_eq!(map.camera(wide).scale, zoomed.scale);
+    }
+
+    #[test]
     fn adding_starts_on_a_visible_page_and_preserves_a_manual_pan() {
         let mut map = Map {
             adding: true,
             ..Default::default()
         };
-        let viewport = point(800., 500.);
-        let pages = Camera {
-            center: point(600., 300.),
-            scale: 1.,
-        };
+        let viewport = viewport(800., 500.);
+        let pages = viewport.pages;
         let choices = [choice(1, 120., 300.), choice(2, 840., 300.)];
-        map.start_selection(&choices, pages, viewport);
+        map.start_selection(&choices, viewport);
         assert_eq!(map.selected, Some(choices[1].visit));
-        assert_eq!(map.camera.unwrap().center, pages.center);
+        assert_eq!(map.camera(viewport).center, pages.center);
 
         let panned = Camera {
             center: point(120., 300.),
             ..pages
         };
-        map.camera = Some(panned);
-        map.start_selection(&choices, pages, viewport);
+        map.framing = Framing::Manual(panned);
+        map.start_selection(&choices, viewport);
         assert_eq!(map.selected, Some(choices[1].visit));
-        assert_eq!(map.camera.unwrap().center, panned.center);
+        assert_eq!(map.camera(viewport).center, panned.center);
 
-        map.start_selection(&choices[..1], pages, viewport);
+        map.start_selection(&choices[..1], viewport);
         assert_eq!(map.selected, Some(choices[0].visit));
-        map.start_selection(&[], pages, viewport);
+        map.start_selection(&[], viewport);
         assert_eq!(map.selected, None);
 
-        map.camera = None;
-        map.start_selection(&choices[..1], pages, viewport);
-        assert_eq!(map.camera.unwrap().center, pages.center);
+        map.framing = Framing::Pages;
+        map.start_selection(&choices[..1], viewport);
+        assert_eq!(map.camera(viewport).center, pages.center);
         map.step(&choices[..1], false, viewport);
-        assert_eq!(map.camera.unwrap().center, point(400., 300.));
+        assert_eq!(map.camera(viewport).center, point(400., 300.));
     }
 
     #[test]
     fn stepping_wraps_in_both_directions_and_reveals_the_whole_page_at_zoom() {
         let mut map = Map {
             adding: true,
+            framing: Framing::Manual(Camera {
+                center: point(0., 0.),
+                scale: 2.,
+            }),
             ..Default::default()
         };
-        let viewport = point(800., 500.);
-        let pages = Camera {
-            center: point(0., 0.),
-            scale: 2.,
-        };
+        let viewport = viewport(800., 500.);
         let choices = [
             choice(1, 500., 300.),
             choice(2, 1000., 300.),
             choice(3, 500., 900.),
         ];
-        map.start_selection(&choices, pages, viewport);
+        map.start_selection(&choices, viewport);
         for (reverse, index) in [(true, 2), (false, 0), (false, 1), (true, 0)] {
             map.step(&choices, reverse, viewport);
             assert_eq!(map.selected, Some(choices[index].visit));
-            let view = map.camera.unwrap();
+            let view = map.camera(viewport);
             assert_eq!(view.scale, 2.);
             let offset = (choices[index].center - view.center) * view.scale;
-            assert!(offset.x.abs() + 240. <= viewport.x / 2.);
-            assert!(offset.y.abs() + 148. <= viewport.y / 2.);
+            assert!(offset.x.abs() + 240. <= viewport.size.x / 2.);
+            assert!(offset.y.abs() + 148. <= viewport.size.y / 2.);
         }
     }
 

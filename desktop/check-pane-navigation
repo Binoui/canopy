@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/check-profile.sh"
 export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
-echo on > "$profile/experimental-page-windows"
 site="http://fixture.localhost:$PORT/p"
 key() { "$V" key "$1"; }
 address() {
@@ -11,7 +10,7 @@ address() {
 }
 open_window "$site/Atlas"
 expect Atlas
-key ctrl+alt+s
+"$V" click 1044 20
 address "$site/Beta"
 expect Beta
 "$V" click 793 59
@@ -31,7 +30,7 @@ fi
 echo 'PASS placement menu kept keys out of the page'
 key ctrl+alt+Left
 expect Atlas
-"$V" click 939 20
+"$V" click 1022 20
 "$V" type "$site/Delta"
 key Return
 expect Atlas
@@ -42,7 +41,7 @@ key ctrl+alt+Right
 expect Beta
 echo 'PASS a drop over the lower page kept the upper page'
 "$V" resize 1280 800
-"$V" click 970 20
+"$V" click 1056 20
 key ctrl+l
 "$V" shot third-address window
 key Escape
@@ -50,6 +49,8 @@ expect Beta
 key ctrl+alt+Left
 expect Atlas
 "$V" click 1090 180
+key ctrl+e
+key Escape
 address "$site/Echo"
 expect Atlas
 [[ $(sql "select count(*) from visits as a join visits as b on a.id=b.parent_id where a.title='Delta' and b.title='Echo'") == 1 ]]
@@ -67,25 +68,25 @@ expect Atlas
 "$V" click 320 20
 expect Atlas
 "$V" shot forward window
-key ctrl+alt+s
+key ctrl+alt+shift+s
 expect Echo
-echo 'PASS toolbar history and Single followed the focused page'
+echo 'PASS toolbar history and End split followed the focused page'
 key ctrl+alt+s
 address "$site/Foxtrot"
 expect Foxtrot
-"$V" click 939 20
+"$V" click 1022 20
 address "$url/slow"
 [[ -f $RUN/port.loading ]]
 "$V" shot pending window
-key ctrl+alt+s
+key ctrl+alt+shift+s
 sleep 4
 [[ $(sql "select count(*) from visits where url='$url/slow'") == 0 ]]
-echo 'PASS Single cancelled the pending third pane'
+echo 'PASS End split cancelled the pending third pane'
 key ctrl+alt+s
 address "$site/Golf"
 expect Golf
 key ctrl+alt+Left
-"$V" click 939 20
+"$V" click 1022 20
 "$V" shot picker window
 key Right
 key Left
@@ -95,7 +96,7 @@ load "$site/Other" Other
 key ctrl+alt+s
 address "$site/Side"
 expect Side
-"$V" click 936 20
+"$V" click 1022 20
 "$V" shot reference-notice window
 "$V" click 952 756
 expect Foxtrot

@@ -10,7 +10,7 @@ Install the [Linux prerequisites](../README.md#quick-start) and run this from th
 cargo run --locked
 ```
 
-Type an address and press Enter. Follow a link, press **Alt+Left**, then follow another link. Choose **Show whole tree** in the sidebar to see both branches. Click either page to reopen it. Start a second tree and the open trees appear above the current tree. Each tab returns to the page you left. Close the window and run the command again to resume.
+Type an address and press Enter. Follow a link, press **Alt+Left**, then follow another link. Choose **All pages** beside the tree title to see both branches. The button includes the number of pages. Choose **Compact** to fold the list again, or click **+N** to reveal just the skipped pages on one path. Click either page to reopen it. Start a second tree and the open trees appear above the current tree. Each tab returns to the page you left. Close the window and run the command again to resume.
 
 Launching again brings the existing window forward. Each supplied URL opens in a new tree. Canopy shows the last one unless Sync, Settings or the password manager is open. The `session` CLI still requires GTK.
 
@@ -41,13 +41,19 @@ Type a known site name such as `reddit` and press **Enter** to open its home pag
 
 In **History**, search by page title or URL, or click the arrow beside a closed tree to see its pages. **Delete page** removes just that visit. **Delete branch** also removes every page opened from it. **Delete tree** removes the entire tree. **Undo** restores the last deletion until you leave History or delete something else. Bookmarks and downloaded files stay in place.
 
-The start page has Continue cards, tree notes, bookmarks and suggestions. Search can open existing saved text offline. **Open source** returns to the original visit. **Esc** dismisses the active screen or stops a pending load. While reading, **Esc** goes to the website.
+The start page has Continue cards, tree notes, bookmarks and suggestions. Search can open existing saved text offline. **Open source** returns to the original visit. **Esc** dismisses the active screen, stops a pending load or restores maximized panes. Otherwise, while reading, **Esc** goes to the website.
 
 **Sync** uses the same encrypted account as Android. On a new profile, enter your server URL, email and password. On a copied profile, check the account shown and enter its password. The choice applies to every open tree, including any you opened in GPUI before signing in. Choose to move them here or leave them on the previous device. The original browser stays signed in. It shows transferred trees under Elsewhere after sync. Canopy skips trees that another device has closed or moved. Use **Continue here** on a remote tree to move it individually.
 
 ### Arrange pages
 
-Turn on **Page windows** in **Settings**. This experimental setting starts off and stays on this device.
+**Page windows** is on by default. Choose **Add pane** beside the address to read another page alongside this one. The arrow next to **Add pane** lets you move the current page. Canopy respects an earlier choice to turn Page windows off in **Settings**.
+
+**Find a page on the map**
+
+Choose **Map** beside the tree title or press **Ctrl+E** in either window. Type part of a title or address. **Tab** and the arrow keys move between matches. **Enter** opens the selected page. **Esc** clears a search, then returns to the pane you were reading. The other window stays usable.
+
+Choose **Fit** or press **0** to see how the branches connect. The map stays fitted as you resize the window until you pan, zoom or choose **Pages**. On dense maps, Canopy labels major forks where there’s room. Click a label to open that page, or hover over a small card to read its title. **Pages** returns to the original zoom. Drag the background to pan or use the wheel to zoom.
 
 **Drag a link**
 
@@ -55,8 +61,8 @@ Drop a web link inside the reading area to choose **Left**, **Right**, **Float**
 
 **Keep a reference in view**
 
-- Click the six dots beside the address and choose **Float**. In a split, click the overlapping rectangles above either page. You can also right-click a link or another page in the sidebar and choose **Float in Canopy**.
-- In the six-dot menu, use the arrow keys or **Tab** to choose a destination. Press **Enter** to move the page or **Esc** to cancel.
+- Click the arrow beside **Add pane** and choose **Float**. In a split, click the overlapping rectangles above either page. You can also right-click a link or another page in the sidebar and choose **Float in Canopy**.
+- In the placement menu, use the arrow keys or **Tab** to choose a destination. Press **Enter** to move the page or **Esc** to cancel.
 - Drag the title to move the page. Drag any edge or corner to resize it. Press **Esc** during a drag to undo it. Moving to an edge leaves the page floating.
 - Click the chevron to collapse the page to its title. Click the four corners to restore it. **Ctrl+Alt+M** toggles collapse.
 - Switch trees or press **Ctrl+E** to open the map. You can still scroll and type in the floating page. Its tree stays where you left it.
@@ -66,17 +72,20 @@ Drop a web link inside the reading area to choose **Left**, **Right**, **Float**
 **Work side by side**
 
 - Drag a page from the sidebar to the left or right side of the reading area. The green outline shows where it will open. Drop on **Float** to keep it above the other pages. Press **Esc** or release over the sidebar to cancel.
-- Choose **Split** or press **Ctrl+Alt+S**. Select a second page in the same tree or enter its address with **Ctrl+L**. You can also right-click a link and choose **Open beside**.
-- With two pages open, choose **Add pane** and select another page on the map. Use the arrow keys or **Tab** to skip pages marked **Already open**, then press **Enter**. To open a new address, choose **Enter address**. If the tree has only two pages, the address field opens directly. On a narrow window, the second and third pages share the right column. Choose **Float** on the third pane to move it above the other two.
-- Drag the divider to adjust the split. Double-click it to give both sides the same width. Choose **Single** to clear the split.
-- Click a page to focus it. The green line marks the page that receives **Back**, **Forward**, **Reload** and **Ctrl+L**. Use **Ctrl+Alt+Left** and **Ctrl+Alt+Right** to switch sides, or click the pane switch beside the address to cycle through all three pages. Scrolling leaves keyboard focus where it was.
-- Press **Ctrl+E** to open the map. Drag the background to pan, use the wheel to zoom, or choose **Fit**. Drag a card to **Left**, **Right**, or **Float**. Drop a visible page on the opposite side to swap the two pages.
+- Choose **Add pane** or press **Ctrl+Alt+S**. Select a second page in the same tree or enter its address with **Ctrl+L**. You can also right-click a link and choose **Open beside**.
+- With two pages open, choose **Add pane** or press **Ctrl+Alt+S** again. Select a third page in the sidebar or on the map. Use the arrow keys or **Tab** to skip pages marked **Already open**, then press **Enter**. To open a new address, choose **Enter address**. If the tree has only two pages, the address field opens directly. On a narrow window, the second and third pages share the right column. Choose **Float** on the third pane to move it above the other two.
+- Drag the divider to adjust the split. Double-click it to give both sides the same width.
+- Click the four corners in a pane header or press **Ctrl+Alt+Enter** to fill the reading area. The other pages stay open. Choose **Restore panes** or press **Esc** to return to the same split. Choose **End split** or press **Ctrl+Alt+Shift+S** to keep only the focused page in view. The other pages stay in the tree.
+- Click a page to focus it. Pane numbers stay the same when the layout changes. The green line marks the page that receives **Back**, **Forward**, **Reload** and **Ctrl+L**. Use **Ctrl+Alt+Left** and **Ctrl+Alt+Right** to switch sides, or click the numbered arrows beside the address to cycle through the panes, even while maximized. Scrolling leaves keyboard focus where it was.
+- Choose another page in the same tree from the sidebar, map or search. It opens in the focused pane. If the page is already visible, Canopy focuses its pane.
+- On the map, drag a card to **Left**, **Right**, or **Float**, or choose a destination for the selected page. Drop a visible page on the opposite side to swap the two pages.
+- After closing a tree, press **Ctrl+Shift+T** to restore its position, pin and available panes. Opening the tree from **History** starts a fresh layout.
 
 **Use another screen**
 
-Click the six dots and choose **Window**, or press **Ctrl+Alt+P**. You can keep the separate window open while you switch trees. Choose **Dock** to return to its tree. While that tree is open, you can also drag the six dots back to **Dock left** or **Dock right** in the main window.
+Click the arrow beside **Add pane** or the six dots in a pane header and choose **Window**, or press **Ctrl+Alt+P**. You can keep the separate window open while you switch trees. Choose **Dock** or press **Ctrl+Alt+P** again to return the page to its tree. While that tree is open, you can also drag the six dots back to **Dock left** or **Dock right** in the main window. To add a third pane, dock the separate window first.
 
-Canopy keeps one reference at a time. If another tree has a third pane, choose **Show reference** to return to it or **Dismiss reference** to free the pane. The page stays in its tree. The floating position and third pane last for this session. Canopy saves each tree’s two-pane split and divider position on this device. Separate windows reopen as part of the split. Turn off **Page windows** to clear all splits.
+Canopy keeps one reference at a time. If another tree has a third pane, choose **Show reference** to return to it or **Dismiss reference** to free the pane. The page stays in its tree. Canopy saves each tree’s split and divider position on this device. A docked third page reopens with its tree. Canopy remembers which pane had focus. Floating references last for the session. Separate windows reopen as part of the split. Turn off **Page windows** to clear all splits.
 
 ### Everyday browsing
 
@@ -174,7 +183,9 @@ Run `desktop/check-page-drag` for sidebar drops, cancellation, and the grip menu
 
 Run `desktop/check-link-placement` to try all four link drop choices, cancel a drop and check the link menu, clipboard, bookmarks and email draft. Install `zbarimg` to also decode the QR code from the screenshot.
 
-Run `desktop/check-pane-restore` to restart Canopy with two different splits and verify the page order, focus, widths and request count for each tree.
+Run `desktop/check-workspace` for the default toolbar, third pane, map, keyboard focus and Undo. Run `desktop/check-window-map` for input in the uncovered window.
+
+Run `desktop/check-pane-restore` to verify page order, focus, widths and request counts across restarts. It also checks that quitting while a third page is still reopening preserves that pane and its focus.
 
 Run `desktop/check-pane-navigation` to check menu and picker keys, stacked drops, toolbar navigation, pending loads and branch closure. Run `desktop/check-add-pane` to open a third page from the map or a new address. Run `desktop/check-floating-page` to check a live draft above the map and across tree switches, resizing, collapse, docking, and a third pane. Run `desktop/check-reference-window` to type into a separate window while another tree is selected.
 

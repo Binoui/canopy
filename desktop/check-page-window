@@ -15,11 +15,25 @@ expect 'right 679 0 0'
 "$V" shot controls window
 "$V" click 516 60
 expect 'left 1016 0 0'
+"$V" shot maximized window
+"$V" key ctrl+alt+Right
+expect 'right 1016 0 0'
+"$V" key Escape
+expect 'right 679 0 0'
+"$V" key ctrl+alt+Left
+expect 'left 335 0 0'
+"$V" key ctrl+alt+Return
+expect 'left 1016 0 0'
+"$V" click 1140 60
+expect 'left 335 0 0'
+echo 'PASS maximize follows focus and restores the original divider by Escape and by click'
+"$V" key ctrl+alt+shift+s
+expect 'left 1016 0 0'
 "$V" drag 110 165 1030 320
 expect 'right 507 0 0'
 "$V" click 750 60
 expect 'right 1016 0 0'
-echo 'PASS expand chooses that page and close keeps its neighbor'
+echo 'PASS End split keeps the focused page and close keeps its neighbor'
 
 "$V" drag 110 131 440 450
 expect 'left 507 0 0'

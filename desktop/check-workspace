@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+V="$PWD/.agents/skills/verify-canopy/scripts/canopy-verify"
+CANOPY_RUN=$("$V" launch --private --size 1360x860)
+export CANOPY_RUN
+trap '"$V" cleanup' EXIT
+"$V" doctor
+source "$CANOPY_RUN/run.env"
+export DISPLAY="$DISPLAY_NUM"
+xdotool search --onlyvisible --name Canopy windowmove --sync 0 0
+"$V" resize 1280 800
+sql() { sqlite3 -readonly -cmd '.timeout 1500' "$RUN/data/forest.sqlite3" "$1"; }
+cursor() { sql 'select title from session join visits on current_id=id'; }
+slot() {
+    sql "with tabs as (select *,row_number() over(order by pinned desc,position) as slot from tree_state where place='tab')
+         select slot from tabs where last_visit_id=(select current_id from session)"
+}
+check_focus() {
+    local before query
+    query="select count(*) from bookmarks where title='Tokio tutorial · ${1:-Channels}'"
+    before=$(sql "$query")
+    "$V" key ctrl+d
+    if [[ $(sql "$query") == "$before" ]]; then
+        echo "FAIL expected keyboard focus on ${1:-Channels}, got $(sql 'select title from bookmarks order by rowid desc limit 1')" >&2
+        exit 1
+    fi
+    "$V" key ctrl+d
+}
+"$V" shot first-page window
+"$V" click 235 527
+"$V" shot one-path window
+"$V" click 87 424
+"$V" key ctrl+4
+"$V" key ctrl+3
+"$V" click 1047 22
+"$V" click 147 559
+[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+"$V" key ctrl+alt+s
+"$V" click 146 559
+"$V" shot occupied window
+"$V" click 144 595
+sleep .5
+"$V" shot from-sidebar window
+if [[ $(cursor) != 'Tokio tutorial · Shared state' ]]; then
+    echo "FAIL Add pane replaced Shared state with $(cursor)" >&2
+    exit 1
+fi
+check_focus
+echo 'PASS sidebar adds a third page, skips occupied rows and preserves the second page'
+"$V" key ctrl+alt+s
+check_focus
+[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+echo 'PASS Add pane leaves a full comparison intact'
+"$V" click 129 661
+check_focus Framing
+[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+"$V" shot sidebar-third window
+"$V" key ctrl+e
+"$V" click 144 595
+check_focus
+[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+echo 'PASS the same sidebar navigates pane 3 with the map open or closed'
+"$V" key ctrl+shift+e
+"$V" key Down Down Return
+check_focus Framing
+[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+"$V" key ctrl+shift+e
+"$V" key Up Up Escape
+check_focus Framing
+"$V" key ctrl+w
+"$V" key ctrl+shift+e
+"$V" key Down
+"$V" key shift+F10
+"$V" key Down Down Down Return
+sleep .5
+check_focus
+[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+echo 'PASS keyboard sidebar navigation, Escape and Add third pane keep focus on pane 3'
+"$V" key ctrl+4
+"$V" key ctrl+3
+check_focus
+echo 'PASS returning to the tree restores third-pane focus'
+"$V" key ctrl+e
+"$V" key Escape
+check_focus
+echo 'PASS leaving the map restores keyboard focus to pane 3'
+"$V" resize 740 480
+"$V" click 637 279
+"$V" shot maximized-third window
+"$V" click 625 20
+[[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
+"$V" click 625 20
+[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+"$V" click 625 20
+check_focus
+"$V" click 590 59
+"$V" hover 450 140 .2
+"$V" shot restored-stack window
+check_focus
+"$V" resize 1280 800
+echo 'PASS the cycle button moves through all three maximized pages and Restore panes keeps focus'
+[[ $(slot) == 3 ]]
+"$V" key ctrl+shift+w
+[[ $(cursor) != 'Tokio tutorial · Shared state' ]]
+"$V" key ctrl+shift+t
+sleep .8
+"$V" shot restored window
+[[ $(slot) == 3 && $(cursor) == 'Tokio tutorial · Shared state' ]]
+check_focus
+"$V" key ctrl+alt+Left
+[[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
+"$V" key ctrl+alt+Right
+[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+echo 'PASS Undo restores tree position, both original pages and third-pane focus'
+"$V" click 1100 185
+check_focus
+"$V" quit
+"$V" start
+"$V" doctor
+xdotool search --onlyvisible --name Canopy windowmove --sync 0 0
+"$V" resize 1280 800
+"$V" shot restarted window
+check_focus
+"$V" key ctrl+alt+Left
+[[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
+"$V" key ctrl+alt+Right
+[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+echo 'PASS restart restores both neighbors and focuses the docked third page'
+"$V" key ctrl+5
+"$V" key ctrl+e
+"$V" key 0
+"$V" shot fit window
+"$V" hover 430 415 .4
+"$V" shot preview window
+"$V" type Samarkand
+"$V" shot find window
+[[ $(cursor) == 'Great Famine' ]]
+"$V" key Return
+[[ $(cursor) == 'Samarkand · Wikipedia' ]]
+"$V" key ctrl+e
+"$V" key Tab Right Return
+[[ $(cursor) == 'Ulugh Beg · Wikipedia' ]]
+echo 'PASS Find at Fit leaves the cursor alone until Enter, and the keyboard reaches another card'
+"$V" key ctrl+e
+"$V" key 0
+"$V" resize 740 480
+"$V" shot fit-after-resize window
+"$V" click 337 291
+[[ $(cursor) == 'Sogdia' ]]
+echo 'PASS Fit keeps the Sogdia label clickable after resize'

@@ -2,12 +2,19 @@ use canopy::{
     browser::{Standing, TreeId, VisitId},
     forest::ForestProjection,
 };
+use std::collections::HashSet;
+
+#[derive(Default)]
+pub(super) struct Outline {
+    pub full: bool,
+    pub revealed: HashSet<VisitId>,
+}
 
 #[derive(Debug)]
 pub struct Line {
     pub id: VisitId,
     pub depth: usize,
-    pub skip: usize,
+    pub skipped: Vec<VisitId>,
     pub path: bool,
     pub guides: u8,
 }
@@ -32,7 +39,6 @@ impl Column {
             forks: usize,
             path: bool,
             depth: usize,
-            skip: usize,
         }
         let mut nodes = Vec::new();
         let mut stack = Vec::new();
@@ -54,7 +60,6 @@ impl Column {
                 forks: 0,
                 path: current,
                 depth: 0,
-                skip: 0,
             });
             stack.push(Some(nodes.len() - 1));
         }
@@ -74,15 +79,18 @@ impl Column {
             if let Some(parent) = node.parent {
                 let p = &ancestors[parent];
                 node.depth = p.depth + usize::from(p.keep);
-                if !p.keep {
-                    node.skip = p.skip + 1;
-                }
             }
             if node.keep {
+                let mut skipped = Vec::new();
+                let mut parent = node.parent;
+                while let Some(p) = parent.map(|i| &ancestors[i]).filter(|p| !p.keep) {
+                    skipped.push(p.id);
+                    parent = p.parent;
+                }
                 rows.push(Line {
                     id: node.id,
                     depth: node.depth.min(3),
-                    skip: node.skip,
+                    skipped,
                     path: node.path,
                     guides: 0,
                 });

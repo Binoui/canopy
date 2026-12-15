@@ -286,7 +286,7 @@ pub(super) fn run() -> Result<()> {
                             forest,
                             bookmarks,
                             column: Column::default(),
-                            whole: false,
+                            outlines: Default::default(),
                             collapsed: false,
                             tab_scroll: gpui::ScrollHandle::new(),
                             page_scroll: gpui::ScrollHandle::new(),
@@ -359,7 +359,10 @@ pub(super) fn run() -> Result<()> {
 enum Mode {
     Read,
     Tab(TreeId),
-    Row(VisitId),
+    Row {
+        id: VisitId,
+        origin: VisitId,
+    },
     Find(Box<Palette>),
     Reader(Box<Capture>),
     Sync(Box<chrome::account::Form>),
@@ -479,7 +482,7 @@ struct Shell {
     bookmarks: Vec<Bookmark>,
     column: Column,
     mode: Mode,
-    whole: bool,
+    outlines: std::collections::HashMap<TreeId, column::Outline>,
     collapsed: bool,
     help: bool,
     hide_cards: bool,
@@ -553,14 +556,34 @@ impl Shell {
             .filter(|t| t.place.is_tab())
     }
 
-    fn rebuild(&mut self) {
+    fn rebuild_column(&mut self) {
         let mut keep_visible = self.tree.audible.clone();
         keep_visible.extend(self.other_visit());
         keep_visible.extend(self.reference_visit());
         self.column = self
             .active()
-            .map(|t| Column::new(&self.forest, t.id, self.whole, &keep_visible))
+            .map(|t| {
+                let outline = self.outlines.get(&t.id);
+                if let Some(state) = outline {
+                    keep_visible.extend(
+                        state
+                            .revealed
+                            .iter()
+                            .filter(|id| self.forest.is_drawn(**id)),
+                    );
+                }
+                Column::new(
+                    &self.forest,
+                    t.id,
+                    outline.is_some_and(|o| o.full),
+                    &keep_visible,
+                )
+            })
             .unwrap_or_default();
+    }
+
+    fn rebuild(&mut self) {
+        self.rebuild_column();
         if let Some(i) = self
             .column
             .rows
@@ -636,7 +659,6 @@ impl Shell {
     }
 
     fn refresh_from_store(&mut self) -> Result<()> {
-        let was = self.active().map(|t| t.id);
         self.forest = self.tree.forest()?;
         self.mute.clear_matching(|visit| {
             self.forest
@@ -674,14 +696,12 @@ impl Shell {
             self.cancel();
         }
         self.tabs = chrome::Tab::all(&self.forest);
-        if self.active().map(|t| t.id) != was {
-            self.whole = false;
-        }
         self.rebuild();
         self.update_results()
     }
 
     fn update_results(&mut self) -> Result<()> {
+        let peer = self.other_visit();
         if let Mode::Find(p) = &mut self.mode {
             p.refresh(
                 &self.tree.browser,
@@ -689,6 +709,9 @@ impl Shell {
                 &self.bookmarks,
                 self.search_engine.get(),
             )?;
+            if let Scope::Third(parent) = p.scope {
+                p.restrict_to_free_pages(&self.forest, parent, peer);
+            }
             if p.scope == Scope::History {
                 self.result_scroll.scroll_to_item(p.index);
             } else {
@@ -699,9 +722,34 @@ impl Shell {
     }
 
     fn toggle_whole(&mut self, cx: &mut Context<Self>) {
-        self.whole = !self.whole;
-        self.mode = Mode::Read;
+        let Some(tree) = self.active().map(|t| t.id) else {
+            return;
+        };
+        let outline = self.outlines.entry(tree).or_default();
+        outline.full = !outline.full;
+        outline.revealed.clear();
         self.rebuild();
+        cx.notify();
+    }
+
+    fn reveal_path(&mut self, id: VisitId, cx: &mut Context<Self>) {
+        let Some(tree) = self.active().map(|t| t.id) else {
+            return;
+        };
+        let Some(index) = self.column.rows.iter().position(|row| row.id == id) else {
+            return;
+        };
+        self.outlines
+            .entry(tree)
+            .or_default()
+            .revealed
+            .extend(&self.column.rows[index].skipped);
+        let mut offset = self.page_scroll.offset();
+        self.rebuild_column();
+        if let Some(after) = self.column.rows.iter().position(|row| row.id == id) {
+            offset.y -= px((after - index) as f32 * 34.);
+            self.page_scroll.set_offset(offset);
+        }
         cx.notify();
     }
 
@@ -720,7 +768,9 @@ impl Shell {
     }
 
     fn apply(&mut self, action: Change, cx: &mut Context<Self>) -> Result<()> {
-        let landing = self.tree.change(&self.forest, action)?;
+        let landing = self
+            .tree
+            .change_with_panes(&self.forest, action, &mut self.panes)?;
         self.apply_refresh()?;
         self.land(landing, cx);
         Ok(())
@@ -821,10 +871,39 @@ impl Shell {
         }
     }
 
-    fn navigate(&mut self, act: Act, cx: &mut Context<Self>) {
-        if let Mode::Find(p) = &self.mode
-            && let Scope::Third(parent) | Scope::Reference(parent) = p.scope
+    fn select_page(&mut self, id: VisitId, detached: bool, cx: &mut Context<Self>) {
+        if let Mode::Find(p) = &self.mode {
+            return self.choose_in(p.scope, Act::Select(id), cx);
+        }
+        let origin = if self.map_in(detached) {
+            let map = self.map.as_ref().unwrap();
+            if map.adding {
+                let Some(parent) = map.origin else { return };
+                return self.choose_in(Scope::Third(parent), Act::Select(id), cx);
+            }
+            let origin = map.origin;
+            self.map = None;
+            if self.reference_visit() == Some(id) {
+                return self.show_reference(cx);
+            }
+            origin
+        } else if let Mode::Row { origin, .. } = self.mode {
+            Some(origin)
+        } else if self.third_visible() {
+            self.reference_input().and(self.reference_visit())
+        } else {
+            None
+        };
+        if let Some(visit) = origin
+            && self.reference_visit() == Some(visit)
         {
+            return self.choose_in(Scope::Reference(visit), Act::Select(id), cx);
+        }
+        self.navigate(Act::Select(id), cx);
+    }
+
+    fn choose_in(&mut self, scope: Scope, act: Act, cx: &mut Context<Self>) {
+        if let Scope::Third(parent) | Scope::Reference(parent) = scope {
             let eligible = match &act {
                 Act::Go(_, canopy::browser::NavigationTarget::ChildOf(id)) => *id == parent,
                 Act::Select(id) => {
@@ -834,7 +913,7 @@ impl Shell {
                 _ => false,
             };
             if eligible {
-                let scope = p.scope;
+                self.map = None;
                 self.mode = Mode::Read;
                 match scope {
                     Scope::Third(_)
@@ -852,8 +931,17 @@ impl Shell {
                 }
                 return self.notice("This pane is no longer available.".into());
             }
+            if matches!(scope, Scope::Third(_)) {
+                return self.notice("Choose a page in this tree that isn’t already open.".into());
+            }
         }
-        self.map = None;
+        self.navigate(act, cx);
+    }
+
+    fn navigate(&mut self, act: Act, cx: &mut Context<Self>) {
+        if self.map_in(self.detached_focused()) {
+            self.map = None;
+        }
         self.panes.menu = None;
         self.panes.link = None;
         if let Act::Select(visit) = &act
@@ -861,7 +949,7 @@ impl Shell {
         {
             return;
         }
-        self.blur_reference();
+        self.leave_reference(&act);
         if let Act::Select(visit) = &act
             && self.document.is_some()
             && self.panes.other.doc.is_some()
@@ -1360,6 +1448,13 @@ impl Shell {
         }
         if shown.is_some() {
             self.restore_other_page();
+            self.resume_third_focus(cx);
+            if let Some(third) = self.panes.take_third(&self.forest) {
+                self.add_pane(Act::Select(third.visit), cx);
+                if !third.focused {
+                    self.blur_reference();
+                }
+            }
         }
         if let Some(entry) = then_form {
             self.navigate(Act::FormReturn(entry), cx);
@@ -1449,10 +1544,16 @@ impl Shell {
     }
 
     fn search(&mut self, address: bool, cx: &mut Context<Self>) {
-        if self.map.as_ref().is_some_and(|map| map.adding)
-            && let Some(parent) = self.forest.current()
+        if let Some(map) = &self.map
+            && (map.detached == self.detached_focused() || self.has_window_reference())
+            && let Some(origin) = map.origin
         {
-            return self.open(Scope::Third(parent), false, cx);
+            if map.adding {
+                return self.open(Scope::Third(origin), false, cx);
+            }
+            if self.reference_visit() == Some(origin) {
+                return self.open(Scope::Reference(origin), address, cx);
+            }
         }
         if let Mode::Find(p) = &self.mode
             && matches!(p.scope, Scope::Third(_) | Scope::Reference(_))
@@ -1517,9 +1618,14 @@ impl Shell {
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
-        if let Mode::Find(p) = &self.mode
-            && let Scope::Reference(visit) = p.scope
-            && self.reference_visit() == Some(visit)
+        if let Some(visit) = match &self.mode {
+            Mode::Find(p) => match p.scope {
+                Scope::Reference(id) => Some(id),
+                _ => None,
+            },
+            Mode::Row { origin, .. } => Some(*origin),
+            _ => None,
+        } && self.reference_visit() == Some(visit)
         {
             self.mode = Mode::Read;
             self.focus_float(cx);
@@ -1547,7 +1653,11 @@ impl Shell {
             }
             cx.notify();
         } else if let Some(act) = p.action(&self.forest, item, alt) {
-            self.navigate(act, cx);
+            if alt {
+                self.navigate(act, cx);
+            } else {
+                self.choose_in(p.scope, act, cx);
+            }
         }
     }
 
@@ -1555,7 +1665,7 @@ impl Shell {
         if let Mode::Find(p) = &self.mode
             && let Some(act) = p.google()
         {
-            self.navigate(act, cx);
+            self.choose_in(p.scope, act, cx);
         }
     }
 
@@ -1597,17 +1707,43 @@ impl Shell {
             }
         }
         if self.panes.enabled && self.popup.is_none() && !self.mode.overlay() {
-            if key == "escape" && (self.panes.link.take().is_some() || self.map.take().is_some()) {
+            let detached = self.is_detached(window);
+            if key == "escape" && self.panes.link.take().is_some() {
                 return;
+            }
+            if self.map_in(detached) && key == "escape" {
+                return self.close_map(cx);
             }
             if key == "escape" && self.third_visible() && self.reference_doc().is_none() {
                 return self.close_float(cx);
+            }
+            if ctrl
+                && alt
+                && key == "enter"
+                && !event.is_held
+                && !detached
+                && !self.map_in(false)
+                && matches!(self.mode, Mode::Read)
+                && let Some(page) = self.focused_page()
+            {
+                return self.toggle_maximize(page.id, cx);
             }
             if ctrl && alt && matches!(key, "left" | "right") {
                 return self.focus_side(usize::from(key == "right"), cx);
             }
             if ctrl && alt && key == "s" {
-                return self.toggle_split(cx);
+                if !event.is_held
+                    && !detached
+                    && !self.map_in(false)
+                    && matches!(self.mode, Mode::Read)
+                {
+                    if shift {
+                        self.end_split(cx);
+                    } else {
+                        self.begin_add(cx);
+                    }
+                }
+                return;
             }
             if ctrl && alt && key == "f" {
                 return self.toggle_float(cx);
@@ -1619,16 +1755,19 @@ impl Shell {
                 return self.toggle_window(cx);
             }
             if ctrl && !alt && !shift && key == "e" && self.active().is_some() {
-                return self.toggle_map(cx);
+                return self.toggle_map(detached, cx);
             }
             if let Some(doc) = self.reference_input() {
-                if ctrl && !alt && key == "w" {
+                if ctrl && !alt && !shift && key == "w" {
                     return self.close_float(cx);
                 }
                 if ctrl && !alt && matches!(key, "a" | "v" | "z" | "y") {
                     return self.edit_page(key, shift, cx);
                 }
                 if !ctrl && !alt && key != "f5" {
+                    if key == "escape" && self.third_visible() && self.restore_panes() {
+                        return;
+                    }
                     if key == "enter" {
                         self.reference_press();
                     }
@@ -1638,7 +1777,11 @@ impl Shell {
                     return;
                 }
             }
-            if self.map.is_some() && !ctrl && self.reference_input().is_none() {
+            if self.map_in(detached)
+                && !ctrl
+                && self.reference_input().is_none()
+                && !matches!(self.mode, Mode::Row { .. })
+            {
                 return;
             }
         }
@@ -1660,7 +1803,7 @@ impl Shell {
         }
         if !ctrl && !alt && (key == "menu" || (key == "f10" && shift)) {
             let page = match self.mode {
-                Mode::Row(id) => Some(id),
+                Mode::Row { id, .. } => Some(id),
                 Mode::Tab(id) => self.forest.tree(id).map(|t| t.last_visit),
                 Mode::Read if self.document.is_some() && self.loading.is_none() => {
                     return self.show_menu(12., 12., Default::default());
@@ -1713,9 +1856,9 @@ impl Shell {
             }
             (true, false, "h") => return self.open(Scope::History, false, cx),
             (true, false, "e") if shift => {
-                if let Some(id) = self.forest.current() {
+                if let Some(id) = self.focused_page().map(|page| page.id) {
                     self.collapsed = false;
-                    self.mode = Mode::Row(id);
+                    self.mode = Mode::Row { id, origin: id };
                     self.rebuild();
                 }
                 return;
@@ -1783,6 +1926,7 @@ impl Shell {
                 self.cancel();
                 return self.dismiss(cx);
             }
+            (false, false, "escape") if !self.is_detached(window) && self.restore_panes() => return,
             (_, false, "f6") => {
                 if matches!(self.mode, Mode::Tab(_)) {
                     self.dismiss(cx);
@@ -1891,15 +2035,18 @@ impl Shell {
             return;
         }
         match self.mode {
-            Mode::Row(id) => {
+            Mode::Row { id, origin } => {
                 if key == "enter" {
-                    return self.navigate(Act::Select(id), cx);
+                    return self.select_page(id, false, cx);
                 }
                 if matches!(key, "up" | "down")
                     && let Some(i) = self.column.rows.iter().position(|row| row.id == id)
                 {
                     let i = step(i, key == "up", self.column.rows.len());
-                    self.mode = Mode::Row(self.column.rows[i].id);
+                    self.mode = Mode::Row {
+                        id: self.column.rows[i].id,
+                        origin,
+                    };
                     self.page_scroll.scroll_to_item(i);
                 }
             }
@@ -1939,7 +2086,7 @@ fn step(index: usize, back: bool, len: usize) -> usize {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.is_detached(window) {
+        if window.window_handle() != self.main_window {
             return self.detached_view(window, cx);
         }
         if self.forest.current().is_none()
@@ -1957,6 +2104,9 @@ impl Render for Shell {
         self.requested = (w as u32, h as u32);
         if !matches!(self.mode, Mode::Read) {
             self.blur_reference();
+        }
+        if self.mode.overlay() {
+            self.map = None;
         }
         self.prune_pairs();
         if self.panes.other.doc.is_none()
@@ -1977,7 +2127,7 @@ impl Render for Shell {
             .overflow_hidden()
             .bg(rgb(c.bg));
         let floating_only = self.document.is_some() && self.document == self.reference_doc();
-        if self.map.is_some() {
+        if self.map_in(false) {
             surface = surface.child(self.map_view(w, h, cx));
         } else if self.mode.overlay() && !self.detached_focused() {
             surface = surface.child(self.overlay(cx));
@@ -2037,7 +2187,7 @@ impl Render for Shell {
                 );
         }
         let mut float_bounds = bounds;
-        if self.map.is_some() {
+        if self.map_in(false) {
             float_bounds.origin.y += px(map::HEADER);
             float_bounds.size.height =
                 (bounds.size.height - px(map::HEADER + map::FOOTER)).max(px(1.));

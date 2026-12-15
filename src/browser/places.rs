@@ -255,6 +255,18 @@ pub enum Stow {
     Saved,
 }
 
+#[derive(Debug)]
+pub struct ClosedTab {
+    tree: TreeId,
+    slot: super::standing::ReturnedTab,
+}
+
+impl ClosedTab {
+    pub fn tree(&self) -> TreeId {
+        self.tree
+    }
+}
+
 /// Why the window's foreground holds a page. A command leaves that page's tree where it is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Held {
@@ -339,6 +351,29 @@ impl Browser {
         tx.commit()?;
         Ok(landing)
     }
+
+    pub fn close_tab(&mut self, tree: TreeId) -> Result<Option<(ClosedTab, Landing)>> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(slot) = capture_tab(&tx, tree)? else {
+            return Ok(None);
+        };
+        place_in(&tx, tree, Move::History, now_ms()?)?;
+        let landing = land(&tx)?;
+        tx.commit()?;
+        Ok(Some((ClosedTab { tree, slot }, landing)))
+    }
+
+    pub fn undo_close_tab(&mut self, tab: &ClosedTab) -> Result<bool> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let restored = restore_tab(&tx, tab.tree, tab.slot)?;
+        tx.commit()?;
+        Ok(restored)
+    }
+
     /// Puts `tree` away for a command, in one transaction, and never lands, so the window
     /// stays on the page it shows. That is why it refuses the tree of the page on screen and
     /// of every page in `held`, and a tree open on another device.
@@ -2046,6 +2081,34 @@ mod tests {
             );
             assert_eq!(b.current_id().unwrap(), current);
         }
+    }
+
+    #[test]
+    fn undo_close_respects_a_new_holder_or_place() -> Result<()> {
+        let mut b = browser();
+        let t = roots(&mut b, 3);
+        b.place_tree(t[0], Move::Pin(true))?;
+        let (tab, _) = b.close_tab(t[0])?.unwrap();
+        b.place_tree(t[0], Move::Open)?;
+        assert!(!b.undo_close_tab(&tab)?);
+        assert_eq!(b.tree_states()?.last().unwrap().root, t[0]);
+        assert_eq!(place_of(&b, t[0]), Place::Tab { pinned: false });
+
+        let (tab, _) = b.close_tab(t[0])?.unwrap();
+        b.place_tree(t[0], Move::Shelf(Slot::First))?;
+        assert!(!b.undo_close_tab(&tab)?);
+        assert!(matches!(place_of(&b, t[0]), Place::Shelf { .. }));
+
+        let (tab, _) = b.close_tab(t[1])?.unwrap();
+        let other = DeviceId(ulid::Ulid::new());
+        b.connection.execute(
+            "UPDATE tree_state SET holder=?2, place='elsewhere' WHERE root_id=?1",
+            params![t[1].root().to_string(), other.to_string()],
+        )?;
+        assert!(!b.undo_close_tab(&tab)?);
+        assert!(b.close_tab(t[1])?.is_none());
+        assert_eq!(place_of(&b, t[1]), Place::Elsewhere { device: other });
+        Ok(())
     }
 
     #[test]

@@ -1,5 +1,7 @@
 # Canopy
 
+This guide covers the GTK interface. For the default desktop browser, see [Arrange pages](../desktop/README.md#arrange-pages).
+
 Press **Ctrl+E** or click **Canopy** to open the map at **Middle**. The current tree comes first, followed by the other tabs in their stored order. Each tree has its name and page count. Saved and settled trees remain available on the new-tree page and in History.
 
 A green outline marks the current page. At smaller scales, **You are here** marks the current page and **Back** marks the last other page shown in this tree. The header's **Back to** button returns to that page and closes the map. It can alternate between a conversation and a test opened several pages deep. Returning through a folded site mark opens its most recently shown page, or its first page if none has been shown.

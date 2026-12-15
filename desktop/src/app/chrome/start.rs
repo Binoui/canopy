@@ -445,7 +445,7 @@ impl Shell {
                         .child(title),
                 )
         };
-        let help = "Each link grows a branch. Go Back and follow another link to make a fork. Choose Show whole tree to return to either page. Ctrl+K searches from your page. Ctrl+T starts a separate tree.";
+        let help = "Each link grows a branch. Go Back and follow another link to make a fork. Choose All pages to see both paths. Use Add pane to read two pages together. Ctrl+K searches from your page. Ctrl+T starts a separate tree.";
         let mut start = div()
             .id("start")
             .flex_1()
@@ -515,7 +515,8 @@ impl Shell {
                     .child("Add"),
             ),
         );
-        let shortcut_target = p.scope.shortcut_target();
+        let scope = p.scope;
+        let shortcut_target = scope.shortcut_target();
         if self.bookmarks.is_empty() {
             start = start.child(
                 c.muted()
@@ -532,7 +533,7 @@ impl Shell {
                         &b.title,
                         site_key(&b.url),
                         cx,
-                        move |s, cx| s.navigate(Act::Go(url.clone(), shortcut_target), cx),
+                        move |s, cx| s.choose_in(scope, Act::Go(url.clone(), shortcut_target), cx),
                     )
                 }),
             ));
@@ -553,7 +554,11 @@ impl Shell {
                                     &why,
                                     cx,
                                     move |s, cx| {
-                                        s.navigate(Act::Go(target.clone(), shortcut_target), cx)
+                                        s.choose_in(
+                                            scope,
+                                            Act::Go(target.clone(), shortcut_target),
+                                            cx,
+                                        )
                                     },
                                 ))
                             }
@@ -567,7 +572,7 @@ impl Shell {
                                     &t.title,
                                     &why,
                                     cx,
-                                    move |s, cx| s.navigate(Act::Select(id), cx),
+                                    move |s, cx| s.choose_in(scope, Act::Select(id), cx),
                                 ))
                             }
                             Suggestion::Path { .. } => None,

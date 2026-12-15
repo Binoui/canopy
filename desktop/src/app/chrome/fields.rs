@@ -73,7 +73,7 @@ pub(crate) fn edit(
     *value = next;
 }
 
-pub(super) fn editor(address: &Address, hint: &'static str, cx: &App) -> Div {
+pub(crate) fn editor(address: &Address, hint: &'static str, cx: &App) -> Div {
     let c = colors(cx);
     let value = address.text();
     let selection = address.selection();

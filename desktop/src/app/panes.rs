@@ -56,6 +56,18 @@ struct Pair {
     split: Split,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ClosedPanes {
+    pair: Pair,
+    third: Option<ThirdPane>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct ThirdPane {
+    pub visit: VisitId,
+    pub focused: bool,
+}
+
 impl Pair {
     fn new(visit: VisitId) -> Self {
         Self {
@@ -97,6 +109,8 @@ pub(super) struct Secondary {
 pub(crate) struct Panes {
     pub enabled: bool,
     pairs: HashMap<TreeId, Pair>,
+    pending_third: Option<(TreeId, ThirdPane)>,
+    maximized: Option<TreeId>,
     resize: Option<resize::Resize>,
     pub(super) other: Secondary,
     pub(super) retired: Option<Update>,
@@ -112,18 +126,50 @@ pub(crate) struct Panes {
 }
 
 impl Panes {
-    pub fn load(dir: &Path) -> Self {
-        let enabled = std::fs::read_to_string(dir.join("experimental-page-windows"))
-            .is_ok_and(|s| s.trim() == "on");
-        Self {
-            enabled,
-            pairs: if enabled {
-                saved::load(dir)
-            } else {
-                HashMap::new()
-            },
-            ..Default::default()
+    pub(super) fn capture(&self, tree: TreeId) -> Option<ClosedPanes> {
+        let pair = *self.pairs.get(&tree)?;
+        if !pair.complete() {
+            return None;
         }
+        let third = match &self.reference {
+            Some(reference) => reference.docked(tree),
+            None => self
+                .pending_third
+                .filter(|(id, _)| *id == tree)
+                .map(|(_, third)| third),
+        };
+        Some(ClosedPanes { pair, third })
+    }
+
+    pub(super) fn restore(&mut self, tree: TreeId, layout: ClosedPanes) {
+        if self.enabled {
+            self.pairs.insert(tree, layout.pair);
+            self.pending_third = layout.third.map(|third| (tree, third));
+        }
+    }
+
+    fn prune(&mut self, forest: &ForestProjection) {
+        self.pairs.retain(|tree, pair| pair.valid(*tree, forest));
+        self.maximized.take_if(|tree| {
+            !self.pairs.get(tree).is_some_and(|pair| {
+                pair.complete() && forest.current().is_some_and(|v| pair.side(v).is_some())
+            })
+        });
+        self.pending_third
+            .take_if(|(tree, _)| self.reference.is_some() || !self.pairs.contains_key(tree));
+    }
+
+    pub(super) fn take_third(&mut self, forest: &ForestProjection) -> Option<ThirdPane> {
+        let current = forest.current()?;
+        let (tree, third) = self.pending_third?;
+        let pair = self.pairs.get(&tree)?;
+        pair.side(current)?;
+        self.pending_third = None;
+        (self.reference.is_none()
+            && pair.complete()
+            && pair.side(third.visit).is_none()
+            && Pair::new(third.visit).valid(tree, forest))
+        .then_some(third)
     }
 }
 
@@ -136,6 +182,8 @@ impl Shell {
         self.clear_reference();
         self.panes.enabled = enabled;
         self.panes.pairs.clear();
+        self.panes.maximized = None;
+        self.panes.pending_third = None;
         self.panes.menu = None;
         self.panes.link = None;
         self.map = None;
@@ -156,8 +204,8 @@ impl Shell {
         }
         let pair = self.pair()?;
         Some(match (pair.detached, pair.side(visit)?) {
-            (false, 0) => "Left",
-            (false, _) => "Right",
+            (false, 0) => "1",
+            (false, _) => "2",
             (true, 0) => "Main",
             (true, _) => "Window",
         })
@@ -198,9 +246,7 @@ impl Shell {
 
     pub(super) fn prune_pairs(&mut self) {
         self.recover_third();
-        self.panes
-            .pairs
-            .retain(|tree, pair| pair.valid(*tree, &self.forest));
+        self.panes.prune(&self.forest);
         self.prune_reference();
         self.sync_peer();
     }
@@ -258,6 +304,7 @@ impl Shell {
     }
 
     pub(crate) fn navigate_placed(&mut self, act: Act, target: Placement, cx: &mut Context<Self>) {
+        self.panes.maximized = None;
         let side = usize::from(target != Placement::Left);
         if let Act::Go(_, canopy::browser::NavigationTarget::ChildOf(parent)) = &act
             && self.reference_input().is_some()
@@ -322,39 +369,118 @@ impl Shell {
         {
             return self.navigate_placed(Act::Select(visit), target, cx);
         }
+        self.panes.maximized = None;
         let pair = self.panes.pairs.entry(tree).or_insert(Pair::new(visit));
         *pair = pair.place(visit, target);
         self.sync_peer();
         cx.notify();
     }
 
-    pub(crate) fn toggle_split(&mut self, cx: &mut Context<Self>) {
-        if self.document.is_some() && self.document == self.reference_doc() {
-            return self.dock_float(cx);
+    pub(crate) fn begin_add(&mut self, cx: &mut Context<Self>) {
+        let Some(visit) = self.forest.current() else {
+            return;
+        };
+        if self.document.is_none() || self.document == self.reference_doc() {
+            return;
+        }
+        if self.pair().is_none() {
+            self.blur_reference();
+            return self.place(visit, Placement::Left, cx);
         }
         if self.third_visible() {
-            let focus = self.reference_input().and(self.reference_visit());
-            self.clear_reference();
-            if let Some(visit) = focus
-                && let Some(tree) = self.forest.tree_of(visit)
-            {
-                self.panes.pairs.remove(&tree);
-                self.sync_peer();
-                return self.navigate(Act::Select(visit), cx);
+            self.panes_full(cx);
+        } else if self.parked_third() {
+            self.reference_conflict();
+        } else if self.can_add_third() {
+            if self.active().is_some_and(|tree| tree.page_count <= 2) {
+                return self.open(Scope::Third(visit), false, cx);
+            }
+            self.toggle_map(false, cx);
+            if let Some(map) = &mut self.map {
+                map.adding = true;
             }
         }
-        if let Some(tree) = self.active().map(|t| t.id) {
-            if self.panes.pairs.remove(&tree).is_none() {
-                self.blur_reference();
-                if let Some(v) = self.forest.current() {
-                    self.place(v, Placement::Left, cx);
-                }
-            } else {
-                self.sync_peer();
-            }
-        }
-        self.panes.menu = None;
         cx.notify();
+    }
+
+    pub(crate) fn end_split(&mut self, cx: &mut Context<Self>) {
+        let (Some(tree), Some(_)) = (self.active().map(|t| t.id), self.pair()) else {
+            return;
+        };
+        self.panes.maximized = None;
+        self.panes.menu = None;
+        let focus = if self.third_visible() {
+            let visit = self.reference_input().and(self.reference_visit());
+            self.clear_reference();
+            visit
+        } else {
+            None
+        };
+        self.panes.pairs.remove(&tree);
+        self.sync_peer();
+        if let Some(visit) = focus {
+            return self.navigate(Act::Select(visit), cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn restore_panes(&mut self) -> bool {
+        self.panes.maximized.take().is_some()
+    }
+
+    pub(super) fn toggle_maximize(&mut self, visit: VisitId, cx: &mut Context<Self>) {
+        if self.restore_panes() {
+            cx.notify();
+            return;
+        }
+        let Some(pair) = self.pair().filter(|p| p.complete()) else {
+            return;
+        };
+        self.cancel_resize();
+        if let Some(side) = pair.side(visit) {
+            self.focus_side(side, cx);
+        } else if self.third_visible() && self.reference_visit() == Some(visit) {
+            self.focus_float(cx);
+        } else {
+            return;
+        }
+        if self.focused_page().is_some_and(|p| p.id == visit) {
+            self.panes.maximized = self.forest.tree_of(visit);
+            cx.notify();
+        }
+    }
+
+    fn maximize_button(&self, visit: VisitId, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let c = chrome::colors(cx);
+        let restore = self.panes.maximized.is_some();
+        let tip = if restore {
+            "Restore panes    Esc"
+        } else {
+            "Maximize pane    Ctrl+Alt+Enter"
+        };
+        div()
+            .id(format!("maximize-{visit}"))
+            .h(px(28.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .rounded_md()
+            .hover(|s| s.bg(rgb(c.hover)))
+            .tooltip(move |_, cx| cx.new(|_| chrome::Tip(tip.into())).into())
+            .when(restore, |s| {
+                s.gap_1()
+                    .px_2()
+                    .bg(rgb(c.active))
+                    .text_color(rgb(c.ink))
+                    .child(chrome::icon("restore", 16., c.ink))
+                    .child("Restore panes")
+            })
+            .when(!restore, |s| {
+                s.w(px(28.)).child(chrome::icon("expand", 16., c.muted))
+            })
+            .on_click(cx.listener(move |s, _, _, cx| s.toggle_maximize(visit, cx)))
     }
 
     fn show_only(&mut self, visit: VisitId, cx: &mut Context<Self>) {
@@ -368,11 +494,12 @@ impl Shell {
             self.focus_peer(cx);
         }
         if self.forest.current() == Some(visit) && self.pair().is_some() {
-            self.toggle_split(cx);
+            self.end_split(cx);
         }
     }
 
     fn dock(&mut self, cx: &mut Context<Self>) {
+        self.map = None;
         if self.has_window_reference() {
             return self.close_float(cx);
         }
@@ -407,16 +534,24 @@ impl Shell {
 
     pub(crate) fn focus_side(&mut self, side: usize, cx: &mut Context<Self>) {
         self.blur_reference();
+        cx.notify();
         if let Some(visit) = self.pair().and_then(|p| p.slots[side])
             && self.forest.current() != Some(visit)
         {
-            self.navigate(Act::Select(visit), cx);
+            if self.panes.other.doc.is_some() && self.doc_for(visit) == self.panes.other.doc {
+                self.focus_peer(cx);
+            } else {
+                self.navigate(Act::Select(visit), cx);
+            }
         }
     }
 
     pub(super) fn window_activated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replication.foreground(window.is_window_active());
-        if window.is_window_active() && self.has_window_reference() {
+        if window.is_window_active()
+            && self.has_window_reference()
+            && !self.map_in(self.is_detached(window))
+        {
             if self.is_detached(window) {
                 self.focus_float(cx);
             } else {
@@ -433,11 +568,7 @@ impl Shell {
             }
             return;
         }
-        if self.pair().is_some_and(|p| p.detached)
-            && !self.mode.overlay()
-            && self.map.is_none()
-            && self.popup.is_none()
-        {
+        if self.pair().is_some_and(|p| p.detached) && !self.mode.overlay() && self.popup.is_none() {
             self.focus_side(usize::from(self.is_detached(window)), cx);
         }
     }
@@ -450,20 +581,16 @@ impl Shell {
         }
     }
 
-    pub(crate) fn toggle_map(&mut self, cx: &mut Context<Self>) {
-        self.blur_reference();
-        self.panes.menu = None;
-        self.mode = Mode::Read;
-        self.map = if self.map.is_some() {
-            None
-        } else {
-            Some(Default::default())
-        };
-        cx.notify();
+    fn map_covers(&self, doc: u32) -> bool {
+        if Some(doc) == self.reference_doc() {
+            return self.has_window_reference() && self.map_in(true);
+        }
+        let detached = self
+            .pair()
+            .is_some_and(|p| p.detached && p.slots[1].and_then(|v| self.doc_for(v)) == Some(doc));
+        self.map_in(detached)
     }
-}
 
-impl Shell {
     pub(super) fn is_detached(&self, window: &Window) -> bool {
         self.panes
             .window
@@ -484,6 +611,9 @@ impl Shell {
     }
 
     fn close_detached(&mut self, cx: &mut Context<Self>) {
+        if self.map_in(true) {
+            self.map = None;
+        }
         if let Some(handle) = self.panes.window.take() {
             let main = self.main_window;
             cx.defer(move |cx| {
@@ -558,6 +688,12 @@ impl Shell {
     }
 
     pub(super) fn detached_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        // A final paint can arrive after docking, before the deferred window close.
+        if !self.is_detached(window)
+            || !(self.has_window_reference() || self.pair().is_some_and(|p| p.detached))
+        {
+            return div();
+        }
         let c = chrome::colors(cx);
         div()
             .size_full()
@@ -574,7 +710,8 @@ impl Shell {
                             && !s.mode.overlay()))
                 {
                     s.dock(cx);
-                } else if s.panes.menu.is_some()
+                } else if s.map_in(true)
+                    || s.panes.menu.is_some()
                     || s.has_window_reference()
                     || s.pair().is_some_and(|p| p.slots[1] == s.forest.current())
                     || event.keystroke.modifiers.alt
@@ -582,7 +719,10 @@ impl Shell {
                     s.key(event, win, cx);
                 }
             }))
-            .child(if self.detached_focused() && self.mode.overlay() {
+            .child(if self.map_in(true) {
+                let size = window.viewport_size();
+                self.map_view(size.width.into(), size.height.into(), cx)
+            } else if self.detached_focused() && self.mode.overlay() {
                 self.overlay(cx)
             } else if self.has_window_reference() {
                 self.reference_pane(self.page_bounds(window), Point::default(), cx)
@@ -617,7 +757,7 @@ impl Shell {
         }
         self.reference_input().or_else(|| {
             self.document.filter(|doc| {
-                self.map.is_none()
+                !self.map_covers(*doc)
                     && self.pages_visible()
                     && self.loading.is_none()
                     && Some(*doc) != self.reference_doc()
@@ -662,7 +802,7 @@ impl Shell {
             }
             return self.page.send(format!("refinput {doc} {command}"));
         }
-        if self.map.is_some() {
+        if self.map_covers(doc) {
             return;
         }
         self.blur_reference();
@@ -702,11 +842,11 @@ impl Shell {
                 .send(format!("viewport {doc} {} {}", target.0, target.1));
         }
         let frame = self.frame_for(doc);
-        let (fw, fh) = frame.map_or(target, |f| f.size);
+        // CEF processes the viewport request before input. The bitmap can still be one resize behind.
         let local = move |p: Point<Pixels>| {
             (
-                f32::from(p.x - bounds.origin.x) * fw as f32 / w,
-                f32::from(p.y - bounds.origin.y) * fh as f32 / h,
+                f32::from(p.x - bounds.origin.x) * target.0 as f32 / w,
+                f32::from(p.y - bounds.origin.y) * target.1 as f32 / h,
             )
         };
         let release = move |s: &mut Shell,
@@ -949,22 +1089,31 @@ impl Shell {
     ) -> Div {
         let c = chrome::colors(cx);
         let pair = self.pair();
+        let mut area = div().relative().size_full().bg(rgb(c.border));
+        let maximized = self
+            .panes
+            .maximized
+            .and_then(|_| pair?.side(self.forest.current()?));
+        if maximized.is_some() && self.third_visible() && self.reference_input().is_some() {
+            return area.child(self.reference_pane(bounds, bounds.origin, cx));
+        }
         let mut third = None;
-        let layout = pair.filter(|p| !p.detached).map(|p| {
-            if self.third_visible() {
-                let (layout, rect) = split::with_third(bounds, p.split);
-                third = Some(rect);
-                layout
-            } else {
-                p.split.layout(bounds)
-            }
-        });
+        let layout = pair
+            .filter(|p| !p.detached && maximized.is_none())
+            .map(|p| {
+                if self.third_visible() {
+                    let (layout, rect) = split::with_third(bounds, p.split);
+                    third = Some(rect);
+                    layout
+                } else {
+                    p.split.layout(bounds)
+                }
+            });
         let rects = layout
             .as_ref()
             .map_or(std::slice::from_ref(&bounds), |layout| &layout.panes);
-        let mut area = div().relative().size_full().bg(rgb(c.border));
         for (i, &rect) in rects.iter().enumerate() {
-            let slot = if detached { 1 } else { i };
+            let slot = maximized.unwrap_or(if detached { 1 } else { i });
             let visit = match pair {
                 Some(p) => p.slots[slot],
                 None => self.forest.current(),
@@ -1000,9 +1149,13 @@ impl Shell {
                             .hover(|s| s.bg(rgb(c.hover)))
                             .tooltip(move |_, cx| cx.new(|_| chrome::Tip(tip.into())).into())
                     };
-                    let expand = button("expand", "Fill the main window with this page")
-                        .child(chrome::icon("expand", 16., c.muted))
-                        .on_click(cx.listener(move |s, _, _, cx| s.show_only(v, cx)));
+                    let expand = if pair.complete() {
+                        self.maximize_button(v, cx)
+                    } else {
+                        button("expand", "Fill the main window with this page")
+                            .child(chrome::icon("expand", 16., c.muted))
+                            .on_click(cx.listener(move |s, _, _, cx| s.show_only(v, cx)))
+                    };
                     let window_button = if detached {
                         button("window", "Dock this page")
                             .w(px(48.))
@@ -1039,6 +1192,13 @@ impl Shell {
                             .border_b(px(if highlighted { 2. } else { 1. }))
                             .border_color(rgb(if highlighted { c.green } else { c.border }))
                             .child(self.grip(v, cx))
+                            .when(!pair.detached, |s| {
+                                s.child(chrome::pane_number(
+                                    if slot == 0 { "1" } else { "2" },
+                                    highlighted,
+                                    cx,
+                                ))
+                            })
                             .when(rect.size.width >= px(280.), |bar| {
                                 bar.child(chrome::monogram(&self.forest.visit(v).unwrap().url, 15.))
                             })
@@ -1113,7 +1273,8 @@ impl Shell {
                         pane.child(
                             div()
                                 .text_color(rgb(c.muted))
-                                .child("Drag a page from the sidebar"),
+                                .text_center()
+                                .child("Choose a page in the sidebar"),
                         )
                     })
                     .child(
@@ -1143,7 +1304,10 @@ impl Shell {
 impl Shell {
     pub(crate) fn grip(&self, visit: VisitId, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let c = chrome::colors(cx);
-        let focused = self.forest.current() == Some(visit) && self.pair().is_some();
+        let focused = self.reference_input().is_none()
+            && self.forest.current() == Some(visit)
+            && self.pair().is_some();
+        let single = self.pair().is_none();
         let grip = div()
             .id(format!("place-{visit}"))
             .size(px(28.))
@@ -1153,6 +1317,7 @@ impl Shell {
             .items_center()
             .justify_center()
             .group("page-grip")
+            .when(single, |s| s.bg(rgb(c.active)).ml(px(1.)))
             .when(self.panes.menu.is_none(), |grip| {
                 grip.tooltip(|_, cx| {
                     cx.new(|_| chrome::Tip("Drag or click to move this page".into()))
@@ -1161,8 +1326,12 @@ impl Shell {
             })
             .hover(|s| s.bg(rgb(c.active)))
             .child(
-                chrome::icon("grip", 19., if focused { c.ink } else { c.muted })
-                    .group_hover("page-grip", |s| s.text_color(rgb(c.ink))),
+                chrome::icon(
+                    if single { "chevron" } else { "grip" },
+                    if single { 15. } else { 19. },
+                    if focused || single { c.ink } else { c.muted },
+                )
+                .group_hover("page-grip", |s| s.text_color(rgb(c.ink))),
             )
             .on_click(cx.listener(move |s, _, window, cx| {
                 s.choose_placement(PlacementSource::Page(visit), window, cx);
@@ -1292,10 +1461,8 @@ impl Shell {
                     .text_size(px(13.))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .cursor_pointer()
-                    .hover(|s| {
-                        s.bg(rgb(c.active))
-                            .border_color(rgb(c.green))
-                            .text_color(rgb(c.ink))
+                    .when(placement.selected != index, |s| {
+                        s.hover(|s| s.bg(rgb(c.hover)))
                     })
                     .child(
                         chrome::icon(icon, 26., c.muted)
@@ -1581,10 +1748,110 @@ impl Shell {
 impl Drop for Shell {
     fn drop(&mut self) {
         self.cancel_resize();
-        self.clear_reference();
-        self.panes.other.view.flush_scroll(&mut self.tree.browser);
         if let Err(error) = self.panes.save_splits(&self.dir) {
             eprintln!("Could not save page splits: {error}");
         }
+        self.clear_reference();
+        self.panes.other.view.flush_scroll(&mut self.tree.browser);
+    }
+}
+
+#[cfg(test)]
+mod undo_tests {
+    use super::*;
+    use canopy::browser::NavigationTarget;
+
+    #[test]
+    fn undo_close_restores_split_and_focus_and_drops_a_deleted_peer() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        let url = Url::parse("https://example.test/")?;
+        tree.act(Act::Go(url.clone(), NavigationTarget::Root))?;
+        tree.commit(true, url.clone())?;
+        let id = tree.forest()?.tabs()[0].id;
+        tree.commit(false, url.join("child")?)?;
+        let child = tree.current().unwrap().visit;
+        let pair = Pair {
+            slots: [Some(child), Some(id.root())],
+            split: Split::try_from(0.35).unwrap(),
+            detached: false,
+        };
+        let mut panes = Panes {
+            enabled: true,
+            ..Default::default()
+        };
+        panes.pairs.insert(id, pair);
+        panes.maximized = Some(id);
+        panes.prune(&tree.forest()?);
+        assert_eq!(panes.maximized, Some(id));
+        tree.change_with_panes(&tree.forest()?, Change::Close(id), &mut panes)?;
+        panes.prune(&tree.forest()?);
+        assert!(panes.pairs.is_empty());
+        assert_eq!(panes.maximized, None);
+        assert_eq!(
+            tree.change_with_panes(&tree.forest()?, Change::Undo, &mut panes)?,
+            Landing::Restore(child)
+        );
+        panes.prune(&tree.forest()?);
+        assert_eq!(panes.pairs[&id], pair);
+        assert_eq!(panes.maximized, None);
+
+        tree.act(Act::Select(id.root()))?;
+        tree.commit(true, url)?;
+        tree.change_with_panes(&tree.forest()?, Change::Close(id), &mut panes)?;
+        panes.prune(&tree.forest()?);
+        tree.delete_history(HistoryTarget::Page(id, child))?;
+        assert_eq!(
+            tree.change_with_panes(&tree.forest()?, Change::Undo, &mut panes)?,
+            Landing::Restore(id.root())
+        );
+        panes.prune(&tree.forest()?);
+        assert!(panes.pairs.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_restored_third_waits_for_its_pair_and_skips_a_missing_page() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        let url = Url::parse("https://example.test/")?;
+        tree.act(Act::Go(url.clone(), NavigationTarget::Root))?;
+        tree.commit(true, url.clone())?;
+        let id = tree.forest()?.tabs()[0].id;
+        tree.commit(false, url.join("right")?)?;
+        let right = tree.current().unwrap().visit;
+        tree.commit(false, url.join("third")?)?;
+        let third = tree.current().unwrap().visit;
+        let layout = ClosedPanes {
+            pair: Pair::new(id.root()).place(right, Placement::Right),
+            third: Some(ThirdPane {
+                visit: third,
+                focused: true,
+            }),
+        };
+        let mut panes = Panes {
+            enabled: true,
+            ..Default::default()
+        };
+        panes.restore(id, layout);
+        tree.act(Act::Go(url.clone(), NavigationTarget::Root))?;
+        tree.commit(true, url.clone())?;
+        let foreground = tree.forest()?.current();
+        tree.change_with_panes(&tree.forest()?, Change::Close(id), &mut panes)?;
+        panes.prune(&tree.forest()?);
+        assert_eq!(
+            tree.change_with_panes(&tree.forest()?, Change::Undo, &mut panes)?,
+            Landing::Unchanged
+        );
+        assert_eq!(tree.forest()?.current(), foreground);
+        assert_eq!(panes.take_third(&tree.forest()?), None);
+        tree.act(Act::Select(right))?;
+        tree.commit(true, url.join("right")?)?;
+        assert_eq!(panes.take_third(&tree.forest()?), layout.third);
+        assert_eq!(panes.take_third(&tree.forest()?), None);
+        tree.browser.delete_branch(third)?;
+        panes.restore(id, layout);
+        panes.prune(&tree.forest()?);
+        assert_eq!(panes.take_third(&tree.forest()?), None);
+        assert_eq!(panes.pairs[&id], layout.pair);
+        Ok(())
     }
 }

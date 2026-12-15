@@ -5,6 +5,7 @@ current() { sql 'select current_id from session'; }
 highlighted_sides() {
     magick "$EVIDENCE/$1.png" -format '%[fx:p{490,652}.g>p{490,652}.r] %[fx:p{1030,652}.g>p{1030,652}.r]' info:
 }
+echo off > "$profile/experimental-page-windows"
 open_window "$url/everyday"
 expect 'Zoom 100'
 origin=$(current)
@@ -15,7 +16,7 @@ queued=$(sql 'select id from visits where opened_at is null')
 xdotool mousemove 110 165 mousedown 1 sleep .15 mousemove 960 340 sleep .2 mouseup 1
 expect 'Zoom 100'
 [[ $(sql 'select id from visits where opened_at is null') == "$queued" ]]
-echo 'PASS sidebar drops are off by default'
+echo 'PASS sidebar drops respect the saved opt-out'
 "$V" key ctrl+comma
 "$V" key shift+Tab
 "$V" key Return
@@ -54,11 +55,11 @@ expect 'Zoom 100'
 [[ $(current) == "$origin" && $(sql 'select count(*) from visits') == 2 ]]
 echo 'PASS the grip swaps both pages without new visits'
 
-"$V" key ctrl+alt+s
-"$V" click 350 20
+"$V" key ctrl+alt+shift+s
+"$V" click 1110 20
 "$V" shot chooser window
 "$V" click 921 420
 timeout 5 xdotool search --sync --onlyvisible --name 'Canopy.*Page window' >/dev/null
-echo 'PASS a click on the grip offers a separate window'
+echo 'PASS the page placement menu offers a separate window'
 "$V" key ctrl+alt+p
 close_window

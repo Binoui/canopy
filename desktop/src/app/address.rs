@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+#[derive(Default)]
 pub struct Address {
     text: String,
     caret: usize,
