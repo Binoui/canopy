@@ -5,12 +5,67 @@ use gpui::{
 };
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+fn sample_texture(frame: &super::Update) -> Option<Vec<u8>> {
+    use gpui_renderer_wgpu::{frame_device, frame_texture, wgpu};
+    let (device, queue) = frame_device()?;
+    let texture = frame_texture(&device, frame.image.id)?;
+    let stride = (4 * texture.width()).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let rows = texture.height() * 3 / 4;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("video smoke sample"),
+        size: u64::from(stride * rows),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(stride),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
+            height: rows,
+            ..texture.size()
+        },
+    );
+    let submission = queue.submit([encoder.finish()])?;
+    buffer.map_async(wgpu::MapMode::Read, .., |result| {
+        result.expect("read video pixels")
+    });
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(Duration::from_secs(2)),
+        })
+        .ok()?;
+    let pixels = buffer.get_mapped_range(..).ok()?;
+    Some(
+        pixels
+            .chunks_exact(stride as usize)
+            .flat_map(|row| row[..texture.width() as usize * 4].iter().copied())
+            .collect(),
+    )
+}
+
 // Only the moving sky in the fixture has a broad band of warm peach pixels.
 // A video clock also advances when a broken decoder shows solid green.
 fn sky(probe: &Probe) -> Option<u32> {
     let frame = probe.frame.as_ref()?;
     let (width, height) = frame.size;
     let bytes = frame.image.as_bytes(0)?;
+    #[cfg(target_os = "linux")]
+    let sample = (frame.source == super::Source::CefTexture).then(|| sample_texture(frame));
+    #[cfg(target_os = "linux")]
+    let bytes = match &sample {
+        Some(pixels) => pixels.as_deref()?,
+        None => bytes,
+    };
     let mut warm = 0;
     for row in bytes
         .chunks_exact(width as usize * 4)

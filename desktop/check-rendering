@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export CANOPY_BLOCKLISTS=""
+cd "$(dirname "$0")/.."
+V="$PWD/.agents/skills/verify-canopy/scripts/canopy-verify"
+mode=${1:-}
+case "$mode" in
+    --gpu) export CANOPY_GPU=1; shift ;;
+    --software) export CANOPY_GPU=0; shift ;;
+    --readback) export CANOPY_GPU=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json; shift
+        [[ -f $VK_DRIVER_FILES ]] || { echo "Install the Mesa lavapipe Vulkan driver" >&2; exit 1; } ;;
+    *) echo "Usage: desktop/check-rendering --gpu|--software|--readback [--bin path]" >&2; exit 2 ;;
+esac
+CANOPY_RUN=$("$V" launch --private --size 1360x860 --seed empty "$@")
+export CANOPY_RUN
+trap '"$V" cleanup' EXIT
+"$V" doctor
+source "$CANOPY_RUN/run.env"
+export DISPLAY="$DISPLAY_NUM" XDG_RUNTIME_DIR="$RUN/rt"
+unset WAYLAND_DISPLAY
+id=$(xdotool search --onlyvisible --name Canopy | head -1)
+xdotool windowmove "$id" 0 0
+"$V" resize 735 700
+python3 - "$id" "$EVIDENCE" "$V" <<'PY'
+import os
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from PIL import Image
+from Xlib import X, display
+
+window_id, evidence, verify = sys.argv[1:]
+run = Path(os.environ["CANOPY_RUN"])
+window = display.Display().create_resource_object("window", int(window_id))
+assert int(subprocess.check_output(["xdotool", "getwindowpid", window_id])) == int((run / "canopy.pid").read_text())
+
+html = b"""<!doctype html><title>Pipeline</title>
+<style>
+body { margin: 0; height: 3800px; background: repeating-linear-gradient(#044ddb 0 100px,#e73217 100px 200px) }
+header { position: fixed; width: 100%; height: 170px; background: linear-gradient(#0d4cda 0 80px,#007a3b 80px 160px,#e73217 160px) }
+</style>
+<header></header>
+<script>
+let frame = 0, running = true;
+function step() {
+  if (!running) return;
+  scrollTo(0, 100 * (Math.floor(frame++ / 6) % 2));
+  requestAnimationFrame(step);
+}
+step();
+onwheel = () => {
+  running = false;
+  document.querySelector("header").style.background = "#c149ff";
+};
+</script>"""
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(html)
+
+
+def shot(name):
+    size = window.get_geometry()
+    pixels = window.get_image(0, 0, size.width, size.height, X.ZPixmap, 0xffffffff).data
+    image = Image.frombytes("RGB", (size.width, size.height), pixels, "raw", "BGRX")
+    image.save(Path(evidence) / (name + ".png"))
+    return image
+
+
+def input_event(*args):
+    subprocess.run(["xdotool", *args], check=True)
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+subprocess.run([verify, "open", f"http://127.0.0.1:{server.server_port}/"], check=True)
+input_event("windowfocus", window_id, "mousemove", "414", "277")
+time.sleep(0.5)
+page = shot("page")
+assert [page.getpixel((650, y)) for y in (76, 150, 207)] == [(13, 76, 218), (0, 122, 59), (231, 50, 23)], "wrong page colors or orientation"
+input_event("click", "3")
+time.sleep(0.35)
+shot("menu")
+backdrop, menu = set(), set()
+for _ in range(56):
+    backdrop.add(window.get_image(318, 376, 1, 1, X.ZPixmap, 0xffffffff).data[:3])
+    menu.add(window.get_image(463, 353, 98, 36, X.ZPixmap, 0xffffffff).data)
+    time.sleep(0.02)
+assert backdrop == {bytes([219, 77, 4]), bytes([23, 50, 231])}, "page stopped scrolling"
+assert len(menu) == 1 and len(set(next(iter(menu))[::4])) > 2, "menu did not cover scrolling page"
+input_event("key", "Escape")
+time.sleep(0.2)
+input_event("mousemove", "315", "329", "click", "5")
+time.sleep(0.5)
+assert shot("wheel").getpixel((650, 150)) == (193, 73, 255), "page missed wheel input"
+server.shutdown()
+PY
+"$V" quit
+case "$mode" in
+    --gpu)
+        grep -q 'Canopy: presenting GPU frames' "$RUN/canopy.log" || { echo "No GPU frames" >&2; exit 1; }
+        if grep 'using CEF readback' "$RUN/canopy.log"; then exit 1; fi ;;
+    --readback) grep 'using CEF readback' "$RUN/canopy.log" ;;
+    --software) if grep 'Canopy: presenting GPU frames' "$RUN/canopy.log"; then exit 1; fi ;;
+esac
+if grep -E 'GPU frame transfer failed|Page stream closed|Page helper (did not|exited)|panicked at' "$RUN/canopy.log"; then exit 1; fi
+echo 'PASS page colors, live scrolling below a GPUI menu, wheel input and shutdown'

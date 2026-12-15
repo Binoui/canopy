@@ -7,7 +7,7 @@ mod wgpu_renderer;
 
 pub use cosmic_text_system::*;
 #[cfg(target_os = "linux")]
-pub use frame::{frame_device, register_frame};
+pub use frame::{frame_device, frame_texture, register_frame};
 pub use wgpu;
 pub use wgpu_atlas::*;
 pub use wgpu_context::*;

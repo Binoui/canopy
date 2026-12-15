@@ -46,7 +46,15 @@ impl Probe {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (page, frames) = Page::spawn(command).expect("start local page helper");
+        let (page, frames) = if std::env::var("CANOPY_GPU").as_deref() == Ok("1")
+            && std::path::Path::new(command.get_program()).ends_with("cef/helper")
+            && !live
+        {
+            Page::spawn_cef(command)
+        } else {
+            Page::spawn(command)
+        }
+        .expect("start local page helper");
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(frame) = frames.recv().await {
                 let result = this.update_in(cx, |probe, window, cx| {
@@ -161,6 +169,8 @@ impl Probe {
         if self.scene_us.len() == 60 {
             let callback = if frame.source == Source::CefPaint {
                 "CEF OnPaint".to_string()
+            } else if frame.source == Source::CefTexture {
+                "CEF OnAcceleratedPaint".to_string()
             } else {
                 let engine = match frame.source {
                     Source::Servo => "Servo",
@@ -253,6 +263,7 @@ impl Render for Probe {
             Some(Source::WpeShm) => "WPE · Shared memory",
             Some(Source::CefPaint | Source::Servo) if self.live => "Temporary session",
             Some(Source::CefPaint) => "CEF · BGRA frames",
+            Some(Source::CefTexture) => "CEF · GPU textures",
             Some(Source::Servo) => "Servo · GL readback",
         };
         let (fw, fh) = frame.map_or(target, |f| f.size);
@@ -406,7 +417,7 @@ impl Render for Probe {
                         footer
                             .child(div().text_color(rgb(0x183e36)).child(
                                 match frame.map(|f| f.source) {
-                                    Some(Source::CefPaint) => "CEF preview",
+                                    Some(Source::CefPaint | Source::CefTexture) => "CEF preview",
                                     Some(Source::Servo) => "Servo preview",
                                     _ => "Website preview",
                                 },

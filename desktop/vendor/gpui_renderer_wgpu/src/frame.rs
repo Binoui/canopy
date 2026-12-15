@@ -60,6 +60,11 @@ pub fn frame_device() -> Option<(Arc<Device>, Arc<Queue>)> {
     })
 }
 
+/// Look up a registered image for the video probe's pixel check.
+pub fn frame_texture(device: &Arc<Device>, image: ImageId) -> Option<Texture> {
+    Frames::for_device(&DEVICES.lock(), device)?.texture(image)
+}
+
 /// Register one sampleable BGRA texture per fresh image token before its first paint.
 pub fn register_frame(image: &Arc<RenderImage>, device: &Arc<Device>, texture: Texture) {
     let Some(frames) = Frames::for_device(&DEVICES.lock(), device) else {
