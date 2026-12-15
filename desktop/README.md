@@ -4,7 +4,7 @@ Canopy uses GPUI for its windows and CEF (Chromium Embedded Framework) for web p
 
 ## Browse with the Canopy tree
 
-Install the [Linux prerequisites](../README.md#quick-start) and run this from the checkout. The first launch downloads the pinned 340 MB CEF 158.0.7 SDK, verifies its SHA-256 digest and builds the helper under `desktop/target/cef`. Run `desktop/cef/build` ahead of time to prepare the runtime without opening a profile. Cargo builds and unit tests need no CEF download.
+Install the [Linux prerequisites](../README.md#quick-start) and run this from the checkout. The first launch downloads the pinned 340 MB CEF 158.0.7 SDK, verifies its SHA-256 digest and builds the helper under `desktop/target/cef`. Run `desktop/cef/build` ahead of time to prepare the runtime without opening a profile. Cargo builds and unit tests need no CEF download. That SDK has no H.264 or AAC, so when the system `cef` package (Arch `extra/cef`) is the same 158.0.7 build, the runtime copies it instead and sites such as Reddit and X can play their video.
 
 ```sh
 cargo run --locked
