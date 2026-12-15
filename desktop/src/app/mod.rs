@@ -2097,11 +2097,6 @@ impl Render for Shell {
         }
         let c = chrome::colors(cx);
         let size = window.viewport_size();
-        let bounds = self.page_bounds(window);
-        let side = f32::from(bounds.left());
-        let w = f32::from(bounds.size.width);
-        let h = f32::from(bounds.size.height);
-        self.requested = (w as u32, h as u32);
         if !matches!(self.mode, Mode::Read) {
             self.blur_reference();
         }
@@ -2118,9 +2113,15 @@ impl Render for Shell {
         if let Some(old) = self.panes.retired.take() {
             cx.drop_image(old.image, Some(window));
         }
+        let bounds = self.page_bounds(window);
+        let side = f32::from(bounds.left());
+        let w = f32::from(bounds.size.width);
+        let h = f32::from(bounds.size.height);
+        self.requested = (w as u32, h as u32);
+        let local_headers = bounds.top() == Pixels::ZERO;
         let mut surface = div()
             .absolute()
-            .top(px(BAR))
+            .top(bounds.top())
             .left(px(side))
             .w(px(w))
             .h(px(h))
@@ -2186,7 +2187,11 @@ impl Render for Shell {
                         .on_click(cx.listener(|this, _, _, cx| this.search(false, cx))),
                 );
         }
-        let mut float_bounds = bounds;
+        let mut float_bounds = if local_headers {
+            panes::content_bounds(bounds)
+        } else {
+            bounds
+        };
         if self.map_in(false) {
             float_bounds.origin.y += px(map::HEADER);
             float_bounds.size.height =
@@ -2221,7 +2226,7 @@ impl Render for Shell {
             .when(side > 0., |s| {
                 s.child(self.rail(f32::from(size.height), cx))
             })
-            .child(self.toolbar(side, cx))
+            .when(!local_headers, |root| root.child(self.toolbar(side, cx)))
             .child(surface)
             .children(self.placement_menu(window, cx))
             .children(self.reading_panel(cx))

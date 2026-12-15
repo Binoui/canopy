@@ -121,6 +121,13 @@ pub(super) fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
         }
         "back" => r#"<path d="M15 6l-6 6 6 6" stroke-width="1.9"/>"#,
         "forward" => r#"<path d="M9 6l6 6-6 6" stroke-width="1.9"/>"#,
+        "capture" => {
+            r#"<circle cx="12" cy="12" r="10" stroke-width="1.8"/><rect x="8" y="8" width="8" height="8" rx="1" fill="currentColor"/>"#
+        }
+        "location" => {
+            r#"<path d="M19 10c0 5-7 12-7 12S5 15 5 10a7 7 0 1 1 14 0Z" stroke-width="2"/><circle cx="12" cy="10" r="2" stroke-width="2"/>"#
+        }
+        "more" => r#"<path d="M5 12h.1M12 12h.1M19 12h.1" stroke-width="3"/>"#,
         "reload" => r#"<path d="M20 5v6h-6m6 0a8 8 0 1 0-2 7" stroke-width="1.8"/>"#,
         _ => unreachable!("missing icon {name}"),
     };
@@ -207,24 +214,74 @@ fn close_tree(id: TreeId, cx: &mut Context<Shell>) -> Stateful<Div> {
 }
 
 impl Shell {
-    pub(super) fn toolbar(&self, side: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn toolbar_start(&self, bar: Div, width: f32, cx: &mut Context<Self>) -> (Div, f32) {
         let c = colors(cx);
         let capture = self.capture.label(self.document);
         let location = self.location_label();
         let sharing = usize::from(capture.is_some()) + usize::from(location.is_some());
-        let available = self.requested.0 as f32 - 400.;
-        let label_width = (available / sharing.max(1) as f32).clamp(120., 280.);
-        let service_caption = |label: &str| {
-            if label_width < 170. {
+        let width = width - if self.collapsed { 26. } else { 0. };
+        let available = (width - 320.) / sharing.max(1) as f32;
+        let compact = available < 115.;
+        let label_width = if compact { 16. } else { available.min(280.) };
+        let service = |control: Stateful<Div>, label: String, symbol| {
+            let caption = if label_width < 170. {
                 label
                     .split_once(" · ")
-                    .map_or(label, |(action, _)| action)
-                    .to_owned()
+                    .map_or(label.as_str(), |(action, _)| action)
             } else {
-                label.to_owned()
-            }
+                &label
+            };
+            let control = control
+                .px(px(if compact { 5. } else { 8. }))
+                .h(px(28.))
+                .flex_shrink_0()
+                .text_color(rgb(c.danger));
+            let control = if compact {
+                control.child(icon(symbol, 16., c.danger))
+            } else {
+                control.child(
+                    div()
+                        .max_w(px(label_width))
+                        .truncate()
+                        .child(caption.to_owned()),
+                )
+            };
+            control.tooltip(move |_, cx| cx.new(|_| Tip(label.clone())).into())
         };
-        let narrow = self.requested.0 as f32 - label_width * (sharing as f32) < 720.;
+        let bar = bar
+            .when(self.collapsed, |s| {
+                s.child(
+                    Self::collapse(cx)
+                        .flex_shrink_0()
+                        .tooltip(|_, cx| cx.new(|_| Tip("Show sidebar".into())).into()),
+                )
+            })
+            .when_some(capture, |s, label| {
+                s.child(service(
+                    button("stop-capture", cx, |s, cx| {
+                        s.capture.stop();
+                        s.page.send("capture-stop 0".into());
+                        cx.notify();
+                    }),
+                    label,
+                    "capture",
+                ))
+            })
+            .when_some(location, |s, label| {
+                s.child(service(
+                    button("stop-location", cx, Self::stop_location),
+                    label,
+                    "location",
+                ))
+            });
+        (
+            bar,
+            width - (label_width + if compact { 10. } else { 16. }) * sharing as f32,
+        )
+    }
+
+    pub(super) fn toolbar(&self, side: f32, cx: &mut Context<Self>) -> Div {
+        let c = colors(cx);
         let bar = row()
             .absolute()
             .left(px(side))
@@ -234,36 +291,9 @@ impl Shell {
             .bg(rgb(c.chrome))
             .px(px(8.))
             .border_b_1()
-            .border_color(rgb(c.border))
-            .when(self.collapsed, |s| s.child(Self::collapse(cx)))
-            .when_some(capture, |s, label| {
-                let caption = service_caption(&label);
-                s.child(
-                    button("stop-capture", cx, |s, cx| {
-                        s.capture.stop();
-                        s.page.send("capture-stop 0".into());
-                        cx.notify();
-                    })
-                    .px_2()
-                    .h(px(28.))
-                    .flex_shrink_0()
-                    .text_color(rgb(c.danger))
-                    .tooltip(move |_, cx| cx.new(|_| Tip(label.clone())).into())
-                    .child(div().max_w(px(label_width)).truncate().child(caption)),
-                )
-            })
-            .when_some(location, |s, label| {
-                let caption = service_caption(&label);
-                s.child(
-                    button("stop-location", cx, Self::stop_location)
-                        .px_2()
-                        .h(px(28.))
-                        .flex_shrink_0()
-                        .text_color(rgb(c.danger))
-                        .tooltip(move |_, cx| cx.new(|_| Tip(label.clone())).into())
-                        .child(div().max_w(px(label_width)).truncate().child(caption)),
-                )
-            });
+            .border_color(rgb(c.border));
+        let (bar, width) = self.toolbar_start(bar, self.requested.0 as f32, cx);
+        let narrow = width < 720.;
         let title = match &self.mode {
             Mode::Find(p) => Some(p.scope.title()),
             Mode::Reader(_) => Some("Saved text"),
@@ -348,21 +378,7 @@ impl Shell {
             page.map(|v| format!("{} · {}", site_key(&v.url), v.label()))
                 .unwrap_or_else(|| "Search or enter an address".into())
         };
-        let live = self.live_pages.iter().find(|p| Some(p.document) == focused);
-        let back = live.map_or_else(
-            || page.and_then(|v| v.navigation_parent()).is_some(),
-            |page| page.history.back(&self.forest, &page.committed).is_some(),
-        );
-        let forward = live.is_some_and(|page| {
-            page.history
-                .forward(&self.forest, page.committed.visit)
-                .is_some()
-        }) || page.is_some_and(|v| !self.forest.children(v.id).is_empty());
-        let visit = self
-            .forest
-            .current()
-            .filter(|_| self.panes.enabled && self.document.is_some());
-        let split = visit.is_some_and(|v| self.pane_label(v).is_some());
+        let (back, forward) = self.history_available(focused, page);
         let mut bar = bar
             .child(
                 button("back", cx, |s, cx| s.page_command(Act::Back, cx))
@@ -392,9 +408,10 @@ impl Shell {
                     .tooltip(|_, cx| cx.new(|_| Tip("Reload    Ctrl+R".into())).into())
                     .child(icon("reload", 15., c.muted)),
             )
-            .when(self.collapsed && visit.is_some(), |bar| {
-                bar.child(Self::map_button(cx))
-            })
+            .when(
+                self.collapsed && self.panes.enabled && self.document.is_some(),
+                |bar| bar.child(Self::map_button(cx)),
+            )
             .child(
                 button("search", cx, |s, cx| s.search(false, cx))
                     .flex_1()
@@ -411,67 +428,17 @@ impl Shell {
                     .when(!narrow, |s| s.child(c.shortcut("Ctrl K"))),
             )
             .child(div().w(px(6.)).flex_shrink_0())
-            .when(visit.is_some(), |bar| {
-                bar.when_some(self.other_side(), |bar, other| {
-                    let number = if self.third_visible() && self.reference_input().is_some() {
-                        "3"
-                    } else if other == 1 {
-                        "1"
-                    } else {
-                        "2"
-                    };
+            .when(
+                self.document.is_some() && self.document == self.reference_doc(),
+                |bar| {
                     bar.child(
-                        button("switch-pane", cx, Self::switch_pane)
-                            .tooltip(|_, cx| cx.new(|_| Tip("Focus next pane".into())).into())
-                            .flex_shrink_0()
+                        button("dock", cx, Self::dock_float)
                             .h(px(28.))
-                            .px(px(6.))
-                            .justify_center()
-                            .child(pane_number(number, true, cx))
-                            .child(icon("cycle", 16., c.ink)),
+                            .px_2()
+                            .child("Dock"),
                     )
-                })
-                .when(
-                    (!split && self.document != self.reference_doc())
-                        || self.can_add_third()
-                        || (self.parked_third() && self.other_side().is_some()),
-                    |bar| {
-                        bar.child(
-                            button("add-pane", cx, Self::begin_add)
-                                .h(px(28.))
-                                .px_2()
-                                .flex_shrink_0()
-                                .bg(rgb(c.active))
-                                .text_color(rgb(c.ink))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(icon("plus", 14., c.ink))
-                                .child("Add pane")
-                                .tooltip(|_, cx| {
-                                    cx.new(|_| Tip("Add pane    Ctrl+Alt+S".into())).into()
-                                }),
-                        )
-                    },
-                )
-                .when(split, |bar| {
-                    let button = if self.document == self.reference_doc() {
-                        button("dock", cx, Self::dock_float).child("Dock")
-                    } else {
-                        button("end-split", cx, Self::end_split)
-                            .child("End split")
-                            .tooltip(|_, cx| {
-                                cx.new(|_| {
-                                    Tip("Keep only this page in view    Ctrl+Alt+Shift+S".into())
-                                })
-                                .into()
-                            })
-                    };
-                    bar.child(button.h(px(28.)).px_2().flex_shrink_0())
-                })
-                .when_some(
-                    visit.filter(|_| !split && self.document != self.reference_doc()),
-                    |bar, v| bar.child(self.grip(v, cx)),
-                )
-            })
+                },
+            )
             .children(self.playing_button(cx))
             .children(self.sound_button(cx))
             .children(self.scale_button(cx));
@@ -529,6 +496,33 @@ impl Shell {
         bar.child(Self::settings_button(cx))
             .children(self.login_button(narrow, cx))
             .child(self.sync_button(cx))
+    }
+
+    pub(super) fn history_available(
+        &self,
+        focused: Option<u32>,
+        page: Option<&Visit>,
+    ) -> (bool, bool) {
+        let live = self.live_pages.iter().find(|p| Some(p.document) == focused);
+        let back = live.map_or_else(
+            || page.and_then(|v| v.navigation_parent()).is_some(),
+            |page| page.history.back(&self.forest, &page.committed).is_some(),
+        );
+        let forward = live.is_some_and(|page| {
+            page.history
+                .forward(&self.forest, page.committed.visit)
+                .is_some()
+        }) || page.is_some_and(|v| !self.forest.children(v.id).is_empty());
+        (back, forward)
+    }
+
+    pub(super) fn page_indicators(&self, bar: Div, width: f32, cx: &mut Context<Self>) -> Div {
+        bar.when(width >= 640., |bar| {
+            bar.children(self.playing_button(cx))
+                .children(self.sound_button(cx))
+                .children(self.scale_button(cx))
+        })
+        .children(self.login_button(width < 820., cx))
     }
 
     fn map_button(cx: &mut Context<Self>) -> Stateful<Div> {

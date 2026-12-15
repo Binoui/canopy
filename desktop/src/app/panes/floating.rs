@@ -217,6 +217,22 @@ impl Shell {
                     )
                     .on_mouse_down(MouseButton::Left, begin(Gesture::Move)),
             )
+            .when_some(doc.filter(|_| !collapsed), |bar, doc| {
+                let frame = Bounds::new(rect.origin + bounds.origin, rect.size);
+                let mut menu = vec![PaneAction::Address(doc)];
+                let (back, forward) = self.history_available(
+                    Some(doc),
+                    self.reference_visit().and_then(|id| self.forest.visit(id)),
+                );
+                if back {
+                    menu.push(PaneAction::Back(doc));
+                }
+                if forward {
+                    menu.push(PaneAction::Forward(doc));
+                }
+                menu.push(PaneAction::Reload(doc));
+                bar.child(self.pane_options(doc, frame, menu, cx))
+            })
             .child(
                 button("float-collapse", tip)
                     .w(BUTTON)

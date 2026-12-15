@@ -41,6 +41,7 @@ enum Action {
     MuteTree(TreeId),
     Settings,
     Sync,
+    Pane(panes::PaneAction),
 }
 
 impl Menu {
@@ -140,10 +141,32 @@ impl Shell {
     }
 
     pub(super) fn toolbar_menu(&mut self, cx: &mut Context<Self>) {
-        let mut menu = Menu::new(
+        let menu = Menu::new(
             self.requested.0 as f32 + if self.collapsed { 0. } else { RAIL } - 250.,
             BAR,
         );
+        self.show_toolbar_menu(menu, cx);
+    }
+
+    pub(crate) fn pane_menu(
+        &mut self,
+        rect: Bounds<Pixels>,
+        actions: &[panes::PaneAction],
+        cx: &mut Context<Self>,
+    ) {
+        let mut menu = Menu::new(f32::from(rect.right()) - 250., f32::from(rect.top()) + BAR);
+        for &action in actions {
+            menu.add(action.label().1, Action::Pane(action));
+        }
+        menu.divider();
+        if let Some(page) = self.focused_page() {
+            self.page_items(&mut menu, page.id);
+            menu.divider();
+        }
+        self.show_toolbar_menu(menu, cx);
+    }
+
+    fn show_toolbar_menu(&mut self, mut menu: Menu, cx: &mut Context<Self>) {
         if let Some(page) = self.focused_page() {
             let pinned = self.forest.standing(page.id) == Some(Standing::Pinned);
             let saved = self.bookmarks.iter().any(|b| b.url == page.url);
@@ -407,7 +430,13 @@ impl Shell {
         let Some(mut menu) = self.menu.take() else {
             return;
         };
-        if index >= menu.items.len() || self.loading.is_some() {
+        if index >= menu.items.len()
+            || (self.loading.is_some()
+                && !matches!(
+                    menu.items[index].1,
+                    Action::Pane(_) | Action::Settings | Action::Sync
+                ))
+        {
             return;
         }
         match menu.items.swap_remove(index).1 {
@@ -451,6 +480,7 @@ impl Shell {
                 }
             }
             Action::Downloads(id) => self.show_downloads(id, cx),
+            Action::Pane(action) => action.run(self, cx),
             Action::Settings => self.open_settings(cx),
             Action::Sync => self.open_sync(cx),
             Action::Select(id) => self.select_page(id, false, cx),
