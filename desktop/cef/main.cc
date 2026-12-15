@@ -11,12 +11,12 @@
 #include "blocking.h"
 #include "downloads.h"
 #include "favicon.h"
+#include "gpu.h"
 #include "gtk_cookies.h"
 #include "gtk_storage.h"
 #include "logins.h"
 #include "navigation.h"
 #include "permissions.h"
-#include "texture.h"
 #include "worker.h"
 
 #include <bit>
@@ -120,6 +120,7 @@ class Page;
 
 class Session final : public CefBaseRefCounted {
   public:
+    std::unique_ptr<GpuFrames> gpu;
     CefRefPtr<Page> active, companion, reference;
     std::map<int, CefRefPtr<Page>> provisional;
     std::map<int, CefRefPtr<Page>> parked;
@@ -161,10 +162,10 @@ class Page final : public CefClient,
   public:
     Page(Session &session, Mode mode, CefRefPtr<Blocker> blocker, CefRefPtr<Audio> audio)
         : session_(session), mode_(mode), blocker_(blocker), audio_(audio) {}
-    bool Create(const std::string &url, bool textures_enabled = false) {
+    bool Create(const std::string &url, bool check_textures = false) {
         CefWindowInfo window;
         window.SetAsWindowless(0);
-        window.shared_texture_enabled = textures_enabled;
+        window.shared_texture_enabled = check_textures || session_.gpu;
         CefBrowserSettings options;
         options.windowless_frame_rate = 60;
         auto extra = CefDictionaryValue::Create();
@@ -215,24 +216,27 @@ class Page final : public CefClient,
 
     void OnPaint(CefRefPtr<CefBrowser>, PaintElementType type, const RectList &, const void *bgra, int width,
                  int height) override {
-        if (type != PET_VIEW || closing_ || (mode_ == Mode::Browser && !Visible()) ||
-            (popup_ && popup_->popup_document_) || (mode_ == Mode::Popup && !popup_document_))
+        if (!CanPaint(type))
             return;
-        // OnPaint already owns a CPU image. Any Chromium readback preceded this callback.
-        using namespace std::chrono;
-        const uint64_t stamp = duration_cast<microseconds>(system_clock::now().time_since_epoch()).count();
-        static_assert(std::endian::native == std::endian::little);
-        const uint32_t document = popup_document_ ? popup_document_ : navigation_.document();
-        const uint32_t kind = mode_ == Mode::Sites ? 5 : popup_document_ ? 6 : document ? 7 : 2;
-        const uint32_t header[] = {uint32_t(width), uint32_t(height), kind, document};
-        const uint16_t length = origin_.size();
-        if (fwrite(header, sizeof header, 1, stdout) != 1 || fwrite(&stamp, sizeof stamp, 1, stdout) != 1 ||
-            (mode_ == Mode::Sites && (fwrite(&length, sizeof length, 1, stdout) != 1 ||
-                                      fwrite(origin_.data(), 1, length, stdout) != length)) ||
+        if (!PaintHeader(width, height, false) ||
             fwrite(bgra, size_t(width) * height * 4, 1, stdout) != 1 || fflush(stdout)) {
             Close();
         }
     }
+
+    void OnAcceleratedPaint(CefRefPtr<CefBrowser>, PaintElementType type, const RectList &,
+                            const CefAcceleratedPaintInfo &info) override {
+        if (!CanPaint(type))
+            return;
+        if (!session_.gpu)
+            return textures.Inspect(info);
+        if (!PaintHeader(width_, height_, true) || fflush(stdout) || !session_.gpu->Paint(info, width_, height_)) {
+            fprintf(stderr, "CEF GPU frame transfer failed\n");
+            std::exit(1);
+        }
+    }
+
+    TextureCheck textures;
 
     bool StartDragging(CefRefPtr<CefBrowser>, CefRefPtr<CefDragData> data, DragOperationsMask, int, int) override {
         if (mode_ == Mode::Browser && session_.Focused() == this && pressed_ && data->IsLink() && !data->IsFile()) {
@@ -284,15 +288,6 @@ class Page final : public CefClient,
         event->SetInt("active", std::max(active, 0));
         SendEvent(event);
     }
-
-    void OnAcceleratedPaint(CefRefPtr<CefBrowser>, PaintElementType type, const RectList &,
-                            const CefAcceleratedPaintInfo &info) override {
-        if (type == PET_VIEW)
-            textures.Inspect(info);
-    }
-
-    TextureCheck textures;
-
 
     void OnAddressChange(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
                          const CefString &url) override {
@@ -454,6 +449,7 @@ class Page final : public CefClient,
             !target.starts_with("http://"))
             return true;
         window.SetAsWindowless(0);
+        window.shared_texture_enabled = false;
         popup_ = new Page(session_, Mode::Popup, blocker_, nullptr);
         popup_->opener_ = this;
         popup_->width_ = std::clamp(features.widthSet ? features.width : 520, 320, 1400);
@@ -796,6 +792,24 @@ class Page final : public CefClient,
 
     bool Visible() const {
         return session_.active == this || session_.companion == this || session_.reference == this;
+    }
+
+    bool CanPaint(PaintElementType type) const {
+        return type == PET_VIEW && !closing_ && (mode_ != Mode::Browser || Visible()) &&
+               !(popup_ && popup_->popup_document_) && (mode_ != Mode::Popup || popup_document_);
+    }
+
+    bool PaintHeader(int width, int height, bool accelerated) const {
+        using namespace std::chrono;
+        const uint64_t stamp = duration_cast<microseconds>(system_clock::now().time_since_epoch()).count();
+        static_assert(std::endian::native == std::endian::little);
+        const uint32_t document = popup_document_ ? popup_document_ : navigation_.document();
+        const uint32_t kind = mode_ == Mode::Sites ? 5 : popup_document_ ? 6 : document ? 7 : 2;
+        const uint32_t header[] = {uint32_t(width), uint32_t(height), kind | (accelerated ? 0x100u : 0u), document};
+        const uint16_t length = origin_.size();
+        return fwrite(header, sizeof header, 1, stdout) == 1 && fwrite(&stamp, sizeof stamp, 1, stdout) == 1 &&
+               (mode_ != Mode::Sites || (fwrite(&length, sizeof length, 1, stdout) == 1 &&
+                                         fwrite(origin_.data(), 1, length, stdout) == length));
     }
 
     void RefreshNavigation() {
@@ -1188,6 +1202,7 @@ int RunBrowser(const CefMainArgs &args, std::string_view mode) {
         settings.persist_session_cookies = true;
     }
     settings.log_severity = LOGSEVERITY_WARNING;
+    const bool gpu = FrameRequest::Inherit() && !check_textures && (kind == Mode::Browser || kind == Mode::Fixture);
     const bool filtering = kind == Mode::Browser && Blocker::inherit();
     auto audio = kind == Mode::Browser ? Audio::inherit() : nullptr;
     if (kind == Mode::Browser)
@@ -1206,6 +1221,8 @@ int RunBrowser(const CefMainArgs &args, std::string_view mode) {
     }
     auto blocker = filtering ? Blocker::start() : nullptr;
     CefRefPtr<Session> session = new Session;
+    if (gpu)
+        session->gpu = GpuFrames::Create();
     auto &page = session->active;
     page = new Page(*session, kind, blocker, audio);
     int result = 0;
