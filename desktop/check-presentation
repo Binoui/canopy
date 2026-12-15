@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export CANOPY_BLOCKLISTS=""
+cd "$(dirname "$0")/.."
+V="$PWD/.agents/skills/verify-canopy/scripts/canopy-verify"
+CANOPY_RUN=$("$V" launch --private --size 1360x860 --seed empty "$@")
+export CANOPY_RUN
+trap '"$V" cleanup' EXIT
+"$V" doctor
+source "$CANOPY_RUN/run.env"
+export DISPLAY="$DISPLAY_NUM" XDG_RUNTIME_DIR="$RUN/rt"
+unset WAYLAND_DISPLAY
+id=$(xdotool search --onlyvisible --name Canopy | head -1)
+xdotool windowmove "$id" 0 0
+"$V" resize 735 700
+"$V" open "http://127.0.0.1:$PORT/p/Orchard"
+"$V" open "http://127.0.0.1:$PORT/p/Garden"
+python3 - "$id" <<'PY'
+import os
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from Xlib import X, display
+from Xlib.ext import xtest
+
+run = Path(os.environ["CANOPY_RUN"])
+db = sqlite3.connect(f"file:{run}/data/forest.sqlite3?mode=ro", uri=True)
+d = display.Display()
+window = d.create_resource_object("window", int(sys.argv[1]))
+subprocess.run(["xdotool", "windowfocus", sys.argv[1], "mousemove", "439", "302"], check=True)
+time.sleep(0.3)
+
+
+def title():
+    return db.execute("SELECT title FROM session JOIN visits ON current_id=id").fetchone()[0]
+
+
+def heading():
+    return window.get_image(287, 117, 416, 85, X.ZPixmap, 0xffffffff).data
+
+
+def check(key, destination):
+    before = heading()
+    if key:
+        process = subprocess.Popen(["xdotool", "key", key])
+    else:
+        xtest.fake_input(d, X.ButtonPress, 1)
+        d.sync()
+        time.sleep(0.045)
+        xtest.fake_input(d, X.ButtonRelease, 1)
+        d.flush()
+    blank = False
+    end = time.monotonic() + 0.75
+    while time.monotonic() < end:
+        strip = window.get_image(288, 240, 400, 1, X.ZPixmap, 0xffffffff).data
+        if strip[::4] == bytes([15]) * 400:
+            blank = True
+        time.sleep(0.001)
+    if key and process.wait():
+        sys.exit(f"Could not send {key}")
+    if title() != destination or heading() == before:
+        sys.exit(f"Expected a new page titled {destination}, got {title()}")
+    if blank:
+        print(f"Blank reading area on the way to {destination}")
+    return blank
+
+
+article = "Garden"
+failures = 0
+for _ in range(5):
+    article += " 1"
+    failures += check(None, article)
+for _ in range(5):
+    failures += check("ctrl+1", "Orchard")
+    failures += check("ctrl+2", article)
+if failures:
+    sys.exit("FAIL blank reading area during navigation")
+print("PASS reading area stayed visible across 5 links and 10 session switches")
+PY
