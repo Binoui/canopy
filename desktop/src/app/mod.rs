@@ -1255,7 +1255,7 @@ impl Shell {
             Event::DragLink { document, url }
                 if self.panes.enabled
                     && self.pressed == Some(document)
-                    && self.document == Some(document) =>
+                    && self.page_input() == Some(document) =>
             {
                 self.panes.link = canopy::address::web_url(&url).ok();
                 return Ok(());
@@ -1272,7 +1272,7 @@ impl Shell {
                 x,
                 y,
                 target,
-            } if self.document == Some(document)
+            } if self.page_input() == Some(document)
                 && self.popup.is_none()
                 && self.loading.is_none()
                 && !self.mode.overlay() =>
@@ -1559,6 +1559,9 @@ impl Shell {
         if self.panes.menu.is_some() {
             return self.placement_key(event, window, cx);
         }
+        if self.menu_key(key, cx) {
+            return;
+        }
         if let Some((id, proceed)) = self.form_question() {
             match (ctrl, alt, key) {
                 (_, _, "escape") => return self.answer_form(id, false),
@@ -1598,9 +1601,7 @@ impl Shell {
             if ctrl && !alt && !shift && key == "e" && self.active().is_some() {
                 return self.toggle_map(cx);
             }
-            if let Some(doc) = self.reference_input()
-                && self.menu.is_none()
-            {
+            if let Some(doc) = self.reference_input() {
                 if ctrl && !alt && key == "w" {
                     return self.close_float(cx);
                 }
@@ -1635,9 +1636,6 @@ impl Shell {
             {
                 self.popup_input(&input);
             }
-            return;
-        }
-        if self.menu.is_some() && self.menu_key(key, cx) {
             return;
         }
         if !ctrl && !alt && (key == "menu" || (key == "f10" && shift)) {
@@ -2060,8 +2058,8 @@ impl Render for Shell {
             .children(self.popup_view(size, cx))
             .when(!self.detached_focused(), |root| {
                 root.children(self.permission_popup(cx).or_else(|| self.login_popup(cx)))
-                    .children(self.context_menu(size, cx))
                     .children(self.form_dialog(cx))
             })
+            .children(self.context_menu(window, cx))
     }
 }

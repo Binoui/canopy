@@ -234,7 +234,7 @@ class Page final : public CefClient,
     }
 
     bool StartDragging(CefRefPtr<CefBrowser>, CefRefPtr<CefDragData> data, DragOperationsMask, int, int) override {
-        if (mode_ == Mode::Browser && session_.active == this && pressed_ && data->IsLink() && !data->IsFile()) {
+        if (mode_ == Mode::Browser && session_.Focused() == this && pressed_ && data->IsLink() && !data->IsFile()) {
             auto event = CefDictionaryValue::Create();
             event->SetString("event", "draglink");
             event->SetInt("document", navigation_.document());
@@ -249,7 +249,7 @@ class Page final : public CefClient,
     void OnBeforeContextMenu(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, CefRefPtr<CefContextMenuParams> params,
                              CefRefPtr<CefMenuModel> model) override {
         model->Clear();
-        if (mode_ != Mode::Browser || session_.active != this || !navigation_.document() || closing_)
+        if (mode_ != Mode::Browser || session_.Focused() != this || !navigation_.document() || closing_)
             return;
         auto event = CefDictionaryValue::Create();
         event->SetString("event", "menu");

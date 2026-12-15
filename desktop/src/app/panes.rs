@@ -12,6 +12,7 @@ mod saved;
 mod split;
 
 const PANE_BAR: f32 = 36.;
+const LINK_EDGE: f32 = 44.;
 
 fn content_bounds(mut bounds: Bounds<Pixels>, paired: bool) -> Bounds<Pixels> {
     if paired {
@@ -36,9 +37,13 @@ const PLACEMENTS: [(Placement, &str, &str); 4] = [
     (Placement::Window, "Window", "pop-out"),
 ];
 
-#[derive(Clone, Copy)]
+enum PlacementSource {
+    Page(VisitId),
+    Link { parent: VisitId, url: Url },
+}
+
 pub(super) struct PlacementMenu {
-    visit: VisitId,
+    source: PlacementSource,
     owner: gpui::WindowId,
     selected: usize,
 }
@@ -210,7 +215,15 @@ impl Shell {
         }
         let visit = self.forest.current()?;
         let tree = self.forest.tree_of(visit)?;
-        if let Some(old) = previous.filter(|v| self.forest.tree_of(*v) == Some(tree)) {
+        // A link in a floating or detached page can belong to a different tree.
+        let anchor = previous
+            .filter(|v| self.forest.tree_of(*v) == Some(tree))
+            .or_else(|| {
+                placement
+                    .and(self.current()?.parent)
+                    .filter(|v| self.forest.tree_of(*v) == Some(tree))
+            });
+        if let Some(old) = anchor {
             if let Some(target) = placement {
                 let pair = self.panes.pairs.entry(tree).or_insert(Pair::new(old));
                 let side = usize::from(target != Placement::Left);
@@ -236,24 +249,49 @@ impl Shell {
         self.other_visit().and_then(|visit| self.doc_for(visit))
     }
 
-    pub(crate) fn beside(&mut self, act: Act, cx: &mut Context<Self>) {
-        let target = if self.forest.current().and_then(|v| self.pair()?.side(v)) == Some(1) {
+    pub(crate) fn beside_target(&self) -> Placement {
+        if self.forest.current().and_then(|v| self.pair()?.side(v)) == Some(1) {
             Placement::Left
         } else {
             Placement::Right
-        };
-        self.navigate_placed(act, target, cx);
+        }
     }
 
-    fn navigate_placed(&mut self, act: Act, target: Placement, cx: &mut Context<Self>) {
+    pub(crate) fn navigate_placed(&mut self, act: Act, target: Placement, cx: &mut Context<Self>) {
         let side = usize::from(target != Placement::Left);
-        if self.other_side() == Some(side) {
+        if let Act::Go(_, canopy::browser::NavigationTarget::ChildOf(parent)) = &act
+            && self.reference_input().is_some()
+            && (self.reference_doc() == self.document
+                || self.forest.tree_of(*parent) != self.active().map(|t| t.id))
+        {
+            self.close_float(cx);
+        } else if target != Placement::Window && self.other_side() == Some(side) {
             self.focus_peer(cx);
         }
         self.navigate(act, cx);
         if let Some(load) = &mut self.loading {
             load.placement = Some(target);
         }
+    }
+
+    pub(crate) fn place_link(
+        &mut self,
+        parent: VisitId,
+        url: Url,
+        target: Placement,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.panes.enabled || self.focused_page().is_none_or(|v| v.id != parent) {
+            return;
+        }
+        let act = Act::Go(url, canopy::browser::NavigationTarget::ChildOf(parent));
+        if target == Placement::Float {
+            return self.float_page(act, cx);
+        }
+        if target == Placement::Window && self.panes.reference.is_some() {
+            return self.reference_conflict();
+        }
+        self.navigate_placed(act, target, cx);
     }
 
     pub(crate) fn place(&mut self, visit: VisitId, target: Placement, cx: &mut Context<Self>) {
@@ -389,7 +427,8 @@ impl Shell {
         if !window.is_window_active() {
             cx.stop_active_drag(window);
             let resized = self.cancel_resize() | self.panes.float_box.cancel();
-            if self.panes.menu.take().is_some() || resized {
+            let dismissed = self.panes.menu.take().is_some() | self.menu.take().is_some();
+            if dismissed || resized {
                 cx.notify();
             }
             return;
@@ -519,7 +558,6 @@ impl Shell {
     }
 
     pub(super) fn detached_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let size = window.viewport_size();
         let c = chrome::colors(cx);
         div()
             .size_full()
@@ -566,11 +604,11 @@ impl Shell {
                     .is_some_and(|p| p.slots[1] == self.forest.current()),
                 |root| {
                     root.children(self.permission_popup(cx).or_else(|| self.login_popup(cx)))
-                        .children(self.context_menu(size, cx))
                         .children(self.reading_panel(cx))
                         .children(self.form_dialog(cx))
                 },
             )
+            .children(self.context_menu(window, cx))
     }
 
     pub(super) fn page_input(&self) -> Option<u32> {
@@ -653,6 +691,9 @@ impl Shell {
     }
 
     fn web_view(&mut self, doc: u32, bounds: Bounds<Pixels>, cx: &mut Context<Self>) -> Div {
+        if self.reference_input().or(self.document) == Some(doc) {
+            self.panes.offset = (bounds.left().into(), bounds.top().into());
+        }
         let w = f32::from(bounds.size.width).max(1.);
         let h = f32::from(bounds.size.height).max(1.);
         let target = (w.min(3840.) as u32, h.min(2160.) as u32);
@@ -668,35 +709,36 @@ impl Shell {
                 f32::from(p.y - bounds.origin.y) * fh as f32 / h,
             )
         };
-        let release =
-            move |s: &mut Shell, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Shell>| {
-                if s.pressed == Some(doc) {
-                    s.pressed = None;
-                    let (x, y) = local(e.position);
-                    s.input_for(doc, format!("up {x} {y}"), cx);
-                    if let Some(url) = s.panes.link.take() {
-                        cx.notify();
-                        if s.document == Some(doc)
-                            && bounds.contains(&e.position)
-                            && let Some(parent) = s.forest.current()
-                        {
-                            let edge = f32::from(e.position.x - bounds.origin.x);
-                            let target = if edge < 44. {
-                                Placement::Left
-                            } else if edge > w - 44. {
-                                Placement::Right
-                            } else {
-                                return;
-                            };
-                            s.navigate_placed(
-                                Act::Go(url, canopy::browser::NavigationTarget::ChildOf(parent)),
-                                target,
-                                cx,
-                            );
-                        }
+        let release = move |s: &mut Shell,
+                            e: &MouseUpEvent,
+                            window: &mut Window,
+                            cx: &mut Context<Shell>| {
+            if s.pressed == Some(doc) {
+                s.pressed = None;
+                let (x, y) = local(e.position);
+                s.input_for(doc, format!("up {x} {y}"), cx);
+                if let Some(url) = s.panes.link.take() {
+                    cx.notify();
+                    if s.page_input() != Some(doc) || !s.page_bounds(window).contains(&e.position) {
+                        return;
+                    }
+                    let Some(parent) = s.focused_page().map(|v| v.id) else {
+                        return;
+                    };
+                    let edge = f32::from(e.position.x - bounds.origin.x);
+                    if bounds.contains(&e.position) && (edge < LINK_EDGE || edge > w - LINK_EDGE) {
+                        let side = if edge < LINK_EDGE {
+                            Placement::Left
+                        } else {
+                            Placement::Right
+                        };
+                        s.place_link(parent, url, side, cx);
+                    } else {
+                        s.choose_placement(PlacementSource::Link { parent, url }, window, cx);
                     }
                 }
-            };
+            }
+        };
         div()
             .relative()
             .flex_shrink_0()
@@ -705,17 +747,37 @@ impl Shell {
             .overflow_hidden()
             .children(frame.map(|f| img(f.image.clone()).size_full().object_fit(ObjectFit::Fill)))
             .when(
-                self.panes.link.is_some() && self.document == Some(doc),
+                self.panes.link.is_some() && self.pressed == Some(doc),
                 |view| {
                     let edge = || {
                         div()
                             .absolute()
                             .top_0()
                             .bottom_0()
-                            .w(px(44.))
+                            .w(px(LINK_EDGE))
                             .bg(gpui::rgba(0x24ad7980))
                     };
-                    view.child(edge().left_0()).child(edge().right_0())
+                    let c = chrome::colors(cx);
+                    view.child(edge().left_0()).child(edge().right_0()).child(
+                        div()
+                            .absolute()
+                            .bottom(px(18.))
+                            .left(px(LINK_EDGE))
+                            .right(px(LINK_EDGE))
+                            .flex()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .rounded_lg()
+                                    .shadow_md()
+                                    .px_3()
+                                    .py_2()
+                                    .bg(rgb(c.chrome))
+                                    .text_color(rgb(c.text))
+                                    .text_size(px(13.))
+                                    .child("Drop to choose where to open"),
+                            ),
+                    )
                 },
             )
             .on_mouse_down(
@@ -924,9 +986,6 @@ impl Shell {
                 let active = self.document == Some(doc);
                 let highlighted = active && self.reference_input().is_none();
                 let view = content_bounds(rect, pair.is_some());
-                if active {
-                    self.panes.offset = (view.left().into(), view.top().into());
-                }
                 if let Some(pair) = pair {
                     let button = |id: &'static str, tip: &'static str| {
                         div()
@@ -1106,15 +1165,34 @@ impl Shell {
                     .group_hover("page-grip", |s| s.text_color(rgb(c.ink))),
             )
             .on_click(cx.listener(move |s, _, window, cx| {
-                let owner = window.window_handle().window_id();
-                s.panes.menu = Some(PlacementMenu {
-                    visit,
-                    owner,
-                    selected: 0,
-                });
-                cx.notify();
+                s.choose_placement(PlacementSource::Page(visit), window, cx);
             }));
         self.draggable_page(grip, visit, cx)
+    }
+
+    fn choose_placement(
+        &mut self,
+        source: PlacementSource,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.panes.menu = Some(PlacementMenu {
+            source,
+            owner: window.window_handle().window_id(),
+            selected: 0,
+        });
+        cx.notify();
+    }
+
+    fn apply_placement(&mut self, target: Placement, cx: &mut Context<Self>) {
+        let Some(menu) = self.panes.menu.take() else {
+            return;
+        };
+        match menu.source {
+            PlacementSource::Page(visit) => self.place(visit, target, cx),
+            PlacementSource::Link { parent, url } => self.place_link(parent, url, target, cx),
+        }
+        cx.notify();
     }
 
     pub(super) fn placement_key(
@@ -1134,8 +1212,8 @@ impl Shell {
         match key.key.as_str() {
             "escape" => self.panes.menu = None,
             "enter" | "space" if !event.is_held => {
-                let (visit, target) = (menu.visit, PLACEMENTS[menu.selected].0);
-                self.place(visit, target, cx);
+                let target = PLACEMENTS[menu.selected].0;
+                self.apply_placement(target, cx);
             }
             "left" | "up" | "right" | "down" | "tab" => {
                 let back = matches!(key.key.as_str(), "left" | "up")
@@ -1147,18 +1225,15 @@ impl Shell {
     }
 
     pub(super) fn placement_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        let PlacementMenu {
-            visit: v,
-            owner,
-            selected,
-        } = self.panes.menu?;
-        if owner != window.window_handle().window_id() {
+        let placement = self.panes.menu.as_ref()?;
+        if placement.owner != window.window_handle().window_id() {
             return None;
         }
         let bounds = self.page_bounds(window);
         let c = chrome::colors(cx);
         let mut menu = div()
             .flex()
+            .flex_col()
             .w(px(400.))
             .max_w_full()
             .gap(px(6.))
@@ -1169,8 +1244,31 @@ impl Shell {
             .border_color(rgb(c.border))
             .shadow_md()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        for (index, (target, title, icon)) in PLACEMENTS.into_iter().enumerate() {
+        if let PlacementSource::Link { url, .. } = &placement.source {
+            let address = url.to_string();
             menu = menu.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .child(chrome::monogram(url, 16.))
+                    .child(
+                        div()
+                            .id("link-destination")
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(c.muted))
+                            .child(address.clone())
+                            .tooltip(move |_, cx| cx.new(|_| chrome::Tip(address.clone())).into()),
+                    ),
+            );
+        }
+        let mut choices = div().flex().w_full().gap(px(6.));
+        for (index, (target, title, icon)) in PLACEMENTS.into_iter().enumerate() {
+            choices = choices.child(
                 div()
                     .id(icon)
                     .group("placement")
@@ -1186,7 +1284,7 @@ impl Shell {
                     .border_1()
                     .border_color(rgb(c.border))
                     .bg(rgb(c.tile))
-                    .when(selected == index, |s| {
+                    .when(placement.selected == index, |s| {
                         s.bg(rgb(c.active))
                             .border_color(rgb(c.green))
                             .text_color(rgb(c.ink))
@@ -1204,7 +1302,7 @@ impl Shell {
                             .group_hover("placement", |s| s.text_color(rgb(c.ink))),
                     )
                     .child(title)
-                    .on_click(cx.listener(move |s, _, _, cx| s.place(v, target, cx))),
+                    .on_click(cx.listener(move |s, _, _, cx| s.apply_placement(target, cx))),
             );
         }
         Some(
@@ -1226,7 +1324,7 @@ impl Shell {
                         cx.notify();
                     }),
                 )
-                .child(menu),
+                .child(menu.child(choices)),
         )
     }
 }
