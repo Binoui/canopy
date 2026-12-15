@@ -20,7 +20,7 @@ expect Notebook
 second=$(sql 'select current_id from session')
 "$V" shot split window
 [[ $first != "$second" ]]
-"$V" click 900 196
+"$V" click 900 161
 "$V" type tester
 "$V" click 940 450
 expect '1 draft new 0'

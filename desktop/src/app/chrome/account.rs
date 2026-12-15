@@ -370,10 +370,10 @@ fn sign_in(form: &Form, status: &Status, cx: &mut Context<Shell>) -> Div {
             })
     };
     if let Some(n) = form.copied_tabs {
-        let trees = if n == 1 { "tree" } else { "trees" };
+        let trees = if n == 1 { "session" } else { "sessions" };
         let here = format!("Sign in and move {n} open {trees} here");
-        let leave = "Sign in and leave trees on the previous device";
-        let hint = "Your previous browser stays signed in. Trees you move here will appear under Elsewhere there. You can also leave them open on the previous device.";
+        let leave = "Sign in and leave sessions on the previous device";
+        let hint = "Your previous browser stays signed in. Sessions you move here will appear under Elsewhere there. You can also leave them open on the previous device.";
         pane.child(div().text_color(rgb(c.muted)).child(hint))
             .child(choice("move-trees", here, true, form.focus != Leave, cx))
             .child(choice(
@@ -396,7 +396,7 @@ fn devices(account: &Account, form: &Form, cx: &mut Context<Shell>) -> Div {
         let (body, title) = match prompt {
             Prompt::Rename(name) => (field(name, "Device name", None, form, cx), "Save"),
             Prompt::SignOut => (
-                div().child("Sign out on this device? Your local trees will stay here."),
+                div().child("Sign out on this device? Your local sessions will stay here."),
                 "Sign out",
             ),
             Prompt::Remove(id) => {
@@ -461,7 +461,7 @@ fn devices(account: &Account, form: &Form, cx: &mut Context<Shell>) -> Div {
 
 fn summary(status: &Status) -> String {
     match &status.state {
-        State::Off => "Sign in to sync your trees across devices.",
+        State::Off => "Sign in to sync your sessions across devices.",
         State::Working => "Syncing…",
         State::UpToDate { .. } => "Up to date",
         State::Offline { pending, .. } => {
@@ -484,7 +484,7 @@ fn summary(status: &Status) -> String {
                 .map_or("another device", |d| d.name.as_str());
             return format!("Sync paused. Check the clock on {name}.");
         }
-        State::Removed => "This device was removed from sync. Your local trees are still here.",
+        State::Removed => "This device was removed from sync. Your local sessions are still here.",
         State::Failed { message } => return message.clone(),
     }
     .into()
@@ -494,7 +494,7 @@ fn notice_text(notice: &Notice) -> String {
     match notice {
         Notice::RecoveryKey(_) => "A recovery key was generated.",
         Notice::PasswordChanged => "Your sync password changed.",
-        Notice::SignedOut => "Signed out. Your local trees are still here.",
+        Notice::SignedOut => "Signed out. Your local sessions are still here.",
         Notice::SignedOutLocally => "Signed out locally. The server still lists this device until Canopy reconnects.",
         Notice::CredentialsNotSaved(why) => return format!("The keyring could not save your sign-in ({why}). Enter your password again after restarting Canopy."),
         Notice::ClockSkew { .. } => "Another device's clock is ahead of this computer.",

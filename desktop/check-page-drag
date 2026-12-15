@@ -46,7 +46,7 @@ expect 'Zoom 100'
 [[ $(current) == "$origin" ]]
 echo 'PASS the sidebar opens the waiting page on the right'
 
-"$V" drag 285 60 1080 360
+"$V" drag 283 20 1080 360
 "$V" key ctrl+alt+Left
 expect Target
 [[ $(current) == "$queued" ]]
@@ -56,7 +56,7 @@ expect 'Zoom 100'
 echo 'PASS the grip swaps both pages without new visits'
 
 "$V" key ctrl+alt+shift+s
-"$V" click 1110 20
+"$V" click 283 20
 "$V" shot chooser window
 "$V" click 921 420
 timeout 5 xdotool search --sync --onlyvisible --name 'Canopy.*Page window' >/dev/null

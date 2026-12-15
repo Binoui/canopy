@@ -113,7 +113,6 @@ sqlite3 "$db" "INSERT INTO captures(visit_id,document_url,title,body,captured_at
     FROM visits WHERE title='Orchard 1'"
 open_window
 expect_page 'Orchard 2' 05-restored 5
-"$V" click 85 87
 "$V" shot 05-expanded window
 "$V" click 106 165
 expect_page 'Orchard 1' 06-first-again 6
@@ -144,14 +143,14 @@ root=$(sql "SELECT id FROM visits WHERE title='Orchard'")
 expect_page Meadow 12-trees 10
 [[ $(sql 'SELECT count(*) FROM visits WHERE parent_id IS NULL') == 2 ]]
 "$V" key ctrl+1
-expect_page 'Orchard 2' 13-first-tab 11
+expect_page 'Orchard 2' 13-first-session 11
 "$V" key ctrl+k
 "$V" type 'Orchard 1'
 "$V" shot 14-search window
 "$V" key Return
 expect_page 'Orchard 1' 15-found 12
-"$V" click 110 139
-expect_page Meadow 16-other-tab 13
+"$V" click 110 259
+expect_page Meadow 16-other-session 13
 "$V" key ctrl+shift+w
 expect_page 'Orchard 1' 17-closed 14
 "$V" key ctrl+h

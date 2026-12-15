@@ -31,7 +31,8 @@ key Return
 expect Notebook
 reference=$(current)
 [[ $first != "$reference" ]]
-"$V" click 1228 60
+"$V" click 1209 20
+"$V" key Return
 sleep .45
 "$V" shot floating window
 [[ $(current) == "$first" && $(xdotool search --onlyvisible --name Canopy | wc -l) == 1 ]]
@@ -79,7 +80,8 @@ sleep .35
 check_reference 900 600 '9 draft new 360'
 "$V" resize 1280 800
 sleep .35
-"$V" click 1208 60
+"$V" click 1209 20
+"$V" key Return
 sleep .35
 check_reference 1050 705 '10 draft new 360'
 key ctrl+w

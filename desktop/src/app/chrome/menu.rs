@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::column::Hide;
 use canopy::{address::web_url, browser::NavigationTarget};
 use canopy_desktop::page::MenuTarget;
 
@@ -22,7 +23,6 @@ enum Action {
     Paste,
     Open(Url, NavigationTarget),
     Queue(Url),
-    Beside(Act),
     Float(Act),
     Third(Act),
     Download(Url),
@@ -30,7 +30,13 @@ enum Action {
     File(PathBuf),
     Folder(PathBuf),
     Select(VisitId),
+    Rename(SidebarItem),
+    Hide(VisitId, Hide),
+    Restore(VisitId),
+    Place(VisitId, panes::Placement),
+    Outline,
     Branch(VisitId),
+    NewBranch(TreeId),
     Change(Change),
     Back,
     Forward,
@@ -41,6 +47,7 @@ enum Action {
     MuteTree(TreeId),
     Settings,
     Sync,
+    Pane(panes::PaneAction),
 }
 
 impl Menu {
@@ -129,9 +136,9 @@ impl Shell {
         if let Some(tree) = tree {
             menu.add(
                 if self.mute.is_tree_muted(tree) {
-                    "Unmute tree"
+                    "Unmute session"
                 } else {
-                    "Mute tree"
+                    "Mute session"
                 },
                 Action::MuteTree(tree),
             );
@@ -140,10 +147,32 @@ impl Shell {
     }
 
     pub(super) fn toolbar_menu(&mut self, cx: &mut Context<Self>) {
-        let mut menu = Menu::new(
+        let menu = Menu::new(
             self.requested.0 as f32 + if self.collapsed { 0. } else { RAIL } - 250.,
             BAR,
         );
+        self.show_toolbar_menu(menu, cx);
+    }
+
+    pub(crate) fn pane_menu(
+        &mut self,
+        rect: Bounds<Pixels>,
+        actions: &[panes::PaneAction],
+        cx: &mut Context<Self>,
+    ) {
+        let mut menu = Menu::new(f32::from(rect.right()) - 250., f32::from(rect.top()) + BAR);
+        for &action in actions {
+            menu.add(action.label().1, Action::Pane(action));
+        }
+        menu.divider();
+        if let Some(page) = self.focused_page() {
+            self.page_items(&mut menu, page.id);
+            menu.divider();
+        }
+        self.show_toolbar_menu(menu, cx);
+    }
+
+    fn show_toolbar_menu(&mut self, mut menu: Menu, cx: &mut Context<Self>) {
         if let Some(page) = self.focused_page() {
             let pinned = self.forest.standing(page.id) == Some(Standing::Pinned);
             let saved = self.bookmarks.iter().any(|b| b.url == page.url);
@@ -167,6 +196,76 @@ impl Shell {
         cx.notify();
     }
 
+    pub(in crate::app) fn session_menu(
+        &mut self,
+        id: TreeId,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode.overlay() || self.loading.is_some() {
+            return;
+        }
+        let Some(tree) = self.forest.tree(id) else {
+            return;
+        };
+        let mut menu = Menu::new(at.x.into(), at.y.into());
+        menu.add("Rename session", Action::Rename(SidebarItem::Session(id)));
+        if self.active().is_some_and(|t| t.id == id) {
+            let full = self.outlines.get(&id).is_none_or(|o| o.full);
+            menu.add(
+                if full {
+                    "Compact outline".to_owned()
+                } else {
+                    format!("Full outline · {} more", self.column.hidden)
+                },
+                Action::Outline,
+            );
+            menu.add("New branch", Action::NewBranch(id));
+        }
+        menu.divider();
+        menu.add(
+            if tree.place.pinned() {
+                "Unpin session"
+            } else {
+                "Pin session"
+            },
+            Action::Change(Change::PinTree(id)),
+        );
+        menu.add(
+            if self.mute.is_tree_muted(id) {
+                "Unmute session"
+            } else {
+                "Mute session"
+            },
+            Action::MuteTree(id),
+        );
+        menu.divider();
+        menu.add("Close session", Action::Change(Change::Close(id)));
+        self.menu = Some(menu);
+        cx.notify();
+    }
+
+    pub(in crate::app) fn hidden_menu(&mut self, cx: &mut Context<Self>) {
+        let Some(tree) = self.active() else { return };
+        let mut menu = Menu::new(8., self.sidebar_scroll.bounds().bottom().into());
+        for (id, how) in self.organization.hidden(&self.forest, tree.id) {
+            let kind = match how {
+                Hide::Page => "page",
+                Hide::Branch => "branch",
+            };
+            menu.add(
+                format!("Restore {kind} · {}", self.page_label(id)),
+                Action::Restore(id),
+            );
+        }
+        if menu.items.is_empty() {
+            self.notice("No hidden pages in this session.".into());
+        } else {
+            self.menu = Some(menu);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn sidebar_menu(
         &mut self,
         id: VisitId,
@@ -179,20 +278,35 @@ impl Shell {
         let Some(v) = self.forest.visit(id) else {
             return;
         };
+        self.pending_page = None;
         let mut menu = Menu::new(position.x.into(), position.y.into());
-        menu.add("Open", Action::Select(id));
-        if self.panes.enabled
-            && self.forest.current() != Some(id)
-            && self.forest.tree_of(id) == self.active().map(|t| t.id)
+        menu.add("Rename", Action::Rename(SidebarItem::Page(id)));
+        menu.add("Hide page", Action::Hide(id, Hide::Page));
+        if let Some(line) = self
+            .column
+            .rows
+            .iter()
+            .find(|r| r.id == id && r.has_children)
         {
-            menu.add("Open beside", Action::Beside(Act::Select(id)));
-            menu.add("Float in Canopy", Action::Float(Act::Select(id)));
-            if self.can_add_third() && self.other_visit() != Some(id) {
-                menu.add("Add third pane", Action::Third(Act::Select(id)));
+            menu.add(
+                format!("Hide branch ({})", count(line.descendants + 1)),
+                Action::Hide(id, Hide::Branch),
+            );
+        }
+        menu.divider();
+        menu.add("Open", Action::Select(id));
+        if self.panes.enabled && self.forest.tree_of(id) == self.active().map(|t| t.id) {
+            menu.add("Open on left", Action::Place(id, panes::Placement::Left));
+            menu.add("Open on right", Action::Place(id, panes::Placement::Right));
+            if self.forest.current() != Some(id) {
+                menu.add("Float in Canopy", Action::Float(Act::Select(id)));
+                if self.can_add_third() && self.other_visit() != Some(id) {
+                    menu.add("Add third pane", Action::Third(Act::Select(id)));
+                }
             }
         }
         menu.add(
-            "Open in a new tree",
+            "Open in a new session",
             Action::Open(v.url.clone(), NavigationTarget::Root),
         );
         menu.add("New branch here", Action::Branch(id));
@@ -206,16 +320,6 @@ impl Shell {
             },
             Action::Change(Change::PinPage(id)),
         );
-        if let Some(tree) = self.forest.tree_of(id).and_then(|t| self.forest.tree(t)) {
-            menu.add(
-                if tree.place.pinned() {
-                    "Unpin tree"
-                } else {
-                    "Pin tree"
-                },
-                Action::Change(Change::PinTree(tree.id)),
-            );
-        }
         menu.divider();
         self.page_items(&mut menu, id);
         self.menu = Some(menu);
@@ -290,7 +394,7 @@ impl Shell {
                 Action::Open(url.clone(), NavigationTarget::ChildOf(id)),
             );
             menu.add(
-                "Open link in a new tree",
+                "Open link in a new session",
                 Action::Open(url.clone(), NavigationTarget::Root),
             );
             if self.panes.enabled {
@@ -318,7 +422,7 @@ impl Shell {
         if let Ok(url) = web_url(&image) {
             menu.divider();
             menu.add(
-                "Open image in a new tree",
+                "Open image in a new session",
                 Action::Open(url.clone(), NavigationTarget::Root),
             );
             menu.add("Copy image address", Action::Copy(image));
@@ -407,7 +511,13 @@ impl Shell {
         let Some(mut menu) = self.menu.take() else {
             return;
         };
-        if index >= menu.items.len() || self.loading.is_some() {
+        if index >= menu.items.len()
+            || (self.loading.is_some()
+                && !matches!(
+                    menu.items[index].1,
+                    Action::Pane(_) | Action::Settings | Action::Sync
+                ))
+        {
             return;
         }
         match menu.items.swap_remove(index).1 {
@@ -435,7 +545,6 @@ impl Shell {
             }
             Action::Open(url, target) => self.navigate(Act::Go(url, target), cx),
             Action::Download(url) => self.page.send(format!("download {url}")),
-            Action::Beside(act) => self.navigate_placed(act, self.beside_target(), cx),
             Action::Float(act) => self.float_page(act, cx),
             Action::Third(act) => self.add_pane(act, cx),
             Action::Queue(url) => {
@@ -451,9 +560,16 @@ impl Shell {
                 }
             }
             Action::Downloads(id) => self.show_downloads(id, cx),
+            Action::Pane(action) => action.run(self, cx),
             Action::Settings => self.open_settings(cx),
             Action::Sync => self.open_sync(cx),
             Action::Select(id) => self.select_page(id, false, cx),
+            Action::Rename(item) => self.rename_sidebar(item, cx),
+            Action::Hide(id, how) => self.hide_item(id, how, cx),
+            Action::Restore(id) => self.organize(None, cx, |o| o.restore(id)),
+            Action::Outline => self.toggle_whole(cx),
+            Action::Place(id, side) => self.place(id, side, cx),
+            Action::NewBranch(id) => self.open(Scope::Branch(id), false, cx),
             Action::Branch(id) => self.open(Scope::Search(PaletteScope::From(id)), false, cx),
             Action::Change(action) => self.change(action, cx),
             Action::File(path) if path.is_file() => cx.open_with_system(&path),
@@ -476,7 +592,7 @@ impl Shell {
         cx.notify();
     }
 
-    pub(crate) fn menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn menu_key(&mut self, key: &str, modified: bool, cx: &mut Context<Self>) -> bool {
         let Some(m) = self.menu.as_mut() else {
             return false;
         };
@@ -484,6 +600,14 @@ impl Shell {
         match key {
             "up" | "down" => m.selected = step(selected, key == "up", m.items.len()),
             "tab" if m.share.is_some() => m.selected = (selected + 1) % m.items.len(),
+            _ if !modified && m.share.is_none() && key.len() == 1 => {
+                if let Some(i) = (1..=m.items.len())
+                    .map(|step| (selected + step) % m.items.len())
+                    .find(|&i| m.items[i].0.to_lowercase().starts_with(key))
+                {
+                    m.selected = i;
+                }
+            }
             "home" => m.selected = 0,
             "end" => m.selected = m.items.len() - 1,
             "enter" | "space" => {

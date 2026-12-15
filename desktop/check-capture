@@ -23,7 +23,7 @@ exec "$GENERATOR" -nostdin -loglevel error -re -f lavfi -i sine=frequency=440:sa
 AUDIO
 printf '%s\n' '#!/bin/sh' 'exec /bin/cat >/dev/null' > "$RUN/bin/pacat"
 chmod +x "$RUN/bin/"*
-for tool in bash bwrap mkdir dirname find uname flock; do ln -s "$(command -v "$tool")" "$RUN/bin/$tool"; done
+for tool in bash bwrap mkdir dirname find uname flock grep stat; do ln -s "$(command -v "$tool")" "$RUN/bin/$tool"; done
 gpui=(env "PATH=$RUN/bin" "${gpui[@]}")
 stopped() {
     local process

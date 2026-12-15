@@ -10,14 +10,14 @@ address() {
 }
 open_window "$site/Atlas"
 expect Atlas
-"$V" click 1044 20
+"$V" click 1230 20
 address "$site/Beta"
 expect Beta
-"$V" click 793 59
+"$V" click 792 20
 key Left
 key Escape
 expect Beta
-"$V" click 793 59
+"$V" click 792 20
 key Tab
 "$V" shot highlighted window
 key Return
@@ -30,7 +30,7 @@ fi
 echo 'PASS placement menu kept keys out of the page'
 key ctrl+alt+Left
 expect Atlas
-"$V" click 1022 20
+"$V" click 674 20
 "$V" type "$site/Delta"
 key Return
 expect Atlas
@@ -41,8 +41,7 @@ key ctrl+alt+Right
 expect Beta
 echo 'PASS a drop over the lower page kept the upper page'
 "$V" resize 1280 800
-"$V" click 1056 20
-key ctrl+l
+"$V" click 1040 20
 "$V" shot third-address window
 key Escape
 expect Beta
@@ -60,21 +59,21 @@ key ctrl+d
 key ctrl+d
 [[ $(sql 'select count(*) from bookmarks') == 0 ]]
 echo 'PASS bookmarking followed the focused page'
-"$V" click 288 20
+"$V" click 988 20
 expect Atlas
 "$V" shot back window
 key ctrl+r
 expect Atlas
-"$V" click 320 20
+"$V" click 1014 20
 expect Atlas
 "$V" shot forward window
 key ctrl+alt+shift+s
 expect Echo
-echo 'PASS toolbar history and End split followed the focused page'
+echo 'PASS pane history and ending the split followed the focused page'
 key ctrl+alt+s
 address "$site/Foxtrot"
 expect Foxtrot
-"$V" click 1022 20
+"$V" click 1183 20
 address "$url/slow"
 [[ -f $RUN/port.loading ]]
 "$V" shot pending window
@@ -86,7 +85,7 @@ key ctrl+alt+s
 address "$site/Golf"
 expect Golf
 key ctrl+alt+Left
-"$V" click 1022 20
+"$V" click 674 20
 "$V" shot picker window
 key Right
 key Left
@@ -96,7 +95,7 @@ load "$site/Other" Other
 key ctrl+alt+s
 address "$site/Side"
 expect Side
-"$V" click 1022 20
+"$V" click 1183 20
 "$V" shot reference-notice window
 "$V" click 952 756
 expect Foxtrot

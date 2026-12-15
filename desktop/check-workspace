@@ -28,18 +28,18 @@ check_focus() {
     "$V" key ctrl+d
 }
 "$V" shot first-page window
-"$V" click 235 527
+"$V" click 38 200
 "$V" shot one-path window
-"$V" click 87 424
+"$V" click 38 200
 "$V" key ctrl+4
 "$V" key ctrl+3
-"$V" click 1047 22
-"$V" click 147 559
+"$V" click 1230 22
+"$V" click 147 296
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
 "$V" key ctrl+alt+s
-"$V" click 146 559
+"$V" click 146 296
 "$V" shot occupied window
-"$V" click 144 595
+"$V" click 144 328
 sleep .5
 "$V" shot from-sidebar window
 if [[ $(cursor) != 'Tokio tutorial · Shared state' ]]; then
@@ -52,12 +52,12 @@ echo 'PASS sidebar adds a third page, skips occupied rows and preserves the seco
 check_focus
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
 echo 'PASS Add pane leaves a full comparison intact'
-"$V" click 129 661
+"$V" click 129 392
 check_focus Framing
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
 "$V" shot sidebar-third window
 "$V" key ctrl+e
-"$V" click 144 595
+"$V" click 144 328
 check_focus
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
 echo 'PASS the same sidebar navigates pane 3 with the map open or closed'
@@ -72,7 +72,8 @@ check_focus Framing
 "$V" key ctrl+shift+e
 "$V" key Down
 "$V" key shift+F10
-"$V" key Down Down Down Return
+# Jump to Add third pane by name.
+"$V" key a Return
 sleep .5
 check_focus
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
@@ -80,21 +81,21 @@ echo 'PASS keyboard sidebar navigation, Escape and Add third pane keep focus on 
 "$V" key ctrl+4
 "$V" key ctrl+3
 check_focus
-echo 'PASS returning to the tree restores third-pane focus'
+echo 'PASS returning to the session restores third-pane focus'
 "$V" key ctrl+e
 "$V" key Escape
 check_focus
 echo 'PASS leaving the map restores keyboard focus to pane 3'
 "$V" resize 740 480
-"$V" click 637 279
+"$V" click 695 261
 "$V" shot maximized-third window
-"$V" click 625 20
+"$V" click 574 20
 [[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
-"$V" click 625 20
+"$V" click 574 20
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
-"$V" click 625 20
+"$V" click 574 20
 check_focus
-"$V" click 590 59
+"$V" click 663 20
 "$V" hover 450 140 .2
 "$V" shot restored-stack window
 check_focus
@@ -112,7 +113,7 @@ check_focus
 [[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
 "$V" key ctrl+alt+Right
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
-echo 'PASS Undo restores tree position, both original pages and third-pane focus'
+echo 'PASS Undo restores session position, both original pages and third-pane focus'
 "$V" click 1100 185
 check_focus
 "$V" quit
@@ -149,3 +150,4 @@ echo 'PASS Find at Fit leaves the cursor alone until Enter, and the keyboard rea
 "$V" click 337 291
 [[ $(cursor) == 'Sogdia' ]]
 echo 'PASS Fit keeps the Sogdia label clickable after resize'
+"$V" quit

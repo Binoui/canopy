@@ -177,7 +177,7 @@ impl Draft {
     pub fn title(self) -> &'static str {
         match self {
             Self::Bookmark => "Add bookmark",
-            Self::Note(_) => "Tree note",
+            Self::Note(_) => "Session note",
         }
     }
 }

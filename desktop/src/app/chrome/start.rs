@@ -168,7 +168,7 @@ impl Shell {
         let value = p.address.text();
         let hint = match p.scope {
             Scope::History => "Search history",
-            Scope::Trees => "Search open trees",
+            Scope::Trees => "Search sessions and renamed pages",
             _ => "Search everything or enter a URL",
         };
         let text = editor(&p.address, hint, cx);
@@ -226,17 +226,18 @@ impl Shell {
             .when(p.items.is_empty(), |s| {
                 s.child(c.muted().mt(px(24.)).child(
                     if p.scope == Scope::History && self.forest.history().is_empty() {
-                        "Trees you close will appear here."
+                        "Sessions you close will appear here."
                     } else {
                         "No matching results"
                     },
                 ))
             })
             .children(p.items.iter().enumerate().map(|(i, (g, item))| {
-                let group = if p.scope.directory() {
-                    p.scope.title()
-                } else {
-                    g.title()
+                let group = match g {
+                    Group::Trees if p.scope.directory() => p.scope.title(),
+                    Group::Trees => "Sessions",
+                    Group::Pending => "Waiting in this session",
+                    _ => g.title(),
                 };
                 let heading =
                     (*g != Group::Elsewhere || i == 0) && (i == 0 || p.items[i - 1].0 != *g);
@@ -368,7 +369,10 @@ impl Shell {
                 let t = self.forest.tree(self.forest.tree_of(*id).unwrap()).unwrap();
                 (
                     monogram(&v.url, 16.).into_any_element(),
-                    v.label().to_owned(),
+                    self.organization
+                        .label(*id)
+                        .unwrap_or_else(|| v.label())
+                        .to_owned(),
                     t.title.clone(),
                 )
             }
@@ -445,7 +449,7 @@ impl Shell {
                         .child(title),
                 )
         };
-        let help = "Each link grows a branch. Go Back and follow another link to make a fork. Choose All pages to see both paths. Use Add pane to read two pages together. Ctrl+K searches from your page. Ctrl+T starts a separate tree.";
+        let help = "A session keeps your pages and their branches together. Click a session to pick up where you left off. Drag a page beside another to read both. Use the row menu to rename or hide it. Ctrl+T starts a new session.";
         let mut start = div()
             .id("start")
             .flex_1()
@@ -466,7 +470,7 @@ impl Shell {
                     13.,
                     c.muted,
                 ))
-                .child("How trees work"),
+                .child("How sessions work"),
             )
             .when(self.help, |s| {
                 s.child(
@@ -496,7 +500,7 @@ impl Shell {
         }
         if !p.items.is_empty() {
             start = start
-                .child(heading("forest", Group::Pending.title()))
+                .child(heading("forest", "Waiting in this session"))
                 .children(
                     p.items
                         .iter()

@@ -660,7 +660,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         let c = chrome::colors(cx);
-        let mut pane = div()
+        let pane = div()
             .absolute()
             .left(rect.left() - origin.x)
             .top(rect.top() - origin.y)
@@ -689,73 +689,11 @@ impl Shell {
                         .on_click(cx.listener(|s, _, _, cx| s.close_float(cx))),
                 );
         };
-        let external = self.has_window_reference();
         let Some(visit) = self.reference_visit() else {
             return pane;
         };
-        let action = if external {
-            self.dock_label()
-        } else {
-            "Float".into()
-        };
-        let focused = self.reference_input().is_some();
-        let button = |id: &'static str| {
-            div()
-                .id(id)
-                .h(px(28.))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .rounded_md()
-                .hover(|s| s.bg(rgb(c.hover)))
-        };
-        let bar = div()
-            .w_full()
-            .h(px(PANE_BAR))
-            .flex_shrink_0()
-            .bg(rgb(c.chrome))
-            .px(px(7.))
-            .flex()
-            .gap_1()
-            .items_center()
-            .border_b(px(if focused { 2. } else { 1. }))
-            .border_color(rgb(if focused { c.green } else { c.border }))
-            .when(!external, |s| {
-                s.child(chrome::pane_number("3", focused, cx))
-            })
-            .child(
-                self.pane_identity(visit, doc, cx)
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.focus_float(cx);
-                        s.search(true, cx);
-                    })),
-            )
-            .when(!external, |bar| bar.child(self.maximize_button(visit, cx)))
-            .child(
-                button("move-reference")
-                    .px_2()
-                    .max_w(gpui::relative(0.5))
-                    .text_color(rgb(c.ink))
-                    .child(div().min_w_0().truncate().child(action.clone()))
-                    .tooltip(move |_, cx| cx.new(|_| chrome::Tip(action.clone())).into())
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if external {
-                            s.dock_float(cx);
-                        } else if let Some(v) = s.reference_visit() {
-                            s.float_page(Act::Select(v), cx);
-                        }
-                    })),
-            )
-            .child(
-                button("close-reference")
-                    .w(px(28.))
-                    .tooltip(|_, cx| cx.new(|_| chrome::Tip("Close reference".into())).into())
-                    .child(chrome::icon("close", 16., c.muted))
-                    .on_click(cx.listener(|s, _, _, cx| s.close_float(cx))),
-            );
-        pane = pane.child(bar);
-        pane.child(self.web_view(doc, content_bounds(rect, true), cx))
+        let first = !self.has_window_reference() && self.panes.maximized.is_some();
+        pane.child(self.pane_header(visit, doc, rect, first, cx))
+            .child(self.web_view(doc, content_bounds(rect), cx))
     }
 }
