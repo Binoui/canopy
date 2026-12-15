@@ -51,10 +51,10 @@ The default desktop uses **GPUI and CEF** on x86-64 Linux. Install Rustup and th
 
 ```sh
 # Debian or Ubuntu
-sudo apt install build-essential pkg-config libsqlite3-dev libfontconfig1-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libegl-dev libdrm-dev cmake ninja-build clang curl bzip2 bubblewrap
+sudo apt install build-essential pkg-config libsqlite3-dev libfontconfig1-dev libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libegl-dev libgles-dev libgbm-dev libdrm-dev cmake ninja-build clang curl bzip2 bubblewrap
 
 # Arch Linux
-sudo pacman -S --needed base-devel pkgconf sqlite fontconfig wayland libxcb libxkbcommon libxkbcommon-x11 libglvnd libdrm cmake ninja clang curl bzip2 bubblewrap
+sudo pacman -S --needed base-devel pkgconf sqlite fontconfig wayland libxcb libxkbcommon libxkbcommon-x11 libglvnd mesa libdrm cmake ninja clang curl bzip2 bubblewrap
 ```
 
 Quit any running GTK window first. From the project folder run

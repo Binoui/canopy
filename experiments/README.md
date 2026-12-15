@@ -73,6 +73,10 @@ The earlier GTK prototype let Servo paint straight into GTK's OpenGL surface. He
 
 On this machine GStreamer 1.28.9 reported a `gst_bus_set_flushing` assertion when Servo dropped the video player. The helper finished shutdown and exited successfully. The diagnostic remains visible in the log.
 
+## Test GPU presentation
+
+Run `CANOPY_GPU=1 experiments/run --cef --smoke` with [GPU rendering prepared](../desktop/README.md#gpu-page-rendering-on-linux). Look for `Canopy: presenting GPU frames` and `CEF OnAcceleratedPaint`. The helper uses a private Weston instance. The video check samples a few GPU textures to confirm the sky changes color. Ordinary presentation needs no CPU readback. Without the environment variable this experiment uses the software path for comparison.
+
 ## Check CEF texture sharing
 
 Run this separate four-second diagnostic from the repository root on a Wayland desktop.
@@ -81,7 +85,7 @@ Run this separate four-second diagnostic from the repository root on a Wayland d
 experiments/run --cef --check-textures
 ```
 
-Only this diagnostic passes the Wayland socket into the CEF helper. It enables shared textures, tries to create an EGL image from each single-plane RGBA or BGRA DMA-BUF, and destroys it before returning from `OnAcceleratedPaint`. CEF may reuse the buffer immediately afterward. The command succeeds when it receives at least one frame and imports every frame. It opens no GPUI window.
+This diagnostic passes the specified Wayland socket into the CEF helper. It enables shared textures, tries to create an EGL image from each single-plane RGBA or BGRA DMA-BUF, and destroys it before returning from `OnAcceleratedPaint`. CEF may reuse the buffer immediately afterward. The command succeeds when it receives at least one frame and imports every frame. It opens no GPUI window.
 
 On an RTX 4070 with driver 620.85.02 and private Weston 15.0.1, the check imported over 200 frames in four seconds using OpenGL ES. Chromium logged a Vulkan compatibility warning on this path. With `WAYLAND_DISPLAY` unset, the headless Vulkan backend reported a capture allocation failure and delivered zero shared textures even though the video advanced. These results are specific to this machine and graphics configuration.
 
@@ -89,7 +93,7 @@ On an RTX 4070 with driver 620.85.02 and private Weston 15.0.1, the check import
 
 ## Measurements
 
-All three previews passed on private Wayland (Weston) and X11 (Xvfb). The CEF preview uses headless Chromium with ANGLE on Vulkan, with no display socket inside the helper. Chromium delivers packed BGRA through `OnPaint`. WPE 2.54.4 delivered DMA-BUFs which the helper imported through EGL and read back. All three helpers pipe pixels to a single-slot queue. GPUI discards superseded frames and uploads each image it uses, so its menu can cover the page without a native child window.
+All three previews passed on private Wayland (Weston) and X11 (Xvfb). The CEF preview uses headless Chromium with ANGLE on Vulkan, with no display socket inside the helper. Chromium delivers packed BGRA through `OnPaint`. WPE 2.54.4 delivered DMA-BUFs which the helper imported through EGL and read back. The original measurements below used the software transfer path for all three helpers. GPUI discards superseded frames and uploads each image it uses, so its menu can cover the page without a native child window.
 
 The log measures batches of 60 distinct images used by the GPUI scene. Timing starts at each engine's frame callback and includes pipe transfer and scheduling. WPE's time includes the measured pixel readback. CEF's callback starts with a CPU image already available, so any internal readback is outside that measurement. Servo starts timing when it signals a new frame, before painting, reading back and flipping the rows. All three exclude GPUI upload and presentation. The timings cannot establish which engine is faster end to end.
 

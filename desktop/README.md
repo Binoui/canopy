@@ -201,6 +201,16 @@ A click that adds a new address through JavaScript can create a child visit. Sec
 
 Canopy asks before returning to a live form result. **Escape** cancels. If the result has left the cache, Canopy opens the saved address by GET. The website may show a different page.
 
+## GPU page rendering on Linux
+
+Canopy can keep page pixels on the GPU between Chromium and GPUI. This works with an X11 or Wayland window. The CEF helper needs a separate Wayland connection to produce textures. Canopy starts a private headless Weston for that connection and keeps your desktop socket outside the sandbox.
+
+On Arch Linux, run `desktop/linux/prepare-weston` once to enable this path for the checkout. It downloads the Weston package listed in the local pacman database, checks its SHA-256 digest and unpacks it under `desktop/target/weston`. It changes no system packages. On other distributions, install Weston with its headless GL backend and run `CANOPY_GPU=1 cargo run --locked`. The tested configuration uses Weston 15 and the NVIDIA 620.85.02 driver.
+
+A prepared checkout uses GPU frames on the next launch. Set `CANOPY_GPU=0` to use software frames. A missing compositor or failed EGL setup selects software paint. If the GPUI adapter cannot import an image, the helper reads the pixels back for the CPU path. A lost helper or broken GPU connection during browsing can require a restart. Popups use software paint.
+
+With the desktop verification dependencies installed, run `desktop/check-rendering --gpu` and `desktop/check-rendering --software`. Each uses an isolated profile to check page colors, scrolling under a menu, wheel input and shutdown. The GPU check fails if the browser silently switches to readback. On a machine with Mesa's lavapipe ICD, `desktop/check-rendering --readback` forces the fallback.
+
 ## Verify on Linux
 
 Run `desktop/check-continuity` to seed a private GTK forest and open it twice through the default Cargo command. It compares visit IDs, parents, URLs, the current page and the window title. Install the GTK build dependencies listed in the [development guide](../docs/development.md) for this check.
@@ -253,4 +263,8 @@ GPUI keeps the most recent paint for each visible document and up to three more 
 
 A separate private socket carries stereo PCM tagged with the document ID. The host opens an output stream for each player. Closing the final tree unloads its document. On stdout, a width of `0xffffffff` introduces a byte length and a JSON event for navigation, titles or login events. For autofill, CEF runs the shared field helper in an isolated JavaScript context. The private command pipe carries the chosen login as JSON. CEF sends subresource URLs and their top-level origins to the Rust filter over a separate private socket. Keep both pipes and the socket out of logs. Request IDs distinguish issued loads from page navigation. Document IDs tie later updates to the right page. Navigation events stay in order even when GPUI skips images.
 
-The helper replies on stdout with four little-endian 32-bit words (width, height, source and readback microseconds), a little-endian 64-bit Unix timestamp in microseconds, then packed BGRA pixels. Source 0 means WPE shared memory, 1 means WPE DMA-BUF, 2 means CEF OnPaint and 3 means Servo GL readback. Live Servo (4) and live CEF (5) include the site origin between the timestamp and pixels as a little-endian 16-bit byte count followed by the origin string. Popup frames (6) and main browser frames (7) carry the document ID in the fourth word. The previews write zero for unavailable readback timing.
+For software frames the helper replies on stdout with four little-endian 32-bit words (width, height, source and readback microseconds), a little-endian 64-bit Unix timestamp in microseconds, then packed BGRA pixels. Source 0 means WPE shared memory, 1 means WPE DMA-BUF, 2 means CEF OnPaint and 3 means Servo GL readback. Live Servo (4) and live CEF (5) include the site origin between the timestamp and pixels as a little-endian 16-bit byte count followed by the origin string. Popup frames (6) and main browser frames (7) carry the document ID in the fourth word. The previews write zero for unavailable readback timing.
+
+For accelerated paints, bit `0x100` on the source marks a texture request. After the timestamp the host sends the stride, offset and DRM modifier (32, 32 and 64 bits, little-endian) on a private sequenced-packet socket, fd 6 in the helper. The host allocates a fresh single-plane ARGB8888 DMA-BUF on GPUI's GPU and sends its descriptor with the layout. A zero layout without a descriptor requests readback.
+
+CEF can reuse its own image as soon as the paint callback returns. The helper blits the visible content into the host image and finishes the GPU work before replying with byte 1. GPUI acquires the image for Vulkan sampling and draws it in the normal image layer. A reply of 0 means the same frame's BGRA pixels follow on stdout. The host keeps the document ID, dimensions and timestamp in either case. The [renderer patch](vendor/gpui_renderer_wgpu/README.md) records how to test the GPU image's lifetime.
