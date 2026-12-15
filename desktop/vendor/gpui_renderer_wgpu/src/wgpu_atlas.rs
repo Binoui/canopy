@@ -64,6 +64,10 @@ struct PendingUpload {
 }
 
 struct WgpuAtlasTextures {
+    #[cfg(target_os = "linux")]
+    frames: Arc<crate::frame::Frames>,
+    #[cfg(target_os = "linux")]
+    pending_frame: Option<wgpu::Texture>,
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     max_texture_size: u32,
@@ -91,6 +95,10 @@ impl WgpuAtlas {
     ) -> Self {
         let max_texture_size = device.limits().max_texture_dimension_2d;
         let state = AtlasState::new(WgpuAtlasTextures {
+            #[cfg(target_os = "linux")]
+            frames: crate::frame::Frames::for_atlas(&device, &queue),
+            #[cfg(target_os = "linux")]
+            pending_frame: None,
             device,
             queue,
             max_texture_size,
@@ -119,7 +127,10 @@ impl WgpuAtlas {
     }
 
     pub fn before_frame(&self) {
-        self.state.lock().backend.flush_uploads();
+        let mut state = self.state.lock();
+        #[cfg(target_os = "linux")]
+        state.backend.frames.prune();
+        state.backend.flush_uploads();
     }
 
     pub fn take_dropped_textures(&self) -> bool {
@@ -256,6 +267,10 @@ impl WgpuAtlas {
     /// The atlas will lazily recreate textures as needed on subsequent frames.
     pub fn handle_device_lost(&self, context: &WgpuContext) {
         self.state.lock().clear(|textures| {
+            #[cfg(target_os = "linux")]
+            {
+                textures.frames = crate::frame::Frames::for_atlas(&context.device, &context.queue);
+            }
             textures.device = context.device.clone();
             textures.queue = context.queue.clone();
             textures.color_texture_format = context.color_texture_format();
@@ -277,7 +292,22 @@ impl PlatformAtlas for WgpuAtlas {
         key: AtlasKey,
         build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
     ) -> Result<Option<AtlasTile>> {
-        self.state.lock().get_or_insert_with(key, build)
+        let mut state = self.state.lock();
+        #[cfg(target_os = "linux")]
+        if let AtlasKey::Image(params) = &key
+            && params.frame_index == 0
+            && !state.contains(&key)
+            && let Some(texture) = state.backend.frames.texture(params.image_id)
+        {
+            let size = Size {
+                width: DevicePixels(texture.width() as i32),
+                height: DevicePixels(texture.height() as i32),
+            };
+            // AtlasState passes only size and bytes to insert, so keep the texture under its lock.
+            state.backend.pending_frame = Some(texture);
+            return state.get_or_insert_with(key, &mut || Ok(Some((size, Cow::Borrowed(&[])))));
+        }
+        state.get_or_insert_with(key, build)
     }
 
     fn remove(&self, key: &AtlasKey) {
@@ -349,6 +379,13 @@ impl AtlasBackend for WgpuAtlasTextures {
         size: Size<DevicePixels>,
         bytes: &[u8],
     ) -> Result<AtlasTile> {
+        #[cfg(target_os = "linux")]
+        if let Some(texture) = self.pending_frame.take() {
+            return self
+                .store_texture(size, kind, true, is_image, texture)
+                .allocate(size)
+                .context("failed to allocate frame tile");
+        }
         let tile = self
             .allocate(size, kind, is_image)
             .context("failed to allocate")?;
@@ -440,14 +477,6 @@ impl WgpuAtlasTextures {
             AtlasTextureKind::Monochrome => wgpu::TextureFormat::R8Unorm,
             AtlasTextureKind::Subpixel | AtlasTextureKind::Polychrome => self.color_texture_format,
         };
-        let bytes_per_pixel = match format {
-            wgpu::TextureFormat::R8Unorm => 1usize,
-            _ => 4usize,
-        };
-        let byte_size = (size.width.0 as usize)
-            .saturating_mul(size.height.0 as usize)
-            .saturating_mul(bytes_per_pixel);
-
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("atlas"),
             size: wgpu::Extent3d {
@@ -464,6 +493,25 @@ impl WgpuAtlasTextures {
             texture_binding_view_dimension: None,
         });
 
+        self.store_texture(size, kind, dedicated, is_image, texture)
+    }
+
+    fn store_texture(
+        &mut self,
+        size: Size<DevicePixels>,
+        kind: AtlasTextureKind,
+        dedicated: bool,
+        is_image: bool,
+        texture: wgpu::Texture,
+    ) -> &mut WgpuAtlasTexture {
+        let format = texture.format();
+        let bytes_per_pixel = match format {
+            wgpu::TextureFormat::R8Unorm => 1usize,
+            _ => 4usize,
+        };
+        let byte_size = (size.width.0 as usize)
+            .saturating_mul(size.height.0 as usize)
+            .saturating_mul(bytes_per_pixel);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         let texture_list = &mut self.storage[kind];

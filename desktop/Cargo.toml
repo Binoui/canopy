@@ -14,6 +14,10 @@ path = "src/main.rs"
 name = "engines"
 path = "../experiments/src/main.rs"
 
+[[test]]
+name = "gpu_frame"
+path = "vendor/gpui_renderer_wgpu/tests/gpu_frame.rs"
+
 [dependencies]
 anyhow = "1"
 async-channel = "2"
