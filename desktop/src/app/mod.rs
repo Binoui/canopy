@@ -105,7 +105,8 @@ pub(super) fn run() -> Result<()> {
     let capture = capture::Capture::attach(&mut command)?;
     let (page, frames) = Page::spawn(command).context("Start the CEF helper")?;
     gpui_platform::application()
-        .with_quit_mode(QuitMode::LastWindowClosed)
+        // Closing the main window quits, after its teardown (see `on_window_closed` below).
+        .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
             cx.text_system()
                 .add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!(
@@ -236,8 +237,27 @@ pub(super) fn run() -> Result<()> {
                         })
                         .detach();
                         let shell = cx.weak_entity();
+                        let main = window.window_handle().window_id();
                         cx.on_window_closed(move |cx, id| {
                             let _ = shell.update(cx, |s, cx| s.closed_window(id, cx));
+                            if id != main {
+                                return;
+                            }
+                            // Dropping the shell waits for the page helper and sync to stop. Do
+                            // that once the event loop has told the compositor the window is
+                            // gone, or the window freezes on screen and is reported as not
+                            // responding.
+                            let shell = shell.upgrade();
+                            cx.spawn(async move |cx| {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(100))
+                                    .await;
+                                cx.update(move |cx| {
+                                    drop(shell);
+                                    cx.quit();
+                                });
+                            })
+                            .detach();
                         })
                         .detach();
                         let focus = cx.focus_handle();
