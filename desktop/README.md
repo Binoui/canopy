@@ -209,7 +209,7 @@ On Arch Linux, run `desktop/linux/prepare-weston` once to enable this path for t
 
 A prepared checkout uses GPU frames on the next launch. Set `CANOPY_GPU=0` to use software frames. A missing compositor or failed EGL setup selects software paint. If the GPUI adapter cannot import an image, the helper reads the pixels back for the CPU path. A lost helper or broken GPU connection during browsing can require a restart. Popups use software paint.
 
-With the desktop verification dependencies installed, run `desktop/check-rendering --gpu` and `desktop/check-rendering --software`. Each uses an isolated profile to check page colors, scrolling under a menu, wheel input and shutdown. The GPU check fails if the browser silently switches to readback. `desktop/check-rendering --readback` hides the Vulkan drivers from GPUI and checks the fallback with OpenGL.
+With the desktop verification dependencies installed, run `desktop/check-rendering --gpu` and `desktop/check-rendering --software`. Each uses an isolated profile to check page colors, scrolling under a menu, wheel input, a Chromium popup and shutdown. The GPU check fails if the browser silently switches to readback. `desktop/check-rendering --readback` hides the Vulkan drivers from GPUI and checks the fallback with OpenGL.
 
 ## Verify on Linux
 

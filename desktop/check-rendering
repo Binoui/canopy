@@ -51,6 +51,7 @@ function step() {
   requestAnimationFrame(step);
 }
 step();
+onclick = () => window.open("/popup", "check", "popup,width=360,height=270");
 onwheel = () => {
   running = false;
   document.querySelector("header").style.background = "#c149ff";
@@ -63,7 +64,10 @@ class Fixture(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
-        self.wfile.write(html)
+        if self.path == "/popup":
+            self.wfile.write(b'<body style="background:#ffb600" onclick="window.close()">')
+        else:
+            self.wfile.write(html)
 
 
 def shot(name):
@@ -100,6 +104,12 @@ time.sleep(0.2)
 input_event("mousemove", "315", "329", "click", "5")
 time.sleep(0.5)
 assert shot("wheel").getpixel((650, 150)) == (193, 73, 255), "page missed wheel input"
+input_event("mousemove", "339", "129", "click", "1")
+time.sleep(0.7)
+assert shot("popup").getpixel((366, 355)) == (255, 182, 0), "CEF popup did not cover the page"
+input_event("mousemove", "366", "355", "click", "1")
+time.sleep(0.5)
+assert shot("restored").getpixel((650, 150)) == (193, 73, 255), "page did not return after popup input"
 server.shutdown()
 PY
 "$V" quit
@@ -111,4 +121,4 @@ case "$mode" in
     --software) if grep 'Canopy: presenting GPU frames' "$RUN/canopy.log"; then exit 1; fi ;;
 esac
 if grep -E 'GPU frame transfer failed|Page stream closed|Page helper (did not|exited)|panicked at' "$RUN/canopy.log"; then exit 1; fi
-echo 'PASS page colors, live scrolling below a GPUI menu, wheel input and shutdown'
+echo 'PASS page colors, live scrolling below a GPUI menu, wheel input, CEF popup and shutdown'
