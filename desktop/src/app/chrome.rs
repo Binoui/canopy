@@ -7,6 +7,7 @@ use gpui::{Div, FontWeight, Stateful, svg};
 
 pub(crate) mod account;
 mod fields;
+mod launcher_view;
 pub(crate) mod menu;
 pub(crate) mod passwords;
 pub(crate) mod permissions;
@@ -274,6 +275,7 @@ impl Shell {
         let (bar, width) = self.toolbar_start(bar, self.requested.0 as f32, cx);
         let narrow = width < 720.;
         let title = match &self.mode {
+            Mode::Find(p) if p.quick() => Some("Quick Open"),
             Mode::Find(p) => Some(p.scope.title()),
             Mode::Reader(_) => Some("Saved text"),
             Mode::Sync(_) => Some("Sync"),

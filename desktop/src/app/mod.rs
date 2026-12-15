@@ -1,9 +1,11 @@
 mod address;
 mod blocking;
+mod bookmark_icons;
 mod chrome;
 mod column;
 mod favorites;
 mod history;
+mod launcher;
 mod local;
 mod logins;
 mod map;
@@ -27,7 +29,7 @@ use canopy::{
 use chrome::SidebarItem;
 use column::{Column, Organization};
 use favorites::{FavoriteEdit, FavoriteIntent, Favorites};
-use palette::{HistoryAction, Palette, Scope};
+use palette::{HistoryAction, Palette, Presentation, Scope};
 
 use address::Address;
 use anyhow::{Context as _, Result, bail, ensure};
@@ -257,6 +259,8 @@ pub(super) fn run() -> Result<()> {
                             panes: panes::Panes::load(&dir),
                             organization: Organization::load(&dir),
                             favorites: Favorites::load(&dir),
+                            shortcuts: launcher::Preferences::load(&dir),
+                            bookmark_icons: bookmark_icons::BookmarkIcons::load(&dir, &bookmarks),
                             favorites_scroll: gpui::ScrollHandle::new(),
                             dir,
                             appearance: window.appearance(),
@@ -277,8 +281,6 @@ pub(super) fn run() -> Result<()> {
                             sidebar_scroll: gpui::ScrollHandle::new(),
                             pending_page: None,
                             result_scroll: gpui::ScrollHandle::new(),
-                            help: false,
-                            hide_cards: false,
                             mode: Mode::Read,
                             surfaces: surfaces::Surfaces::default(),
                             popup_frame: None,
@@ -475,8 +477,8 @@ struct Shell {
     mode: Mode,
     outlines: std::collections::HashMap<TreeId, column::Outline>,
     collapsed: bool,
-    help: bool,
-    hide_cards: bool,
+    shortcuts: launcher::Preferences,
+    bookmark_icons: bookmark_icons::BookmarkIcons,
     sidebar_scroll: gpui::ScrollHandle,
     pending_page: Option<(VisitId, gpui::Task<()>)>,
     result_scroll: gpui::ScrollHandle,
@@ -702,11 +704,14 @@ impl Shell {
                 &self.bookmarks,
                 self.search_engine.get(),
                 &self.organization,
+                &self.shortcuts,
             )?;
             if let Scope::Third(parent) = p.scope {
                 p.restrict_to_free_pages(&self.forest, parent, peer);
             }
-            if p.scope == Scope::History {
+            if let Some(scroll) = p.bookmark_scroll() {
+                scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+            } else if p.scope == Scope::History || (p.quick() && p.index > 0) {
                 self.result_scroll.scroll_to_item(p.index);
             } else {
                 self.result_scroll.scroll_to_top_of_item(0);
@@ -761,7 +766,7 @@ impl Shell {
     }
 
     fn apply_refresh(&mut self) -> Result<()> {
-        self.bookmarks = self.tree.browser.bookmarks()?;
+        self.refresh_bookmarks()?;
         self.refresh()?;
         self.prune_pairs();
         Ok(())
@@ -1528,6 +1533,16 @@ impl Shell {
     }
 
     fn open(&mut self, scope: Scope, address: bool, cx: &mut Context<Self>) {
+        self.open_palette(scope, address, Presentation::Page, cx);
+    }
+
+    fn open_palette(
+        &mut self,
+        scope: Scope,
+        address: bool,
+        presentation: Presentation,
+        cx: &mut Context<Self>,
+    ) {
         self.map = None;
         self.panes.menu = None;
         let value = if address && let Scope::Reference(visit) = scope {
@@ -1551,7 +1566,9 @@ impl Shell {
             p.items.clear();
             p.index = 0;
         } else {
-            self.mode = Mode::Find(Box::new(Palette::new(scope, value)));
+            let mut palette = Palette::new(scope, value);
+            palette.presentation = presentation;
+            self.mode = Mode::Find(Box::new(palette));
         }
         if let Err(e) = self.update_results() {
             self.failure(e.to_string());
@@ -1560,34 +1577,56 @@ impl Shell {
     }
 
     fn search(&mut self, address: bool, cx: &mut Context<Self>) {
+        let scope = self.search_scope();
+        let presentation = if address {
+            Presentation::Page
+        } else {
+            Presentation::Quick
+        };
+        self.open_palette(
+            scope,
+            address && !matches!(scope, Scope::Third(_)),
+            presentation,
+            cx,
+        );
+    }
+
+    fn search_scope(&self) -> Scope {
         if let Some(map) = &self.map
             && (map.detached == self.detached_focused() || self.has_window_reference())
             && let Some(origin) = map.origin
         {
             if map.adding {
-                return self.open(Scope::Third(origin), false, cx);
+                return Scope::Third(origin);
             }
             if self.reference_visit() == Some(origin) {
-                return self.open(Scope::Reference(origin), address, cx);
+                return Scope::Reference(origin);
             }
         }
         if let Mode::Find(p) = &self.mode
             && matches!(p.scope, Scope::Third(_) | Scope::Reference(_))
         {
-            return self.open(
-                p.scope,
-                address && matches!(p.scope, Scope::Reference(_)),
-                cx,
-            );
+            return p.scope;
         }
         if let Some(visit) = self.reference_input().and_then(|_| self.reference_visit()) {
-            return self.open(Scope::Reference(visit), address, cx);
+            return Scope::Reference(visit);
         }
-        let scope = self
-            .forest
-            .current()
-            .map_or(PaletteScope::NewTree, PaletteScope::From);
-        self.open(Scope::Search(scope), address, cx);
+        Scope::Search(
+            self.forest
+                .current()
+                .map_or(PaletteScope::NewTree, PaletteScope::From),
+        )
+    }
+
+    fn present(&mut self, presentation: Presentation, cx: &mut Context<Self>) {
+        if let Mode::Find(p) = &mut self.mode {
+            p.presentation = presentation;
+            p.address = Address::default();
+            if let Err(e) = self.update_results() {
+                self.notice(e.to_string());
+            }
+            cx.notify();
+        }
     }
 
     fn edit(&mut self, draft: Draft, cx: &mut Context<Self>) {
@@ -1662,6 +1701,25 @@ impl Shell {
         let Some((_, item)) = p.items.get(index) else {
             return;
         };
+        if p.scope == Scope::Trees
+            && !alt
+            && let PaletteItem::Tree(id) = item
+            && let Some(t) = self.forest.tree(*id)
+            && t.place.open_elsewhere().is_some()
+        {
+            let visit = t.last_visit;
+            if let Err(error) = self
+                .tree
+                .browser
+                .place_tree(*id, canopy::browser::Move::Continue)
+                .and_then(|_| self.refresh())
+            {
+                self.notice(error.to_string());
+                cx.notify();
+                return;
+            }
+            return self.navigate(Act::Select(visit), cx);
+        }
         if let PaletteItem::Saved { capture, .. } = item {
             match self.tree.browser.capture(*capture) {
                 Ok(c) => self.mode = Mode::Reader(Box::new(c)),
@@ -1966,6 +2024,10 @@ impl Shell {
                 }
                 return;
             }
+            (false, false, "escape") if matches!(&self.mode, Mode::Find(p) if matches!(p.presentation, Presentation::Arrange(_))) =>
+            {
+                return self.present(Presentation::Page, cx);
+            }
             (false, false, "escape") if !matches!(self.mode, Mode::Read) => {
                 return self.dismiss(cx);
             }
@@ -2026,7 +2088,11 @@ impl Shell {
             }
             if matches!(key, "up" | "down" | "tab") {
                 edit.step(key == "up" || (key == "tab" && shift));
-                self.result_scroll.scroll_to_item(edit.index);
+                if let Some(scroll) = edit.bookmark_scroll() {
+                    scroll.scroll_to_item(edit.index, gpui::ScrollStrategy::Nearest);
+                } else {
+                    self.result_scroll.scroll_to_item(edit.index);
+                }
                 return;
             }
         }

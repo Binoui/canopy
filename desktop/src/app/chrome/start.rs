@@ -1,9 +1,5 @@
 use super::*;
-use canopy::{
-    palette::Group,
-    suggest::Suggestion,
-    views::{Continuation, PageBadge},
-};
+use canopy::palette::Group;
 
 impl Shell {
     pub(crate) fn overlay(&self, cx: &mut Context<Self>) -> Div {
@@ -104,9 +100,21 @@ impl Shell {
         let Mode::Find(p) = &self.mode else {
             return container;
         };
+        if p.quick() {
+            return self.quick_open(p, cx);
+        }
+        let container = if !p.scope.directory() {
+            stack()
+                .items_center()
+                .size_full()
+                .px(px(if self.requested.0 < 620 { 16. } else { 32. }))
+                .pt(px(28.))
+        } else {
+            container
+        };
         let mut pane = stack()
             .w_full()
-            .max_w(px(820.))
+            .max_w(px(if p.scope.directory() { 820. } else { 1056. }))
             .h_full()
             .child(self.field(p, cx));
         if let Scope::Search(PaletteScope::From(id)) | Scope::Reference(id) = p.scope
@@ -155,12 +163,125 @@ impl Shell {
                     }),
             );
         }
-        if p.start() {
-            pane = pane.child(self.start(p, cx));
+        if let Some(layout) = &p.launcher {
+            pane = pane.child(self.launcher_view(p, layout, cx));
         } else {
             pane = pane.child(self.results(p, cx));
         }
         container.child(pane)
+    }
+
+    fn quick_open(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let c = colors(cx);
+        let document = match p.scope {
+            Scope::Reference(_) => self.reference_doc(),
+            _ => self.document,
+        };
+        let mut panel = stack()
+            .id("quick-open")
+            .w_full()
+            .max_w(px(560.))
+            .max_h_full()
+            .rounded(px(16.))
+            .border_1()
+            .border_color(rgb(c.border))
+            .bg(rgb(c.tile))
+            .shadow_lg()
+            .p(px(9.))
+            .occlude()
+            .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            .child(self.field(p, cx));
+        if p.start() {
+            let all = p.bookmark_scroll().is_some();
+            panel = panel.child(
+                row()
+                    .h(px(36.))
+                    .flex_shrink_0()
+                    .px_2()
+                    .text_size(px(12.))
+                    .text_color(rgb(c.muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(if all { "All bookmarks" } else { "Shortcuts" }),
+                    )
+                    .when(self.bookmarks.len() > launcher::SLOTS, |r| {
+                        r.child(
+                            button("more-bookmarks", cx, move |s, cx| {
+                                s.present(
+                                    if all {
+                                        Presentation::Quick
+                                    } else {
+                                        Presentation::AllBookmarks(
+                                            gpui::UniformListScrollHandle::new(),
+                                        )
+                                    },
+                                    cx,
+                                );
+                            })
+                            .h(px(26.))
+                            .px_2()
+                            .text_color(rgb(c.ink))
+                            .child(if all { "Shortcuts" } else { "All bookmarks" })
+                            .child(icon(
+                                if all { "back" } else { "forward" },
+                                13.,
+                                c.ink,
+                            )),
+                        )
+                    }),
+            );
+        }
+        if let Some(scroll) = p.bookmark_scroll().filter(|_| !p.items.is_empty()) {
+            panel = panel.child(
+                gpui::uniform_list(
+                    "all-bookmarks",
+                    p.items.len(),
+                    cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                        let Mode::Find(p) = &s.mode else {
+                            return vec![];
+                        };
+                        range
+                            .map(|i| s.result(&p.items[i].1, i, p.index == i, cx).w_full())
+                            .collect()
+                    }),
+                )
+                .track_scroll(scroll)
+                .w_full()
+                .h(px(p.items.len().min(8) as f32 * 40.)),
+            );
+        } else {
+            let headings = if p.start() {
+                0
+            } else {
+                p.items.chunk_by(|a, b| a.0 == b.0).count()
+            };
+            let height = (p.items.len().max(1) as f32 * 40. + headings as f32 * 44.).min(356.);
+            panel = panel.child(stack().h(px(height)).child(self.results(p, cx)));
+        }
+        div()
+            .relative()
+            .size_full()
+            .when_some(document.and_then(|doc| self.frame_for(doc)), |d, frame| {
+                d.child(
+                    img(frame.image.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Fill),
+                )
+            })
+            .child(
+                stack()
+                    .id("quick-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .items_center()
+                    .bg(gpui::rgba(0x080c0ad0))
+                    .px(px(12.))
+                    .pt(gpui::relative(0.10))
+                    .pb(px(12.))
+                    .on_click(cx.listener(|s, _, _, cx| s.dismiss(cx)))
+                    .child(panel),
+            )
     }
 
     fn field(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
@@ -173,11 +294,11 @@ impl Shell {
         };
         let text = editor(&p.address, hint, cx);
         row()
-            .h(px(54.))
+            .h(px(if p.scope.directory() { 54. } else { 46. }))
             .flex_shrink_0()
             .border_1()
             .border_color(rgb(c.green))
-            .rounded(px(15.))
+            .rounded(px(11.))
             .bg(rgb(c.tile))
             .pl(px(17.))
             .pr(px(10.))
@@ -186,12 +307,21 @@ impl Shell {
             .cursor_text()
             .child(icon("search", 19., c.muted))
             .child(text)
-            .when(value.is_empty(), |s| s.child(c.shortcut("Ctrl K")))
+            .when(p.quick() && value.is_empty(), |s| {
+                s.child(c.shortcut("Esc"))
+            })
             .when(!value.is_empty(), |s| {
                 s.child(
                     button("clear", cx, |s, cx| {
                         if let Mode::Find(p) = &s.mode {
-                            s.open(p.scope, false, cx);
+                            s.present(
+                                if p.quick() {
+                                    Presentation::Quick
+                                } else {
+                                    Presentation::Page
+                                },
+                                cx,
+                            );
                         }
                     })
                     .size(px(24.))
@@ -224,13 +354,18 @@ impl Shell {
             .overflow_y_scroll()
             .track_scroll(&self.result_scroll)
             .when(p.items.is_empty(), |s| {
-                s.child(c.muted().mt(px(24.)).child(
-                    if p.scope == Scope::History && self.forest.history().is_empty() {
-                        "Sessions you close will appear here."
-                    } else {
-                        "No matching results"
-                    },
-                ))
+                s.child(
+                    c.muted()
+                        .mt(px(10.))
+                        .pl_3()
+                        .child(if p.quick() && p.start() {
+                            "Type a title or address to search."
+                        } else if p.scope == Scope::History && self.forest.history().is_empty() {
+                            "Sessions you close will appear here."
+                        } else {
+                            "No matching results"
+                        }),
+                )
             })
             .children(p.items.iter().enumerate().map(|(i, (g, item))| {
                 let group = match g {
@@ -239,10 +374,31 @@ impl Shell {
                     Group::Pending => "Waiting in this session",
                     _ => g.title(),
                 };
-                let heading =
-                    (*g != Group::Elsewhere || i == 0) && (i == 0 || p.items[i - 1].0 != *g);
+                let heading = !p.start()
+                    && (p.scope.directory() || *g != Group::Elsewhere || i == 0)
+                    && (i == 0 || p.items[i - 1].0 != *g);
                 let entry = if p.scope == Scope::History {
                     self.history_row(p, item, i, cx).into_any_element()
+                } else if p.scope == Scope::Trees
+                    && let PaletteItem::Tree(id) = item
+                {
+                    let id = *id;
+                    let tree = self.forest.tree(id).unwrap();
+                    row()
+                        .gap_1()
+                        .child(self.result(item, i, p.index == i, cx).flex_1().min_w_0())
+                        .child(
+                            button(("note", i), cx, move |s, cx| s.edit(Draft::Note(id), cx))
+                                .text_color(rgb(c.muted))
+                                .px_2()
+                                .h(px(30.))
+                                .max_w(gpui::relative(0.34))
+                                .child(icon("file", 14., c.ink))
+                                .child(label(
+                                    tree.note.clone().unwrap_or_else(|| "Add a note".into()),
+                                )),
+                        )
+                        .into_any_element()
                 } else {
                     self.result(item, i, p.index == i, cx).into_any_element()
                 };
@@ -381,7 +537,11 @@ impl Shell {
                 (
                     icon("forest", 16., c.muted).into_any_element(),
                     t.title.clone(),
-                    format!("{} · {}", t.root_host, count(t.page_count)),
+                    if t.place.open_elsewhere().is_some() {
+                        "Continue here".to_owned()
+                    } else {
+                        format!("{} · {}", t.root_host, count(t.page_count))
+                    },
                 )
             }
             PaletteItem::Go(url) => (
@@ -395,8 +555,8 @@ impl Shell {
                 self.search_engine.get().label(),
             ),
             PaletteItem::Bookmark(b) => (
-                monogram(&b.url, 16.).into_any_element(),
-                b.title.clone(),
+                self.bookmark_icon(&b.url, 16.),
+                b.label().to_owned(),
                 site_key(&b.url).to_owned(),
             ),
             PaletteItem::Imported(p) => (
@@ -409,9 +569,9 @@ impl Shell {
                 title.clone(),
                 excerpt.split_whitespace().collect::<Vec<_>>().join(" "),
             ),
-            PaletteItem::Suggestion(_) => unreachable!("suggestions use start cards"),
+            PaletteItem::Suggestion(_) => unreachable!("recommendations appear in the launcher"),
         };
-        button(("result", i), cx, move |s, cx| s.choose(i, false, cx))
+        let result = button(("result", i), cx, move |s, cx| s.choose(i, false, cx))
             .h(px(40.))
             .gap(px(12.))
             .px(px(12.))
@@ -431,308 +591,10 @@ impl Shell {
                         .text_color(rgb(c.ink))
                         .child("Enter ↵"),
                 )
-            })
-    }
-    fn start(&self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let c = colors(cx);
-        let heading = |name: &'static str, title: &'static str| {
-            row()
-                .gap(px(8.))
-                .mt(px(24.))
-                .mb(px(12.))
-                .child(icon(name, 16., c.ink))
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .flex_1()
-                        .child(title),
-                )
-        };
-        let help = "A session keeps your pages and their branches together. Click a session to pick up where you left off. Drag a page beside another to read both. Use the row menu to rename or hide it. Ctrl+T starts a new session.";
-        let mut start = div()
-            .id("start")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .pb(px(32.))
-            .child(
-                button("help", cx, |s, cx| {
-                    s.help = !s.help;
-                    cx.notify();
-                })
-                .mt(px(12.))
-                .h(px(32.))
-                .gap(px(8.))
-                .text_color(rgb(c.muted))
-                .child(icon(
-                    if self.help { "chevron" } else { "forward" },
-                    13.,
-                    c.muted,
-                ))
-                .child("How sessions work"),
-            )
-            .when(self.help, |s| {
-                s.child(
-                    div()
-                        .bg(rgb(c.tile))
-                        .rounded(px(9.))
-                        .p(px(18.))
-                        .line_height(px(22.))
-                        .child(help),
-                )
             });
-        if !p.cards.is_empty() {
-            start = start.child(
-                heading("forest", "Continue").child(
-                    button("hide", cx, |s, cx| {
-                        s.hide_cards = !s.hide_cards;
-                        cx.notify();
-                    })
-                    .text_color(rgb(c.muted))
-                    .child(if self.hide_cards { "Show" } else { "Hide" })
-                    .child(icon("chevron", 14., c.muted)),
-                ),
-            );
-            if !self.hide_cards {
-                start = start.children(p.cards.iter().map(|card| self.card(card, cx)));
-            }
+        if let PaletteItem::Bookmark(b) = item {
+            return self.bookmark_actions(result, b, cx);
         }
-        if !p.items.is_empty() {
-            start = start
-                .child(heading("forest", "Waiting in this session"))
-                .children(
-                    p.items
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (_, item))| self.result(item, i, p.index == i, cx)),
-                );
-        }
-        start = start.child(
-            heading("bookmark", "Bookmarks").child(
-                button("add-bookmark", cx, |s, cx| s.edit(Draft::Bookmark, cx))
-                    .h(px(28.))
-                    .px(px(9.))
-                    .bg(rgb(c.active))
-                    .text_color(rgb(c.ink))
-                    .child(icon("plus", 14., c.ink))
-                    .child("Add"),
-            ),
-        );
-        let scope = p.scope;
-        let shortcut_target = scope.shortcut_target();
-        if self.bookmarks.is_empty() {
-            start = start.child(
-                c.muted()
-                    .text_size(px(12.5))
-                    .child("Ctrl+D bookmarks the page you are on."),
-            );
-        } else {
-            start = start.child(row().flex_wrap().gap(px(10.)).children(
-                self.bookmarks.iter().enumerate().map(|(i, b)| {
-                    let url = b.url.clone();
-                    let home = url.clone();
-                    let title = b.title.clone();
-                    tile(
-                        ("bookmark", i),
-                        &b.url,
-                        &b.title,
-                        site_key(&b.url),
-                        cx,
-                        move |s, cx| s.choose_in(scope, Act::Go(url.clone(), shortcut_target), cx),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |s, e: &MouseDownEvent, _, cx| {
-                            s.bookmark_menu(&home, &title, e.position, cx)
-                        }),
-                    )
-                }),
-            ));
-        }
-        if !p.suggested.is_empty() {
-            start = start
-                .child(heading("spark", "Suggested").child(c.muted().child("From your history")))
-                .child(row().flex_wrap().gap(px(10.)).children(
-                    p.suggested.iter().enumerate().filter_map(|(i, item)| {
-                        let why = item.why();
-                        match item {
-                            Suggestion::Page { url, title, .. } => {
-                                let target = url.clone();
-                                Some(tile(
-                                    ("suggestion", i),
-                                    url,
-                                    title,
-                                    &why,
-                                    cx,
-                                    move |s, cx| {
-                                        s.choose_in(
-                                            scope,
-                                            Act::Go(target.clone(), shortcut_target),
-                                            cx,
-                                        )
-                                    },
-                                ))
-                            }
-                            Suggestion::Tree { tree, .. } => {
-                                let t = self.forest.tree(*tree)?;
-                                let v = self.forest.visit(t.last_visit)?;
-                                let id = v.id;
-                                Some(tile(
-                                    ("suggestion", i),
-                                    &v.url,
-                                    &t.title,
-                                    &why,
-                                    cx,
-                                    move |s, cx| s.choose_in(scope, Act::Select(id), cx),
-                                ))
-                            }
-                            Suggestion::Path { .. } => None,
-                        }
-                    }),
-                ));
-        }
-        start
+        result
     }
-
-    fn card(&self, card: &Continuation, cx: &mut Context<Self>) -> Stateful<Div> {
-        let c = colors(cx);
-        let id = card.resume.id;
-        let tree = card.tree.id;
-        let link = |page: &PageBadge, resume: bool, cx: &mut Context<Shell>| {
-            let id = page.id;
-            button(id.to_string(), cx, move |s, cx| {
-                s.navigate(Act::Select(id), cx)
-            })
-            .h(px(35.))
-            .px(px(8.))
-            .gap(px(8.))
-            .when(resume, |s| {
-                s.ml(px(24.)).text_color(rgb(c.ink)).bg(rgb(c.active))
-            })
-            .child(monogram(&page.url, 16.))
-            .child(
-                label(page.name.clone())
-                    .flex_1()
-                    .font_weight(FontWeight::MEDIUM),
-            )
-            .when(resume, |s| {
-                s.child(div().text_size(px(11.)).child("Last open"))
-            })
-            .child(icon("forward", 13., c.muted))
-        };
-        let narrow = self.requested.0 < 660;
-        row()
-            .id(format!("continue-{id}"))
-            .bg(rgb(c.tile))
-            .mb(px(10.))
-            .rounded(px(14.))
-            .overflow_hidden()
-            .border_1()
-            .border_color(rgb(c.border))
-            .items_stretch()
-            .when(narrow, |s| s.flex_col())
-            .child(
-                stack()
-                    .when(!narrow, |s| s.w(gpui::relative(0.37)))
-                    .justify_center()
-                    .items_start()
-                    .gap(px(10.))
-                    .p(px(18.))
-                    .bg(rgb(c.active))
-                    .child(
-                        c.muted()
-                            .child(match &card.device {
-                                Some(name) => format!("On {name} · {}", card.when),
-                                None => card.when.clone(),
-                            })
-                            .truncate(),
-                    )
-                    .child(
-                        label(card.tree.name.clone())
-                            .max_w_full()
-                            .text_size(px(18.))
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        button("note", cx, move |s, cx| s.edit(Draft::Note(tree), cx))
-                            .w_full()
-                            .h(px(26.))
-                            .text_color(rgb(c.muted))
-                            .child(icon("file", 14., c.ink))
-                            .child(label(
-                                card.note.clone().unwrap_or_else(|| "Add a note".into()),
-                            )),
-                    )
-                    .child(
-                        button("resume", cx, move |s, cx| {
-                            if s.forest
-                                .tree(tree)
-                                .is_some_and(|t| t.place.open_elsewhere().is_some())
-                                && let Err(error) = s
-                                    .tree
-                                    .browser
-                                    .place_tree(tree, canopy::browser::Move::Continue)
-                                    .and_then(|_| s.refresh())
-                            {
-                                s.failure(error.to_string());
-                                cx.notify();
-                                return;
-                            }
-                            s.navigate(Act::Select(id), cx);
-                        })
-                        .px(px(13.))
-                        .h(px(34.))
-                        .bg(rgb(c.ink))
-                        .text_color(rgb(c.bg))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(if card.device.is_some() {
-                            "Continue here"
-                        } else {
-                            "Resume"
-                        })
-                        .child(icon("forward", 15., c.bg)),
-                    ),
-            )
-            .child(
-                stack()
-                    .when(!narrow, |s| s.flex_1())
-                    .justify_center()
-                    .p(px(13.))
-                    .gap(px(6.))
-                    .when_some(card.source.as_ref(), |s, p| s.child(link(p, false, cx)))
-                    .when_some(card.excerpt.as_ref(), |s, text| {
-                        s.child(c.muted().ml(px(32.)).truncate().child(format!("“{text}”")))
-                    })
-                    .child(link(&card.resume, true, cx))
-                    .children(card.related.iter().take(2).map(|p| link(p, false, cx))),
-            )
-    }
-}
-
-fn tile(
-    id: (&'static str, usize),
-    url: &Url,
-    title: &str,
-    detail: &str,
-    cx: &mut Context<Shell>,
-    action: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
-) -> Stateful<Div> {
-    let c = colors(cx);
-    button(id, cx, action)
-        .bg(rgb(c.tile))
-        .border_1()
-        .border_color(rgb(c.border))
-        .w(px(265.))
-        .max_w_full()
-        .gap(px(12.))
-        .px(px(15.))
-        .h(px(50.))
-        .child(monogram(url, 18.))
-        .child(
-            stack()
-                .flex_1()
-                .child(label(title.to_owned()).font_weight(FontWeight::MEDIUM))
-                .child(c.muted().truncate().child(detail.to_owned())),
-        )
 }

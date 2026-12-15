@@ -163,7 +163,7 @@ impl Shell {
             }
             return Ok(());
         }
-        self.bookmarks = self.tree.browser.bookmarks()?;
+        self.refresh_bookmarks()?;
         self.refresh_from_store()?;
         let applied = pump.applied.unwrap_or_default();
         let forgotten = self.tree.forget(&applied.removed);

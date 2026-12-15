@@ -1,6 +1,7 @@
 use crate::app::{
     address::Address,
     column::Organization,
+    launcher,
     tree::{Act, HistoryTarget, Tree},
 };
 use anyhow::Result;
@@ -10,8 +11,7 @@ use canopy::{
     days::now_ms,
     forest::ForestProjection,
     palette::{Group, PaletteItem, PaletteScope, results},
-    suggest::{self, Suggestion},
-    views::{Continuation, continuations},
+    suggest,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -96,13 +96,20 @@ impl HistoryTarget {
     }
 }
 
+pub(super) enum Presentation {
+    Page,
+    Arrange(Option<url::Url>),
+    Quick,
+    AllBookmarks(gpui::UniformListScrollHandle),
+}
+
 pub struct Palette {
     pub scope: Scope,
     pub address: Address,
     pub items: Vec<(Group, PaletteItem)>,
     pub index: usize,
-    pub cards: Vec<Continuation>,
-    pub suggested: Vec<Suggestion>,
+    pub(super) presentation: Presentation,
+    pub(super) launcher: Option<launcher::Layout>,
     pub expanded: Option<TreeId>,
     pub deleted: Option<(HistoryTarget, Deleted)>,
     pub history_error: Option<&'static str>,
@@ -115,11 +122,25 @@ impl Palette {
             address: Address::selected(text),
             items: vec![],
             index: 0,
-            cards: vec![],
-            suggested: vec![],
+            presentation: Presentation::Page,
+            launcher: None,
             expanded: None,
             deleted: None,
             history_error: None,
+        }
+    }
+
+    pub fn quick(&self) -> bool {
+        matches!(
+            self.presentation,
+            Presentation::Quick | Presentation::AllBookmarks(_)
+        )
+    }
+
+    pub(super) fn bookmark_scroll(&self) -> Option<&gpui::UniformListScrollHandle> {
+        match &self.presentation {
+            Presentation::AllBookmarks(scroll) if self.start() => Some(scroll),
+            _ => None,
         }
     }
 
@@ -134,6 +155,7 @@ impl Palette {
         bookmarks: &[Bookmark],
         engine: &SearchEngine,
         organization: &Organization,
+        preferences: &launcher::Preferences,
     ) -> Result<()> {
         let q = self.address.text().trim();
         if self.scope.directory() {
@@ -150,6 +172,35 @@ impl Palette {
                 }
             }
             return Ok(());
+        }
+        self.launcher = None;
+        if self.start() {
+            self.items.clear();
+            self.index = 0;
+            let now = now_ms();
+            let layout = launcher::layout(
+                bookmarks,
+                &browser.arrivals(forest, now - suggest::WINDOW)?,
+                &browser.declined()?,
+                preferences,
+                now,
+            );
+            if self.quick() {
+                let all = matches!(self.presentation, Presentation::AllBookmarks(_));
+                let shortcuts = layout.shortcuts.iter().flatten();
+                let rest = layout.remaining.iter().filter(|_| all);
+                self.items.extend(shortcuts.chain(rest).map(|&i| {
+                    (
+                        Group::Bookmarks,
+                        PaletteItem::Bookmark(bookmarks[i].clone()),
+                    )
+                }));
+            }
+            self.launcher = Some(layout);
+            return Ok(());
+        }
+        if matches!(self.presentation, Presentation::Arrange(_)) {
+            self.presentation = Presentation::Page;
         }
         let scope = match self.scope {
             Scope::Search(s) => s,
@@ -185,29 +236,14 @@ impl Palette {
             scope,
             engine,
         );
-        if self.start() {
-            let now = now_ms();
-            let devices = browser
-                .sync_devices()?
-                .into_iter()
-                .map(|d| (d.id, d))
-                .collect();
-            self.cards = continuations(forest, &devices, now);
-            self.suggested = suggest::rank(
-                &suggest::Inputs {
-                    forest,
-                    bookmarks,
-                    declined: &browser.declined()?,
-                    arrivals: &browser.arrivals(forest, now - suggest::WINDOW)?,
-                    chrome: &[],
-                    left: forest.current().and_then(|v| forest.tree_of(v)),
-                },
-                now,
-            )
-            .into_iter()
-            .filter(|s| !matches!(s, Suggestion::Path { .. }))
-            .take(6)
-            .collect();
+        if self.quick()
+            && matches!(self.items.first(), Some((Group::Web, _)))
+            && q.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && let Some(i) = self.items.iter().position(|(_, item)| {
+                matches!(item, PaletteItem::Bookmark(b) if b.title.trim().eq_ignore_ascii_case(q))
+            })
+        {
+            self.index = i;
         }
         Ok(())
     }
@@ -232,8 +268,6 @@ impl Palette {
             .iter()
             .position(|row| Some(row) == selected.as_ref())
             .unwrap_or_default();
-        self.suggested
-            .retain(|item| matches!(item, Suggestion::Page { .. }));
     }
 
     fn refresh_directory(&mut self, forest: &ForestProjection) {
@@ -251,13 +285,19 @@ impl Palette {
         } else {
             0
         };
-        for t in trees {
+        let remote = if history { &[][..] } else { forest.elsewhere() };
+        for t in trees.iter().chain(remote) {
             let summary = needle.is_empty()
                 || t.title.to_lowercase().contains(&needle)
                 || t.root_host.to_lowercase().contains(&needle)
                 || t.matches_note(&needle);
             let start = self.items.len();
-            self.items.push((Group::Trees, PaletteItem::Tree(t.id)));
+            let group = if !history && t.place.open_elsewhere().is_some() {
+                Group::Elsewhere
+            } else {
+                Group::Trees
+            };
+            self.items.push((group, PaletteItem::Tree(t.id)));
             let expanded = self.expanded == Some(t.id);
             let mut first_match = None;
             if history && (expanded || !needle.is_empty()) {
@@ -398,10 +438,58 @@ mod tests {
         p.refresh(
             &tree.browser,
             &tree.forest()?,
-            &[],
+            &tree.browser.bookmarks()?,
             &SearchEngine::default(),
             &Organization::default(),
+            &launcher::Preferences::default(),
         )
+    }
+
+    #[test]
+    fn quick_open_selects_visible_bookmarks_and_keeps_the_address_target() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        let parent = root(&mut tree, "https://garden.test/")?.root();
+        for name in ["lime", "fig", "mint", "plum", "pear", "berry", "apple"] {
+            tree.browser
+                .add_bookmark(canopy::browser::BookmarkDraft::from_input(
+                    &format!("https://{name}.com/fruit"),
+                    name,
+                    None,
+                )?)?;
+        }
+        let forest = tree.forest()?;
+        let mut p = Palette::new(Scope::Search(PaletteScope::From(parent)), String::new());
+        refresh(&mut p, &tree)?;
+        assert!(p.items.is_empty());
+        p.presentation = Presentation::Quick;
+        refresh(&mut p, &tree)?;
+        let shortcuts = p.items.clone();
+        assert_eq!(shortcuts.len(), launcher::SLOTS);
+        p.presentation = Presentation::AllBookmarks(gpui::UniformListScrollHandle::new());
+        refresh(&mut p, &tree)?;
+        assert!(p.items.starts_with(&shortcuts));
+        assert_eq!(p.items.len(), 7);
+        p.step(true);
+        assert_eq!(p.index, 6);
+        assert!(matches!(
+            p.action(&forest, &p.items[p.index].1, false),
+            Some(Act::Go(_, NavigationTarget::Root))
+        ));
+
+        p.address = Address::selected("Lime".into());
+        refresh(&mut p, &tree)?;
+        assert!(
+            matches!(&p.items[p.index].1, PaletteItem::Bookmark(b) if b.url.path() == "/fruit")
+        );
+        p.address = Address::selected("https://lime.com/other".into());
+        refresh(&mut p, &tree)?;
+        assert!(matches!(p.action(&forest, &p.items[p.index].1, false),
+            Some(Act::Go(url, NavigationTarget::ChildOf(id))) if id == parent && url.path() == "/other"));
+        p.address = Address::default();
+        refresh(&mut p, &tree)?;
+        assert_eq!(p.items.len(), 7);
+        assert_eq!(p.index, 0);
+        Ok(())
     }
 
     fn fork(tree: &mut Tree) -> Result<(TreeId, VisitId, VisitId, VisitId)> {
@@ -436,6 +524,7 @@ mod tests {
                     &[],
                     &SearchEngine::default(),
                     &organization,
+                    &launcher::Preferences::default(),
                 )?;
                 let item = PaletteItem::Page(branch);
                 assert_eq!(
@@ -743,6 +832,7 @@ mod tests {
             &[],
             engine.get(),
             &Organization::default(),
+            &launcher::Preferences::default(),
         )?;
         let Some(Act::Go(url, NavigationTarget::Root)) =
             p.action(&forest, &p.items[p.index].1, false)
@@ -777,6 +867,7 @@ mod tests {
             &[],
             &SearchEngine::default(),
             &Organization::default(),
+            &launcher::Preferences::default(),
         )?;
         follow(
             &mut tree,
@@ -811,6 +902,7 @@ mod tests {
             &[],
             &SearchEngine::default(),
             &Organization::default(),
+            &launcher::Preferences::default(),
         )?;
         let item = &p.items[p.index].1;
         follow(&mut tree, p.action(&forest, item, false).unwrap())?;

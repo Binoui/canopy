@@ -209,12 +209,16 @@ impl Shell {
     }
 
     pub(super) fn request_icon(&mut self, document: u32) {
-        if self.missing_icon(document).is_some() {
+        if self.missing_icon(document).is_some() || self.missing_bookmark_icon(document).is_some() {
             self.page.send(format!("favicon {document}"));
         }
     }
 
     pub(super) fn receive_icon(&mut self, document: u32, icon: Favicon, cx: &mut Context<Self>) {
+        if let Some(url) = self.missing_bookmark_icon(document).cloned() {
+            self.bookmark_icons.insert(&self.dir, &url, icon.clone());
+            cx.notify();
+        }
         if let Some(favorite) = self.missing_icon(document) {
             self.edit_favorite(FavoriteEdit::Icon(favorite.home.clone(), icon), cx);
         }
