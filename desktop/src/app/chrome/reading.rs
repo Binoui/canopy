@@ -11,6 +11,7 @@ pub(crate) struct Tools {
 
 enum Notice {
     Message(String),
+    Organized(std::time::Instant, &'static str, Box<Organization>),
     Reference,
     PanesFull,
 }
@@ -24,6 +25,32 @@ struct Find {
 impl Shell {
     pub(crate) fn notice(&mut self, message: String) {
         self.tools.notice = Some(Notice::Message(message));
+    }
+
+    pub(in crate::app) fn organization_notice(
+        &mut self,
+        message: Option<&'static str>,
+        old: Organization,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(message) = message else {
+            if matches!(self.tools.notice, Some(Notice::Organized(..))) {
+                self.tools.notice = None;
+            }
+            return;
+        };
+        let now = std::time::Instant::now();
+        self.tools.notice = Some(Notice::Organized(now, message, Box::new(old)));
+        cx.spawn(async move |this, cx| {
+            async_io::Timer::after(std::time::Duration::from_secs(6)).await;
+            let _ = this.update(cx, |s, cx| {
+                if matches!(s.tools.notice,Some(Notice::Organized(start,..)) if start == now) {
+                    s.tools.notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn reference_conflict(&mut self) {
@@ -241,6 +268,25 @@ impl Shell {
             .justify_center()
             .child(icon("close", 16., c.muted));
             return match self.tools.notice.as_ref()? {
+                Notice::Organized(_, message, _) => Some(
+                    panel
+                        .bottom(px(12.))
+                        .child(*message)
+                        .child(
+                            button("undo-sidebar", cx, |s, cx| {
+                                if let Some(Notice::Organized(_, _, previous)) =
+                                    s.tools.notice.take()
+                                {
+                                    s.save_organization(*previous, None, cx);
+                                }
+                            })
+                            .px_2()
+                            .h(px(26.))
+                            .text_color(rgb(c.ink))
+                            .child("Undo"),
+                        )
+                        .child(close),
+                ),
                 Notice::PanesFull => Some(panel.bottom(px(12.)).child("All three panes are open.")),
                 Notice::Message(message) => Some(
                     panel

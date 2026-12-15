@@ -152,9 +152,9 @@ impl Shell {
             .settle_tabs(&mut self.tree.browser)?;
         if let Some((taken, skipped)) = handoff {
             self.sync_message = Some(if skipped == 0 {
-                format!("Moved {taken} open trees to this device.")
+                format!("Moved {taken} open sessions to this device.")
             } else {
-                format!("Moved {taken} trees here. Left {skipped} changed trees alone.")
+                format!("Moved {taken} sessions here. Left {skipped} changed sessions alone.")
             });
         }
         if pump.applied.is_none() && handoff.is_none() {

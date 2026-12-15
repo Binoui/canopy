@@ -35,8 +35,10 @@ struct Position {
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub(super) struct Organization {
+    #[serde(skip)]
+    preserve_original: bool,
     labels: HashMap<VisitId, String>,
     hidden: HashMap<VisitId, Hide>,
     folded: HashSet<VisitId>,
@@ -67,6 +69,7 @@ pub struct Column {
     pub hidden: usize,
 }
 
+#[cfg(test)]
 impl Column {
     pub fn new(
         forest: &ForestProjection,
@@ -80,14 +83,29 @@ impl Column {
 
 impl Organization {
     pub fn load(dir: &Path) -> Self {
-        fs::read(dir.join(FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        let data = match fs::read(dir.join(FILE)) {
+            Ok(data) => data,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Self::default(),
+            Err(_) => Vec::new(),
+        };
+        serde_json::from_slice(&data).unwrap_or_else(|_| Self {
+            preserve_original: true,
+            ..Self::default()
+        })
     }
 
-    pub fn save(&self, dir: &Path) -> anyhow::Result<()> {
+    pub fn save(&mut self, dir: &Path) -> anyhow::Result<()> {
         let path = dir.join(FILE);
+        if self.preserve_original {
+            let mut original = fs::File::open(&path)?;
+            let mut backup = tempfile::Builder::new()
+                .prefix("sidebar-recovery-")
+                .suffix(".json")
+                .tempfile_in(dir)?;
+            std::io::copy(&mut original, &mut backup)?;
+            backup.keep()?;
+            self.preserve_original = false;
+        }
         if self.labels.is_empty()
             && self.hidden.is_empty()
             && self.folded.is_empty()
@@ -108,6 +126,21 @@ impl Organization {
 
     pub fn label(&self, id: VisitId) -> Option<&str> {
         self.labels.get(&id).map(String::as_str)
+    }
+
+    pub fn matching_labels(&self, query: &str) -> Vec<VisitId> {
+        if self.labels.is_empty() || query.is_empty() {
+            return Vec::new();
+        }
+        let needle = query.to_lowercase();
+        let mut ids: Vec<_> = self
+            .labels
+            .iter()
+            .filter(|(_, name)| name.to_lowercase().contains(&needle))
+            .map(|(&id, _)| id)
+            .collect();
+        ids.sort_by_cached_key(|id| std::cmp::Reverse(id.to_string()));
+        ids
     }
 
     pub fn rename(&mut self, id: VisitId, label: &str) {
@@ -131,10 +164,14 @@ impl Organization {
         if self.hidden.is_empty() {
             return Vec::new();
         }
-        forest
-            .session_pages(tree)
-            .filter_map(|(page, _)| Some((page.id, *self.hidden.get(&page.id)?)))
-            .collect()
+        let mut entries: Vec<_> = self
+            .hidden
+            .iter()
+            .filter(|(id, _)| forest.tree_of(**id) == Some(tree))
+            .map(|(&id, &hide)| (id, hide))
+            .collect();
+        entries.sort_by_cached_key(|(id, _)| id.to_string());
+        entries
     }
 
     pub fn toggle_fold(&mut self, id: VisitId) {
@@ -365,8 +402,8 @@ impl Organization {
         let mut guides = 0;
         for row in rows.iter_mut().rev() {
             let level = 1 << row.depth;
+            row.guides = guides & (level * 2 - 1);
             guides &= level - 1;
-            row.guides = guides;
             guides |= level;
         }
         Column { hidden, rows }

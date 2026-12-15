@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+V="$PWD/.agents/skills/verify-canopy/scripts/canopy-verify"
+CANOPY_RUN=$("$V" launch --private --size 1360x860)
+export CANOPY_RUN
+trap '"$V" cleanup' EXIT
+"$V" doctor
+source "$CANOPY_RUN/run.env"
+export DISPLAY="$DISPLAY_NUM"
+position() {
+    xdotool search --onlyvisible --name Canopy windowmove --sync 0 0
+    "$V" resize 1280 800
+}
+sql() { sqlite3 -readonly -cmd '.timeout 1500' "$RUN/data/forest.sqlite3" "$1"; }
+cursor() { sql 'SELECT title FROM session JOIN visits ON current_id=id'; }
+trail() { sql 'SELECT id,parent_id,title FROM visits ORDER BY id'; }
+position
+"$V" shot sessions window
+before=$(trail)
+"$V" key F6 F2
+"$V" type "Rust research"
+"$V" key Return
+[[ $(sql "SELECT count(*) FROM tree_state WHERE name='Rust research'") == 1 ]]
+"$V" key ctrl+shift+e F2
+"$V" type "Async internals"
+"$V" key Return
+"$V" shot renamed window
+[[ $(trail) == "$before" ]]
+[[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
+echo 'PASS session rename and local page alias preserve titles and parents'
+"$V" drag 128 296 1070 345
+sleep .5
+[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+"$V" shot pair window
+"$V" key ctrl+4
+"$V" key ctrl+3
+sleep .5
+[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+"$V" key ctrl+alt+Left
+[[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
+"$V" key ctrl+alt+Right
+[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+echo 'PASS session switch restores both panes and focus'
+
+sidebar="$RUN/data/sidebar.json"
+page_id() { sql "SELECT id FROM visits WHERE title='Tokio tutorial · $1'"; }
+async=$(page_id 'Async in depth')
+shared=$(page_id 'Shared state')
+jq -e --arg id "$async" '.labels[$id] == "Async internals"' "$sidebar"
+"$V" click 405 21
+[[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
+"$V" key Escape
+"$V" click 939 21
+[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+"$V" key Escape
+echo 'PASS clicking a title targets that pane'
+
+before=$(trail)
+xdotool mousemove 144 232 click --repeat 2 --delay 85 1
+sleep .35
+"$V" type 'Hello async'
+"$V" key Return
+[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+jq -e --arg id "$(page_id 'Hello Tokio')" '.labels[$id] == "Hello async"' "$sidebar"
+"$V" key F2
+"$V" type 'cancel me'
+"$V" key Escape
+jq -e --arg id "$shared" '.labels[$id] == null' "$sidebar"
+echo 'PASS double-click renames a closed page without opening it and Escape cancels'
+
+"$V" click 240 296
+"$V" key Down Return
+jq -e --arg id "$shared" '.hidden[$id] == "Page"' "$sidebar"
+"$V" shot promoted window
+"$V" click 1208 766
+jq -e '.hidden == {}' "$sidebar"
+"$V" click 144 296 right
+"$V" key Down Down Return
+jq -e --arg id "$shared" '.hidden[$id] == "Branch"' "$sidebar"
+"$V" shot hidden window
+"$V" click 61 778
+"$V" shot restore-menu window
+"$V" key Return
+jq -e '.hidden == {}' "$sidebar"
+"$V" click 68 296
+jq -e --arg id "$shared" '.folded == [$id]' "$sidebar"
+"$V" click 68 296
+jq -e '.folded == []' "$sidebar"
+[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+echo 'PASS hide page, Undo, hide branch, restore and fold keep the reading panes in place'
+
+last=$(sql "SELECT id FROM visits WHERE title LIKE 'RwLock%' LIMIT 1")
+xdotool mousemove 135 488 mousedown 1 sleep .15 mousemove 132 452 sleep .15 mousemove 130 220 sleep .2
+"$V" shot insertion window
+xdotool key Escape mouseup 1 sleep .25
+jq -e '.positions == {}' "$sidebar"
+"$V" drag 135 488 130 220
+jq -e --arg id "$last" '.positions[$id].index == 0' "$sidebar"
+"$V" drag 135 232 130 296
+jq -e --arg id "$last" --arg parent "$(page_id Spawning)" '.positions[$id].parent == $parent' "$sidebar"
+"$V" shot nested window
+"$V" drag 135 296 67 777
+jq -e --arg id "$shared" '.hidden[$id] == "Branch"' "$sidebar"
+[[ $(trail) == "$before" ]]
+echo 'PASS cancelling, reordering, nesting and dropping onto Hidden preserve history'
+"$V" quit
+"$V" start
+"$V" doctor
+position
+"$V" shot resumed window
+xdotool search --onlyvisible --name Canopy windowfocus --sync
+[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+jq -e --arg shared "$shared" --arg last "$last" --arg parent "$(page_id Spawning)" \
+    '.hidden[$shared] == "Branch" and .positions[$last].parent == $parent' "$sidebar"
+# With Shared state hidden, its new sibling is the fourth row.
+"$V" click 134 296
+[[ $(sql 'SELECT current_id FROM session') == "$last" ]]
+"$V" click 61 778
+"$V" shot restore-menu window
+"$V" key Return
+jq -e '.hidden == {}' "$sidebar"
+"$V" click 218 60
+"$V" type 'Hello async'
+"$V" shot found window
+"$V" key Return
+[[ $(cursor) == 'Tokio tutorial · Hello Tokio' ]]
+echo 'PASS restart keeps hidden rows and finds the page by its new name'
+
+"$V" resize 740 480
+"$V" key ctrl+5
+[[ $(cursor) == 'Great Famine' ]]
+"$V" key ctrl+6
+[[ $(cursor) == 'Design systems · detail' ]]
+"$V" shot short-session window
+"$V" click 238 94
+"$V" key Return
+"$V" type 'Design notes'
+"$V" key Return
+[[ $(sql "SELECT count(*) FROM tree_state WHERE name='Design notes'") == 1 ]]
+echo 'PASS a short session keeps its header visible after leaving a long outline'
+"$V" quit

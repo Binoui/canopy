@@ -53,7 +53,7 @@ xdotool mousemove 600 400 click --repeat 2 --delay 90 1
 expect 'right 507 1 100'
 echo 'PASS quick release and double-click to reset'
 
-xdotool mousemove 110 294 mousedown 1 sleep .1 mousemove 774 400 mouseup 1
+xdotool mousemove 110 160 mousedown 1 sleep .1 mousemove 774 400 mouseup 1
 "$V" key ctrl+alt+Right
 expect 'right 507 1 100'
 echo 'PASS the grab area accepts a sidebar drop on the right edge of the divider'

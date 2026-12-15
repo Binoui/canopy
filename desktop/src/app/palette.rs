@@ -1,5 +1,6 @@
 use crate::app::{
     address::Address,
+    column::Organization,
     tree::{Act, HistoryTarget, Tree},
 };
 use anyhow::Result;
@@ -26,13 +27,13 @@ pub enum Scope {
 impl Scope {
     pub fn title(self) -> &'static str {
         match self {
-            Self::Search(PaletteScope::NewTree) => "New tree",
+            Self::Search(PaletteScope::NewTree) => "New session",
             Self::Search(_) => "Search",
             Self::Branch(_) => "New branch",
             Self::Third(_) => "Add third pane",
             Self::Reference(_) => "Reference address",
             Self::History => "History",
-            Self::Trees => "Open trees",
+            Self::Trees => "Open sessions",
         }
     }
 
@@ -80,7 +81,7 @@ impl HistoryTarget {
 
     pub fn label(self) -> String {
         match self {
-            Self::Tree(_) => "Delete tree".into(),
+            Self::Tree(_) => "Delete session".into(),
             Self::Page(..) => "Delete page".into(),
             Self::Branch(_, _, pages) => format!("Delete branch ({pages} pages)"),
         }
@@ -88,7 +89,7 @@ impl HistoryTarget {
 
     pub fn feedback(self) -> &'static str {
         match self {
-            Self::Tree(_) => "Tree deleted.",
+            Self::Tree(_) => "Session deleted.",
             Self::Page(_, _) => "Page deleted.",
             Self::Branch(..) => "Branch deleted.",
         }
@@ -132,10 +133,22 @@ impl Palette {
         forest: &ForestProjection,
         bookmarks: &[Bookmark],
         engine: &SearchEngine,
+        organization: &Organization,
     ) -> Result<()> {
         let q = self.address.text().trim();
         if self.scope.directory() {
             self.refresh_directory(forest);
+            if self.scope == Scope::Trees {
+                for id in organization.matching_labels(self.address.text().trim()) {
+                    if forest
+                        .tree_of(id)
+                        .and_then(|t| forest.tree(t))
+                        .is_some_and(|t| t.place.is_tab())
+                    {
+                        self.items.push((Group::Forest, PaletteItem::Page(id)));
+                    }
+                }
+            }
             return Ok(());
         }
         let scope = match self.scope {
@@ -143,9 +156,29 @@ impl Palette {
             Scope::Third(parent) | Scope::Reference(parent) => PaletteScope::From(parent),
             _ => PaletteScope::NewTree,
         };
+        let mut hits = browser.search_pages_and_captures(q)?;
+        let matches = organization.matching_labels(q);
+        if !matches.is_empty() {
+            hits.retain(|h| h.capture_id.is_some() || !matches.contains(&h.visit));
+            hits.splice(
+                0..0,
+                matches.into_iter().filter_map(|id| {
+                    let v = forest.visit(id)?;
+                    Some(canopy::browser::SearchHit {
+                        visit: id,
+                        title: organization.label(id)?.to_owned(),
+                        excerpt: String::new(),
+                        capture_id: None,
+                        captured_at: None,
+                        source: v.source.clone(),
+                        state: v.state.clone(),
+                    })
+                }),
+            );
+        }
         (self.items, self.index) = results(
             q,
-            browser.search_pages_and_captures(q)?,
+            hits,
             browser.search_imported(q, 8)?,
             bookmarks,
             forest,
@@ -367,6 +400,7 @@ mod tests {
             &tree.forest()?,
             &[],
             &SearchEngine::default(),
+            &Organization::default(),
         )
     }
 
@@ -381,6 +415,37 @@ mod tests {
         tree.commit(false, "https://garden.test/leaf".parse()?)?;
         let leaf = tree.forest()?.current().unwrap();
         Ok((id, sibling, branch, leaf))
+    }
+
+    #[test]
+    fn page_nicknames_are_searchable_without_duplicating_a_title_match() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        let (session, _, branch, _) = fork(&mut tree)?;
+        let mut organization = Organization::default();
+        organization.rename(branch, "Blackberry project");
+        let forest = tree.forest()?;
+        for scope in [
+            Scope::Trees,
+            Scope::Search(PaletteScope::From(session.root())),
+        ] {
+            for query in ["PROJECT", "blackberry"] {
+                let mut palette = Palette::new(scope, query.to_owned());
+                palette.refresh(
+                    &tree.browser,
+                    &forest,
+                    &[],
+                    &SearchEngine::default(),
+                    &organization,
+                )?;
+                let item = PaletteItem::Page(branch);
+                assert_eq!(
+                    palette.items.iter().filter(|(_, row)| *row == item).count(),
+                    1
+                );
+                assert_eq!(palette.items[palette.index].1, item);
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -672,7 +737,13 @@ mod tests {
         let tree = Tree::open(Path::new(":memory:"))?;
         let forest = tree.forest()?;
         let mut p = Palette::new(Scope::Search(PaletteScope::NewTree), "ash & elm".into());
-        p.refresh(&tree.browser, &forest, &[], engine.get())?;
+        p.refresh(
+            &tree.browser,
+            &forest,
+            &[],
+            engine.get(),
+            &Organization::default(),
+        )?;
         let Some(Act::Go(url, NavigationTarget::Root)) =
             p.action(&forest, &p.items[p.index].1, false)
         else {
@@ -700,7 +771,13 @@ mod tests {
         let forest = tree.forest()?;
         let parent = forest.current().unwrap();
         let mut p = Palette::new(Scope::Search(PaletteScope::From(parent)), "reddit".into());
-        p.refresh(&tree.browser, &forest, &[], &SearchEngine::default())?;
+        p.refresh(
+            &tree.browser,
+            &forest,
+            &[],
+            &SearchEngine::default(),
+            &Organization::default(),
+        )?;
         follow(
             &mut tree,
             p.action(&forest, &p.items[p.index].1, false).unwrap(),
@@ -728,7 +805,13 @@ mod tests {
             Scope::Search(PaletteScope::From(forest.current().unwrap())),
             "Alder".into(),
         );
-        p.refresh(&tree.browser, &forest, &[], &SearchEngine::default())?;
+        p.refresh(
+            &tree.browser,
+            &forest,
+            &[],
+            &SearchEngine::default(),
+            &Organization::default(),
+        )?;
         let item = &p.items[p.index].1;
         follow(&mut tree, p.action(&forest, item, false).unwrap())?;
         let state = tree.forest()?;

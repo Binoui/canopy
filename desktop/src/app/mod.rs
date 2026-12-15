@@ -21,7 +21,8 @@ use canopy::{
     forest::{ForestProjection, TreeSummary, waiting::Waiting},
     palette::{PaletteItem, PaletteScope},
 };
-use column::Column;
+use chrome::SidebarItem;
+use column::{Column, Organization};
 use palette::{HistoryAction, Palette, Scope};
 
 use address::Address;
@@ -229,7 +230,7 @@ pub(super) fn run() -> Result<()> {
                             }
                             let _ = this.update_in(cx, |app, _, cx| {
                                 app.failure(
-                                    "Chromium stopped. Reopen this window to restore the tree."
+                                    "Chromium stopped. Reopen this window to restore the session."
                                         .into(),
                                 );
                                 cx.notify();
@@ -271,6 +272,7 @@ pub(super) fn run() -> Result<()> {
                             provider,
                             permissions: chrome::permissions::Permissions::load(&dir),
                             panes: panes::Panes::load(&dir),
+                            organization: Organization::load(&dir),
                             dir,
                             appearance: window.appearance(),
                             replication,
@@ -282,14 +284,13 @@ pub(super) fn run() -> Result<()> {
                             capture,
                             page,
                             transfers,
-                            tabs: chrome::Tab::all(&forest),
                             forest,
                             bookmarks,
                             column: Column::default(),
                             outlines: Default::default(),
                             collapsed: false,
-                            tab_scroll: gpui::ScrollHandle::new(),
-                            page_scroll: gpui::ScrollHandle::new(),
+                            sidebar_scroll: gpui::ScrollHandle::new(),
+                            pending_page: None,
                             result_scroll: gpui::ScrollHandle::new(),
                             help: false,
                             hide_cards: false,
@@ -359,6 +360,7 @@ pub(super) fn run() -> Result<()> {
 enum Mode {
     Read,
     Tab(TreeId),
+    Rename(SidebarItem, Address),
     Row {
         id: VisitId,
         origin: VisitId,
@@ -478,7 +480,7 @@ struct Shell {
     sync_status: canopy::sync::Status,
     sync_message: Option<String>,
     forest: ForestProjection,
-    tabs: Vec<chrome::Tab>,
+    organization: Organization,
     bookmarks: Vec<Bookmark>,
     column: Column,
     mode: Mode,
@@ -486,8 +488,8 @@ struct Shell {
     collapsed: bool,
     help: bool,
     hide_cards: bool,
-    tab_scroll: gpui::ScrollHandle,
-    page_scroll: gpui::ScrollHandle,
+    sidebar_scroll: gpui::ScrollHandle,
+    pending_page: Option<(VisitId, gpui::Task<()>)>,
     result_scroll: gpui::ScrollHandle,
     capture: capture::Capture,
     page: Page,
@@ -572,10 +574,10 @@ impl Shell {
                             .filter(|id| self.forest.is_drawn(**id)),
                     );
                 }
-                Column::new(
+                self.organization.column(
                     &self.forest,
                     t.id,
-                    outline.is_some_and(|o| o.full),
+                    outline.is_none_or(|o| o.full),
                     &keep_visible,
                 )
             })
@@ -584,18 +586,20 @@ impl Shell {
 
     fn rebuild(&mut self) {
         self.rebuild_column();
-        if let Some(i) = self
-            .column
-            .rows
-            .iter()
-            .position(|row| Some(row.id) == self.forest.current())
+        let Some(active) = self.active().map(|t| t.id) else {
+            return;
+        };
+        let focus = self.focused_page().map(|page| page.id);
+        if !self.mode.overlay()
+            && let Some(i) = self
+                .column
+                .rows
+                .iter()
+                .position(|row| Some(row.id) == focus)
         {
-            self.page_scroll.scroll_to_item(i);
-        }
-        if let Some(t) = self.active()
-            && let Some(i) = self.forest.tabs().iter().position(|tab| tab.id == t.id)
-        {
-            self.tab_scroll.scroll_to_item(i);
+            self.scroll_to_page(i);
+        } else {
+            self.scroll_to_session(active);
         }
     }
 
@@ -695,7 +699,6 @@ impl Shell {
         {
             self.cancel();
         }
-        self.tabs = chrome::Tab::all(&self.forest);
         self.rebuild();
         self.update_results()
     }
@@ -708,6 +711,7 @@ impl Shell {
                 &self.forest,
                 &self.bookmarks,
                 self.search_engine.get(),
+                &self.organization,
             )?;
             if let Scope::Third(parent) = p.scope {
                 p.restrict_to_free_pages(&self.forest, parent, peer);
@@ -725,7 +729,13 @@ impl Shell {
         let Some(tree) = self.active().map(|t| t.id) else {
             return;
         };
-        let outline = self.outlines.entry(tree).or_default();
+        let outline = self
+            .outlines
+            .entry(tree)
+            .or_insert_with(|| column::Outline {
+                full: true,
+                ..Default::default()
+            });
         outline.full = !outline.full;
         outline.revealed.clear();
         self.rebuild();
@@ -744,11 +754,11 @@ impl Shell {
             .or_default()
             .revealed
             .extend(&self.column.rows[index].skipped);
-        let mut offset = self.page_scroll.offset();
+        let mut offset = self.sidebar_scroll.offset();
         self.rebuild_column();
         if let Some(after) = self.column.rows.iter().position(|row| row.id == id) {
-            offset.y -= px((after - index) as f32 * 34.);
-            self.page_scroll.set_offset(offset);
+            offset.y -= px((after as f32 - index as f32) * chrome::ROW_HEIGHT);
+            self.sidebar_scroll.set_offset(offset);
         }
         cx.notify();
     }
@@ -794,7 +804,7 @@ impl Shell {
         cx.notify();
         let Ok(landing) = p.history_action(&mut self.tree, action) else {
             p.history_error = Some(match action {
-                HistoryAction::Delete(HistoryTarget::Tree(_)) => "Could not delete tree.",
+                HistoryAction::Delete(HistoryTarget::Tree(_)) => "Could not delete session.",
                 HistoryAction::Delete(HistoryTarget::Page(..)) => "Could not delete page.",
                 HistoryAction::Delete(HistoryTarget::Branch(..)) => "Could not delete branch.",
                 HistoryAction::Undo(_) => "Could not undo deletion.",
@@ -932,7 +942,8 @@ impl Shell {
                 return self.notice("This pane is no longer available.".into());
             }
             if matches!(scope, Scope::Third(_)) {
-                return self.notice("Choose a page in this tree that isn’t already open.".into());
+                return self
+                    .notice("Choose a page in this session that isn’t already open.".into());
             }
         }
         self.navigate(act, cx);
@@ -1670,6 +1681,7 @@ impl Shell {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_page = None;
         let k = &event.keystroke;
         let key = k.key.as_str();
         let ctrl = k.modifiers.control || k.modifiers.platform;
@@ -1686,10 +1698,18 @@ impl Shell {
         {
             return;
         }
+        if let Mode::Rename(_, input) = &mut self.mode {
+            match key {
+                "escape" => self.mode = Mode::Read,
+                "enter" => self.finish_rename(cx),
+                _ => chrome::edit(input, None, event, cx),
+            }
+            return;
+        }
         if self.panes.menu.is_some() {
             return self.placement_key(event, window, cx);
         }
-        if self.menu_key(key, cx) {
+        if self.menu_key(key, ctrl || alt, cx) {
             return;
         }
         if let Some((id, proceed)) = self.form_question() {
@@ -1704,6 +1724,17 @@ impl Shell {
                 }
                 (true, _, _) | (false, true, "left" | "right") | (_, _, "f5") => self.cancel(),
                 _ => return,
+            }
+        }
+        if key == "f2" && !ctrl && !alt && self.popup.is_none() && self.map.is_none() {
+            let item = match self.mode {
+                Mode::Row { id, .. } => Some(SidebarItem::Page(id)),
+                Mode::Tab(id) => Some(SidebarItem::Session(id)),
+                Mode::Read => self.focused_page().map(|v| SidebarItem::Page(v.id)),
+                _ => None,
+            };
+            if let Some(item) = item {
+                return self.rename_sidebar(item, cx);
             }
         }
         if self.panes.enabled && self.popup.is_none() && !self.mode.overlay() {
@@ -1804,7 +1835,7 @@ impl Shell {
         if !ctrl && !alt && (key == "menu" || (key == "f10" && shift)) {
             let page = match self.mode {
                 Mode::Row { id, .. } => Some(id),
-                Mode::Tab(id) => self.forest.tree(id).map(|t| t.last_visit),
+                Mode::Tab(id) => return self.session_menu(id, gpui::point(px(12.), px(BAR)), cx),
                 Mode::Read if self.document.is_some() && self.loading.is_none() => {
                     return self.show_menu(12., 12., Default::default());
                 }
@@ -1858,7 +1889,19 @@ impl Shell {
             (true, false, "e") if shift => {
                 if let Some(id) = self.focused_page().map(|page| page.id) {
                     self.collapsed = false;
-                    self.mode = Mode::Row { id, origin: id };
+                    let Some(row) = self
+                        .column
+                        .rows
+                        .iter()
+                        .find(|r| r.id == id)
+                        .or(self.column.rows.first())
+                    else {
+                        return self.hidden_menu(cx);
+                    };
+                    self.mode = Mode::Row {
+                        id: row.id,
+                        origin: id,
+                    };
                     self.rebuild();
                 }
                 return;
@@ -1931,6 +1974,7 @@ impl Shell {
                 if matches!(self.mode, Mode::Tab(_)) {
                     self.dismiss(cx);
                 } else if let Some(t) = self.active() {
+                    self.scroll_to_session(t.id);
                     self.mode = Mode::Tab(t.id);
                     self.collapsed = false;
                 }
@@ -2047,7 +2091,7 @@ impl Shell {
                         id: self.column.rows[i].id,
                         origin,
                     };
-                    self.page_scroll.scroll_to_item(i);
+                    self.scroll_to_page(i);
                 }
             }
             Mode::Tab(id) => {
@@ -2059,7 +2103,7 @@ impl Shell {
                     if matches!(key, "left" | "right" | "up" | "down") {
                         let i = step(i, matches!(key, "left" | "up"), tabs.len());
                         self.mode = Mode::Tab(tabs[i].id);
-                        self.tab_scroll.scroll_to_item(i);
+                        self.scroll_to_session(tabs[i].id);
                     }
                 }
             }
@@ -2150,7 +2194,10 @@ impl Render for Shell {
                     "Select a branch in the sidebar to reopen it.",
                 )
             } else {
-                ("Start your first tree", "Open Search to enter an address.")
+                (
+                    "Start your first session",
+                    "Open Search to enter an address.",
+                )
             };
             surface = surface
                 .flex()
@@ -2223,9 +2270,7 @@ impl Render for Shell {
                 }),
             )
             .on_key_down(cx.listener(Self::key))
-            .when(side > 0., |s| {
-                s.child(self.rail(f32::from(size.height), cx))
-            })
+            .when(side > 0., |s| s.child(self.rail(cx)))
             .when(!local_headers, |root| root.child(self.toolbar(side, cx)))
             .child(surface)
             .children(self.placement_menu(window, cx))

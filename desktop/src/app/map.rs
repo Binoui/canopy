@@ -106,19 +106,13 @@ impl Map {
 
     fn details(
         &self,
-        forest: &super::ForestProjection,
+        name: impl Fn(VisitId) -> String,
         width: f32,
         scale: f32,
         cx: &gpui::App,
     ) -> Div {
         let c = chrome::colors(cx);
         let searching = !self.query.text().is_empty();
-        let name = |id: VisitId| {
-            forest
-                .visit(id)
-                .map(|v| v.label().to_owned())
-                .unwrap_or_default()
-        };
         let mut detail = div()
             .flex()
             .items_center()
@@ -485,6 +479,10 @@ impl Shell {
             .filter(|card| {
                 query.is_empty()
                     || card.label.to_lowercase().contains(&query)
+                    || self
+                        .organization
+                        .label(card.visit)
+                        .is_some_and(|name| name.to_lowercase().contains(&query))
                     || self.forest.visit(card.visit).is_some_and(|v| {
                         v.url.as_str().to_lowercase().contains(&query)
                             || v.source
@@ -506,7 +504,22 @@ impl Shell {
         let searching = !query.is_empty();
         let heading = map.heading(title, width, choices.len(), cx);
         let header = map_header(heading, detached, camera, cx);
-        let mut detail = map.details(&self.forest, width, camera.scale, cx);
+        let mut detail = map.details(
+            |id| {
+                self.forest
+                    .visit(id)
+                    .map(|v| {
+                        self.organization
+                            .label(id)
+                            .unwrap_or_else(|| v.label())
+                            .to_owned()
+                    })
+                    .unwrap_or_default()
+            },
+            width,
+            camera.scale,
+            cx,
+        );
         let zoom_at = move |this: &mut Shell,
                             position: Point<Pixels>,
                             factor: f32,
@@ -602,7 +615,15 @@ impl Shell {
                 occupied.push(bounds);
                 let degree = children.get(&card.visit).copied().unwrap_or_default();
                 if degree > 1 || Some(card.visit) == preview {
-                    labels.push((degree, card.visit, bounds, card.label.clone()));
+                    labels.push((
+                        degree,
+                        card.visit,
+                        bounds,
+                        self.organization
+                            .label(card.visit)
+                            .unwrap_or(&card.label)
+                            .to_owned(),
+                    ));
                 }
             }
             cards.push(self.map_card(card, bounds, camera.scale, cx));
@@ -772,11 +793,17 @@ impl Shell {
         let id = card.visit;
         let visit = self.forest.visit(id).unwrap();
         let waiting = self.forest.is_waiting(id);
-        let title = visit
-            .source
-            .as_ref()
-            .filter(|s| waiting && !s.link_text.trim().is_empty())
-            .map_or(card.label, |s| s.link_text.clone());
+        let title = self
+            .organization
+            .label(id)
+            .or_else(|| {
+                visit
+                    .source
+                    .as_ref()
+                    .filter(|s| waiting && !s.link_text.trim().is_empty())
+                    .map(|s| s.link_text.as_str())
+            })
+            .map_or(card.label, str::to_owned);
         let pane = self.pane_label(id);
         let map = self.map.as_ref().unwrap();
         let detached = map.detached;

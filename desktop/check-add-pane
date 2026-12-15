@@ -30,7 +30,7 @@ expect 'Zoom 100'
 "$V" click 1202 78
 sleep .45
 "$V" shot docked-pair window
-"$V" click 1022 22
+"$V" click 674 22
 sleep .35
 "$V" shot choose-address window
 "$V" type "$url/resize/right"
@@ -49,7 +49,7 @@ third_width() {
 third_width 337
 "$V" resize 740 480
 third_width 237
-"$V" click 637 279
+"$V" click 695 261
 third_width 476
 "$V" shot maximized-third window
 "$V" key ctrl+e
@@ -60,14 +60,14 @@ third_width 237
 "$V" resize 1280 800
 third_width 337
 echo 'PASS a stacked third pane fills the reading area and restores after leaving the map'
-"$V" click 1258 60
+"$V" click 1258 20
 sleep .4
 "$V" key ctrl+l
 "$V" type "$url/resize/left"
 "$V" key Return
 expect 'left 507 0 0'
 "$V" shot add window
-"$V" click 1022 22
+"$V" click 674 22
 sleep .35
 "$V" shot choose-third window
 "$V" click 551 405
@@ -75,7 +75,7 @@ sleep .6
 "$V" shot direct-third window
 expect 'left 337 0 0'
 origin=$(sql "select id from visits where title='Zoom 100'")
-"$V" click 1044 151
+"$V" click 1044 115
 sleep .7
 "$V" shot third-link window
 [[ $(sql "select count(*) from visits where parent_id='$origin' and url='$url/target' and opened_at is null") == 1 ]]

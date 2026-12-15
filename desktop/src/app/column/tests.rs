@@ -196,8 +196,27 @@ fn profile_round_trip_keeps_aliases_and_places_new_children_under_moved_pages() 
     assert_eq!(loaded.label(leaf), None);
     Organization::default().save(dir)?;
     assert_eq!(Organization::load(dir).label(leaf), None);
-    fs::write(dir.join(FILE), "{")?;
-    assert_eq!(rows(&Organization::load(dir), &forest, tab).len(), 5);
+    Ok(())
+}
+
+#[test]
+fn the_first_edit_keeps_a_recovery_copy_of_unreadable_or_newer_preferences() -> anyhow::Result<()> {
+    let (tree, tab, sibling, _, _) = fork()?;
+    for bytes in ["{", r#"{"future":true}"#] {
+        let profile = tempfile::tempdir()?;
+        let dir = profile.path();
+        fs::write(dir.join(FILE), bytes)?;
+        let mut org = Organization::load(dir);
+        assert_eq!(rows(&org, &tree.forest()?, tab).len(), 4);
+        org.rename(sibling, "Project");
+        org.save(dir)?;
+        org.save(dir)?;
+        let backups = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(backups.len(), 2);
+        let backup = backups.iter().find(|f| f.file_name() != FILE).unwrap();
+        assert_eq!(fs::read_to_string(backup.path())?, bytes);
+        assert_eq!(Organization::load(dir).label(sibling), Some("Project"));
+    }
     Ok(())
 }
 

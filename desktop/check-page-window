@@ -13,7 +13,7 @@ expect 'right 507 0 0'
 xdotool mousemove 772 400 mousedown 1 sleep .1 mousemove 600 400 mouseup 1
 expect 'right 679 0 0'
 "$V" shot controls window
-"$V" click 516 60
+"$V" click 554 20
 expect 'left 1016 0 0'
 "$V" shot maximized window
 "$V" key ctrl+alt+Right
@@ -24,14 +24,14 @@ expect 'right 679 0 0'
 expect 'left 335 0 0'
 "$V" key ctrl+alt+Return
 expect 'left 1016 0 0'
-"$V" click 1140 60
+"$V" click 1205 20
 expect 'left 335 0 0'
 echo 'PASS maximize follows focus and restores the original divider by Escape and by click'
 "$V" key ctrl+alt+shift+s
 expect 'left 1016 0 0'
 "$V" drag 110 165 1030 320
 expect 'right 507 0 0'
-"$V" click 750 60
+"$V" click 750 20
 expect 'right 1016 0 0'
 echo 'PASS End split keeps the focused page and close keeps its neighbor'
 
@@ -51,7 +51,7 @@ wait_popup() {
     exit 1
 }
 pop_out() {
-    "$V" click 622 60
+    "$V" click 619 20
     "$V" click 921 420
     wait_popup
     xdotool windowmove "$popup" 570 100 windowfocus "$popup" sleep .6

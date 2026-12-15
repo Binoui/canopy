@@ -111,7 +111,7 @@ impl Shell {
         doc: u32,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
-        use canopy::naming::{distinct_name, short_name, site_key};
+        use canopy::naming::{distinct_name, site_key};
         let c = chrome::colors(cx);
         let page = self.forest.visit(visit).unwrap();
         let (load, failure) = if self.document == Some(doc) {
@@ -136,8 +136,10 @@ impl Shell {
             .map_or(&page.url, |p| &p.committed.page_url);
         let site = site_key(url).to_owned();
         let address = url.to_string();
-        let mut title = short_name(&self.forest, visit);
-        if let Some(pair) = self.pair() {
+        let mut title = self.page_label(visit);
+        if self.organization.label(visit).is_none()
+            && let Some(pair) = self.pair()
+        {
             for other in pair.slots.into_iter().flatten().filter(|v| *v != visit) {
                 if let Some(other) = self.forest.visit(other) {
                     title = distinct_name(&title, other.label());
@@ -231,18 +233,6 @@ impl Shell {
             (bar, width)
         };
         let mut menu = Vec::new();
-        let (back, forward) = self.history_available(Some(doc), self.forest.visit(visit));
-        for (available, action, threshold) in
-            [(back, Back(doc), 210.), (forward, Forward(doc), 240.)]
-        {
-            if available {
-                if width >= threshold {
-                    bar = bar.child(action_button(doc, action, false, cx));
-                } else {
-                    menu.push(action);
-                }
-            }
-        }
         let number = if reference {
             "3"
         } else if pair.is_some_and(|p| p.slots[1] == Some(visit)) {
@@ -259,6 +249,18 @@ impl Shell {
             bar = bar.child(self.draggable_page(grip, visit, cx));
         } else if !detached {
             bar = bar.child(chrome::pane_number(number, focused, cx).mx(px(4.)));
+        }
+        let (back, forward) = self.history_available(Some(doc), self.forest.visit(visit));
+        for (available, action, threshold) in
+            [(back, Back(doc), 210.), (forward, Forward(doc), 240.)]
+        {
+            if available {
+                if width >= threshold {
+                    bar = bar.child(action_button(doc, action, false, cx));
+                } else {
+                    menu.push(action);
+                }
+            }
         }
         bar = bar.child(
             self.pane_identity(visit, doc, cx)
@@ -283,6 +285,7 @@ impl Shell {
             tools.push(Dock);
             tools.push(Dismiss(visit));
         } else if self.panes.maximized.is_some() {
+            bar = bar.child(action_button(doc, Switch, false, cx));
             tools.push(Restore);
         } else if !reference && pair.is_none() {
             tools.push(Add(doc));
@@ -305,7 +308,7 @@ impl Shell {
         if !detached {
             menu.push(Float(visit));
         }
-        if self.other_side().is_some() && !detached {
+        if self.other_side().is_some() && !detached && self.panes.maximized.is_none() {
             menu.push(Switch);
         }
         menu.push(Map(detached));

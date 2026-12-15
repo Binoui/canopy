@@ -1,8 +1,10 @@
 use super::*;
+use crate::app::column::{DropAt, Hide};
 use gpui::{Entity, Stateful, WindowId, anchored, point, size};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct PageDrag {
+    sidebar: bool,
     visit: VisitId,
     current: VisitId,
     pair: Option<Pair>,
@@ -21,7 +23,26 @@ impl Shell {
         visit: VisitId,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let Some(drag) = self.page_drag(visit) else {
+        self.drag_source(source, visit, false, cx)
+    }
+
+    pub(in crate::app) fn draggable_row(
+        &self,
+        source: Stateful<Div>,
+        visit: VisitId,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        self.drag_source(source, visit, true, cx)
+    }
+
+    fn drag_source(
+        &self,
+        source: Stateful<Div>,
+        visit: VisitId,
+        sidebar: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let Some(drag) = self.page_drag(visit, sidebar) else {
             return source;
         };
         let shell = cx.entity();
@@ -86,7 +107,9 @@ impl Shell {
     }
 
     fn dock_at(&mut self, drag: PageDrag, side: Placement, cx: &mut Context<Self>) {
-        if let Some(pair) = self.page_drag(drag.visit).and_then(|d| d.pair)
+        if let Some(pair) = self
+            .page_drag(drag.visit, drag.sidebar)
+            .and_then(|d| d.pair)
             && pair.detached
             && pair.slots[1] == Some(drag.visit)
             && Some(pair) == drag.pair
@@ -96,8 +119,8 @@ impl Shell {
         }
     }
 
-    fn page_drag(&self, visit: VisitId) -> Option<PageDrag> {
-        if !self.panes.enabled
+    fn page_drag(&self, visit: VisitId, sidebar: bool) -> Option<PageDrag> {
+        if (!self.panes.enabled && !sidebar)
             || !self.pages_visible()
             || self.mode.overlay()
             || self.map.is_some()
@@ -109,6 +132,7 @@ impl Shell {
         }
         let current = self.forest.current()?;
         Some(PageDrag {
+            sidebar,
             visit,
             current,
             pair: self.pair(),
@@ -121,13 +145,120 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.page_drag(drag.visit) == Some(*drag)
+        if self.panes.enabled
+            && self.page_drag(drag.visit, drag.sidebar) == Some(*drag)
             && let Some(target) = self
                 .drop_area(window)
                 .target(window.mouse_position(), self.is_detached(window))
         {
             self.place(drag.visit, target, cx);
         }
+    }
+
+    pub(in crate::app) fn outline_target(
+        &self,
+        list: Stateful<Div>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        list.on_drop(cx.listener(|s, drag: &PageDrag, w, cx| {
+            if let Some((id, at, _)) = s.outline_drop(*drag, w.mouse_position()) {
+                let mut next = s.organization.clone();
+                if next.move_row(&s.forest, drag.visit, id, at) {
+                    s.save_organization(next, Some("Moved in sidebar"), cx);
+                }
+            }
+        }))
+        .on_drag_move(cx.listener(|s, e: &gpui::DragMoveEvent<PageDrag>, _, cx| {
+            let pos = e.event.position;
+            if !e.bounds.contains(&pos) || !e.drag(cx).sidebar {
+                return;
+            }
+            let dy = if pos.y < e.bounds.top() + px(20.) {
+                6.
+            } else if pos.y > e.bounds.bottom() - px(20.) {
+                -6.
+            } else {
+                return;
+            };
+            let mut offset = s.sidebar_scroll.offset();
+            offset.y = (offset.y + px(dy)).clamp(-s.sidebar_scroll.max_offset().y, Pixels::ZERO);
+            s.sidebar_scroll.set_offset(offset);
+            cx.notify();
+        }))
+    }
+
+    pub(in crate::app) fn hidden_target(
+        &self,
+        button: Stateful<Div>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        button
+            .drag_over::<PageDrag>(|b, d, _, cx| {
+                if d.sidebar {
+                    b.bg(rgb(chrome::colors(cx).active))
+                        .text_color(rgb(chrome::colors(cx).ink))
+                } else {
+                    b
+                }
+            })
+            .on_drop(cx.listener(|s, drag: &PageDrag, _, cx| {
+                if drag.sidebar
+                    && s.page_drag(drag.visit, true) == Some(*drag)
+                    && let Some(line) = s.column.rows.iter().find(|line| line.id == drag.visit)
+                {
+                    let how = if line.has_children {
+                        Hide::Branch
+                    } else {
+                        Hide::Page
+                    };
+                    s.hide_item(drag.visit, how, cx);
+                }
+            }))
+    }
+
+    fn outline_drop(
+        &self,
+        drag: PageDrag,
+        pointer: Point<Pixels>,
+    ) -> Option<(VisitId, DropAt, Bounds<Pixels>)> {
+        let scroll = &self.sidebar_scroll;
+        if !drag.sidebar
+            || self.page_drag(drag.visit, true) != Some(drag)
+            || !scroll.bounds().contains(&pointer)
+        {
+            return None;
+        }
+        let first = self.first_page_index()?;
+        let start = scroll.bounds_for_item(first)?.top() + scroll.offset().y;
+        let y = f32::from(pointer.y - start);
+        if y < 0. {
+            return None;
+        }
+        let index = (y / chrome::ROW_HEIGHT) as usize;
+        let row = self.column.rows.get(index)?;
+        let mut bounds = scroll.bounds_for_item(first + index)?;
+        bounds.origin += scroll.offset();
+        let delta = pointer.y - bounds.top();
+        let at = if delta < bounds.size.height * 0.3 {
+            DropAt::Before
+        } else if delta > bounds.size.height * 0.7 {
+            DropAt::After
+        } else {
+            DropAt::Inside
+        };
+        if !self
+            .organization
+            .can_move(&self.forest, drag.visit, row.id, at)
+        {
+            return None;
+        }
+        if at == DropAt::After && !row.folded {
+            bounds.origin.y += px(row.descendants as f32 * chrome::ROW_HEIGHT);
+        }
+        let indent = px(16. + 10. * row.depth as f32);
+        bounds.origin.x += indent;
+        bounds.size.width -= indent;
+        Some((row.id, at, bounds))
     }
 
     fn drop_area(&self, window: &Window) -> DropArea {
@@ -203,7 +334,7 @@ impl DropArea {
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = self.shell.read(cx);
-        if shell.page_drag(self.drag.visit) != Some(self.drag) {
+        if shell.page_drag(self.drag.visit, self.drag.sidebar) != Some(self.drag) {
             return div();
         }
         let Some(page) = shell.forest.visit(self.drag.visit) else {
@@ -262,7 +393,37 @@ impl Render for Preview {
         if detached && !shell.page_bounds(window).contains(&pointer) {
             return overlay;
         }
-        let target = area.target(pointer, detached);
+        let hint = if let Some((to, at, bounds)) = shell.outline_drop(self.drag, pointer) {
+            let mut mark = div().w(bounds.size.width).rounded(px(4.));
+            let (y, verb) = match at {
+                DropAt::Inside => {
+                    mark = mark
+                        .h(bounds.size.height)
+                        .border_2()
+                        .border_color(rgb(c.green));
+                    (bounds.top(), "Move under")
+                }
+                DropAt::Before | DropAt::After => {
+                    mark = mark.h(px(2.)).bg(rgb(c.green));
+                    if at == DropAt::Before {
+                        (bounds.top(), "Move before")
+                    } else {
+                        (bounds.bottom(), "Move after")
+                    }
+                }
+            };
+            if y >= shell.sidebar_scroll.bounds().top()
+                && y <= shell.sidebar_scroll.bounds().bottom()
+            {
+                overlay = overlay.child(anchored().position(point(bounds.left(), y)).child(mark));
+            }
+            Some(format!("{verb} {}", shell.page_label(to)))
+        } else {
+            None
+        };
+        let target = area
+            .target(pointer, detached)
+            .filter(|_| shell.panes.enabled);
         if let Some(target) = target {
             let pane = area.preview(target);
             let pop = target == Placement::Float;
@@ -294,11 +455,15 @@ impl Render for Preview {
                 );
             }
         }
-        let label = page
-            .source
-            .as_ref()
-            .filter(|s| shell.forest.is_waiting(page.id) && !s.link_text.trim().is_empty())
-            .map_or_else(|| page.label(), |s| s.link_text.as_str());
+        let label = hint
+            .as_deref()
+            .or_else(|| shell.organization.label(page.id))
+            .unwrap_or_else(|| {
+                page.source
+                    .as_ref()
+                    .filter(|s| shell.forest.is_waiting(page.id) && !s.link_text.trim().is_empty())
+                    .map_or_else(|| page.label(), |s| s.link_text.as_str())
+            });
         overlay.child(
             anchored()
                 .position(pointer + point(px(14.), px(18.)))
