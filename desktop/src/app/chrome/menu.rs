@@ -155,6 +155,24 @@ impl Shell {
         }
     }
 
+    pub(super) fn bookmark_menu(
+        &mut self,
+        home: &Url,
+        title: &str,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut menu = Menu::new(at.x.into(), at.y.into());
+        let anchor = self
+            .focused_page()
+            .filter(|page| page.url == *home)
+            .map(|p| p.id);
+        let (label, edit) = self.favorites.for_address(home, title, anchor);
+        menu.add(label, Action::Favorite(edit));
+        self.menu = Some(menu);
+        cx.notify();
+    }
+
     pub(super) fn favorite_menu(&mut self, home: &Url, at: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(i) = self.favorites.index(home) else {
             return;
@@ -570,7 +588,7 @@ impl Shell {
             Action::PlaceLink(parent, url, target) => self.place_link(parent, url, target, cx),
             Action::Share(url) => self.menu = Some(Menu::share(url)),
             Action::Email(url) => self.email_link(url, cx),
-            Action::Favorite(edit) => self.edit_favorite(edit),
+            Action::Favorite(edit) => self.edit_favorite(edit, cx),
             Action::OpenFavorite(home) => self.open_favorite(&home, FavoriteIntent::Home, cx),
             Action::Bookmark(url) => {
                 if self.bookmarks.iter().any(|b| b.url == url) {

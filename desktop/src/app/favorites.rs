@@ -1,7 +1,9 @@
 use super::*;
 use canopy::{address::web_url, browser::NavigationTarget};
+use canopy_desktop::page::Favicon;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::sync::Arc;
 
 #[cfg(test)]
 mod tests;
@@ -14,6 +16,10 @@ pub(super) struct Favorite {
     pub home: Url,
     pub title: String,
     anchor: Option<VisitId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon: Option<Favicon>,
+    #[serde(skip)]
+    pub image: Option<Arc<gpui::RenderImage>>,
 }
 
 #[derive(Default)]
@@ -28,6 +34,7 @@ pub(super) enum FavoriteEdit {
     Remove(Url),
     Move(Url, isize),
     Bind(Url, VisitId),
+    Icon(Url, Favicon),
 }
 
 #[derive(PartialEq)]
@@ -74,11 +81,14 @@ impl Favorites {
     pub fn load(dir: &Path) -> Self {
         let mut seen = HashSet::new();
         match local::load::<Vec<Favorite>>(dir, FILE) {
-            Ok(items)
+            Ok(mut items)
                 if items
                     .iter()
                     .all(|f| Self::valid(&f.home) && seen.insert(f.home.clone())) =>
             {
+                for item in &mut items {
+                    item.image = item.icon.as_ref().and_then(Favicon::image);
+                }
                 Self {
                     items,
                     preserve_original: false,
@@ -104,18 +114,26 @@ impl Favorites {
     }
 
     pub fn toggle(&self, page: &Visit) -> (&'static str, FavoriteEdit) {
-        if self.index(&page.url).is_some() {
-            (
-                "Remove from favorites",
-                FavoriteEdit::Remove(page.url.clone()),
-            )
+        self.for_address(&page.url, page.label(), Some(page.id))
+    }
+
+    pub fn for_address(
+        &self,
+        home: &Url,
+        title: &str,
+        anchor: Option<VisitId>,
+    ) -> (&'static str, FavoriteEdit) {
+        if self.index(home).is_some() {
+            ("Remove from favorites", FavoriteEdit::Remove(home.clone()))
         } else {
             (
                 "Add to favorites",
                 FavoriteEdit::Add(Favorite {
-                    home: page.url.clone(),
-                    title: page.label().to_owned(),
-                    anchor: Some(page.id),
+                    home: home.clone(),
+                    title: title.to_owned(),
+                    anchor,
+                    icon: None,
+                    image: None,
                 }),
             )
         }
@@ -149,6 +167,17 @@ impl Favorites {
                 items.swap(i, j);
                 Some(j)
             }
+            FavoriteEdit::Icon(home, icon) => {
+                let Some(i) = self.index(&home) else {
+                    return Ok(None);
+                };
+                let Some(image) = icon.image() else {
+                    return Ok(None);
+                };
+                items[i].icon = Some(icon);
+                items[i].image = Some(image);
+                None
+            }
             FavoriteEdit::Bind(home, visit) => {
                 let Some(i) = self.index(&home) else {
                     return Ok(None);
@@ -170,12 +199,51 @@ impl Favorites {
 }
 
 impl Shell {
-    pub(super) fn edit_favorite(&mut self, edit: FavoriteEdit) {
+    fn missing_icon(&self, document: u32) -> Option<&Favorite> {
+        let page = self.live_pages.iter().find(|p| p.document == document)?;
+        self.favorites.items.iter().find(|f| {
+            f.image.is_none()
+                && f.anchor == Some(page.committed.visit)
+                && f.home.origin() == page.committed.page_url.origin()
+        })
+    }
+
+    pub(super) fn request_icon(&mut self, document: u32) {
+        if self.missing_icon(document).is_some() {
+            self.page.send(format!("favicon {document}"));
+        }
+    }
+
+    pub(super) fn receive_icon(&mut self, document: u32, icon: Favicon, cx: &mut Context<Self>) {
+        if let Some(favorite) = self.missing_icon(document) {
+            self.edit_favorite(FavoriteEdit::Icon(favorite.home.clone(), icon), cx);
+        }
+    }
+
+    pub(super) fn edit_favorite(&mut self, edit: FavoriteEdit, cx: &mut Context<Self>) {
+        let removed = match &edit {
+            FavoriteEdit::Remove(home) => self
+                .favorites
+                .index(home)
+                .and_then(|i| self.favorites.items[i].image.clone()),
+            _ => None,
+        };
+        let added = match &edit {
+            FavoriteEdit::Add(item) => item.anchor.and_then(|id| self.doc_for(id)),
+            _ => None,
+        };
         match self.favorites.edit(&self.dir, edit) {
             Ok(Some(i)) => self.favorites_scroll.scroll_to_item(i),
             Ok(None) => {}
-            Err(e) => self.notice(format!("Could not save favorites. {e}")),
+            Err(e) => return self.notice(format!("Could not save favorites. {e}")),
         }
+        if let Some(image) = removed {
+            cx.drop_image(image, None);
+        }
+        if let Some(doc) = added {
+            self.request_icon(doc);
+        }
+        cx.notify();
     }
 
     pub(super) fn open_favorite(

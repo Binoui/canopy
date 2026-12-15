@@ -452,8 +452,7 @@ impl Shell {
                 .child(
                     button("favorite", cx, move |s, cx| {
                         if s.loading.is_none() {
-                            s.edit_favorite(edit.clone());
-                            cx.notify();
+                            s.edit_favorite(edit.clone(), cx);
                         }
                     })
                     .size(px(30.))

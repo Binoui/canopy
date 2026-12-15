@@ -1065,7 +1065,7 @@ impl Shell {
         Ok(())
     }
 
-    fn show(&mut self, document: u32, previous: Option<VisitId>) {
+    fn show(&mut self, document: u32, previous: Option<VisitId>, cx: &mut Context<Self>) {
         self.reset_logins();
         self.end_reading();
         self.cancel_permission();
@@ -1080,7 +1080,7 @@ impl Shell {
             self.page
                 .send(format!("show {document} {}", peer.unwrap_or_default()));
             if let Some(edit) = load.favorite_binding(&self.forest) {
-                self.edit_favorite(edit);
+                self.edit_favorite(edit, cx);
             }
             if let Some(id) = load.notification {
                 self.activate_notification(document, id);
@@ -1117,6 +1117,10 @@ impl Shell {
         let mut arrival = None;
         let mut then_form = None;
         match event {
+            Event::Favicon { document, icon } => {
+                self.receive_icon(document, icon, cx);
+                return Ok(());
+            }
             Event::Scroll { document, y } => {
                 if (self.document == Some(document) && self.tree.record_scroll(y))
                     || (self.panes.other.doc == Some(document)
@@ -1437,7 +1441,7 @@ impl Shell {
         self.refresh()?;
         let old = self.document;
         if let Some(document) = shown {
-            self.show(document, previous);
+            self.show(document, previous, cx);
         } else if arrival.is_some() {
             self.commit_pane(previous, None);
         }
@@ -1519,6 +1523,7 @@ impl Shell {
             committed: page,
             playing,
         });
+        self.request_icon(doc);
         self.prune_surfaces(cx);
     }
 

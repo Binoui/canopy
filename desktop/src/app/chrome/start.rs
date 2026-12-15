@@ -531,6 +531,8 @@ impl Shell {
             start = start.child(row().flex_wrap().gap(px(10.)).children(
                 self.bookmarks.iter().enumerate().map(|(i, b)| {
                     let url = b.url.clone();
+                    let home = url.clone();
+                    let title = b.title.clone();
                     tile(
                         ("bookmark", i),
                         &b.url,
@@ -538,6 +540,12 @@ impl Shell {
                         site_key(&b.url),
                         cx,
                         move |s, cx| s.choose_in(scope, Act::Go(url.clone(), shortcut_target), cx),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                            s.bookmark_menu(&home, &title, e.position, cx)
+                        }),
                     )
                 }),
             ));

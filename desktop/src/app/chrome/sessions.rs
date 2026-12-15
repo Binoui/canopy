@@ -228,7 +228,13 @@ impl Shell {
                 .bg(rgb(if selected { c.active } else { c.tile }))
                 .border_1()
                 .border_color(rgb(if selected { c.green } else { c.border }))
-                .child(monogram(&favorite.home, 22.))
+                .child(match &favorite.image {
+                    Some(image) => img(image.clone())
+                        .size(px(20.))
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element(),
+                    None => monogram(&favorite.home, 22.).into_any_element(),
+                })
                 .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
                 .on_mouse_down(
                     MouseButton::Right,
