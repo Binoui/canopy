@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export CANOPY_BLOCKLISTS=""
+cd "$(dirname "$0")/.."
+V="$PWD/.agents/skills/verify-canopy/scripts/canopy-verify"
+CANOPY_RUN=$("$V" launch --private --size 1360x860 --seed empty "$@")
+export CANOPY_RUN
+trap '"$V" cleanup' EXIT
+"$V" doctor
+source "$CANOPY_RUN/run.env"
+export DISPLAY="$DISPLAY_NUM"
+position() {
+    xdotool search --onlyvisible --name Canopy windowmove --sync 0 0
+    "$V" resize 735 700
+}
+sql() { sqlite3 -readonly -cmd '.timeout 1500' "$RUN/data/forest.sqlite3" "$1"; }
+title() { sql 'SELECT title FROM session JOIN visits ON current_id=id'; }
+icon() {
+    "$V" shot "$1" window
+    python3 - "$EVIDENCE/$1.png" <<'PY'
+from PIL import Image
+import sys
+rail = Image.open(sys.argv[1]).convert("RGB").crop((8, 42, 256, 96))
+if not any(color == (219, 39, 119) for _, color in rail.getcolors(rail.width * rail.height)):
+    sys.exit("The saved site's pink favicon is missing above Sessions")
+PY
+}
+position
+base="http://127.0.0.1:$PORT/p"
+"$V" open "$base/Favorite_proof"
+"$V" shot empty window
+"$V" key ctrl+d
+"$V" key ctrl+t
+"$V" click 421 270 right
+"$V" click 482 292
+icon bookmarked
+"$V" click 37 67
+[[ $(title) == "Favorite proof" ]]
+[[ $(sql 'SELECT count(*) FROM bookmarks') == 1 ]]
+echo "PASS a saved bookmark can also appear above Sessions"
+"$V" click 36 66 right
+"$V" click 120 126
+[[ ! -e "$RUN/data/favorites.json" ]]
+[[ $(sql 'SELECT count(*) FROM bookmarks') == 1 ]]
+"$V" click 622 20
+"$V" click 562 292
+icon added
+"$V" click 430 301
+[[ $(title) == "Favorite proof 1" ]]
+"$V" open "$base/Other"
+[[ $(title) == "Other" ]]
+"$V" click 36 66
+[[ $(title) == "Favorite proof 1" ]]
+[[ $(sql 'SELECT count(*) FROM visits') == 3 ]]
+echo "PASS favorite resumes its session without duplicating a page on the same host"
+"$V" quit
+"$V" start
+position
+icon restored
+"$V" click 36 66 right
+"$V" shot tile-menu window
+"$V" click 116 88
+[[ $(title) == "Favorite proof" ]]
+"$V" click 36 66 right
+"$V" click 120 126
+"$V" shot removed window
+[[ ! -e "$RUN/data/favorites.json" ]]
+echo "PASS favorite icon survives restart and the saved address opens from its menu"

@@ -5,6 +5,7 @@
 Listens on [::] so *.localhost (which resolves to ::1) and 127.0.0.1 both work.
 Usage: server.py PORT (0 picks a free port). Prints the bound port on its first line.
 """
+import base64
 import html
 import json
 import socket
@@ -69,6 +70,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith('/slow/'):
             time.sleep(12)
+        if self.path == '/favorite.png':
+            data = base64.b64decode(
+                'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAI0lEQVR4nGO8rV7OQApgIkk1w6gG4gATkergYFQDMYDkUAIAtE4Bmb5SoK4AAAAASUVORK5CYII='
+            )
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/png')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path.startswith('/favicon'):
             self.send_response(404)
             self.end_headers()
@@ -106,7 +117,8 @@ class Handler(BaseHTTPRequestHandler):
               this.textContent = 'Playing';
             ">Play sound</button></p>"""
         proof = COLUMN_PROOF if self.path == '/p/Column_proof' else ''
-        body = f"""<!doctype html><meta charset="utf-8"><title>{html.escape(title)}</title>
+        icon = '<link rel="icon" href="/favorite.png">' if self.path == '/p/Favorite_proof' else ''
+        body = f"""<!doctype html><meta charset="utf-8"><title>{html.escape(title)}</title>{icon}
 <style>body{{font:16px/1.6 system-ui,sans-serif;margin:0;background:#f6f4ee;color:#23221f}}
 header{{padding:14px 28px;border-bottom:1px solid #dedbd2;background:#fff;font-weight:600}}
 main{{max-width:720px;margin:36px auto;padding:0 24px}}h1{{font:600 34px/1.2 Georgia,serif}}</style>
