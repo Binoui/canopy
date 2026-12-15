@@ -132,11 +132,11 @@ impl Shell {
 
     fn drop_area(&self, window: &Window) -> DropArea {
         let pair = self.pair();
-        let area = content_bounds(
-            split::pair_bounds(self.page_bounds(window), self.third_visible()),
-            pair.is_some(),
-        );
-        DropArea::new(area, pair.map(|p| p.split).unwrap_or_default())
+        DropArea::new(
+            self.page_bounds(window),
+            pair.map(|p| p.split),
+            pair.is_some_and(|p| !p.detached) && self.third_visible(),
+        )
     }
 }
 
@@ -147,7 +147,15 @@ struct DropArea {
 }
 
 impl DropArea {
-    fn new(area: Bounds<Pixels>, split: Split) -> Self {
+    fn new(bounds: Bounds<Pixels>, split: Option<Split>, third: bool) -> Self {
+        let mut layout = match (split, third) {
+            (Some(split), true) => split::with_third(bounds, split).0,
+            _ => split.unwrap_or_default().layout(bounds),
+        };
+        layout.panes = layout
+            .panes
+            .map(|pane| content_bounds(pane, split.is_some()));
+        let area = layout.panes[0].union(&layout.panes[1]);
         let width = px(110.).min(area.size.width);
         let pop_out = Bounds::new(
             point(area.center().x - width / 2., area.top() + px(14.)),
@@ -155,16 +163,17 @@ impl DropArea {
         );
         Self {
             area,
-            layout: split.layout(area),
+            layout,
             pop_out,
         }
     }
 
     fn target(&self, pointer: Point<Pixels>, detached: bool) -> Option<Placement> {
-        if !detached && self.area.contains(&pointer) && self.pop_out.contains(&pointer) {
+        let side = self.side(pointer)?;
+        if !detached && self.pop_out.contains(&pointer) {
             Some(Placement::Float)
         } else {
-            self.side(pointer)
+            Some(side)
         }
     }
 
@@ -173,8 +182,10 @@ impl DropArea {
             None
         } else if pointer.x < self.layout.center {
             Some(Placement::Left)
-        } else {
+        } else if pointer.y < self.layout.panes[1].bottom() {
             Some(Placement::Right)
+        } else {
+            None
         }
     }
 
@@ -318,11 +329,83 @@ impl Render for Preview {
 mod tests {
     use super::*;
 
+    fn narrow() -> Bounds<Pixels> {
+        Bounds::new(point(px(264.), px(42.)), size(px(786.), px(698.)))
+    }
+
+    #[test]
+    fn stacked_reference_and_its_header_are_outside_the_right_drop_target() {
+        let area = DropArea::new(narrow(), Some(Split::default()), true);
+        let target = |y| area.target(point(px(840.), px(y)), false);
+        assert_eq!(target(77.), None);
+        assert_eq!(target(78.), Some(Placement::Right));
+        assert_eq!(target(389.), Some(Placement::Right));
+        assert_eq!(target(390.), None);
+        assert_eq!(target(392.), None);
+        assert_eq!(target(550.), None);
+        assert_eq!(area.preview(Placement::Right).top(), px(86.));
+        assert_eq!(area.preview(Placement::Right).bottom(), px(382.));
+        assert_eq!(area.preview(Placement::Left).bottom(), px(732.));
+    }
+
+    #[test]
+    fn float_target_cannot_claim_the_reference_header_in_a_short_window() {
+        let mut bounds = narrow();
+        bounds.size.height = px(120.);
+        let area = DropArea::new(bounds, Some(Split::default()), true);
+        assert_eq!(
+            area.target(point(px(680.), px(100.)), false),
+            Some(Placement::Float)
+        );
+        assert_eq!(area.target(point(px(680.), px(110.)), false), None);
+    }
+
+    #[test]
+    fn wide_reference_column_is_outside_the_pair() {
+        let bounds = Bounds::new(point(px(264.), px(42.)), size(px(1204.), px(698.)));
+        let area = DropArea::new(bounds, Some(Split::default()), true);
+        let target = |x| area.target(point(px(x), px(550.)), false);
+        assert_eq!(target(1065.), Some(Placement::Right));
+        assert_eq!(target(1066.), None);
+        assert_eq!(target(1068.), None);
+        assert_eq!(area.preview(Placement::Right).right(), px(1058.));
+        assert_eq!(area.preview(Placement::Right).bottom(), px(732.));
+        assert_eq!(
+            area.target(point(px(665.), px(110.)), false),
+            Some(Placement::Float)
+        );
+    }
+
+    #[test]
+    fn resized_divider_separates_the_left_pane_from_both_right_panes() {
+        let bounds = narrow();
+        let split = Split::default().moved_to(bounds, px(565.));
+        let area = DropArea::new(bounds, Some(split), true);
+        let target = |x, y| area.target(point(px(x), px(y)), false);
+        assert_eq!(target(564., 550.), Some(Placement::Left));
+        assert_eq!(target(565., 200.), Some(Placement::Right));
+        assert_eq!(target(565., 550.), None);
+        assert_eq!(target(600., 550.), None);
+        assert_eq!(area.preview(Placement::Right).left(), px(574.));
+        assert_eq!(area.preview(Placement::Right).bottom(), px(382.));
+    }
+
+    #[test]
+    fn single_page_keeps_the_full_height_for_both_sides() {
+        let area = DropArea::new(narrow(), None, false);
+        assert_eq!(area.side(point(px(300.), px(42.))), Some(Placement::Left));
+        assert_eq!(area.side(point(px(840.), px(739.))), Some(Placement::Right));
+        assert_eq!(area.preview(Placement::Right).top(), px(50.));
+    }
+
     #[test]
     fn sidebar_drops_follow_the_divider_but_pop_out_stays_centered() {
-        let bounds = Bounds::new(point(px(264.), px(78.)), size(px(1002.), px(600.)));
-        let area = DropArea::new(bounds, Split::default().moved_to(bounds, px(565.)));
+        let bounds = Bounds::new(point(px(264.), px(42.)), size(px(1002.), px(636.)));
+        let split = Split::default().moved_to(bounds, px(565.));
+        let area = DropArea::new(bounds, Some(split), false);
         let target = |x, y| area.target(point(px(x), px(y)), false);
+        assert_eq!(target(840., 77.), None);
+        assert_eq!(target(840., 550.), Some(Placement::Right));
         assert_eq!(target(564., 200.), Some(Placement::Left));
         assert_eq!(target(565., 200.), Some(Placement::Right));
         assert_eq!(area.preview(Placement::Left).right(), px(556.));
