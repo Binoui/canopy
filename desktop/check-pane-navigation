@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+echo on > "$profile/experimental-page-windows"
+site="http://fixture.localhost:$PORT/p"
+key() { "$V" key "$1"; sleep .25; }
+address() {
+    key ctrl+l
+    "$V" type "$1"
+    key Return
+}
+open_window "$site/Atlas"
+expect Atlas
+key ctrl+alt+s
+address "$site/Beta"
+expect Beta
+"$V" click 793 59
+key Tab
+key Return
+sleep .5
+"$V" shot placement window
+if [[ $(sql 'select count(*) from visits') != 2 ]]; then
+    echo "FAIL placement menu navigated the page to $(state)"
+    exit 1
+fi
+echo 'PASS placement menu kept keys out of the page'
+key ctrl+alt+Left
+expect Atlas
+"$V" click 939 20
+address "$site/Delta"
+expect Atlas
+"$V" shot three window
+"$V" click 1090 180
+address "$site/Echo"
+expect Atlas
+[[ $(sql "select count(*) from visits as a join visits as b on a.id=b.parent_id where a.title='Delta' and b.title='Echo'") == 1 ]]
+echo 'PASS address entry navigated the third pane and kept the tree selection'
+"$V" click 288 20
+expect Atlas
+"$V" shot back window
+"$V" click 320 20
+expect Atlas
+"$V" shot forward window
+key ctrl+alt+Right
+expect Beta
+key ctrl+w
+"$V" shot after-close window
+close_window
