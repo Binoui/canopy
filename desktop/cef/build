@@ -3,15 +3,24 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $(uname -sm) == 'Linux x86_64' ]] || { echo "Canopy requires x86-64 Linux" >&2; exit 1; }
 out="$PWD/target/cef"
-name=cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_linux64_minimal
+version=158.0.7+g8900448+chromium-158.0.8127.108
+name=cef_binary_${version}_linux64_minimal
 sha=c3000d1c405d083ecc8607908a1c211a1ea069c208a129de32d1fdf462381085
 sdk="$out/$name"
 mkdir -p "$out"
 exec 9>"$out/build.lock"
 flock 9
 runtime="$out/runtime"
-if [[ -f $runtime/.version-$sha && -x $runtime/cef-page && -f $runtime/libcef.so &&
-      -z $(find cef ../src/login_fields.js -type f -newer "$runtime/.version-$sha" -print -quit) ]]; then
+# The Spotify minimal build has no H.264 or AAC, so most site video fails to play.
+# A distribution CEF of the same version (Arch's cef package) has them: use its runtime.
+system=/usr/lib/cef
+stamp=$sha
+if [[ -f $system/libcef.so ]] &&
+   grep -qsF "#define CEF_VERSION \"$version\"" /usr/include/cef/include/cef_version.h; then
+    stamp=system-$(stat -c %Y-%s "$system/libcef.so")
+fi
+if [[ -f $runtime/.version-$stamp && -x $runtime/cef-page && -f $runtime/libcef.so &&
+      -z $(find cef ../src/login_fields.js -type f -newer "$runtime/.version-$stamp" -print -quit) ]]; then
     exit 0
 fi
 if [[ ! -f $sdk/.verified-$sha ]]; then
@@ -33,13 +42,19 @@ cmake --build "$out/build" -j 6 >"$out/compile.log" 2>&1 || {
     exit 1
 }
 
-if [[ ! -e $runtime/.version-$sha || ! -f $runtime/libcef.so ]]; then
+if [[ ! -e $runtime/.version-$stamp || ! -f $runtime/libcef.so ]]; then
     staging=$(mktemp -d "$out/runtime.XXXXXX")
     trap 'rm -rf "$staging"' EXIT
-    strip --strip-unneeded -o "$staging/libcef.so" "$sdk/Release/libcef.so"
-    cp "$sdk"/Release/{chrome-sandbox,libvk_swiftshader.so,libvulkan.so.1,v8_context_snapshot.bin,vk_swiftshader_icd.json} \
-       "$sdk"/{LICENSE.txt,CREDITS.html} "$staging/"
-    cp -r "$sdk/Resources/." "$staging/"
+    if [[ $stamp == system-* ]]; then
+        # A copy, not links, so a cef package upgrade cannot change the runtime under a running browser.
+        cp -r --reflink=auto "$system/." "$staging/"
+        cp "$sdk"/{LICENSE.txt,CREDITS.html} "$staging/"
+    else
+        strip --strip-unneeded -o "$staging/libcef.so" "$sdk/Release/libcef.so"
+        cp "$sdk"/Release/{chrome-sandbox,libvk_swiftshader.so,libvulkan.so.1,v8_context_snapshot.bin,vk_swiftshader_icd.json} \
+           "$sdk"/{LICENSE.txt,CREDITS.html} "$staging/"
+        cp -r "$sdk/Resources/." "$staging/"
+    fi
     rm -rf "$runtime"
     mv "$staging" "$runtime"
 fi
@@ -47,4 +62,4 @@ if ! cmp -s "$out/build/cef-page" "$runtime/cef-page"; then
     install -m 755 "$out/build/cef-page" "$runtime/cef-page.new"
     mv "$runtime/cef-page.new" "$runtime/cef-page"
 fi
-touch "$runtime/.version-$sha"
+touch "$runtime/.version-$stamp"
