@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+echo on > "$profile/experimental-page-windows"
+mkdir "$RUN/bin"
+export PATH="$RUN/bin:$PATH" EMAIL_TEST="$RUN/email"
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$@" > "$EMAIL_TEST"' > "$RUN/bin/xdg-email"
+chmod +x "$RUN/bin/xdg-email"
+
+open_window "$url/everyday"
+expect 'Zoom 100'
+origin=$(sql 'select current_id from session')
+drag_link() {
+    "$V" drag 365 115 810 365
+}
+expect_child() {
+    expect Target
+    [[ $(sql 'select parent_id from visits join session on current_id=id') == "$origin" ]]
+}
+single_source() {
+    "$V" key "ctrl+alt+$1"
+    expect 'Zoom 100'
+    [[ $(sql 'select current_id from session') == "$origin" ]]
+    "$V" key ctrl+alt+s
+}
+check_qr() {
+    if command -v zbarimg >/dev/null; then
+        [[ $(zbarimg -q --raw --nodbus "$EVIDENCE/$1.png") == "$url/target" ]]
+    fi
+}
+xdotool mousemove 365 115 mousedown 1 sleep .2 mousemove 415 156 sleep .35 mousemove 650 350 sleep .35
+"$V" shot dragging window
+xdotool key Escape mouseup 1 sleep .5
+[[ $(sql 'select count(*) from visits') == 1 ]]
+drag_link
+"$V" shot chooser window
+"$V" key Escape
+[[ $(sql 'select count(*) from visits') == 1 ]]
+drag_link
+"$V" key Return
+expect_child
+single_source Right
+drag_link
+"$V" click 727 435
+expect_child
+single_source Left
+echo 'PASS cancel, open left by keyboard and open right by mouse'
+
+drag_link
+xdotool key Tab Tab Return
+sleep .8
+"$V" shot float window
+expect 'Zoom 100'
+[[ $(sql "select count(*) from visits where parent_id='$origin' and title='Target'") == 3 ]]
+"$V" click 1244 78
+drag_link
+"$V" click 921 435
+expect_child
+popup=$(xdotool search --onlyvisible --name Canopy | grep -vx "$id" | head -1)
+"$V" shot window
+xdotool windowfocus "$popup" key ctrl+alt+p sleep .5 windowfocus "$id"
+"$V" key ctrl+alt+Left
+expect 'Zoom 100'
+echo 'PASS float and window keep the original page'
+
+"$V" key ctrl+alt+p
+sleep .7
+popup=$(xdotool search --onlyvisible --name 'Canopy.*Page window' | head -1)
+xdotool windowmove "$popup" 570 100 windowfocus "$id" sleep .4
+load "$url/live" Notebook
+xdotool windowfocus "$popup" sleep .5 mousemove --window "$popup" 102 109 click 3 sleep .6
+xdotool key End Up Return sleep .65
+"$V" shot popout-share
+check_qr popout-share
+xdotool key Escape sleep .35 mousemove --window "$popup" 102 109 mousedown 1 sleep .2 \
+    mousemove --window "$popup" 120 125 sleep .3 mousemove --window "$popup" 400 320 sleep .25 mouseup 1 sleep .7
+"$V" shot popout-choice
+xdotool key Return
+expect_child
+single_source Right
+echo 'PASS share and drop follow a pop-out across trees'
+
+link_menu() {
+    "$V" click 365 115 right
+    xdotool key End "$@" Return
+    sleep .5
+}
+link_menu Up Up
+"$V" shot share window
+check_qr share
+xdotool key Down Return
+for _ in {1..30}; do [[ -s $EMAIL_TEST ]] && break; sleep .1; done
+[[ $(cat "$EMAIL_TEST") == "$(printf '%s\n' --body "$url/target")" ]]
+link_menu Up Up Up
+[[ $(sql "select count(*) from bookmarks where url='$url/target'") == 1 ]]
+link_menu Up
+"$V" key ctrl+t
+"$V" key ctrl+v
+"$V" key Return
+expect Target
+[[ $(sql 'select url from visits join session on current_id=id') == "$url/target" ]]
+echo 'PASS link sharing, email draft, bookmark and clipboard'
+close_window

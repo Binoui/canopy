@@ -49,6 +49,10 @@ The start page has Continue cards, tree notes, bookmarks and suggestions. Search
 
 Turn on **Page windows** in **Settings**. This experimental setting starts off and stays on this device.
 
+**Drag a link**
+
+Drop a web link inside the reading area to choose **Left**, **Right**, **Float** or **Window**. You can click a choice or use the arrow keys and **Enter**. Press **Esc** to cancel. Dropping on a green edge opens the link on that side immediately. The new page belongs to the branch you dragged from.
+
 **Keep a reference in view**
 
 - Click the six dots beside the address and choose **Float**. In a split, click the overlapping rectangles above either page. You can also right-click a link or another page in the sidebar and choose **Float in Canopy**.
@@ -76,7 +80,9 @@ Canopy keeps one reference at a time. If another tree has a third pane, choose *
 
 ### Everyday browsing
 
-Use **Shift+right-click** to open the page menu when a website hides it. **Shift+F10** opens the menu for the focused page or tab. Right-click a link to open a branch, start a tree, queue it for later, copy its address or download it. Right-click a page in the sidebar for mute controls and its downloads. New-tab links become waiting children. A sign-in popup that you open can talk to its opener. **Ctrl+V** pastes text into it and **Ctrl+W** closes it. Canopy allows one popup at a time.
+Right-click a web link to open a branch or a new tree, read it later, bookmark it, copy its address or download it. With **Page windows** on, you can also open it beside the current page, float it or open a separate window. Choose **Share link…** to scan a QR code, copy the address or start an email draft. Canopy generates the code on your device.
+
+Use **Shift+right-click** to open the page menu when a website hides it. **Shift+F10** opens the menu for the focused page or tab. Right-click a page in the sidebar for mute controls and its downloads. New-tab links become waiting children. A sign-in popup that you open can talk to its opener. **Ctrl+V** pastes text into it and **Ctrl+W** closes it. Canopy allows one popup at a time.
 
 Downloads go to the desktop’s Downloads directory. Chromium writes into a private temporary directory. Canopy copies completed files to Downloads and adds a number if a name is taken. Large files need space for both copies.
 
@@ -165,6 +171,8 @@ Run `desktop/check-continuity` to seed a private GTK forest and open it twice th
 Run `desktop/check-native-history` to check link navigation, JavaScript history, drafts, visit IDs, redirects, form returns, cancellation and reload in a private window.
 
 Run `desktop/check-page-drag` for sidebar drops, cancellation, and the grip menu. Run `desktop/check-pane-resize` for live page widths, click coordinates and sidebar drops after a resize. Run `desktop/check-panes` for two live drafts, map placement, docking and tree switching. Run `desktop/check-independent-panes` for concurrent redirects, cancellation, history and automatic navigation. Run `desktop/check-pane-links` for Settings and link placement.
+
+Run `desktop/check-link-placement` to try all four link drop choices, cancel a drop and check the link menu, clipboard, bookmarks and email draft. Install `zbarimg` to also decode the QR code from the screenshot.
 
 Run `desktop/check-pane-restore` to restart Canopy with two different splits and verify the page order, focus, widths and request count for each tree.
 

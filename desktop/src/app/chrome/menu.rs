@@ -2,15 +2,23 @@ use super::*;
 use canopy::{address::web_url, browser::NavigationTarget};
 use canopy_desktop::page::MenuTarget;
 
+mod share;
+
 pub(crate) struct Menu {
     position: (f32, f32),
     items: Vec<(String, Action)>,
+    dividers: Vec<usize>,
     selected: usize,
     scroll: gpui::ScrollHandle,
+    share: Option<share::Share>,
 }
 
 enum Action {
     Copy(String),
+    Bookmark(Url),
+    Share(Url),
+    Email(Url),
+    PlaceLink(VisitId, Url, panes::Placement),
     Paste,
     Open(Url, NavigationTarget),
     Queue(Url),
@@ -38,13 +46,21 @@ impl Menu {
         Self {
             position: (x, y),
             items: Vec::new(),
+            dividers: Vec::new(),
             selected: 0,
             scroll: gpui::ScrollHandle::new(),
+            share: None,
         }
     }
 
     fn add(&mut self, title: impl Into<String>, action: Action) {
         self.items.push((title.into(), action));
+    }
+
+    fn divider(&mut self) {
+        if !self.items.is_empty() {
+            self.dividers.push(self.items.len());
+        }
     }
 }
 
@@ -221,9 +237,10 @@ impl Shell {
             selection,
             editable,
         } = target;
-        let Some(id) = self.forest.current() else {
+        let Some(id) = self.focused_page().map(|page| page.id) else {
             return;
         };
+        let reference = self.page_input() != self.document;
         self.mode = Mode::Read;
         self.login_panel = None;
         self.focus_page();
@@ -235,6 +252,7 @@ impl Shell {
             menu.add("Paste", Action::Paste);
         }
         if let Ok(url) = web_url(&link) {
+            menu.divider();
             menu.add(
                 "Open link in a new branch",
                 Action::Open(url.clone(), NavigationTarget::ChildOf(id)),
@@ -244,14 +262,10 @@ impl Shell {
                 Action::Open(url.clone(), NavigationTarget::Root),
             );
             if self.panes.enabled {
-                menu.add(
-                    "Open beside",
-                    Action::Beside(Act::Go(url.clone(), NavigationTarget::ChildOf(id))),
-                );
-                menu.add(
-                    "Float in Canopy",
-                    Action::Float(Act::Go(url.clone(), NavigationTarget::ChildOf(id))),
-                );
+                let place = |target| Action::PlaceLink(id, url.clone(), target);
+                menu.add("Open beside", place(self.beside_target()));
+                menu.add("Float in Canopy", place(panes::Placement::Float));
+                menu.add("Open link in a new window", place(panes::Placement::Window));
                 if self.can_add_third() {
                     menu.add(
                         "Add third pane",
@@ -259,17 +273,29 @@ impl Shell {
                     );
                 }
             }
+            menu.divider();
             menu.add("Read later", Action::Queue(url.clone()));
+            menu.add("Bookmark link", Action::Bookmark(url.clone()));
+            menu.divider();
+            menu.add("Share link…", Action::Share(url.clone()));
             menu.add("Copy link address", Action::Copy(link));
-            menu.add("Download linked file", Action::Download(url));
+            if !reference {
+                menu.add("Download linked file", Action::Download(url));
+            }
         }
         if let Ok(url) = web_url(&image) {
+            menu.divider();
             menu.add(
                 "Open image in a new tree",
                 Action::Open(url.clone(), NavigationTarget::Root),
             );
             menu.add("Copy image address", Action::Copy(image));
-            menu.add("Save image", Action::Download(url));
+            if !reference {
+                menu.add("Save image", Action::Download(url));
+            }
+        }
+        if menu.items.is_empty() && reference {
+            return;
         }
         if menu.items.is_empty() {
             menu.add("Back", Action::Back);
@@ -354,14 +380,41 @@ impl Shell {
         }
         match menu.items.swap_remove(index).1 {
             Action::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Action::PlaceLink(parent, url, target) => self.place_link(parent, url, target, cx),
+            Action::Share(url) => self.menu = Some(Menu::share(url)),
+            Action::Email(url) => self.email_link(url, cx),
+            Action::Bookmark(url) => {
+                if self.bookmarks.iter().any(|b| b.url == url) {
+                    self.notice("Link already bookmarked.".into());
+                } else {
+                    match self
+                        .tree
+                        .save(&self.forest, Draft::Bookmark, url.as_str())
+                        .and_then(|_| self.apply_refresh())
+                    {
+                        Ok(()) => self.notice("Link bookmarked.".into()),
+                        Err(e) => self.notice(e.to_string()),
+                    }
+                }
+            }
             Action::Paste => self.edit_page("v", false, cx),
+            Action::Open(url, target @ NavigationTarget::ChildOf(_)) => {
+                self.page_command(Act::Go(url, target), cx)
+            }
             Action::Open(url, target) => self.navigate(Act::Go(url, target), cx),
             Action::Download(url) => self.page.send(format!("download {url}")),
-            Action::Beside(act) => self.beside(act, cx),
+            Action::Beside(act) => self.navigate_placed(act, self.beside_target(), cx),
             Action::Float(act) => self.float_page(act, cx),
             Action::Third(act) => self.add_pane(act, cx),
             Action::Queue(url) => {
-                if let Err(e) = self.tree.queue(url).and_then(|_| self.refresh()) {
+                let result = if self.page_input() != self.document
+                    && let Some(r) = &self.panes.reference
+                {
+                    r.page.view.queue(&mut self.tree.browser, url)
+                } else {
+                    self.tree.queue(url)
+                };
+                if let Err(e) = result.and_then(|_| self.refresh()) {
                     self.notice(e.to_string());
                 }
             }
@@ -396,43 +449,52 @@ impl Shell {
         let selected = m.selected;
         match key {
             "up" | "down" => m.selected = step(selected, key == "up", m.items.len()),
+            "tab" if m.share.is_some() => m.selected = (selected + 1) % m.items.len(),
             "home" => m.selected = 0,
             "end" => m.selected = m.items.len() - 1,
-            "enter" => {
+            "enter" | "space" => {
                 self.run_item(selected, cx);
                 return true;
             }
+            _ if m.share.is_some() && key != "escape" => return true,
             _ => {
                 self.menu = None;
                 return key == "escape";
             }
         }
-        m.scroll.scroll_to_item(m.selected);
+        m.scroll
+            .scroll_to_item(m.selected + usize::from(m.share.is_some()));
         true
     }
 
-    pub(crate) fn context_menu(
-        &self,
-        size: gpui::Size<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    pub(crate) fn context_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let menu = self.menu.as_ref()?;
+        let detached = self.detached_focused()
+            || (self.has_window_reference() && self.reference_input().is_some());
+        if self.is_detached(window) != detached {
+            return None;
+        }
+        let size = window.viewport_size();
         let c = colors(cx);
-        let width = if matches!(menu.items[0].1, Action::File(_)) {
+        let width: f32 = if menu.share.is_some() {
+            288.
+        } else if matches!(menu.items[0].1, Action::File(_)) {
             360.
         } else {
             248.
         };
+        let width = width.min(f32::from(size.width));
+        let height = (menu.items.len() as f32 * 30. + menu.dividers.len() as f32 * 9. + 14.)
+            .min(f32::from(size.height));
         let x = menu.position.0.min(f32::from(size.width) - width).max(0.);
-        let height = (menu.items.len() as f32 * 30. + 14.).min(f32::from(size.height));
         let y = menu.position.1.min(f32::from(size.height) - height).max(0.);
         let list = stack()
             .id("page-menu")
-            .absolute()
-            .left(px(x))
-            .top(px(y))
+            .when(menu.share.is_none(), |s| {
+                s.absolute().left(px(x)).top(px(y))
+            })
             .w(px(width))
-            .max_h(px(height))
+            .max_h(size.height)
             .overflow_y_scroll()
             .track_scroll(&menu.scroll)
             .bg(rgb(c.chrome))
@@ -442,12 +504,24 @@ impl Shell {
             .border_1()
             .border_color(rgb(c.border))
             .occlude()
+            .when_some(menu.share.as_ref(), |s, share| s.child(share.header(cx)))
             .children(menu.items.iter().enumerate().map(|(i, (title, action))| {
                 button(("page-action", i), cx, move |s, cx| s.run_item(i, cx))
                     .w_full()
                     .h(px(30.))
                     .flex_shrink_0()
                     .px_2()
+                    .when(menu.dividers.contains(&i), |b| {
+                        b.relative().mt(px(9.)).child(
+                            div()
+                                .absolute()
+                                .top(px(-5.))
+                                .left_0()
+                                .right_0()
+                                .h(px(1.))
+                                .bg(rgb(c.border)),
+                        )
+                    })
                     .when(menu.selected == i, |b| {
                         b.bg(rgb(c.active)).text_color(rgb(c.ink))
                     })
@@ -462,6 +536,12 @@ impl Shell {
             div()
                 .absolute()
                 .inset_0()
+                .when(menu.share.is_some(), |s| {
+                    s.flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(gpui::rgba(0x00000040))
+                })
                 .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
