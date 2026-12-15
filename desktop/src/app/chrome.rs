@@ -293,31 +293,31 @@ impl Shell {
                     )
                 });
         }
-        let text = if let Some(load) = self.loading.as_ref().filter(|l| l.placement.is_some()) {
+        let reference = self.reference_input();
+        let focused = reference.or(self.document);
+        let page = self.focused_page();
+        let text = if reference.is_none()
+            && let Some(load) = self.loading.as_ref().filter(|l| l.placement.is_some())
+        {
             format!("Opening {}…", load.url)
-        } else if self.error.is_some() || (self.loading.is_some() && self.form_question().is_none())
+        } else if reference.is_none()
+            && (self.error.is_some() || (self.loading.is_some() && self.form_question().is_none()))
         {
             self.location().to_owned()
         } else {
-            self.current()
-                .map(|v| format!("{} · {}", site_key(&v.url), v.label()))
+            page.map(|v| format!("{} · {}", site_key(&v.url), v.label()))
                 .unwrap_or_else(|| "Search or enter an address".into())
         };
-        let live = self
-            .live_pages
-            .iter()
-            .find(|p| Some(p.document) == self.document);
+        let live = self.live_pages.iter().find(|p| Some(p.document) == focused);
         let back = live.map_or_else(
-            || self.current().and_then(|v| v.navigation_parent()).is_some(),
+            || page.and_then(|v| v.navigation_parent()).is_some(),
             |page| page.history.back(&self.forest, &page.committed).is_some(),
         );
         let forward = live.is_some_and(|page| {
             page.history
                 .forward(&self.forest, page.committed.visit)
                 .is_some()
-        }) || self
-            .current()
-            .is_some_and(|v| !self.forest.children(v.id).is_empty());
+        }) || page.is_some_and(|v| !self.forest.children(v.id).is_empty());
         let visit = self
             .forest
             .current()
@@ -325,7 +325,7 @@ impl Shell {
         let split = visit.is_some_and(|v| self.pane_label(v).is_some());
         let mut bar = bar
             .child(
-                button("back", cx, |s, cx| s.navigate(Act::Back, cx))
+                button("back", cx, |s, cx| s.page_command(Act::Back, cx))
                     .w(px(32.))
                     .flex_shrink_0()
                     .h(px(28.))
@@ -333,7 +333,7 @@ impl Shell {
                     .child(icon("back", 16., if back { c.muted } else { c.faint })),
             )
             .child(
-                button("forward", cx, |s, cx| s.navigate(Act::Forward, cx))
+                button("forward", cx, |s, cx| s.page_command(Act::Forward, cx))
                     .w(px(32.))
                     .flex_shrink_0()
                     .h(px(28.))
@@ -371,37 +371,44 @@ impl Shell {
                         "focus-right"
                     };
                     bar.child(
-                        button("switch-pane", cx, move |s, cx| s.focus_side(other, cx))
+                        button("switch-pane", cx, Self::switch_pane)
+                            .tooltip(|_, cx| cx.new(|_| Tip("Focus next pane".into())).into())
                             .size(px(28.))
                             .justify_center()
                             .child(icon(icon_name, 18., c.ink)),
                     )
                 })
-                .when(self.can_add_third(), |bar| {
-                    bar.child(
-                        button("add-pane", cx, |s, cx| {
-                            if s.active().is_some_and(|t| t.page_count <= 2)
-                                && let Some(parent) = s.forest.current()
-                            {
-                                s.open(Scope::Third(parent), false, cx);
-                            } else if let Some(map) = s.map.as_mut()
-                                && !map.adding
-                            {
-                                map.adding = true;
-                                cx.notify();
-                            } else {
-                                s.toggle_map(cx);
-                                if let Some(map) = s.map.as_mut() {
+                .when(
+                    self.can_add_third() || (self.parked_third() && self.other_side().is_some()),
+                    |bar| {
+                        bar.child(
+                            button("add-pane", cx, |s, cx| {
+                                if !s.can_add_third() {
+                                    s.reference_conflict();
+                                    cx.notify();
+                                } else if s.active().is_some_and(|t| t.page_count <= 2)
+                                    && let Some(parent) = s.forest.current()
+                                {
+                                    s.open(Scope::Third(parent), false, cx);
+                                } else if let Some(map) = s.map.as_mut()
+                                    && !map.adding
+                                {
                                     map.adding = true;
+                                    cx.notify();
+                                } else {
+                                    s.toggle_map(cx);
+                                    if let Some(map) = s.map.as_mut() {
+                                        map.adding = true;
+                                    }
                                 }
-                            }
-                        })
-                        .h(px(28.))
-                        .px_2()
-                        .flex_shrink_0()
-                        .child("Add pane"),
-                    )
-                })
+                            })
+                            .h(px(28.))
+                            .px_2()
+                            .flex_shrink_0()
+                            .child("Add pane"),
+                        )
+                    },
+                )
                 .child(
                     button("split", cx, |s, cx| s.toggle_split(cx))
                         .h(px(28.))
@@ -420,13 +427,13 @@ impl Shell {
             .children(self.sound_button(cx))
             .children(self.scale_button(cx))
             .child(
-                button("reload", cx, |s, cx| s.navigate(Act::Reload, cx))
+                button("reload", cx, |s, cx| s.page_command(Act::Reload, cx))
                     .size(px(30.))
                     .flex_shrink_0()
                     .justify_center()
                     .child(icon("reload", 15., c.muted)),
             );
-        if let Some(page) = self.current() {
+        if let Some(page) = page {
             let id = page.id;
             let pinned = self.forest.standing(id) == Some(Standing::Pinned);
             let saved = self.bookmarks.iter().any(|b| b.url == page.url);
@@ -441,11 +448,17 @@ impl Shell {
                         }),
                 )
                 .child(
-                    button("bookmark", cx, |s, cx| s.change(Change::Bookmark, cx))
-                        .size(px(30.))
-                        .flex_shrink_0()
-                        .justify_center()
-                        .child(icon("bookmark", 16., if saved { c.ink } else { c.muted })),
+                    button("bookmark", cx, move |s, cx| {
+                        s.change(Change::Bookmark(id), cx)
+                    })
+                    .size(px(30.))
+                    .flex_shrink_0()
+                    .justify_center()
+                    .child(icon(
+                        "bookmark",
+                        16.,
+                        if saved { c.ink } else { c.muted },
+                    )),
                 );
         }
         bar.child(Self::settings_button(cx))
@@ -597,7 +610,7 @@ impl Shell {
     ) -> Stateful<Div> {
         let c = colors(cx);
         let id = t.id;
-        let page = t.last_visit;
+        let page = self.main_visit(t);
         let active = self.active().is_some_and(|t| t.id == id);
         let primary = &self.forest.visit(page).unwrap().url;
         let others = tab.sites.iter().skip(1).take(2);
@@ -648,6 +661,9 @@ impl Shell {
                 .any(|v| self.forest.tree_of(*v) == Some(id)),
             |s| s.child(icon("speaker", 15., VOICE)),
         )
+        .when(self.detached_main(id).is_some(), |s| {
+            s.child(icon("pop-out", 14., c.ink))
+        })
         .when(t.place.pinned(), |s| s.child(icon("pinned", 13., c.muted)))
         .child(close_tree(id, cx))
     }

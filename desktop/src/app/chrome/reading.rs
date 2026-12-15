@@ -6,7 +6,12 @@ pub(crate) struct Tools {
     find: Option<Find>,
     scale: PageScale,
     wheel: f32,
-    notice: Option<String>,
+    notice: Option<Notice>,
+}
+
+enum Notice {
+    Message(String),
+    Reference,
 }
 
 struct Find {
@@ -17,10 +22,22 @@ struct Find {
 
 impl Shell {
     pub(crate) fn notice(&mut self, message: String) {
-        self.tools.notice = Some(message);
+        self.tools.notice = Some(Notice::Message(message));
+    }
+
+    pub(crate) fn reference_conflict(&mut self) {
+        self.close_find();
+        self.tools.notice = Some(Notice::Reference);
+    }
+
+    pub(crate) fn clear_reference_notice(&mut self) {
+        if matches!(self.tools.notice, Some(Notice::Reference)) {
+            self.tools.notice = None;
+        }
     }
 
     pub(crate) fn end_reading(&mut self) {
+        self.clear_reference_notice();
         self.menu = None;
         self.close_find();
         self.tools.wheel = 0.;
@@ -185,7 +202,6 @@ impl Shell {
         let c = colors(cx);
         let panel = row()
             .absolute()
-            .top(px(BAR + 6.))
             .right(px(12.))
             .rounded_lg()
             .bg(rgb(c.chrome))
@@ -196,16 +212,61 @@ impl Shell {
             .p_2()
             .occlude();
         let Some(f) = &self.tools.find else {
-            let message = self.tools.notice.clone()?;
-            return Some(
-                panel.max_w(px(450.)).child(label(message)).child(
-                    button("close-notice", cx, |s, cx| {
-                        s.tools.notice = None;
-                        cx.notify();
-                    })
-                    .child(icon("close", 16., c.muted)),
+            let close = button("close-notice", cx, |s, cx| {
+                s.tools.notice = None;
+                cx.notify();
+            })
+            .size(px(24.))
+            .justify_center()
+            .child(icon("close", 16., c.muted));
+            return match self.tools.notice.as_ref()? {
+                Notice::Message(message) => Some(
+                    panel
+                        .top(px(BAR + 6.))
+                        .max_w(px(450.))
+                        .child(label(message.clone()))
+                        .child(close),
                 ),
-            );
+                Notice::Reference => {
+                    let (page, tree) = self.reference_details()?;
+                    Some(
+                        panel
+                            .bottom(px(12.))
+                            .w(px(380.))
+                            .items_start()
+                            .child(
+                                stack()
+                                    .flex_1()
+                                    .gap_1()
+                                    .child(
+                                        label(format!("Reference open in {tree}"))
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                    .child(label(page).text_color(rgb(c.muted)))
+                                    .child(
+                                        row()
+                                            .gap_2()
+                                            .mt_1()
+                                            .child(
+                                                button("show-reference", cx, Self::show_reference)
+                                                    .px_2()
+                                                    .h(px(28.))
+                                                    .bg(rgb(c.active))
+                                                    .text_color(rgb(c.ink))
+                                                    .child("Show reference"),
+                                            )
+                                            .child(
+                                                button("dismiss-reference", cx, Self::close_float)
+                                                    .px_2()
+                                                    .h(px(28.))
+                                                    .child("Dismiss reference"),
+                                            ),
+                                    ),
+                            )
+                            .child(close),
+                    )
+                }
+            };
         };
         let count = match f.matches {
             None => String::new(),
@@ -214,6 +275,7 @@ impl Shell {
         };
         Some(
             panel
+                .top(px(BAR + 6.))
                 .w(px(340.))
                 .child(
                     button("query", cx, Self::open_find)

@@ -519,6 +519,14 @@ impl Shell {
         self.forest.visit(self.forest.current()?)
     }
 
+    fn focused_page(&self) -> Option<&Visit> {
+        let visit = self
+            .reference_input()
+            .and_then(|_| self.reference_visit())
+            .or_else(|| self.forest.current())?;
+        self.forest.visit(visit)
+    }
+
     fn active(&self) -> Option<&TreeSummary> {
         self.forest
             .tree(self.forest.tree_of(self.forest.current()?)?)
@@ -686,7 +694,9 @@ impl Shell {
 
     fn apply_refresh(&mut self) -> Result<()> {
         self.bookmarks = self.tree.browser.bookmarks()?;
-        self.refresh()
+        self.refresh()?;
+        self.prune_pairs();
+        Ok(())
     }
 
     fn apply(&mut self, action: Change, cx: &mut Context<Self>) -> Result<()> {
@@ -793,9 +803,7 @@ impl Shell {
 
     fn navigate(&mut self, act: Act, cx: &mut Context<Self>) {
         if let Mode::Find(p) = &self.mode
-            && let Scope::Third(parent) = p.scope
-            && self.can_add_third()
-            && self.forest.current() == Some(parent)
+            && let Scope::Third(parent) | Scope::Reference(parent) = p.scope
         {
             let eligible = match &act {
                 Act::Go(_, canopy::browser::NavigationTarget::ChildOf(id)) => *id == parent,
@@ -806,8 +814,23 @@ impl Shell {
                 _ => false,
             };
             if eligible {
+                let scope = p.scope;
                 self.mode = Mode::Read;
-                return self.add_pane(act, cx);
+                match scope {
+                    Scope::Third(_)
+                        if self.can_add_third() && self.forest.current() == Some(parent) =>
+                    {
+                        return self.add_pane(act, cx);
+                    }
+                    Scope::Reference(_) if self.reference_visit() == Some(parent) => {
+                        self.focus_float(cx);
+                        if self.reference_input().is_some() {
+                            return self.reference_navigation(act, cx);
+                        }
+                    }
+                    _ => {}
+                }
+                return self.notice("This pane is no longer available.".into());
             }
         }
         self.map = None;
@@ -820,6 +843,7 @@ impl Shell {
         }
         self.blur_reference();
         if let Act::Select(visit) = &act
+            && self.document.is_some()
             && self.panes.other.doc.is_some()
             && self.doc_for(*visit) == self.panes.other.doc
         {
@@ -1375,7 +1399,15 @@ impl Shell {
     fn open(&mut self, scope: Scope, address: bool, cx: &mut Context<Self>) {
         self.map = None;
         self.panes.menu = None;
-        let value = if address {
+        let value = if address && let Scope::Reference(visit) = scope {
+            self.panes
+                .reference
+                .as_ref()
+                .and_then(|r| r.page.view.location())
+                .or_else(|| self.forest.visit(visit).map(|v| &v.url))
+                .map(Url::to_string)
+                .unwrap_or_default()
+        } else if address {
             self.location().to_owned()
         } else {
             String::new()
@@ -1401,6 +1433,18 @@ impl Shell {
             && let Some(parent) = self.forest.current()
         {
             return self.open(Scope::Third(parent), false, cx);
+        }
+        if let Mode::Find(p) = &self.mode
+            && matches!(p.scope, Scope::Third(_) | Scope::Reference(_))
+        {
+            return self.open(
+                p.scope,
+                address && matches!(p.scope, Scope::Reference(_)),
+                cx,
+            );
+        }
+        if let Some(visit) = self.reference_input().and_then(|_| self.reference_visit()) {
+            return self.open(Scope::Reference(visit), address, cx);
         }
         let scope = self
             .forest
@@ -1453,7 +1497,14 @@ impl Shell {
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
-        if let Mode::Edit { source, .. } = self.mode {
+        if let Mode::Find(p) = &self.mode
+            && let Scope::Reference(visit) = p.scope
+            && self.reference_visit() == Some(visit)
+        {
+            self.mode = Mode::Read;
+            self.focus_float(cx);
+            cx.notify();
+        } else if let Mode::Edit { source, .. } = self.mode {
             self.open(source, false, cx);
         } else if self.document.is_none() && self.loading.is_none() && self.error.is_none() {
             self.open(Scope::Search(PaletteScope::NewTree), false, cx);
@@ -1505,6 +1556,9 @@ impl Shell {
         {
             return;
         }
+        if self.panes.menu.is_some() {
+            return self.placement_key(event, window, cx);
+        }
         if let Some((id, proceed)) = self.form_question() {
             match (ctrl, alt, key) {
                 (_, _, "escape") => return self.answer_form(id, false),
@@ -1520,12 +1574,11 @@ impl Shell {
             }
         }
         if self.panes.enabled && self.popup.is_none() && !self.mode.overlay() {
-            if key == "escape"
-                && (self.panes.link.take().is_some()
-                    || self.panes.menu.take().is_some()
-                    || self.map.take().is_some())
-            {
+            if key == "escape" && (self.panes.link.take().is_some() || self.map.take().is_some()) {
                 return;
+            }
+            if key == "escape" && self.third_visible() && self.reference_doc().is_none() {
+                return self.close_float(cx);
             }
             if ctrl && alt && matches!(key, "left" | "right") {
                 return self.focus_side(usize::from(key == "right"), cx);
@@ -1548,19 +1601,13 @@ impl Shell {
             if let Some(doc) = self.reference_input()
                 && self.menu.is_none()
             {
-                match (ctrl, alt, key) {
-                    (true, false, "w") => return self.close_float(cx),
-                    (false, true, "left") => return self.reference_navigation(Act::Back, cx),
-                    (false, true, "right") => return self.reference_navigation(Act::Forward, cx),
-                    (true, false, "r") | (false, false, "f5") => {
-                        return self.reference_navigation(Act::Reload, cx);
-                    }
-                    _ => {}
+                if ctrl && !alt && key == "w" {
+                    return self.close_float(cx);
                 }
                 if ctrl && !alt && matches!(key, "a" | "v" | "z" | "y") {
                     return self.edit_page(key, shift, cx);
                 }
-                if !ctrl && !alt {
+                if !ctrl && !alt && key != "f5" {
                     if key == "enter" {
                         self.reference_press();
                     }
@@ -1570,7 +1617,7 @@ impl Shell {
                     return;
                 }
             }
-            if self.map.is_some() && !ctrl {
+            if self.map.is_some() && !ctrl && self.reference_input().is_none() {
                 return;
             }
         }
@@ -1664,23 +1711,24 @@ impl Shell {
                 return;
             }
             (true, false, "w") => return self.change(Change::CloseBranch, cx),
-            (true, false, "d")
-                if self.current().is_some() && !matches!(self.mode, Mode::Edit { .. }) =>
-            {
-                return self.change(Change::Bookmark, cx);
+            (true, false, "d") if !matches!(self.mode, Mode::Edit { .. }) => {
+                if let Some(page) = self.focused_page() {
+                    self.change(Change::Bookmark(page.id), cx);
+                }
+                return;
             }
             (true, false, "k") if shift => {
-                if let Some(id) = self.forest.current() {
-                    self.change(Change::PinPage(id), cx);
+                if let Some(page) = self.focused_page() {
+                    self.change(Change::PinPage(page.id), cx);
                 }
                 return;
             }
             (true, false, "tab") => {
                 let next = if shift {
-                    self.tree
-                        .browser
-                        .previous_tree()
-                        .map(|t| t.and_then(|id| self.forest.tree(id)).map(|t| t.last_visit))
+                    self.tree.browser.previous_tree().map(|t| {
+                        t.and_then(|id| self.forest.tree(id))
+                            .map(|t| self.main_visit(t))
+                    })
                 } else {
                     self.tree
                         .browser
@@ -1706,7 +1754,7 @@ impl Shell {
             }
             (true, false, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") => {
                 if let Some(t) = self.forest.tabs().get((key.as_bytes()[0] - b'1') as usize) {
-                    self.navigate(Act::Select(t.last_visit), cx);
+                    self.navigate(Act::Select(self.main_visit(t)), cx);
                 }
                 return;
             }
@@ -1805,9 +1853,9 @@ impl Shell {
             {
                 return self.edit_page(key, shift, cx);
             }
-            (true, false, "r") | (_, false, "f5") => return self.navigate(Act::Reload, cx),
-            (false, true, "left") => return self.navigate(Act::Back, cx),
-            (false, true, "right") => return self.navigate(Act::Forward, cx),
+            (true, false, "r") | (_, false, "f5") => return self.page_command(Act::Reload, cx),
+            (false, true, "left") => return self.page_command(Act::Back, cx),
+            (false, true, "right") => return self.page_command(Act::Forward, cx),
             (false, true, "up" | "down") => {
                 if let Some(id) = self.forest.current() {
                     let siblings = self.forest.siblings(id);
@@ -1841,7 +1889,7 @@ impl Shell {
                 let tabs = self.forest.tabs();
                 if let Some(i) = tabs.iter().position(|t| t.id == id) {
                     if key == "enter" {
-                        return self.navigate(Act::Select(tabs[i].last_visit), cx);
+                        return self.navigate(Act::Select(self.main_visit(&tabs[i])), cx);
                     }
                     if matches!(key, "left" | "right" | "up" | "down") {
                         let i = step(i, matches!(key, "left" | "up"), tabs.len());
@@ -1850,7 +1898,7 @@ impl Shell {
                     }
                 }
             }
-            Mode::Read if self.document.is_some() && self.loading.is_none() => {
+            Mode::Read if self.page_input().is_some() => {
                 if let Some(input) = canopy_desktop::key_input(k) {
                     if key == "enter" {
                         self.tree.page_press();

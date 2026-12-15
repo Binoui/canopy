@@ -19,8 +19,57 @@ const DOWN: f32 = 1.6;
 #[derive(Default)]
 pub(super) struct Map {
     pub(super) adding: bool,
+    selected: Option<VisitId>,
     camera: Option<Camera>,
     pan: Option<Point<Pixels>>,
+}
+
+struct Choice {
+    visit: VisitId,
+    center: Point<f32>,
+    size: Point<f32>,
+}
+
+impl Map {
+    fn start_selection(&mut self, choices: &[Choice], pages: Camera, viewport: Point<f32>) {
+        if choices.iter().any(|c| Some(c.visit) == self.selected) {
+            return;
+        }
+        let camera = self.camera.unwrap_or(pages);
+        let room = viewport / camera.scale;
+        let visible = |choice: &Choice| {
+            let offset = choice.center - camera.center;
+            offset.x.abs() * 2. < room.x + choice.size.x
+                && offset.y.abs() * 2. < room.y + choice.size.y
+        };
+        let best = choices.iter().min_by_key(|choice| {
+            let offset = choice.center - camera.center;
+            let clipped = camera.reveal(choice, viewport).center != camera.center;
+            (clipped, !visible(choice), offset.x.hypot(offset.y) as u32)
+        });
+        self.selected = best.map(|c| c.visit);
+        if let Some(choice) = best {
+            self.camera = Some(if visible(choice) {
+                camera
+            } else {
+                camera.reveal(choice, viewport)
+            });
+        }
+    }
+
+    fn step(&mut self, choices: &[Choice], reverse: bool, viewport: Point<f32>) {
+        let Some(index) = choices.iter().position(|c| Some(c.visit) == self.selected) else {
+            return;
+        };
+        let next = if reverse {
+            (index + choices.len() - 1) % choices.len()
+        } else {
+            (index + 1) % choices.len()
+        };
+        let choice = &choices[next];
+        self.selected = Some(choice.visit);
+        self.camera = self.camera.map(|view| view.reveal(choice, viewport));
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -57,6 +106,17 @@ impl Camera {
             scale,
         }
     }
+
+    fn reveal(mut self, choice: &Choice, viewport: Point<f32>) -> Self {
+        let room = (viewport / self.scale - choice.size) / 2.;
+        let constrain = |current: f32, target: f32, margin: f32| {
+            let margin = margin.max(0.);
+            current.clamp(target - margin, target + margin)
+        };
+        self.center.x = constrain(self.center.x, choice.center.x, room.x);
+        self.center.y = constrain(self.center.y, choice.center.y, room.y);
+        self
+    }
 }
 
 fn desktop_extent(layout: &FlowMap) -> Point<f32> {
@@ -68,6 +128,13 @@ fn desktop_center(card: &FlowCard) -> Point<f32> {
     point(
         (r.origin.y + r.height / 2.) as f32 * ACROSS,
         (r.origin.x + r.width / 2.) as f32 * DOWN,
+    )
+}
+
+fn desktop_size(card: &FlowCard) -> Point<f32> {
+    point(
+        card.rect.height as f32 * ACROSS,
+        card.rect.width as f32 * DOWN,
     )
 }
 
@@ -117,24 +184,33 @@ impl Shell {
             center: desktop_extent(&layout) / 2.,
             scale: (layout.scale as f32).min(1.),
         };
-        let camera = self
-            .map
-            .as_ref()
-            .and_then(|map| map.camera)
-            .unwrap_or(pages);
-        let header = map_header(
-            if self.map.as_ref().is_some_and(|m| m.adding) {
-                "Choose a page for the third pane".into()
-            } else {
-                tree.title.clone()
-            },
-            layout.cards.len(),
-            width,
-            camera,
-            fit,
-            pages,
-            cx,
-        );
+        let adding = self.map.as_ref().is_some_and(|m| m.adding);
+        let title = if adding {
+            "Choose a page for the third pane".into()
+        } else {
+            tree.title.clone()
+        };
+        let mut choices = Vec::new();
+        if adding && self.can_add_third() {
+            choices.extend(
+                layout
+                    .cards
+                    .iter()
+                    .filter(|card| self.pane_label(card.visit).is_none())
+                    .map(|card| Choice {
+                        visit: card.visit,
+                        center: desktop_center(card),
+                        size: desktop_size(card),
+                    }),
+            );
+        }
+        let map = self.map.as_mut().unwrap();
+        if adding {
+            map.start_selection(&choices, pages, viewport);
+        }
+        let camera = map.camera.unwrap_or(pages);
+        let has_selection = map.selected.is_some();
+        let header = map_header(title, layout.cards.len(), width, camera, fit, pages, cx);
         let zoom_at = move |this: &mut Shell,
                             position: Point<Pixels>,
                             factor: f32,
@@ -203,10 +279,7 @@ impl Shell {
         let mut cards = Vec::new();
         for card in layout.cards {
             let at = viewport / 2. + (desktop_center(&card) - camera.center) * camera.scale;
-            let size = point(
-                card.rect.height as f32 * ACROSS,
-                card.rect.width as f32 * DOWN,
-            ) * camera.scale;
+            let size = desktop_size(&card) * camera.scale;
             let corner = at - size / 2.;
             centers.insert(card.visit, at);
             if let Some(parent) = card.parent {
@@ -255,25 +328,36 @@ impl Shell {
 
         root.track_focus(&self.focus)
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                if this.reference_input().is_some() {
+                if this.panes.menu.is_some() || this.reference_input().is_some() {
                     return;
                 }
                 let Some(map) = &mut this.map else { return };
+                let key = event.keystroke.key.as_str();
+                let mods = event.keystroke.modifiers;
+                let choosing = map.adding && !mods.control && !mods.platform && !mods.alt;
                 let current = map.camera.unwrap_or(pages);
-                let view = match event.keystroke.key.as_str() {
-                    "+" | "=" => current.zoom(1.25, Point::default()),
-                    "-" => current.zoom(0.8, Point::default()),
-                    "0" => fit,
-                    "escape" if cx.stop_active_drag(window) => current,
+                match key {
+                    "left" | "up" | "right" | "down" | "tab" if choosing => {
+                        let reverse = matches!(key, "left" | "up") || (key == "tab" && mods.shift);
+                        map.step(&choices, reverse, viewport);
+                    }
+                    "enter" if choosing => {
+                        if let Some(id) = map.selected {
+                            this.activate_map_card(id, cx);
+                        }
+                    }
+                    "+" | "=" => map.camera = Some(current.zoom(1.25, Point::default())),
+                    "-" => map.camera = Some(current.zoom(0.8, Point::default())),
+                    "0" => map.camera = Some(fit),
+                    "escape" if cx.stop_active_drag(window) => {}
                     _ => return,
-                };
-                map.camera = Some(view);
+                }
                 cx.stop_propagation();
                 cx.notify();
             }))
             .child(header)
             .child(plane)
-            .child(if self.map.as_ref().is_some_and(|m| m.adding) {
+            .child(if adding {
                 div()
                     .flex()
                     .flex_shrink_0()
@@ -283,6 +367,13 @@ impl Shell {
                     .items_center()
                     .justify_center()
                     .gap_3()
+                    .when(width > 600. && has_selection, |bar| {
+                        bar.child(
+                            div()
+                                .text_color(rgb(c.muted))
+                                .child("Arrows or Tab to choose, Enter to add"),
+                        )
+                    })
                     .child(
                         div()
                             .id("new-third")
@@ -311,6 +402,18 @@ impl Shell {
             })
     }
 
+    fn activate_map_card(&mut self, id: VisitId, cx: &mut Context<Self>) {
+        let Some(map) = &self.map else { return };
+        if map.adding {
+            if self.can_add_third() && self.pane_label(id).is_none() {
+                self.add_pane(Act::Select(id), cx);
+            }
+        } else {
+            self.map = None;
+            self.navigate(Act::Select(id), cx);
+        }
+    }
+
     fn map_card(
         &self,
         card: FlowCard,
@@ -328,7 +431,13 @@ impl Shell {
             .filter(|s| waiting && !s.link_text.trim().is_empty())
             .map_or(card.label, |s| s.link_text.clone());
         let pane = self.pane_label(id);
-        let status = if waiting {
+        let map = self.map.as_ref().unwrap();
+        let occupied = map.adding && pane.is_some();
+        let selectable = !map.adding || (pane.is_none() && self.can_add_third());
+        let selected = map.selected == Some(id);
+        let status = if occupied {
+            "Already open"
+        } else if waiting {
             "Waiting"
         } else if card.here
             || pane.is_some()
@@ -353,42 +462,41 @@ impl Shell {
             .flex_col()
             .overflow_hidden()
             .rounded(px(9. * scale))
-            .bg(rgb(c.tile))
-            .border_color(rgb(if card.here {
+            .bg(rgb(if selected { c.active } else { c.tile }))
+            .border_color(rgb(if selected || (card.here && !map.adding) {
                 c.green
             } else if pane.is_some() {
                 c.ink
             } else {
                 c.border
             }))
-            .border(px(if card.here { 2. } else { 1. }))
-            .cursor_pointer()
-            .hover(|s| s.border_color(rgb(c.green)).bg(rgb(c.hover)))
+            .border(px(if selected || card.here { 2. } else { 1. }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if this.map.as_ref().is_some_and(|m| m.adding) && this.can_add_third() {
-                    if this.pane_label(id).is_none() {
-                        this.add_pane(Act::Select(id), cx);
+            .cursor_default()
+            .when(selectable, |tile| {
+                tile.cursor_pointer()
+                    .hover(|s| s.border_color(rgb(c.green)).bg(rgb(c.hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.activate_map_card(id, cx)))
+            })
+            .when(!map.adding, |tile| {
+                tile.on_drag(id, {
+                    let title = title.clone();
+                    move |_, offset, _, cx| {
+                        cx.new(|_| DragPage {
+                            title: title.clone(),
+                            offset,
+                        })
                     }
-                } else {
-                    this.map = None;
-                    this.navigate(Act::Select(id), cx);
-                }
-            }))
-            .on_drag(id, {
-                let title = title.clone();
-                move |_, offset, _, cx| {
-                    cx.new(|_| DragPage {
-                        title: title.clone(),
-                        offset,
-                    })
-                }
+                })
             });
         if scale < 0.2 {
             return tile.when(waiting, |s| s.bg(rgb(c.active)));
         }
         if scale < 0.75 {
-            let label = pane.unwrap_or(status);
+            let label = match pane {
+                Some(side) if occupied => format!("{side} · {status}"),
+                _ => pane.unwrap_or(status).to_owned(),
+            };
             return tile
                 .justify_center()
                 .px_1()
@@ -586,6 +694,79 @@ fn map_header(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn choice(id: u8, x: f32, y: f32) -> Choice {
+        Choice {
+            visit: format!("{id:026}").parse().unwrap(),
+            center: point(x, y),
+            size: point(240., 148.),
+        }
+    }
+
+    #[test]
+    fn adding_starts_on_a_visible_page_and_preserves_a_manual_pan() {
+        let mut map = Map {
+            adding: true,
+            ..Default::default()
+        };
+        let viewport = point(800., 500.);
+        let pages = Camera {
+            center: point(600., 300.),
+            scale: 1.,
+        };
+        let choices = [choice(1, 120., 300.), choice(2, 840., 300.)];
+        map.start_selection(&choices, pages, viewport);
+        assert_eq!(map.selected, Some(choices[1].visit));
+        assert_eq!(map.camera.unwrap().center, pages.center);
+
+        let panned = Camera {
+            center: point(120., 300.),
+            ..pages
+        };
+        map.camera = Some(panned);
+        map.start_selection(&choices, pages, viewport);
+        assert_eq!(map.selected, Some(choices[1].visit));
+        assert_eq!(map.camera.unwrap().center, panned.center);
+
+        map.start_selection(&choices[..1], pages, viewport);
+        assert_eq!(map.selected, Some(choices[0].visit));
+        map.start_selection(&[], pages, viewport);
+        assert_eq!(map.selected, None);
+
+        map.camera = None;
+        map.start_selection(&choices[..1], pages, viewport);
+        assert_eq!(map.camera.unwrap().center, pages.center);
+        map.step(&choices[..1], false, viewport);
+        assert_eq!(map.camera.unwrap().center, point(400., 300.));
+    }
+
+    #[test]
+    fn stepping_wraps_in_both_directions_and_reveals_the_whole_page_at_zoom() {
+        let mut map = Map {
+            adding: true,
+            ..Default::default()
+        };
+        let viewport = point(800., 500.);
+        let pages = Camera {
+            center: point(0., 0.),
+            scale: 2.,
+        };
+        let choices = [
+            choice(1, 500., 300.),
+            choice(2, 1000., 300.),
+            choice(3, 500., 900.),
+        ];
+        map.start_selection(&choices, pages, viewport);
+        for (reverse, index) in [(true, 2), (false, 0), (false, 1), (true, 0)] {
+            map.step(&choices, reverse, viewport);
+            assert_eq!(map.selected, Some(choices[index].visit));
+            let view = map.camera.unwrap();
+            assert_eq!(view.scale, 2.);
+            let offset = (choices[index].center - view.center) * view.scale;
+            assert!(offset.x.abs() + 240. <= viewport.x / 2.);
+            assert!(offset.y.abs() + 148. <= viewport.y / 2.);
+        }
+    }
 
     #[test]
     fn wheel_zoom_keeps_the_page_point_under_the_pointer_even_at_the_limit() {

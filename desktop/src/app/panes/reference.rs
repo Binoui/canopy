@@ -3,7 +3,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Position {
     Floating,
-    Third,
+    Third(TreeId),
     Window,
 }
 
@@ -11,7 +11,7 @@ impl Position {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Floating => "Floating",
-            Self::Third => "Third",
+            Self::Third(_) => "Third",
             Self::Window => "Window",
         }
     }
@@ -37,27 +37,38 @@ impl Shell {
     }
 
     pub(crate) fn reference_input(&self) -> Option<u32> {
-        self.panes
-            .reference
-            .as_ref()
-            .filter(|r| r.focused)?
-            .page
-            .doc
+        let r = self.panes.reference.as_ref()?;
+        r.page.doc.filter(|_| r.focused && self.reference_visible())
     }
 
     fn home(&self) -> Option<&TreeSummary> {
-        self.forest
-            .tree(self.forest.tree_of(self.reference_visit()?)?)
+        let tree = match self.panes.reference.as_ref()?.position {
+            Position::Third(tree) => tree,
+            _ => self.forest.tree_of(self.reference_visit()?)?,
+        };
+        self.forest.tree(tree)
     }
 
     pub(crate) fn third_visible(&self) -> bool {
-        self.panes
-            .reference
-            .as_ref()
-            .is_some_and(|r| r.position == Position::Third)
-            && self
-                .home()
-                .is_some_and(|t| self.active().is_some_and(|a| a.id == t.id))
+        matches!(self.panes.reference.as_ref().map(|r| r.position),
+            Some(Position::Third(tree)) if self.active().is_some_and(|t| t.id == tree))
+            && self.pair().is_some_and(Pair::complete)
+    }
+
+    fn reference_visible(&self) -> bool {
+        let Some(r) = &self.panes.reference else {
+            return false;
+        };
+        match r.position {
+            Position::Third(_) => {
+                self.third_visible()
+                    && self.pages_visible()
+                    && self.map.is_none()
+                    && !self.mode.overlay()
+            }
+            Position::Floating => !self.panes.float_box.collapsed && !self.mode.overlay(),
+            Position::Window => true,
+        }
     }
 
     pub(crate) fn has_window_reference(&self) -> bool {
@@ -80,10 +91,10 @@ impl Shell {
     }
 
     pub(crate) fn focus_float(&mut self, cx: &mut Context<Self>) {
-        if let Some(r) = &mut self.panes.reference
+        if self.reference_visible()
+            && let Some(r) = &mut self.panes.reference
             && let Some(doc) = r.page.doc
             && !r.focused
-            && !(r.position == Position::Floating && self.panes.float_box.collapsed)
         {
             r.focused = true;
             self.mode = Mode::Read;
@@ -107,7 +118,11 @@ impl Shell {
         let Some(mut r) = self.panes.reference.take() else {
             return;
         };
+        self.clear_reference_notice();
         self.panes.float_box.cancel();
+        if r.focused {
+            self.page.send("refocus 0".into());
+        }
         if let Some(load) = r.page.loading.take() {
             self.page.send(format!("stop {}", load.id));
         }
@@ -123,14 +138,46 @@ impl Shell {
         self.rebuild();
     }
 
+    pub(super) fn recover_third(&mut self) {
+        let Some(Position::Third(tree)) = self.panes.reference.as_ref().map(|r| r.position) else {
+            return;
+        };
+        let Some(pair) = self.panes.pairs.get(&tree).copied() else {
+            return;
+        };
+        if !pair.complete() || pair.valid(tree, &self.forest) {
+            return;
+        }
+        let Some(visit) = self.reference_doc().and(self.reference_visit()) else {
+            return;
+        };
+        for side in 0..2 {
+            let mut repaired = pair;
+            repaired.slots[side] = Some(visit);
+            if repaired.valid(tree, &self.forest) {
+                self.panes.pairs.insert(tree, repaired);
+                self.clear_reference();
+                break;
+            }
+        }
+    }
+
     pub(super) fn prune_reference(&mut self) {
-        if let Some(doc) = self.reference_doc()
-            && !self
+        let Some(r) = &self.panes.reference else {
+            return;
+        };
+        let lost_pair = matches!(r.position, Position::Third(tree)
+            if !self.panes.pairs.get(&tree).copied().is_some_and(Pair::complete));
+        let closed = r.page.doc.is_some_and(|doc| {
+            !self
                 .live_pages
                 .iter()
                 .any(|p| p.document == doc && p.is_open(&self.forest))
-        {
+        });
+        if lost_pair || closed {
             self.clear_reference();
+        } else if !self.reference_visible() {
+            self.blur_reference();
         }
     }
 
@@ -164,10 +211,13 @@ impl Shell {
     }
 
     pub(crate) fn toggle_float(&mut self, cx: &mut Context<Self>) {
-        if self.third_visible()
-            && let Some(visit) = self.reference_visit()
-        {
-            self.float_page(Act::Select(visit), cx);
+        if self.parked_third() {
+            return self.show_reference(cx);
+        }
+        if self.third_visible() {
+            if let Some(visit) = self.reference_visit() {
+                self.float_page(Act::Select(visit), cx);
+            }
         } else if self.reference_doc().is_some() {
             self.dock_float(cx);
         } else if let Some(visit) = self.forest.current() {
@@ -180,7 +230,11 @@ impl Shell {
     }
 
     pub(crate) fn add_pane(&mut self, act: Act, cx: &mut Context<Self>) {
-        self.open_reference(act, Position::Third, cx);
+        if self.can_add_third()
+            && let Some(tree) = self.active()
+        {
+            self.open_reference(act, Position::Third(tree.id), cx);
+        }
     }
 
     pub(super) fn lift_from_three(&mut self, visit: VisitId, cx: &mut Context<Self>) -> bool {
@@ -229,7 +283,7 @@ impl Shell {
         {
             return self.focus_float(cx);
         }
-        if let Some(r) = &self.panes.reference {
+        if self.panes.reference.is_some() {
             if let Act::Select(visit) = act
                 && self.reference_visit() == Some(visit)
             {
@@ -237,10 +291,7 @@ impl Shell {
                 self.panes.reference.as_mut().unwrap().position = position;
                 self.focus_float(cx);
             } else {
-                self.notice(format!(
-                    "Close the {} page first.",
-                    r.position.label().to_lowercase()
-                ));
+                self.reference_conflict();
             }
             return;
         }
@@ -329,7 +380,7 @@ impl Shell {
             .get(&tree)
             .is_some_and(|p| p.side(anchor).is_some() && p.slots.iter().all(Option::is_some))
         {
-            self.panes.reference.as_mut().unwrap().position = Position::Third;
+            self.panes.reference.as_mut().unwrap().position = Position::Third(tree);
         } else {
             let r = self.panes.reference.as_ref().unwrap();
             let (side, split) = r.original.unwrap_or((1, Split::default()));
@@ -414,6 +465,53 @@ impl Shell {
         }
     }
 
+    pub(crate) fn parked_third(&self) -> bool {
+        matches!(self.panes.reference.as_ref().map(|r| r.position), Some(Position::Third(tree)) if self.active().is_some_and(|t| t.id != tree))
+    }
+
+    pub(crate) fn reference_details(&self) -> Option<(String, String)> {
+        let r = self.panes.reference.as_ref()?;
+        let title = self
+            .reference_visit()
+            .and_then(|v| self.forest.visit(v))
+            .map(|v| v.label().to_owned())
+            .or_else(|| r.page.loading.as_ref().map(|load| load.url.to_string()))?;
+        let owner = self
+            .home()
+            .map(|t| t.title.clone())
+            .unwrap_or_else(|| "Opening page…".into());
+        Some((title, owner))
+    }
+
+    pub(crate) fn show_reference(&mut self, cx: &mut Context<Self>) {
+        self.clear_reference_notice();
+        self.map = None;
+        if self.parked_third()
+            && let Some(home) = self.home()
+        {
+            return self.navigate(Act::Select(home.last_visit), cx);
+        }
+        if self.has_window_reference()
+            && let Some(handle) = self.panes.window
+        {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            });
+        }
+        self.panes.float_box.collapsed = false;
+        self.focus_float(cx);
+        cx.notify();
+    }
+
+    fn dock_label(&self) -> String {
+        match self.home() {
+            Some(home) if self.active().is_none_or(|t| t.id != home.id) => {
+                format!("Dock in {}", home.title)
+            }
+            _ => "Dock".into(),
+        }
+    }
+
     pub(crate) fn reference_overlay(
         &mut self,
         bounds: Bounds<Pixels>,
@@ -423,17 +521,8 @@ impl Shell {
         if r.position != Position::Floating || self.mode.overlay() {
             return None;
         }
-        let title = self
-            .reference_visit()
-            .and_then(|visit| self.forest.visit(visit))
-            .map(|page| page.label().to_owned())
-            .or_else(|| r.page.loading.as_ref().map(|load| load.url.to_string()))?;
-        let dock = match self.home() {
-            Some(home) if self.active().is_none_or(|t| t.id != home.id) => {
-                format!("Dock in {}", home.title)
-            }
-            _ => "Dock".into(),
-        };
+        let (title, _) = self.reference_details()?;
+        let dock = self.dock_label();
         Some(self.floating_view(bounds, r.page.doc, title, dock, r.focused, cx))
     }
 }
@@ -444,10 +533,7 @@ impl Shell {
     }
 
     pub(crate) fn can_add_third(&self) -> bool {
-        self.panes.reference.is_none()
-            && self
-                .pair()
-                .is_some_and(|p| !p.detached && p.slots.iter().all(Option::is_some))
+        self.panes.reference.is_none() && self.pair().is_some_and(Pair::complete)
     }
 
     pub(crate) fn raise_reference(&mut self, visit: VisitId, cx: &mut Context<Self>) -> bool {
@@ -458,6 +544,10 @@ impl Shell {
             return false;
         }
         self.panes.float_box.collapsed = false;
+        self.mode = Mode::Read;
+        if !self.reference_visible() {
+            return false;
+        }
         self.focus_float(cx);
         cx.notify();
         true
@@ -516,14 +606,33 @@ impl Shell {
             .flex_col()
             .overflow_hidden();
         let Some(doc) = self.reference_doc() else {
-            return pane.items_center().justify_center().child("Opening page…");
+            return pane
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .child("Opening page…")
+                .child(
+                    div()
+                        .id("cancel-reference")
+                        .cursor_pointer()
+                        .rounded_md()
+                        .px_3()
+                        .py_1()
+                        .bg(rgb(c.tile))
+                        .hover(|s| s.bg(rgb(c.hover)))
+                        .child("Cancel")
+                        .on_click(cx.listener(|s, _, _, cx| s.close_float(cx))),
+                );
         };
         let external = self.has_window_reference();
-        let title = self
-            .reference_visit()
-            .and_then(|v| self.forest.visit(v))
-            .map(|v| v.label().to_owned())
-            .unwrap_or_default();
+        let Some(visit) = self.reference_visit() else {
+            return pane;
+        };
+        let action = if external {
+            self.dock_label()
+        } else {
+            "Float".into()
+        };
         let focused = self.reference_input().is_some();
         let button = |id: &'static str| {
             div()
@@ -548,12 +657,20 @@ impl Shell {
             .items_center()
             .border_b(px(if focused { 2. } else { 1. }))
             .border_color(rgb(if focused { c.green } else { c.border }))
-            .child(div().min_w_0().flex_1().truncate().child(title))
+            .child(
+                self.pane_identity(visit, doc, cx)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.focus_float(cx);
+                        s.search(true, cx);
+                    })),
+            )
             .child(
                 button("move-reference")
                     .px_2()
+                    .max_w(gpui::relative(0.5))
                     .text_color(rgb(c.ink))
-                    .child(if external { "Dock" } else { "Float" })
+                    .child(div().min_w_0().truncate().child(action.clone()))
+                    .tooltip(move |_, cx| cx.new(|_| chrome::Tip(action.clone())).into())
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if external {
                             s.dock_float(cx);
@@ -565,6 +682,7 @@ impl Shell {
             .child(
                 button("close-reference")
                     .w(px(28.))
+                    .tooltip(|_, cx| cx.new(|_| chrome::Tip("Close reference".into())).into())
                     .child(chrome::icon("close", 16., c.muted))
                     .on_click(cx.listener(|s, _, _, cx| s.close_float(cx))),
             );

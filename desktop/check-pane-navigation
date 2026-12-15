@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+echo on > "$profile/experimental-page-windows"
+site="http://fixture.localhost:$PORT/p"
+key() { "$V" key "$1"; }
+address() {
+    key ctrl+l
+    "$V" type "$1"
+    key Return
+}
+open_window "$site/Atlas"
+expect Atlas
+key ctrl+alt+s
+address "$site/Beta"
+expect Beta
+"$V" click 793 59
+key Left
+key Escape
+expect Beta
+"$V" click 793 59
+key Tab
+"$V" shot highlighted window
+key Return
+sleep .5
+"$V" shot placement window
+if [[ $(sql 'select count(*) from visits') != 2 ]]; then
+    echo "FAIL placement menu navigated the page to $(state)"
+    exit 1
+fi
+echo 'PASS placement menu kept keys out of the page'
+key ctrl+alt+Left
+expect Atlas
+"$V" click 939 20
+"$V" type "$site/Delta"
+key Return
+expect Atlas
+"$V" shot three window
+"$V" resize 1050 740
+"$V" drag 110 130 850 580
+key ctrl+alt+Right
+expect Beta
+echo 'PASS a drop over the lower page kept the upper page'
+"$V" resize 1280 800
+"$V" click 970 20
+key ctrl+l
+"$V" shot third-address window
+key Escape
+expect Beta
+key ctrl+alt+Left
+expect Atlas
+"$V" click 1090 180
+address "$site/Echo"
+expect Atlas
+[[ $(sql "select count(*) from visits as a join visits as b on a.id=b.parent_id where a.title='Delta' and b.title='Echo'") == 1 ]]
+echo 'PASS address entry navigated the third pane and kept the tree selection'
+key ctrl+d
+[[ $(sql 'select title from bookmarks') == Echo ]]
+key ctrl+d
+[[ $(sql 'select count(*) from bookmarks') == 0 ]]
+echo 'PASS bookmarking followed the focused page'
+"$V" click 288 20
+expect Atlas
+"$V" shot back window
+key ctrl+r
+expect Atlas
+"$V" click 320 20
+expect Atlas
+"$V" shot forward window
+key ctrl+alt+s
+expect Echo
+echo 'PASS toolbar history and Single followed the focused page'
+key ctrl+alt+s
+address "$site/Foxtrot"
+expect Foxtrot
+"$V" click 939 20
+address "$url/slow"
+[[ -f $RUN/port.loading ]]
+"$V" shot pending window
+key ctrl+alt+s
+sleep 4
+[[ $(sql "select count(*) from visits where url='$url/slow'") == 0 ]]
+echo 'PASS Single cancelled the pending third pane'
+key ctrl+alt+s
+address "$site/Golf"
+expect Golf
+key ctrl+alt+Left
+"$V" click 939 20
+"$V" shot picker window
+key Right
+key Left
+key Return
+"$V" shot picked window
+load "$site/Other" Other
+key ctrl+alt+s
+address "$site/Side"
+expect Side
+"$V" click 936 20
+"$V" shot reference-notice window
+"$V" click 952 756
+expect Foxtrot
+echo 'PASS Show reference returned to the original tree'
+key ctrl+alt+Right
+expect Golf
+key ctrl+w
+expect Foxtrot
+"$V" shot after-close window
+key ctrl+alt+Right
+expect Echo
+key Tab
+key Return
+expect 'Echo 1'
+echo 'PASS closing a branch kept the picked page visible and usable'
+close_window

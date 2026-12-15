@@ -109,7 +109,7 @@ impl Shell {
             .max_w(px(820.))
             .h_full()
             .child(self.field(p, cx));
-        if let Scope::Search(PaletteScope::From(id)) = p.scope
+        if let Scope::Search(PaletteScope::From(id)) | Scope::Reference(id) = p.scope
             && let Some(v) = self.forest.visit(id)
         {
             pane = pane.child(

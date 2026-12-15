@@ -23,7 +23,7 @@ sleep .8
 expect Target
 [[ $(sql "select title from visits where id='$ref'") == '1 draft new 0' ]]
 xdotool windowfocus "$id" sleep .2 key ctrl+1
-sleep .65
+expect 'left 1016 0 0'
 "$V" shot back
 xdotool windowfocus "$popup" sleep .3 mousemove --window "$popup" 310 380 click 1
 expect '2 draft new 0'

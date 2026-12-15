@@ -18,6 +18,7 @@ pub enum Scope {
     Search(PaletteScope),
     Branch(TreeId),
     Third(canopy::browser::VisitId),
+    Reference(canopy::browser::VisitId),
     History,
     Trees,
 }
@@ -29,6 +30,7 @@ impl Scope {
             Self::Search(_) => "Search",
             Self::Branch(_) => "New branch",
             Self::Third(_) => "Add third pane",
+            Self::Reference(_) => "Reference address",
             Self::History => "History",
             Self::Trees => "Open trees",
         }
@@ -41,7 +43,7 @@ impl Scope {
     pub fn shortcut_target(self) -> NavigationTarget {
         match self {
             Self::Branch(tree) => NavigationTarget::Branch(tree),
-            Self::Third(parent) => NavigationTarget::ChildOf(parent),
+            Self::Third(parent) | Self::Reference(parent) => NavigationTarget::ChildOf(parent),
             _ => NavigationTarget::Root,
         }
     }
@@ -138,7 +140,7 @@ impl Palette {
         }
         let scope = match self.scope {
             Scope::Search(s) => s,
-            Scope::Third(parent) => PaletteScope::From(parent),
+            Scope::Third(parent) | Scope::Reference(parent) => PaletteScope::From(parent),
             _ => PaletteScope::NewTree,
         };
         (self.items, self.index) = results(
