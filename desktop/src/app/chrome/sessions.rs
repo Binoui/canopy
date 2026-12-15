@@ -216,7 +216,6 @@ impl Shell {
                     .is_some_and(|t| Some(t.id) == active);
                 let home = favorite.home.clone();
                 let menu_home = home.clone();
-                let tip = format!("{}\n{}", favorite.title, home);
                 button(("favorite", i), cx, move |s, cx| {
                     s.open_favorite(&home, FavoriteIntent::Resume, cx);
                 })
@@ -235,7 +234,10 @@ impl Shell {
                         .into_any_element(),
                     None => monogram(&favorite.home, 22.).into_any_element(),
                 })
-                .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+                .when(self.menu.is_none(), |tile| {
+                    let tip = format!("{}\n{}", favorite.title, favorite.home);
+                    tile.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+                })
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |s, e: &MouseDownEvent, _, cx| {
