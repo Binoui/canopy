@@ -133,7 +133,10 @@ Canopy plays sound through `pacat` on a PulseAudio or PipeWire Pulse server. If 
 Open **Settings and privacy** with **Ctrl+,**. Use **Tab** to move between rows and the arrow keys to change a choice. **Esc** returns to the previous screen.
 
 * **Site permissions** lists saved choices. Revoke a choice to stop access and ask again. Clear **Remember** on a prompt to limit access to the current page. Use **Ctrl+V** to paste from the desktop clipboard.
-* **Theme** changes the window and tells websites which color scheme you prefer. Choose **System** to follow the desktop.
+* **Appearance** controls the color scheme of the window and tells websites whether you prefer dark or light. Choose **System** to follow the desktop.
+* The theme button beside **System** opens the color editor. Choose Canopy (the dark mint default), Glacier, Maple, Orchid, or Graphite. Use **Preview** to try either appearance without changing what websites see. Choose **Apply** to keep a preset or press **Esc** to cancel.
+* To make a theme, enter six hex digits for **Canvas** and **Accent** or drag the RGB sliders. Canopy adjusts the display colors for contrast and keeps the values you entered. It derives light colors from dark ones until you edit the light preview. Choose **Use automatic light** to remove that override.
+* **Save custom** replaces the profile's one custom theme. Switching to a preset keeps it available under **Custom**. **Reset** discards edits to the selected theme. Use **Copy JSON** and **Paste JSON** to share colors or keep extra themes.
 * **Search engine** applies to the palette and queries sent from the command line. Choose a preset or save an HTTPS URL with `%s` for the query, such as `https://example.com/search?q=%s`.
 * **Block ads and trackers** applies to new requests. Changing **Block on this site** reloads the page. The exception matches its scheme, host and port.
 * **Offer to fill and save passwords** controls sign-in detection. Turn it off to stop offers while keeping access to **Manage passwords**. Choose **Canopy vault** or an installed password helper. Use the arrow keys to highlight a provider and **Enter** to select it.
@@ -253,6 +256,8 @@ Run `desktop/check-gtk-cookies` to test migration with a synthetic login, cookie
 Run `desktop/check-gtk-keyring` to import a fixture through the GTK command line, then fill it in GPUI with a private GNOME keyring. It requires `gnome-keyring-daemon`, `gdbus` and `dbus-daemon`.
 
 Run `desktop/check-logins` with the same tools and Python 3 to check sign-in persistence, explicit fill, saving, updating and account selection. It uses a loopback website, synthetic accounts and a private file-backed test vault.
+
+Run `desktop/check-themes` with ImageMagick 7 and Python’s Tk bindings to check live previews, RGB sliders, clipboard exchange, and restart behavior.
 
 Run `desktop/check-settings` with the same tools and Python's Tk bindings. It checks theme changes inside Chromium, search preferences, server-side request counts, site exceptions, password editing and persistence across restarts.
 

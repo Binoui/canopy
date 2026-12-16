@@ -21,7 +21,7 @@ mod theme;
 pub(crate) mod vault;
 pub(crate) use fields::edit;
 pub(super) use fields::editor;
-pub(crate) use theme::colors;
+pub(crate) use theme::{Themes, colors};
 
 fn row() -> Div {
     div().flex().items_center()
@@ -39,12 +39,19 @@ fn button(
     action: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
 ) -> Stateful<Div> {
     let c = colors(cx);
+    clickable(id, cx, action).hover(|s| s.bg(rgb(c.hover)).text_color(rgb(c.text)))
+}
+
+fn clickable(
+    id: impl Into<gpui::ElementId>,
+    cx: &mut Context<Shell>,
+    action: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
+) -> Stateful<Div> {
     row()
         .id(id)
         .rounded(px(7.))
         .cursor_pointer()
         .gap(px(5.))
-        .hover(|s| s.bg(rgb(c.hover)).text_color(rgb(c.text)))
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             action(this, cx);

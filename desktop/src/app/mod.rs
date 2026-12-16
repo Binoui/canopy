@@ -260,6 +260,7 @@ pub(super) fn run() -> Result<()> {
                             focus,
                             search_engine,
                             theme,
+                            themes: chrome::Themes::load(&dir),
                             blocking,
                             provider,
                             permissions: chrome::permissions::Permissions::load(&dir),
@@ -466,6 +467,7 @@ struct Shell {
     provider: canopy::logins::provider::ConfiguredProvider,
     blocking: blocking::Blocking,
     theme: canopy::browser::ThemeMode,
+    themes: chrome::Themes,
     appearance: gpui::WindowAppearance,
     search_engine: SearchEngineStore,
     tree: Tree,
@@ -1966,7 +1968,7 @@ impl Shell {
             return self.vault_key(event, cx);
         }
         if matches!(self.mode, Mode::Settings(_)) {
-            if key == "escape" || (ctrl && key == "w") {
+            if ctrl && key == "w" {
                 return self.dismiss(cx);
             }
             return self.settings_key(event, cx);
@@ -2248,6 +2250,7 @@ fn step(index: usize, back: bool, len: usize) -> usize {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_colors(cx);
         if window.window_handle() != self.main_window {
             return self.detached_view(window, cx);
         }
