@@ -76,7 +76,7 @@ Choose **Find** beside **Sessions** to edit a session note or to continue a sess
 
 ### Arrange pages
 
-**Page windows** is on by default. Each pane has its own title, site, and navigation controls. Click the title to edit that address. Click the number to move the page or **…** for more actions. Canopy respects an earlier choice to turn Page windows off in **Settings**.
+**Page windows** is on by default. Each pane has its own title, site, and navigation controls. **Back** and **Forward** stay in place. A dim arrow means the pane has no history in that direction. Click the title to edit that address. Drag the six-dot handle to move the page, or click it to choose a destination. Click **…** for more actions. Canopy respects an earlier choice to turn Page windows off in **Settings**.
 
 **Find a page on the map**
 
@@ -90,7 +90,7 @@ Drop a web link inside the reading area to choose **Left**, **Right**, **Float**
 
 **Keep a reference in view**
 
-- Click a pane number and choose **Float**. In a split, choose **Float in Canopy** from the pane menu. You can also right-click a link or another page in the sidebar and choose **Float in Canopy**.
+- Click the six-dot handle and choose **Float**. In a split, choose **Float in Canopy** from the pane menu. You can also right-click a link or another page in the sidebar and choose **Float in Canopy**.
 - In the placement menu, use the arrow keys or **Tab** to choose a destination. Press **Enter** to move the page or **Esc** to cancel.
 - Drag the title to move the page. Drag any edge or corner to resize it. Press **Esc** during a drag to undo it. Moving to an edge leaves the page floating.
 - Click the chevron to collapse the page to its title. Click the four corners to restore it. **Ctrl+Alt+M** toggles collapse.
@@ -105,14 +105,14 @@ Drop a web link inside the reading area to choose **Left**, **Right**, **Float**
 - With two pages open, choose **Add pane** or press **Ctrl+Alt+S** again. Select a third page in the sidebar or on the map. Use the arrow keys or **Tab** to skip pages marked **Already open**, then press **Enter**. To open a new address, choose **Enter address**. If the session has only two pages, the address field opens directly. On a narrow window, the second and third pages share the right column. Choose **Float** on the third pane to move it above the other two.
 - Drag the divider to adjust the split. Double-click it to give both sides the same width.
 - Click the four corners in a pane header or press **Ctrl+Alt+Enter** to fill the reading area. The other pages stay open. Choose **Restore panes** or press **Esc** to return to the same split. Press **Ctrl+Alt+Shift+S** to keep only the focused page in view. The other pages stay in the session.
-- Click a page to focus it. Pane numbers stay the same when the layout changes. The green line marks the page that receives **Back**, **Forward**, **Reload** and **Ctrl+L**. Use **Ctrl+Alt+Left** and **Ctrl+Alt+Right** to switch sides, or choose **Focus next pane** in the pane menu. The cycle button stays visible while maximized. Scrolling leaves keyboard focus where it was.
+- Click a page to focus it. The sidebar and map show the pane numbers. The green line marks the page that receives **Back**, **Forward**, **Reload** and **Ctrl+L**. Use **Ctrl+Alt+Left** and **Ctrl+Alt+Right** to switch sides, or choose **Focus next pane** in the pane menu. The cycle button stays visible while maximized. Scrolling leaves keyboard focus where it was.
 - Choose another page in the same session from the sidebar, map or search. It opens in the focused pane. If the page is already visible, Canopy focuses its pane.
 - On the map, drag a card to **Left**, **Right**, or **Float**, or choose a destination for the selected page. Drop a visible page on the opposite side to swap the two pages.
 - After closing a session, press **Ctrl+Shift+T** to restore its position, pin and available panes. Opening the session from **History** starts a fresh layout.
 
 **Use another screen**
 
-Click a pane number and choose **Window**, or press **Ctrl+Alt+P**. You can keep the separate window open while you switch sessions. Choose **Dock** or press **Ctrl+Alt+P** again to return the page to its session. While that session is open, you can also drag the pane number back to **Dock left** or **Dock right** in the main window. To add a third pane, dock the separate window first.
+Click the six-dot handle and choose **Window**, or press **Ctrl+Alt+P**. You can keep the separate window open while you switch sessions. Choose **Dock** or press **Ctrl+Alt+P** again to return the page to its session. While that session is open, you can also drag the handle back to **Dock left** or **Dock right** in the main window. To add a third pane, dock the separate window first.
 
 Canopy keeps one reference at a time. If another session has a third pane, choose **Show reference** to return to it or **Dismiss reference** to free the pane. The page stays in its session. Canopy saves each session’s split and divider position on this device. A docked third page reopens with its session. Canopy remembers which pane had focus. Floating references stay open until you dismiss them or quit Canopy. Separate windows reopen as part of the split. Turn off **Page windows** to clear all splits.
 
