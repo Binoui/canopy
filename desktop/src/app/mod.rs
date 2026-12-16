@@ -25,11 +25,11 @@ mod tree;
 use canopy::{
     address::{Destination, SearchEngineStore, destination_with},
     browser::{Bookmark, Capture, Landing, TreeId, Visit, VisitId},
-    forest::{ForestProjection, TreeSummary, waiting::Waiting},
+    forest::{ForestProjection, TreeSummary},
     palette::{PaletteItem, PaletteScope},
 };
 use chrome::SidebarItem;
-use column::{Column, Organization};
+use column::{Column, Organization, TabArrival};
 use favorites::{FavoriteEdit, FavoriteIntent, Favorites};
 use palette::{HistoryAction, Palette, Presentation, Scope};
 
@@ -236,7 +236,6 @@ pub(super) fn run() -> Result<()> {
                             forest,
                             bookmarks,
                             column: Column::default(),
-                            outlines: Default::default(),
                             collapsed: false,
                             sidebar_scroll: gpui::ScrollHandle::new(),
                             pending_page: None,
@@ -286,6 +285,7 @@ pub(super) fn run() -> Result<()> {
                         .detach();
                         app.replication.foreground(true);
                         app.prune_pairs();
+                        app.sync_tabs(None);
                         app.rebuild();
                         if let Some(message) = migration_notice {
                             app.notice(message);
@@ -367,6 +367,7 @@ struct Load {
     bind_favorite: bool,
     notification: Option<u32>,
     placement: Option<panes::Placement>,
+    replace_tab: Option<VisitId>,
     then_form: Option<EntryId>,
     panes: PaneRestore,
 }
@@ -388,6 +389,7 @@ impl Load {
             then_form: None,
             panes: PaneRestore::Saved,
             placement: None,
+            replace_tab: None,
         }
     }
 
@@ -453,7 +455,6 @@ struct Shell {
     bookmarks: Vec<Bookmark>,
     column: Column,
     mode: Mode,
-    outlines: std::collections::HashMap<TreeId, column::Outline>,
     collapsed: bool,
     shortcuts: launcher::Preferences,
     site_icons: SiteIcons,
@@ -527,29 +528,38 @@ impl Shell {
     }
 
     fn rebuild_column(&mut self) {
-        let mut keep_visible = self.tree.audible.clone();
-        keep_visible.extend(self.other_visit());
-        keep_visible.extend(self.reference_visit());
         self.column = self
             .active()
-            .map(|t| {
-                let outline = self.outlines.get(&t.id);
-                if let Some(state) = outline {
-                    keep_visible.extend(
-                        state
-                            .revealed
-                            .iter()
-                            .filter(|id| self.forest.is_drawn(**id)),
-                    );
-                }
-                self.organization.column(
-                    &self.forest,
-                    t.id,
-                    outline.is_none_or(|o| o.full),
-                    &keep_visible,
-                )
-            })
+            .map(|t| self.organization.column(t.id))
             .unwrap_or_default();
+    }
+
+    fn sync_tabs(&mut self, arrival: Option<TabArrival>) {
+        let mut changed = self.organization.reconcile(&self.forest);
+        if let Some(TabArrival { previous, id }) = arrival
+            && let Some(tree) = self.forest.tree_of(id)
+        {
+            changed |= self.organization.arrive(tree, previous, id);
+        }
+        for id in [
+            self.forest.current(),
+            self.other_visit(),
+            self.reference_visit(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(tree) = self.forest.tree_of(id)
+                && self.forest.tree(tree).is_some_and(|t| t.place.is_tab())
+                && !self.organization.closed.contains(&id)
+                && self.forest.is_drawn(id)
+            {
+                changed |= self.organization.arrive(tree, None, id);
+            }
+        }
+        if changed {
+            self.save_sidebar();
+        }
     }
 
     fn rebuild(&mut self) {
@@ -559,11 +569,7 @@ impl Shell {
         };
         let focus = self.focused_page().map(|page| page.id);
         if !self.mode.overlay()
-            && let Some(i) = self
-                .column
-                .rows
-                .iter()
-                .position(|row| Some(row.id) == focus)
+            && let Some(i) = self.column.rows.iter().position(|&id| Some(id) == focus)
         {
             self.scroll_to_page(i);
         } else {
@@ -573,7 +579,7 @@ impl Shell {
 
     fn refresh(&mut self) -> Result<()> {
         self.replication.engine.poke();
-        self.refresh_from_store()
+        self.refresh_from_store(None)
     }
 
     fn reconcile_idle(&mut self, grace: std::time::Duration) -> bool {
@@ -663,7 +669,12 @@ impl Shell {
         .detach();
     }
 
-    fn refresh_from_store(&mut self) -> Result<()> {
+    fn refresh_tab(&mut self, previous: Option<VisitId>, id: VisitId) -> Result<()> {
+        self.replication.engine.poke();
+        self.refresh_from_store(Some(TabArrival { previous, id }))
+    }
+
+    fn refresh_from_store(&mut self, arrival: Option<TabArrival>) -> Result<()> {
         self.forest = self.tree.forest()?;
         let closed = self.organization.closed.len();
         self.organization.closed.retain(|id| {
@@ -672,8 +683,9 @@ impl Shell {
                 .is_some_and(|visit| visit.seat.is_none())
         });
         if self.organization.closed.len() != closed {
-            self.save_closed_pages();
+            self.save_sidebar();
         }
+        self.sync_tabs(arrival);
         self.mute.clear_matching(|visit| {
             self.forest
                 .tree_of(visit)
@@ -739,44 +751,6 @@ impl Shell {
         Ok(())
     }
 
-    fn toggle_whole(&mut self, cx: &mut Context<Self>) {
-        let Some(tree) = self.active().map(|t| t.id) else {
-            return;
-        };
-        let outline = self
-            .outlines
-            .entry(tree)
-            .or_insert_with(|| column::Outline {
-                full: true,
-                ..Default::default()
-            });
-        outline.full = !outline.full;
-        outline.revealed.clear();
-        self.rebuild();
-        cx.notify();
-    }
-
-    fn reveal_path(&mut self, id: VisitId, cx: &mut Context<Self>) {
-        let Some(tree) = self.active().map(|t| t.id) else {
-            return;
-        };
-        let Some(index) = self.column.rows.iter().position(|row| row.id == id) else {
-            return;
-        };
-        self.outlines
-            .entry(tree)
-            .or_default()
-            .revealed
-            .extend(&self.column.rows[index].skipped);
-        let mut offset = self.sidebar_scroll.offset();
-        self.rebuild_column();
-        if let Some(after) = self.column.rows.iter().position(|row| row.id == id) {
-            offset.y -= px((after as f32 - index as f32) * chrome::ROW_HEIGHT);
-            self.sidebar_scroll.set_offset(offset);
-        }
-        cx.notify();
-    }
-
     fn change(&mut self, action: Change, cx: &mut Context<Self>) {
         if let Err(e) = self.apply(action, cx) {
             self.failure(e.to_string());
@@ -800,7 +774,8 @@ impl Shell {
         Ok(())
     }
 
-    fn save_closed_pages(&mut self) {
+    fn save_sidebar(&mut self) {
+        self.clear_organization_notice();
         if let Err(e) = self.organization.save(&self.dir) {
             self.notice(format!("Could not save sidebar changes. {e}"));
         }
@@ -812,11 +787,11 @@ impl Shell {
             &self.forest,
             action,
             &mut self.panes,
-            &mut self.organization.closed,
+            &mut self.organization,
         )?;
         let restored = self.organization.closed.len() < closed;
         if self.organization.closed.len() != closed {
-            self.save_closed_pages();
+            self.save_sidebar();
             if self.reference_visit().is_some_and(|id| {
                 self.organization.closed.contains(&id) || landing == Landing::Restore(id)
             }) {
@@ -1016,7 +991,17 @@ impl Shell {
         self.cancel();
         self.login_panel = None;
         self.mode = Mode::Read;
-        match self.tree.request(act, &self.live_pages) {
+        let replace_tab = self
+            .forest
+            .current()
+            .filter(|_| act.replaces_tab() && !self.filling_pane());
+        match self.tree.view.request(
+            &mut self.tree.browser,
+            &self.tree.audible,
+            &self.organization,
+            act,
+            &self.live_pages,
+        ) {
             Ok(Some((
                 _,
                 Target::Traverse {
@@ -1068,6 +1053,9 @@ impl Shell {
                     self.take_peer_restore()
                         .unwrap_or_else(|| self.start_load(url, target)),
                 );
+                if let Some(load) = &mut self.loading {
+                    load.replace_tab = replace_tab;
+                }
                 self.ensure_helper(cx);
                 self.error = None;
             }
@@ -1117,6 +1105,7 @@ impl Shell {
         let load = self.loading.take().context("No pending page to reopen.")?;
         let mut retry = self.start_load(load.url, target);
         retry.placement = load.placement;
+        retry.replace_tab = load.replace_tab;
         self.loading = Some(retry);
         Ok(())
     }
@@ -1548,7 +1537,17 @@ impl Shell {
             }
             _ => return Ok(()),
         }
-        self.refresh()?;
+        if arrival.is_some()
+            && let Some(page) = self.tree.current()
+        {
+            let from = self
+                .loading
+                .as_ref()
+                .map_or(previous, |load| load.replace_tab);
+            self.refresh_tab(from, page.visit)?;
+        } else {
+            self.refresh()?;
+        }
         let old = self.document;
         if let Some(document) = shown {
             self.show(document, previous, cx);
@@ -1603,10 +1602,6 @@ impl Shell {
         snapshot: Option<&canopy_desktop::page::HistorySnapshot>,
         cx: &mut Context<Self>,
     ) {
-        if self.organization.closed.remove(&page.visit) {
-            self.save_closed_pages();
-            self.rebuild_column();
-        }
         let owner = self
             .live_pages
             .iter()
@@ -1930,13 +1925,19 @@ impl Shell {
                 return self.rename_sidebar(item, cx);
             }
         }
+        if self.popup.is_none() && !self.mode.overlay() {
+            let detached = self.is_detached(window);
+            if ctrl && !alt && !shift && key == "e" && self.active().is_some() {
+                return self.toggle_map(detached, cx);
+            }
+            if self.map_in(detached) && key == "escape" {
+                return self.close_map(cx);
+            }
+        }
         if self.panes.enabled && self.popup.is_none() && !self.mode.overlay() {
             let detached = self.is_detached(window);
             if key == "escape" && self.panes.link.take().is_some() {
                 return;
-            }
-            if self.map_in(detached) && key == "escape" {
-                return self.close_map(cx);
             }
             if key == "escape" && self.third_visible() && self.reference_doc().is_none() {
                 return self.close_float(cx);
@@ -1977,9 +1978,6 @@ impl Shell {
             }
             if ctrl && alt && key == "p" {
                 return self.toggle_window(cx);
-            }
-            if ctrl && !alt && !shift && key == "e" && self.active().is_some() {
-                return self.toggle_map(detached, cx);
             }
             if self.reference_input().is_some() {
                 if ctrl && !alt && !shift && key == "w" {
@@ -2071,13 +2069,13 @@ impl Shell {
                         .column
                         .rows
                         .iter()
-                        .find(|r| r.id == id)
+                        .find(|&&v| v == id)
                         .or(self.column.rows.first())
                     else {
                         return self.hidden_menu(cx);
                     };
                     self.mode = Mode::Row {
-                        id: row.id,
+                        id: *row,
                         origin: id,
                     };
                     self.rebuild();
@@ -2092,7 +2090,12 @@ impl Shell {
                 }
                 return;
             }
-            (true, false, "w") => return self.change(Change::CloseBranch, cx),
+            (true, false, "w") => {
+                if let Some(id) = self.forest.current() {
+                    self.change(Change::ClosePage(id), cx);
+                }
+                return;
+            }
             (true, false, "d") if !matches!(self.mode, Mode::Edit { .. }) => {
                 if let Some(page) = self.focused_page() {
                     self.change(Change::Bookmark(page.id), cx);
@@ -2112,20 +2115,7 @@ impl Shell {
                             .map(|t| self.main_visit(t))
                     })
                 } else {
-                    self.tree
-                        .browser
-                        .recent_pages(&self.forest, 1)
-                        .map(|recent| {
-                            self.forest
-                                .current()
-                                .and_then(|id| {
-                                    Waiting::of_at(&self.forest, id)
-                                        .pages()
-                                        .first()
-                                        .map(|p| p.id)
-                                })
-                                .or_else(|| recent.first().copied())
-                        })
+                    Ok(self.column.next(self.forest.current()))
                 };
                 match next {
                     Ok(Some(id)) => self.navigate(Act::Select(id), cx),
@@ -2263,11 +2253,11 @@ impl Shell {
                     return self.select_page(id, false, cx);
                 }
                 if matches!(key, "up" | "down")
-                    && let Some(i) = self.column.rows.iter().position(|row| row.id == id)
+                    && let Some(i) = self.column.rows.iter().position(|&v| v == id)
                 {
                     let i = step(i, key == "up", self.column.rows.len());
                     self.mode = Mode::Row {
-                        id: self.column.rows[i].id,
+                        id: self.column.rows[i],
                         origin,
                     };
                     self.scroll_to_page(i);

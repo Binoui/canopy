@@ -591,14 +591,35 @@ impl Shell {
     ) -> (bool, bool) {
         let live = self.live_pages.iter().find(|p| Some(p.document) == focused);
         let back = live.map_or_else(
-            || page.and_then(|v| v.navigation_parent()).is_some(),
-            |page| page.history.back(&self.forest, &page.committed).is_some(),
+            || {
+                page.is_some_and(|v| {
+                    !self.organization.starts_tab(v.id) && v.navigation_parent().is_some()
+                })
+            },
+            |page| {
+                page.history
+                    .back(
+                        &self.forest,
+                        &page.committed,
+                        self.organization.starts_tab(page.committed.visit),
+                    )
+                    .is_some()
+            },
         );
         let forward = live.is_some_and(|page| {
             page.history
                 .forward(&self.forest, page.committed.visit)
                 .is_some()
-        }) || page.is_some_and(|v| !self.forest.children(v.id).is_empty());
+        }) || page.is_some_and(|v| {
+            self.forest.children(v.id).iter().any(|&id| {
+                !self.organization.starts_tab(id)
+                    && !self.organization.closed.contains(&id)
+                    && self
+                        .forest
+                        .visit(id)
+                        .is_some_and(|child| child.navigation_parent() == Some(v.id))
+            })
+        });
         (back, forward)
     }
 

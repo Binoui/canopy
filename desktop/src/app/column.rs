@@ -25,7 +25,6 @@ pub(super) enum Hide {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DropAt {
     Before,
-    Inside,
     After,
 }
 
@@ -44,87 +43,34 @@ pub(super) struct Organization {
     hidden: HashMap<VisitId, Hide>,
     #[serde(skip_serializing_if = "HashSet::is_empty")]
     pub(super) closed: HashSet<VisitId>,
+    #[serde(skip_serializing_if = "HashSet::is_empty")]
     folded: HashSet<VisitId>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
     positions: HashMap<VisitId, Position>,
+    tabs: HashMap<TreeId, Vec<VisitId>>,
+    #[serde(skip_serializing_if = "HashSet::is_empty")]
+    starts: HashSet<VisitId>,
 }
 
 #[derive(Default)]
-pub(super) struct Outline {
-    pub full: bool,
-    pub revealed: HashSet<VisitId>,
-}
-
-#[derive(Debug)]
-pub struct Line {
-    pub id: VisitId,
-    pub depth: usize,
-    pub skipped: Vec<VisitId>,
-    pub guides: u8,
-    pub folded: bool,
-    pub has_children: bool,
-    pub descendants: usize,
-}
-
-impl Line {
-    pub const MAX_INDENT: usize = 3;
-
-    pub fn indent(&self) -> usize {
-        self.depth.min(Self::MAX_INDENT)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Trail {
-    Off,
-    Branch,
-    End,
-    Through(usize),
-}
-
-#[derive(Default)]
-pub struct Column {
-    pub rows: Vec<Line>,
-    pub hidden: usize,
-    folded_into: HashMap<VisitId, usize>,
+pub(super) struct Column {
+    pub rows: Vec<VisitId>,
 }
 
 impl Column {
-    pub fn trail(&self, focus: Option<VisitId>) -> Vec<Trail> {
-        let mut trail = vec![Trail::Off; self.rows.len()];
-        let Some(end) = focus.and_then(|id| {
-            self.folded_into
-                .get(&id)
-                .copied()
-                .or_else(|| self.rows.iter().position(|row| row.id == id))
-        }) else {
-            return trail;
-        };
-        let mut depth = self.rows[end].depth;
-        trail[end] = Trail::End;
-        for i in (0..end).rev() {
-            if depth == 0 {
-                break;
-            }
-            let row = &self.rows[i];
-            if row.depth < depth {
-                trail[i] = Trail::Branch;
-                depth = row.depth;
-            } else {
-                trail[i] = Trail::Through(depth.min(Line::MAX_INDENT));
-            }
-        }
-        trail
+    pub fn next(&self, current: Option<VisitId>) -> Option<VisitId> {
+        let index = self.rows.iter().position(|&id| Some(id) == current);
+        let next = index.map_or(0, |i| (i + 1) % self.rows.len());
+        self.rows
+            .get(next)
+            .copied()
+            .filter(|&id| Some(id) != current)
     }
+}
 
-    #[cfg(test)]
-    pub fn new(
-        forest: &ForestProjection,
-        tree: TreeId,
-        whole: bool,
-        keep_visible: &HashSet<VisitId>,
-    ) -> Self {
-        Organization::default().column(forest, tree, whole, keep_visible)
-    }
+pub(super) struct TabArrival {
+    pub previous: Option<VisitId>,
+    pub id: VisitId,
 }
 
 impl Organization {
@@ -140,7 +86,9 @@ impl Organization {
             && self.hidden.is_empty()
             && self.closed.is_empty()
             && self.folded.is_empty()
-            && self.positions.is_empty();
+            && self.positions.is_empty()
+            && self.tabs.is_empty()
+            && self.starts.is_empty();
         local::save(
             dir,
             FILE,
@@ -183,8 +131,9 @@ impl Organization {
         self.hidden.insert(id, how);
     }
 
-    pub fn restore(&mut self, id: VisitId) {
+    pub fn restore(&mut self, tree: TreeId, id: VisitId) {
         self.hidden.remove(&id);
+        self.arrive(tree, None, id);
     }
 
     pub fn hidden(&self, forest: &ForestProjection, tree: TreeId) -> Vec<(VisitId, Hide)> {
@@ -194,73 +143,135 @@ impl Organization {
         let mut entries: Vec<_> = self
             .hidden
             .iter()
-            .filter(|(id, _)| forest.tree_of(**id) == Some(tree))
+            .filter(|(id, _)| {
+                forest.tree_of(**id) == Some(tree)
+                    && forest.is_drawn(**id)
+                    && !self.closed.contains(*id)
+            })
             .map(|(&id, &hide)| (id, hide))
             .collect();
         entries.sort_by_cached_key(|(id, _)| id.to_string());
         entries
     }
 
-    pub fn toggle_fold(&mut self, id: VisitId) {
-        if !self.folded.remove(&id) {
-            self.folded.insert(id);
-        }
+    pub fn tabs(&self, tree: TreeId) -> &[VisitId] {
+        self.tabs.get(&tree).map_or(&[], Vec::as_slice)
     }
 
-    fn parent(&self, forest: &ForestProjection, tree: TreeId, id: VisitId) -> Option<VisitId> {
-        if let Some(position) = self.positions.get(&id)
-            && position
-                .parent
-                .is_none_or(|parent| forest.tree_of(parent) == Some(tree))
-        {
-            return position.parent;
-        }
-        forest.visit(id)?.parent
+    pub fn starts_tab(&self, id: VisitId) -> bool {
+        self.starts.contains(&id)
     }
 
-    pub fn can_move(
-        &self,
-        forest: &ForestProjection,
-        from: VisitId,
-        to: VisitId,
-        _at: DropAt,
-    ) -> bool {
-        let Some(tree) = forest.tree_of(from) else {
-            return false;
-        };
-        if forest.tree_of(to) != Some(tree) {
-            return false;
-        }
-        let mut seen = HashSet::new();
-        let mut cursor = Some(to);
-        while let Some(id) = cursor {
-            if id == from || !seen.insert(id) {
-                return false;
+    pub fn reconcile(&mut self, forest: &ForestProjection) -> bool {
+        let before = self.starts.len();
+        self.starts.retain(|&id| forest.visit(id).is_some());
+        let mut changed = before != self.starts.len();
+        self.tabs.retain(|&tree, tabs| {
+            let mut seen = HashSet::new();
+            let before = tabs.len();
+            tabs.retain(|&id| {
+                forest.tree_of(id) == Some(tree)
+                    && forest.is_drawn(id)
+                    && !self.closed.contains(&id)
+                    && seen.insert(id)
+            });
+            changed |= before != tabs.len() || tabs.is_empty();
+            !tabs.is_empty()
+        });
+        for tree in forest.tabs() {
+            if let Some(rows) = self.tabs.get_mut(&tree.id) {
+                if tree.waiting > rows.iter().filter(|&&id| forest.is_waiting(id)).count() {
+                    let existing: HashSet<_> = rows.iter().copied().collect();
+                    for (page, _) in forest.session_pages(tree.id) {
+                        if forest.is_waiting(page.id)
+                            && !existing.contains(&page.id)
+                            && !self.closed.contains(&page.id)
+                        {
+                            self.starts.insert(page.id);
+                            rows.push(page.id);
+                            changed = true;
+                        }
+                    }
+                }
+                continue;
             }
-            cursor = self.parent(forest, tree, id);
+            let mut rows = Vec::new();
+            let mut hidden_branch = None;
+            for (page, depth) in forest.session_pages(tree.id) {
+                if hidden_branch.is_some_and(|parent| depth <= parent) || page.branch_start {
+                    hidden_branch = None;
+                }
+                if self.hidden.get(&page.id) == Some(&Hide::Branch) {
+                    hidden_branch.get_or_insert(depth);
+                }
+                if forest.is_drawn(page.id)
+                    && !self.closed.contains(&page.id)
+                    && (forest.standing(page.id).is_some_and(Standing::in_session)
+                        || self.hidden.contains_key(&page.id))
+                {
+                    if hidden_branch.is_some() {
+                        self.hidden.insert(page.id, Hide::Page);
+                    }
+                    if forest.is_waiting(page.id) {
+                        self.starts.insert(page.id);
+                    }
+                    rows.push(page.id);
+                }
+            }
+            rows.sort_by_key(|page| self.positions.get(page).map_or(usize::MAX, |p| p.index));
+            self.tabs.insert(tree.id, rows);
+            changed = true;
+        }
+        changed
+    }
+
+    pub fn arrive(&mut self, tree: TreeId, previous: Option<VisitId>, id: VisitId) -> bool {
+        let rows = self.tabs.entry(tree).or_default();
+        let reopened = self.closed.remove(&id);
+        if rows.contains(&id) {
+            return reopened;
+        }
+        if let Some(old) = previous
+            && let Some(slot) = rows.iter_mut().find(|row| **row == old)
+        {
+            *slot = id;
+            if let Some(hidden) = self.hidden.remove(&old) {
+                self.hidden.insert(id, hidden);
+            }
+        } else {
+            if previous.is_none() && !rows.is_empty() {
+                self.starts.insert(id);
+            }
+            rows.push(id);
         }
         true
     }
 
-    fn children(
-        &self,
-        forest: &ForestProjection,
-        tree: TreeId,
-    ) -> HashMap<Option<VisitId>, Vec<VisitId>> {
-        let mut children = HashMap::<_, Vec<_>>::new();
-        for (page, _) in forest.session_pages(tree) {
-            let parent = self.parent(forest, tree, page.id);
-            children.entry(parent).or_default().push(page.id);
+    pub fn close(&mut self, tree: TreeId, id: VisitId) -> usize {
+        self.closed.insert(id);
+        let rows = self.tabs.entry(tree).or_default();
+        let index = rows.iter().position(|&v| v == id).unwrap_or(rows.len());
+        rows.retain(|&v| v != id);
+        index
+    }
+
+    pub fn reopen(&mut self, tree: TreeId, id: VisitId, index: usize) {
+        self.closed.remove(&id);
+        let rows = self.tabs.entry(tree).or_default();
+        if !rows.contains(&id) {
+            rows.insert(index.min(rows.len()), id);
         }
-        for (parent, siblings) in &mut children {
-            siblings.sort_by_key(|id| {
-                self.positions
-                    .get(id)
-                    .filter(|p| p.parent == *parent)
-                    .map_or(usize::MAX, |p| p.index)
-            });
+    }
+
+    pub fn column(&self, tree: TreeId) -> Column {
+        Column {
+            rows: self
+                .tabs(tree)
+                .iter()
+                .copied()
+                .filter(|id| !self.hidden.contains_key(id))
+                .collect(),
         }
-        children
     }
 
     pub fn move_row(
@@ -270,172 +281,21 @@ impl Organization {
         to: VisitId,
         at: DropAt,
     ) -> bool {
-        if !self.can_move(forest, from, to, at) {
+        let Some(rows) = forest
+            .tree_of(from)
+            .and_then(|tree| self.tabs.get_mut(&tree))
+        else {
+            return false;
+        };
+        let Some(source) = rows.iter().position(|&id| id == from) else {
+            return false;
+        };
+        if from == to || !rows.contains(&to) {
             return false;
         }
-        let tree = forest.tree_of(to).unwrap();
-        let parent = match at {
-            DropAt::Inside => Some(to),
-            DropAt::Before | DropAt::After => self.parent(forest, tree, to),
-        };
-        let mut siblings = self
-            .children(forest, tree)
-            .remove(&parent)
-            .unwrap_or_default();
-        siblings.retain(|&id| id != from);
-        if at == DropAt::Inside {
-            self.folded.remove(&to);
-            siblings.push(from);
-        } else {
-            let anchor = siblings.iter().position(|&id| id == to).unwrap();
-            siblings.insert(anchor + usize::from(at == DropAt::After), from);
-        }
-        // Only the destination needs an explicit order. Future children follow it in history order.
-        for (index, id) in siblings.into_iter().enumerate() {
-            self.positions.insert(id, Position { parent, index });
-        }
+        rows.remove(source);
+        let anchor = rows.iter().position(|&id| id == to).unwrap();
+        rows.insert(anchor + usize::from(at == DropAt::After), from);
         true
-    }
-
-    fn ordered(&self, forest: &ForestProjection, tree: TreeId) -> Vec<(VisitId, usize)> {
-        let natural = || {
-            forest
-                .session_pages(tree)
-                .map(|(page, depth)| (page.id, depth))
-                .collect()
-        };
-        if self.positions.is_empty() {
-            return natural();
-        }
-        let mut children = self.children(forest, tree);
-        let mut stack: Vec<_> = children
-            .remove(&None)
-            .unwrap_or_default()
-            .into_iter()
-            .rev()
-            .map(|id| (id, 0))
-            .collect();
-        let mut pages = Vec::new();
-        while let Some((id, depth)) = stack.pop() {
-            pages.push((id, depth));
-            if let Some(group) = children.remove(&Some(id)) {
-                stack.extend(group.into_iter().rev().map(|child| (child, depth + 1)));
-            }
-        }
-        // A cycle in saved positions must never make history disappear.
-        if !children.is_empty() {
-            return natural();
-        }
-        pages
-    }
-
-    pub fn column(
-        &self,
-        forest: &ForestProjection,
-        tree: TreeId,
-        whole: bool,
-        keep_visible: &HashSet<VisitId>,
-    ) -> Column {
-        struct Node {
-            id: VisitId,
-            parent: Option<usize>,
-            keep: bool,
-            forks: usize,
-            descendants: usize,
-            folded: bool,
-            concealed: bool,
-            depth: usize,
-        }
-        let mut nodes = Vec::new();
-        let mut stack = Vec::new();
-        let mut hidden_depth = None;
-        for (id, depth) in self.ordered(forest, tree) {
-            if hidden_depth.is_some_and(|level| depth > level) {
-                continue;
-            }
-            hidden_depth = None;
-            stack.truncate(depth);
-            let parent = stack.last().copied().flatten();
-            let visible = Some(id) == forest.current() || keep_visible.contains(&id);
-            let hide = self.hidden.get(&id);
-            if hide == Some(&Hide::Branch) {
-                hidden_depth = Some(depth);
-                continue;
-            }
-            if hide.is_some() || self.closed.contains(&id) || (!forest.is_drawn(id) && !visible) {
-                stack.push(parent);
-                continue;
-            }
-            nodes.push(Node {
-                id,
-                parent,
-                keep: whole || visible || forest.standing(id).is_some_and(Standing::in_session),
-                forks: 0,
-                descendants: 0,
-                folded: self.folded.contains(&id),
-                concealed: false,
-                depth: 0,
-            });
-            stack.push(Some(nodes.len() - 1));
-        }
-        for i in (0..nodes.len()).rev() {
-            let (ancestors, rest) = nodes.split_at_mut(i);
-            let node = &mut rest[0];
-            node.folded &= node.descendants > 0;
-            node.keep |= node.forks > 1 || node.folded;
-            if let Some(parent) = node.parent {
-                ancestors[parent].forks += usize::from(node.keep || node.descendants > 0);
-                ancestors[parent].descendants += usize::from(node.keep) + node.descendants;
-            }
-        }
-        let mut rows = Vec::new();
-        let mut folded_into = HashMap::new();
-        let mut hidden = 0;
-        for i in 0..nodes.len() {
-            let (ancestors, rest) = nodes.split_at_mut(i);
-            let node = &mut rest[0];
-            if let Some(parent) = node.parent {
-                let p = &ancestors[parent];
-                node.depth = p.depth + usize::from(p.keep);
-                node.concealed = p.concealed || p.folded;
-            }
-            if node.concealed {
-                if Some(node.id) == forest.current() || keep_visible.contains(&node.id) {
-                    folded_into.insert(node.id, rows.len() - 1);
-                }
-                continue;
-            }
-            if node.keep {
-                let mut skipped = Vec::new();
-                let mut parent = node.parent;
-                while let Some(p) = parent.map(|i| &ancestors[i]).filter(|p| !p.keep) {
-                    skipped.push(p.id);
-                    parent = p.parent;
-                }
-                rows.push(Line {
-                    id: node.id,
-                    depth: node.depth,
-                    skipped,
-                    guides: 0,
-                    folded: node.folded,
-                    has_children: node.descendants > 0,
-                    descendants: node.descendants,
-                });
-            } else {
-                hidden += 1;
-            }
-        }
-        let mut guides = 0;
-        for row in rows.iter_mut().rev() {
-            let level = 1 << row.indent();
-            row.guides = guides & (level * 2 - 1);
-            guides &= level - 1;
-            guides |= level;
-        }
-        Column {
-            hidden,
-            rows,
-            folded_into,
-        }
     }
 }

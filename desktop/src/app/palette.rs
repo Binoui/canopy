@@ -438,7 +438,7 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{column::Column, tree::Change};
+    use crate::app::tree::Change;
     use anyhow::Context;
     use canopy::browser::{Move, Slot, VisitId};
     use std::path::Path;
@@ -1087,41 +1087,6 @@ mod tests {
         p.restrict_to_free_pages(&tree.forest()?, leaf, Some(branch));
         assert_eq!(p.index, 0);
         assert_eq!(p.items, [(Group::Trees, PaletteItem::Page(sibling))]);
-        Ok(())
-    }
-
-    #[test]
-    fn compact_column_keeps_pinned_forks_and_whole_tree_is_local() -> Result<()> {
-        let mut tree = Tree::open(Path::new(":memory:"))?;
-        let root = Url::parse("https://example.test/")?;
-        follow(&mut tree, Act::Go(root.clone(), NavigationTarget::Root))?;
-        follow(&mut tree, Act::Go(root.clone(), NavigationTarget::Root))?;
-        let id = tree.forest()?.tabs()[1].id;
-        tree.commit(false, root.join("first")?)?;
-        let leaf = tree.forest()?.current().unwrap();
-        tree.change(&tree.forest()?, Change::PinPage(leaf))?;
-        follow(&mut tree, Act::Back)?;
-        tree.commit(false, root.join("second")?)?;
-        tree.commit(false, root.join("third")?)?;
-        let forest = tree.forest()?;
-        let compact = Column::new(&forest, id, false, &tree.audible);
-        assert_eq!(compact.hidden, 1);
-        assert_eq!(
-            compact.rows.iter().map(|r| r.id).collect::<Vec<_>>(),
-            [id.root(), leaf, forest.current().unwrap()]
-        );
-        let parent = forest
-            .visit(forest.current().unwrap())
-            .unwrap()
-            .parent
-            .unwrap();
-        assert_eq!(compact.rows.last().unwrap().skipped, [parent]);
-        tree.audible.insert(parent);
-        let playing = Column::new(&forest, id, false, &tree.audible);
-        assert!(playing.rows.iter().any(|r| r.id == parent));
-        let full = Column::new(&forest, id, true, &tree.audible);
-        assert_eq!(full.rows.len(), 4);
-        assert!(full.rows.iter().all(|r| forest.tree_of(r.id) == Some(id)));
         Ok(())
     }
 }

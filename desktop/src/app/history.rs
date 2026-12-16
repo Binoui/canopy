@@ -83,7 +83,14 @@ impl History {
         &self,
         forest: &ForestProjection,
         shown: &Document,
+        at_tab_start: bool,
     ) -> Option<(VisitId, Option<EntryId>)> {
+        if at_tab_start {
+            return self
+                .earlier()
+                .find(|(_, _, e)| e.visit == shown.visit && e.url != shown.page_url)
+                .map(|(_, entry, e)| (e.visit, Some(entry)));
+        }
         let earlier = self
             .earlier()
             .filter(|(_, _, e)| !forest.is_settled(e.visit))

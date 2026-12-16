@@ -391,10 +391,13 @@ impl Shell {
             page
         } else {
             let mut page = Secondary::default();
-            match page
-                .view
-                .request(&mut self.tree.browser, &self.tree.audible, act, &[])
-            {
+            match page.view.request(
+                &mut self.tree.browser,
+                &self.tree.audible,
+                &self.organization,
+                act,
+                &[],
+            ) {
                 Ok(Some((url, target))) => page.loading = Some(self.start_load(url, target)),
                 Ok(None) => return,
                 Err(error) => return self.notice(error.to_string()),
@@ -473,9 +476,11 @@ impl Shell {
             self.page.send(format!("stop {}", load.id));
             r.page.view.failed();
         }
+        let replace_tab = act.replaces_tab().then(|| r.page.view.visit()).flatten();
         let request = r.page.view.request(
             &mut self.tree.browser,
             &self.tree.audible,
+            &self.organization,
             act,
             &self.live_pages,
         );
@@ -502,7 +507,8 @@ impl Shell {
             Target::Reload { scroll, .. } => Target::Load { scroll },
             other => other,
         };
-        let load = self.start_load(url, target);
+        let mut load = self.start_load(url, target);
+        load.replace_tab = replace_tab;
         self.panes.reference.as_mut().unwrap().page.loading = Some(load);
         cx.notify();
     }

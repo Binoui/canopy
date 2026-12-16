@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::column::{Hide, Line, Trail};
+use crate::app::column::Hide;
 use gpui::ClickEvent;
 
 pub(in crate::app) const ROW_HEIGHT: f32 = 32.;
@@ -11,63 +11,6 @@ const ACTION_GAP: f32 = 3.;
 pub(in crate::app) enum SidebarItem {
     Session(TreeId),
     Page(VisitId),
-}
-
-fn branch_guides(line: &Line, trail: Trail, c: theme::Colors) -> Div {
-    let depth = line.indent();
-    let width = (10 * depth + 3) as f32;
-    let mut branches = String::new();
-    let mut highlight = String::new();
-    for level in 1..=depth {
-        let x = 10 * level - 5;
-        if line.guides & (1 << level) != 0 {
-            let path = if trail == Trail::Through(level)
-                || (trail == Trail::Branch && level == Line::MAX_INDENT)
-            {
-                &mut highlight
-            } else {
-                &mut branches
-            };
-            path.push_str(&format!(r#"<path d="M{x} 0v{ROW_HEIGHT}"/>"#));
-        }
-        if level == depth {
-            let path = if matches!(trail, Trail::Branch | Trail::End) {
-                &mut highlight
-            } else {
-                &mut branches
-            };
-            let dash = if line.skipped.is_empty() {
-                ""
-            } else {
-                r#" stroke-dasharray="3 2""#
-            };
-            path.push_str(&format!(r#"<path d="M{x} 0v11q0 5 5 5h2"{dash}/>"#));
-        }
-    }
-    if trail == Trail::Branch && depth < Line::MAX_INDENT {
-        let x = 10 * depth + 13;
-        highlight.push_str(&format!(r#"<path d="M{x} 22q-8 0-8 8v2"/>"#));
-    }
-    div()
-        .relative()
-        .flex_shrink_0()
-        .w(px(width))
-        .h(px(ROW_HEIGHT))
-        .when(!branches.is_empty(), |d| {
-            d.child(
-                drawing(&branches, width, ROW_HEIGHT)
-                    .absolute()
-                    .text_color(rgb(c.faint)),
-            )
-        })
-        .when(!highlight.is_empty(), |d| {
-            let path = format!(r#"<g stroke-width="1.7">{highlight}</g>"#);
-            d.child(
-                drawing(&path, width + 12., ROW_HEIGHT)
-                    .absolute()
-                    .text_color(rgb(c.green)),
-            )
-        })
 }
 
 impl Shell {
@@ -133,7 +76,7 @@ impl Shell {
                 t.title.clone()
             }
             SidebarItem::Page(id) => {
-                let Some(index) = self.column.rows.iter().position(|r| r.id == id) else {
+                let Some(index) = self.column.rows.iter().position(|&v| v == id) else {
                     return self.notice("Show this page in the sidebar to rename it.".into());
                 };
                 self.scroll_to_page(index);
@@ -358,7 +301,7 @@ impl Shell {
             self.organization_notice(undo, old, cx);
             self.rebuild_column();
             if let Mode::Row { id, .. } = self.mode
-                && !self.column.rows.iter().any(|r| r.id == id)
+                && !self.column.rows.contains(&id)
             {
                 self.mode = Mode::Read;
             }
@@ -595,13 +538,15 @@ impl Shell {
                     .filter(|m| !m.detached)
                     .and_then(|m| m.origin)
                     .or_else(|| self.focused_page().map(|p| p.id));
-                let trail = self.column.trail(focus);
                 list = list
-                    .children(self.column.rows.iter().zip(trail).map(|(line, guide)| {
-                        self.page_row(line, guide, Some(line.id) == focus, cx)
-                    }))
+                    .children(
+                        self.column
+                            .rows
+                            .iter()
+                            .map(|&id| self.page_row(id, Some(id) == focus, cx)),
+                    )
                     .child(
-                        button("branch", cx, move |s, cx| {
+                        button("new-tab", cx, move |s, cx| {
                             s.open(Scope::Branch(tree), false, cx)
                         })
                         .h(px(ROW_HEIGHT))
@@ -613,7 +558,7 @@ impl Shell {
                         .text_size(px(12.))
                         .text_color(rgb(c.muted))
                         .child(icon("plus", 14., c.muted))
-                        .child("New branch"),
+                        .child("New tab"),
                     );
             }
         }
@@ -679,7 +624,7 @@ impl Shell {
                         .child("Find"),
                     ),
             )
-            .child(self.outline_target(list, cx))
+            .child(self.tab_list_target(list, cx))
             .child(
                 row()
                     .h(px(46.))
@@ -816,14 +761,17 @@ impl Shell {
             .when(expanded && t.place.pinned(), |r| {
                 r.child(icon("pinned", 13., c.muted))
             })
-            .when(expanded && self.panes.enabled, |r| {
+            .when(expanded, |r| {
                 r.child(Self::map_button(cx).text_size(px(11.5)))
             });
         let summary = (!expanded).then(|| {
             row()
                 .gap_2()
                 .when(t.place.pinned(), |r| r.child(icon("pinned", 13., c.muted)))
-                .child(c.muted().child(t.page_count.to_string()))
+                .child(
+                    c.muted()
+                        .child(self.organization.tabs(t.id).len().to_string()),
+                )
         });
         self.row_actions(head, target, summary, cx)
     }
@@ -839,7 +787,7 @@ impl Shell {
             async_io::Timer::after(std::time::Duration::from_millis(230)).await;
             let _ = this.update(cx, |s, cx| {
                 s.pending_page = None;
-                if !s.mode.overlay() && s.column.rows.iter().any(|r| r.id == id) {
+                if !s.mode.overlay() && s.column.rows.contains(&id) {
                     s.select_page(id, false, cx);
                 }
             });
@@ -848,15 +796,8 @@ impl Shell {
         cx.notify();
     }
 
-    fn page_row(
-        &self,
-        line: &Line,
-        trail: Trail,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    fn page_row(&self, id: VisitId, active: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let c = colors(cx);
-        let id = line.id;
         let item = SidebarItem::Page(id);
         let visit = self.forest.visit(id).unwrap();
         let adding = self.map.as_ref().is_some_and(|m| m.adding)
@@ -919,49 +860,17 @@ impl Shell {
                 MouseButton::Right,
                 cx.listener(move |s, e: &MouseDownEvent, _, cx| s.sidebar_menu(id, e.position, cx)),
             )
+            .pl(px(12.))
             .child(
                 icon("grip", 13., c.muted)
                     .opacity(0.)
                     .group_hover("sidebar-row", |s| s.opacity(1.)),
             )
-            .child(branch_guides(line, trail, c))
-            .child(if line.has_children {
-                button(format!("fold-{id}"), cx, move |s, cx| {
-                    s.organize(None, cx, |o| o.toggle_fold(id))
-                })
-                .w(px(16.))
-                .h(px(25.))
-                .flex_shrink_0()
-                .justify_center()
-                .child(icon(
-                    if line.folded { "forward" } else { "chevron" },
-                    14.,
-                    if matches!(trail, Trail::Branch | Trail::End) {
-                        c.green
-                    } else {
-                        c.muted
-                    },
-                ))
-                .into_any_element()
-            } else {
-                div().w(px(16.)).flex_shrink_0().into_any_element()
-            })
             .child(self.site_icon(&visit.url, 16., cx))
             .when(self.forest.is_waiting(id), |r| {
                 r.child(div().rounded_full().bg(rgb(c.waiting)).size(px(5.)))
             })
-            .child(label(self.page_label(id)).ml(px(3.)).flex_1())
-            .when(!line.skipped.is_empty(), |r| {
-                r.child(
-                    button(format!("trail-{id}"), cx, move |s, cx| {
-                        s.reveal_path(id, cx)
-                    })
-                    .px(px(3.))
-                    .text_size(px(11.))
-                    .text_color(rgb(c.muted))
-                    .child(format!("+{}", line.skipped.len())),
-                )
-            });
+            .child(label(self.page_label(id)).ml(px(3.)).flex_1());
         let summary = super::row()
             .gap(px(3.))
             .when_some(
@@ -983,9 +892,6 @@ impl Shell {
             })
             .when(self.forest.standing(id) == Some(Standing::Pinned), |r| {
                 r.child(icon("pinned", 12., c.muted))
-            })
-            .when(line.folded, |r| {
-                r.child(c.muted().child(line.descendants.to_string()))
             });
         row = self.row_actions(row, item, Some(summary), cx);
         if !adding {

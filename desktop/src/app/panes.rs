@@ -242,6 +242,10 @@ impl Shell {
         self.panes.save_splits(&self.dir)
     }
 
+    pub(super) fn filling_pane(&self) -> bool {
+        self.pair().is_some_and(|pair| pair.slots.contains(&None))
+    }
+
     fn pair(&self) -> Option<Pair> {
         let visit = self.forest.current()?;
         let pair = *self.panes.pairs.get(&self.forest.tree_of(visit)?)?;
@@ -274,7 +278,11 @@ impl Shell {
     }
 
     pub(super) fn main_visit(&self, tree: &TreeSummary) -> VisitId {
-        self.detached_main(tree.id).unwrap_or(tree.last_visit)
+        let tabs = self.organization.tabs(tree.id);
+        self.detached_main(tree.id)
+            .or_else(|| tabs.contains(&tree.last_visit).then_some(tree.last_visit))
+            .or_else(|| tabs.first().copied())
+            .unwrap_or(tree.last_visit)
     }
 
     pub(super) fn other_visit(&self) -> Option<VisitId> {
@@ -369,6 +377,7 @@ impl Shell {
         self.navigate(act, cx);
         if let Some(load) = &mut self.loading {
             load.placement = Some(target);
+            load.replace_tab = None;
         }
     }
 
@@ -1521,7 +1530,7 @@ impl Shell {
         let view = &mut side.view;
         let prior = view.current().map(|d| d.visit);
         let (doc, present) = match event {
-            Event::Queue { document, url } if reference && *document == old && expected == 0 => {
+            Event::Queue { document, url } if *document == old && expected == 0 => {
                 if let Ok(url) = web_url(url) {
                     view.queue(&mut self.tree.browser, url)?;
                     self.refresh()?;
@@ -1609,7 +1618,7 @@ impl Shell {
             } => (*previous, Some(history)),
             _ => (doc, None),
         };
-        side.loading = None;
+        let from = side.loading.take().map_or(prior, |load| load.replace_tab);
         side.failure = None;
         side.doc = Some(doc);
         if present {
@@ -1623,7 +1632,7 @@ impl Shell {
             self.page.send(format!("refocus {doc}"));
         }
         self.panes.viewports.remove(&old);
-        self.refresh()?;
+        self.refresh_tab(from, page.visit)?;
         self.remember_document(doc, page, Some(old), source, history, cx);
         self.apply_mute();
         Ok(true)
@@ -1725,38 +1734,35 @@ mod undo_tests {
         };
         panes.pairs.insert(tab, pair);
         let mut org = Organization::default();
+        org.arrive(tab, None, tab.root());
+        org.arrive(tab, None, child);
         assert_eq!(
             tree.change_with_panes(
                 &tree.forest()?,
                 Change::ClosePage(tab.root()),
                 &mut panes,
-                &mut org.closed
+                &mut org
             )?,
             Landing::Unchanged
         );
         assert!(panes.pairs.is_empty());
-        let rows = org.column(&tree.forest()?, tab, true, &tree.audible).rows;
+        let rows = org.column(tab).rows;
         assert_eq!(rows.len(), 1);
-        assert_eq!((rows[0].id, rows[0].depth), (child, 0));
+        assert_eq!(rows[0], child);
         assert_eq!(
-            tree.change_with_panes(&tree.forest()?, Change::Undo, &mut panes, &mut org.closed)?,
+            tree.change_with_panes(&tree.forest()?, Change::Undo, &mut panes, &mut org)?,
             Landing::Unchanged
         );
         assert_eq!(panes.pairs[&tab], pair);
         assert_eq!(tree.current().unwrap().visit, child);
-        assert_eq!(
-            org.column(&tree.forest()?, tab, true, &tree.audible)
-                .rows
-                .len(),
-            2
-        );
+        assert_eq!(org.column(tab).rows.len(), 2);
         Ok(())
     }
 
     #[test]
     fn undo_close_restores_split_and_focus_and_drops_a_deleted_peer() -> Result<()> {
         let mut tree = Tree::open(Path::new(":memory:"))?;
-        let mut closed = std::collections::HashSet::new();
+        let mut closed = Organization::default();
         let url = Url::parse("https://example.test/")?;
         tree.act(Act::Go(url.clone(), NavigationTarget::Root))?;
         tree.commit(true, url.clone())?;
@@ -1805,7 +1811,7 @@ mod undo_tests {
     #[test]
     fn a_restored_third_waits_for_its_pair_and_skips_a_missing_page() -> Result<()> {
         let mut tree = Tree::open(Path::new(":memory:"))?;
-        let mut closed = std::collections::HashSet::new();
+        let mut closed = Organization::default();
         let url = Url::parse("https://example.test/")?;
         tree.act(Act::Go(url.clone(), NavigationTarget::Root))?;
         tree.commit(true, url.clone())?;

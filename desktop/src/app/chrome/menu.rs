@@ -37,9 +37,7 @@ enum Action {
     Hide(VisitId, Hide),
     Restore(VisitId),
     Place(VisitId, panes::Placement),
-    Outline,
-    Branch(VisitId),
-    NewBranch(TreeId),
+    NewTab(TreeId),
     Change(Change),
     Back,
     Forward,
@@ -267,16 +265,7 @@ impl Shell {
         let mut menu = Menu::new(at.x.into(), at.y.into());
         menu.add("Rename session", Action::Rename(SidebarItem::Session(id)));
         if self.active().is_some_and(|t| t.id == id) {
-            let full = self.outlines.get(&id).is_none_or(|o| o.full);
-            menu.add(
-                if full {
-                    "Compact outline".to_owned()
-                } else {
-                    format!("Full outline · {} more", self.column.hidden)
-                },
-                Action::Outline,
-            );
-            menu.add("New branch", Action::NewBranch(id));
+            menu.add("New tab", Action::NewTab(id));
         }
         menu.divider();
         menu.add(
@@ -338,17 +327,6 @@ impl Shell {
         let mut menu = Menu::new(position.x.into(), position.y.into());
         menu.add("Rename", Action::Rename(SidebarItem::Page(id)));
         menu.add("Hide page", Action::Hide(id, Hide::Page));
-        if let Some(line) = self
-            .column
-            .rows
-            .iter()
-            .find(|r| r.id == id && r.has_children)
-        {
-            menu.add(
-                format!("Hide branch ({})", count(line.descendants + 1)),
-                Action::Hide(id, Hide::Branch),
-            );
-        }
         menu.divider();
         menu.add("Open", Action::Select(id));
         if self.panes.enabled && self.forest.tree_of(id) == self.active().map(|t| t.id) {
@@ -361,11 +339,7 @@ impl Shell {
                 }
             }
         }
-        menu.add(
-            "Open in a new session",
-            Action::Open(v.url.clone(), NavigationTarget::Root),
-        );
-        menu.add("New branch here", Action::Branch(id));
+        menu.add("Move to new session", Action::Change(Change::MoveTab(id)));
         menu.divider();
         menu.add("Copy address", Action::Copy(v.url.to_string()));
         menu.add(
@@ -448,7 +422,7 @@ impl Shell {
         if let Ok(url) = web_url(&link) {
             menu.divider();
             menu.add(
-                "Open link in a new branch",
+                "Open link in a new tab",
                 Action::Open(url.clone(), NavigationTarget::ChildOf(id)),
             );
             menu.add(
@@ -578,7 +552,10 @@ impl Shell {
             Action::CopySelection => self.edit_page("c", false, cx),
             Action::Paste => self.edit_page("v", false, cx),
             Action::Open(url, target @ NavigationTarget::ChildOf(_)) => {
-                self.page_command(Act::Go(url, target), cx)
+                self.navigate(Act::Go(url, target), cx);
+                if let Some(load) = &mut self.loading {
+                    load.replace_tab = None;
+                }
             }
             Action::Open(url, target) => self.navigate(Act::Go(url, target), cx),
             Action::Download(url) => self.page.send(format!("download {url}")),
@@ -603,11 +580,13 @@ impl Shell {
             Action::Select(id) => self.select_page(id, false, cx),
             Action::Rename(item) => self.rename_sidebar(item, cx),
             Action::Hide(id, how) => self.hide_item(id, how, cx),
-            Action::Restore(id) => self.organize(None, cx, |o| o.restore(id)),
-            Action::Outline => self.toggle_whole(cx),
+            Action::Restore(id) => {
+                if let Some(tree) = self.forest.tree_of(id) {
+                    self.organize(None, cx, |o| o.restore(tree, id));
+                }
+            }
             Action::Place(id, side) => self.place(id, side, cx),
-            Action::NewBranch(id) => self.open(Scope::Branch(id), false, cx),
-            Action::Branch(id) => self.open(Scope::Search(PaletteScope::From(id)), false, cx),
+            Action::NewTab(id) => self.open(Scope::Branch(id), false, cx),
             Action::Change(action) => self.change(action, cx),
             Action::File(path) if path.is_file() => cx.open_with_system(&path),
             Action::File(_) => self.notice("This file was moved or deleted".into()),
