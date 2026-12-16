@@ -26,11 +26,19 @@ pub enum Scope {
 }
 
 impl Scope {
+    pub fn new_tab(active: Option<TreeId>) -> Self {
+        active.map_or(Self::Search(PaletteScope::NewTree), Self::Branch)
+    }
+
+    fn is_launch_destination(self) -> bool {
+        matches!(self, Self::Branch(_) | Self::Search(PaletteScope::NewTree))
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Self::Search(PaletteScope::NewTree) => "New session",
             Self::Search(_) => "Search",
-            Self::Branch(_) => "New branch",
+            Self::Branch(_) => "New tab",
             Self::Pane(_) => "New page",
             Self::Third(_) => "Add third pane",
             Self::Reference(_) => "Reference address",
@@ -43,20 +51,14 @@ impl Scope {
         matches!(self, Self::History | Self::Trees)
     }
 
-    pub fn shortcut_target(self) -> NavigationTarget {
+    pub fn target(self) -> NavigationTarget {
         match self {
             Self::Branch(tree) => NavigationTarget::Branch(tree),
-            Self::Pane(parent) | Self::Third(parent) | Self::Reference(parent) => {
-                NavigationTarget::ChildOf(parent)
-            }
+            Self::Search(PaletteScope::From(parent))
+            | Self::Pane(parent)
+            | Self::Third(parent)
+            | Self::Reference(parent) => NavigationTarget::ChildOf(parent),
             _ => NavigationTarget::Root,
-        }
-    }
-
-    fn target(self) -> NavigationTarget {
-        match self {
-            Self::Search(PaletteScope::From(id)) => NavigationTarget::ChildOf(id),
-            _ => self.shortcut_target(),
         }
     }
 }
@@ -139,6 +141,18 @@ impl Palette {
             self.presentation,
             Presentation::Quick | Presentation::AllBookmarks(_)
         )
+    }
+
+    pub fn launching(&self) -> bool {
+        !self.quick() && self.scope.is_launch_destination()
+    }
+
+    pub fn switch_destination(&mut self, scope: Scope) -> bool {
+        if !self.launching() || !scope.is_launch_destination() || self.scope == scope {
+            return false;
+        }
+        self.scope = scope;
+        true
     }
 
     pub(super) fn bookmark_scroll(&self) -> Option<&gpui::UniformListScrollHandle> {
@@ -394,14 +408,13 @@ impl Palette {
     }
 
     pub fn action(&self, forest: &ForestProjection, item: &PaletteItem, alt: bool) -> Option<Act> {
-        let scope = if alt {
-            Scope::Search(PaletteScope::NewTree)
+        let target = if alt {
+            NavigationTarget::Root
         } else {
-            self.scope
+            self.scope.target()
         };
-        let target = scope.target();
         let open = |id| {
-            if alt || matches!(self.scope, Scope::Branch(_)) {
+            if alt || self.launching() {
                 Some(Act::Go(forest.visit(id)?.url.clone(), target))
             } else {
                 Some(Act::Select(id))
@@ -414,7 +427,14 @@ impl Palette {
                 Some(Act::Go(url.clone(), target))
             }
             PaletteItem::Imported(p) => Some(Act::Go(p.url.clone(), target)),
-            PaletteItem::Bookmark(b) => Some(Act::Go(b.url.clone(), scope.shortcut_target())),
+            PaletteItem::Bookmark(b) => {
+                let target = if self.quick() && matches!(self.scope, Scope::Search(_)) {
+                    NavigationTarget::Root
+                } else {
+                    target
+                };
+                Some(Act::Go(b.url.clone(), target))
+            }
             PaletteItem::Saved { .. } | PaletteItem::Suggestion(_) => None,
         }
     }
@@ -423,7 +443,7 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{column::Column, tree::Change};
+    use crate::app::tree::Change;
     use anyhow::Context;
     use canopy::browser::{Move, Slot, VisitId};
     use std::path::Path;
@@ -449,6 +469,96 @@ mod tests {
             &Organization::default(),
             &launcher::Preferences::default(),
         )
+    }
+
+    #[test]
+    fn new_tab_starts_a_session_only_when_there_is_no_active_session() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        let mut p = Palette::new(Scope::new_tab(None), "https://garden.test/".into());
+        assert_eq!(p.scope.title(), "New session");
+        refresh(&mut p, &tree)?;
+        let initial = p
+            .action(&tree.forest()?, &p.items[p.index].1, false)
+            .unwrap();
+        follow(&mut tree, initial)?;
+        let forest = tree.forest()?;
+        let session = forest.tabs()[0].id;
+        let mut p = Palette::new(
+            Scope::new_tab(Some(session)),
+            "https://orchard.test/".into(),
+        );
+        assert_eq!(p.scope.title(), "New tab");
+        refresh(&mut p, &tree)?;
+        follow(
+            &mut tree,
+            p.action(&forest, &p.items[p.index].1, false).unwrap(),
+        )?;
+        let forest = tree.forest()?;
+        let tab = forest.visit(forest.current().unwrap()).unwrap();
+        assert_eq!(forest.tabs().len(), 1);
+        assert_eq!(forest.tree_of(tab.id), Some(session));
+        assert_eq!(tab.url.as_str(), "https://orchard.test/");
+        assert!(tab.branch_start);
+        assert_eq!(tab.navigation_parent(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn switching_destinations_keeps_the_query_and_selected_bookmark() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        let session = root(&mut tree, "https://garden.test/")?;
+        tree.browser
+            .add_bookmark(canopy::browser::BookmarkDraft::from_input(
+                "https://orchard.test/pears",
+                "Pear varieties",
+                None,
+            )?)?;
+        let forest = tree.forest()?;
+        let tab = Scope::new_tab(Some(session));
+        let mut p = Palette::new(tab, String::new());
+        p.address.insert("Pear");
+        refresh(&mut p, &tree)?;
+        p.index = p
+            .items
+            .iter()
+            .position(|(_, item)| matches!(item, PaletteItem::Bookmark(_)))
+            .unwrap();
+        for (scope, expected) in [
+            (Scope::Search(PaletteScope::NewTree), NavigationTarget::Root),
+            (tab, NavigationTarget::Branch(session)),
+        ] {
+            assert!(p.switch_destination(scope));
+            assert_eq!(p.address.text(), "Pear");
+            assert_eq!(p.address.selection(), 4..4);
+            assert!(matches!(p.action(&forest, &p.items[p.index].1, false),
+                Some(Act::Go(url, target)) if url.path() == "/pears" && target == expected));
+            assert!(matches!(p.google(), Some(Act::Go(_, target)) if target == expected));
+        }
+        assert!(matches!(
+            p.action(&forest, &p.items[p.index].1, true),
+            Some(Act::Go(_, NavigationTarget::Root))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn address_bar_opens_addresses_and_bookmarks_from_the_current_page() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        let parent = root(&mut tree, "https://garden.test/")?.root();
+        tree.browser
+            .add_bookmark(canopy::browser::BookmarkDraft::from_input(
+                "https://orchard.test/pears",
+                "Pear varieties",
+                None,
+            )?)?;
+        let forest = tree.forest()?;
+        for query in ["https://orchard.test/pears", "Pear varieties"] {
+            let mut p = Palette::new(Scope::Search(PaletteScope::From(parent)), query.into());
+            refresh(&mut p, &tree)?;
+            assert!(matches!(p.action(&forest, &p.items[p.index].1, false),
+                Some(Act::Go(url, NavigationTarget::ChildOf(id))) if id == parent && url.path() == "/pears"));
+        }
+        Ok(())
     }
 
     #[test]
@@ -927,6 +1037,9 @@ mod tests {
         assert_eq!(state.tabs().len(), 2);
         assert_eq!(state.tabs()[0].page_count, 3);
         assert_ne!(state.current(), Some(start));
+        let session = Palette::new(Scope::Search(PaletteScope::NewTree), String::new());
+        follow(&mut tree, session.action(&state, item, false).unwrap())?;
+        assert_eq!(tree.forest()?.tabs().len(), 3);
         Ok(())
     }
 
@@ -979,41 +1092,6 @@ mod tests {
         p.restrict_to_free_pages(&tree.forest()?, leaf, Some(branch));
         assert_eq!(p.index, 0);
         assert_eq!(p.items, [(Group::Trees, PaletteItem::Page(sibling))]);
-        Ok(())
-    }
-
-    #[test]
-    fn compact_column_keeps_pinned_forks_and_whole_tree_is_local() -> Result<()> {
-        let mut tree = Tree::open(Path::new(":memory:"))?;
-        let root = Url::parse("https://example.test/")?;
-        follow(&mut tree, Act::Go(root.clone(), NavigationTarget::Root))?;
-        follow(&mut tree, Act::Go(root.clone(), NavigationTarget::Root))?;
-        let id = tree.forest()?.tabs()[1].id;
-        tree.commit(false, root.join("first")?)?;
-        let leaf = tree.forest()?.current().unwrap();
-        tree.change(&tree.forest()?, Change::PinPage(leaf))?;
-        follow(&mut tree, Act::Back)?;
-        tree.commit(false, root.join("second")?)?;
-        tree.commit(false, root.join("third")?)?;
-        let forest = tree.forest()?;
-        let compact = Column::new(&forest, id, false, &tree.audible);
-        assert_eq!(compact.hidden, 1);
-        assert_eq!(
-            compact.rows.iter().map(|r| r.id).collect::<Vec<_>>(),
-            [id.root(), leaf, forest.current().unwrap()]
-        );
-        let parent = forest
-            .visit(forest.current().unwrap())
-            .unwrap()
-            .parent
-            .unwrap();
-        assert_eq!(compact.rows.last().unwrap().skipped, [parent]);
-        tree.audible.insert(parent);
-        let playing = Column::new(&forest, id, false, &tree.audible);
-        assert!(playing.rows.iter().any(|r| r.id == parent));
-        let full = Column::new(&forest, id, true, &tree.audible);
-        assert_eq!(full.rows.len(), 4);
-        assert!(full.rows.iter().all(|r| forest.tree_of(r.id) == Some(id)));
         Ok(())
     }
 }

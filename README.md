@@ -65,7 +65,7 @@ cargo run --locked
 
 The first launch downloads and verifies the 340 MB CEF SDK and builds a sandboxed helper. Bubblewrap needs unprivileged user namespaces. Keep the checkout in place while using this build.
 
-**Grow a fork.** Press **Ctrl+K**, enter an address and follow a link. Press **Alt+Left** and follow a different link. Choose **Show whole tree** in the sidebar to see both branches.
+**Grow a fork.** Press **Ctrl+K**, enter an address and follow a link. Press **Alt+Left** and follow a different link. The sidebar still shows one tab. Press **Ctrl+E** to see both branches in Map. Middle-click a link to keep another tab open in the session.
 
 Canopy reopens the existing forest and vault in place. On first launch, Canopy prefers `canopy/` when both profiles exist. If only `canopy-gpui/` exists, Canopy remembers that choice even if GTK creates another forest later. See [profile selection](desktop/README.md#profile) for the override. To try an isolated profile, run `cargo run --locked -- --data-dir .data`.
 

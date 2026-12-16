@@ -2,9 +2,11 @@
 
 Canopy keeps the context of a browsing session. A visit has a URL, a title and an optional parent. Each root starts a tree.
 
-In the desktop Left layout each open tree is a browsing session. The compact outline keeps pinned, active, waiting and playing pages and the forks connecting them. Open trees sits above the outline in tab order. The list and outline scroll independently so switching trees keeps each row in place. Each row shows the resume page or site, its icon and up to two other sites, prioritizing pinned pages. Search and preview fetch the remaining page titles on demand. The Top layout keeps its two rows.
+On the GPUI desktop, each open tree is a session. The sidebar lists the open tabs in that session. Each tab shows one visit. Navigation replaces the visit in place, even when a link after Back creates a fork. Opening a link in the background adds a tab and keeps the original tab selected. Map shows the full tree. Each device saves the tab order, current visits and navigation boundaries in `sidebar.json`.
 
-Schema 22 adds a local `visits.branch_start` flag. A separate path in an existing tree stores its first page under the tree root for membership. The desktop outline and Back, Forward and sibling navigation use the logical parent, which is absent at that boundary. Following a link, starting from the current page or starting from a pin creates an ordinary child. A reparenting clears the flag. Tree membership and page pins continue to sync. Other devices see that starting page as a child of the root.
+In the GTK Left layout each open tree is a browsing session. The compact outline keeps pinned, active, waiting and playing pages and the forks connecting them. Open trees sits above the outline in tab order. The list and outline scroll independently so switching trees keeps each row in place. Each row shows the resume page or site, its icon and up to two other sites, prioritizing pinned pages. Search and preview fetch the remaining page titles on demand. The Top layout keeps its two rows.
+
+Schema 22 adds a local `visits.branch_start` flag. A separate path in an existing tree stores its first page under the tree root for membership. The GTK outline and Back, Forward and sibling navigation use the logical parent, which is absent at that boundary. Following a link, starting from the current page or starting from a pin creates an ordinary child. A reparenting clears the flag. Tree membership and page pins continue to sync. Other devices see that starting page as a child of the root.
 
 Schema 23 adds an optional `tree_state.note`. A tree's name and note sync independently. Clearing a note writes a null value so the removal reaches other devices.
 

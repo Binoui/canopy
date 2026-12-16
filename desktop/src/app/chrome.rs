@@ -332,7 +332,8 @@ impl Shell {
                 match p.scope {
                     Scope::History => "history",
                     Scope::Trees => "session",
-                    Scope::Search(PaletteScope::NewTree) | Scope::Branch(_) => "forest",
+                    Scope::Search(PaletteScope::NewTree) => "session",
+                    Scope::Branch(_) => "file",
                     _ => "search",
                 },
             )),
@@ -350,22 +351,47 @@ impl Shell {
             _ => None,
         };
         if let Some((title, symbol)) = title {
+            let mut heading = row().h(px(33.)).px(px(7.)).gap(px(5.));
+            if let Mode::Find(p) = &self.mode
+                && p.launching()
+                && let Some(active) = self.active()
+            {
+                for (scope, shortcut) in [
+                    (Scope::Branch(active.id), "Ctrl T"),
+                    (Scope::Search(PaletteScope::NewTree), "Ctrl N"),
+                ] {
+                    let selected = p.scope == scope;
+                    heading = heading.child(
+                        button(scope.title(), cx, move |s, cx| {
+                            if !selected {
+                                s.open(scope, false, cx);
+                            }
+                        })
+                        .h(px(30.))
+                        .px_2()
+                        .text_color(rgb(if selected { c.ink } else { c.muted }))
+                        .when(selected, |b| {
+                            b.bg(rgb(c.active)).font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .child(scope.title())
+                        .when(!narrow, |b| b.child(c.shortcut(shortcut))),
+                    );
+                }
+            } else {
+                heading = heading
+                    .child(icon(symbol, 16., c.green))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title));
+            }
             return bar
                 .child(
-                    row()
-                        .h(px(33.))
-                        .px(px(7.))
-                        .gap(px(5.))
-                        .child(icon(symbol, 16., c.green))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                        .when(self.current().is_some() || title != "New session", |d| {
-                            d.child(
-                                button("dismiss", cx, Self::dismiss)
-                                    .size(px(20.))
-                                    .justify_center()
-                                    .child(icon("close", 15., c.muted)),
-                            )
-                        }),
+                    heading.when(self.current().is_some() || title != "New session", |d| {
+                        d.child(
+                            button("dismiss", cx, Self::dismiss)
+                                .size(px(20.))
+                                .justify_center()
+                                .child(icon("close", 15., c.muted)),
+                        )
+                    }),
                 )
                 .child(div().flex_1())
                 .when(title != "Settings", |bar| {
@@ -547,8 +573,20 @@ impl Shell {
     ) -> (bool, bool) {
         let live = self.live_pages.iter().find(|p| Some(p.document) == focused);
         let back = live.map_or_else(
-            || page.and_then(|v| v.navigation_parent()).is_some(),
-            |page| page.history.back(&self.forest, &page.committed).is_some(),
+            || {
+                page.is_some_and(|v| {
+                    !self.organization.starts_tab(v.id) && v.navigation_parent().is_some()
+                })
+            },
+            |page| {
+                page.history
+                    .back(
+                        &self.forest,
+                        &page.committed,
+                        self.organization.starts_tab(page.committed.visit),
+                    )
+                    .is_some()
+            },
         );
         let forward = live.is_some_and(|page| {
             page.history
@@ -559,6 +597,8 @@ impl Shell {
                 && self.forest.children(v.id).iter().any(|&id| {
                     self.forest.visit(id).is_some_and(|child| {
                         child.navigation_parent() == Some(v.id)
+                            && !self.organization.starts_tab(id)
+                            && !self.organization.closed.contains(&id)
                             && child.opened_at.is_some()
                             && child.dismissed_at.is_none()
                             && !self.forest.is_settled(id)

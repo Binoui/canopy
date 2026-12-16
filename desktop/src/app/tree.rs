@@ -2,18 +2,19 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::Instant;
 
+use crate::app::column::Organization;
 use crate::app::history::History;
 use crate::app::panes::{ClosedPanes, Panes};
 use anyhow::{Context, Result, ensure};
 use canopy::{
     browser::{
-        ArchiveLanding, ArchiveReceipt, BookmarkDraft, BranchBatch, Browser, ClosedTab, Deleted,
-        Document, ForestScope, Landing, Move, Navigation, NavigationTarget, PageInTree,
-        PendingTarget, Place, SessionVerb, Sound, Standing, Step, TreeId, Visibility, VisitId,
+        ArchiveReceipt, BookmarkDraft, Browser, ClosedTab, Deleted, Document, ForestScope, Landing,
+        Move, MoveOutcome, MoveSet, MoveTo, Navigation, NavigationTarget, PageInTree,
+        PendingTarget, Place, SessionVerb, Sound, Standing, Step, TabPlacement, TreeId, Visibility,
+        VisitId, VisitState,
         policy::{StartupPage, clicked_route, same_open_tree, startup_choice},
-        standing::landing_after_archive,
     },
-    forest::{ForestProjection, waiting::Waiting},
+    forest::ForestProjection,
 };
 use canopy_desktop::page::{EntryId, HistorySnapshot};
 use url::Url;
@@ -86,6 +87,19 @@ pub enum Act {
     FormReturn(EntryId),
 }
 
+impl Act {
+    pub fn replaces_tab(&self) -> bool {
+        matches!(
+            self,
+            Self::Back
+                | Self::Forward
+                | Self::FormReturn(_)
+                | Self::Reload
+                | Self::Go(_, NavigationTarget::ChildOf(_))
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
     Select {
@@ -144,10 +158,10 @@ enum Closed {
     },
     Page {
         target: PageInTree,
+        index: usize,
         receipt: Option<ArchiveReceipt>,
         layout: Option<ClosedPanes>,
     },
-    Branch(BranchBatch, VisitId),
 }
 
 impl Closed {
@@ -156,7 +170,7 @@ impl Closed {
         browser: &mut Browser,
         forest: &ForestProjection,
         panes: &mut Panes,
-        closed: &mut HashSet<VisitId>,
+        sidebar: &mut Organization,
     ) -> Result<Landing> {
         match self {
             Self::Tree {
@@ -183,10 +197,11 @@ impl Closed {
             }
             Self::Page {
                 target,
+                index,
                 receipt,
                 layout,
             } => {
-                if !closed.contains(&target.page)
+                if !sidebar.closed.contains(&target.page)
                     || forest.tree_of(target.page) != Some(target.tree)
                 {
                     return Ok(Landing::Unchanged);
@@ -195,18 +210,11 @@ impl Closed {
                     Some(receipt) => browser.undo_archive(receipt)?,
                     None => Landing::Unchanged,
                 };
-                closed.remove(&target.page);
+                sidebar.reopen(target.tree, target.page, *index);
                 if let Some(layout) = layout {
                     panes.restore(target.tree, *layout);
                 }
                 Ok(landing)
-            }
-            Self::Branch(batch, page) => {
-                if browser.undo_put_away(batch)?.is_empty() {
-                    Ok(Landing::Unchanged)
-                } else {
-                    Ok(Landing::Restore(*page))
-                }
             }
         }
     }
@@ -233,7 +241,7 @@ pub enum Change {
     Bookmark(VisitId),
     Close(TreeId),
     ClosePage(VisitId),
-    CloseBranch,
+    MoveTab(VisitId),
     Undo,
 }
 
@@ -597,9 +605,15 @@ impl Tree {
         })
     }
 
+    #[cfg(test)]
     pub fn request(&mut self, act: Act, live: &[LivePage]) -> Result<Option<(Url, Target)>> {
-        self.view
-            .request(&mut self.browser, &self.audible, act, live)
+        self.view.request(
+            &mut self.browser,
+            &self.audible,
+            &Organization::default(),
+            act,
+            live,
+        )
     }
 
     pub fn restore_peer(&mut self, view: &mut View, visit: VisitId) -> Result<(Url, Target)> {
@@ -635,6 +649,7 @@ impl View {
         &mut self,
         browser: &mut Browser,
         audible: &HashSet<VisitId>,
+        tabs: &Organization,
         act: Act,
         live: &[LivePage],
     ) -> Result<Option<(Url, Target)>> {
@@ -672,7 +687,9 @@ impl View {
                 let forest = browser.forest(ForestScope::Open)?;
                 let cold = History::default();
                 let history = current.map_or(&cold, |page| &page.history);
-                let Some((visit, entry)) = history.back(&forest, shown) else {
+                let Some((visit, entry)) =
+                    history.back(&forest, shown, tabs.starts_tab(shown.visit))
+                else {
                     return Ok(None);
                 };
                 wanted = entry;
@@ -695,7 +712,9 @@ impl View {
                         .is_some_and(|v| v.navigation_parent() == Some(shown))
                         && !forest.is_settled(*id)
                 });
-                let child = local.or(browser.forward(&forest, shown)?);
+                let child = local
+                    .or(browser.forward(&forest, shown)?)
+                    .filter(|&id| !tabs.starts_tab(id) && !tabs.closed.contains(&id));
                 let native = current.and_then(|page| page.history.forward(&forest, shown));
                 let next = child.or_else(|| native.map(|(visit, _)| visit));
                 if let Some((visit, entry)) = native
@@ -860,9 +879,6 @@ impl Tree {
         self.undo.take_if(|closed| match closed {
             Closed::Tree { tab, .. } => deleted.holds(tab.tree().root()),
             Closed::Page { target, .. } => deleted.holds(target.page),
-            Closed::Branch(batch, page) => {
-                deleted.holds(*page) || batch.heads().iter().any(|&head| deleted.holds(head))
-            }
         });
         Ok(Some((deleted, landing)))
     }
@@ -896,7 +912,12 @@ impl Tree {
 
     #[cfg(test)]
     pub fn change(&mut self, forest: &ForestProjection, action: Change) -> Result<Landing> {
-        self.change_with_panes(forest, action, &mut Panes::default(), &mut HashSet::new())
+        self.change_with_panes(
+            forest,
+            action,
+            &mut Panes::default(),
+            &mut Organization::default(),
+        )
     }
 
     pub(super) fn change_with_panes(
@@ -904,7 +925,7 @@ impl Tree {
         forest: &ForestProjection,
         action: Change,
         panes: &mut Panes,
-        closed_pages: &mut HashSet<VisitId>,
+        sidebar: &mut Organization,
     ) -> Result<Landing> {
         self.flush_scroll();
         let browser = &mut self.browser;
@@ -951,37 +972,24 @@ impl Tree {
                 let Some(tree) = forest.tree_of(page) else {
                     return Ok(landing);
                 };
-                if !forest.tree(tree).is_some_and(|t| t.place.is_tab())
-                    || closed_pages.contains(&page)
-                {
+                let tabs = sidebar.tabs(tree);
+                let Some(index) = tabs.iter().position(|&id| id == page) else {
+                    return Ok(landing);
+                };
+                if !forest.tree(tree).is_some_and(|t| t.place.is_tab()) {
                     return Ok(landing);
                 }
-                let survives =
-                    |id| id != page && forest.is_drawn(id) && !closed_pages.contains(&id);
-                let Some(fallback) = forest
-                    .session_pages(tree)
-                    .map(|(v, _)| v.id)
-                    .find(|&id| survives(id))
-                else {
-                    return self.change_with_panes(
-                        forest,
-                        Change::Close(tree),
-                        panes,
-                        closed_pages,
-                    );
+                let fallback = panes
+                    .peer(tree, page)
+                    .filter(|id| tabs.contains(id))
+                    .or_else(|| tabs.get(index + 1).copied())
+                    .or_else(|| index.checked_sub(1).map(|i| tabs[i]));
+                let Some(fallback) = fallback else {
+                    return self.change_with_panes(forest, Change::Close(tree), panes, sidebar);
                 };
                 let target = PageInTree { tree, page };
                 let outcome = if forest.current() == Some(page) {
-                    let next = if let Some(peer) = panes.peer(tree, page).filter(|&id| survives(id))
-                    {
-                        peer
-                    } else {
-                        match landing_after_archive(forest, page, &browser.showings()?) {
-                            ArchiveLanding::Select(id) if survives(id) => id,
-                            _ => fallback,
-                        }
-                    };
-                    browser.archive_page(target, next)?
+                    browser.archive_page(target, fallback)?
                 } else {
                     browser.session(SessionVerb::Archive(target))?
                 };
@@ -991,32 +999,43 @@ impl Tree {
                 } else {
                     outcome.landing
                 };
-                closed_pages.insert(page);
+                let index = sidebar.close(tree, page);
                 self.undo = Some(Closed::Page {
                     target,
+                    index,
                     receipt: outcome.receipt,
                     layout: panes.close_page(tree, page),
                 });
             }
-            Change::CloseBranch => {
-                let Some(here) = forest.current() else {
+            Change::MoveTab(page) => {
+                let Some(tree) = forest.tree_of(page) else {
                     return Ok(landing);
                 };
-                if let Some(head) = forest.closable_branch(&self.audible)
-                    && let Some(put) = browser.put_away_branches(&[head])?
-                {
-                    self.forget(&put.affected);
-                    landing = Waiting::of_at(forest, here)
-                        .pages()
-                        .iter()
-                        .find(|p| forest.is_waiting(p.id) && !put.affected.contains(&p.id))
-                        .map_or(put.landing, |p| Landing::Restore(p.id));
-                    self.undo = Some(Closed::Branch(put.batch, here));
+                let tabs = sidebar.tabs(tree);
+                if !tabs.contains(&page) || !forest.tree(tree).is_some_and(|t| t.place.is_tab()) {
+                    return Ok(landing);
+                }
+                let visit = forest.visit(page).unwrap();
+                if page != tree.root() && visit.state == VisitState::Opened && tabs.len() > 1 {
+                    let outcome = browser
+                        .move_pages(MoveSet::Page(page), MoveTo::OwnTree(TabPlacement::End))?;
+                    ensure!(
+                        matches!(outcome, MoveOutcome::BranchMoved { .. }),
+                        "Could not move this tab."
+                    );
+                    panes.close_page(tree, page);
+                    self.undo = None;
+                    landing = Landing::Restore(page);
+                } else {
+                    let new = browser.add_roots(std::slice::from_ref(&visit.url))?[0];
+                    self.change_with_panes(forest, Change::ClosePage(page), panes, sidebar)?;
+                    self.undo = None;
+                    landing = Landing::Restore(new);
                 }
             }
             Change::Undo => {
                 if let Some(closed) = &self.undo {
-                    landing = closed.restore(browser, forest, panes, closed_pages)?;
+                    landing = closed.restore(browser, forest, panes, sidebar)?;
                 }
                 self.undo = None;
             }
@@ -1041,7 +1060,6 @@ fn check_address(url: &Url) -> Result<()> {
 mod tests {
     use super::*;
 
-    use super::super::column::{Column, Organization};
     use canopy::address::{Destination, destination};
 
     #[test]
@@ -1071,16 +1089,13 @@ mod tests {
             Ok(forest
                 .tabs()
                 .iter()
-                .flat_map(|t| Column::new(&forest, t.id, true, &self.audible).rows)
-                .map(|row| {
-                    let v = forest.visit(row.id).unwrap();
-                    Row {
-                        id: row.id,
-                        depth: row.depth,
-                        title: v.label().to_owned(),
-                        url: v.url.clone(),
-                        current: forest.current() == Some(row.id),
-                    }
+                .flat_map(|t| forest.session_pages(t.id))
+                .map(|(v, depth)| Row {
+                    id: v.id,
+                    depth,
+                    title: v.label().to_owned(),
+                    url: v.url.clone(),
+                    current: forest.current() == Some(v.id),
                 })
                 .collect())
         }
@@ -1269,7 +1284,7 @@ mod tests {
     }
 
     #[test]
-    fn closing_a_folded_parent_keeps_its_seatless_child_and_session() -> Result<()> {
+    fn closing_a_tab_keeps_its_seatless_child_tab_and_session() -> Result<()> {
         let mut tree = Tree::open(Path::new(":memory:"))?;
         load(&mut tree, go(A), A)?;
         let tab = tree.forest()?.tabs()[0].id;
@@ -1280,16 +1295,12 @@ mod tests {
         tree.browser.place_tree(tab, Move::Pin(true))?;
         let mut panes = Panes::default();
         let mut org = Organization::default();
-        org.toggle_fold(tab.root());
+        org.arrive(tab, None, tab.root());
+        org.arrive(tab, None, child);
         let before = tree.forest()?;
-        assert_eq!(org.column(&before, tab, true, &tree.audible).rows.len(), 1);
+        assert_eq!(org.column(tab).rows.len(), 2);
         assert_eq!(
-            tree.change_with_panes(
-                &before,
-                Change::ClosePage(tab.root()),
-                &mut panes,
-                &mut org.closed
-            )?,
+            tree.change_with_panes(&before, Change::ClosePage(tab.root()), &mut panes, &mut org)?,
             Landing::Restore(child)
         );
         let after = tree.forest()?;
@@ -1299,22 +1310,22 @@ mod tests {
         let profile = tempfile::tempdir()?;
         org.save(profile.path())?;
         let mut org = Organization::load(profile.path());
-        let outline = org.column(&after, tab, true, &tree.audible);
+        let outline = org.column(tab);
         assert_eq!(outline.rows.len(), 1);
-        assert_eq!((outline.rows[0].id, outline.rows[0].depth), (child, 0));
+        assert_eq!(outline.rows[0], child);
         load(&mut tree, Act::Select(child), B)?;
         assert_eq!(
             tree.change_with_panes(
                 &tree.forest()?,
                 Change::ClosePage(child),
                 &mut panes,
-                &mut org.closed
+                &mut org
             )?,
             Landing::Start
         );
         assert!(tree.forest()?.tabs().is_empty());
         assert_eq!(
-            tree.change_with_panes(&tree.forest()?, Change::Undo, &mut panes, &mut org.closed)?,
+            tree.change_with_panes(&tree.forest()?, Change::Undo, &mut panes, &mut org)?,
             Landing::Restore(child)
         );
         Ok(())
@@ -1367,8 +1378,7 @@ mod tests {
             B,
         )?;
         let child = resident(&tree, 2);
-        let before = tree.forest()?;
-        tree.change(&before, Change::CloseBranch)?;
+        tree.browser.put_away_branches(&[child.committed.visit])?;
         let forest = tree.forest()?;
         assert!(root.is_open(&forest));
         assert!(!child.is_open(&forest));

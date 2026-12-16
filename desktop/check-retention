@@ -71,7 +71,7 @@ key ctrl+1
 expect "6 draft ran $y"
 probe "7 draft ran $y" 3
 echo 'PASS visits with the same address stay independent and closing releases the document'
-key ctrl+l
+key ctrl+t
 "$V" type "$url/live/child"
 key Return
 expect Notebook
@@ -83,9 +83,9 @@ expect "7 draft ran $y"
 key ctrl+shift+t
 expect Notebook
 probe "1 empty new 0" 5
-key alt+Left
+key ctrl+Tab
 expect "7 draft ran $y"
-echo 'PASS closing a branch releases its draft and keeps the parent'
+echo 'PASS closing a tab releases its draft and keeps its neighbor'
 key ctrl+l
 "$V" type "http://127.0.0.1:1/unreachable"
 key Return

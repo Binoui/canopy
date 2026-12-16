@@ -811,7 +811,8 @@ class Page final : public CefClient,
             CefMouseEvent mouse;
             mouse.x = std::lround(x);
             mouse.y = std::lround(y);
-            mouse.modifiers = pressed_ ? EVENTFLAG_LEFT_MOUSE_BUTTON : 0;
+            const auto modifiers = line.ends_with(" ctrl") ? EVENTFLAG_CONTROL_DOWN : 0;
+            mouse.modifiers = modifiers | (pressed_ ? EVENTFLAG_LEFT_MOUSE_BUTTON : 0);
             if (action == "scroll") {
                 host->SendMouseWheelEvent(mouse, 0, std::lround(delta));
                 return;
@@ -820,12 +821,12 @@ class Page final : public CefClient,
             if (action == "click" || action == "down") {
                 host->SetFocus(true);
                 pressed_ = true;
-                mouse.modifiers = EVENTFLAG_LEFT_MOUSE_BUTTON;
+                mouse.modifiers = modifiers | EVENTFLAG_LEFT_MOUSE_BUTTON;
                 host->SendMouseClickEvent(mouse, MBT_LEFT, false, 1);
             }
             if (action == "click" || action == "up") {
                 pressed_ = false;
-                mouse.modifiers = 0;
+                mouse.modifiers = modifiers;
                 host->SendMouseClickEvent(mouse, MBT_LEFT, true, 1);
             }
         } else if (mode_ == Mode::Fixture && sscanf(line.c_str(), "section %d", &section) == 1 &&

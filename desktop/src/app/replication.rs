@@ -164,7 +164,7 @@ impl Shell {
             return Ok(());
         }
         self.refresh_bookmarks()?;
-        self.refresh_from_store()?;
+        self.refresh_from_store(None)?;
         let applied = pump.applied.unwrap_or_default();
         let forgotten = self.tree.forget(&applied.removed);
         if forgotten.pending {

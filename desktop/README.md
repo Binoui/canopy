@@ -10,7 +10,9 @@ Install the [Linux prerequisites](../README.md#quick-start) and run this from th
 cargo run --locked
 ```
 
-Type an address and press **Enter**. Follow a link, press **Alt+Left**, then follow another link. Both branches appear under the active session in the sidebar. Click a session to resume its pages, layout, and keyboard focus. Use **Find** above the list to search sessions and renamed pages.
+Type an address and press **Enter**. Follow a link, press **Alt+Left**, then follow another link. The sidebar still shows one tab. Press **Ctrl+E** to see both branches in **Map**. Opening a past page from Map adds a tab or focuses the tab that already shows it.
+
+Middle-click or **Ctrl+click** a link to open a background tab in this session. Click its row or press **Ctrl+Tab** to switch to it. Back stops at the link you opened. Click a session to resume its tabs, layout and keyboard focus. Use **Find** above the list to search sessions and renamed pages.
 
 ### Keep favorite sites above Sessions
 
@@ -22,13 +24,13 @@ Right-click a favorite to move it left or right or to remove it. Removing the la
 
 ### Organize a session
 
-- Hover over a page or session, or focus its row with the keyboard, to show **×** and **…**. Click **×** or middle-click the row to close it. Closing a page keeps its children. Closing a session moves it to **History**. Press **Ctrl+Shift+T** to undo the last close.
+- Hover over a tab or session to show **×** and **…**. Click **×** or middle-click the row to close it. Closing the last tab moves the session to **History**. Press **Ctrl+Shift+T** to undo the last close.
 - Double-click a page name or choose **Rename** from its **…** menu. To rename the session, choose **Rename session** on its row. Press **Enter** to save or **Esc** to cancel. Clear the name to use the original title.
-- Drag a page by its row. Drop on a line to move the branch before or after another page. Drop on the middle of a row to nest it there. Press **Esc** to cancel.
-- Click the arrow beside a page to fold or expand its branch. For a shorter list, choose **Compact outline** in the session menu. Click **+N** to reveal the skipped pages on one path.
-- Choose **Hide page** to leave its children visible. Choose **Hide branch** to hide the whole branch, or drag it to **Hidden**. The open panes stay in place. Click **Undo** to reverse the last move or hide. Click **Hidden** to restore a page or branch later.
+- Drag a tab before or after another tab to change the order. Press **Esc** to cancel.
+- Choose **Move to new session** from a tab’s **…** menu. Other tabs stay in the original session. For the first page of a tree, a waiting page or the only tab, Canopy opens the address afresh. Save any edits first.
+- Choose **Hide page** or drag a tab to **Hidden**. The open panes stay in place. Click **Undo** to reverse the last reorder or hide. Click **Hidden** to restore a tab later.
 
-Canopy saves session names with the session. Page nicknames, row order, folds, and which rows you hid or closed stay on this device in `sidebar.json`. Include that file when you back up the profile. A database backup alone skips it.
+Canopy saves session names with the session. Open tabs, their order, page nicknames and the rows you hid or closed stay on this device in `sidebar.json`. Include that file when you back up the profile. A database backup alone skips it.
 
 The map and **Back** still follow the links you took. The map shows page nicknames and can find a page by either name.
 
@@ -36,7 +38,9 @@ The map and **Back** still follow the links you took. The map shows page nicknam
 
 Launching again brings the existing window forward. Each supplied URL opens in a new session. Canopy shows the last one unless Sync, Settings or the password manager is open. The `session` CLI still requires GTK.
 
-Press **Ctrl+T** to see your bookmarks. Canopy fills six shortcuts automatically. It counts the days you visited each bookmark over the past 30 days, breaking ties by the last visit day and then by when you saved it. With no visits, your newest bookmarks come first. Under **More bookmarks**, click **Newest** to switch to **A to Z**.
+Press **Ctrl+T** for a new tab in the current session or **Ctrl+N** for a new session. Switch between **New tab** and **New session** as you type to keep your text and selection. With no open session, **Ctrl+T** starts one.
+
+Canopy fills six shortcuts automatically. It counts the days you visited each bookmark over the past 30 days, breaking ties by the last visit day and then by when you saved it. With no visits, your newest bookmarks come first. Under **More bookmarks**, click **Newest** to switch to **A to Z**.
 
 To keep a shortcut in place, click its pin. Drag a bookmark onto a shortcut to put it there, or choose **Arrange**, select a bookmark and click a position. Unpin it to let Canopy choose again. Pins and sort order stay on this device in `launcher.json`. They are separate from sidebar favorites. Sessions show the root page’s site icon when available. Bookmarks and favorites use the same local icons and show a letter when an icon is missing.
 
@@ -47,15 +51,16 @@ Type a known site name such as `reddit` and press **Enter** to open its home pag
 | Control | Action |
 | --- | --- |
 | **Ctrl+K** | Open **Quick Open** over the current page. Pick a shortcut, browse **All bookmarks** or type to search. A bookmark opens a new session. An address opens a child of the current page. |
-| **Ctrl+L** or click a pane title | Select the current address for editing. |
-| **Ctrl+T** or **New session** | Start a separate session from a bookmark, a suggestion, a search or an address. |
-| **New branch** | Start a new path in this session by typing an address, clicking a bookmark or choosing a suggested page. |
+| **Ctrl+L** or click a pane title | Edit the address or open a bookmark in the current tab. |
+| **Ctrl+T** or **New tab** | Open another tab in this session. |
+| **Ctrl+N** or **New session** | Start a separate session. |
+| **Ctrl+Tab**, **Ctrl+E** | Switch to the next visible tab or open Map to see the whole tree. |
 | **Up**, **Down**, **Enter**, **Esc** | Select and open a search result or dismiss the palette. **Alt+Enter** opens a page in a new session. **Shift+Enter** searches Google. |
 | **Ctrl+1** to **Ctrl+9**, **F6** | Switch sessions by number, or focus the session list and use the arrow keys and Enter. |
 | **Ctrl+Shift+E** | Focus the active session’s pages. Use Up, Down and Enter to open one. |
 | **F2**, **Shift+F10** | Rename the selected row or open its menu. |
 | **Ctrl+D**, **Ctrl+Shift+K** | Toggle a bookmark or pin the page in its session. |
-| **Ctrl+W**, **Ctrl+Shift+W** | Dismiss the overlay or close a branch. Add Shift to put the session in History while reading. |
+| **Ctrl+W**, **Ctrl+Shift+W** | Dismiss the overlay or close the focused tab. Add Shift while reading to close the whole session. |
 | **Ctrl+Shift+L** or the key button | Fill the saved login for this site. If several accounts match, choose one. |
 | **Ctrl+F**, **Enter**, **Shift+Enter** | Find text and move between matches. Use **F3** or **Ctrl+G** to continue searching. **Esc** closes Find. |
 | **Ctrl++**, **Ctrl+−**, **Ctrl+0**, **Ctrl+wheel** | Zoom in, zoom out or reset. Canopy remembers the size for each scheme, host and port. |
@@ -118,9 +123,9 @@ Canopy keeps one reference at a time. If another session has a third pane, choos
 
 ### Everyday browsing
 
-Right-click a web link to open a branch or a new session, read it later, bookmark it, copy its address or download it. With **Page windows** on, you can also open it beside the current page, float it or open a separate window. Choose **Share link…** to scan a QR code, copy the address or start an email draft. Canopy generates the code on your device.
+Right-click a web link to open a new tab or a new session, read it later, bookmark it, copy its address or download it. With **Page windows** on, you can also open it beside the current page, float it or open a separate window. Choose **Share link…** to scan a QR code, copy the address or start an email draft. Canopy generates the code on your device.
 
-Use **Shift+right-click** to open the page menu when a website hides it. **Shift+F10** opens the menu for the focused page or session. Type the first letter of an action to select it. Right-click a page in the sidebar for mute controls and its downloads. New-tab links become waiting children. A sign-in popup that you open can talk to its opener. **Ctrl+V** pastes text into it and **Ctrl+W** closes it. Canopy allows one popup at a time.
+Use **Shift+right-click** to open the page menu when a website hides it. **Shift+F10** opens the menu for the focused page or session. Type the first letter of an action to select it. Right-click a page in the sidebar for mute controls and its downloads. Links that request a new tab open in the background. A sign-in popup that you open can talk to its opener. **Ctrl+V** pastes text into it and **Ctrl+W** closes it. Canopy allows one popup at a time.
 
 Downloads go to the desktop’s Downloads directory. Chromium writes into a private temporary directory. Canopy copies completed files to Downloads and adds a number if a name is taken. Large files need space for both copies.
 
@@ -195,15 +200,15 @@ Only one browser process can use a profile at a time. A detached page shares tha
 
 Treat the contents of `web` as sensitive. The Chromium sandbox has no access to the system keyring. Anyone who can read the profile may be able to reuse its cookies. To clear all local website sessions and site storage, quit Canopy fully and move `web` outside the profile. Keep the moved directory private. Canopy will create an empty one next time.
 
-When you switch trees or open another branch from Canopy, the page stays live. You can return to an unfinished form without reloading the page. A site can keep running scripts while its page is hidden.
+When you switch sessions or open another tab from Canopy, the page stays live. You can return to an unfinished form without reloading the page. A site can keep running scripts while its page is hidden.
 
 If Chromium stops, Canopy tries to restore the current page in the same window. It reloads only a confirmed GET. Press **Ctrl+R** if a form was submitted, a navigation was in progress or the page failed again. A renderer crash can leave drafts in other pages intact. Losing the whole helper loses unsaved page state. Canopy restarts that helper automatically once per window and uses software rendering for the replacement.
 
 After two idle minutes, Canopy freezes hidden pages. Their timers pause and their drafts stay in memory. Selecting a page or showing it in another pane resumes it. Pages with audio, downloads, capture, location watches or notification permission stay awake. After playback stops, Canopy waits 30 seconds before counting idle time so the next track can start. Set `CANOPY_FREEZE_AFTER_SECS` to change the delay.
 
-Under memory pressure, Canopy releases hidden pages. Closing a tree or branch also releases its pages. After a release or restart, Canopy loads the saved address and tries to restore your scroll position. Canopy does not save drafts to restore them later.
+Under memory pressure, Canopy releases hidden pages. Closing a session or tab also releases its pages. After a release or restart, Canopy loads the saved address and tries to restore your scroll position. Canopy does not save drafts to restore them later.
 
-After you follow a link, Back and Forward can return to the original Chromium entry. Use the toolbar, **Alt+Left**, **Alt+Right** or the mouse side buttons. If Chromium kept the document, you get its draft and scroll position back. If it did not, the page may load again. A new link after Back replaces the forward entries in Chromium. You can still open the other branch from the sidebar.
+After you follow a link, Back and Forward can return to the original Chromium entry. Use the toolbar, **Alt+Left**, **Alt+Right** or the mouse side buttons. If Chromium kept the document, you get its draft and scroll position back. If it did not, the page may load again. A new link after Back replaces the forward entries in Chromium. You can still open the other branch from **Map**.
 
 A click that adds a new address through JavaScript can create a child visit. Section links stay on the same visit. Back prefers an earlier visit in the open tree, then the parent, then an earlier section. Text input is basic.
 
@@ -239,7 +244,7 @@ Run `desktop/check-page-drag` for sidebar drops, cancellation, and the grip menu
 
 Run `desktop/check-link-placement` to try all four link drop choices, cancel a drop and check the link menu, clipboard, bookmarks and email draft. Install `zbarimg` to also decode the QR code from the screenshot.
 
-Run `desktop/check-sessions` with `jq` installed to check rename, drag, hide, restore, and restart in a private profile. Run `desktop/check-workspace` for the third pane, map, keyboard focus, and Undo. Run `desktop/check-window-map` for input in the uncovered window.
+With `jq` installed, run `desktop/check-session-tabs` to check navigation, background tabs, the launcher, close and undo, restart and moving a tab to a new session. Run `desktop/check-sessions` to check rename, drag, hide, restore, and restart in a private profile. Run `desktop/check-workspace` for the third pane, map, keyboard focus, and Undo. Run `desktop/check-window-map` for input in the uncovered window.
 
 Run `desktop/check-pane-restore` to verify page order, focus, widths and request counts across restarts. It also checks that quitting while a third page is still reopening preserves that pane and its focus.
 

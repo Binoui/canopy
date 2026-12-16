@@ -17,29 +17,31 @@ slot() {
          select slot from tabs where last_visit_id=(select current_id from session)"
 }
 check_focus() {
-    local before query
-    query="select count(*) from bookmarks where title='Tokio tutorial · ${1:-Channels}'"
+    local before query title=${1:-Tokio tutorial · Getting started}
+    query="select count(*) from bookmarks where title='$title'"
     before=$(sql "$query")
     "$V" key ctrl+d
+    for _ in {1..20}; do
+        [[ $(sql "$query") != "$before" ]] && break
+        sleep .1
+    done
     if [[ $(sql "$query") == "$before" ]]; then
-        echo "FAIL expected keyboard focus on ${1:-Channels}, got $(sql 'select title from bookmarks order by rowid desc limit 1')" >&2
+        echo "FAIL expected keyboard focus on $title, got $(sql 'select title from bookmarks order by rowid desc limit 1')" >&2
         exit 1
     fi
     "$V" key ctrl+d
 }
 "$V" shot first-page window
-"$V" click 38 200
-"$V" shot one-path window
-"$V" click 38 200
+[[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
 "$V" key ctrl+4
 "$V" key ctrl+3
 "$V" click 1230 22
-"$V" click 147 296
+"$V" click 147 232
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
 "$V" key ctrl+alt+s
-"$V" click 146 296
+"$V" click 146 232
 "$V" shot occupied window
-"$V" click 144 328
+"$V" click 144 200
 sleep .5
 "$V" shot from-sidebar window
 if [[ $(cursor) != 'Tokio tutorial · Shared state' ]]; then
@@ -48,10 +50,10 @@ if [[ $(cursor) != 'Tokio tutorial · Shared state' ]]; then
 fi
 check_focus
 echo 'PASS sidebar adds a third page, skips occupied rows and preserves the second page'
-"$V" click 140 424 middle
+"$V" click 140 264 middle
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
 "$V" key ctrl+alt+Left
-[[ $(cursor) == 'Tokio tutorial · Channels' ]]
+[[ $(cursor) == 'Tokio tutorial · Getting started' ]]
 "$V" key ctrl+alt+Right
 "$V" key ctrl+shift+t
 sleep .5
@@ -61,27 +63,26 @@ echo 'PASS closing the first pane keeps the other two and Undo restores third-pa
 check_focus
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
 echo 'PASS Add pane leaves a full comparison intact'
-"$V" click 129 392
-check_focus Framing
+"$V" click 129 296
+check_focus 'RwLock in tokio::sync'
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
 "$V" shot sidebar-third window
 "$V" key ctrl+e
-"$V" click 144 328
+"$V" click 144 200
 check_focus
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
 echo 'PASS the same sidebar navigates pane 3 with the map open or closed'
 "$V" key ctrl+shift+e
-"$V" key Down Down Return
-check_focus Framing
+"$V" key Down Down Down Return
+check_focus 'RwLock in tokio::sync'
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]
 "$V" key ctrl+shift+e
-"$V" key Up Up Escape
-check_focus Framing
+"$V" key Up Up Up Escape
+check_focus 'RwLock in tokio::sync'
 "$V" key ctrl+w
 "$V" key ctrl+shift+e
-"$V" key Down
+"$V" key Up
 "$V" key shift+F10
-# Jump to Add third pane by name.
 "$V" key a Return
 sleep .5
 check_focus

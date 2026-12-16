@@ -155,13 +155,13 @@ impl Shell {
         }
     }
 
-    pub(in crate::app) fn outline_target(
+    pub(in crate::app) fn tab_list_target(
         &self,
         list: Stateful<Div>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         list.on_drop(cx.listener(|s, drag: &PageDrag, w, cx| {
-            if let Some((id, at, _)) = s.outline_drop(*drag, w.mouse_position()) {
+            if let Some((id, at, _)) = s.tab_drop(*drag, w.mouse_position()) {
                 let mut next = s.organization.clone();
                 if next.move_row(&s.forest, drag.visit, id, at) {
                     s.save_organization(next, Some("Moved in sidebar"), cx);
@@ -204,19 +204,14 @@ impl Shell {
             .on_drop(cx.listener(|s, drag: &PageDrag, _, cx| {
                 if drag.sidebar
                     && s.page_drag(drag.visit, true) == Some(*drag)
-                    && let Some(line) = s.column.rows.iter().find(|line| line.id == drag.visit)
+                    && s.column.rows.contains(&drag.visit)
                 {
-                    let how = if line.has_children {
-                        Hide::Branch
-                    } else {
-                        Hide::Page
-                    };
-                    s.hide_item(drag.visit, how, cx);
+                    s.hide_item(drag.visit, Hide::Page, cx);
                 }
             }))
     }
 
-    fn outline_drop(
+    fn tab_drop(
         &self,
         drag: PageDrag,
         pointer: Point<Pixels>,
@@ -235,30 +230,22 @@ impl Shell {
             return None;
         }
         let index = (y / chrome::ROW_HEIGHT) as usize;
-        let row = self.column.rows.get(index)?;
+        let &row = self.column.rows.get(index)?;
         let mut bounds = scroll.bounds_for_item(first + index)?;
         bounds.origin += scroll.offset();
         let delta = pointer.y - bounds.top();
-        let at = if delta < bounds.size.height * 0.3 {
+        let at = if delta < bounds.size.height * 0.5 {
             DropAt::Before
-        } else if delta > bounds.size.height * 0.7 {
-            DropAt::After
         } else {
-            DropAt::Inside
+            DropAt::After
         };
-        if !self
-            .organization
-            .can_move(&self.forest, drag.visit, row.id, at)
-        {
+        if drag.visit == row {
             return None;
         }
-        if at == DropAt::After && !row.folded {
-            bounds.origin.y += px(row.descendants as f32 * chrome::ROW_HEIGHT);
-        }
-        let indent = px(16. + 10. * row.indent() as f32);
+        let indent = px(16.);
         bounds.origin.x += indent;
         bounds.size.width -= indent;
-        Some((row.id, at, bounds))
+        Some((row, at, bounds))
     }
 
     fn drop_area(&self, window: &Window) -> DropArea {
@@ -393,24 +380,11 @@ impl Render for Preview {
         if detached && !shell.page_bounds(window).contains(&pointer) {
             return overlay;
         }
-        let hint = if let Some((to, at, bounds)) = shell.outline_drop(self.drag, pointer) {
-            let mut mark = div().w(bounds.size.width).rounded(px(4.));
+        let hint = if let Some((to, at, bounds)) = shell.tab_drop(self.drag, pointer) {
+            let mark = div().w(bounds.size.width).h(px(2.)).bg(rgb(c.green));
             let (y, verb) = match at {
-                DropAt::Inside => {
-                    mark = mark
-                        .h(bounds.size.height)
-                        .border_2()
-                        .border_color(rgb(c.green));
-                    (bounds.top(), "Move under")
-                }
-                DropAt::Before | DropAt::After => {
-                    mark = mark.h(px(2.)).bg(rgb(c.green));
-                    if at == DropAt::Before {
-                        (bounds.top(), "Move before")
-                    } else {
-                        (bounds.bottom(), "Move after")
-                    }
-                }
+                DropAt::Before => (bounds.top(), "Move before"),
+                DropAt::After => (bounds.bottom(), "Move after"),
             };
             if y >= shell.sidebar_scroll.bounds().top()
                 && y <= shell.sidebar_scroll.bounds().bottom()

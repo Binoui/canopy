@@ -27,6 +27,12 @@ impl Shell {
         self.tools.notice = Some(Notice::Message(message));
     }
 
+    pub(in crate::app) fn clear_organization_notice(&mut self) {
+        if matches!(self.tools.notice, Some(Notice::Organized(..))) {
+            self.tools.notice = None;
+        }
+    }
+
     pub(in crate::app) fn organization_notice(
         &mut self,
         message: Option<&'static str>,
@@ -34,9 +40,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let Some(message) = message else {
-            if matches!(self.tools.notice, Some(Notice::Organized(..))) {
-                self.tools.notice = None;
-            }
+            self.clear_organization_notice();
             return;
         };
         let now = std::time::Instant::now();

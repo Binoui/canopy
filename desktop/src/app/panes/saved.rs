@@ -302,7 +302,7 @@ mod tests {
         for slots in [[None, None], [Some(child); 2]] {
             assert!(!Pair { slots, ..pair }.valid(tab, &forest));
         }
-        tree.change(&forest, Change::CloseBranch)?;
+        tree.browser.put_away_branches(&[child])?;
         assert!(!pair.valid(tab, &tree.forest()?));
         let other = url.join("other")?;
         tree.act(Act::Go(other.clone(), NavigationTarget::Root))?;

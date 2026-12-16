@@ -3,57 +3,24 @@ set -euo pipefail
 export CANOPY_BLOCKLISTS=""
 cd "$(dirname "$0")/.."
 V="$PWD/.agents/skills/verify-canopy/scripts/canopy-verify"
-CANOPY_RUN=$("$V" launch --private --seed empty --size 1360x860)
+CANOPY_RUN=$("$V" launch --private --seed empty --size 1360x860 "$@")
 export CANOPY_RUN
-cleanup() {
-    if [[ -n ${pid:-} ]]; then
-        kill "$pid" 2>/dev/null || true
-        wait "$pid" || true
-    fi
-    "$V" cleanup
-}
-trap cleanup EXIT
+trap '"$V" cleanup' EXIT
 "$V" doctor
-"$V" quit
 source "$CANOPY_RUN/run.env"
-export DISPLAY="$DISPLAY_NUM" XDG_RUNTIME_DIR="$RUN/rt"
-unset WAYLAND_DISPLAY
-profile="$RUN/gpui"
+export DISPLAY="$DISPLAY_NUM"
+profile="$RUN/data"
 db="$profile/forest.sqlite3"
-log="$EVIDENCE/gpui.log"
+log="$RUN/canopy.log"
 sql() { sqlite3 -readonly -cmd '.timeout 1000' "$db" "$1"; }
-open_window() {
-    "$BIN" --secret-store file --data-dir "$profile" >>"$log" 2>&1 & pid=$!
-    for _ in {1..160}; do
-        if id=$(xdotool search --onlyvisible --name 'Canopy' | head -1) && [[ -n $id ]]; then
-            xdotool windowmove "$id" 0 0
-            "$V" resize 1280 800
-            return
-        fi
-        kill -0 "$pid" || break
-        sleep .15
-    done
-    tail "$log"
-    exit 1
+expect_tabs() {
+    local root=$1
+    shift
+    jq -e --arg root "$root" '.tabs[$root] == $ARGS.positional' "$profile/sidebar.json" --args "$@"
 }
-close_window() {
-    local previous
-    previous=$(grep -c '^CEF shutdown complete' "$EVIDENCE/gpui.log" || true)
-    "$V" key ctrl+q
-    for _ in {1..70}; do
-        if ! kill -0 "$pid" 2>/dev/null; then
-            wait "$pid"
-            unset pid
-            if [[ $(grep -c '^CEF shutdown complete' "$EVIDENCE/gpui.log") -le $previous ]]; then
-                tail -n 5 "$EVIDENCE/gpui.log" >&2
-                exit 1
-            fi
-            return
-        fi
-        sleep .1
-    done
-    echo "GPUI did not quit" >&2
-    exit 1
+position() {
+    xdotool search --onlyvisible --name Canopy windowmove --sync 0 0
+    "$V" resize 1280 800
 }
 expect_page() {
     for _ in {1..100}; do
@@ -72,11 +39,12 @@ expect_page() {
     echo "Expected $1" >&2
     exit 1
 }
-open_window
+position
 relaunch() {
-    timeout 15 "$BIN" --secret-store file --data-dir "$profile" "$@"
-    kill -0 "$pid"
+    timeout 15 "$V" cli --secret-store file "$@"
+    kill -0 "$(cat "$RUN/canopy.pid")"
 }
+
 relaunch
 [[ $(sql 'SELECT count(*) FROM visits') == 0 ]]
 # X11 can map a blank window before GPUI draws the bookmark button.
@@ -90,34 +58,45 @@ done
 "$V" click 1145 148
 "$V" type "http://127.0.0.1:$PORT/p/Acorn"
 "$V" shot 00-add window
-"$V" key Return
+"$V" click 331 217
 [[ $(sql 'SELECT count(*) FROM bookmarks') == 1 ]]
 "$V" key ctrl+l
 "$V" type "http://127.0.0.1:$PORT/p/Orchard"
 "$V" click 601 111
 "$V" key Return
 expect_page Orchard 01-root 1
+root=$(sql 'SELECT current_id FROM session')
+expect_tabs "$root" "$root"
 "$V" click 532 273
 expect_page 'Orchard 1' 02-first 2
+first=$(sql 'SELECT current_id FROM session')
+expect_tabs "$root" "$first"
 "$V" key alt+Left
 expect_page Orchard 03-back 3
+expect_tabs "$root" "$root"
 "$V" click 532 300
 expect_page 'Orchard 2' 04-second 4
-close_window
+second=$(sql 'SELECT current_id FROM session')
+expect_tabs "$root" "$second"
+"$V" quit
 shape="SELECT c.title, p.title FROM visits c LEFT JOIN visits p ON p.id=c.parent_id ORDER BY c.title"
 [[ $(sql "$shape") == $'Orchard|\nOrchard 1|Orchard\nOrchard 2|Orchard' ]]
 identities='SELECT id, parent_id, title, url FROM visits ORDER BY title'
 sql "$identities" >"$EVIDENCE/before.txt"
-sqlite3 "$db" "INSERT INTO captures(visit_id,document_url,title,body,captured_at,kind)
-    SELECT id,url,'Field notes','Persimmon trees grow here.',created_at,'selection'
-    FROM visits WHERE title='Orchard 1'"
-open_window
+python3 -I .agents/skills/verify-canopy/fixtures/seed.py "$db" "$PORT" --selection "$first"
+"$V" start
+position
 expect_page 'Orchard 2' 05-restored 5
-"$V" shot 05-expanded window
-"$V" click 106 165
+expect_tabs "$root" "$second"
+"$V" key ctrl+e
+"$V" shot 05-map window
+"$V" type 'Orchard 1'
+"$V" key Return
 expect_page 'Orchard 1' 06-first-again 6
-"$V" click 106 202
+expect_tabs "$root" "$second" "$first"
+"$V" key ctrl+w
 expect_page 'Orchard 2' 07-second-again 7
+expect_tabs "$root" "$second"
 "$V" key ctrl+r
 expect_page 'Orchard 2' 08-reload 8
 "$V" key ctrl+l
@@ -129,7 +108,6 @@ timeout 10 xdotool search --sync --onlyvisible --name '^Page unavailable .*Canop
 expect_page 'Orchard 2' 10-recovered 9
 sql "$identities" >"$EVIDENCE/after.txt"
 diff -u "$EVIDENCE/before.txt" "$EVIDENCE/after.txt"
-root=$(sql "SELECT id FROM visits WHERE title='Orchard'")
 "$V" key ctrl+d
 "$V" key ctrl+t
 "$V" shot 11-start window
@@ -139,7 +117,7 @@ root=$(sql "SELECT id FROM visits WHERE title='Orchard'")
 "$V" shot 11-note window
 "$V" click 456 212
 [[ $(sql "SELECT note FROM tree_state WHERE root_id='$root'") == "Remember both branches" ]]
-"$V" key ctrl+t
+"$V" key ctrl+n
 "$V" type "http://127.0.0.1:$PORT/p/Meadow"
 "$V" key Return
 expect_page Meadow 12-trees 10
@@ -151,7 +129,9 @@ expect_page 'Orchard 2' 13-first-session 11
 "$V" shot 14-search window
 "$V" key Return
 expect_page 'Orchard 1' 15-found 12
-"$V" click 110 259
+expect_tabs "$root" "$second" "$first"
+[[ $(sql 'SELECT count(*) FROM visits') == 4 ]]
+"$V" key ctrl+2
 expect_page Meadow 16-other-session 13
 "$V" key ctrl+shift+w
 expect_page 'Orchard 1' 17-closed 14
@@ -207,24 +187,29 @@ sleep 0.4
 [[ -z $(sql 'SELECT current_id FROM session') ]]
 "$V" key Return
 expect_page Meadow 26-history-restore 19
+meadow=$(sql 'SELECT current_id FROM session')
 [[ $(sql 'SELECT count(*) FROM visits') == 4 ]]
 [[ $(sql 'SELECT count(*) FROM bookmarks') == 2 ]]
 "$V" click 96 165
-"$V" shot 26-branch-choices window
+"$V" shot 26-tab-choices window
 "$V" click 532 197
-expect_page Acorn 26-bookmark-branch 20
+expect_page Acorn 26-bookmark-tab 20
 [[ $(sql "SELECT parent_id=(SELECT id FROM visits WHERE title='Meadow') AND branch_start FROM visits WHERE title='Acorn'") == 1 ]]
 "$V" key ctrl+w
 expect_page Meadow 26-returned 21
-"$V" click 96 165
+"$V" key ctrl+t
 "$V" type "http://127.0.0.1:$PORT/p/Willow"
 "$V" key Return
-expect_page Willow 27-new-branch 22
+expect_page Willow 27-new-tab 22
+willow=$(sql 'SELECT current_id FROM session')
+expect_tabs "$meadow" "$meadow" "$willow"
 [[ $(sql "SELECT parent_id=(SELECT id FROM visits WHERE title='Meadow') AND branch_start FROM visits WHERE title='Willow'") == 1 ]]
 "$V" key ctrl+w
-expect_page Meadow 28-close-branch 23
+expect_page Meadow 28-close-tab 23
+expect_tabs "$meadow" "$meadow"
 "$V" key ctrl+shift+t
-expect_page Willow 29-undo-branch 24
+expect_page Willow 29-undo-tab 24
+expect_tabs "$meadow" "$meadow" "$willow"
 [[ $(sql 'SELECT count(*) FROM visits') == 6 ]]
 "$V" key ctrl+k
 "$V" type Persimmon
@@ -280,7 +265,19 @@ expect_page Juniper 39-leaf 29
 "$V" key ctrl+shift+t
 timeout 10 xdotool search --sync --onlyvisible --name '^Ash .*Canopy' >/dev/null
 [[ $(sql 'SELECT title FROM visits JOIN session ON id = current_id') == Ash ]]
-close_window
+ash=$(sql 'SELECT current_id FROM session')
+"$V" click 532 273 middle
+"$V" shot 42-background-tab window
+queued=$(sql "SELECT id FROM visits WHERE parent_id='$ash' AND opened_at IS NULL")
+[[ -n $queued && $(sql 'SELECT current_id FROM session') == "$ash" ]]
+expect_tabs "$ash" "$ash" "$queued"
+"$V" key ctrl+shift+e Down Return
+timeout 10 xdotool search --sync --onlyvisible --name '^Ash 1 .*Canopy' >/dev/null
+[[ $(sql 'SELECT current_id FROM session') == "$queued" ]]
+"$V" key ctrl+w
+expect_tabs "$ash" "$ash"
+[[ $(sql 'SELECT current_id FROM session') == "$ash" ]]
+"$V" quit
 [[ $(grep -cF 'CEF shutdown complete' "$log") == 2 ]]
 if grep -E 'stack smashing|CEF renderer terminated|Page helper (did not|exited)|panicked at' "$log"; then exit 1; fi
-echo "Both branches reopened with the same visit IDs."
+echo "PASS navigation replaces a tab, Map and Quick Open restore visits, and new tabs close independently"
