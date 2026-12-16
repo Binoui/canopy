@@ -133,6 +133,9 @@ pub(super) fn run() -> Result<()> {
                 },
                 move |window, cx| {
                     window.set_window_title("Canopy");
+                    window
+                        .observe_window_display(|window, _| window.refresh())
+                        .detach();
                     cx.new(move |cx: &mut Context<Shell>| {
                         cx.spawn_in(window, async move |this, cx| {
                             while let Ok(()) = instance.readable().await {
@@ -1080,7 +1083,7 @@ impl Shell {
         self.transfer_reference(previous);
         let peer = self.commit_pane(previous, self.loading.as_ref().and_then(|l| l.placement));
         if self.document != Some(document) {
-            self.panes.sizes.clear();
+            self.panes.viewports.clear();
         }
         self.bind_peer(peer);
         self.set_document(Some(document));
@@ -2244,7 +2247,7 @@ impl Render for Shell {
         } else if self.mode.overlay() && !self.detached_focused() {
             surface = surface.child(self.overlay(cx));
         } else if self.pages_visible() && !floating_only {
-            surface = surface.child(self.page_area(bounds, false, cx));
+            surface = surface.child(self.page_area(bounds, window, cx));
         } else if let Some(load) = &self.loading
             && let Target::Select { document, .. } = load.target
             && let Some(frame) = self.frame_for(document)
@@ -2323,7 +2326,7 @@ impl Render for Shell {
             float_bounds.size.height =
                 (bounds.size.height - px(map::HEADER + map::FOOTER)).max(px(1.));
         }
-        if let Some(overlay) = self.reference_overlay(float_bounds, cx) {
+        if let Some(overlay) = self.reference_overlay(float_bounds, window, cx) {
             surface = surface.child(
                 div()
                     .absolute()

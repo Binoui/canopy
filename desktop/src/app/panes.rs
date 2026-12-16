@@ -1,7 +1,9 @@
 use super::*;
+use canopy_desktop::page::Source;
 use gpui::{AnyWindowHandle, Div};
 use split::{Layout, Split};
 use std::collections::HashMap;
+use std::time::Duration;
 
 mod drag;
 mod floating;
@@ -103,6 +105,12 @@ pub(super) struct Secondary {
     failure: Option<(VisitId, String)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Viewport {
+    size: (u32, u32),
+    fps: u16,
+}
+
 #[derive(Default)]
 pub(crate) struct Panes {
     pub enabled: bool,
@@ -113,7 +121,7 @@ pub(crate) struct Panes {
     pub(super) other: Secondary,
     pub(super) reference: Option<Reference>,
     pub(super) float_box: floating::FloatBox,
-    pub sizes: HashMap<u32, (u32, u32)>,
+    pub(super) viewports: HashMap<u32, Viewport>,
     window: Option<AnyWindowHandle>,
     returning: Option<drag::PageDrag>,
     opening: bool,
@@ -123,6 +131,27 @@ pub(crate) struct Panes {
 }
 
 impl Panes {
+    fn viewport(
+        &mut self,
+        doc: u32,
+        size: (u32, u32),
+        interval: Option<Duration>,
+        source: Option<Source>,
+    ) -> Option<String> {
+        let limit = if source == Some(Source::CefTexture) {
+            240
+        } else {
+            60
+        };
+        let fps = interval
+            .filter(|interval| !interval.is_zero())
+            .map_or(60, |interval| interval.as_secs_f64().recip().round() as u16)
+            .clamp(1, limit);
+        let target = Viewport { size, fps };
+        (self.viewports.insert(doc, target) != Some(target))
+            .then(|| format!("viewport {doc} {} {} {fps}", size.0, size.1))
+    }
+
     pub(super) fn capture(&self, tree: TreeId) -> Option<ClosedPanes> {
         let pair = *self.pairs.get(&tree)?;
         if !pair.complete() {
@@ -236,7 +265,7 @@ impl Shell {
         if peer != self.panes.other.doc {
             self.page
                 .send(format!("companion {}", peer.unwrap_or_default()));
-            self.panes.sizes.clear();
+            self.panes.viewports.clear();
         }
         self.bind_peer(peer);
     }
@@ -627,6 +656,9 @@ impl Shell {
                 },
                 move |window, cx| {
                     window.set_window_title("Canopy · Page window");
+                    window
+                        .observe_window_display(|window, _| window.refresh())
+                        .detach();
                     shell.update(cx, |s, cx| {
                         s.panes.window = Some(window.window_handle());
                         s.panes.opening = false;
@@ -699,9 +731,9 @@ impl Shell {
             } else if self.detached_focused() && self.mode.overlay() {
                 self.overlay(cx)
             } else if self.has_window_reference() {
-                self.reference_pane(self.page_bounds(window), Point::default(), cx)
+                self.reference_pane(self.page_bounds(window), Point::default(), window, cx)
             } else {
-                self.page_area(self.page_bounds(window), true, cx)
+                self.page_area(self.page_bounds(window), window, cx)
             })
             .child(
                 div()
@@ -800,16 +832,27 @@ impl Shell {
         self.surfaces.live(doc)
     }
 
-    fn web_view(&mut self, doc: u32, bounds: Bounds<Pixels>, cx: &mut Context<Self>) -> Div {
+    fn web_view(
+        &mut self,
+        doc: u32,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         if self.reference_input().or(self.document) == Some(doc) {
             self.panes.offset = (bounds.left().into(), bounds.top().into());
         }
         let w = f32::from(bounds.size.width).max(1.);
         let h = f32::from(bounds.size.height).max(1.);
         let target = (w.min(3840.) as u32, h.min(2160.) as u32);
-        if self.panes.sizes.insert(doc, target) != Some(target) {
-            self.page
-                .send(format!("viewport {doc} {} {}", target.0, target.1));
+        let frame = self.surfaces.live(doc);
+        if let Some(command) = self.panes.viewport(
+            doc,
+            target,
+            window.refresh_interval(cx),
+            frame.map(|f| f.source),
+        ) {
+            self.page.send(command);
         }
         let view = div()
             .relative()
@@ -818,7 +861,7 @@ impl Shell {
             .h(px(h))
             .overflow_hidden();
         let image = |f: &Update| img(f.image.clone()).size_full().object_fit(ObjectFit::Fill);
-        let Some(frame) = self.frame_for(doc) else {
+        let Some(frame) = frame else {
             return view.occlude().children(
                 self.surfaces
                     .held(doc, std::time::Instant::now())
@@ -1004,10 +1047,11 @@ impl Shell {
     pub(super) fn page_area(
         &mut self,
         bounds: Bounds<Pixels>,
-        detached: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let c = chrome::colors(cx);
+        let detached = self.is_detached(window);
         let pair = self.pair();
         let mut area = div().relative().size_full().bg(rgb(c.border));
         let maximized = self
@@ -1015,7 +1059,7 @@ impl Shell {
             .maximized
             .and_then(|_| pair?.side(self.forest.current()?));
         if maximized.is_some() && self.third_visible() && self.reference_input().is_some() {
-            return area.child(self.reference_pane(bounds, bounds.origin, cx));
+            return area.child(self.reference_pane(bounds, bounds.origin, window, cx));
         }
         let mut third = None;
         let layout = pair
@@ -1060,7 +1104,7 @@ impl Shell {
                 } else {
                     rect
                 };
-                pane = pane.child(self.web_view(doc, view, cx));
+                pane = pane.child(self.web_view(doc, view, window, cx));
             } else if let Some(v) = visit {
                 let opening = self.panes.other.loading.is_some()
                     || self.tree.view.restoring(&self.tree.browser) == Some(v);
@@ -1135,7 +1179,7 @@ impl Shell {
             area = area.child(pane);
         }
         if let Some(rect) = third {
-            area = area.child(self.reference_pane(rect, bounds.origin, cx));
+            area = area.child(self.reference_pane(rect, bounds.origin, window, cx));
         }
         if let Some(layout) = layout {
             area = area.child(self.divider(bounds, layout.center, cx));
@@ -1547,7 +1591,7 @@ impl Shell {
         if reference && self.reference_input() == Some(doc) && present {
             self.page.send(format!("refocus {doc}"));
         }
-        self.panes.sizes.remove(&old);
+        self.panes.viewports.remove(&old);
         self.refresh()?;
         self.remember_document(doc, page, Some(old), source, history, cx);
         self.apply_mute();
@@ -1563,6 +1607,46 @@ impl Drop for Shell {
         }
         self.clear_reference();
         self.panes.other.view.flush_scroll(&mut self.tree.browser);
+    }
+}
+
+#[cfg(test)]
+mod viewport_tests {
+    use super::*;
+
+    #[test]
+    fn same_size_pages_follow_their_own_display_and_paint_source() {
+        let mut panes = Panes::default();
+        let fast = Some(Duration::from_micros(6944));
+        let faster = Some(Duration::from_micros(6061));
+        let gpu = Some(Source::CefTexture);
+        for (doc, interval, source, expected) in [
+            (1, fast, None, Some(60)),
+            (1, fast, gpu, Some(144)),
+            (2, None, gpu, Some(60)),
+            (1, fast, gpu, None),
+            (1, faster, gpu, Some(165)),
+            (1, fast, Some(Source::CefPaint), Some(60)),
+        ] {
+            assert_eq!(
+                panes.viewport(doc, (800, 600), interval, source),
+                expected.map(|fps| format!("viewport {doc} 800 600 {fps}"))
+            );
+        }
+    }
+
+    #[test]
+    fn viewport_rates_round_to_hz_and_stay_within_limits() {
+        for (interval, expected) in [
+            (Duration::ZERO, 60),
+            (Duration::from_micros(16683), 60),
+            (Duration::from_micros(20000), 50),
+            (Duration::from_micros(2778), 240),
+        ] {
+            let command =
+                Panes::default().viewport(3, (640, 480), Some(interval), Some(Source::CefTexture));
+            assert_eq!(command, Some(format!("viewport 3 640 480 {expected}")));
+        }
     }
 }
 

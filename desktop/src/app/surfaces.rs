@@ -175,7 +175,7 @@ impl Shell {
                 async_io::Timer::at(now + HOLD).await;
                 let _ = this.update(cx, |shell, cx| {
                     if shell.viewing(doc) && shell.surfaces.live(doc).is_none() {
-                        shell.panes.sizes.remove(&doc);
+                        shell.panes.viewports.remove(&doc);
                         cx.notify();
                     }
                 });

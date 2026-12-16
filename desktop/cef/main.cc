@@ -435,7 +435,7 @@ class Page final : public CefClient,
 
     bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int, const CefString &url, const CefString &,
                        WindowOpenDisposition, bool gesture, const CefPopupFeatures &features, CefWindowInfo &window,
-                       CefRefPtr<CefClient> &client, CefBrowserSettings &, CefRefPtr<CefDictionaryValue> &,
+                       CefRefPtr<CefClient> &client, CefBrowserSettings &settings, CefRefPtr<CefDictionaryValue> &,
                        bool *) override {
         if (closing_ || !gesture || (!opener_ && (mode_ != Mode::Browser || session_.Focused() != this)))
             return true;
@@ -451,6 +451,7 @@ class Page final : public CefClient,
             return true;
         window.SetAsWindowless(0);
         window.shared_texture_enabled = false;
+        settings.windowless_frame_rate = 60;
         popup_ = new Page(session_, Mode::Popup, blocker_, nullptr);
         popup_->opener_ = this;
         popup_->width_ = std::clamp(features.widthSet ? features.width : 520, 320, 1400);
@@ -626,7 +627,7 @@ class Page final : public CefClient,
         if (closing_ || !browser_)
             return;
         auto host = browser_->GetHost();
-        int w, h, section;
+        int w, h, section, fps = 0;
         const auto action = std::string_view(line).substr(0, line.find(' '));
         if (mode_ == Mode::Browser && session_.Focused() != this && (ReferenceInput(action) || action == "click"))
             return;
@@ -642,7 +643,14 @@ class Page final : public CefClient,
                 else
                     popup_->Input(input);
             }
-        } else if (sscanf(line.c_str(), "resize %d %d", &w, &h) == 2 && w > 0 && h > 0 && w <= 3840 && h <= 2160) {
+        } else if (sscanf(line.c_str(), "resize %d %d %d", &w, &h, &fps) >= 2 &&
+                   w > 0 && h > 0 && w <= 3840 && h <= 2160) {
+            fps = std::min(fps, session_.gpu && mode_ == Mode::Browser ? 240 : 60);
+            if (fps > 0 && fps != host->GetWindowlessFrameRate()) {
+                host->SetWindowlessFrameRate(fps);
+                if (width_ == w && height_ == h)
+                    return;
+            }
             width_ = w;
             height_ = h;
             host->WasResized();

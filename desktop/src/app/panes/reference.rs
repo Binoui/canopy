@@ -179,7 +179,7 @@ impl Shell {
         r.page.view.flush_scroll(&mut self.tree.browser);
         self.page.send("reference 0".into());
         if let Some(doc) = r.page.doc {
-            self.panes.sizes.remove(&doc);
+            self.panes.viewports.remove(&doc);
             if self.pressed == Some(doc) {
                 self.pressed = None;
             }
@@ -572,6 +572,7 @@ impl Shell {
     pub(crate) fn reference_overlay(
         &mut self,
         bounds: Bounds<Pixels>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let r = self.panes.reference.as_ref()?;
@@ -580,14 +581,7 @@ impl Shell {
         }
         let (title, _) = self.reference_details()?;
         let dock = self.dock_label();
-        Some(self.floating_view(
-            bounds,
-            r.page.doc,
-            title,
-            dock,
-            r.focus == Focus::Active,
-            cx,
-        ))
+        Some(self.floating_view(bounds, window, title, dock, r.focus == Focus::Active, cx))
     }
 }
 
@@ -649,6 +643,7 @@ impl Shell {
         &mut self,
         rect: Bounds<Pixels>,
         origin: Point<Pixels>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let c = chrome::colors(cx);
@@ -686,6 +681,6 @@ impl Shell {
         };
         let first = !self.has_window_reference() && self.panes.maximized.is_some();
         pane.child(self.pane_header(visit, doc, rect, first, cx))
-            .child(self.web_view(doc, content_bounds(rect), cx))
+            .child(self.web_view(doc, content_bounds(rect), window, cx))
     }
 }

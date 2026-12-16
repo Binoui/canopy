@@ -209,7 +209,11 @@ On Arch Linux, run `desktop/linux/prepare-weston` once to enable this path for t
 
 A prepared checkout uses GPU frames on the next launch. Set `CANOPY_GPU=0` to use software frames. A missing compositor or failed EGL setup selects software paint. If the GPUI adapter cannot import an image, the helper reads the pixels back for the CPU path. A lost helper or broken GPU connection during browsing can require a restart. Popups use software paint.
 
+On Wayland, GPU pages follow the refresh rate of their window's display up to 240 fps. A detached page follows its own display. Canopy requests 60 fps on X11 and when the display rate is unknown. Software paint, GPU readback and popups stay at or below 60 fps.
+
 With the desktop verification dependencies installed, run `desktop/check-rendering --gpu` and `desktop/check-rendering --software`. Each uses an isolated profile to check page colors, scrolling under a menu, wheel input, a Chromium popup and shutdown. The GPU check fails if the browser silently switches to readback. `desktop/check-rendering --readback` hides the Vulkan drivers from GPUI and checks the fallback with OpenGL.
+
+To measure scrolling, prepare Weston 15 as above and run `cargo build --release --locked --bin canopy`, then `desktop/check-pacing --hz 144 --trace /tmp/canopy-pacing.json`. The check builds a small Weston module with a C compiler and the Pixman, Wayland server and GLES development files. It samples a colored strip on a local article in a private compositor. It counts distinct scroll positions and repeated images, reports the gaps between movements, and checks that Canopy saved the final position. Use `--hz 60` to compare at a lower refresh rate.
 
 ## Verify on Linux
 

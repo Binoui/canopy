@@ -135,13 +135,14 @@ impl Shell {
     pub(crate) fn floating_view(
         &mut self,
         bounds: Bounds<Pixels>,
-        doc: Option<u32>,
+        window: &Window,
         title: String,
         dock_label: String,
         focused: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let c = chrome::colors(cx);
+        let doc = self.reference_doc();
         let float = &mut self.panes.float_box;
         let rect = float.layout(bounds.size);
         let collapsed = float.collapsed;
@@ -149,7 +150,7 @@ impl Shell {
         let content = web_bounds(rect, bounds.origin);
         let view = (!collapsed && !content.is_empty()).then(|| match doc {
             Some(doc) => self
-                .web_view(doc, content, cx)
+                .web_view(doc, content, window, cx)
                 .capture_any_mouse_down(cx.listener(|s, _, _, cx| s.focus_float(cx))),
             None => div()
                 .flex_1()
