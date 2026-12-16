@@ -13,6 +13,8 @@ expect Atlas
 "$V" click 1230 20
 address "$site/Beta"
 expect Beta
+"$V" click 309 20
+expect Beta
 "$V" click 792 20
 key Left
 key Escape
@@ -30,6 +32,9 @@ fi
 echo 'PASS placement menu kept keys out of the page'
 key ctrl+alt+Left
 expect Atlas
+"$V" click 844 20
+expect Atlas
+echo 'PASS disabled Back and Forward leave the other pane focused'
 "$V" click 674 20
 "$V" type "$site/Delta"
 key Return

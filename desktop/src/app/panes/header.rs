@@ -4,8 +4,6 @@ use gpui::Stateful;
 #[derive(Clone, Copy)]
 pub(crate) enum PaneAction {
     Address(u32),
-    Back(u32),
-    Forward(u32),
     Reload(u32),
     Add(u32),
     Switch,
@@ -22,8 +20,6 @@ impl PaneAction {
     pub(crate) fn label(self) -> (&'static str, &'static str) {
         match self {
             Self::Address(_) => ("search", "Edit address"),
-            Self::Back(_) => ("back", "Back"),
-            Self::Forward(_) => ("forward", "Forward"),
             Self::Reload(_) => ("reload", "Reload"),
             Self::Add(_) => ("plus", "Add pane"),
             Self::Switch => ("cycle", "Focus next pane"),
@@ -44,8 +40,6 @@ impl PaneAction {
                     shell.search(true, cx);
                 }
             }
-            Self::Back(doc) => shell.history_for(doc, Act::Back, cx),
-            Self::Forward(doc) => shell.history_for(doc, Act::Forward, cx),
             Self::Reload(doc) => shell.history_for(doc, Act::Reload, cx),
             Self::Add(doc) => {
                 if shell.focus_document(doc, cx) {
@@ -67,7 +61,13 @@ impl PaneAction {
     }
 }
 
-fn control(doc: u32, name: &'static str, tip: &'static str, cx: &Context<Shell>) -> Stateful<Div> {
+fn control(
+    doc: u32,
+    name: &'static str,
+    tip: &'static str,
+    enabled: bool,
+    cx: &Context<Shell>,
+) -> Stateful<Div> {
     let c = chrome::colors(cx);
     div()
         .id((name, doc as usize))
@@ -77,9 +77,10 @@ fn control(doc: u32, name: &'static str, tip: &'static str, cx: &Context<Shell>)
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
         .rounded_md()
-        .hover(|s| s.bg(rgb(c.hover)))
+        .when(enabled, |button| {
+            button.cursor_pointer().hover(|s| s.bg(rgb(c.hover)))
+        })
         .tooltip(move |_, cx| cx.new(|_| chrome::Tip(tip.into())).into())
 }
 
@@ -91,7 +92,7 @@ fn action_button(doc: u32, action: PaneAction, wide: bool, cx: &Context<Shell>) 
         PaneAction::Add(_) | PaneAction::Restore | PaneAction::Dock
     );
     let color = if accent { c.ink } else { c.muted };
-    control(doc, name, title, cx)
+    control(doc, name, title, true, cx)
         .child(chrome::icon(name, 16., color))
         .when(wide && accent, |button| {
             button
@@ -106,6 +107,35 @@ fn action_button(doc: u32, action: PaneAction, wide: bool, cx: &Context<Shell>) 
 }
 
 impl Shell {
+    pub(in crate::app) fn history_buttons(
+        &self,
+        pane: Option<u32>,
+        page: Option<&Visit>,
+        cx: &Context<Self>,
+    ) -> [Stateful<Div>; 2] {
+        let c = chrome::colors(cx);
+        let doc = pane.or_else(|| self.reference_input()).or(self.document);
+        let (back, forward) = self.history_available(doc, page);
+        let arrow = |name, tip, available, action: fn() -> Act| {
+            let color = if available { c.text } else { c.faint };
+            control(doc.unwrap_or_default(), name, tip, available, cx)
+                .child(chrome::icon(name, 16., color))
+                .when(available, |button| {
+                    button.on_click(cx.listener(move |s, _, _, cx| {
+                        if let Some(doc) = pane {
+                            s.history_for(doc, action(), cx);
+                        } else {
+                            s.page_command(action(), cx);
+                        }
+                    }))
+                })
+        };
+        [
+            arrow("back", "Back", back, || Act::Back),
+            arrow("forward", "Forward", forward, || Act::Forward),
+        ]
+    }
+
     pub(super) fn pane_identity(
         &self,
         visit: VisitId,
@@ -191,7 +221,7 @@ impl Shell {
         menu: Vec<PaneAction>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        control(doc, "more", "More actions", cx)
+        control(doc, "more", "More actions", true, cx)
             .child(chrome::icon("more", 16., chrome::colors(cx).muted))
             .on_click(cx.listener(move |s, _, _, cx| {
                 if s.focus_document(doc, cx) {
@@ -235,35 +265,21 @@ impl Shell {
             (bar, width)
         };
         let mut menu = Vec::new();
-        let number = if reference {
-            "3"
-        } else if pair.is_some_and(|p| p.slots[1] == Some(visit)) {
-            "2"
-        } else {
-            "1"
-        };
         if !reference {
-            let grip = control(doc, "place", "Drag or click to move this page", cx)
-                .child(chrome::pane_number(number, focused, cx))
+            let grip = control(doc, "place", "Drag or click to move this page", true, cx)
+                .child(chrome::icon(
+                    "grip",
+                    19.,
+                    if focused { c.green } else { c.muted },
+                ))
                 .on_click(cx.listener(move |s, _, window, cx| {
                     s.choose_placement(PlacementSource::Page(visit), window, cx);
                 }));
             bar = bar.child(self.draggable_page(grip, visit, cx));
         } else if !detached {
-            bar = bar.child(chrome::pane_number(number, focused, cx).mx(px(4.)));
+            bar = bar.child(chrome::pane_number("3", focused, cx).mx(px(4.)));
         }
-        let (back, forward) = self.history_available(Some(doc), self.forest.visit(visit));
-        for (available, action, threshold) in
-            [(back, Back(doc), 210.), (forward, Forward(doc), 240.)]
-        {
-            if available {
-                if width >= threshold {
-                    bar = bar.child(action_button(doc, action, false, cx));
-                } else {
-                    menu.push(action);
-                }
-            }
-        }
+        bar = bar.children(self.history_buttons(Some(doc), self.forest.visit(visit), cx));
         bar = bar.child(
             self.pane_identity(visit, doc, cx)
                 .h(px(34.))
