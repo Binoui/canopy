@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+site="http://fixture.localhost:$PORT/p"
+open_window "$site/Apple"
+expect Apple
+"$V" key ctrl+d
+load "$site/Atlas" Atlas
+atlas=$(sql 'select current_id from session')
+"$V" click 1230 20
+"$V" shot launcher window
+"$V" type "$site/Beta"
+"$V" shot address window
+"$V" key Return
+expect Beta
+beta=$(sql 'select current_id from session')
+[[ $(sql "select parent_id from visits where id='$beta'") == "$atlas" ]]
+"$V" key ctrl+alt+Left
+expect Atlas
+echo 'PASS Add pane accepts an address immediately and keeps the original page on the left'
+
+"$V" key ctrl+alt+shift+s
+"$V" key ctrl+alt+s
+"$V" shot shortcuts window
+"$V" click 860 174
+expect Apple
+[[ $(sql 'select parent_id from visits join session on current_id=id') == "$atlas" ]]
+[[ $(sql 'select count(*) from tree_state') == 2 ]]
+"$V" key ctrl+alt+Left
+expect Atlas
+echo 'PASS the bookmark fills the split in the same session'
+
+"$V" key ctrl+alt+shift+s
+"$V" key ctrl+alt+s
+"$V" shot sidebar window
+"$V" click 110 196
+expect Beta
+[[ $(sql 'select current_id from session') == "$beta" ]]
+"$V" key ctrl+alt+Left
+expect Atlas
+echo 'PASS the sidebar reuses the saved page beside the original'
+
+"$V" key ctrl+alt+shift+s
+"$V" key ctrl+alt+s
+"$V" key ctrl+w
+expect Atlas
+[[ $(sql 'select current_id from session') == "$atlas" ]]
+[[ $(sql 'select count(*) from visits') == 4 ]]
+echo 'PASS closing the launcher keeps the original page'
+
+load "$url/live" Notebook
+"$V" key ctrl+alt+s
+"$V" type "discard this text"
+"$V" key ctrl+k
+"$V" type "$url/target"
+"$V" click 392 166
+"$V" type tester
+"$V" click 921 51
+"$V" key Return
+expect Target
+"$V" click 470 411
+expect '1 draft new 0'
+[[ $(wc -l < "$RUN/port.hits") == 1 ]]
+echo 'PASS each pane keeps its draft when focus moves between them'
+
+load "$site/Willow" Willow
+"$V" key ctrl+alt+p
+popup=$(timeout 8 xdotool search --sync --onlyvisible --name 'Canopy.*Page window' | head -1)
+xdotool windowfocus "$id" sleep .6
+"$V" type "$site/Forest"
+"$V" key Return
+expect Forest
+xdotool windowfocus "$popup"
+expect Willow
+xdotool windowfocus "$id"
+expect Forest
+echo 'PASS filling the main window keeps the other page detached'
+close_window
