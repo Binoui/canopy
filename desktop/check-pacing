@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Measure distinct scroll positions in a private Wayland compositor's framebuffer."""
+
+import argparse
+import json
+import os
+import sqlite3
+import statistics
+import subprocess
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+desktop = Path(__file__).resolve().parent
+weston = desktop / "target/weston"
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--bin", type=Path, default=desktop.parent / "target/release/canopy")
+parser.add_argument("--hz", type=float, default=144)
+parser.add_argument("--trace", type=Path, help="save compositor samples and frame gaps as JSON")
+args = parser.parse_args()
+if not 1 <= args.hz <= 240:
+    parser.error("choose a refresh rate between 1 and 240 Hz")
+if not (weston / "weston").exists() or not args.bin.is_file():
+    parser.error("run desktop/linux/prepare-weston and build Canopy in release mode first")
+
+# Reverse the red ramp every 256 rows so texture filtering cannot blend 255 with 0 at a seam.
+article = """<!doctype html><title>Garden</title>
+<style>body {margin:0 auto;width:715px;font:18px/1.53 sans-serif;background:#f6f4ee}
+canvas {position:absolute;top:0;left:300px;width:120px;height:8000px;image-rendering:pixelated}</style>
+<canvas width="1" height="8000"></canvas>
+<script>
+const ctx = document.querySelector("canvas").getContext("2d");
+for (let y = 0; y < 8000; y++) {
+    const red = (y & 256) ? 255 - (y % 256) : y % 256;
+    ctx.fillStyle = `rgb(${red},${y >> 8},203)`;
+    ctx.fillRect(0, y, 1, 1);
+}
+let start, count = 0;
+function tick(t) {
+    start ??= t;
+    scrollTo(0, Math.round(1.4 * (t - start)));
+    count++;
+    if (t - start < 4500) requestAnimationFrame(tick);
+    else fetch(`/done/${count}/${scrollY}/${innerWidth}/${innerHeight}`);
+}
+setTimeout(() => requestAnimationFrame(tick), 1200);
+</script>""" + "".join(f"<p>Garden reading area, line {i} of the sample. Here is a paragraph of text.</p>" for i in range(500))
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(article.encode())
+        else:
+            self.send_response(204)
+            self.end_headers()
+            if self.path.startswith("/done/"):
+                self.server.result = list(map(int, self.path.split("/")[2:]))
+                self.server.done.set()
+
+
+def measure(root, server):
+    module = root / "probe.so"
+    flags = subprocess.check_output(
+        ["pkg-config", "--cflags", "--libs", "pixman-1", "wayland-server", "glesv2"], text=True
+    )
+    subprocess.run([
+        "cc", "-shared", "-fPIC", "-isystem", weston / "usr/include/libweston-15",
+        desktop / "linux/scroll-probe.c", "-o", module, *flags.split(),
+    ], check=True)
+    env = dict(os.environ, XDG_RUNTIME_DIR=str(root), CANOPY_GPU="1", CANOPY_BLOCKLISTS="")
+    for key in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
+        env.pop(key, None)
+    with (root / "output").open("w") as output, (root / "app").open("w") as app:
+        display = subprocess.Popen([
+            weston / "weston", "--backend=headless", "--fake-seat", "--shell=kiosk-shell.so",
+            "--renderer=gl", "--no-config", "--idle-time=0", "--width=1966", "--height=1070",
+            f"--refresh-rate={round(args.hz * 1000)}", "--socket=pace", f"--modules={module}",
+        ], env=env, stderr=output)
+        browser = None
+        try:
+            deadline = time.monotonic() + 5
+            while not (root / "pace").is_socket():
+                if display.poll() is not None or time.monotonic() > deadline:
+                    raise SystemExit((root / "output").read_text())
+                time.sleep(0.05)
+            browser = subprocess.Popen([
+                args.bin.resolve(), "--data-dir", root / "profile", f"http://127.0.0.1:{server.server_port}/",
+            ], env=dict(env, WAYLAND_DISPLAY="pace"), stdout=app, stderr=app)
+            if not server.done.wait(16):
+                raise SystemExit("Scroll timed out\n" + (root / "app").read_text())
+            finished = time.monotonic_ns() // 1000
+            time.sleep(0.6)
+        finally:
+            display.terminate()
+            for child in (display, browser):
+                if child is None:
+                    continue
+                try:
+                    child.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+    log = (root / "app").read_text()
+    if (browser.returncode or "presenting GPU frames" not in log or
+            "using CEF readback" in log or "CEF shutdown complete" not in log):
+        raise SystemExit(log)
+    return finished, [
+        list(map(int, row.split()[1:]))
+        for row in (root / "output").read_text().splitlines() if row.startswith("sample ")
+    ]
+
+
+with tempfile.TemporaryDirectory(dir="/tmp", prefix="pace-") as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
+    server.done = threading.Event()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        finished, samples = measure(Path(tmp), server)
+    finally:
+        server.shutdown()
+    callbacks, distance, width, height = server.result
+    with sqlite3.connect(f"file:{tmp}/profile/forest.sqlite3?mode=ro", uri=True) as db:
+        saved, = db.execute("SELECT scroll_y FROM visits JOIN session ON id = current_id").fetchone()
+    if saved != distance:
+        raise SystemExit(f"Saved position {saved} differs from page offset {distance}")
+
+positions = []
+repeats = 0
+for stamp, cost, y, blue, error in samples:
+    if error or (positions and blue != 203):
+        raise SystemExit("Could not read the scroll marker throughout the run")
+    if blue == 203:
+        if not positions or y != positions[-1][1]:
+            positions.append((stamp, y))
+        elif len(positions) > 1:
+            repeats += 1
+if len(positions) < 4 or distance < 6300 or positions[-1][1] - positions[0][1] != distance:
+    raise SystemExit("Displayed scroll distance did not match the page")
+if any(a[1] >= b[1] for a, b in zip(positions, positions[1:])):
+    raise SystemExit("Displayed scroll position went backwards")
+
+moving = [stamp for stamp, y in positions[1:]]
+gaps = [(b - a) / 1000 for a, b in zip(moving, moving[1:])]
+stats = dict(
+    hz=args.hz, size=[width, height], callbacks=callbacks, distance=distance,
+    distinct=len(moving), repeats=repeats, fps=round(1000 / statistics.mean(gaps), 2),
+    median_ms=round(statistics.median(gaps), 2),
+    p95_ms=round(statistics.quantiles(gaps, n=20)[18], 2),
+    probe_us=round(statistics.median(row[1] for row in samples)),
+    idle_frames=sum(row[0] > finished + 200_000 for row in samples),
+)
+print(json.dumps(stats))
+if args.trace:
+    args.trace.write_text(json.dumps(dict(stats=stats, samples=samples, gaps=gaps)))
