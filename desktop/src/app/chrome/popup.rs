@@ -91,7 +91,7 @@ impl Shell {
         let content = div()
             .w(px(w))
             .h(px(h))
-            .children(frame.map(|f| img(f.image.clone()).size_full().object_fit(ObjectFit::Fill)))
+            .children(frame.map(|f| page_image(f, ObjectFit::Fill)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, _, cx| {

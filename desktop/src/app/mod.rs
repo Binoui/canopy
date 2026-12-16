@@ -42,6 +42,7 @@ use gpui::{
 };
 use platform::{capture, downloads};
 use std::path::{Path, PathBuf};
+use surfaces::page_image;
 use tree::{Act, Change, Draft, HistoryTarget, LivePage, Target, Tree};
 use url::Url;
 
@@ -2255,11 +2256,7 @@ impl Render for Shell {
                 p.document == document && p.committed.page_url.origin() == load.url.origin()
             })
         {
-            surface = surface.child(
-                img(frame.image.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Fill),
-            );
+            surface = surface.child(page_image(frame, ObjectFit::Fill));
         } else {
             let (headline, hint) = if let Some(error) = &self.error {
                 ("Page unavailable", error.message.as_str())

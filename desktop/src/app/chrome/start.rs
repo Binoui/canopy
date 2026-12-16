@@ -263,11 +263,7 @@ impl Shell {
             .relative()
             .size_full()
             .when_some(document.and_then(|doc| self.frame_for(doc)), |d, frame| {
-                d.child(
-                    img(frame.image.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Fill),
-                )
+                d.child(page_image(frame, ObjectFit::Fill))
             })
             .child(
                 stack()
