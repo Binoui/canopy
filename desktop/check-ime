@@ -15,9 +15,11 @@ finish_ime() {
 }
 trap finish_ime EXIT
 for _ in {1..50}; do
-    if fcitx5-remote >/dev/null 2>&1; then break; fi
+    kill -0 "$im"
+    if xprop -root XIM_SERVERS | grep -q '@server=fcitx'; then break; fi
     sleep .1
 done
+xprop -root XIM_SERVERS | grep -q '@server=fcitx'
 open_window "$url/keys"
 expect 'page _ 0 0 up 0 0 0'
 xdotool windowfocus "$id" sleep .65 key ctrl+alt+shift+u
