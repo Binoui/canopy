@@ -38,6 +38,12 @@ impl Surfaces {
         Some(self.0.remove(index))
     }
 
+    pub(super) fn clear(&mut self, cx: &mut App) {
+        for surface in self.0.drain(..) {
+            cx.drop_image(surface.frame.image, None);
+        }
+    }
+
     pub(super) fn release(&mut self, doc: u32, cx: &mut App) {
         if let Some(old) = self.take(doc) {
             cx.drop_image(old.frame.image, None);
@@ -184,10 +190,14 @@ impl Shell {
             cx.drop_image(old.image, None);
         }
         if self.surfaces.live(doc).is_none() {
+            let generation = self.page.generation;
             cx.spawn(async move |this, cx| {
                 async_io::Timer::at(now + HOLD).await;
                 let _ = this.update(cx, |shell, cx| {
-                    if shell.viewing(doc) && shell.surfaces.live(doc).is_none() {
+                    if shell.page.generation == generation
+                        && shell.viewing(doc)
+                        && shell.surfaces.live(doc).is_none()
+                    {
                         shell.panes.viewports.remove(&doc);
                         cx.notify();
                     }

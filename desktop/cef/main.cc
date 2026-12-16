@@ -613,9 +613,34 @@ class Page final : public CefClient,
 
     void OnRenderProcessTerminated(CefRefPtr<CefBrowser>, TerminationStatus, int code,
                                    const CefString &reason) override {
-        session_.failed = true;
+        if (closing_)
+            return;
         fprintf(stderr, "CEF renderer terminated (%d) %s\n", code, reason.ToString().c_str());
-        Close();
+        if (mode_ != Mode::Browser) {
+            if (mode_ != Mode::Popup)
+                session_.failed = true;
+            return Close();
+        }
+        if (session_.active == this && !navigation_.document() && !navigation_.loading())
+            return;
+        int request = 0;
+        std::erase_if(session_.provisional, [&](const auto &entry) {
+            if (entry.second != this)
+                return false;
+            request = entry.first;
+            return true;
+        });
+        navigation_.crashed(request);
+        session_.parked.erase(navigation_.document());
+        if (session_.active != this) {
+            session_.Detach(this);
+            return Retire();
+        }
+        if (audio_)
+            audio_->document(0);
+        restore_y_ = 0;
+        pressed_ = finding_ = false;
+        Input("blank");
     }
 
     void Retire() {
@@ -738,6 +763,7 @@ class Page final : public CefClient,
             page->logins_->fill(page->browser_, page == this ? navigation_.document() : page->popup_document_,
                                 std::string_view(line).substr(5));
         } else if (mode_ == Mode::Browser && line == "blank") {
+            keyboard_ = {};
             session_.Detach(this);
             if (popup_)
                 popup_->Close();

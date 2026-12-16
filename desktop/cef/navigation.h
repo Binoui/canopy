@@ -61,6 +61,8 @@ class Navigation {
     int document_ = 0;
     int previous_ = 0;
     bool submission_ = false;
+    std::string requested_get_, committed_get_;
+    int published_ = 0;
 
     static bool web(std::string_view url) { return url.starts_with("https://") || url.starts_with("http://"); }
 
@@ -77,6 +79,8 @@ class Navigation {
                         traversal_.reset();
                 }
             }
+            if (event->GetString("event") == "commit")
+                published_ = event->GetInt("document");
             SendEvent(event);
             notices_.pop_front();
         }
@@ -191,13 +195,40 @@ class Navigation {
             return false;
         load_.reset();
         traversal_.reset();
+        requested_get_.clear();
         browser->StopLoad();
         return true;
     }
 
+    void crashed(int request) {
+        if (load_)
+            request = load_->request;
+        if (traversal_)
+            request = traversal_->request;
+        for (const auto &notice : notices_) {
+            if (notice.traversal)
+                request = notice.traversal->request;
+            else if (int id = notice.event->GetInt("request"))
+                request = id;
+        }
+        notices_.clear();
+        if (!published_ && !request)
+            return;
+        auto event = CefDictionaryValue::Create();
+        event->SetString("event", "crashed");
+        event->SetInt("document", published_);
+        event->SetInt("request", request);
+        SendEvent(event);
+    }
+
     void blank(CefRefPtr<CefBrowser> browser) {
         stop(browser);
-        document_ = previous_ = 0;
+        document_ = previous_ = published_ = 0;
+        lifecycle_method_ = 0;
+        frozen_ = retried_thaw_ = false;
+        submission_ = false;
+        requested_get_.clear();
+        committed_get_.clear();
         notices_.clear();
         browser->GetMainFrame()->LoadURL("about:blank");
     }
@@ -223,6 +254,7 @@ class Navigation {
                 return false;
             }
         }
+        requested_get_ = request->GetMethod() == "GET" ? url : std::string{};
         if (!redirect) {
             submission_ = post && !returning;
             if (document_ && !traversal_ && !load_)
@@ -236,8 +268,12 @@ class Navigation {
     }
 
     void start(const std::string &url) {
-        if (web(url))
+        if (web(url)) {
+            committed_get_ = std::exchange(requested_get_, {});
+            if (committed_get_ != url)
+                committed_get_.clear();
             document_ = next_document();
+        }
     }
 
     void address(CefRefPtr<CefBrowser> browser, CefRefPtr<CefNavigationEntry> entry) {
@@ -257,6 +293,7 @@ class Navigation {
         event->SetInt("previous", previous_);
         event->SetInt("document", document_);
         event->SetString("url", url);
+        event->SetBool("get", committed_get_ == url && !entry->HasPostData());
         event->SetBool("post", entry->HasPostData());
         event->SetBool("submission", full && !returning && (submission_ || entry->HasPostData()));
         event->SetBool("traversal", returning);

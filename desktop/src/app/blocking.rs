@@ -8,7 +8,8 @@ use std::time::{Duration, SystemTime};
 pub(super) struct Blocking {
     pub prefs: BlockingPrefs,
     refresher: Option<Arc<BlocklistRefresher>>,
-    pub detail: Option<String>,
+    detail: Option<String>,
+    pub disconnected: bool,
     running: bool,
 }
 
@@ -33,29 +34,24 @@ impl Blocking {
                 prefs,
                 refresher: (!empty).then(|| Arc::new(refresher)),
                 detail,
+                disconnected: false,
                 running: false,
             },
             blocker,
         )
     }
+
+    pub fn detail(&self) -> Option<&str> {
+        if self.disconnected {
+            Some("Filtering stopped. Restart Canopy to try again.")
+        } else {
+            self.detail.as_deref()
+        }
+    }
 }
 
 impl Shell {
-    pub(super) fn start_blocking(
-        &mut self,
-        disconnected: async_channel::Receiver<()>,
-        cx: &mut Context<Self>,
-    ) {
-        cx.spawn(async move |this, cx| {
-            let _ = disconnected.recv().await;
-            let _ = this.update(cx, |app, cx| {
-                app.blocking.refresher = None;
-                app.blocking.detail =
-                    Some("Filtering stopped. Restart Canopy to try again.".into());
-                cx.notify();
-            });
-        })
-        .detach();
+    pub(super) fn start_blocking(&mut self, cx: &mut Context<Self>) {
         self.refresh_lists(cx);
         cx.spawn(async move |this, cx| {
             loop {
@@ -82,9 +78,6 @@ impl Shell {
             let result = refresh.await;
             let _ = this.update(cx, |app, cx| {
                 app.blocking.running = false;
-                if app.blocking.refresher.is_none() {
-                    return;
-                }
                 match result {
                     RefreshOutcome::Failed { message, .. } => app.blocking.detail = Some(message),
                     RefreshOutcome::Updated { .. } | RefreshOutcome::NotDue => {

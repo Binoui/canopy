@@ -409,8 +409,8 @@ impl Shell {
             .child(
                 form.section(Blocking, "Block ads and trackers", cx)
                     .child(toggle(on, Choice::Blocking, cx))
-                    .when_some(self.blocking.detail.as_ref().filter(|_| on), |s, detail| {
-                        s.child(c.muted().child(detail.clone()))
+                    .when_some(self.blocking.detail().filter(|_| on), |s, detail| {
+                        s.child(c.muted().child(detail.to_owned()))
                     }),
             );
         if let Some((origin, blocked)) = self.site_switch() {

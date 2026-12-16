@@ -115,14 +115,17 @@ impl Transfer {
 impl Shell {
     pub(crate) fn download_started(&mut self, id: u32, name: String, url: Option<String>) {
         let visit = self.document.and(self.forest.current());
-        if let Some(name) = self.transfers.start(id, visit, &name, url.as_deref()) {
+        if let Some(run) = self.page.run()
+            && let Some(name) = run.transfers.start(id, visit, &name, url.as_deref())
+        {
             let message = format!("Downloading {name}");
             self.notice(message);
         }
     }
 
     pub(crate) fn download_finished(&mut self, id: u32, complete: bool, cx: &mut Context<Self>) {
-        let (transfer, file) = match self.transfers.finish(id, complete) {
+        let Some(run) = self.page.run() else { return };
+        let (transfer, file) = match run.transfers.finish(id, complete) {
             Ok(Some(transfer)) => transfer,
             Ok(None) => return,
             Err(error) => return self.notice(format!("Download failed. {error}")),

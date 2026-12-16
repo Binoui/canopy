@@ -76,6 +76,7 @@ impl Permissions {
 
     pub(crate) fn end_document(&mut self, document: u32) {
         self.desktop.remove(&document);
+        self.pending.take_if(|request| request.document == document);
     }
 
     pub(crate) fn allowed(&self, document: u32, site: &WebOrigin, kind: PermissionKind) -> bool {
@@ -213,6 +214,7 @@ impl Shell {
         {
             return self.desktop_reply(document, &site, id, json!("denied"));
         }
+        let generation = self.page.generation;
         let session = self.permissions.services(document, &site);
         match request {
             DesktopRequest::Locate { precise } => {
@@ -227,7 +229,8 @@ impl Shell {
                                 .get(&document)
                                 .and_then(|s| s.location.as_ref())
                                 .is_some_and(|(active, _)| *active == id);
-                            if active
+                            if shell.page.generation == generation
+                                && active
                                 && shell.desktop_origin(document, site.as_str()).is_some()
                                 && shell.permissions.allowed(document, &site, kind)
                             {
@@ -270,6 +273,9 @@ impl Shell {
                         let _quit = quit;
                         while let Ok((id, event)) = replies.recv().await {
                             let _ = this.update_in(cx, |shell, window, cx| {
+                                if shell.page.generation != generation {
+                                    return;
+                                }
                                 let Some(session) = shell.permissions.desktop.get_mut(&document)
                                 else {
                                     return;

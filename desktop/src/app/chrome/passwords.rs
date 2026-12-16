@@ -15,6 +15,10 @@ impl Shell {
     pub(crate) fn apply_provider(&mut self, logins: logins::LoginsUi) {
         self.logins = logins;
         self.login_panel = None;
+        self.configure_logins();
+    }
+
+    pub(crate) fn configure_logins(&mut self) {
         let enabled = self.provider_enabled() && self.replication.logins.is_some();
         self.page
             .send(if enabled { "logins on" } else { "logins off" }.into());
@@ -165,8 +169,12 @@ impl Shell {
                 self.logins
                     .pick(vault, &origin, offer, index)
                     .and_then(|(user, password)| {
-                        self.page
-                            .fill(document, &origin, &user, password.as_ref())?;
+                        self.page.run().context("Chromium stopped.")?.page.fill(
+                            document,
+                            &origin,
+                            &user,
+                            password.as_ref(),
+                        )?;
                         Ok(())
                     });
             if let Err(error) = fill {

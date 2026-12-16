@@ -87,6 +87,8 @@ pub struct EntryId(pub u32);
 pub struct HistorySnapshot {
     pub entries: Vec<EntryId>,
     pub index: usize,
+    #[serde(default)]
+    pub get: bool,
     pub post: bool,
     pub traversal: bool,
     pub submission: bool,
@@ -238,6 +240,10 @@ pub enum Event {
     Awake {
         document: u32,
         token: u32,
+    },
+    Crashed {
+        document: u32,
+        request: u32,
     },
     Released {
         document: u32,
