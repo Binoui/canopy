@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS=""
+key() { "$V" key "$1"; }
+editor() { key ctrl+comma; key Tab; key Return; }
+canvas() {
+    "$V" shot "$1" window
+    local actual
+    actual=$(magick "$EVIDENCE/$1.png" -format '%[hex:p{320,300}]' info:)
+    [[ ${actual:0:6} == "$2" ]] || { echo "Expected $2, saw $actual in $1"; exit 1; }
+}
+open_window "$url/theme"
+expect Dark
+editor
+canvas canopy 0D1417
+"$V" drag 892 356 1038 356
+"$V" click 562 504
+python3 - <<'PYTHON'
+import json, tkinter
+theme = json.loads(tkinter.Tk().clipboard_get())
+assert theme["accent"] == "#FFDEAE", theme
+PYTHON
+"$V" click 480 502
+key ctrl+w
+[[ ! -e "$profile/theme.json" ]]
+key ctrl+comma
+"$V" click 1010 165
+"$V" click 624 194
+canvas clicked 0E1729
+key Left
+echo 'PASS drag, copy, close without saving and click a preset'
+key Right
+canvas glacier 0E1729
+key Right
+canvas maple 211613
+key Right
+canvas orchid 1E1526
+key Right
+canvas graphite 151515
+key Tab
+key Right
+canvas graphite-light F6F6F6
+expect Dark
+key Escape
+canvas cancelled 0D1417
+[[ ! -e "$profile/theme.json" ]]
+echo 'PASS five previews, independent website appearance and cancel'
+key Return
+key Tab
+key Tab
+"$V" type 'invalid'
+key Return
+[[ ! -e "$profile/theme.json" ]]
+key ctrl+a
+"$V" type '151E2B'
+key Tab
+"$V" type '99ddee'
+canvas custom 151E2B
+key Tab
+key Tab
+key Return
+python3 - <<'PY'
+import json, tkinter
+theme = json.loads(tkinter.Tk().clipboard_get())
+assert theme == dict(version=1, name="Custom", appearance="dark", canvas="#151E2B", accent="#99DDEE"), theme
+PY
+key shift+Tab
+key Return
+canvas reset 0D1417
+key Tab
+key Tab
+key Return
+canvas pasted 151E2B
+key ctrl+Return
+key Escape
+close_window
+open_window "$url/theme"
+expect Dark
+editor
+canvas restarted 151E2B
+key Right
+key Return
+canvas original 0D1417
+key Return
+key Left
+key Return
+canvas restored 151E2B
+echo 'PASS invalid input, copy, reset, paste, restart and restore Custom'
+key Return
+"$V" resize 740 480
+key Tab
+key Right
+key Tab
+"$V" type FFF7EE
+key Tab
+"$V" type 783514
+"$V" shot compact window
+key Return
+key shift+Tab
+key Right
+expect Light
+"$V" resize 1280 800
+canvas override FFF7EE
+key Tab
+key Return
+key Tab
+key Tab
+key Tab
+key Tab
+key Return
+key ctrl+Return
+python3 - "$profile/theme.json" <<'PY'
+import json, sys
+custom = json.load(open(sys.argv[1]))["custom"]
+assert "light" not in custom and custom["dark"]["accent"] == "#99DDEE", custom
+PY
+echo 'PASS compact light override, appearance switch and automatic light'
+close_window
