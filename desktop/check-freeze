@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096 CANOPY_FREEZE_AFTER_SECS=2
+source "$(dirname "$0")/check-profile.sh"
+open_window "$url/freeze"
+expect Awake
+"$V" type keep
+load "$url/target" Target
+for cycle in 1 2; do
+    sleep 7
+    "$V" key ctrl+1
+    expect "keep $cycle $cycle true true"
+    "$V" key ctrl+2
+    expect Target
+done
+close_window
+echo 'PASS idle pages suspend timers and resume with the original draft'

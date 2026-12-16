@@ -608,24 +608,56 @@ impl Shell {
         self.refresh_from_store()
     }
 
+    fn reconcile_idle(&mut self, grace: std::time::Duration) -> bool {
+        use tree::Idle;
+        let now = std::time::Instant::now();
+        let mut check_memory = false;
+        for i in 0..self.live_pages.len() {
+            let page = &self.live_pages[i];
+            let doc = page.document;
+            let hidden = !self.viewing(doc) && !page.playing && !self.in_use(doc);
+            check_memory |= hidden;
+            let idle = hidden && !self.notifications_enabled(page);
+            let state = &mut self.live_pages[i].idle;
+            match (&*state, idle) {
+                (Idle::AfterAudio(stop), _) if now.duration_since(*stop).as_secs() < 30 => {}
+                (Idle::AfterAudio(_) | Idle::Active, true) => *state = Idle::Since(now),
+                (Idle::Since(start), true) if now.duration_since(*start) >= grace => {
+                    self.next_request += 1;
+                    self.page
+                        .send(format!("freeze {doc} {}", self.next_request));
+                    *state = Idle::FreezeRequested(self.next_request);
+                }
+                (Idle::FreezeRequested(_), false) => {
+                    self.page.send(format!("thaw {doc}"));
+                    *state = Idle::Active;
+                }
+                (Idle::Since(_) | Idle::AfterAudio(_), false) => *state = Idle::Active,
+                _ => {}
+            }
+        }
+        check_memory
+    }
+
     fn watch_live_pages(cx: &mut Context<Self>) {
         use canopy::budget::{self, Budget, Droppable};
-        let Ok(budget) = Budget::of_machine() else {
-            return;
-        };
+        use std::time::Duration;
+        let budget = Budget::of_machine().ok();
+        let grace = Duration::from_secs(
+            std::env::var("CANOPY_FREEZE_AFTER_SECS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(120),
+        );
         cx.spawn(async move |this, cx| {
             loop {
                 async_io::Timer::after(std::time::Duration::from_secs(2)).await;
-                let Ok(needed) = this.read_with(cx, |s, _| {
-                    s.live_pages
-                        .iter()
-                        .any(|p| !p.playing && !s.viewing(p.document) && !s.in_use(p.document))
-                }) else {
+                let Ok(needed) = this.update(cx, |s, _| s.reconcile_idle(grace)) else {
                     return;
                 };
-                if !needed {
+                let Some(budget) = budget.filter(|_| needed) else {
                     continue;
-                }
+                };
                 let Ok(used) = cx.background_spawn(async { budget::measure() }).await else {
                     continue;
                 };
@@ -1200,6 +1232,12 @@ impl Shell {
                 }
                 return Ok(());
             }
+            Event::Awake { document, token } => {
+                if let Some(page) = self.live_pages.iter_mut().find(|p| p.document == document) {
+                    page.idle.awake(token);
+                }
+                return Ok(());
+            }
             Event::Released { document } => {
                 self.end_document(document);
                 self.surfaces.release(document, cx);
@@ -1224,6 +1262,14 @@ impl Shell {
             }
             Event::Audio { document, playing } => {
                 if let Some(page) = self.live_pages.iter_mut().find(|p| p.document == document) {
+                    if matches!(page.idle, tree::Idle::FreezeRequested(_)) {
+                        self.page.send(format!("thaw {document}"));
+                    }
+                    page.idle = if playing {
+                        tree::Idle::Active
+                    } else {
+                        tree::Idle::AfterAudio(std::time::Instant::now())
+                    };
                     page.playing = playing;
                     self.apply_mute();
                 }
@@ -1577,6 +1623,7 @@ impl Shell {
             site,
             committed: page,
             playing,
+            idle: Default::default(),
         });
         self.request_icon(doc);
         self.prune_surfaces(cx);

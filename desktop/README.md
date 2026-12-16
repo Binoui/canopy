@@ -197,6 +197,8 @@ Treat the contents of `web` as sensitive. The Chromium sandbox has no access to 
 
 When you switch trees or open another branch from Canopy, the page stays live. You can return to an unfinished form without reloading the page. A site can keep running scripts while its page is hidden.
 
+After two idle minutes, Canopy freezes hidden pages. Their timers pause and their drafts stay in memory. Selecting a page or showing it in another pane resumes it. Pages with audio, downloads, capture, location watches or notification permission stay awake. After playback stops, Canopy waits 30 seconds before counting idle time so the next track can start. Set `CANOPY_FREEZE_AFTER_SECS` to change the delay.
+
 Under memory pressure, Canopy releases hidden pages. Closing a tree or branch also releases its pages. After a release or restart, Canopy loads the saved address and tries to restore your scroll position. Canopy does not save drafts to restore them later.
 
 After you follow a link, Back and Forward can return to the original Chromium entry. Use the toolbar, **Alt+Left**, **Alt+Right** or the mouse side buttons. If Chromium kept the document, you get its draft and scroll position back. If it did not, the page may load again. A new link after Back replaces the forward entries in Chromium. You can still open the other branch from the sidebar.
@@ -241,7 +243,7 @@ Run `desktop/check-pane-navigation` to check menu and picker keys, stacked drops
 
 Run `desktop/check-page-window` to expand and dismiss panes, drag a pop-out back to either side and check that both pages stay live.
 
-Run `desktop/check-retention` to check drafts, scripts, scroll position, and request counts across switches, cancellation, reload, restart, and memory pressure.
+Run `desktop/check-freeze` to check two freeze and resume cycles with an unsaved draft. Run `desktop/check-retention` to check drafts, scripts, scroll position, and request counts across switches, cancellation, reload, restart, and memory pressure.
 
 Run `desktop/check-background-audio` to test switching trees, returning to a live player, cancelling navigation, downloading an attachment, mixing two players, recovering from a failed audio output, resuming a playlist after a silent gap, muting one tree and closing both. The check measures non-silent samples for each player.
 

@@ -219,6 +219,10 @@ pub enum Event {
         document: u32,
         title: String,
     },
+    Awake {
+        document: u32,
+        token: u32,
+    },
     Released {
         document: u32,
     },
