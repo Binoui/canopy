@@ -277,6 +277,10 @@ impl Shell {
         use Field::*;
         let c = colors(cx);
         let engine = self.search_engine.get();
+        let search_title = match engine {
+            SearchEngine::Preset(_) => "Search engine".to_owned(),
+            SearchEngine::Custom(custom) => format!("Search engine · {}", custom.host()),
+        };
         let heading = row()
             .justify_between()
             .mb(px(12.))
@@ -289,10 +293,11 @@ impl Shell {
                 button("done", cx, Self::dismiss)
                     .px_3()
                     .h(px(32.))
-                    .bg(rgb(c.tile))
+                    .bg(rgb(c.active))
+                    .text_color(rgb(c.ink))
                     .child("Done"),
             );
-        let mut themes = row().gap_1();
+        let mut themes = row().flex_wrap().gap_1();
         for (mode, name) in THEMES {
             themes = themes.child(choice(name, self.theme == mode, Choice::Theme(mode), cx));
         }
@@ -342,10 +347,7 @@ impl Shell {
             .p(px(24.))
             .child(frame().child(heading))
             .child(form.section(Theme, "Theme", cx).child(themes))
-            .child(
-                form.section(Search, &format!("Search engine · {}", engine.label()), cx)
-                    .child(engines),
-            )
+            .child(form.section(Search, &search_title, cx).child(engines))
             .child(
                 form.section(Custom, "Custom search URL · Use %s for the query", cx)
                     .child(row().gap_2().child(custom).child(choice(
@@ -490,15 +492,15 @@ impl Form {
     fn section(&self, field: Field, title: &str, cx: &App) -> Div {
         let c = colors(cx);
         frame()
-            .py(px(10.))
-            .px(px(14.))
+            .py(px(9.))
+            .px(px(15.))
             .gap(px(7.))
-            .border_l_2()
-            .border_color(rgb(if self.focus == field {
-                c.green
-            } else {
-                c.border
-            }))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .when(self.focus == field, |s| {
+                s.bg(rgb(c.chrome)).border_color(rgb(c.green))
+            })
             .child(label(title.to_owned()).font_weight(FontWeight::SEMIBOLD))
     }
 }
@@ -524,6 +526,15 @@ fn choice(
         .when(active, |s| {
             s.text_color(rgb(c.ink)).font_weight(FontWeight::SEMIBOLD)
         })
+        .when_some(
+            match action {
+                Choice::Theme(ThemeMode::Dark) => Some("moon"),
+                Choice::Theme(ThemeMode::Light) => Some("sun"),
+                Choice::Theme(ThemeMode::System) => Some("monitor"),
+                _ => None,
+            },
+            |s, mark| s.child(icon(mark, 16., if active { c.ink } else { c.muted })),
+        )
         .child(name)
 }
 

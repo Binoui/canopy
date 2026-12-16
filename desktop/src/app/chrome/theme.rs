@@ -43,7 +43,7 @@ impl Colors {
         green: 0x5cdeae,
         ink: 0x91f0ca,
         active: 0x1b4038,
-        faint: 0x61777d,
+        faint: 0x6f888f,
         danger: 0xffa49b,
         selection: 0x305b50,
         voice: 0xcbb1ff,
@@ -63,7 +63,7 @@ impl Colors {
         green: 0x087457,
         ink: 0x065e47,
         active: 0xd4efe3,
-        faint: 0x798c8c,
+        faint: 0x748686,
         danger: 0xb13236,
         selection: 0xb7e6d3,
         voice: 0x7042ad,
@@ -84,7 +84,7 @@ impl Colors {
         div().text_color(rgb(self.muted)).text_size(px(11.5))
     }
 
-    pub(super) fn shortcut(self, text: &'static str) -> Div {
+    pub(in crate::app) fn shortcut(self, text: &'static str) -> Div {
         self.muted()
             .flex_shrink_0()
             .line_height(px(18.))
@@ -130,26 +130,34 @@ mod tests {
         0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
     }
 
-    fn assert_readable(text: Rgba, surface: Rgba) {
+    fn assert_contrast(text: Rgba, surface: Rgba, minimum: f32) {
         let a = luminance(text);
         let b = luminance(surface);
         let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
         assert!(
-            contrast >= 4.5,
+            contrast >= minimum,
             "{text:?} on {surface:?} has contrast {contrast:.2}"
         );
     }
 
     #[test]
-    fn pane_numbers_shortcuts_and_site_initials_keep_contrast_in_both_themes() {
+    fn text_controls_and_status_dots_keep_contrast_in_both_themes() {
         for c in [Colors::DARK, Colors::LIGHT] {
-            assert_readable(rgb(c.bg), rgb(c.green));
-            assert_readable(rgb(c.text), rgb(c.hover));
-            assert_readable(rgb(c.bg), rgb(c.green).blend(rgb(c.bg).alpha(KEY_TINT)));
+            assert_contrast(rgb(c.bg), rgb(c.green), 4.5);
+            assert_contrast(
+                rgb(c.bg),
+                rgb(c.green).blend(rgb(c.bg).alpha(KEY_TINT)),
+                4.5,
+            );
             for surface in [c.bg, c.tile, c.chrome, c.hover, c.active].map(rgb) {
-                assert_readable(rgb(c.muted), surface);
+                for text in [c.text, c.ink, c.muted, c.green] {
+                    assert_contrast(rgb(text), surface, 4.5);
+                }
+                for mark in [c.faint, c.waiting] {
+                    assert_contrast(rgb(mark), surface, 3.);
+                }
                 for &site in c.sites {
-                    assert_readable(rgb(site), surface.blend(rgb(site).alpha(SITE_TINT)));
+                    assert_contrast(rgb(site), surface.blend(rgb(site).alpha(SITE_TINT)), 4.5);
                 }
             }
         }

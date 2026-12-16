@@ -106,6 +106,15 @@ pub(super) fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
         "settings" => {
             r#"<path d="M3 6h3m5 0h10M3 12h10m5 0h3M3 18h3m5 0h10" stroke-width="1.7"/><g stroke-width="1.7"><circle cx="8.5" cy="6" r="2.4"/><circle cx="15.5" cy="12" r="2.4"/><circle cx="8.5" cy="18" r="2.4"/></g>"#
         }
+        "moon" => {
+            r#"<path d="M20.5 14.2A9 9 0 0 1 9.8 3.5a9 9 0 1 0 10.7 10.7Z" stroke-width="1.8"/>"#
+        }
+        "sun" => {
+            r#"<g stroke-width="1.8"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>"#
+        }
+        "monitor" => {
+            r#"<g stroke-width="1.8"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M12 17v3m-4 0h8"/></g>"#
+        }
         "key" => {
             r#"<path d="M13.5 10.5a5 5 0 1 0-3.1-3.1L2 15.8V21h5v-3h3v-3h2l2-2" stroke-width="1.8"/><circle cx="17" cy="6" r="1" fill="currentColor"/>"#
         }

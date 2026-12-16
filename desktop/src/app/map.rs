@@ -125,35 +125,38 @@ impl Map {
             .text_color(rgb(c.muted))
             .text_size(px(12.));
         if let Some(id) = self.selected {
-            detail = detail.child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .text_color(rgb(c.ink))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!(
-                        "{}  {}",
-                        if self.adding { "Add" } else { "Enter" },
-                        name(id)
-                    )),
-            );
+            detail = detail
+                .child(c.shortcut("Enter"))
+                .child(if self.adding { "Add" } else { "Open" })
+                .child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .text_color(rgb(c.ink))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name(id)),
+                );
+        } else if searching {
+            return detail
+                .child(div().flex_1().truncate().child("No matching pages"))
+                .child(c.shortcut("Esc"))
+                .child("Clear search");
         } else {
-            detail = detail.child(div().flex_1().child(if searching {
-                "No matches"
-            } else {
-                "Enter a new address"
-            }));
+            return detail.child("Enter a new address");
         }
         if let Some(id) = self.origin
             && (scale < 0.75 || searching)
         {
-            detail = detail.child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .child(format!("Current  {}", name(id))),
-            );
+            if Some(id) != self.selected {
+                detail = detail.child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .child(format!("Current  {}", name(id))),
+                );
+            }
             if let Some(prev) = self.previous
+                && Some(prev) != self.selected
                 && width >= 600.
             {
                 detail = detail.child(
@@ -164,11 +167,7 @@ impl Map {
                 );
             }
         } else if width >= 460. {
-            detail = detail.child(if self.adding {
-                "Tab to choose"
-            } else {
-                "Tab to choose · Enter to open"
-            });
+            detail = detail.child(c.shortcut("Tab")).child("Choose page");
         }
         detail
     }
@@ -795,7 +794,7 @@ impl Shell {
                     .items_center()
                     .justify_center()
                     .child(div().text_color(rgb(c.muted)).child(if selected.is_some() {
-                        "Click a page or press Enter to add it"
+                        "Choose a page from the map or sidebar"
                     } else {
                         "Try another search or enter an address"
                     }))
@@ -882,7 +881,7 @@ impl Shell {
             }))
             .when(selectable, |tile| {
                 tile.cursor_pointer()
-                    .hover(|s| s.bg(rgb(c.hover)))
+                    .when(!selected, |t| t.hover(|s| s.bg(rgb(c.hover))))
                     .on_click(cx.listener(move |this, _, _, cx| this.select_page(id, detached, cx)))
             })
             .when(!map.adding, |tile| {
@@ -946,11 +945,15 @@ impl Shell {
             .doc_for(id)
             .filter(|doc| self.viewing(*doc))
             .and_then(|doc| self.frame_for(doc));
-        let title = div().font_weight(FontWeight::SEMIBOLD).child(title);
-        let top = div().flex_1().min_h_0().flex().overflow_hidden();
+        let tip = format!("{title}\n{}", visit.url);
+        let title = div()
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(selected, |s| s.text_color(rgb(c.ink)))
+            .child(title);
+        let inset = px(12. * scale);
+        let top = div().flex_1().min_h_0().flex().flex_col().overflow_hidden();
         let top = match frame {
             Some(f) => top
-                .flex_col()
                 .child(
                     div()
                         .flex_1()
@@ -959,55 +962,60 @@ impl Shell {
                         .bg(rgb(c.bg))
                         .child(page_image(f, ObjectFit::Contain)),
                 )
-                .child(title.truncate().px(px(12. * scale)).mt(px(6. * scale))),
-            None => top
-                .flex_col()
-                .p(px(12. * scale))
-                .gap(px(10. * scale))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8. * scale))
-                        .text_color(rgb(c.muted))
-                        .child(self.site_icon(&visit.url, 22. * scale, cx))
-                        .child(div().truncate().child(card.icon_site)),
-                )
                 .child(
                     title
-                        .text_size(px(15. * scale))
-                        .line_height(px(19. * scale))
-                        .line_clamp(2),
+                        .truncate()
+                        .mx(inset)
+                        .mt(px(6. * scale))
+                        .text_size(px(13. * scale)),
+                ),
+            None => top
+                .px(inset)
+                .pt(inset)
+                .justify_between()
+                .child(self.site_icon(&visit.url, 32. * scale, cx))
+                .child(
+                    title
+                        .text_size(px(16. * scale))
+                        .line_height(px(20. * scale))
+                        .text_ellipsis()
+                        .line_clamp(3),
                 ),
         };
-        let url = visit.url.to_string();
-        let address = url
-            .strip_prefix("https://")
-            .or_else(|| url.strip_prefix("http://"))
-            .unwrap_or(&url);
+        let site = if matches!(visit.url.scheme(), "http" | "https") {
+            visit.url[url::Position::BeforeHost..url::Position::AfterPort].to_owned()
+        } else {
+            visit.url.to_string()
+        };
         tile.text_size(px(12. * scale))
             .line_height(px(18. * scale))
             .child(top)
             .child(
                 div()
-                    .id(format!("map-address-{id}"))
-                    .mx(px(12. * scale))
-                    .truncate()
-                    .text_color(rgb(c.muted))
-                    .child(address.to_owned())
-                    .tooltip(move |_, cx| cx.new(|_| chrome::Tip(url.clone())).into()),
-            )
-            .child(
-                div()
                     .flex()
                     .items_center()
                     .gap(px(6. * scale))
-                    .mx(px(12. * scale))
-                    .mt(px(4. * scale))
-                    .mb(px(8. * scale))
-                    .text_color(rgb(if waiting { c.ink } else { c.muted }))
-                    .child(div().size(px(6. * scale)).rounded_full().bg(rgb(dot)))
-                    .child(div().flex_1().child(status))
+                    .mx(inset)
+                    .mt(px(5. * scale))
+                    .mb(px(10. * scale))
+                    .text_color(rgb(c.muted))
+                    .child(
+                        div()
+                            .id(format!("map-address-{id}"))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(site)
+                            .tooltip(move |_, cx| cx.new(|_| chrome::Tip(tip.clone())).into()),
+                    )
+                    .child(
+                        div()
+                            .size(px(6. * scale))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(rgb(dot)),
+                    )
+                    .child(div().flex_shrink_0().child(status))
                     .when_some(pane, |row, side| {
                         row.child(if matches!(side, "1" | "2" | "3") {
                             chrome::pane_number(side, card.here, cx)
@@ -1060,7 +1068,8 @@ fn map_targets(width: f32, selected: Option<VisitId>, cx: &mut Context<Shell>) -
                 .rounded_md()
                 .border_1()
                 .border_color(rgb(c.border))
-                .bg(rgb(c.tile))
+                .bg(rgb(if selected.is_some() { c.tile } else { c.chrome }))
+                .when(selected.is_none(), |s| s.text_color(rgb(c.muted)))
                 .drag_over::<VisitId>(|s, _, _, cx| {
                     let c = chrome::colors(cx);
                     s.bg(rgb(c.active))

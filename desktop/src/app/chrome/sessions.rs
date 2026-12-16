@@ -4,6 +4,8 @@ use gpui::ClickEvent;
 
 pub(in crate::app) const ROW_HEIGHT: f32 = 32.;
 const SESSION_HEIGHT: f32 = 36.;
+const ACTION_WIDTH: f32 = 23.;
+const ACTION_GAP: f32 = 3.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum SidebarItem {
@@ -404,14 +406,17 @@ impl Shell {
         &self,
         view: Stateful<Div>,
         item: SidebarItem,
+        summary: Option<Div>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let (id, tip) = match item {
             SidebarItem::Session(id) => (format!("close-session-{}", id.root()), "Close session"),
             SidebarItem::Page(id) => (format!("close-page-{id}"), "Close page"),
         };
+        let c = colors(cx);
         let close = button(id, cx, move |s, cx| s.close_item(item, cx))
-            .w(px(23.))
+            .group("close-item")
+            .w(px(ACTION_WIDTH))
             .h(px(26.))
             .flex_shrink_0()
             .justify_center()
@@ -423,44 +428,72 @@ impl Shell {
                     s.pending_page = None;
                 }),
             )
-            .child(icon("close", 15., colors(cx).muted));
+            .child(
+                icon("close", 15., c.muted)
+                    .group_hover("close-item", |s| s.text_color(rgb(c.danger))),
+            );
+        let keyboard = match self.mode {
+            Mode::Tab(id) => item == SidebarItem::Session(id),
+            Mode::Row { id, .. } => item == SidebarItem::Page(id),
+            _ => false,
+        };
+        let menu = !self.mode.overlay();
         let actions = row()
             .flex_shrink_0()
-            .gap(px(3.))
+            .gap(px(ACTION_GAP))
             .child(close)
-            .when(!self.mode.overlay(), |r| r.child(self.more(item, cx)));
+            .when(menu, |r| r.child(self.more(item, cx)));
+        // Counts and pane labels share the space with the controls. Keep the hit
+        // targets in place even when a click arrives in the same frame as hover.
+        let end = match summary {
+            Some(info) if !keyboard => row()
+                .relative()
+                .justify_end()
+                .flex_shrink_0()
+                .min_w(px(if menu {
+                    2. * ACTION_WIDTH + ACTION_GAP
+                } else {
+                    ACTION_WIDTH
+                }))
+                .h(px(26.))
+                .child(
+                    info.pr(px(5.))
+                        .group_hover("sidebar-row", |s| s.opacity(0.)),
+                )
+                .child(
+                    actions
+                        .absolute()
+                        .right_0()
+                        .opacity(0.)
+                        .group_hover("sidebar-row", |s| s.opacity(1.)),
+                ),
+            Some(info) => row().flex_shrink_0().gap_1().child(info).child(actions),
+            None => actions,
+        };
         view.on_aux_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
             if e.is_middle_click() {
                 cx.stop_propagation();
                 s.close_item(item, cx);
             }
         }))
-        .child(actions)
+        .child(end)
     }
 
     fn more(&self, item: SidebarItem, cx: &mut Context<Self>) -> Stateful<Div> {
         let c = colors(cx);
-        let keyboard = match self.mode {
-            Mode::Tab(id) => item == SidebarItem::Session(id),
-            Mode::Row { id, .. } => item == SidebarItem::Page(id),
-            _ => false,
-        };
         let id = match item {
             SidebarItem::Session(id) => format!("session-menu-{}", id.root()),
             SidebarItem::Page(id) => format!("page-menu-{id}"),
         };
         row()
             .id(id)
-            .w(px(23.))
+            .w(px(ACTION_WIDTH))
             .h(px(26.))
             .rounded(px(5.))
             .justify_center()
             .flex_shrink_0()
             .cursor_pointer()
             .hover(|d| d.bg(rgb(c.border)))
-            .when(!keyboard, |d| {
-                d.opacity(0.).group_hover("sidebar-row", |s| s.opacity(1.))
-            })
             .child(icon("more", 16., c.muted))
             .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
                 cx.stop_propagation();
@@ -778,14 +811,19 @@ impl Shell {
             .when(self.detached_main(id).is_some(), |r| {
                 r.child(icon("pop-out", 14., c.ink))
             })
-            .when(t.place.pinned(), |r| r.child(icon("pinned", 13., c.muted)))
+            .when(expanded && t.place.pinned(), |r| {
+                r.child(icon("pinned", 13., c.muted))
+            })
             .when(expanded && self.panes.enabled, |r| {
                 r.child(Self::map_button(cx).text_size(px(11.5)))
-            })
-            .when(!expanded, |r| {
-                r.child(c.muted().child(t.page_count.to_string()))
             });
-        self.row_actions(head, target, cx)
+        let summary = (!expanded).then(|| {
+            row()
+                .gap_2()
+                .when(t.place.pinned(), |r| r.child(icon("pinned", 13., c.muted)))
+                .child(c.muted().child(t.page_count.to_string()))
+        });
+        self.row_actions(head, target, summary, cx)
     }
 
     // Give a second click on the same row time to start editing without opening the page.
@@ -911,6 +949,19 @@ impl Shell {
                 r.child(div().rounded_full().bg(rgb(c.waiting)).size(px(5.)))
             })
             .child(label(self.page_label(id)).ml(px(3.)).flex_1())
+            .when(!line.skipped.is_empty(), |r| {
+                r.child(
+                    button(format!("trail-{id}"), cx, move |s, cx| {
+                        s.reveal_path(id, cx)
+                    })
+                    .px(px(3.))
+                    .text_size(px(11.))
+                    .text_color(rgb(c.muted))
+                    .child(format!("+{}", line.skipped.len())),
+                )
+            });
+        let summary = super::row()
+            .gap(px(3.))
             .when_some(
                 self.pane_label(id)
                     .or_else(|| (active && self.panes.enabled).then_some("1")),
@@ -933,19 +984,8 @@ impl Shell {
             })
             .when(line.folded, |r| {
                 r.child(c.muted().child(line.descendants.to_string()))
-            })
-            .when(!line.skipped.is_empty(), |r| {
-                r.child(
-                    button(format!("trail-{id}"), cx, move |s, cx| {
-                        s.reveal_path(id, cx)
-                    })
-                    .px(px(3.))
-                    .text_size(px(11.))
-                    .text_color(rgb(c.muted))
-                    .child(format!("+{}", line.skipped.len())),
-                )
             });
-        row = self.row_actions(row, item, cx);
+        row = self.row_actions(row, item, Some(summary), cx);
         if !adding {
             row = self.draggable_row(row, id, cx);
         }

@@ -22,7 +22,7 @@ Right-click a favorite to move it left or right or to remove it. Removing the la
 
 ### Organize a session
 
-- Click **×** beside a page or session, or middle-click its row. Closing a page keeps its children. Closing a session moves it to **History**. Press **Ctrl+Shift+T** to undo the last close.
+- Hover over a page or session, or focus its row with the keyboard, to show **×** and **…**. Click **×** or middle-click the row to close it. Closing a page keeps its children. Closing a session moves it to **History**. Press **Ctrl+Shift+T** to undo the last close.
 - Double-click a page name or choose **Rename** from its **…** menu. To rename the session, choose **Rename session** on its row. Press **Enter** to save or **Esc** to cancel. Clear the name to use the original title.
 - Drag a page by its row. Drop on a line to move the branch before or after another page. Drop on the middle of a row to nest it there. Press **Esc** to cancel.
 - Click the arrow beside a page to fold or expand its branch. For a shorter list, choose **Compact outline** in the session menu. Click **+N** to reveal the skipped pages on one path.
@@ -80,7 +80,7 @@ Choose **Find** beside **Sessions** to edit a session note or to continue a sess
 
 **Find a page on the map**
 
-Choose **Map** beside the session title or press **Ctrl+E** in either window. Type part of a title or address. **Tab** and the arrow keys move between matches. **Enter** opens the selected page. **Esc** clears a search, then returns to the pane you were reading. The other window stays usable.
+Choose **Map** beside the session title or press **Ctrl+E** in either window. Hover over the site name on a card to see the full title and address. Type part of a title or address to search. **Tab** and the arrow keys move between matches. **Enter** opens the selected page. **Esc** clears a search, then returns to the pane you were reading. The other window stays usable.
 
 Choose **Fit** or press **0** to see how the branches connect. The map stays fitted as you resize the window until you pan, zoom or choose **Pages**. On dense maps, Canopy labels major forks where there’s room. Click a label to open that page, or hover over a small card to read its title. **Pages** returns to the original zoom. Drag the background to pan or use the wheel to zoom.
 
