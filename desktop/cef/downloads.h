@@ -11,6 +11,8 @@ class Downloads final : public CefDownloadHandler {
     bool finishing_ = false;
 
   public:
+    bool pending() const { return !pending_.empty(); }
+
     bool finish_before_close() {
         active = false;
         finishing_ = !pending_.empty();

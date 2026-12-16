@@ -46,6 +46,16 @@ pub struct LivePage {
     pub committed: Document,
     pub site: Option<canopy::address::WebOrigin>,
     pub playing: bool,
+    pub idle: Idle,
+}
+
+#[derive(Default)]
+pub enum Idle {
+    #[default]
+    Active,
+    AfterAudio(Instant),
+    Since(Instant),
+    FreezeRequested,
 }
 
 impl LivePage {
@@ -1077,6 +1087,7 @@ mod tests {
             document,
             committed: tree.current().unwrap().clone(),
             playing: false,
+            idle: Idle::Active,
             site: None,
         }
     }

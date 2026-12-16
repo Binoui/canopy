@@ -142,13 +142,14 @@ impl Shell {
                 .live_pages
                 .iter()
                 .find(|p| p.document == document)
-                .is_some_and(|p| {
-                    p.playing
-                        || p.site.as_ref().is_some_and(|site| {
-                            self.permissions
-                                .allowed(document, site, PermissionKind::Notifications)
-                        })
-                })
+                .is_some_and(|p| p.playing || self.notifications_enabled(p))
+    }
+
+    pub(crate) fn notifications_enabled(&self, page: &crate::app::tree::LivePage) -> bool {
+        page.site.as_ref().is_some_and(|site| {
+            self.permissions
+                .allowed(page.document, site, PermissionKind::Notifications)
+        })
     }
 
     pub(crate) fn desktop_origin(&self, document: u32, origin: &str) -> Option<WebOrigin> {

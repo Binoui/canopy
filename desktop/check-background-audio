@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/check-profile.sh"
-export CANOPY_BLOCKLISTS="" TMPDIR="$RUN"
+export CANOPY_BLOCKLISTS="" CANOPY_FREEZE_AFTER_SECS=2 TMPDIR="$RUN"
 mkdir -p "$RUN/bin" "$RUN/audio" "$RUN/files"
 echo "XDG_DOWNLOAD_DIR=\"$RUN/files\"" > "$XDG_CONFIG_HOME/user-dirs.dirs"
 export PATH="$RUN/bin:$PATH" AUDIO_CAPTURE="$RUN/audio"

@@ -53,6 +53,8 @@ class Navigation {
     };
     std::vector<Reply> early_;
     int submitting_ = 0;
+    int lifecycle_method_ = 0;
+    bool frozen_ = false, retried_thaw_ = false;
     std::optional<Load> load_;
     std::optional<Traversal> traversal_;
     std::deque<Notice> notices_;
@@ -112,7 +114,7 @@ class Navigation {
         if (--submitting_)
             return;
         for (const auto &reply : std::exchange(early_, {}))
-            result(reply.id, reply.ok, reply.data.data(), reply.data.size());
+            result(browser, reply.id, reply.ok, reply.data.data(), reply.data.size());
     }
 
     void read_history(CefRefPtr<CefBrowser> browser, Dict event, std::optional<Traversal> target) {
@@ -265,11 +267,38 @@ class Navigation {
         read_history(browser, event, target);
     }
 
-    void result(int id, bool ok, const void *data, size_t size) {
+    void freeze(CefRefPtr<CefBrowser> browser, bool frozen, bool retry = false) {
+        if (frozen == frozen_)
+            return;
+        auto params = CefDictionaryValue::Create();
+        params->SetString("state", frozen ? "frozen" : "active");
+        frozen_ = frozen;
+        retried_thaw_ = retry;
+        submit(browser, "Page.setWebLifecycleState", params, [&](int id) {
+            lifecycle_method_ = id;
+            if (!id)
+                lifecycle_result(browser, false);
+        });
+    }
+
+    void lifecycle_result(CefRefPtr<CefBrowser> browser, bool ok) {
+        lifecycle_method_ = 0;
+        if (!ok) {
+            frozen_ = !frozen_;
+            if (frozen_ && !retried_thaw_)
+                return freeze(browser, false, true);
+        }
+        if (!frozen_)
+            notify("awake");
+    }
+
+    void result(CefRefPtr<CefBrowser> browser, int id, bool ok, const void *data, size_t size) {
         if (submitting_) {
             early_.push_back({id, ok, size ? std::string(static_cast<const char *>(data), size) : std::string()});
             return;
         }
+        if (lifecycle_method_ && id == lifecycle_method_)
+            return lifecycle_result(browser, ok);
         if (traversal_ && id == traversal_->method) {
             if (!ok) {
                 reject(traversal_->request, ERR_FAILED);

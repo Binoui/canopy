@@ -306,6 +306,23 @@ onclick = event => { clicks++; x = event.clientX; report(); };
 report();
 </script>""")
             return
+        if self.path == "/freeze":
+            self.page("Awake", """
+<input id="draft" autofocus autocomplete="off">
+<script>
+let frozen = 0, resumed = 0, ticks = 0, before = 0;
+setInterval(() => ticks++, 100);
+document.addEventListener("freeze", () => { frozen++; before = ticks; });
+document.addEventListener("resume", () => {
+    const stopped = before === ticks;
+    const wake = ticks;
+    resumed++;
+    setTimeout(() => {
+        document.title = [draft.value, frozen, resumed, stopped, ticks > wake].join(" ");
+    }, 350);
+});
+</script>""")
+            return
         if self.path in ("/live", "/live/child"):
             with Path(sys.argv[1]).with_suffix(".hits").open("a") as hits:
                 print("live", file=hits)

@@ -184,6 +184,7 @@ mod tests {
             committed,
             site: None,
             playing: false,
+            idle: Default::default(),
         })
     }
 

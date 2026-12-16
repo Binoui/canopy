@@ -313,8 +313,8 @@ class Page final : public CefClient,
         return false;
     }
 
-    void OnDevToolsMethodResult(CefRefPtr<CefBrowser>, int id, bool ok, const void *data, size_t size) override {
-        navigation_.result(id, ok, data, size);
+    void OnDevToolsMethodResult(CefRefPtr<CefBrowser> browser, int id, bool ok, const void *data, size_t size) override {
+        navigation_.result(browser, id, ok, data, size);
     }
 
     void OnLoadStart(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, TransitionType) override {
@@ -803,6 +803,17 @@ class Page final : public CefClient,
         return session_.active == this || session_.companion == this || session_.reference == this;
     }
 
+    void Freeze(bool freeze) {
+        if (!browser_ || closing_)
+            return;
+        if (freeze && (Visible() || downloads_->pending() || navigation_.traversing() || browser_->IsLoading() ||
+                       (audio_ && audio_->playing()))) {
+            navigation_.notify("awake");
+            return;
+        }
+        navigation_.freeze(browser_, freeze);
+    }
+
     bool CanPaint(PaintElementType type) const {
         return type == PET_VIEW && !closing_ && (mode_ != Mode::Browser || Visible()) &&
                !(popup_ && popup_->popup_document_) && (mode_ != Mode::Popup || popup_document_);
@@ -918,6 +929,7 @@ void Session::SetRole(CefRefPtr<Page> &role, CefRefPtr<Page> page) {
     if (old && !old->Visible() && old->browser_ && !old->closing_)
         old->browser_->GetHost()->WasHidden(true);
     if (show) {
+        page->Freeze(false);
         auto host = page->browser_->GetHost();
         host->WasHidden(false);
         host->SetFocus(false);
@@ -950,6 +962,7 @@ void Session::Reference(int document) {
 }
 
 void Session::Select(CefRefPtr<Page> next, int peer) {
+    next->Freeze(false);
     const bool visible = next->Visible();
     auto previous = std::exchange(active, next);
     auto host = previous->browser_->GetHost();
@@ -1037,6 +1050,12 @@ void Session::Input(const std::string &line) {
         auto page = it == parked.end() ? active : it->second;
         if (page->browser_ && !page->closing_ && page->navigation_.document() == document)
             page->browser_->GetHost()->ExecuteDevToolsMethod(0, "Page.resetNavigationHistory", nullptr);
+        return;
+    }
+    if (sscanf(line.c_str(), "freeze %d", &document) == 1 ||
+        sscanf(line.c_str(), "thaw %d", &document) == 1) {
+        if (auto it = parked.find(document); it != parked.end())
+            it->second->Freeze(line.starts_with("freeze "));
         return;
     }
     if (sscanf(line.c_str(), "discard %d", &document) == 1) {
@@ -1132,6 +1151,7 @@ void Session::Input(const std::string &line) {
             Navigation::reject(request, ERR_FAILED);
             return;
         }
+        page->Freeze(false);
         page->navigation_.traverse(page->browser_, request, entry, consent == 1);
         return;
     }
