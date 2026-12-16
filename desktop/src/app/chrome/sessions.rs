@@ -115,6 +115,165 @@ impl Shell {
         cx.notify();
     }
 
+    fn apply_rename_suggestion(
+        &mut self,
+        item: SidebarItem,
+        name: String,
+        reset_to_auto: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.mode = Mode::Read;
+        let value = if reset_to_auto { "" } else { name.as_str() };
+        match item {
+            SidebarItem::Session(id) => {
+                if let Err(e) = self
+                    .tree
+                    .browser
+                    .rename_tree(id, value)
+                    .and_then(|_| self.refresh())
+                {
+                    self.notice(e.to_string());
+                }
+            }
+            SidebarItem::Page(id) => {
+                if self.forest.visit(id).is_some() {
+                    self.organize(None, cx, |o| o.rename(id, value));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn bookmark_title(&self, url: &Url) -> Option<&str> {
+        self.bookmarks
+            .iter()
+            .find(|b| &b.url == url)
+            .map(|b| b.title.trim())
+            .filter(|t| !t.is_empty())
+    }
+
+    fn rename_suggestions(&self, item: SidebarItem) -> Vec<(String, bool)> {
+        match item {
+            SidebarItem::Session(id) => {
+                let (Some(tree), Some(ctx)) =
+                    (self.forest.tree(id), self.forest.tree_naming_context(id))
+                else {
+                    return Vec::new();
+                };
+                let bookmark = self
+                    .bookmark_title(&ctx.root.url)
+                    .or_else(|| self.bookmark_title(&ctx.last_visit.url));
+                let mut chips = Vec::new();
+                if tree.custom_name {
+                    let auto = canopy::naming::name_tree(&ctx);
+                    if !auto.is_empty() && !auto.eq_ignore_ascii_case(&tree.title) {
+                        chips.push((auto, true));
+                    }
+                }
+                for suggestion in canopy::naming::tree_name_suggestions(&ctx, bookmark, &tree.title)
+                {
+                    if chips.len() >= 4 {
+                        break;
+                    }
+                    if !chips
+                        .iter()
+                        .any(|(existing, _)| existing.eq_ignore_ascii_case(&suggestion))
+                    {
+                        chips.push((suggestion, false));
+                    }
+                }
+                chips
+            }
+            SidebarItem::Page(id) => {
+                let Some(visit) = self.forest.visit(id) else {
+                    return Vec::new();
+                };
+                let current = self.page_label(id);
+                let bookmark = self.bookmark_title(&visit.url);
+                let mut chips = Vec::new();
+                if self.organization.label(id).is_some() {
+                    let auto = short_name(&self.forest, id);
+                    if !auto.is_empty() && !auto.eq_ignore_ascii_case(&current) {
+                        chips.push((auto, true));
+                    }
+                }
+                for suggestion in
+                    canopy::naming::page_name_suggestions(&self.forest, id, bookmark, &current)
+                {
+                    if chips.len() >= 3 {
+                        break;
+                    }
+                    if !chips
+                        .iter()
+                        .any(|(existing, _)| existing.eq_ignore_ascii_case(&suggestion))
+                    {
+                        chips.push((suggestion, false));
+                    }
+                }
+                chips
+            }
+        }
+    }
+
+    fn rename_chips(
+        &self,
+        item: SidebarItem,
+        left_pad: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let chips = self.rename_suggestions(item);
+        if chips.is_empty() {
+            return None;
+        }
+        let c = colors(cx);
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(4.))
+                .pl(px(left_pad))
+                .pr(px(6.))
+                .pt(px(2.))
+                .pb(px(6.))
+                .children(chips.into_iter().enumerate().map(|(i, (name, reset))| {
+                    let display = if reset {
+                        format!("Auto: {name}")
+                    } else {
+                        name.clone()
+                    };
+                    let tip = if reset {
+                        format!("Reset to automatic name ({name})")
+                    } else {
+                        name.clone()
+                    };
+                    div()
+                        .id(("rename-chip", i))
+                        .max_w(px(195.))
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(5.))
+                        .bg(rgb(c.tile))
+                        .border_1()
+                        .border_color(rgb(c.border))
+                        .text_size(px(11.))
+                        .text_color(rgb(c.muted))
+                        .truncate()
+                        .cursor_pointer()
+                        .hover(|d| {
+                            d.bg(rgb(c.hover))
+                                .text_color(rgb(c.ink))
+                                .border_color(rgb(c.green))
+                        })
+                        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+                        .child(display)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.apply_rename_suggestion(item, name.clone(), reset, cx);
+                        }))
+                })),
+        )
+    }
+
     pub(in crate::app) fn organize(
         &mut self,
         undo: Option<&'static str>,
@@ -169,7 +328,6 @@ impl Shell {
             .border_1()
             .border_color(rgb(c.green))
             .child(editor(input, "Use original name", cx))
-            .on_mouse_down_out(cx.listener(|s, _, _, cx| s.finish_rename(cx)))
     }
 
     fn more(&self, item: SidebarItem, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -446,7 +604,14 @@ impl Shell {
         if let Mode::Rename(item, input) = &self.mode
             && *item == target
         {
-            return head.child(self.inline_name(input, cx));
+            let mut box_view = stack()
+                .id(format!("rename-session-{}", id.root()))
+                .child(head.child(self.inline_name(input, cx)))
+                .on_mouse_down_out(cx.listener(|s, _, _, cx| s.finish_rename(cx)));
+            if let Some(chips) = self.rename_chips(target, 30., cx) {
+                box_view = box_view.child(chips);
+            }
+            return box_view;
         }
         head = head
             .cursor_pointer()
@@ -555,10 +720,18 @@ impl Shell {
         if let Mode::Rename(target, input) = &self.mode
             && *target == item
         {
-            return row
-                .pl(px(8.))
-                .child(monogram(&visit.url, 16.))
-                .child(self.inline_name(input, cx));
+            let mut box_view = stack()
+                .id(format!("rename-page-{id}"))
+                .child(
+                    row.pl(px(8.))
+                        .child(monogram(&visit.url, 16.))
+                        .child(self.inline_name(input, cx)),
+                )
+                .on_mouse_down_out(cx.listener(|s, _, _, cx| s.finish_rename(cx)));
+            if let Some(chips) = self.rename_chips(item, 26., cx) {
+                box_view = box_view.child(chips);
+            }
+            return box_view;
         }
         let mut path = String::new();
         for level in 0..line.depth {

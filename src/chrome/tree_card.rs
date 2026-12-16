@@ -316,6 +316,7 @@ mod tests {
             let tree = TreeSummary {
                 id: crate::browser::TreeId(ulid::Ulid::new().to_string().parse().unwrap()),
                 title: "Tree".into(),
+                custom_name: false,
                 root_host: "example.org".into(),
                 page_count: 1,
                 dot_count: 0,

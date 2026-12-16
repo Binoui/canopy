@@ -7,7 +7,7 @@ use anyhow::{bail, Context, Result};
 
 use crate::{
     browser::{Place, Snapshot, Standing, TreeId, TreeState, Visit, VisitId, VisitState},
-    naming::{site_key, tree_name},
+    naming::{disambiguate_open_tree_titles, name_tree, site_key, TreeNamingContext},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -16,6 +16,7 @@ pub struct TreeSummary {
     pub note: Option<String>,
     pub id: TreeId,
     pub title: String,
+    pub custom_name: bool,
     pub root_host: String,
     pub page_count: usize,
     pub dot_count: usize,
@@ -149,6 +150,8 @@ impl ForestProjection {
         let mut traversal = Vec::with_capacity(nodes.len());
         let mut stored_archived: HashMap<TreeId, usize> = HashMap::new();
         let mut waiting_in_tree: HashMap<TreeId, usize> = HashMap::new();
+        let mut tree_visits: HashMap<TreeId, Vec<VisitId>> = HashMap::new();
+        let mut tree_pinned: HashMap<TreeId, Vec<VisitId>> = HashMap::new();
         let mut stack: Vec<_> = roots.iter().rev().map(|&id| (id, TreeId(id))).collect();
         while let Some((id, tree)) = stack.pop() {
             let node = nodes.get_mut(&id).unwrap();
@@ -166,8 +169,10 @@ impl ForestProjection {
             match node.standing {
                 Standing::Archived => *stored_archived.entry(tree).or_default() += 1,
                 Standing::Waiting => *waiting_in_tree.entry(tree).or_default() += 1,
-                Standing::Active | Standing::Pinned => {}
+                Standing::Pinned => tree_pinned.entry(tree).or_default().push(id),
+                Standing::Active => {}
             }
+            tree_visits.entry(tree).or_default().push(id);
             traversal.push(id);
             stack.extend(node.children.iter().rev().map(|&child| (child, tree)));
         }
@@ -237,16 +242,44 @@ impl ForestProjection {
                 }
             }
             let waiting = waiting_in_tree.get(&node.tree).copied().unwrap_or(0);
+            let custom_name = name.is_some();
+            let title = name.unwrap_or_else(|| {
+                let all_ids = tree_visits
+                    .get(&node.tree)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let active: Vec<&Visit> = all_ids
+                    .iter()
+                    .filter_map(|id| {
+                        let n = &nodes[id];
+                        (!n.settled && n.visit.dismissed_at.is_none()).then_some(&n.visit)
+                    })
+                    .collect();
+                let visits = if active.is_empty() {
+                    all_ids.iter().map(|id| &nodes[id].visit).collect()
+                } else {
+                    active
+                };
+                let pinned: Vec<&Visit> = tree_pinned
+                    .get(&node.tree)
+                    .into_iter()
+                    .flatten()
+                    .map(|id| &nodes[id].visit)
+                    .collect();
+                name_tree(&TreeNamingContext {
+                    root: &node.visit,
+                    visits,
+                    pinned,
+                    last_visit: &last.visit,
+                    note: note.as_deref(),
+                })
+            });
             trees.push(TreeSummary {
                 last_event_at,
                 note,
                 id: node.tree,
-                title: name.unwrap_or_else(|| {
-                    tree_name(
-                        &node.visit,
-                        node.children.iter().map(|child| &nodes[child].visit),
-                    )
-                }),
+                title,
+                custom_name,
                 root_host: node.visit.url.host_str().unwrap_or_default().to_owned(),
                 page_count: node.descendants + 1,
                 dot_count: node.dots_below + usize::from(node.dot().is_some()),
@@ -267,6 +300,18 @@ impl ForestProjection {
         }
         trees.sort_by_key(|tree| tree_order[&tree.id]);
         let open = trees.partition_point(|tree| matches!(tree.place, Place::Tab { .. }));
+        if open > 1 {
+            let entries: Vec<(String, bool)> = trees[..open]
+                .iter()
+                .map(|t| (t.title.clone(), t.custom_name))
+                .collect();
+            for (tree, next_title) in trees[..open]
+                .iter_mut()
+                .zip(disambiguate_open_tree_titles(&entries))
+            {
+                tree.title = next_title;
+            }
+        }
         let shelf =
             open + trees[open..].partition_point(|tree| matches!(tree.place, Place::Shelf { .. }));
         let elsewhere = shelf
@@ -373,6 +418,35 @@ impl ForestProjection {
     }
     pub fn tree(&self, id: TreeId) -> Option<&TreeSummary> {
         self.by_id.get(&id).map(|&i| &self.trees[i])
+    }
+
+    pub fn tree_naming_context(&self, id: TreeId) -> Option<TreeNamingContext<'_>> {
+        let tree = self.tree(id)?;
+        let root_node = self.nodes.get(&id.root())?;
+        let last_visit = &self.nodes.get(&tree.last_visit)?.visit;
+        let mut all = Vec::new();
+        let mut active = Vec::new();
+        let mut pinned = Vec::new();
+        let mut stack = vec![id.root()];
+        while let Some(vid) = stack.pop() {
+            let node = &self.nodes[&vid];
+            all.push(&node.visit);
+            if !node.settled && node.visit.dismissed_at.is_none() {
+                active.push(&node.visit);
+            }
+            if node.standing == Standing::Pinned {
+                pinned.push(&node.visit);
+            }
+            stack.extend(node.children.iter().rev().copied());
+        }
+        let visits = if active.is_empty() { all } else { active };
+        Some(TreeNamingContext {
+            root: &root_node.visit,
+            visits,
+            pinned,
+            last_visit,
+            note: tree.note.as_deref(),
+        })
     }
 
     pub fn current(&self) -> Option<VisitId> {
@@ -1190,5 +1264,107 @@ mod tests {
         assert_eq!(forest.standing(pinned_opened_id), Some(Standing::Pinned));
         assert_eq!(forest.standing(hist_root_id), Some(Standing::Archived));
         verify_tree_counts(&forest);
+    }
+
+    #[test]
+    fn forest_names_trees_from_whole_tree_and_disambiguates_open_tabs() {
+        use crate::browser::Spot;
+        let mut hub = visit(None, 1, VisitState::Opened);
+        hub.url = Url::parse("https://news.ycombinator.com/").unwrap();
+        hub.title = "Hacker News".into();
+
+        let mut article = visit(Some(hub.id), 2, VisitState::Opened);
+        article.url = Url::parse("https://blog.example.org/zero-copy-gpu").unwrap();
+        article.title = "Zero-copy GPU frames in GPUI".into();
+
+        let mut tab_a = visit(None, 3, VisitState::Opened);
+        tab_a.url = Url::parse("https://docs.example.org/guide/setup").unwrap();
+        tab_a.title = "Guide · Setup".into();
+
+        let mut tab_b = visit(None, 4, VisitState::Opened);
+        tab_b.url = Url::parse("https://docs.example.org/guide/reference").unwrap();
+        tab_b.title = "Guide · Reference".into();
+
+        let mut manual = visit(None, 5, VisitState::Opened);
+        manual.url = Url::parse("https://docs.example.org/guide/manual").unwrap();
+        manual.title = "Guide · Manual".into();
+
+        let hub_tree = TreeId(hub.id);
+        let a_tree = TreeId(tab_a.id);
+        let b_tree = TreeId(tab_b.id);
+        let manual_tree = TreeId(manual.id);
+        let article_id = article.id;
+
+        let forest = ForestProjection::from_snapshot(
+            Snapshot {
+                visits: vec![hub, article, tab_a, tab_b, manual],
+                current: Some(article_id),
+            },
+            vec![
+                TreeState {
+                    root: hub_tree,
+                    last_visit: article_id,
+                    name: None,
+                    spot: Spot::Tab {
+                        pinned: false,
+                        position: 0,
+                    },
+                    last_event_at: None,
+                    note: Some("Compare GPU frame paths".into()),
+                },
+                TreeState {
+                    root: a_tree,
+                    last_visit: a_tree.root(),
+                    name: None,
+                    spot: Spot::Tab {
+                        pinned: false,
+                        position: 1,
+                    },
+                    last_event_at: None,
+                    note: None,
+                },
+                TreeState {
+                    root: b_tree,
+                    last_visit: b_tree.root(),
+                    name: None,
+                    spot: Spot::Tab {
+                        pinned: false,
+                        position: 2,
+                    },
+                    last_event_at: None,
+                    note: None,
+                },
+                TreeState {
+                    root: manual_tree,
+                    last_visit: manual_tree.root(),
+                    name: Some("Guide · Keep me".into()),
+                    spot: Spot::Tab {
+                        pinned: false,
+                        position: 3,
+                    },
+                    last_event_at: None,
+                    note: None,
+                },
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(
+            forest.tree(hub_tree).unwrap().title,
+            "Zero-copy GPU frames in GPUI"
+        );
+        assert!(!forest.tree(hub_tree).unwrap().custom_name);
+        assert_eq!(forest.tree(a_tree).unwrap().title, "Setup");
+        assert_eq!(forest.tree(b_tree).unwrap().title, "Reference");
+        assert_eq!(forest.tree(manual_tree).unwrap().title, "Guide · Keep me");
+        assert!(forest.tree(manual_tree).unwrap().custom_name);
+
+        let ctx = forest.tree_naming_context(hub_tree).unwrap();
+        let suggestions =
+            crate::naming::tree_name_suggestions(&ctx, None, &forest.tree(hub_tree).unwrap().title);
+        assert_eq!(
+            suggestions.first().map(String::as_str),
+            Some("Compare GPU frame paths")
+        );
     }
 }
