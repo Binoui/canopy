@@ -1155,7 +1155,13 @@ impl Shell {
                     .items_center()
                     .justify_center()
                     .gap_3()
-                    .child(div().text_size(px(16.)).child("Open a page here"))
+                    .child(chrome::canopy(136., cx))
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Open a page here"),
+                    )
                     .when(!self.collapsed && !detached, |pane| {
                         pane.child(
                             div()
@@ -1164,17 +1170,7 @@ impl Shell {
                                 .child("Choose a page in the sidebar"),
                         )
                     })
-                    .child(
-                        div()
-                            .id("new-side")
-                            .cursor_pointer()
-                            .bg(rgb(c.active))
-                            .rounded_md()
-                            .px_3()
-                            .py_2()
-                            .child("Enter address    Ctrl + L")
-                            .on_click(cx.listener(|s, _, _, cx| s.search(false, cx))),
-                    );
+                    .child(chrome::enter_address("new-side", cx).mt_2());
             }
             area = area.child(pane);
         }
@@ -1272,7 +1268,7 @@ impl Shell {
                     .gap_2()
                     .px_2()
                     .py_1()
-                    .child(chrome::monogram(url, 16.))
+                    .child(self.site_icon(url, 16., cx))
                     .child(
                         div()
                             .id("link-destination")

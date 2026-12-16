@@ -388,6 +388,7 @@ impl Shell {
         });
         let visit = hidden.next()?.committed.visit;
         let n = 1 + hidden.count();
+        let voice = colors(cx).voice;
         Some(
             button("playing", cx, move |s, cx| {
                 s.navigate(Act::Select(visit), cx)
@@ -395,8 +396,8 @@ impl Shell {
             .h(px(26.))
             .px_2()
             .gap_1()
-            .child(icon("speaker", 16., VOICE))
-            .text_color(rgb(VOICE))
+            .child(icon("speaker", 16., voice))
+            .text_color(rgb(voice))
             .child(if n == 1 {
                 "Playing".into()
             } else {

@@ -390,7 +390,7 @@ impl Shell {
                         .size(px(20.))
                         .object_fit(ObjectFit::Contain)
                         .into_any_element(),
-                    None => monogram(&favorite.home, 22.).into_any_element(),
+                    None => c.monogram(&favorite.home, 22.).into_any_element(),
                 })
                 .when(self.menu.is_none(), |tile| {
                     let tip = format!("{}\n{}", favorite.title, favorite.home);
@@ -481,10 +481,11 @@ impl Shell {
                     .border_b_1()
                     .border_color(rgb(c.border))
                     .gap(px(7.))
-                    .child(icon("forest", 17., c.ink))
+                    .child(icon("forest", 21., c.green))
                     .child(
                         div()
                             .flex_1()
+                            .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Canopy"),
                     )
@@ -493,9 +494,12 @@ impl Shell {
                             s.open(Scope::Search(PaletteScope::NewTree), false, cx)
                         })
                         .h(px(28.))
-                        .px(px(4.))
+                        .px(px(8.))
+                        .bg(rgb(c.tile))
+                        .border_1()
+                        .border_color(rgb(c.border))
                         .text_size(px(12.))
-                        .child(icon("plus", 14., c.text))
+                        .child(icon("plus", 15., c.ink))
                         .child("New session"),
                     )
                     .child(Self::collapse(cx)),
@@ -511,8 +515,8 @@ impl Shell {
                     .gap(px(6.))
                     .text_size(px(12.))
                     .text_color(rgb(c.muted))
-                    .child("Sessions")
-                    .child(div().flex_1().child(tabs.len().to_string()))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Sessions"))
+                    .child(c.muted().flex_1().child(tabs.len().to_string()))
                     .child(
                         button("sessions-search", cx, |s, cx| {
                             s.open(Scope::Trees, false, cx)
@@ -571,17 +575,12 @@ impl Shell {
         let target = SidebarItem::Session(id);
         let active = self.active().is_some_and(|t| t.id == id);
         let page = self.main_visit(t);
-        let tint = if active {
-            c.ink
-        } else {
-            [
-                0xd48b74, 0x7ca8df, 0x69b996, 0xb699dc, 0xdba965, 0x6ab7c6, 0xd887a6, 0x99a3b2,
-            ][color_index(&t.root_host)]
-        };
+        let tint = if active { c.ink } else { c.site(&t.root_host) };
         let mut head = row()
             .id(format!("session-{}", id.root()))
+            .group("sidebar-row")
             .h(px(SESSION_HEIGHT))
-            .rounded(px(6.))
+            .rounded(px(8.))
             .pl(px(7.))
             .pr(px(3.))
             .gap(px(7.))
@@ -589,6 +588,7 @@ impl Shell {
                 r.rounded_none().border_t_1().border_color(rgb(c.border))
             })
             .when(active, |r| r.text_color(rgb(c.ink)))
+            .when(active && !expanded, |r| r.bg(rgb(c.active)))
             .when(matches!(self.mode,Mode::Tab(v) if v==id), |r| {
                 r.border_1().border_color(rgb(c.green))
             })
@@ -596,10 +596,14 @@ impl Shell {
                 row()
                     .size(px(22.))
                     .flex_shrink_0()
-                    .rounded(px(6.))
+                    .rounded(px(7.))
                     .justify_center()
-                    .bg(gpui::rgba((tint << 8) | 0x20))
-                    .child(icon("session", 16., tint)),
+                    .bg(if active {
+                        rgb(c.green)
+                    } else {
+                        rgb(tint).alpha(theme::SITE_TINT)
+                    })
+                    .child(icon("session", 16., if active { c.bg } else { tint })),
             );
         if let Mode::Rename(item, input) = &self.mode
             && *item == target
@@ -636,6 +640,7 @@ impl Shell {
             .child(
                 label(t.title.clone())
                     .flex_1()
+                    .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .when(
@@ -643,7 +648,7 @@ impl Shell {
                     .audible
                     .iter()
                     .any(|v| self.forest.tree_of(*v) == Some(id)),
-                |r| r.child(icon("speaker", 14., VOICE)),
+                |r| r.child(icon("speaker", 14., c.voice)),
             )
             .when(self.detached_main(id).is_some(), |r| {
                 r.child(icon("pop-out", 14., c.ink))
@@ -724,7 +729,7 @@ impl Shell {
                 .id(format!("rename-page-{id}"))
                 .child(
                     row.pl(px(8.))
-                        .child(monogram(&visit.url, 16.))
+                        .child(self.site_icon(&visit.url, 16., cx))
                         .child(self.inline_name(input, cx)),
                 )
                 .on_mouse_down_out(cx.listener(|s, _, _, cx| s.finish_rename(cx)));
@@ -789,9 +794,9 @@ impl Shell {
             } else {
                 div().w(px(16.)).flex_shrink_0().into_any_element()
             })
-            .child(monogram(&visit.url, 16.))
+            .child(self.site_icon(&visit.url, 16., cx))
             .when(self.forest.is_waiting(id), |r| {
-                r.child(div().rounded_full().bg(rgb(c.green)).size(px(5.)))
+                r.child(div().rounded_full().bg(rgb(c.waiting)).size(px(5.)))
             })
             .child(label(self.page_label(id)).flex_1())
             .when_some(
@@ -809,7 +814,7 @@ impl Shell {
                 },
             )
             .when(self.tree.audible.contains(&id), |r| {
-                r.child(icon("speaker", 14., VOICE))
+                r.child(icon("speaker", 14., c.voice))
             })
             .when(self.forest.standing(id) == Some(Standing::Pinned), |r| {
                 r.child(icon("pinned", 12., c.muted))

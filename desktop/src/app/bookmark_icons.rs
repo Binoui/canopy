@@ -29,6 +29,9 @@ impl BookmarkIcons {
     }
 
     pub fn get(&self, url: &Url) -> Option<Arc<gpui::RenderImage>> {
+        if self.0.is_empty() {
+            return None;
+        }
         self.0
             .get(&url.origin().ascii_serialization())?
             .image

@@ -127,7 +127,7 @@ impl Shell {
                     .gap(px(7.))
                     .text_color(rgb(c.muted))
                     .child("From")
-                    .child(monogram(&v.url, 12.))
+                    .child(self.site_icon(&v.url, 12., cx))
                     .child(label(v.label().to_owned())),
             );
         }
@@ -271,7 +271,7 @@ impl Shell {
                     .absolute()
                     .inset_0()
                     .items_center()
-                    .bg(gpui::rgba(0x080c0ad0))
+                    .bg(rgb(c.bg).alpha(0.78))
                     .px(px(12.))
                     .pt(gpui::relative(0.10))
                     .pb(px(12.))
@@ -295,13 +295,13 @@ impl Shell {
             .border_1()
             .border_color(rgb(c.green))
             .rounded(px(11.))
-            .bg(rgb(c.tile))
+            .bg(rgb(if p.quick() { c.bg } else { c.tile }))
             .pl(px(17.))
             .pr(px(10.))
             .gap(px(12.))
             .text_size(px(15.))
             .cursor_text()
-            .child(icon("search", 19., c.muted))
+            .child(icon("search", 19., c.green))
             .child(text)
             .when(p.quick() && value.is_empty(), |s| {
                 s.child(c.shortcut("Esc"))
@@ -469,7 +469,7 @@ impl Shell {
                     .gap(px(12.))
                     .px(px(12.))
                     .when(selected, |s| s.bg(rgb(c.active)))
-                    .when(!narrow, |s| s.child(monogram(&v.url, 16.)))
+                    .when(!narrow, |s| s.child(self.site_icon(&v.url, 16., cx)))
                     .child(
                         stack()
                             .flex_1()
@@ -480,14 +480,7 @@ impl Shell {
                             )
                             .child(label(v.url.to_string()).text_color(rgb(c.muted))),
                     )
-                    .when(selected && !narrow, |s| {
-                        s.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(c.ink))
-                                .child("Enter ↵"),
-                        )
-                    }),
+                    .when(selected && !narrow, |s| s.child(c.shortcut("Enter"))),
                 )
             }
             _ => unreachable!("history contains only trees and pages"),
@@ -520,7 +513,7 @@ impl Shell {
                 let v = self.forest.visit(*id).unwrap();
                 let t = self.forest.tree(self.forest.tree_of(*id).unwrap()).unwrap();
                 (
-                    monogram(&v.url, 16.).into_any_element(),
+                    self.site_icon(&v.url, 16., cx),
                     self.organization
                         .label(*id)
                         .unwrap_or_else(|| v.label())
@@ -541,7 +534,7 @@ impl Shell {
                 )
             }
             PaletteItem::Go(url) => (
-                monogram(url, 16.).into_any_element(),
+                self.site_icon(url, 16., cx),
                 url.to_string(),
                 "Go to address".into(),
             ),
@@ -551,12 +544,12 @@ impl Shell {
                 self.search_engine.get().label(),
             ),
             PaletteItem::Bookmark(b) => (
-                self.bookmark_icon(&b.url, 16.),
+                self.site_icon(&b.url, 16., cx),
                 b.label().to_owned(),
                 site_key(&b.url).to_owned(),
             ),
             PaletteItem::Imported(p) => (
-                monogram(&p.url, 16.).into_any_element(),
+                self.site_icon(&p.url, 16., cx),
                 p.title.clone(),
                 site_key(&p.url).to_owned(),
             ),
@@ -580,14 +573,7 @@ impl Shell {
                     .font_weight(FontWeight::MEDIUM),
             )
             .child(label(detail).flex_1().text_color(rgb(c.muted)))
-            .when(selected, |s| {
-                s.child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(c.ink))
-                        .child("Enter ↵"),
-                )
-            });
+            .when(selected, |s| s.child(c.shortcut("Enter")));
         if let PaletteItem::Bookmark(b) = item {
             return self.bookmark_actions(result, b, cx);
         }

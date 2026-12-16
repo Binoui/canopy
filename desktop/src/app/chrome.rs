@@ -1,7 +1,7 @@
 use super::*;
 use canopy::{
     browser::Standing,
-    naming::{short_name, site_key},
+    naming::{short_name, site_initial, site_key},
 };
 use gpui::{Div, FontWeight, Stateful, svg};
 
@@ -41,7 +41,7 @@ fn button(
     let c = colors(cx);
     row()
         .id(id)
-        .rounded(px(6.))
+        .rounded(px(7.))
         .cursor_pointer()
         .gap(px(5.))
         .hover(|s| s.bg(rgb(c.hover)).text_color(rgb(c.text)))
@@ -51,21 +51,52 @@ fn button(
         }))
 }
 
+pub(super) fn canopy(width: f32, cx: &App) -> gpui::Svg {
+    svg()
+        .data(include_bytes!("chrome/canopy.svg").as_slice())
+        .w(px(width))
+        .h(px(width / 2.))
+        .flex_shrink_0()
+        .text_color(rgb(colors(cx).green))
+}
+
+pub(super) fn enter_address(id: &'static str, cx: &mut Context<Shell>) -> Stateful<Div> {
+    let c = colors(cx);
+    row()
+        .id(id)
+        .cursor_pointer()
+        .rounded(px(9.))
+        .on_click(cx.listener(|s, _, _, cx| s.search(false, cx)))
+        .px_3()
+        .h(px(38.))
+        .gap_2()
+        .bg(rgb(c.green))
+        .text_color(rgb(c.bg))
+        .font_weight(FontWeight::SEMIBOLD)
+        .hover(|s| s.bg(rgb(c.ink)).text_color(rgb(c.bg)))
+        .child(icon("search", 16., c.bg))
+        .child("Enter address")
+        .child(
+            c.shortcut("Ctrl L")
+                .bg(rgb(c.bg).alpha(theme::KEY_TINT))
+                .text_color(rgb(c.bg))
+                .border_0(),
+        )
+}
+
 pub(crate) fn pane_number(number: &'static str, focused: bool, cx: &gpui::App) -> Div {
     let c = colors(cx);
     row()
         .justify_center()
-        .size(px(18.))
+        .size(px(19.))
         .flex_shrink_0()
-        .rounded(px(5.))
+        .rounded(px(6.))
         .bg(rgb(if focused { c.green } else { c.hover }))
-        .text_color(rgb(if focused { c.chrome } else { c.muted }))
+        .text_color(rgb(if focused { c.bg } else { c.text }))
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(11.))
         .child(number)
 }
-
-const VOICE: u32 = 0xa579f5;
 
 pub(super) fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
     let path = match name {
@@ -124,7 +155,7 @@ pub(super) fn icon(name: &str, size: f32, color: u32) -> gpui::Svg {
             r#"<path d="m2 8 10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5" stroke-width="1.7"/>"#
         }
         "forest" => {
-            r#"<circle cx="4.5" cy="12" r="2" stroke-width="1.8"/><circle cx="19.5" cy="5.5" r="2" stroke-width="1.8"/><circle cx="19.5" cy="12" r="2" stroke-width="1.8"/><circle cx="19.5" cy="18.5" r="2" stroke-width="1.8"/><path d="M6.5 12h11M10 12c2.5 0 3-6.5 7.5-6.5M10 12c2.5 0 3 6.5 7.5 6.5" stroke-width="1.8"/>"#
+            r#"<path d="M5 12h14M7 12c5 0 4-8 10-8M7 12c5 0 4 8 10 8" stroke-width="2"/><g fill="currentColor" stroke="none"><circle cx="4" cy="12" r="3.3"/><circle cx="18" cy="4" r="3"/><circle cx="20" cy="12" r="3"/><circle cx="18" cy="20" r="3"/></g>"#
         }
         "chevron" => r#"<path d="M7 10l5 5 5-5" stroke-width="2"/>"#,
         "close" => r#"<path d="M6 6l12 12M18 6L6 18" stroke-width="1.9"/>"#,
@@ -158,35 +189,22 @@ fn drawing(body: &str, w: f32, h: f32) -> gpui::Svg {
         .h(px(h))
 }
 
-fn color_index(name: &str) -> usize {
-    let hash = name
-        .bytes()
-        .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
-    hash as usize % 8
-}
-
-pub(super) fn monogram(url: &Url, size: f32) -> Div {
-    let site = site_key(url);
-    let color = [
-        0xd95c42, 0x3b7ad6, 0x2e9e5e, 0x9c6bde, 0xd9962e, 0x3b99ad, 0xd1547a, 0x6b7380,
-    ][color_index(site)];
-    row()
-        .justify_center()
-        .size(px(size))
-        .flex_shrink_0()
-        .rounded(px(3.))
-        .bg(rgb(color))
-        .text_size(px((size * 0.62).round()))
-        .line_height(px(size))
-        .font_weight(FontWeight::BOLD)
-        .text_color(rgb(0xffffff))
-        .child(
-            site.chars()
-                .next()
-                .unwrap_or('?')
-                .to_uppercase()
-                .to_string(),
-        )
+impl theme::Colors {
+    pub(super) fn monogram(self, url: &Url, size: f32) -> Div {
+        let site = site_key(url);
+        let color = rgb(self.site(site));
+        row()
+            .justify_center()
+            .size(px(size))
+            .flex_shrink_0()
+            .rounded(px(size * 0.26))
+            .bg(color.alpha(theme::SITE_TINT))
+            .text_size(px((size * 0.65).round()))
+            .line_height(px(size))
+            .font_weight(FontWeight::BOLD)
+            .text_color(color)
+            .child(site_initial(site))
+    }
 }
 
 fn count(n: usize) -> String {
@@ -194,6 +212,28 @@ fn count(n: usize) -> String {
 }
 
 impl Shell {
+    pub(super) fn site_icon(&self, url: &Url, size: f32, cx: &App) -> gpui::AnyElement {
+        if let Some(image) = self.bookmark_icons.get(url).or_else(|| {
+            self.favorites
+                .items()
+                .iter()
+                .find(|f| {
+                    f.image.is_some()
+                        && f.home.host_str() == url.host_str()
+                        && f.home.origin() == url.origin()
+                })
+                .and_then(|f| f.image.clone())
+        }) {
+            img(image)
+                .size(px(size))
+                .flex_shrink_0()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element()
+        } else {
+            colors(cx).monogram(url, size).into_any_element()
+        }
+    }
+
     pub(super) fn toolbar_start(&self, bar: Div, width: f32, cx: &mut Context<Self>) -> (Div, f32) {
         let c = colors(cx);
         let capture = self.capture.label(self.document);
@@ -275,34 +315,44 @@ impl Shell {
         let (bar, width) = self.toolbar_start(bar, self.requested.0 as f32, cx);
         let narrow = width < 720.;
         let title = match &self.mode {
-            Mode::Find(p) if p.quick() => Some("Quick Open"),
-            Mode::Find(p) => Some(p.scope.title()),
-            Mode::Reader(_) => Some("Saved text"),
-            Mode::Sync(_) => Some("Sync"),
-            Mode::Settings(_) => Some("Settings"),
-            Mode::Vault(_) => Some("Passwords"),
-            Mode::Edit { draft, .. } => Some(draft.title()),
+            Mode::Find(p) if p.quick() => Some(("Quick Open", "search")),
+            Mode::Find(p) => Some((
+                p.scope.title(),
+                match p.scope {
+                    Scope::History => "history",
+                    Scope::Trees => "session",
+                    Scope::Search(PaletteScope::NewTree) | Scope::Branch(_) => "forest",
+                    _ => "search",
+                },
+            )),
+            Mode::Reader(_) => Some(("Saved text", "file")),
+            Mode::Sync(_) => Some(("Sync", "cycle")),
+            Mode::Settings(_) => Some(("Settings", "settings")),
+            Mode::Vault(_) => Some(("Passwords", "key")),
+            Mode::Edit { draft, .. } => Some((
+                draft.title(),
+                match draft {
+                    Draft::Note(_) => "file",
+                    Draft::Bookmark => "bookmark",
+                },
+            )),
             _ => None,
         };
-        if let Some(title) = title {
+        if let Some((title, symbol)) = title {
             return bar
                 .child(
                     row()
                         .h(px(33.))
                         .px(px(7.))
                         .gap(px(5.))
-                        .rounded_t(px(8.))
-                        .bg(rgb(c.bg))
-                        .border_t_2()
-                        .border_color(rgb(c.green))
-                        .child(icon("forest", 14., c.text))
+                        .child(icon(symbol, 16., c.green))
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                         .when(self.current().is_some() || title != "New session", |d| {
                             d.child(
                                 button("dismiss", cx, Self::dismiss)
                                     .size(px(20.))
                                     .justify_center()
-                                    .child(icon("close", 15., c.text)),
+                                    .child(icon("close", 15., c.muted)),
                             )
                         }),
                 )
@@ -525,12 +575,16 @@ impl Shell {
     }
 
     fn map_button(cx: &mut Context<Self>) -> Stateful<Div> {
+        let c = colors(cx);
         button("show-map", cx, |s, cx| s.toggle_map(false, cx))
             .h(px(24.))
-            .px(px(5.))
+            .px(px(6.))
+            .gap(px(4.))
             .flex_shrink_0()
-            .text_color(rgb(colors(cx).ink))
+            .bg(rgb(c.active))
+            .text_color(rgb(c.ink))
             .tooltip(|_, cx| cx.new(|_| Tip("Tree map    Ctrl+E".into())).into())
+            .child(icon("forest", 13., c.ink))
             .child("Map")
     }
 

@@ -483,7 +483,7 @@ impl Render for Preview {
                         .max_w(px(236.))
                         .text_size(px(13.))
                         .text_color(rgb(c.text))
-                        .child(chrome::monogram(&page.url, 16.))
+                        .child(shell.site_icon(&page.url, 16., cx))
                         .child(div().min_w_0().truncate().child(label.to_owned())),
                 ),
         )
