@@ -1,3 +1,5 @@
+mod themes;
+
 use super::*;
 use canopy::{
     address::{CustomSearchTemplate, SearchEngine, SearchPreset, WebOrigin},
@@ -9,6 +11,7 @@ use canopy::{
 
 pub(crate) struct Form {
     focus: Field,
+    themes: Option<themes::Editor>,
     providers: Vec<(String, ConfiguredProvider)>,
     permissions: Vec<(WebOrigin, SitePermissionEntry)>,
     cursor: usize,
@@ -20,6 +23,7 @@ pub(crate) struct Form {
 #[derive(Clone, Copy, PartialEq)]
 enum Field {
     Theme,
+    Colors,
     Search,
     Custom,
     Blocking,
@@ -39,6 +43,7 @@ const THEMES: [(ThemeMode, &str); 3] = [
 #[derive(Clone, Copy)]
 enum Choice {
     Theme(ThemeMode),
+    Colors,
     Preset(SearchPreset),
     Custom,
     Blocking,
@@ -72,6 +77,7 @@ impl Shell {
             .unwrap_or(0);
         self.mode = Mode::Settings(Box::new(Form {
             focus: Field::Theme,
+            themes: None,
             providers,
             permissions: self
                 .permissions
@@ -105,6 +111,7 @@ impl Shell {
     }
 
     fn change_setting(&mut self, choice: Choice, cx: &mut Context<Self>) -> Result<()> {
+        let dark = self.dark();
         let Mode::Settings(form) = &mut self.mode else {
             return Ok(());
         };
@@ -115,6 +122,10 @@ impl Shell {
                 self.tree.browser.set_theme_mode(mode)?;
                 self.theme = mode;
                 self.apply_theme(cx);
+            }
+            Choice::Colors => {
+                form.focus = Field::Colors;
+                form.themes = Some(themes::Editor::new(&self.themes, dark));
             }
             Choice::Preset(preset) => {
                 form.focus = Field::Search;
@@ -194,6 +205,14 @@ impl Shell {
     pub(crate) fn settings_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         use Field::*;
         let key = &event.keystroke;
+        if let Mode::Settings(form) = &self.mode
+            && form.themes.is_some()
+        {
+            return self.theme_key(event, cx);
+        }
+        if key.key == "escape" {
+            return self.dismiss(cx);
+        }
         let site = self.site_switch().is_some();
         let Mode::Settings(form) = &mut self.mode else {
             return;
@@ -222,11 +241,18 @@ impl Shell {
             if !site {
                 fields.retain(|f| *f != Site);
             }
+            if name == "tab" {
+                fields.insert(1, Colors);
+            } else if form.focus == Colors {
+                form.focus = Theme;
+            }
             let index = fields.iter().position(|f| *f == form.focus).unwrap_or(0);
             let next = cycle(index, fields.len());
             form.focus = fields[next];
-            form.scroll
-                .scroll_to_item(next + 1 + usize::from(matches!(form.focus, Permission(_))));
+            form.scroll.scroll_to_item(
+                next + 1 + usize::from(matches!(form.focus, Permission(_)))
+                    - usize::from(name == "tab" && next > 0),
+            );
             return;
         }
         if form.focus == Custom && name != "enter" {
@@ -249,6 +275,7 @@ impl Shell {
                     .unwrap();
                 Choice::Theme(THEMES[cycle(index, THEMES.len())].0)
             }
+            Colors => Choice::Colors,
             Search => {
                 let presets = SearchPreset::ALL;
                 let index = presets
@@ -276,6 +303,9 @@ impl Shell {
     pub(super) fn settings_panel(&self, form: &Form, cx: &mut Context<Self>) -> Div {
         use Field::*;
         let c = colors(cx);
+        if let Some(editor) = &form.themes {
+            return editor.panel(cx);
+        }
         let engine = self.search_engine.get();
         let search_title = match engine {
             SearchEngine::Preset(_) => "Search engine".to_owned(),
@@ -301,6 +331,25 @@ impl Shell {
         for (mode, name) in THEMES {
             themes = themes.child(choice(name, self.theme == mode, Choice::Theme(mode), cx));
         }
+        let current = self.themes.active();
+        themes = themes.child(
+            button("choose-theme", cx, |s, cx| {
+                s.choose_setting(Choice::Colors, cx)
+            })
+            .ml_auto()
+            .h(px(31.))
+            .px_2()
+            .bg(rgb(c.tile))
+            .border_1()
+            .border_color(rgb(if form.focus == Colors {
+                c.green
+            } else {
+                c.border
+            }))
+            .child(div().size(px(13.)).rounded_full().bg(rgb(c.green)))
+            .child(format!("{} theme", current.label()))
+            .child(icon("forward", 15., c.muted)),
+        );
         let mut engines = row().flex_wrap().gap_1();
         for preset in SearchPreset::ALL {
             engines = engines.child(choice(
@@ -346,7 +395,7 @@ impl Shell {
             .items_center()
             .p(px(24.))
             .child(frame().child(heading))
-            .child(form.section(Theme, "Theme", cx).child(themes))
+            .child(form.section(Theme, "Appearance", cx).child(themes))
             .child(form.section(Search, &search_title, cx).child(engines))
             .child(
                 form.section(Custom, "Custom search URL · Use %s for the query", cx)

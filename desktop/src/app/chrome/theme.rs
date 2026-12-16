@@ -1,6 +1,13 @@
+mod palette;
+mod preferences;
+mod recipe;
+
 use super::*;
 use canopy::browser::ThemeMode;
 use gpui::WindowAppearance;
+pub(super) use preferences::Selection;
+pub(crate) use preferences::Themes;
+pub(super) use recipe::{Pair, Recipe, parse_hex};
 
 pub(super) const SITE_TINT: f32 = 0.12;
 pub(super) const KEY_TINT: f32 = 0.08;
@@ -22,13 +29,19 @@ pub(crate) struct Colors {
     pub selection: u32,
     pub voice: u32,
     pub waiting: u32,
-    sites: &'static [u32; 8],
+    sites: [u32; 8],
 }
 
-impl gpui::Global for Colors {}
+struct Applied {
+    recipe: Recipe,
+    dark: bool,
+    colors: Colors,
+}
+
+impl gpui::Global for Applied {}
 
 pub(crate) fn colors(cx: &App) -> Colors {
-    *cx.global::<Colors>()
+    cx.global::<Applied>().colors
 }
 
 impl Colors {
@@ -48,7 +61,7 @@ impl Colors {
         selection: 0x305b50,
         voice: 0xcbb1ff,
         waiting: 0xf6c477,
-        sites: &[
+        sites: [
             0xffb49e, 0x9ccaff, 0xade1a2, 0xd3baff, 0xf6d18b, 0x8ddfe9, 0xffb3d2, 0xbfcfdf,
         ],
     };
@@ -68,7 +81,7 @@ impl Colors {
         selection: 0xb7e6d3,
         voice: 0x7042ad,
         waiting: 0x936009,
-        sites: &[
+        sites: [
             0x943c26, 0x26558e, 0x356324, 0x68439c, 0x795006, 0x0f5d6c, 0x91325c, 0x43576e,
         ],
     };
@@ -98,16 +111,39 @@ impl Colors {
 }
 
 impl Shell {
-    pub(crate) fn apply_theme(&mut self, cx: &mut Context<Self>) {
-        let dark = match self.theme {
+    pub(super) fn dark(&self) -> bool {
+        match self.theme {
             ThemeMode::Dark => true,
             ThemeMode::Light => false,
             ThemeMode::System => matches!(
                 self.appearance,
                 WindowAppearance::Dark | WindowAppearance::VibrantDark
             ),
+        }
+    }
+
+    pub(crate) fn sync_colors(&self, cx: &mut App) {
+        let preview = match &self.mode {
+            Mode::Settings(form) => form.preview(),
+            _ => None,
         };
-        cx.set_global(if dark { Colors::DARK } else { Colors::LIGHT });
+        let (recipe, dark) =
+            preview.unwrap_or_else(|| (self.themes.active().recipe(), self.dark()));
+        if cx
+            .try_global::<Applied>()
+            .is_none_or(|a| a.recipe != recipe || a.dark != dark)
+        {
+            cx.set_global(Applied {
+                recipe,
+                dark,
+                colors: palette::resolve(recipe.pair(dark), dark),
+            });
+        }
+    }
+
+    pub(crate) fn apply_theme(&mut self, cx: &mut Context<Self>) {
+        self.sync_colors(cx);
+        let dark = self.dark();
         self.page
             .send(if dark { "theme dark" } else { "theme light" }.into());
         cx.notify();
@@ -141,8 +177,58 @@ mod tests {
     }
 
     #[test]
+    fn built_in_themes_match_the_preview_in_both_appearances() {
+        use preferences::Preset::*;
+        for (preset, dark, light) in [
+            (
+                Canopy,
+                (0x0d1417, 0x141e22, 0x5cdeae, 0x1b4038),
+                (0xfafcfb, 0xeff4f2, 0x087457, 0xd4efe3),
+            ),
+            (
+                Glacier,
+                (0x0e1729, 0x172032, 0x84c8ff, 0x2a3e56),
+                (0xf2f7ff, 0xe8ecf4, 0x165e8f, 0xccd9e6),
+            ),
+            (
+                Maple,
+                (0x211613, 0x2a1f1c, 0xffac70, 0x50382b),
+                (0xfdf4f2, 0xf2e9e8, 0x85470e, 0xe3d3cb),
+            ),
+            (
+                Orchid,
+                (0x1e1526, 0x271e2f, 0xdda6ff, 0x473654),
+                (0xf9f4fe, 0xeee9f3, 0x723f8f, 0xddd2e5),
+            ),
+            (
+                Graphite,
+                (0x151515, 0x1e1e1e, 0xdedede, 0x404040),
+                (0xf6f6f6, 0xebebeb, 0x595959, 0xd7d7d7),
+            ),
+        ] {
+            for (is_dark, expected) in [(true, dark), (false, light)] {
+                let c = palette::resolve(preset.recipe().pair(is_dark), is_dark);
+                assert_eq!((c.bg, c.chrome, c.green, c.active), expected, "{preset:?}");
+            }
+        }
+    }
+
+    #[test]
     fn text_controls_and_status_dots_keep_contrast_in_both_themes() {
-        for c in [Colors::DARK, Colors::LIGHT] {
+        let extremes = [0, 0xffffff, 0x808080, 0xff0000, 0x00ff00, 0x0000ff];
+        let custom = extremes
+            .into_iter()
+            .flat_map(|canvas| extremes.map(|accent| Pair { canvas, accent }));
+        let presets = preferences::Preset::ALL
+            .into_iter()
+            .map(|p| p.recipe().dark);
+        for c in presets.chain(custom).flat_map(|seed| {
+            [
+                palette::resolve(seed, true),
+                palette::resolve(palette::daylight(seed), false),
+                palette::resolve(seed, false),
+            ]
+        }) {
             assert_contrast(rgb(c.bg), rgb(c.green), 4.5);
             assert_contrast(
                 rgb(c.bg),
@@ -156,7 +242,7 @@ mod tests {
                 for mark in [c.faint, c.waiting] {
                     assert_contrast(rgb(mark), surface, 3.);
                 }
-                for &site in c.sites {
+                for site in c.sites {
                     assert_contrast(rgb(site), surface.blend(rgb(site).alpha(SITE_TINT)), 4.5);
                 }
             }
