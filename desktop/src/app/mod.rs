@@ -663,6 +663,15 @@ impl Shell {
 
     fn refresh_from_store(&mut self) -> Result<()> {
         self.forest = self.tree.forest()?;
+        let closed = self.organization.closed.len();
+        self.organization.closed.retain(|id| {
+            self.forest
+                .visit(*id)
+                .is_some_and(|visit| visit.seat.is_none())
+        });
+        if self.organization.closed.len() != closed {
+            self.save_closed_pages();
+        }
         self.mute.clear_matching(|visit| {
             self.forest
                 .tree_of(visit)
@@ -670,7 +679,8 @@ impl Shell {
                 .is_none_or(|t| !t.place.is_tab())
         });
         self.live_pages.retain_mut(|p| {
-            let open = p.is_open(&self.forest);
+            let open =
+                p.is_open(&self.forest) && !self.organization.closed.contains(&p.committed.visit);
             if open && p.history.restrict_to_tree(&self.forest, p.committed.visit) {
                 self.page.send(format!("prune {}", p.document));
             }
@@ -779,12 +789,34 @@ impl Shell {
         Ok(())
     }
 
+    fn save_closed_pages(&mut self) {
+        if let Err(e) = self.organization.save(&self.dir) {
+            self.notice(format!("Could not save sidebar changes. {e}"));
+        }
+    }
+
     fn apply(&mut self, action: Change, cx: &mut Context<Self>) -> Result<()> {
-        let landing = self
-            .tree
-            .change_with_panes(&self.forest, action, &mut self.panes)?;
+        let closed = self.organization.closed.len();
+        let landing = self.tree.change_with_panes(
+            &self.forest,
+            action,
+            &mut self.panes,
+            &mut self.organization.closed,
+        )?;
+        let restored = self.organization.closed.len() < closed;
+        if self.organization.closed.len() != closed {
+            self.save_closed_pages();
+            if self.reference_visit().is_some_and(|id| {
+                self.organization.closed.contains(&id) || landing == Landing::Restore(id)
+            }) {
+                self.close_float(cx);
+            }
+        }
         self.apply_refresh()?;
         self.land(landing, cx);
+        if restored && landing == Landing::Unchanged {
+            self.restore_panes_after_load(cx);
+        }
         Ok(())
     }
 
@@ -1467,14 +1499,7 @@ impl Shell {
             self.apply_mute();
         }
         if shown.is_some() {
-            self.restore_other_page();
-            self.resume_third_focus(cx);
-            if let Some(third) = self.panes.take_third(&self.forest) {
-                self.add_pane(Act::Select(third.visit), cx);
-                if !third.focused {
-                    self.blur_reference();
-                }
-            }
+            self.restore_panes_after_load(cx);
         }
         if let Some(entry) = then_form {
             self.navigate(Act::FormReturn(entry), cx);
@@ -1483,6 +1508,17 @@ impl Shell {
             window.set_window_title(&format!("{} · Canopy", row.label()));
         }
         Ok(())
+    }
+
+    fn restore_panes_after_load(&mut self, cx: &mut Context<Self>) {
+        self.restore_other_page();
+        self.resume_third_focus(cx);
+        if let Some(third) = self.panes.take_third(&self.forest) {
+            self.add_pane(Act::Select(third.visit), cx);
+            if !third.focused {
+                self.blur_reference();
+            }
+        }
     }
 
     fn remember_document(
@@ -1494,6 +1530,10 @@ impl Shell {
         snapshot: Option<&canopy_desktop::page::HistorySnapshot>,
         cx: &mut Context<Self>,
     ) {
+        if self.organization.closed.remove(&page.visit) {
+            self.save_closed_pages();
+            self.rebuild_column();
+        }
         let owner = self
             .live_pages
             .iter()

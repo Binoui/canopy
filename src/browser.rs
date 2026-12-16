@@ -852,6 +852,18 @@ impl Browser {
     }
 
     pub fn session(&mut self, verb: SessionVerb) -> Result<SessionOutcome> {
+        self.session_with_landing(verb, None)
+    }
+
+    pub fn archive_page(&mut self, target: PageInTree, next: VisitId) -> Result<SessionOutcome> {
+        self.session_with_landing(SessionVerb::Archive(target), Some(next))
+    }
+
+    fn session_with_landing(
+        &mut self,
+        verb: SessionVerb,
+        next: Option<VisitId>,
+    ) -> Result<SessionOutcome> {
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -953,12 +965,23 @@ impl Browser {
                 let mut last_visit = None;
                 let mut tree_put_away = None;
                 if is_current {
-                    let after = forest_on(&tx)?;
-                    let showings = history::showings_on(&tx)?;
-                    match standing::landing_after_archive(&after, target.page, &showings) {
+                    let destination = if let Some(next) = next {
+                        if next == target.page
+                            || forest.tree_of(next) != Some(target.tree)
+                            || !forest.is_drawn(next)
+                        {
+                            bail!("The next page is no longer available.");
+                        }
+                        ArchiveLanding::Select(next)
+                    } else {
+                        let after = forest_on(&tx)?;
+                        let showings = history::showings_on(&tx)?;
+                        standing::landing_after_archive(&after, target.page, &showings)
+                    };
+                    match destination {
                         ArchiveLanding::Select(next) => {
                             if is_last_visit
-                                && after
+                                && forest
                                     .visit(next)
                                     .is_some_and(|v| v.state == VisitState::Opened)
                             {

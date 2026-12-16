@@ -48,6 +48,15 @@ if [[ $(cursor) != 'Tokio tutorial · Shared state' ]]; then
 fi
 check_focus
 echo 'PASS sidebar adds a third page, skips occupied rows and preserves the second page'
+"$V" click 140 424 middle
+[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+"$V" key ctrl+alt+Left
+[[ $(cursor) == 'Tokio tutorial · Channels' ]]
+"$V" key ctrl+alt+Right
+"$V" key ctrl+shift+t
+sleep .5
+check_focus
+echo 'PASS closing the first pane keeps the other two and Undo restores third-pane focus'
 "$V" key ctrl+alt+s
 check_focus
 [[ $(cursor) == 'Tokio tutorial · Shared state' ]]

@@ -174,6 +174,28 @@ impl Panes {
         }
     }
 
+    pub(super) fn peer(&self, tree: TreeId, page: VisitId) -> Option<VisitId> {
+        let pair = self.pairs.get(&tree)?;
+        pair.slots[1 - pair.side(page)?]
+    }
+
+    pub(super) fn close_page(&mut self, tree: TreeId, page: VisitId) -> Option<ClosedPanes> {
+        let layout = self.capture(tree);
+        if let Some(pair) = self.pairs.get_mut(&tree)
+            && let Some(side) = pair.side(page)
+        {
+            if let Some(third) = layout.and_then(|l| l.third) {
+                pair.slots[side] = Some(third.visit);
+                self.pending_third = None;
+            } else {
+                self.pairs.remove(&tree);
+            }
+            return layout;
+        }
+        self.pending_third.take_if(|(_, third)| third.visit == page);
+        layout.filter(|l| l.third.is_some_and(|third| third.visit == page))
+    }
+
     fn prune(&mut self, forest: &ForestProjection) {
         self.pairs.retain(|tree, pair| pair.valid(*tree, forest));
         self.maximized.take_if(|tree| {
@@ -253,8 +275,8 @@ impl Shell {
     }
 
     pub(super) fn other_visit(&self) -> Option<VisitId> {
-        let pair = self.pair()?;
-        pair.slots[1 - pair.side(self.forest.current()?)?]
+        let visit = self.forest.current()?;
+        self.panes.peer(self.forest.tree_of(visit)?, visit)
     }
 
     pub(super) fn sync_peer(&mut self) {
@@ -1652,8 +1674,54 @@ mod undo_tests {
     use canopy::browser::NavigationTarget;
 
     #[test]
+    fn closing_a_seatless_peer_and_undoing_it_preserves_focus() -> Result<()> {
+        let mut tree = Tree::open(Path::new(":memory:"))?;
+        let url = Url::parse("https://example.test/")?;
+        tree.act(Act::Go(url.clone(), NavigationTarget::Root))?;
+        tree.commit(true, url.clone())?;
+        let tab = tree.forest()?.tabs()[0].id;
+        tree.commit(false, url.join("child")?)?;
+        let child = tree.current().unwrap().visit;
+        assert!(tree.forest()?.visit(tab.root()).unwrap().seat.is_none());
+        let pair = Pair::new(tab.root()).place(child, Placement::Right);
+        let mut panes = Panes {
+            enabled: true,
+            ..Default::default()
+        };
+        panes.pairs.insert(tab, pair);
+        let mut org = Organization::default();
+        assert_eq!(
+            tree.change_with_panes(
+                &tree.forest()?,
+                Change::ClosePage(tab.root()),
+                &mut panes,
+                &mut org.closed
+            )?,
+            Landing::Unchanged
+        );
+        assert!(panes.pairs.is_empty());
+        let rows = org.column(&tree.forest()?, tab, true, &tree.audible).rows;
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].id, rows[0].depth), (child, 0));
+        assert_eq!(
+            tree.change_with_panes(&tree.forest()?, Change::Undo, &mut panes, &mut org.closed)?,
+            Landing::Unchanged
+        );
+        assert_eq!(panes.pairs[&tab], pair);
+        assert_eq!(tree.current().unwrap().visit, child);
+        assert_eq!(
+            org.column(&tree.forest()?, tab, true, &tree.audible)
+                .rows
+                .len(),
+            2
+        );
+        Ok(())
+    }
+
+    #[test]
     fn undo_close_restores_split_and_focus_and_drops_a_deleted_peer() -> Result<()> {
         let mut tree = Tree::open(Path::new(":memory:"))?;
+        let mut closed = std::collections::HashSet::new();
         let url = Url::parse("https://example.test/")?;
         tree.act(Act::Go(url.clone(), NavigationTarget::Root))?;
         tree.commit(true, url.clone())?;
@@ -1673,12 +1741,12 @@ mod undo_tests {
         panes.maximized = Some(id);
         panes.prune(&tree.forest()?);
         assert_eq!(panes.maximized, Some(id));
-        tree.change_with_panes(&tree.forest()?, Change::Close(id), &mut panes)?;
+        tree.change_with_panes(&tree.forest()?, Change::Close(id), &mut panes, &mut closed)?;
         panes.prune(&tree.forest()?);
         assert!(panes.pairs.is_empty());
         assert_eq!(panes.maximized, None);
         assert_eq!(
-            tree.change_with_panes(&tree.forest()?, Change::Undo, &mut panes)?,
+            tree.change_with_panes(&tree.forest()?, Change::Undo, &mut panes, &mut closed)?,
             Landing::Restore(child)
         );
         panes.prune(&tree.forest()?);
@@ -1687,11 +1755,11 @@ mod undo_tests {
 
         tree.act(Act::Select(id.root()))?;
         tree.commit(true, url)?;
-        tree.change_with_panes(&tree.forest()?, Change::Close(id), &mut panes)?;
+        tree.change_with_panes(&tree.forest()?, Change::Close(id), &mut panes, &mut closed)?;
         panes.prune(&tree.forest()?);
         tree.delete_history(HistoryTarget::Page(id, child))?;
         assert_eq!(
-            tree.change_with_panes(&tree.forest()?, Change::Undo, &mut panes)?,
+            tree.change_with_panes(&tree.forest()?, Change::Undo, &mut panes, &mut closed)?,
             Landing::Restore(id.root())
         );
         panes.prune(&tree.forest()?);
@@ -1702,6 +1770,7 @@ mod undo_tests {
     #[test]
     fn a_restored_third_waits_for_its_pair_and_skips_a_missing_page() -> Result<()> {
         let mut tree = Tree::open(Path::new(":memory:"))?;
+        let mut closed = std::collections::HashSet::new();
         let url = Url::parse("https://example.test/")?;
         tree.act(Act::Go(url.clone(), NavigationTarget::Root))?;
         tree.commit(true, url.clone())?;
@@ -1725,10 +1794,10 @@ mod undo_tests {
         tree.act(Act::Go(url.clone(), NavigationTarget::Root))?;
         tree.commit(true, url.clone())?;
         let foreground = tree.forest()?.current();
-        tree.change_with_panes(&tree.forest()?, Change::Close(id), &mut panes)?;
+        tree.change_with_panes(&tree.forest()?, Change::Close(id), &mut panes, &mut closed)?;
         panes.prune(&tree.forest()?);
         assert_eq!(
-            tree.change_with_panes(&tree.forest()?, Change::Undo, &mut panes)?,
+            tree.change_with_panes(&tree.forest()?, Change::Undo, &mut panes, &mut closed)?,
             Landing::Unchanged
         );
         assert_eq!(tree.forest()?.current(), foreground);

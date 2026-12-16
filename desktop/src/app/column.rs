@@ -42,6 +42,8 @@ pub(super) struct Organization {
     preserve_original: bool,
     labels: HashMap<VisitId, String>,
     hidden: HashMap<VisitId, Hide>,
+    #[serde(skip_serializing_if = "HashSet::is_empty")]
+    pub(super) closed: HashSet<VisitId>,
     folded: HashSet<VisitId>,
     positions: HashMap<VisitId, Position>,
 }
@@ -136,6 +138,7 @@ impl Organization {
     pub fn save(&mut self, dir: &Path) -> anyhow::Result<()> {
         let empty = self.labels.is_empty()
             && self.hidden.is_empty()
+            && self.closed.is_empty()
             && self.folded.is_empty()
             && self.positions.is_empty();
         local::save(
@@ -359,7 +362,7 @@ impl Organization {
                 hidden_depth = Some(depth);
                 continue;
             }
-            if hide.is_some() || (!forest.is_drawn(id) && !visible) {
+            if hide.is_some() || self.closed.contains(&id) || (!forest.is_drawn(id) && !visible) {
                 stack.push(parent);
                 continue;
             }
