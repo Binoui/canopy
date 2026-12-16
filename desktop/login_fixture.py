@@ -75,6 +75,18 @@ document.addEventListener('click', event => {
 onpopstate = onpageshow = () => setTimeout(label, 60);
 </script>""")
 
+    def recovery(self):
+        with Path(sys.argv[1]).with_suffix(".requests").open("a") as log:
+            print(self.command, file=log)
+        self.page(self.command, """
+<form method=post><button style="position:fixed;top:80px;left:60px">Submit</button></form>
+<button style="position:fixed;top:80px;left:260px"
+        onclick="Notification.requestPermission().then(answer => document.title = answer)">Permission</button>
+<script>
+const worker = new Worker(URL.createObjectURL(new Blob(["onmessage = () => {}"])));
+document.onclick = () => document.title = 'Clicked';
+</script>""")
+
     def do_GET(self):
         if self.path in ("/keys", "/keys/popup"):
             self.page("Keyboard", """
@@ -120,6 +132,8 @@ note.addEventListener('compositionend', () => { ends++; report(); });
 note.onfocus = secret.onfocus = report;
 </script>""")
             return
+        if self.path == "/recovery":
+            return self.recovery()
         if self.path == "/trail/slow":
             signal = Path(sys.argv[1]).with_suffix(".waiting")
             if signal.exists():
@@ -552,6 +566,8 @@ form.oninput = () => {
 
     def do_POST(self):
         fields = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        if self.path == "/recovery":
+            return self.recovery()
         if self.path == "/trail/redirect":
             self.send_response(303)
             self.send_header("Location", "/trail")

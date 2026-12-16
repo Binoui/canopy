@@ -161,7 +161,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn clear_reference(&mut self) {
+    pub(in crate::app) fn clear_reference(&mut self) {
         let Some(mut r) = self.panes.reference.take() else {
             return;
         };

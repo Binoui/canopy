@@ -234,10 +234,14 @@ impl crate::app::Shell {
         if self.document != Some(document) || !self.capture.devices.stale() {
             return reply(self);
         }
+        let generation = self.page.generation;
         let discovery = cx.background_spawn(async { devices::discover() });
         cx.spawn(async move |this, cx| {
             let entries = discovery.await;
             let _ = this.update(cx, |shell, _| {
+                if shell.page.generation != generation {
+                    return;
+                }
                 shell.capture.devices.replace(entries);
                 reply(shell);
             });

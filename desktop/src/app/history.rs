@@ -19,6 +19,7 @@ pub struct Entry {
 
 #[derive(Default)]
 pub struct History {
+    pub confirmed_get: bool,
     ids: Vec<EntryId>,
     cursor: usize,
     bindings: HashMap<EntryId, Entry>,
@@ -26,6 +27,7 @@ pub struct History {
 
 impl History {
     pub fn bind(&mut self, snapshot: HistorySnapshot, page: &Document) {
+        self.confirmed_get = snapshot.get && !snapshot.post && !snapshot.submission;
         self.bindings.retain(|id, _| snapshot.entries.contains(id));
         if let Some(id) = snapshot.current() {
             self.bindings.insert(
@@ -164,6 +166,7 @@ mod tests {
         HistorySnapshot {
             entries: ids.iter().copied().map(EntryId).collect(),
             index,
+            get: true,
             post: false,
             traversal: false,
             submission: false,

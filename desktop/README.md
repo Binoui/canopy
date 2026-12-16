@@ -197,6 +197,8 @@ Treat the contents of `web` as sensitive. The Chromium sandbox has no access to 
 
 When you switch trees or open another branch from Canopy, the page stays live. You can return to an unfinished form without reloading the page. A site can keep running scripts while its page is hidden.
 
+If Chromium stops, Canopy tries to restore the current page in the same window. It reloads only a confirmed GET. Press **Ctrl+R** if a form was submitted, a navigation was in progress or the page failed again. A renderer crash can leave drafts in other pages intact. Losing the whole helper loses unsaved page state. Canopy restarts that helper automatically once per window and uses software rendering for the replacement.
+
 After two idle minutes, Canopy freezes hidden pages. Their timers pause and their drafts stay in memory. Selecting a page or showing it in another pane resumes it. Pages with audio, downloads, capture, location watches or notification permission stay awake. After playback stops, Canopy waits 30 seconds before counting idle time so the next track can start. Set `CANOPY_FREEZE_AFTER_SECS` to change the delay.
 
 Under memory pressure, Canopy releases hidden pages. Closing a tree or branch also releases its pages. After a release or restart, Canopy loads the saved address and tries to restore your scroll position. Canopy does not save drafts to restore them later.
@@ -245,7 +247,7 @@ Run `desktop/check-pane-navigation` to check menu and picker keys, stacked drops
 
 Run `desktop/check-page-window` to expand and dismiss panes, drag a pop-out back to either side and check that both pages stay live.
 
-Run `desktop/check-freeze` to check two freeze and resume cycles with an unsaved draft. Run `desktop/check-retention` to check drafts, scripts, scroll position, and request counts across switches, cancellation, reload, restart, and memory pressure.
+Run `desktop/check-recovery` to check renderer loss, helper loss and malformed output in a private profile. Run `desktop/check-freeze` to check two freeze and resume cycles with an unsaved draft. Run `desktop/check-retention` to check drafts, scripts, scroll position, and request counts across switches, cancellation, reload, restart, and memory pressure.
 
 Run `desktop/check-background-audio` to test switching trees, returning to a live player, cancelling navigation, downloading an attachment, mixing two players, recovering from a failed audio output, resuming a playlist after a silent gap, muting one tree and closing both. The check measures non-silent samples for each player.
 

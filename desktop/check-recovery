@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if (($# == 0)); then
+    "$0" renderer
+    "$0" helper
+    exec "$0" stream
+fi
+[[ $1 == renderer || $1 == helper || $1 == stream ]] || exit 2
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS="" CANOPY_MEMORY_BUDGET_MB=4096
+process() {
+    python3 -I - "$pid" "$@" <<'PY'
+import os, signal, stat, struct, sys
+from pathlib import Path
+
+def descendants(pid):
+    for children in Path(f"/proc/{pid}/task").glob("*/children"):
+        try:
+            pids = children.read_text().split()
+        except FileNotFoundError:
+            continue
+        for child in pids:
+            yield Path("/proc", child)
+            yield from descendants(child)
+
+matches = []
+for proc in descendants(sys.argv[1]):
+    try:
+        fd = os.pidfd_open(int(proc.name))
+        args = (proc / "cmdline").read_bytes().replace(b"\0", b" ").split()
+        if not args or args[0] != b"/app/cef-page":
+            continue
+        if sys.argv[2] == "helper":
+            if b"--canopy" not in args:
+                continue
+        else:
+            if b"--type=renderer" not in args:
+                continue
+            names = [t.read_text().strip() for t in (proc / "task").glob("*/comm")]
+            if "DedicatedWorker" not in names:
+                continue
+        matches.append((fd, proc.name, args))
+    except (FileNotFoundError, ProcessLookupError):
+        pass
+if sys.argv[3:] == ["absent"]:
+    assert not matches, matches
+    sys.exit(0)
+(fd, pid, args), = matches
+if sys.argv[3:] == ["kill"]:
+    signal.pidfd_send_signal(fd, signal.SIGKILL)
+elif sys.argv[3:] == ["corrupt"]:
+    output = os.open(f"/proc/{pid}/fd/1", os.O_WRONLY | os.O_NONBLOCK)
+    assert stat.S_ISFIFO(os.fstat(output).st_mode)
+    invalid = struct.pack("<II", 0xffffffff, 3) + b"bad"
+    assert os.write(output, invalid) == len(invalid)
+elif sys.argv[3:] == ["software"]:
+    assert b"--ozone-platform=headless" in args, args
+elif sys.argv[2] == "helper" and not sys.argv[3:] and os.getenv("CANOPY_GPU") == "1":
+    assert b"--ozone-platform=wayland" in args, args
+print(pid)
+PY
+}
+requests() {
+    for _ in {1..100}; do
+        [[ $(wc -l < "$RUN/port.requests") -lt $1 ]] || break
+        sleep .1
+    done
+    if [[ $(wc -l < "$RUN/port.requests") != "$1" ]]; then
+        tail -10 "$EVIDENCE/gpui.log"
+        cat "$RUN/port.requests"
+        echo "FAIL $kind loss did not restore the committed GET"
+        exit 1
+    fi
+}
+manual() {
+    timeout 10 xdotool search --sync --onlyvisible --name '^Page unavailable .*Canopy' >/dev/null
+    "$V" shot "$1" window
+    sleep 1
+    [[ $(wc -l < "$RUN/port.requests") == "$2" ]]
+    if [[ $kind == helper && $1 == repeated ]]; then process helper absent; fi
+    "$V" key ctrl+r
+    requests "$(($2 + 1))"
+    expect GET
+    "$V" click 780 470
+    expect Clicked
+}
+kind=$1
+if [[ $kind == renderer ]]; then
+    open_window "$url/live"
+    expect Notebook
+    "$V" click 415 166
+    "$V" type tester
+    load "$url/recovery" GET
+else
+    open_window "$url/recovery"
+    expect GET
+fi
+"$V" click 580 157
+for key in Tab space shift+Tab Return; do "$V" key "$key"; done
+expect granted
+visit=$(sql 'select current_id from session')
+helper=$(process helper)
+echo "Testing $1 in $EVIDENCE"
+if [[ $kind == stream ]]; then
+    process helper corrupt
+else
+    process "$kind" kill
+fi
+requests 2
+expect GET
+[[ $(sql 'select current_id from session') == "$visit" ]]
+"$V" click 580 157
+for key in Tab Tab Return; do "$V" key "$key"; done
+expect denied
+echo "PASS $kind loss cleared the one-time notification grant"
+if [[ $1 == renderer ]]; then
+    [[ $(process helper) == "$helper" ]]
+    "$V" key ctrl+1
+    expect Notebook
+    "$V" click 780 470
+    expect "1 draft ran 0"
+    [[ $(wc -l < "$RUN/port.hits") == 1 ]]
+    "$V" key ctrl+2
+    expect denied
+else
+    replacement=$(process helper software)
+    [[ $replacement != "$helper" ]]
+fi
+"$V" click 780 470
+expect Clicked
+echo "PASS $1 loss restored the committed GET in the same window"
+if [[ $kind == stream ]]; then
+    grep -F 'Page stream closed (invalid page event)' "$EVIDENCE/gpui.log"
+    close_window
+    exit 0
+fi
+process "$1" kill
+manual repeated 2
+[[ $(sql 'select current_id from session') == "$visit" ]]
+echo "PASS repeated $1 loss waited for manual reload"
+if [[ $1 == renderer ]]; then
+    "$V" key ctrl+1
+    expect "1 draft ran 0"
+    process renderer kill
+    "$V" click 780 470
+    expect "2 draft ran 0"
+    [[ $(process helper) == "$helper" && $(wc -l < "$RUN/port.hits") == 1 ]]
+    echo "PASS a parked renderer can fail without disturbing the current draft"
+fi
+close_window
+open_window "$url/recovery"
+expect GET
+"$V" click 385 157
+expect POST
+[[ $(cat "$RUN/port.requests") == $'GET\nGET\nGET\nGET\nPOST' ]]
+process "$1" kill
+manual submitted 5
+[[ $(grep -c ^POST "$RUN/port.requests") == 1 ]]
+echo "PASS $1 loss neither replayed the POST nor fetched its URL automatically"
+close_window
+if [[ $1 == helper ]]; then
+    open_window "$url/recovery"
+    expect GET
+    "${gpui[@]}" --data-dir "$profile" "$url/slow"
+    for _ in {1..60}; do [[ ! -f $RUN/port.loading ]] || break; sleep .1; done
+    [[ -f $RUN/port.loading ]]
+    process helper kill
+    manual provisional 7
+    [[ $(sql "select count(*) from visits where url='$url/slow'") == 0 ]]
+    echo "PASS helper loss during navigation waited for manual reload"
+    close_window
+fi
+cp "$RUN/port.requests" "$EVIDENCE/requests"

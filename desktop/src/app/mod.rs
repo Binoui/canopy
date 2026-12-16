@@ -15,6 +15,7 @@ mod panes;
 #[cfg(target_os = "linux")]
 #[path = "../platform/linux/mod.rs"]
 mod platform;
+mod recovery;
 mod replication;
 mod surfaces;
 #[cfg(test)]
@@ -107,12 +108,7 @@ pub(super) fn run() -> Result<()> {
     let forest = tree.forest()?;
     let bookmarks = tree.browser.bookmarks()?;
     let migration_notice = helper.import_webkit(&dir);
-    let mut command = helper.browser();
-    let transfers = downloads::Transfers::attach(&mut command)?;
-    let disconnected = platform::filter::attach(&mut command, blocker)?;
-    let audio_errors = platform::audio::attach(&mut command)?;
-    let capture = capture::Capture::attach(&mut command)?;
-    let (page, frames) = Page::spawn_cef(command).context("Start the CEF helper")?;
+    let (page, capture, streams) = recovery::Connection::new(helper, blocker)?;
     gpui_platform::application()
         // Closing the main window quits, after its teardown (see `on_window_closed` below).
         .with_quit_mode(QuitMode::Explicit)
@@ -175,65 +171,16 @@ pub(super) fn run() -> Result<()> {
                             }
                         })
                         .detach();
-                        cx.spawn_in(window, async move |this, cx| {
-                            if let Ok(message) = audio_errors.recv().await {
-                                let _ = this.update_in(cx, |app, _, cx| {
-                                    app.notice(message);
-                                    cx.notify();
-                                });
-                            }
-                        })
-                        .detach();
                         Shell::watch_live_pages(cx);
-                        let events = page.events.clone();
-                        cx.spawn_in(window, async move |this, cx| {
-                            while let Ok(event) = events.recv().await {
-                                if this
-                                    .update_in(cx, |app, win, cx| {
-                                        if let Event::Scroll { document, y } = event {
-                                            return app.record_scroll(document, y, cx);
-                                        }
-                                        if let Err(e) = app.observe(event, win, cx) {
-                                            app.failure(e.to_string());
-                                        }
-                                        cx.notify();
-                                    })
-                                    .is_err()
-                                {
-                                    break;
-                                }
-                            }
-                            let _ = this.update(cx, |app, cx| {
-                                app.capture.stop();
-                                app.permissions.shutdown();
-                                app.live_pages.clear();
-                                app.document = None;
-                                cx.notify();
-                            });
-                        })
-                        .detach();
-                        cx.spawn_in(window, async move |this, cx| {
-                            while let Ok(frame) = frames.recv().await {
-                                if this
-                                    .update_in(cx, |app, _, cx| app.paint(frame, cx))
-                                    .is_err()
-                                {
-                                    return;
-                                }
-                            }
-                            let _ = this.update_in(cx, |app, _, cx| {
-                                app.failure(
-                                    "Chromium stopped. Reopen this window to restore the session."
-                                        .into(),
-                                );
-                                cx.notify();
-                            });
-                        })
-                        .detach();
                         let shell = cx.weak_entity();
                         let main = window.window_handle().window_id();
                         cx.on_window_closed(move |cx, id| {
-                            let _ = shell.update(cx, |s, cx| s.closed_window(id, cx));
+                            let _ = shell.update(cx, |s, cx| {
+                                if id == main {
+                                    s.page.generation += 1;
+                                }
+                                s.closed_window(id, cx);
+                            });
                             if id != main {
                                 return;
                             }
@@ -282,7 +229,6 @@ pub(super) fn run() -> Result<()> {
                             tree,
                             capture,
                             page,
-                            transfers,
                             forest,
                             bookmarks,
                             column: Column::default(),
@@ -325,7 +271,8 @@ pub(super) fn run() -> Result<()> {
                             _ => logins::LoginsUi::new(),
                         };
                         app.apply_provider(ui);
-                        app.start_blocking(disconnected, cx);
+                        app.watch_helper(streams, window, cx);
+                        app.start_blocking(cx);
                         cx.observe_window_appearance(window, |app, window, cx| {
                             app.appearance = window.appearance();
                             if app.theme == canopy::browser::ThemeMode::System {
@@ -402,6 +349,12 @@ enum Attempt {
     Issued,
 }
 
+#[derive(Clone, Copy)]
+enum PaneRestore {
+    Saved,
+    AfterCrash { peer: Option<VisitId> },
+}
+
 struct Load {
     attempt: Attempt,
     id: u32,
@@ -411,6 +364,7 @@ struct Load {
     notification: Option<u32>,
     placement: Option<panes::Placement>,
     then_form: Option<EntryId>,
+    panes: PaneRestore,
 }
 
 impl Load {
@@ -428,6 +382,7 @@ impl Load {
             bind_favorite: false,
             notification: None,
             then_form: None,
+            panes: PaneRestore::Saved,
             placement: None,
         }
     }
@@ -502,8 +457,7 @@ struct Shell {
     pending_page: Option<(VisitId, gpui::Task<()>)>,
     result_scroll: gpui::ScrollHandle,
     capture: capture::Capture,
-    page: Page,
-    transfers: downloads::Transfers,
+    page: recovery::Connection,
     surfaces: surfaces::Surfaces,
     popup_frame: Option<Update>,
     popup: Option<chrome::popup::Popup>,
@@ -1086,7 +1040,7 @@ impl Shell {
                     Target::Reload { document, scroll } if self.document != Some(document) => {
                         Target::Load { scroll }
                     }
-                    Target::Fragment if self.document.is_some_and(|doc| self.keep_live(doc)) => {
+                    Target::Fragment if self.document.is_none_or(|doc| self.keep_live(doc)) => {
                         Target::Load { scroll: 0 }
                     }
                     other => other,
@@ -1101,6 +1055,7 @@ impl Shell {
                     self.take_peer_restore()
                         .unwrap_or_else(|| self.start_load(url, target)),
                 );
+                self.ensure_helper(cx);
                 self.error = None;
             }
             Ok(None) => {}
@@ -1203,6 +1158,15 @@ impl Shell {
     }
 
     fn observe(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        if let Event::Crashed { document, request } = event {
+            self.crashed(document, request, cx);
+            return Ok(());
+        }
+        if let Event::Browsing { document } = event
+            && let Some(page) = self.live_pages.iter_mut().find(|p| p.document == document)
+        {
+            page.history.confirmed_get = false;
+        }
         if self.observe_reference(&event, cx) {
             return Ok(());
         }
@@ -1216,6 +1180,10 @@ impl Shell {
         }
         let previous = self.forest.current();
         let mut shown = None;
+        let panes = self
+            .loading
+            .as_ref()
+            .map_or(PaneRestore::Saved, |l| l.panes);
         if self.form_question().is_some()
             && matches!(event,
                 Event::Commit { request: 0, previous, .. } | Event::Browsing { document: previous }
@@ -1563,7 +1531,6 @@ impl Shell {
                     return Ok(());
                 }
                 self.failure(message);
-                window.set_window_title("Page unavailable · Canopy");
                 return Ok(());
             }
             _ => return Ok(()),
@@ -1584,7 +1551,15 @@ impl Shell {
             self.apply_mute();
         }
         if shown.is_some() {
-            self.restore_panes_after_load(cx);
+            match panes {
+                PaneRestore::Saved => self.restore_panes_after_load(cx),
+                PaneRestore::AfterCrash { peer } if peer == self.other_visit() => {
+                    self.restore_other_page();
+                }
+                PaneRestore::AfterCrash { .. } => {
+                    self.peer_failure("Select this page to load it again.".into());
+                }
+            }
         }
         if let Some(entry) = then_form {
             self.navigate(Act::FormReturn(entry), cx);
@@ -2308,10 +2283,11 @@ impl Render for Shell {
         if window.window_handle() != self.main_window {
             return self.detached_view(window, cx);
         }
-        if self.forest.current().is_none()
-            && self.error.is_none()
-            && window.window_title() != "Canopy"
-        {
+        if self.error.is_some() {
+            if window.window_title() != "Page unavailable · Canopy" {
+                window.set_window_title("Page unavailable · Canopy");
+            }
+        } else if self.forest.current().is_none() && window.window_title() != "Canopy" {
             window.set_window_title("Canopy");
         }
         let c = chrome::colors(cx);
