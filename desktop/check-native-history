@@ -260,7 +260,8 @@ close_window
 open_window "$url/trail"
 expect Start
 home=$(current)
-click next
+"$V" click 584 117 middle
+key ctrl+Tab
 expect Next
 key ctrl+w
 for _ in {1..50}; do [[ $(current) != "$home" ]] || break; sleep .1; done
@@ -271,7 +272,7 @@ before=$(events)
 click forward
 sleep .7
 [[ $(current) == "$home" && $(events) == "$before" ]]
-echo 'PASS page Forward could not reopen a closed branch'
+echo 'PASS page Forward could not reopen a closed tab'
 close_window
 
 profile="$RUN/parked"

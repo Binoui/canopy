@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 V="$PWD/.agents/skills/verify-canopy/scripts/canopy-verify"
-CANOPY_RUN=$("$V" launch --private --size 1360x860)
+CANOPY_RUN=$("$V" launch --private --size 1360x860 "$@")
 export CANOPY_RUN
 trap '"$V" cleanup' EXIT
 "$V" doctor
@@ -15,29 +15,48 @@ position() {
 sql() { sqlite3 -readonly -cmd '.timeout 1500' "$RUN/data/forest.sqlite3" "$1"; }
 cursor() { sql 'SELECT title FROM session JOIN visits ON current_id=id'; }
 trail() { sql 'SELECT id,parent_id,title FROM visits ORDER BY id'; }
+expect_current() {
+    for _ in {1..60}; do
+        if [[ $(sql 'SELECT current_id FROM session') == "$1" ]]; then return; fi
+        sleep .1
+    done
+    "$V" shot failed window
+    echo "Expected $1, saw $(cursor)" >&2
+    exit 1
+}
 position
 "$V" shot sessions window
+sidebar="$RUN/data/sidebar.json"
+page_id() { sql "SELECT id FROM visits WHERE title='Tokio tutorial · $1'"; }
+async=$(page_id 'Async in depth')
+shared=$(page_id 'Shared state')
+root=$(page_id 'Getting started')
+last=$(sql "SELECT id FROM visits WHERE title='RwLock in tokio::sync'")
+expect_tabs() {
+    jq -e --arg root "$root" '.tabs[$root] == $ARGS.positional' "$sidebar" --args "$@"
+}
+expect_tabs "$root" "$shared" "$async" "$last"
 before=$(trail)
 place="SELECT place FROM tree_state JOIN visits ON root_id=id WHERE title='Rust book'"
 seat="SELECT coalesce(seat,'closed') FROM visits WHERE title='Tokio tutorial · Shared state'"
 for button in middle left; do
     x=140
     if [[ $button == left ]]; then x=212; fi
-    "$V" click "$x" 662 "$button"
+    "$V" click "$x" 470 "$button"
     [[ $(sql "$place") == history ]] || { echo "FAIL session $button-click"; exit 1; }
-    [[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
+    expect_current "$async"
     "$V" key ctrl+shift+t
     [[ $(sql "$place") == tab ]]
     echo "PASS session $button-click"
-    "$V" click "$x" 296 "$button"
+    "$V" click "$x" 232 "$button"
     [[ $(sql "$seat") == closed ]] || { echo "FAIL page $button-click"; exit 1; }
-    [[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
-    "$V" click 140 296
-    [[ $(cursor) == 'Tokio tutorial · Channels' ]]
+    expect_current "$async"
+    expect_tabs "$root" "$async" "$last"
     "$V" key ctrl+shift+t
     [[ $(sql "$seat") == pinned ]]
-    "$V" click 140 424
-    [[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
+    expect_tabs "$root" "$shared" "$async" "$last"
+    "$V" click 140 264
+    expect_current "$async"
     [[ $(trail) == "$before" ]]
     echo "PASS page $button-click"
 done
@@ -50,104 +69,83 @@ done
 "$V" key Return
 "$V" shot renamed window
 [[ $(trail) == "$before" ]]
-[[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
+expect_current "$async"
 echo 'PASS session rename and local page alias preserve titles and parents'
-"$V" drag 128 296 1070 345
-sleep .5
-[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+"$V" drag 82 232 1070 345
+expect_current "$shared"
 "$V" shot pair window
 "$V" key ctrl+4
 "$V" key ctrl+3
 sleep .5
-[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+expect_current "$shared"
 "$V" key ctrl+alt+Left
-[[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
+expect_current "$async"
 "$V" key ctrl+alt+Right
-[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+expect_current "$shared"
 echo 'PASS session switch restores both panes and focus'
 
-sidebar="$RUN/data/sidebar.json"
-page_id() { sql "SELECT id FROM visits WHERE title='Tokio tutorial · $1'"; }
-async=$(page_id 'Async in depth')
-shared=$(page_id 'Shared state')
 jq -e --arg id "$async" '.labels[$id] == "Async internals"' "$sidebar"
 "$V" click 405 21
-[[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
+expect_current "$async"
 "$V" key Escape
 "$V" click 939 21
-[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
+expect_current "$shared"
 "$V" key Escape
 echo 'PASS clicking a title targets that pane'
 
 before=$(trail)
-xdotool mousemove 144 232 click --repeat 2 --delay 85 1
+xdotool mousemove 144 200 click --repeat 2 --delay 85 1
 sleep .35
-"$V" type 'Hello async'
+"$V" type 'Tokio start'
 "$V" key Return
-[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
-jq -e --arg id "$(page_id 'Hello Tokio')" '.labels[$id] == "Hello async"' "$sidebar"
+expect_current "$shared"
+jq -e --arg id "$root" '.labels[$id] == "Tokio start"' "$sidebar"
 "$V" key F2
 "$V" type 'cancel me'
 "$V" key Escape
 jq -e --arg id "$shared" '.labels[$id] == null' "$sidebar"
-echo 'PASS double-click renames a closed page without opening it and Escape cancels'
+echo 'PASS double-click renames a background tab without opening it and Escape cancels'
 
-"$V" click 240 296
+"$V" click 240 232
 "$V" key Down Return
 jq -e --arg id "$shared" '.hidden[$id] == "Page"' "$sidebar"
-"$V" shot promoted window
+"$V" shot hidden window
 "$V" click 1208 766
 jq -e '.hidden == {}' "$sidebar"
-"$V" click 144 296 right
-"$V" key Down Down Return
-jq -e --arg id "$shared" '.hidden[$id] == "Branch"' "$sidebar"
-"$V" shot hidden window
-"$V" click 61 778
-"$V" shot restore-menu window
-"$V" key Return
-jq -e '.hidden == {}' "$sidebar"
-"$V" click 68 296
-jq -e --arg id "$shared" '.folded == [$id]' "$sidebar"
-"$V" click 68 296
-jq -e '.folded == []' "$sidebar"
-[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
-echo 'PASS hide page, Undo, hide branch, restore and fold keep the reading panes in place'
+expect_current "$shared"
+echo 'PASS hiding a tab and undoing it keep the reading panes in place'
 
-last=$(sql "SELECT id FROM visits WHERE title LIKE 'RwLock%' LIMIT 1")
-xdotool mousemove 135 488 mousedown 1 sleep .15 mousemove 132 452 sleep .15 mousemove 130 220 sleep .2
+xdotool mousemove 135 296 mousedown 1 sleep .15 mousemove 132 260 sleep .15 mousemove 130 190 sleep .2
 "$V" shot insertion window
 xdotool key Escape mouseup 1 sleep .25
-jq -e '.positions == {}' "$sidebar"
-"$V" drag 135 488 130 220
-jq -e --arg id "$last" '.positions[$id].index == 0' "$sidebar"
-"$V" drag 135 232 130 296
-jq -e --arg id "$last" --arg parent "$(page_id Spawning)" '.positions[$id].parent == $parent' "$sidebar"
-"$V" shot nested window
-"$V" drag 135 296 67 777
-jq -e --arg id "$shared" '.hidden[$id] == "Branch"' "$sidebar"
+expect_tabs "$root" "$shared" "$async" "$last"
+"$V" drag 135 296 130 190
+expect_tabs "$last" "$root" "$shared" "$async"
+"$V" shot reordered window
+"$V" drag 135 264 67 777
+jq -e --arg id "$shared" '.hidden[$id] == "Page"' "$sidebar"
 [[ $(trail) == "$before" ]]
-echo 'PASS cancelling, reordering, nesting and dropping onto Hidden preserve history'
+echo 'PASS cancelling, reordering and dropping a tab onto Hidden preserve history'
 "$V" quit
 "$V" start
 "$V" doctor
 position
 "$V" shot resumed window
 xdotool search --onlyvisible --name Canopy windowfocus --sync
-[[ $(cursor) == 'Tokio tutorial · Shared state' ]]
-jq -e --arg shared "$shared" --arg last "$last" --arg parent "$(page_id Spawning)" \
-    '.hidden[$shared] == "Branch" and .positions[$last].parent == $parent' "$sidebar"
-# With Shared state hidden, its new sibling is the fourth row.
-"$V" click 134 296
-[[ $(sql 'SELECT current_id FROM session') == "$last" ]]
+expect_current "$shared"
+expect_tabs "$last" "$root" "$shared" "$async"
+jq -e --arg id "$shared" '.hidden[$id] == "Page"' "$sidebar"
+"$V" click 134 200
+expect_current "$last"
 "$V" click 61 778
 "$V" shot restore-menu window
 "$V" key Return
 jq -e '.hidden == {}' "$sidebar"
 "$V" click 218 60
-"$V" type 'Hello async'
+"$V" type 'Tokio start'
 "$V" shot found window
 "$V" key Return
-[[ $(cursor) == 'Tokio tutorial · Hello Tokio' ]]
+expect_current "$root"
 echo 'PASS restart keeps hidden rows and finds the page by its new name'
 
 "$V" resize 740 480
@@ -156,10 +154,10 @@ echo 'PASS restart keeps hidden rows and finds the page by its new name'
 "$V" key ctrl+6
 [[ $(cursor) == 'Design systems · detail' ]]
 "$V" shot short-session window
-"$V" click 238 94
+"$V" click 238 228
 "$V" key Return
 "$V" type 'Design notes'
 "$V" key Return
-[[ $(sql "SELECT count(*) FROM tree_state WHERE name='Design notes'") == 1 ]]
-echo 'PASS a short session keeps its header visible after leaving a long outline'
+[[ $(sql "SELECT count(*) FROM tree_state WHERE name='Design notes' AND root_id=(SELECT id FROM visits WHERE title='Design systems')") == 1 ]]
+echo 'PASS a short session keeps its header visible after leaving a long tab list'
 "$V" quit

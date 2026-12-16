@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Seeds a fresh Canopy data folder with stress trees for verify-canopy runs.
 
-Usage: seed.py <forest.sqlite3> <port>
+Usage: seed.py <forest.sqlite3> <port> [--selection <visit-id>]
 Every page lives on a *.localhost host served by server.py, so nothing leaves this machine.
 """
 import os
@@ -25,6 +25,14 @@ def ulid(at):
 db = sqlite3.connect(DB, timeout=5)
 assert db.execute('PRAGMA user_version').fetchone()[0] == 23, 'seed requires schema 23'
 db.execute('PRAGMA foreign_keys = ON')
+if sys.argv[3:4] == ['--selection']:
+    with db:
+        db.execute("""INSERT INTO captures(visit_id,document_url,title,body,captured_at,kind)
+                      SELECT id,url,'Field notes','Persimmon trees grow here.',created_at,'selection'
+                      FROM visits WHERE id=?""", (sys.argv[4],))
+    db.close()
+    sys.exit(0)
+
 device_id = db.execute('SELECT device_id FROM sync_state WHERE singleton = 1').fetchone()[0]
 shelf_serial = [0]
 trees = []

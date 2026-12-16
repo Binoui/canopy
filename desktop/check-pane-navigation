@@ -8,8 +8,14 @@ address() {
     "$V" type "$1"
     key Return
 }
+atlas_tabs() {
+    sql "select group_concat(title, '|') from (
+             select visits.title from json_each(readfile('$profile/sidebar.json'), '$.tabs.$atlas') as tabs
+             join visits on visits.id=tabs.value order by tabs.key)"
+}
 open_window "$site/Atlas"
 expect Atlas
+atlas=$(sql 'select current_id from session')
 "$V" click 1230 20
 address "$site/Beta"
 expect Beta
@@ -35,6 +41,7 @@ expect Atlas
 key Return
 expect Atlas
 "$V" shot three window
+[[ $(atlas_tabs) == 'Atlas|Beta|Delta' ]]
 "$V" resize 1050 740
 "$V" drag 110 130 850 580
 key ctrl+alt+Right
@@ -53,6 +60,7 @@ key Escape
 address "$site/Echo"
 expect Atlas
 [[ $(sql "select count(*) from visits as a join visits as b on a.id=b.parent_id where a.title='Delta' and b.title='Echo'") == 1 ]]
+[[ $(atlas_tabs) == 'Atlas|Beta|Echo' ]]
 echo 'PASS address entry navigated the third pane and kept the tree selection'
 key ctrl+d
 [[ $(sql 'select title from bookmarks') == Echo ]]
@@ -62,11 +70,13 @@ echo 'PASS bookmarking followed the focused page'
 "$V" click 988 20
 expect Atlas
 "$V" shot back window
+[[ $(atlas_tabs) == 'Atlas|Beta|Delta' ]]
 key ctrl+r
 expect Atlas
-"$V" click 1014 20
+"$V" click 988 20
 expect Atlas
 "$V" shot forward window
+[[ $(atlas_tabs) == 'Atlas|Beta|Echo' ]]
 key ctrl+alt+shift+s
 expect Echo
 echo 'PASS pane history and ending the split followed the focused page'
@@ -110,5 +120,7 @@ expect Echo
 key Tab
 key Return
 expect 'Echo 1'
-echo 'PASS closing a branch kept the picked page visible and usable'
+[[ $(atlas_tabs) == 'Atlas|Beta|Echo 1|Foxtrot' ]]
+[[ $(sql "select count(*) from visits where title in ('Golf','Delta','Echo')") == 3 ]]
+echo 'PASS closing a tab kept the picked page usable and preserved the visits'
 close_window

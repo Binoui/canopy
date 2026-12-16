@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+V="$PWD/.agents/skills/verify-canopy/scripts/canopy-verify"
+CANOPY_RUN=$("$V" launch --private --seed empty --size 1360x860 "$@")
+export CANOPY_RUN
+trap '"$V" cleanup' EXIT
+"$V" doctor
+source "$CANOPY_RUN/run.env"
+export DISPLAY="$DISPLAY_NUM"
+position() { xdotool search --onlyvisible --name Canopy windowmove --sync 0 0; }
+sql() { sqlite3 -readonly -cmd '.timeout 1500' "$RUN/data/forest.sqlite3" "$1"; }
+expect() {
+    for _ in {1..60}; do
+        if [[ $(sql 'SELECT title FROM visits JOIN session ON current_id=id') == "$1" ]]; then
+            return
+        fi
+        sleep .15
+    done
+    "$V" shot failure window
+    sql 'SELECT id,parent_id,title,current_id FROM visits,session'
+    echo "Expected $1" >&2
+    exit 1
+}
+tabs() {
+    local actual
+    actual=$(jq -r --arg tree "$root" '.tabs[$tree] | join(" ")' "$RUN/data/sidebar.json")
+    [[ $actual == "$*" ]] || { echo "Expected tabs $*, saw $actual" >&2; exit 1; }
+}
+position
+"$V" open "$("$V" url Start)"
+expect Start
+root=$(sql 'SELECT current_id FROM session')
+"$V" click 463 276
+expect "Start 1"
+"$V" key alt+Left
+expect Start
+"$V" click 463 302
+expect "Start 2"
+first=$(sql 'SELECT current_id FROM session')
+tabs "$first"
+[[ $(sql "SELECT count(*) FROM visits WHERE parent_id='$root'") == 2 ]]
+"$V" shot fork window
+"$V" click 463 327 middle
+expect "Start 2"
+queued=$(sql "SELECT id FROM visits WHERE parent_id='$first' AND opened_at IS NULL")
+[[ -n $queued ]]
+tabs "$first" "$queued"
+"$V" shot background window
+"$V" key ctrl+Tab
+expect "Start 2 3"
+"$V" key alt+Left
+expect "Start 2 3"
+tabs "$first" "$queued"
+"$V" click 463 276
+expect "Start 2 3 1"
+second=$(sql 'SELECT current_id FROM session')
+tabs "$first" "$second"
+"$V" key ctrl+Tab
+expect "Start 2"
+"$V" key alt+Right
+expect "Start 2"
+xdotool mousemove 463 352 keydown ctrl click 1 keyup ctrl sleep .7
+expect "Start 2"
+extra=$(sql "SELECT id FROM visits WHERE parent_id='$first' AND opened_at IS NULL")
+[[ -n $extra ]]
+tabs "$first" "$second" "$extra"
+"$V" click 110 192 middle
+tabs "$first" "$second"
+"$V" key ctrl+l
+"$V" type "$("$V" url Reading)"
+"$V" key Return
+expect Reading
+first=$(sql 'SELECT current_id FROM session')
+tabs "$first" "$second"
+echo 'PASS navigation replaces the same tab, middle-click adds one and Ctrl+Tab switches tabs'
+"$V" click 110 192
+"$V" type "$("$V" url Independent)"
+"$V" key Return
+expect Independent
+third=$(sql "SELECT id FROM visits WHERE parent_id='$root' AND branch_start=1")
+tabs "$first" "$second" "$third"
+"$V" key ctrl+w
+expect "Start 2 3 1"
+tabs "$first" "$second"
+"$V" key ctrl+shift+t
+expect Independent
+tabs "$first" "$second" "$third"
+"$V" key ctrl+t
+"$V" type "$("$V" url Separate)"
+"$V" key ctrl+n
+"$V" shot destination window
+"$V" key Return
+expect Separate
+[[ $(sql "SELECT count(*) FROM tree_state WHERE place='tab'") == 2 ]]
+"$V" key ctrl+w
+expect Independent
+[[ $(sql "SELECT count(*) FROM tree_state WHERE place='history'") == 1 ]]
+"$V" quit
+"$V" start
+"$V" doctor
+position
+expect Independent
+tabs "$first" "$second" "$third"
+"$V" shot restored window
+"$V" key ctrl+e
+"$V" key 0
+"$V" shot map window
+"$V" key Escape
+echo 'PASS the launcher keeps typed text, closing the last tab archives its session, and three tabs survive restart'
+"$V" click 110 193 right
+"$V" key m Return
+expect Independent
+[[ $(sql "SELECT count(*) FROM tree_state WHERE place='tab'") == 2 ]]
+[[ $(sql "SELECT id FROM visits WHERE title='Independent' AND parent_id IS NULL") == "$third" ]]
+tabs "$first" "$second"
+"$V" shot moved window
+"$V" key ctrl+1
+expect "Start 2 3 1"
+"$V" key ctrl+t
+"$V" type "$("$V" url Other)"
+"$V" key alt+Return
+expect Other
+[[ $(sql "SELECT count(*) FROM tree_state WHERE place='tab'") == 3 ]]
+echo 'PASS Move to new session keeps the visit and Alt+Enter creates a separate session'
