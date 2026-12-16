@@ -41,8 +41,12 @@ html = b"""<!doctype html><title>Pipeline</title>
 <style>
 body { margin: 0; height: 3800px; background: repeating-linear-gradient(#044ddb 0 100px,#e73217 100px 200px) }
 header { position: fixed; width: 100%; height: 170px; background: linear-gradient(#0d4cda 0 80px,#007a3b 80px 160px,#e73217 160px) }
+@media (min-width: 800px) {
+  #target { position: fixed; right: 100px; top: 200px; width: 100px; height: 100px; background: #00ffff }
+}
 </style>
 <header></header>
+<div id="target" onclick="event.stopPropagation(); this.style.background='#00ff00'"></div>
 <script>
 let frame = 0, running = true;
 function step() {
@@ -110,6 +114,22 @@ assert shot("popup").getpixel((366, 355)) == (255, 182, 0), "CEF popup did not c
 input_event("mousemove", "366", "355", "click", "1")
 time.sleep(0.5)
 assert shot("restored").getpixel((650, 150)) == (193, 73, 255), "page did not return after popup input"
+subprocess.run([verify, "resize", "1280", "650"], check=True)
+for _ in range(10):
+    wide = shot("wide")
+    pixels = wide.load()
+    target = [(x, y) for y in range(wide.height) for x in range(wide.width) if pixels[x, y] == (0, 255, 255)]
+    if target:
+        break
+    time.sleep(0.1)
+assert target, "wide page did not show the click target"
+xs, ys = zip(*target)
+size = max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+assert size == (100, 100), f"100px square rendered at {size}"
+x, y = min(xs) + 50, min(ys) + 50
+input_event("mousemove", str(x), str(y), "click", "1")
+time.sleep(0.5)
+assert shot("clicked").getpixel((x, y)) == (0, 255, 0), "wide page missed a click on the visible target"
 server.shutdown()
 PY
 "$V" quit
@@ -121,4 +141,4 @@ case "$mode" in
     --software) if grep 'Canopy: presenting GPU frames' "$RUN/canopy.log"; then exit 1; fi ;;
 esac
 if grep -E 'GPU frame transfer failed|Page stream closed|Page helper (did not|exited)|panicked at' "$RUN/canopy.log"; then exit 1; fi
-echo 'PASS page colors, live scrolling below a GPUI menu, wheel input, CEF popup and shutdown'
+echo 'PASS page colors, live scrolling below a GPUI menu, wheel input, CEF popup, wide page geometry, click and shutdown'
