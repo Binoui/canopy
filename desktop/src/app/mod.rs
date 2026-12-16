@@ -334,6 +334,13 @@ enum Mode {
 }
 
 impl Mode {
+    fn pane_launcher(&self) -> Option<&Palette> {
+        match self {
+            Self::Find(p) if matches!(p.scope, Scope::Pane(_)) => Some(p),
+            _ => None,
+        }
+    }
+
     fn overlay(&self) -> bool {
         matches!(
             self,
@@ -343,7 +350,7 @@ impl Mode {
                 | Self::Sync(_)
                 | Self::Settings(_)
                 | Self::Vault(_)
-        )
+        ) && self.pane_launcher().is_none()
     }
 }
 
@@ -359,6 +366,12 @@ enum PaneRestore {
     AfterCrash { peer: Option<VisitId> },
 }
 
+#[derive(Clone, Copy)]
+enum PaneTarget {
+    Vacant,
+    Place(panes::Placement),
+}
+
 struct Load {
     attempt: Attempt,
     id: u32,
@@ -366,7 +379,7 @@ struct Load {
     url: Url,
     bind_favorite: bool,
     notification: Option<u32>,
-    placement: Option<panes::Placement>,
+    placement: Option<PaneTarget>,
     replace_tab: Option<VisitId>,
     then_form: Option<EntryId>,
     panes: PaneRestore,
@@ -728,7 +741,12 @@ impl Shell {
 
     fn update_results(&mut self) -> Result<()> {
         let peer = self.other_visit();
-        if let Mode::Find(p) = &mut self.mode {
+        let reference = self.reference_visit();
+        let palette = match &mut self.mode {
+            Mode::Find(p) => Some(p),
+            _ => self.panes.inactive_launcher.as_mut(),
+        };
+        if let Some(p) = palette {
             p.refresh(
                 &self.tree.browser,
                 &self.forest,
@@ -737,8 +755,10 @@ impl Shell {
                 &self.organization,
                 &self.shortcuts,
             )?;
-            if let Scope::Third(parent) = p.scope {
-                p.restrict_to_free_pages(&self.forest, parent, peer);
+            match p.scope {
+                Scope::Third(parent) => p.restrict_to_free_pages(&self.forest, parent, peer),
+                Scope::Pane(parent) => p.restrict_to_free_pages(&self.forest, parent, reference),
+                _ => {}
             }
             if let Some(scroll) = p.bookmark_scroll() {
                 scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
@@ -905,6 +925,11 @@ impl Shell {
         if let Mode::Find(p) = &self.mode {
             return self.choose_in(p.scope, Act::Select(id), cx);
         }
+        if !self.map_in(detached)
+            && let Some(parent) = self.vacant_pane()
+        {
+            return self.choose_in(Scope::Pane(parent), Act::Select(id), cx);
+        }
         let origin = if self.map_in(detached) {
             let map = self.map.as_ref().unwrap();
             if map.adding {
@@ -933,7 +958,7 @@ impl Shell {
     }
 
     fn choose_in(&mut self, scope: Scope, act: Act, cx: &mut Context<Self>) {
-        if let Scope::Third(parent) | Scope::Reference(parent) = scope {
+        if let Scope::Pane(parent) | Scope::Third(parent) | Scope::Reference(parent) = scope {
             let eligible = match &act {
                 Act::Go(_, canopy::browser::NavigationTarget::ChildOf(id)) => *id == parent,
                 Act::Select(id) => {
@@ -946,6 +971,14 @@ impl Shell {
                 self.map = None;
                 self.mode = Mode::Read;
                 match scope {
+                    Scope::Pane(_) if self.vacant_pane() == Some(parent) => {
+                        self.panes.inactive_launcher = None;
+                        self.navigate(act, cx);
+                        if let Some(load) = &mut self.loading {
+                            load.placement = Some(PaneTarget::Vacant);
+                        }
+                        return;
+                    }
                     Scope::Third(_)
                         if self.can_add_third() && self.forest.current() == Some(parent) =>
                     {
@@ -961,7 +994,7 @@ impl Shell {
                 }
                 return self.notice("This pane is no longer available.".into());
             }
-            if matches!(scope, Scope::Third(_)) {
+            if matches!(scope, Scope::Pane(_) | Scope::Third(_)) {
                 return self
                     .notice("Choose a page in this session that isn’t already open.".into());
             }
@@ -994,7 +1027,7 @@ impl Shell {
         let replace_tab = self
             .forest
             .current()
-            .filter(|_| act.replaces_tab() && !self.filling_pane());
+            .filter(|_| act.replaces_tab() && self.vacant_pane().is_none());
         match self.tree.view.request(
             &mut self.tree.browser,
             &self.tree.audible,
@@ -1669,6 +1702,7 @@ impl Shell {
     ) {
         self.map = None;
         self.panes.menu = None;
+        self.panes.inactive_launcher = None;
         let value = if address && let Scope::Reference(visit) = scope {
             self.panes
                 .reference
@@ -1701,6 +1735,13 @@ impl Shell {
     }
 
     fn search(&mut self, address: bool, cx: &mut Context<Self>) {
+        if let Mode::Find(p) = &mut self.mode
+            && matches!(p.scope, Scope::Pane(_))
+        {
+            p.address.key("select-all", false);
+            cx.notify();
+            return;
+        }
         let scope = self.search_scope();
         let presentation = if address {
             Presentation::Page
@@ -1797,6 +1838,9 @@ impl Shell {
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if self.mode.pane_launcher().is_some() {
+            return self.end_split(cx);
+        }
         if let Some(visit) = match &self.mode {
             Mode::Find(p) => match p.scope {
                 Scope::Reference(id) => Some(id),
@@ -1960,7 +2004,7 @@ impl Shell {
                 if !event.is_held
                     && !detached
                     && !self.map_in(false)
-                    && matches!(self.mode, Mode::Read)
+                    && (matches!(self.mode, Mode::Read) || self.mode.pane_launcher().is_some())
                 {
                     if shift {
                         self.end_split(cx);
@@ -2083,7 +2127,9 @@ impl Shell {
                 return;
             }
             (true, false, "e") => return self.open(Scope::Trees, false, cx),
-            (true, false, "w") if self.mode.overlay() => return self.dismiss(cx),
+            (true, false, "w") if self.mode.overlay() || self.mode.pane_launcher().is_some() => {
+                return self.dismiss(cx);
+            }
             (true, false, "w") if shift => {
                 if let Some(t) = self.active() {
                     self.change(Change::Close(t.id), cx);
@@ -2311,6 +2357,7 @@ impl Render for Shell {
             self.map = None;
         }
         self.prune_pairs();
+        self.sync_pane_launcher(cx);
         self.sync_windows(cx);
         self.prune_surfaces(cx);
         let bounds = self.page_bounds(window);

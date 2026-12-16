@@ -19,6 +19,8 @@ atlas=$(sql 'select current_id from session')
 "$V" click 1230 20
 address "$site/Beta"
 expect Beta
+"$V" click 309 20
+expect Beta
 "$V" click 792 20
 key Left
 key Escape
@@ -36,6 +38,9 @@ fi
 echo 'PASS placement menu kept keys out of the page'
 key ctrl+alt+Left
 expect Atlas
+"$V" click 844 20
+expect Atlas
+echo 'PASS disabled Back and Forward leave the other pane focused'
 "$V" click 674 20
 "$V" type "$site/Delta"
 key Return
@@ -73,7 +78,7 @@ expect Atlas
 [[ $(atlas_tabs) == 'Atlas|Beta|Delta' ]]
 key ctrl+r
 expect Atlas
-"$V" click 988 20
+"$V" click 1014 20
 expect Atlas
 "$V" shot forward window
 [[ $(atlas_tabs) == 'Atlas|Beta|Echo' ]]

@@ -241,15 +241,12 @@ impl Shell {
         &self,
         p: &Palette,
         layout: &Layout,
+        width: u32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let c = colors(cx);
-        let width = (self
-            .requested
-            .0
-            .saturating_sub(if self.requested.0 < 620 { 32 } else { 64 }))
-        .min(1056);
         let narrow = width < 570;
+        let compact = width < 260;
         let editing = matches!(p.presentation, Presentation::Arrange(_));
         let heading = |text: &'static str| {
             row().h(px(34.)).flex_shrink_0().gap_2().child(
@@ -266,6 +263,8 @@ impl Shell {
             .overflow_y_scroll();
         let mut header = heading(if self.bookmarks.is_empty() {
             "Bookmarks"
+        } else if compact {
+            ""
         } else {
             "Shortcuts"
         })
@@ -303,9 +302,13 @@ impl Shell {
             let hint = row()
                 .gap_1()
                 .text_color(rgb(c.muted))
-                .child("Press")
+                .when(!compact, |r| r.child("Press"))
                 .child(c.shortcut("Ctrl D"))
-                .child("on a page to bookmark it.");
+                .child(if compact {
+                    "Add bookmark"
+                } else {
+                    "on a page to bookmark it."
+                });
             if layout.suggestions.is_empty() {
                 return start.child(
                     stack()
@@ -314,11 +317,12 @@ impl Shell {
                         .justify_center()
                         .gap_3()
                         .pb(px(72.))
-                        .child(canopy(216., cx))
+                        .child(canopy(216_f32.min(width as f32), cx))
                         .child(
                             div()
                                 .mt_2()
                                 .text_size(px(18.))
+                                .text_center()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Your bookmarks will appear here"),
                         )
@@ -327,7 +331,13 @@ impl Shell {
             }
             start = start.child(hint.mt_2());
         } else {
-            let per_row = if narrow { 3 } else { SLOTS };
+            let per_row = if compact {
+                2
+            } else if narrow {
+                3
+            } else {
+                SLOTS
+            };
             for (r, slots) in layout.shortcuts.chunks(per_row).enumerate() {
                 if !editing && slots.iter().all(Option::is_none) {
                     continue;
@@ -395,7 +405,7 @@ impl Shell {
                 "other-bookmarks",
                 rows,
                 cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
-                    let Mode::Find(p) = &s.mode else {
+                    let Some(p) = s.launcher_palette() else {
                         return vec![];
                     };
                     let Some(layout) = &p.launcher else {
@@ -425,7 +435,7 @@ impl Shell {
                 stack()
                     .when(!narrow, |d| d.flex_1())
                     .child(
-                        heading("More bookmarks")
+                        heading(if compact { "More" } else { "More bookmarks" })
                             .child(c.muted().child(layout.remaining.len().to_string()))
                             .child(div().flex_1())
                             .child(

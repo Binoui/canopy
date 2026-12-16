@@ -116,6 +116,7 @@ pub(super) struct Viewport {
 pub(crate) struct Panes {
     pub enabled: bool,
     pairs: HashMap<TreeId, Pair>,
+    pub(super) inactive_launcher: Option<Box<Palette>>,
     pending_third: Option<(TreeId, ThirdPane)>,
     maximized: Option<TreeId>,
     resize: Option<resize::Resize>,
@@ -242,15 +243,73 @@ impl Shell {
         self.panes.save_splits(&self.dir)
     }
 
-    pub(super) fn filling_pane(&self) -> bool {
-        self.pair().is_some_and(|pair| pair.slots.contains(&None))
-    }
-
     fn pair(&self) -> Option<Pair> {
         let visit = self.forest.current()?;
         let pair = *self.panes.pairs.get(&self.forest.tree_of(visit)?)?;
         pair.side(visit)?;
         Some(pair)
+    }
+
+    pub(super) fn vacant_pane(&self) -> Option<VisitId> {
+        match self.pair()?.slots {
+            [Some(parent), None] | [None, Some(parent)] => Some(parent),
+            _ => None,
+        }
+    }
+
+    pub(super) fn launcher_palette(&self) -> Option<&Palette> {
+        match &self.mode {
+            Mode::Find(p) => Some(p),
+            _ => self.panes.inactive_launcher.as_deref(),
+        }
+    }
+
+    pub(super) fn sync_pane_launcher(&mut self, cx: &mut Context<Self>) {
+        let scope = self.vacant_pane().map(Scope::Pane);
+        self.panes
+            .inactive_launcher
+            .take_if(|p| Some(p.scope) != scope);
+        if self
+            .mode
+            .pane_launcher()
+            .is_some_and(|p| Some(p.scope) != scope)
+        {
+            self.mode = Mode::Read;
+        }
+        if let Some(scope) = scope
+            && !self.mode.overlay()
+            && self.mode.pane_launcher().is_none()
+            && self.panes.inactive_launcher.is_none()
+            && self.loading.is_none()
+            && self.document.is_some()
+            && self.document != self.reference_doc()
+            && self.map.is_none()
+            && self.popup.is_none()
+        {
+            self.panes.inactive_launcher = Some(Box::new(Palette::new(scope, String::new())));
+            if matches!(self.mode, Mode::Read) && self.reference_input().is_none() {
+                self.focus_pane_launcher(cx);
+            }
+            if let Err(e) = self.update_results() {
+                self.notice(e.to_string());
+            }
+        }
+    }
+
+    fn focus_pane_launcher(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.panes.inactive_launcher.take() {
+            self.blur_reference();
+            self.mode = Mode::Find(p);
+            cx.notify();
+        }
+    }
+
+    fn blur_pane_launcher(&mut self) {
+        if self.mode.pane_launcher().is_some()
+            && let Mode::Find(p) = std::mem::replace(&mut self.mode, Mode::Read)
+        {
+            self.panes.inactive_launcher = Some(p);
+        }
     }
 
     pub(crate) fn pane_label(&self, visit: VisitId) -> Option<&'static str> {
@@ -313,7 +372,7 @@ impl Shell {
     pub(super) fn commit_pane(
         &mut self,
         previous: Option<VisitId>,
-        placement: Option<Placement>,
+        placement: Option<PaneTarget>,
     ) -> Option<u32> {
         if !self.panes.enabled {
             return None;
@@ -329,7 +388,7 @@ impl Shell {
                     .filter(|v| self.forest.tree_of(*v) == Some(tree))
             });
         if let Some(old) = anchor {
-            if let Some(target) = placement {
+            if let Some(PaneTarget::Place(target)) = placement {
                 let pair = self.panes.pairs.entry(tree).or_insert(Pair::new(old));
                 let side = usize::from(target != Placement::Left);
                 if pair.side(visit).is_none()
@@ -376,7 +435,7 @@ impl Shell {
         }
         self.navigate(act, cx);
         if let Some(load) = &mut self.loading {
-            load.placement = Some(target);
+            load.placement = Some(PaneTarget::Place(target));
             load.replace_tab = None;
         }
     }
@@ -433,6 +492,7 @@ impl Shell {
         let pair = self.panes.pairs.entry(tree).or_insert(Pair::new(visit));
         *pair = pair.place(visit, target);
         self.sync_peer();
+        self.sync_pane_launcher(cx);
         cx.notify();
     }
 
@@ -442,6 +502,9 @@ impl Shell {
         };
         if self.document.is_none() || self.document == self.reference_doc() {
             return;
+        }
+        if self.vacant_pane().is_some() {
+            return self.focus_pane_launcher(cx);
         }
         if self.pair().is_none() {
             self.blur_reference();
@@ -477,6 +540,10 @@ impl Shell {
             None
         };
         self.panes.pairs.remove(&tree);
+        self.panes.inactive_launcher = None;
+        if self.mode.pane_launcher().is_some() {
+            self.mode = Mode::Read;
+        }
         self.sync_peer();
         if let Some(visit) = focus {
             return self.navigate(Act::Select(visit), cx);
@@ -572,6 +639,14 @@ impl Shell {
     pub(crate) fn focus_side(&mut self, side: usize, cx: &mut Context<Self>) {
         self.blur_reference();
         cx.notify();
+        if let Some(parent) = self.vacant_pane() {
+            if self.pair().and_then(|p| p.slots[side]) == Some(parent) {
+                self.blur_pane_launcher();
+            } else {
+                self.focus_pane_launcher(cx);
+            }
+            return;
+        }
         if let Some(visit) = self.pair().and_then(|p| p.slots[side])
             && self.forest.current() != Some(visit)
         {
@@ -796,7 +871,7 @@ impl Shell {
     }
 
     pub(super) fn page_input(&self) -> Option<u32> {
-        if self.panes.menu.is_some() || self.mode.overlay() {
+        if self.panes.menu.is_some() || self.mode.overlay() || self.mode.pane_launcher().is_some() {
             return None;
         }
         self.reference_input()
@@ -820,6 +895,7 @@ impl Shell {
     }
 
     fn focus_document(&mut self, doc: u32, cx: &mut Context<Self>) -> bool {
+        self.blur_pane_launcher();
         if self.reference_doc() == Some(doc) {
             self.focus_float(cx);
             return self.reference_input() == Some(doc);
@@ -989,6 +1065,7 @@ impl Shell {
                     if !s.viewing(doc) || s.frame_for(doc).is_none() {
                         return;
                     }
+                    s.blur_pane_launcher();
                     s.mode = Mode::Read;
                     s.login_panel = None;
                     s.focus_page();
@@ -1006,6 +1083,7 @@ impl Shell {
                 MouseButton::Right,
                 cx.listener(move |s, e: &MouseDownEvent, _, cx| {
                     let (x, y) = local(e.position);
+                    s.blur_pane_launcher();
                     if e.modifiers.shift && s.document == Some(doc) {
                         s.show_menu(x, y, Default::default());
                     } else {
@@ -1194,27 +1272,18 @@ impl Shell {
                                 })),
                         )
                     });
-            } else {
+            } else if let Some(p) = self
+                .launcher_palette()
+                .filter(|p| matches!(p.scope, Scope::Pane(_)))
+            {
                 pane = pane
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .child(chrome::canopy(136., cx))
-                    .child(
-                        div()
-                            .text_size(px(18.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Open a page here"),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, cx| s.focus_pane_launcher(cx)),
                     )
-                    .when(!self.collapsed && !detached, |pane| {
-                        pane.child(
-                            div()
-                                .text_color(rgb(c.muted))
-                                .text_center()
-                                .child("Choose a page in the sidebar"),
-                        )
-                    })
-                    .child(chrome::enter_address("new-side", cx).mt_2());
+                    .child(self.palette_view(p, f32::from(rect.size.width) as u32, cx));
+            } else if self.loading.is_some() {
+                pane = pane.items_center().justify_center().child("Opening page…");
             }
             area = area.child(pane);
         }

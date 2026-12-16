@@ -801,6 +801,7 @@ impl Shell {
         let item = SidebarItem::Page(id);
         let visit = self.forest.visit(id).unwrap();
         let adding = self.map.as_ref().is_some_and(|m| m.adding)
+            || (self.map.is_none() && self.vacant_pane().is_some())
             || matches!(&self.mode, Mode::Find(p) if matches!(p.scope, Scope::Third(_)));
         let keyboard = matches!(self.mode, Mode::Row { id: v, .. } if v == id);
         let occupied = adding && self.pane_label(id).is_some();

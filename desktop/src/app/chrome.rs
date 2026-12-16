@@ -432,7 +432,6 @@ impl Shell {
                 );
         }
         let reference = self.reference_input();
-        let focused = reference.or(self.document);
         let page = self.focused_page();
         let text = if reference.is_none()
             && let Some(load) = self.loading.as_ref().filter(|l| l.placement.is_some())
@@ -446,27 +445,10 @@ impl Shell {
             page.map(|v| format!("{} · {}", site_key(&v.url), v.label()))
                 .unwrap_or_else(|| "Search or enter an address".into())
         };
-        let (back, forward) = self.history_available(focused, page);
         let mut bar = bar
-            .child(
-                button("back", cx, |s, cx| s.page_command(Act::Back, cx))
-                    .w(px(32.))
-                    .flex_shrink_0()
-                    .h(px(28.))
-                    .justify_center()
-                    .child(icon("back", 16., if back { c.muted } else { c.faint })),
-            )
-            .child(
-                button("forward", cx, |s, cx| s.page_command(Act::Forward, cx))
-                    .w(px(32.))
-                    .flex_shrink_0()
-                    .h(px(28.))
-                    .justify_center()
-                    .child(icon(
-                        "forward",
-                        16.,
-                        if forward { c.muted } else { c.faint },
-                    )),
+            .children(
+                self.history_buttons(None, page, cx)
+                    .map(|button| button.w(px(32.)).h(px(28.))),
             )
             .child(
                 button("reload", cx, |s, cx| s.page_command(Act::Reload, cx))
@@ -611,14 +593,17 @@ impl Shell {
                 .forward(&self.forest, page.committed.visit)
                 .is_some()
         }) || page.is_some_and(|v| {
-            self.forest.children(v.id).iter().any(|&id| {
-                !self.organization.starts_tab(id)
-                    && !self.organization.closed.contains(&id)
-                    && self
-                        .forest
-                        .visit(id)
-                        .is_some_and(|child| child.navigation_parent() == Some(v.id))
-            })
+            !self.forest.is_settled(v.id)
+                && self.forest.children(v.id).iter().any(|&id| {
+                    self.forest.visit(id).is_some_and(|child| {
+                        child.navigation_parent() == Some(v.id)
+                            && !self.organization.starts_tab(id)
+                            && !self.organization.closed.contains(&id)
+                            && child.opened_at.is_some()
+                            && child.dismissed_at.is_none()
+                            && !self.forest.is_settled(id)
+                    })
+                })
         });
         (back, forward)
     }
