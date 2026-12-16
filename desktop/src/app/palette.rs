@@ -18,6 +18,7 @@ use canopy::{
 pub enum Scope {
     Search(PaletteScope),
     Branch(TreeId),
+    Pane(VisitId),
     Third(VisitId),
     Reference(VisitId),
     History,
@@ -30,6 +31,7 @@ impl Scope {
             Self::Search(PaletteScope::NewTree) => "New session",
             Self::Search(_) => "Search",
             Self::Branch(_) => "New branch",
+            Self::Pane(_) => "New page",
             Self::Third(_) => "Add third pane",
             Self::Reference(_) => "Reference address",
             Self::History => "History",
@@ -44,7 +46,9 @@ impl Scope {
     pub fn shortcut_target(self) -> NavigationTarget {
         match self {
             Self::Branch(tree) => NavigationTarget::Branch(tree),
-            Self::Third(parent) | Self::Reference(parent) => NavigationTarget::ChildOf(parent),
+            Self::Pane(parent) | Self::Third(parent) | Self::Reference(parent) => {
+                NavigationTarget::ChildOf(parent)
+            }
             _ => NavigationTarget::Root,
         }
     }
@@ -204,7 +208,9 @@ impl Palette {
         }
         let scope = match self.scope {
             Scope::Search(s) => s,
-            Scope::Third(parent) | Scope::Reference(parent) => PaletteScope::From(parent),
+            Scope::Pane(parent) | Scope::Third(parent) | Scope::Reference(parent) => {
+                PaletteScope::From(parent)
+            }
             _ => PaletteScope::NewTree,
         };
         let mut hits = browser.search_pages_and_captures(q)?;

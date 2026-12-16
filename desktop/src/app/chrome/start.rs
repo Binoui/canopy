@@ -103,20 +103,31 @@ impl Shell {
         if p.quick() {
             return self.quick_open(p, cx);
         }
-        let container = if !p.scope.directory() {
-            stack()
-                .items_center()
-                .size_full()
-                .px(px(if self.requested.0 < 620 { 16. } else { 32. }))
-                .pt(px(28.))
+        self.palette_view(p, self.requested.0, cx)
+    }
+
+    pub(in crate::app) fn palette_view(
+        &self,
+        p: &Palette,
+        width: u32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let c = colors(cx);
+        let padding = if !p.scope.directory() && width < 620 {
+            16
         } else {
-            container
+            32
         };
+        let container = stack()
+            .items_center()
+            .size_full()
+            .px(px(padding as f32))
+            .pt(px(if p.scope.directory() { 44. } else { 28. }));
         let mut pane = stack()
             .w_full()
             .max_w(px(if p.scope.directory() { 820. } else { 1056. }))
             .h_full()
-            .child(self.field(p, cx));
+            .child(self.field(p, width, cx));
         if let Scope::Search(PaletteScope::From(id)) | Scope::Reference(id) = p.scope
             && let Some(v) = self.forest.visit(id)
         {
@@ -164,7 +175,12 @@ impl Shell {
             );
         }
         if let Some(layout) = &p.launcher {
-            pane = pane.child(self.launcher_view(p, layout, cx));
+            pane = pane.child(self.launcher_view(
+                p,
+                layout,
+                width.saturating_sub(2 * padding).min(1056),
+                cx,
+            ));
         } else {
             pane = pane.child(self.results(p, cx));
         }
@@ -188,7 +204,7 @@ impl Shell {
             .p(px(10.))
             .occlude()
             .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
-            .child(self.field(p, cx));
+            .child(self.field(p, self.requested.0, cx));
         if p.start() {
             let all = p.bookmark_scroll().is_some();
             panel = panel.child(
@@ -278,20 +294,32 @@ impl Shell {
             )
     }
 
-    fn field(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn field(&self, p: &Palette, width: u32, cx: &mut Context<Self>) -> Div {
         let c = colors(cx);
         let value = p.address.text();
         let hint = match p.scope {
             Scope::History => "Search history",
             Scope::Trees => "Search sessions and renamed pages",
+            Scope::Pane(_) if width < 310 => "Search or URL",
             _ => "Search everything or enter a URL",
         };
-        let text = editor(&p.address, hint, cx);
+        let focused = matches!(self.mode, Mode::Find(_));
+        let text = if focused {
+            editor(&p.address, hint, cx)
+        } else {
+            label(if value.is_empty() {
+                hint.to_owned()
+            } else {
+                value.to_owned()
+            })
+            .flex_1()
+            .text_color(rgb(if value.is_empty() { c.muted } else { c.text }))
+        };
         row()
             .h(px(if p.scope.directory() { 54. } else { 46. }))
             .flex_shrink_0()
             .border_1()
-            .border_color(rgb(c.green))
+            .border_color(rgb(if focused { c.green } else { c.border }))
             .rounded(px(11.))
             .bg(rgb(if p.quick() { c.bg } else { c.tile }))
             .pl(px(17.))
@@ -324,7 +352,7 @@ impl Shell {
                 )
             })
             .when(
-                !p.scope.directory() && !value.is_empty() && self.requested.0 >= 600,
+                !p.scope.directory() && !value.is_empty() && width >= 600,
                 |s| {
                     s.child(
                         button("google", cx, Self::google)

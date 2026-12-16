@@ -101,7 +101,7 @@ Drop a web link inside the reading area to choose **Left**, **Right**, **Float**
 **Work side by side**
 
 - Drag a page from the sidebar to the left or right side of the reading area. The green outline shows where it will open. Drop on **Float** to keep it above the other pages. Press **Esc** to cancel.
-- Choose **Add pane** or press **Ctrl+Alt+S**. Select a second page in the same session or enter its address with **Ctrl+L**. You can also right-click a link and choose **Open beside**.
+- Choose **Add pane** or press **Ctrl+Alt+S**. Type a search or address in the new pane, choose a bookmark, or select another page in the same session from the sidebar. The first page stays visible. You can also right-click a link and choose **Open beside**.
 - With two pages open, choose **Add pane** or press **Ctrl+Alt+S** again. Select a third page in the sidebar or on the map. Use the arrow keys or **Tab** to skip pages marked **Already open**, then press **Enter**. To open a new address, choose **Enter address**. If the session has only two pages, the address field opens directly. On a narrow window, the second and third pages share the right column. Choose **Float** on the third pane to move it above the other two.
 - Drag the divider to adjust the split. Double-click it to give both sides the same width.
 - Click the four corners in a pane header or press **Ctrl+Alt+Enter** to fill the reading area. The other pages stay open. Choose **Restore panes** or press **Esc** to return to the same split. Press **Ctrl+Alt+Shift+S** to keep only the focused page in view. The other pages stay in the session.

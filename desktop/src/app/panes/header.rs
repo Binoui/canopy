@@ -211,7 +211,8 @@ impl Shell {
         use PaneAction::*;
         let c = chrome::colors(cx);
         let reference = self.reference_doc() == Some(doc);
-        let focused = self.reference_input().or(self.document) == Some(doc);
+        let focused = self.mode.pane_launcher().is_none()
+            && self.reference_input().or(self.document) == Some(doc);
         let pair = self.pair();
         let detached = if reference {
             self.has_window_reference()
