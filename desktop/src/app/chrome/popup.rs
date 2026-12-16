@@ -21,6 +21,9 @@ impl Shell {
         self.reset_logins();
         self.menu = None;
         self.pressed = None;
+        if let Some(old) = &self.popup {
+            self.panes.viewports.remove(&old.document);
+        }
         if document == 0 {
             self.popup = None;
             if let Some(frame) = self.popup_frame.take() {
@@ -47,12 +50,9 @@ impl Shell {
         }
     }
 
-    pub(crate) fn popup_view(
-        &self,
-        size: gpui::Size<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    pub(crate) fn popup_view(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let p = self.popup.as_ref()?;
+        let size = window.viewport_size();
         let c = colors(cx);
         let width = f32::from(size.width);
         let height = f32::from(size.height);
@@ -60,7 +60,17 @@ impl Shell {
         let h = p.height.min((height - BAR - 32.).max(1.));
         let left = (width - w) * 0.5;
         let top = (height - h - BAR) * 0.5;
-        let (sx, sy) = (p.width / w, p.height / h);
+        let target = (w as u32, h as u32);
+        if let Some(command) = self.panes.viewport(
+            p.document,
+            target,
+            window.scale_factor(),
+            window.refresh_interval(cx),
+            None,
+        ) {
+            self.page.send(command);
+        }
+        let (sx, sy) = (target.0 as f32 / w, target.1 as f32 / h);
         let local = move |point: Point<Pixels>| {
             (
                 (f32::from(point.x) - left) * sx,

@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+V="$PWD/.agents/skills/verify-canopy/scripts/canopy-verify"
+export CANOPY_BLOCKLISTS="" GPUI_X11_SCALE_FACTOR=${2:-2}
+case ${1:-} in
+    --gpu) export CANOPY_GPU=1 ;;
+    --software) export CANOPY_GPU=0 ;;
+    --readback) export CANOPY_GPU=1 VK_DRIVER_FILES=/dev/null ;;
+    *) echo "Usage: desktop/check-hidpi --software|--gpu|--readback [scale]" >&2; exit 2 ;;
+esac
+CANOPY_RUN=$("$V" launch --private --size 1920x1440 --seed empty)
+export CANOPY_RUN
+trap '"$V" cleanup' EXIT
+"$V" doctor
+source "$CANOPY_RUN/run.env"
+export DISPLAY="$DISPLAY_NUM" XDG_RUNTIME_DIR="$RUN/rt"
+unset WAYLAND_DISPLAY
+echo "$EVIDENCE"
+"$V" resize 1800 1080
+python3 - "$V" "$EVIDENCE" <<'PY'
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from PIL import Image
+from Xlib import X, display
+
+verify, evidence = sys.argv[1:]
+scale = float(os.environ["GPUI_X11_SCALE_FACTOR"])
+clicks = queue.Queue()
+html = b"""<!doctype html><title>Scale</title>
+<style>body {margin:0;background:white} canvas {position:absolute; left:100px; top:100px; width:64px; height:80px}</style>
+<canvas></canvas><script>
+const canvas = document.querySelector("canvas");
+const initial = devicePixelRatio;
+function paint() {
+  canvas.width = 64 * devicePixelRatio;
+  canvas.height = 80 * devicePixelRatio;
+  const g = canvas.getContext("2d");
+  g.fillStyle = {"/page":"cyan", "/popup":"magenta", "/detached":"lime"}[location.pathname];
+  g.fillRect(0,0,canvas.width,canvas.width);
+  g.fillStyle = "black";
+  for (let x=0; x<canvas.width; x+=2)
+    g.fillRect(x,canvas.width,1,canvas.height-canvas.width);
+  g.fillStyle = "red";
+  g.fillRect(0,canvas.height-6,canvas.width,6);
+}
+paint();
+onresize = paint;
+canvas.onclick = async e => {
+  const popup = location.pathname === "/popup";
+  await fetch("/hit/" + [location.pathname.slice(1),initial,devicePixelRatio,innerWidth,e.clientX,e.clientY].join(","));
+  if (popup) window.close();
+  if (location.pathname === "/page") window.open("/popup", "check", "popup,width=360,height=270");
+};
+</script>"""
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        if self.path.startswith("/hit/"):
+            clicks.put(self.path[5:].split(","))
+        else:
+            self.wfile.write(html)
+
+
+def xdo(*args):
+    return subprocess.check_output(["xdotool", *map(str, args)], text=True).strip()
+
+
+def check(window_id, name, color):
+    xdo("windowmove", window_id, 0, 0, "windowfocus", window_id)
+    window = connection.create_resource_object("window", int(window_id))
+    side = round(64 * scale)
+    for _ in range(50):
+        time.sleep(.1)
+        size = window.get_geometry()
+        pixels = window.get_image(0, 0, size.width, size.height, X.ZPixmap, 0xffffffff).data
+        image = Image.frombytes("RGB", (size.width, size.height), pixels, "raw", "BGRX")
+        start = image.tobytes().find(bytes(color) * 10)
+        if start >= 0 and start % 3 == 0:
+            y, x = divmod(start // 3, size.width)
+            edge = x + side
+            bottom = y + round(80 * scale)
+            if (y > 0 and edge + 4 < size.width and bottom <= size.height and
+                    image.getpixel((edge - 4, y + side - 4)) == color and
+                    image.getpixel((edge + 4, y + 10)) != color and
+                    image.getpixel((edge - 4, bottom - 3)) == (255, 0, 0)):
+                break
+    else:
+        image.save(Path(evidence) / (name + ".png"))
+        raise AssertionError(f"{name} missing {side}px target")
+    image.save(Path(evidence) / (name + ".png"))
+    xdo("mousemove", "--window", window_id, x + side // 2, y + side // 2, "click", 1)
+    event = clicks.get(timeout=5)
+    print("clicked", *event, flush=True)
+    role, initial, dpr, width, cx, cy = event
+    assert role == name, event
+    assert float(initial) == float(dpr) == scale, f"{name} expected DPR {scale}, got {initial} at load and {dpr} at click"
+    assert abs(int(cx) - 132) <= 1 and abs(int(cy) - 132) <= 1, event
+    row = [image.getpixel((x + i, y + side + 4))[0] for i in range(4, side - 4)]
+    assert all(abs(a - b) > 160 for a, b in zip(row, row[1:])), f"{name} blurred device pixels {row[:16]}"
+    if name == "page":
+        assert abs(int(width) - (size.width / scale - 264)) <= 1, event
+
+
+connection = display.Display()
+server = ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+site = f"http://127.0.0.1:{server.server_port}"
+main = xdo("search", "--onlyvisible", "--name", "Canopy").splitlines()[0]
+subprocess.run([verify, "open", site + "/page"], check=True)
+check(main, "page", (0, 255, 255))
+check(main, "popup", (255, 0, 255))
+time.sleep(.5)
+for key in ["ctrl+alt+s", "ctrl+l"]:
+    subprocess.run([verify, "key", key], check=True)
+subprocess.run([verify, "type", site + "/detached"], check=True)
+subprocess.run([verify, "key", "Return"], check=True)
+subprocess.run([verify, "key", "ctrl+alt+p"], check=True)
+detached = xdo("search", "--onlyvisible", "--name", "Canopy.*Page window")
+check(detached, "detached", (0, 255, 0))
+xdo("key", "ctrl+alt+p")
+server.shutdown()
+PY
+"$V" quit
+case $1 in
+    --gpu) grep 'Canopy: presenting GPU frames' "$RUN/canopy.log"
+        if grep 'using CEF readback' "$RUN/canopy.log"; then exit 1; fi ;;
+    --readback) grep 'using CEF readback' "$RUN/canopy.log" ;;
+    --software) if grep 'Canopy: presenting GPU frames' "$RUN/canopy.log"; then exit 1; fi ;;
+esac
+echo "PASS $1 at $GPUI_X11_SCALE_FACTOR scale, page, popup and detached window"

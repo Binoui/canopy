@@ -307,6 +307,13 @@ pub(super) fn run() -> Result<()> {
                             pressed: None,
                             map: None,
                         };
+                        let size = app.page_bounds(window).size;
+                        app.page.send(format!(
+                            "resize {} {} 60 {}",
+                            f32::from(size.width) as u32,
+                            f32::from(size.height) as u32,
+                            window.scale_factor()
+                        ));
                         app.apply_theme(cx);
                         let ui = match &app.provider {
                             canopy::logins::provider::ConfiguredProvider::Helper(name) => {
@@ -2308,7 +2315,6 @@ impl Render for Shell {
             window.set_window_title("Canopy");
         }
         let c = chrome::colors(cx);
-        let size = window.viewport_size();
         if !matches!(self.mode, Mode::Read) {
             self.blur_reference();
         }
@@ -2434,7 +2440,7 @@ impl Render for Shell {
             .child(surface)
             .children(self.placement_menu(window, cx))
             .children(self.reading_panel(cx))
-            .children(self.popup_view(size, cx))
+            .children(self.popup_view(window, cx))
             .when(!self.detached_focused(), |root| {
                 root.children(self.permission_popup(cx).or_else(|| self.login_popup(cx)))
                     .children(self.form_dialog(cx))

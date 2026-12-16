@@ -250,6 +250,10 @@ enum Delivery {
     Dropped,
 }
 
+pub const MAX_FRAME_WIDTH: u32 = 7680;
+pub const MAX_FRAME_HEIGHT: u32 = 4320;
+const MAX_FRAME_BYTES: u32 = MAX_FRAME_WIDTH * MAX_FRAME_HEIGHT * 4;
+
 enum Record {
     Dropped,
     Frame(Update),
@@ -303,7 +307,12 @@ impl Record {
                 ));
             }
         };
-        if !(1..=3840).contains(&w) || !(1..=2160).contains(&h) {
+        if !(1..=MAX_FRAME_WIDTH).contains(&w)
+            || !(1..=MAX_FRAME_HEIGHT).contains(&h)
+            || w.checked_mul(h)
+                .and_then(|pixels| pixels.checked_mul(4))
+                .is_none_or(|bytes| bytes > MAX_FRAME_BYTES)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "invalid frame header",
@@ -578,8 +587,9 @@ mod tests {
     fn rejects_bad_sizes_and_unknown_sources() {
         for header in [
             [0u32, 1, 1, 0],
-            [1, 2161, 1, 0],
-            [3841, 1, 2, 0],
+            [1, 4321, 1, 0],
+            [7681, 1, 2, 0],
+            [u32::MAX - 1, u32::MAX, 0x107, 1],
             [1, 1, 6, 0],
             [1, 1, 7, 0],
             [1, 1, 8, 1],

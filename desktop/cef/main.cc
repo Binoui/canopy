@@ -36,6 +36,23 @@
 namespace {
 enum class Mode { Fixture, Sites, Browser, Popup };
 
+constexpr int max_frame_width = 7680, max_frame_height = 4320;
+constexpr size_t max_frame_bytes = size_t(max_frame_width) * max_frame_height * 4;
+
+bool ValidFrame(int width, int height) {
+    return width > 0 && width <= max_frame_width && height > 0 && height <= max_frame_height &&
+           size_t(width) * height <= max_frame_bytes / 4;
+}
+
+struct Viewport {
+    int width = 900, height = 600, fps = 60;
+    float scale = 1;
+
+    float DeviceScale() const {
+        return std::min({scale, float(max_frame_width) / width, float(max_frame_height) / height});
+    }
+};
+
 bool ReferenceInput(std::string_view action) {
     return action == "down" || action == "up" || action == "key" || action == "edit" ||
            action == "right" || action == "middle";
@@ -167,7 +184,7 @@ class Page final : public CefClient,
         window.SetAsWindowless(0);
         window.shared_texture_enabled = check_textures || session_.gpu;
         CefBrowserSettings options;
-        options.windowless_frame_rate = 60;
+        options.windowless_frame_rate = viewport_.fps;
         auto extra = CefDictionaryValue::Create();
         extra->SetBool("permissions", mode_ == Mode::Browser);
         return CefBrowserHost::CreateBrowserSync(window, this, url, options, extra, nullptr) != nullptr;
@@ -212,11 +229,19 @@ class Page final : public CefClient,
     CefRefPtr<CefPermissionHandler> GetPermissionHandler() override { return permissions_; }
     CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
     CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
-    void GetViewRect(CefRefPtr<CefBrowser>, CefRect &rect) override { rect = CefRect(0, 0, width_, height_); }
+    void GetViewRect(CefRefPtr<CefBrowser>, CefRect &rect) override {
+        rect = CefRect(0, 0, viewport_.width, viewport_.height);
+    }
+
+    bool GetScreenInfo(CefRefPtr<CefBrowser>, CefScreenInfo &screen) override {
+        screen.device_scale_factor = viewport_.DeviceScale();
+        screen.rect = screen.available_rect = CefRect(0, 0, viewport_.width, viewport_.height);
+        return true;
+    }
 
     void OnPaint(CefRefPtr<CefBrowser>, PaintElementType type, const RectList &, const void *bgra, int width,
                  int height) override {
-        if (!CanPaint(type))
+        if (!CanPaint(type) || !ValidFrame(width, height))
             return;
         if (!PaintHeader(width, height, false) ||
             fwrite(bgra, size_t(width) * height * 4, 1, stdout) != 1 || fflush(stdout)) {
@@ -230,7 +255,14 @@ class Page final : public CefClient,
             return;
         if (!session_.gpu)
             return textures.Inspect(info);
-        if (!PaintHeader(width_, height_, true) || fflush(stdout) || !session_.gpu->Paint(info, width_, height_)) {
+        const auto size = info.extra.coded_size;
+        auto rect = info.extra.content_rect;
+        if (!rect.width || !rect.height)
+            rect = info.extra.visible_rect;
+        if (!ValidFrame(rect.width, rect.height) || size.width <= 0 || size.height <= 0 ||
+            rect.x < 0 || rect.y < 0 || rect.x > size.width - rect.width || rect.y > size.height - rect.height)
+            return;
+        if (!PaintHeader(rect.width, rect.height, true) || fflush(stdout) || !session_.gpu->Paint(info, rect)) {
             fprintf(stderr, "CEF GPU frame transfer failed\n");
             session_.failed = true;
             session_.Close();
@@ -276,9 +308,9 @@ class Page final : public CefClient,
         if (!finding_ || !final || closing_ || session_.active != this)
             return;
         // Off-screen Chromium can select a match without scrolling it into view.
-        if (active > 0 && rect.height && (rect.y < 0 || rect.y + rect.height > height_)) {
+        if (active > 0 && rect.height && (rect.y < 0 || rect.y + rect.height > viewport_.height)) {
             const double scale = std::pow(1.2, browser->GetHost()->GetZoomLevel());
-            const int delta = std::lround((rect.y - height_ / 2.) / scale);
+            const int delta = std::lround((rect.y - viewport_.height / 2.) / scale);
             browser->GetMainFrame()->ExecuteJavaScript(
                 "window.scrollBy({top:" + std::to_string(delta) + ",behavior:'instant'})", {}, 0);
         }
@@ -451,11 +483,13 @@ class Page final : public CefClient,
             return true;
         window.SetAsWindowless(0);
         window.shared_texture_enabled = false;
-        settings.windowless_frame_rate = 60;
+        settings.windowless_frame_rate = std::min(viewport_.fps, 60);
         popup_ = new Page(session_, Mode::Popup, blocker_, nullptr);
         popup_->opener_ = this;
-        popup_->width_ = std::clamp(features.widthSet ? features.width : 520, 320, 1400);
-        popup_->height_ = std::clamp(features.heightSet ? features.height : 680, 240, 1000);
+        popup_->viewport_.fps = settings.windowless_frame_rate;
+        popup_->viewport_.scale = viewport_.scale;
+        popup_->viewport_.width = std::clamp(features.widthSet ? features.width : 520, 320, 1400);
+        popup_->viewport_.height = std::clamp(features.heightSet ? features.height : 680, 240, 1000);
         client = popup_;
         return false;
     }
@@ -469,8 +503,8 @@ class Page final : public CefClient,
         event->SetString("event", "popup");
         event->SetInt("document", popup_document_);
         event->SetString("url", url);
-        event->SetInt("width", width_);
-        event->SetInt("height", height_);
+        event->SetInt("width", viewport_.width);
+        event->SetInt("height", viewport_.height);
         SendEvent(event);
     }
 
@@ -540,6 +574,8 @@ class Page final : public CefClient,
                     Close();
                     return;
                 }
+                browser->GetHost()->NotifyScreenInfoChanged();
+                browser->GetHost()->WasResized();
                 opener_->logins_->enable(opener_->browser_, 0, false);
                 opener_->browser_->GetHost()->SetFocus(false);
                 popup_document_ = Navigation::next_document();
@@ -627,7 +663,7 @@ class Page final : public CefClient,
         if (closing_ || !browser_)
             return;
         auto host = browser_->GetHost();
-        int w, h, section, fps = 0;
+        int section;
         const auto action = std::string_view(line).substr(0, line.find(' '));
         if (mode_ == Mode::Browser && session_.Focused() != this && (ReferenceInput(action) || action == "click"))
             return;
@@ -643,17 +679,14 @@ class Page final : public CefClient,
                 else
                     popup_->Input(input);
             }
-        } else if (sscanf(line.c_str(), "resize %d %d %d", &w, &h, &fps) >= 2 &&
-                   w > 0 && h > 0 && w <= 3840 && h <= 2160) {
-            fps = std::min(fps, session_.gpu && mode_ == Mode::Browser ? 240 : 60);
-            if (fps > 0 && fps != host->GetWindowlessFrameRate()) {
-                host->SetWindowlessFrameRate(fps);
-                if (width_ == w && height_ == h)
-                    return;
-            }
-            width_ = w;
-            height_ = h;
-            host->WasResized();
+        } else if (action == "resize") {
+            auto viewport = viewport_;
+            if (sscanf(line.c_str(), "resize %d %d %d %f", &viewport.width, &viewport.height, &viewport.fps,
+                       &viewport.scale) < 2 || !ValidFrame(viewport.width, viewport.height) ||
+                !std::isfinite(viewport.scale) || viewport.scale <= 0)
+                return;
+            viewport.fps = std::clamp(viewport.fps, 1, session_.gpu && mode_ == Mode::Browser ? 240 : 60);
+            Resize(viewport);
         } else if (audio_ && (line == "mute 0" || line == "mute 1")) {
             audio_->mute(line == "mute 1");
         } else if (mode_ == Mode::Browser && (line == "theme dark" || line == "theme light")) {
@@ -799,6 +832,18 @@ class Page final : public CefClient,
   private:
     friend class Session;
 
+    void Resize(Viewport next) {
+        auto host = browser_->GetHost();
+        const auto previous = std::exchange(viewport_, next);
+        if (previous.fps != next.fps)
+            host->SetWindowlessFrameRate(next.fps);
+        const bool rescaled = previous.DeviceScale() != next.DeviceScale();
+        if (rescaled)
+            host->NotifyScreenInfoChanged();
+        if (rescaled || previous.width != next.width || previous.height != next.height)
+            host->WasResized();
+    }
+
     bool Visible() const {
         return session_.active == this || session_.companion == this || session_.reference == this;
     }
@@ -877,7 +922,7 @@ class Page final : public CefClient,
     bool logins_enabled_ = false;
     bool finding_ = false;
     bool pressed_ = false;
-    int width_ = 900, height_ = 600;
+    Viewport viewport_;
     int restore_y_ = 0;
     bool closing_ = false;
     IMPLEMENT_REFCOUNTING(Page);
@@ -982,10 +1027,8 @@ void Session::Select(CefRefPtr<Page> next, int peer) {
     }
     active->permissions_->foreground(true);
     active->downloads_->active = true;
-    if (!visible) {
-        active->width_ = previous->width_;
-        active->height_ = previous->height_;
-    }
+    if (!visible)
+        active->Resize(previous->viewport_);
     Companion(peer);
     if (previous->navigation_.document() && !previous->Visible())
         host->WasHidden(true);
@@ -994,7 +1037,6 @@ void Session::Select(CefRefPtr<Page> next, int peer) {
     auto foreground = active->browser_->GetHost();
     if (!visible)
         foreground->WasHidden(false);
-    foreground->WasResized();
     foreground->SetFocus(Focused() == active.get());
     foreground->Invalidate(PET_VIEW);
     if (!theme_.empty())
@@ -1011,6 +1053,9 @@ void Session::ViewInput(std::string_view command, std::string_view args) {
         return Reference(document);
     if (command == "refocus" && rest == end && !document)
         return Refocus(false);
+    if (command == "viewport" && active->popup_ && document && active->popup_->popup_document_ == document &&
+        rest != end && *rest == ' ')
+        return active->popup_->Input("resize " + std::string(rest + 1, end));
     auto it = parked.find(document);
     auto page = it == parked.end() ? active : it->second;
     if (!document || page->navigation_.document() != document || !page->Visible() || !page->browser_ || page->closing_)
@@ -1104,11 +1149,8 @@ void Session::Input(const std::string &line) {
         if (peer != (companion ? companion->navigation_.document() : 0) || document == peer)
             return;
         if (auto page = Take(document); page && page->browser_ && !page->closing_) {
-            if (companion && page != reference) {
-                page->width_ = companion->width_;
-                page->height_ = companion->height_;
-                page->browser_->GetHost()->WasResized();
-            }
+            if (companion && page != reference)
+                page->Resize(companion->viewport_);
             document = page->navigation_.document();
             parked.emplace(document, page);
             Companion(document);
@@ -1186,8 +1228,7 @@ void Session::Input(const std::string &line) {
     CefRefPtr<Page> page = new Page(*this, Mode::Browser, active->blocker_, active->audio_ ? new Audio : nullptr);
     provisional.emplace(request, page);
     page->permissions_->foreground(false);
-    page->width_ = active->width_;
-    page->height_ = active->height_;
+    page->viewport_ = active->viewport_;
     if (!page->Create("about:blank")) {
         provisional.erase(request);
         Navigation::reject(request, ERR_FAILED);

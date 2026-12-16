@@ -1,5 +1,5 @@
 use super::*;
-use canopy_desktop::page::Source;
+use canopy_desktop::page::{MAX_FRAME_HEIGHT, MAX_FRAME_WIDTH, Source};
 use gpui::{AnyWindowHandle, Div};
 use split::{Layout, Split};
 use std::collections::HashMap;
@@ -105,9 +105,10 @@ pub(super) struct Secondary {
     failure: Option<(VisitId, String)>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Viewport {
     size: (u32, u32),
+    scale: f32,
     fps: u16,
 }
 
@@ -131,10 +132,11 @@ pub(crate) struct Panes {
 }
 
 impl Panes {
-    fn viewport(
+    pub(super) fn viewport(
         &mut self,
         doc: u32,
         size: (u32, u32),
+        scale: f32,
         interval: Option<Duration>,
         source: Option<Source>,
     ) -> Option<String> {
@@ -147,9 +149,9 @@ impl Panes {
             .filter(|interval| !interval.is_zero())
             .map_or(60, |interval| interval.as_secs_f64().recip().round() as u16)
             .clamp(1, limit);
-        let target = Viewport { size, fps };
+        let target = Viewport { size, scale, fps };
         (self.viewports.insert(doc, target) != Some(target))
-            .then(|| format!("viewport {doc} {} {} {fps}", size.0, size.1))
+            .then(|| format!("viewport {doc} {} {} {fps} {scale}", size.0, size.1))
     }
 
     pub(super) fn capture(&self, tree: TreeId) -> Option<ClosedPanes> {
@@ -866,11 +868,15 @@ impl Shell {
         }
         let w = f32::from(bounds.size.width).max(1.);
         let h = f32::from(bounds.size.height).max(1.);
-        let target = (w.min(3840.) as u32, h.min(2160.) as u32);
+        let target = (
+            (w as u32).min(MAX_FRAME_WIDTH),
+            (h as u32).min(MAX_FRAME_HEIGHT),
+        );
         let frame = self.surfaces.live(doc);
         if let Some(command) = self.panes.viewport(
             doc,
             target,
+            window.scale_factor(),
             window.refresh_interval(cx),
             frame.map(|f| f.source),
         ) {
@@ -1647,8 +1653,25 @@ mod viewport_tests {
             (1, fast, Some(Source::CefPaint), Some(60)),
         ] {
             assert_eq!(
-                panes.viewport(doc, (800, 600), interval, source),
-                expected.map(|fps| format!("viewport {doc} 800 600 {fps}"))
+                panes.viewport(doc, (800, 600), 1., interval, source),
+                expected.map(|fps| format!("viewport {doc} 800 600 {fps} 1"))
+            );
+        }
+    }
+
+    #[test]
+    fn moving_one_window_changes_only_its_pages_scale() {
+        let mut panes = Panes::default();
+        for (doc, scale, changed) in [
+            (1, 1., true),
+            (2, 2., true),
+            (1, 1.5, true),
+            (2, 2., false),
+            (1, 2., true),
+        ] {
+            assert_eq!(
+                panes.viewport(doc, (900, 600), scale, None, None),
+                changed.then(|| format!("viewport {doc} 900 600 60 {scale}"))
             );
         }
     }
@@ -1661,9 +1684,14 @@ mod viewport_tests {
             (Duration::from_micros(20000), 50),
             (Duration::from_micros(2778), 240),
         ] {
-            let command =
-                Panes::default().viewport(3, (640, 480), Some(interval), Some(Source::CefTexture));
-            assert_eq!(command, Some(format!("viewport 3 640 480 {expected}")));
+            let command = Panes::default().viewport(
+                3,
+                (640, 480),
+                1.5,
+                Some(interval),
+                Some(Source::CefTexture),
+            );
+            assert_eq!(command, Some(format!("viewport 3 640 480 {expected} 1.5")));
         }
     }
 }
