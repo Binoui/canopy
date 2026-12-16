@@ -18,6 +18,29 @@ trail() { sql 'SELECT id,parent_id,title FROM visits ORDER BY id'; }
 position
 "$V" shot sessions window
 before=$(trail)
+place="SELECT place FROM tree_state JOIN visits ON root_id=id WHERE title='Rust book'"
+seat="SELECT coalesce(seat,'closed') FROM visits WHERE title='Tokio tutorial · Shared state'"
+for button in middle left; do
+    x=140
+    if [[ $button == left ]]; then x=212; fi
+    "$V" click "$x" 662 "$button"
+    [[ $(sql "$place") == history ]] || { echo "FAIL session $button-click"; exit 1; }
+    [[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
+    "$V" key ctrl+shift+t
+    [[ $(sql "$place") == tab ]]
+    echo "PASS session $button-click"
+    "$V" click "$x" 296 "$button"
+    [[ $(sql "$seat") == closed ]] || { echo "FAIL page $button-click"; exit 1; }
+    [[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
+    "$V" click 140 296
+    [[ $(cursor) == 'Tokio tutorial · Channels' ]]
+    "$V" key ctrl+shift+t
+    [[ $(sql "$seat") == pinned ]]
+    "$V" click 140 424
+    [[ $(cursor) == 'Tokio tutorial · Async in depth' ]]
+    [[ $(trail) == "$before" ]]
+    echo "PASS page $button-click"
+done
 "$V" key F6 F2
 "$V" type "Rust research"
 "$V" key Return
