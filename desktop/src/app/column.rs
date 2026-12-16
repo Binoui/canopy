@@ -59,21 +59,64 @@ pub struct Line {
     pub id: VisitId,
     pub depth: usize,
     pub skipped: Vec<VisitId>,
-    pub path: bool,
     pub guides: u8,
     pub folded: bool,
     pub has_children: bool,
     pub descendants: usize,
 }
 
+impl Line {
+    pub const MAX_INDENT: usize = 3;
+
+    pub fn indent(&self) -> usize {
+        self.depth.min(Self::MAX_INDENT)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Trail {
+    Off,
+    Branch,
+    End,
+    Through(usize),
+}
+
 #[derive(Default)]
 pub struct Column {
     pub rows: Vec<Line>,
     pub hidden: usize,
+    folded_into: HashMap<VisitId, usize>,
 }
 
-#[cfg(test)]
 impl Column {
+    pub fn trail(&self, focus: Option<VisitId>) -> Vec<Trail> {
+        let mut trail = vec![Trail::Off; self.rows.len()];
+        let Some(end) = focus.and_then(|id| {
+            self.folded_into
+                .get(&id)
+                .copied()
+                .or_else(|| self.rows.iter().position(|row| row.id == id))
+        }) else {
+            return trail;
+        };
+        let mut depth = self.rows[end].depth;
+        trail[end] = Trail::End;
+        for i in (0..end).rev() {
+            if depth == 0 {
+                break;
+            }
+            let row = &self.rows[i];
+            if row.depth < depth {
+                trail[i] = Trail::Branch;
+                depth = row.depth;
+            } else {
+                trail[i] = Trail::Through(depth.min(Line::MAX_INDENT));
+            }
+        }
+        trail
+    }
+
+    #[cfg(test)]
     pub fn new(
         forest: &ForestProjection,
         tree: TreeId,
@@ -301,7 +344,6 @@ impl Organization {
             descendants: usize,
             folded: bool,
             concealed: bool,
-            path: bool,
             depth: usize,
         }
         let mut nodes = Vec::new();
@@ -314,8 +356,7 @@ impl Organization {
             hidden_depth = None;
             stack.truncate(depth);
             let parent = stack.last().copied().flatten();
-            let current = Some(id) == forest.current();
-            let visible = current || keep_visible.contains(&id);
+            let visible = Some(id) == forest.current() || keep_visible.contains(&id);
             let hide = self.hidden.get(&id);
             if hide == Some(&Hide::Branch) {
                 hidden_depth = Some(depth);
@@ -333,7 +374,6 @@ impl Organization {
                 descendants: 0,
                 folded: self.folded.contains(&id),
                 concealed: false,
-                path: current,
                 depth: 0,
             });
             stack.push(Some(nodes.len() - 1));
@@ -346,10 +386,10 @@ impl Organization {
             if let Some(parent) = node.parent {
                 ancestors[parent].forks += usize::from(node.keep || node.descendants > 0);
                 ancestors[parent].descendants += usize::from(node.keep) + node.descendants;
-                ancestors[parent].path |= node.path;
             }
         }
         let mut rows = Vec::new();
+        let mut folded_into = HashMap::new();
         let mut hidden = 0;
         for i in 0..nodes.len() {
             let (ancestors, rest) = nodes.split_at_mut(i);
@@ -360,6 +400,9 @@ impl Organization {
                 node.concealed = p.concealed || p.folded;
             }
             if node.concealed {
+                if Some(node.id) == forest.current() || keep_visible.contains(&node.id) {
+                    folded_into.insert(node.id, rows.len() - 1);
+                }
                 continue;
             }
             if node.keep {
@@ -371,9 +414,8 @@ impl Organization {
                 }
                 rows.push(Line {
                     id: node.id,
-                    depth: node.depth.min(3),
+                    depth: node.depth,
                     skipped,
-                    path: node.path,
                     guides: 0,
                     folded: node.folded,
                     has_children: node.descendants > 0,
@@ -385,11 +427,15 @@ impl Organization {
         }
         let mut guides = 0;
         for row in rows.iter_mut().rev() {
-            let level = 1 << row.depth;
+            let level = 1 << row.indent();
             row.guides = guides & (level * 2 - 1);
             guides &= level - 1;
             guides |= level;
         }
-        Column { hidden, rows }
+        Column {
+            hidden,
+            rows,
+            folded_into,
+        }
     }
 }

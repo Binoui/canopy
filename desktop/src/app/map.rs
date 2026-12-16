@@ -125,35 +125,38 @@ impl Map {
             .text_color(rgb(c.muted))
             .text_size(px(12.));
         if let Some(id) = self.selected {
-            detail = detail.child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .text_color(rgb(c.ink))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!(
-                        "{}  {}",
-                        if self.adding { "Add" } else { "Enter" },
-                        name(id)
-                    )),
-            );
+            detail = detail
+                .child(c.shortcut("Enter"))
+                .child(if self.adding { "Add" } else { "Open" })
+                .child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .text_color(rgb(c.ink))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name(id)),
+                );
+        } else if searching {
+            return detail
+                .child(div().flex_1().truncate().child("No matching pages"))
+                .child(c.shortcut("Esc"))
+                .child("Clear search");
         } else {
-            detail = detail.child(div().flex_1().child(if searching {
-                "No matches"
-            } else {
-                "Enter a new address"
-            }));
+            return detail.child("Enter a new address");
         }
         if let Some(id) = self.origin
             && (scale < 0.75 || searching)
         {
-            detail = detail.child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .child(format!("Current  {}", name(id))),
-            );
+            if Some(id) != self.selected {
+                detail = detail.child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .child(format!("Current  {}", name(id))),
+                );
+            }
             if let Some(prev) = self.previous
+                && Some(prev) != self.selected
                 && width >= 600.
             {
                 detail = detail.child(
@@ -164,11 +167,7 @@ impl Map {
                 );
             }
         } else if width >= 460. {
-            detail = detail.child(if self.adding {
-                "Tab to choose"
-            } else {
-                "Tab to choose · Enter to open"
-            });
+            detail = detail.child(c.shortcut("Tab")).child("Choose page");
         }
         detail
     }
@@ -269,6 +268,26 @@ impl Camera {
         Self {
             center: self.center + anchor / self.scale - anchor / scale,
             scale,
+        }
+    }
+
+    fn paint_grid(self, bounds: Bounds<Pixels>, color: u32, window: &mut Window) {
+        if self.scale < 0.75 {
+            return;
+        }
+        let size = point(f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let step = (32. * self.scale).max(size.x.max(size.y) / 48.);
+        let origin = (size / 2. - self.center * self.scale).map(|p| p.rem_euclid(step));
+        let mut y = origin.y;
+        while y < size.y {
+            let mut x = origin.x;
+            while x < size.x {
+                let at = bounds.origin + point(px(x.round()), px(y.round()));
+                let dot = Bounds::new(at, gpui::size(px(2.), px(2.)));
+                window.paint_quad(gpui::fill(dot, rgb(color).alpha(0.23)));
+                x += step;
+            }
+            y += step;
         }
     }
 
@@ -503,7 +522,7 @@ impl Shell {
         let hovered = map.hovered;
         let searching = !query.is_empty();
         let heading = map.heading(title, width, choices.len(), cx);
-        let header = map_header(heading, detached, camera, cx);
+        let header = map_header(heading, map, camera, cx);
         let mut detail = map.details(
             |id| {
                 self.forest
@@ -541,6 +560,7 @@ impl Shell {
             };
         let plane = div()
             .relative()
+            .bg(rgb(c.bg))
             .w_full()
             .h(px(viewport.y))
             .overflow_hidden()
@@ -693,6 +713,7 @@ impl Shell {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, _| {
+                        camera.paint_grid(bounds, c.faint, window);
                         let absolute = |p: Point<f32>| bounds.origin + p.map(px);
                         for (from, to, on_path) in edges {
                             let x = (from.x + to.x) / 2.;
@@ -773,7 +794,7 @@ impl Shell {
                     .items_center()
                     .justify_center()
                     .child(div().text_color(rgb(c.muted)).child(if selected.is_some() {
-                        "Click a page or press Enter to add it"
+                        "Choose a page from the map or sidebar"
                     } else {
                         "Try another search or enter an address"
                     }))
@@ -810,10 +831,10 @@ impl Shell {
         let occupied = map.adding && pane.is_some();
         let selectable = !map.adding || (pane.is_none() && self.can_add_third());
         let selected = map.selected == Some(id);
-        let status = if occupied {
-            "Already open"
+        let (status, dot) = if occupied {
+            ("Already open", c.green)
         } else if waiting {
-            "Waiting"
+            ("Waiting", c.waiting)
         } else if card.here
             || pane.is_some()
             || self
@@ -821,9 +842,9 @@ impl Shell {
                 .iter()
                 .any(|page| page.committed.visit == id)
         {
-            "Open"
+            ("Open", c.green)
         } else {
-            "Visited"
+            ("Visited", c.faint)
         };
 
         let tile = div()
@@ -836,7 +857,7 @@ impl Shell {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(px(9. * scale))
+            .rounded(px((12. * scale).max(3.)))
             .bg(rgb(if selected { c.active } else { c.tile }))
             .border_color(rgb(if selected {
                 c.green
@@ -860,7 +881,7 @@ impl Shell {
             }))
             .when(selectable, |tile| {
                 tile.cursor_pointer()
-                    .hover(|s| s.bg(rgb(c.hover)))
+                    .when(!selected, |t| t.hover(|s| s.bg(rgb(c.hover))))
                     .on_click(cx.listener(move |this, _, _, cx| this.select_page(id, detached, cx)))
             })
             .when(!map.adding, |tile| {
@@ -875,8 +896,20 @@ impl Shell {
                 })
             });
         if scale < 0.2 {
+            if bounds.size.height >= 20. {
+                return tile
+                    .items_center()
+                    .justify_center()
+                    .border_color(rgb(if card.on_path || selected {
+                        c.green
+                    } else {
+                        c.faint
+                    }))
+                    .child(self.site_icon(&visit.url, 16., cx));
+            }
             return tile
                 .bg(rgb(c.faint))
+                .when(card.on_path, |s| s.bg(rgb(c.green).alpha(0.52)))
                 .when(selected, |s| s.bg(rgb(c.green)))
                 .when(!selected && card.here, |s| s.bg(rgb(c.ink)));
         }
@@ -888,9 +921,14 @@ impl Shell {
             return tile
                 .justify_center()
                 .px_1()
-                .text_size(px(10.))
-                .line_height(px(13.))
-                .child(div().truncate().child(title))
+                .text_size(px((16. * scale).clamp(10., 12.)))
+                .line_height(px((22. * scale).max(13.)))
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(title),
+                )
                 .child(
                     div()
                         .truncate()
@@ -907,57 +945,88 @@ impl Shell {
             .doc_for(id)
             .filter(|doc| self.viewing(*doc))
             .and_then(|doc| self.frame_for(doc));
-        let preview = div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .overflow_hidden()
-            .bg(rgb(if waiting || card.here {
-                c.active
-            } else {
-                c.chrome
-            }));
-        let preview = match frame {
-            Some(f) => preview.child(page_image(f, ObjectFit::Contain)),
-            None => preview
-                .text_size(px(15. * scale))
-                .text_color(rgb(c.ink))
-                .child(div().truncate().child(card.icon_site)),
+        let tip = format!("{title}\n{}", visit.url);
+        let title = div()
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(selected, |s| s.text_color(rgb(c.ink)))
+            .child(title);
+        let inset = px(12. * scale);
+        let top = div().flex_1().min_h_0().flex().flex_col().overflow_hidden();
+        let top = match frame {
+            Some(f) => top
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .bg(rgb(c.bg))
+                        .child(page_image(f, ObjectFit::Contain)),
+                )
+                .child(
+                    title
+                        .truncate()
+                        .mx(inset)
+                        .mt(px(6. * scale))
+                        .text_size(px(13. * scale)),
+                ),
+            None => top
+                .px(inset)
+                .pt(inset)
+                .justify_between()
+                .child(self.site_icon(&visit.url, 32. * scale, cx))
+                .child(
+                    title
+                        .text_size(px(16. * scale))
+                        .line_height(px(20. * scale))
+                        .text_ellipsis()
+                        .line_clamp(3),
+                ),
         };
-        tile.child(preview).child(
-            div()
-                .px(px(10. * scale))
-                .py(px(6. * scale))
-                .text_size(px(12. * scale))
-                .line_height(px(18. * scale))
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_color(rgb(c.muted))
-                        .child(visit.url.to_string()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .text_color(rgb(if waiting { c.ink } else { c.muted }))
-                        .child(status)
-                        .children(pane.map(|label| {
+        let site = if matches!(visit.url.scheme(), "http" | "https") {
+            visit.url[url::Position::BeforeHost..url::Position::AfterPort].to_owned()
+        } else {
+            visit.url.to_string()
+        };
+        tile.text_size(px(12. * scale))
+            .line_height(px(18. * scale))
+            .child(top)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6. * scale))
+                    .mx(inset)
+                    .mt(px(5. * scale))
+                    .mb(px(10. * scale))
+                    .text_color(rgb(c.muted))
+                    .child(
+                        div()
+                            .id(format!("map-address-{id}"))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(site)
+                            .tooltip(move |_, cx| cx.new(|_| chrome::Tip(tip.clone())).into()),
+                    )
+                    .child(
+                        div()
+                            .size(px(6. * scale))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(rgb(dot)),
+                    )
+                    .child(div().flex_shrink_0().child(status))
+                    .when_some(pane, |row, side| {
+                        row.child(if matches!(side, "1" | "2" | "3") {
+                            chrome::pane_number(side, card.here, cx)
+                        } else {
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(c.ink))
-                                .child(label)
-                        })),
-                ),
-        )
+                                .child(side)
+                        })
+                    }),
+            )
     }
 }
 
@@ -981,10 +1050,10 @@ fn map_targets(width: f32, selected: Option<VisitId>, cx: &mut Context<Shell>) -
                     .child(if width > 600. { "Place page" } else { "Place" }),
             )
         });
-    for (label, target) in [
-        ("Left", Placement::Left),
-        ("Right", Placement::Right),
-        ("Float", Placement::Float),
+    for (label, icon, target) in [
+        ("Left", "focus-left", Placement::Left),
+        ("Right", "focus-right", Placement::Right),
+        ("Float", "float", Placement::Float),
     ] {
         footer = footer.child(
             div()
@@ -992,17 +1061,22 @@ fn map_targets(width: f32, selected: Option<VisitId>, cx: &mut Context<Shell>) -
                 .flex_1()
                 .max_w(px(160.))
                 .py_1()
-                .text_center()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_1()
                 .rounded_md()
                 .border_1()
                 .border_color(rgb(c.border))
-                .bg(rgb(c.tile))
+                .bg(rgb(if selected.is_some() { c.tile } else { c.chrome }))
+                .when(selected.is_none(), |s| s.text_color(rgb(c.muted)))
                 .drag_over::<VisitId>(|s, _, _, cx| {
                     let c = chrome::colors(cx);
                     s.bg(rgb(c.active))
                         .border_color(rgb(c.green))
                         .text_color(rgb(c.ink))
                 })
+                .child(chrome::icon(icon, 14., c.muted))
                 .child(label)
                 .when_some(selected, |s, id| {
                     s.cursor_pointer()
@@ -1020,7 +1094,7 @@ fn map_targets(width: f32, selected: Option<VisitId>, cx: &mut Context<Shell>) -
     footer
 }
 
-fn map_header(heading: Div, detached: bool, camera: Camera, cx: &mut Context<Shell>) -> Div {
+fn map_header(heading: Div, map: &Map, camera: Camera, cx: &mut Context<Shell>) -> Div {
     let c = chrome::colors(cx);
     let mut header = div()
         .flex()
@@ -1032,7 +1106,7 @@ fn map_header(heading: Div, detached: bool, camera: Camera, cx: &mut Context<She
         .border_b_1()
         .border_color(rgb(c.border))
         .child(heading)
-        .when(detached, |s| {
+        .when(map.detached, |s| {
             s.child(
                 div()
                     .id("close-map")
@@ -1051,6 +1125,10 @@ fn map_header(heading: Div, detached: bool, camera: Camera, cx: &mut Context<She
         ("Fit", Framing::Fit),
         ("Pages", Framing::Pages),
     ] {
+        let active = matches!(
+            (map.framing, framing),
+            (Framing::Pages, Framing::Pages) | (Framing::Fit, Framing::Fit)
+        );
         header = header.child(
             div()
                 .id(format!("map-zoom-{label}"))
@@ -1058,6 +1136,7 @@ fn map_header(heading: Div, detached: bool, camera: Camera, cx: &mut Context<She
                 .py_1()
                 .rounded_md()
                 .cursor_pointer()
+                .when(active, |s| s.bg(rgb(c.active)).text_color(rgb(c.ink)))
                 .hover(|s| s.bg(rgb(c.hover)))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {

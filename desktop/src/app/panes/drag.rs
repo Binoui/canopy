@@ -255,7 +255,7 @@ impl Shell {
         if at == DropAt::After && !row.folded {
             bounds.origin.y += px(row.descendants as f32 * chrome::ROW_HEIGHT);
         }
-        let indent = px(16. + 10. * row.depth as f32);
+        let indent = px(16. + 10. * row.indent() as f32);
         bounds.origin.x += indent;
         bounds.size.width -= indent;
         Some((row.id, at, bounds))
@@ -483,7 +483,7 @@ impl Render for Preview {
                         .max_w(px(236.))
                         .text_size(px(13.))
                         .text_color(rgb(c.text))
-                        .child(chrome::monogram(&page.url, 16.))
+                        .child(shell.site_icon(&page.url, 16., cx))
                         .child(div().min_w_0().truncate().child(label.to_owned())),
                 ),
         )

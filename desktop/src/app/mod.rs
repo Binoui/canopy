@@ -2326,6 +2326,9 @@ impl Render for Shell {
                 .gap_3()
                 .px_6()
                 .when(floating_only && w > 650., |s| s.pr(px(w * 0.48)))
+                .when(self.loading.is_none() && self.error.is_none(), |s| {
+                    s.child(chrome::canopy(168., cx))
+                })
                 .child(
                     div()
                         .text_2xl()
@@ -2338,20 +2341,7 @@ impl Render for Shell {
                         .text_color(rgb(c.muted))
                         .child(hint.to_owned()),
                 )
-                .child(
-                    div()
-                        .id("focus")
-                        .mt_3()
-                        .px_4()
-                        .py_2()
-                        .rounded_lg()
-                        .text_sm()
-                        .bg(rgb(c.active))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(c.hover)))
-                        .child("Enter address    Ctrl + L")
-                        .on_click(cx.listener(|this, _, _, cx| this.search(false, cx))),
-                );
+                .child(chrome::enter_address("focus", cx).mt_3());
         }
         let mut float_bounds = if local_headers {
             panes::content_bounds(bounds)

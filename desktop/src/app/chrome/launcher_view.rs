@@ -15,32 +15,12 @@ impl Render for BookmarkDrag {
             .shadow_lg()
             .bg(rgb(colors(cx).active))
             .text_color(rgb(colors(cx).text))
-            .child(monogram(&self.0, 16.))
+            .child(colors(cx).monogram(&self.0, 16.))
             .child(label(self.1.clone()).max_w(px(220.)))
     }
 }
 
 impl Shell {
-    pub(super) fn bookmark_icon(&self, url: &Url, size: f32) -> gpui::AnyElement {
-        if let Some(image) = self.bookmark_icons.get(url).or_else(|| {
-            self.favorites
-                .items()
-                .iter()
-                .find(|f| f.home.origin() == url.origin() && f.image.is_some())
-                .and_then(|f| f.image.clone())
-        }) {
-            img(image)
-                .size(px(size))
-                .flex_shrink_0()
-                .object_fit(ObjectFit::Contain)
-                .into_any_element()
-        } else {
-            monogram(url, size)
-                .rounded(px(size * 0.22))
-                .into_any_element()
-        }
-    }
-
     pub(super) fn bookmark_actions(
         &self,
         entry: Stateful<Div>,
@@ -133,16 +113,7 @@ impl Shell {
                 .on_drop(cx.listener(move |s, drag: &BookmarkDrag, _, cx| {
                     s.set_shortcut(&drag.0, Some(slot), cx)
                 }))
-                .child(
-                    row()
-                        .justify_center()
-                        .size(px(49.))
-                        .rounded(px(14.))
-                        .bg(rgb(c.tile))
-                        .border_1()
-                        .border_color(rgb(c.border))
-                        .child(self.bookmark_icon(&b.url, 27.)),
-                )
+                .child(self.site_icon(&b.url, 42., cx))
                 .child(label(b.label().to_owned()).max_w_full().text_size(px(12.5)))
         } else {
             entry
@@ -150,7 +121,7 @@ impl Shell {
                 .gap(px(10.))
                 .pl_1()
                 .pr(px(24.))
-                .child(self.bookmark_icon(&b.url, 17.))
+                .child(self.site_icon(&b.url, 17., cx))
                 .child(label(b.label().to_owned()).text_size(px(13.)))
         };
         let pin = button(("shortcut-pin", index), cx, move |s, cx| {
@@ -209,7 +180,7 @@ impl Shell {
                 .h(px(28.))
                 .gap_2()
                 .px_1()
-                .child(self.bookmark_icon(&page.url, 17.))
+                .child(self.site_icon(&page.url, 17., cx))
                 .child(label(page.title.clone()).text_size(px(13.)))
                 .tooltip({
                     let tip = page.url.to_string();
@@ -284,7 +255,7 @@ impl Shell {
             row().h(px(34.)).flex_shrink_0().gap_2().child(
                 label(text)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(13.)),
+                    .text_size(px(14.)),
             )
         };
         let mut start = stack()
@@ -322,17 +293,39 @@ impl Shell {
                 button("add-bookmark", cx, |s, cx| s.edit(Draft::Bookmark, cx))
                     .px_2()
                     .h(px(28.))
+                    .bg(rgb(c.active))
                     .text_color(rgb(c.ink))
                     .child(icon("plus", 14., c.ink))
                     .child("Add"),
             ),
         );
         if self.bookmarks.is_empty() {
-            start = start.child(
-                c.muted()
-                    .mt_2()
-                    .child("Press Ctrl+D on a page to bookmark it."),
-            );
+            let hint = row()
+                .gap_1()
+                .text_color(rgb(c.muted))
+                .child("Press")
+                .child(c.shortcut("Ctrl D"))
+                .child("on a page to bookmark it.");
+            if layout.suggestions.is_empty() {
+                return start.child(
+                    stack()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .pb(px(72.))
+                        .child(canopy(216., cx))
+                        .child(
+                            div()
+                                .mt_2()
+                                .text_size(px(18.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Your bookmarks will appear here"),
+                        )
+                        .child(hint),
+                );
+            }
+            start = start.child(hint.mt_2());
         } else {
             let per_row = if narrow { 3 } else { SLOTS };
             for (r, slots) in layout.shortcuts.chunks(per_row).enumerate() {

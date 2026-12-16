@@ -6,7 +6,7 @@ settings() { key ctrl+comma; }
 open_window "$url/theme"
 expect Dark
 "$V" click 1170 20
-"$V" click 1105 302
+"$V" click 1105 331
 "$V" shot dark window
 key Right
 expect Light

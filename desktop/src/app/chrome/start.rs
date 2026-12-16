@@ -127,7 +127,7 @@ impl Shell {
                     .gap(px(7.))
                     .text_color(rgb(c.muted))
                     .child("From")
-                    .child(monogram(&v.url, 12.))
+                    .child(self.site_icon(&v.url, 12., cx))
                     .child(label(v.label().to_owned())),
             );
         }
@@ -183,11 +183,9 @@ impl Shell {
             .max_w(px(560.))
             .max_h_full()
             .rounded(px(16.))
-            .border_1()
-            .border_color(rgb(c.border))
             .bg(rgb(c.tile))
             .shadow_lg()
-            .p(px(9.))
+            .p(px(10.))
             .occlude()
             .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
             .child(self.field(p, cx));
@@ -271,7 +269,7 @@ impl Shell {
                     .absolute()
                     .inset_0()
                     .items_center()
-                    .bg(gpui::rgba(0x080c0ad0))
+                    .bg(rgb(c.bg).alpha(0.84))
                     .px(px(12.))
                     .pt(gpui::relative(0.10))
                     .pb(px(12.))
@@ -295,13 +293,13 @@ impl Shell {
             .border_1()
             .border_color(rgb(c.green))
             .rounded(px(11.))
-            .bg(rgb(c.tile))
+            .bg(rgb(if p.quick() { c.bg } else { c.tile }))
             .pl(px(17.))
             .pr(px(10.))
             .gap(px(12.))
             .text_size(px(15.))
             .cursor_text()
-            .child(icon("search", 19., c.muted))
+            .child(icon("search", 19., c.green))
             .child(text)
             .when(p.quick() && value.is_empty(), |s| {
                 s.child(c.shortcut("Esc"))
@@ -335,7 +333,8 @@ impl Shell {
                             .text_size(px(12.5))
                             .bg(rgb(c.active))
                             .text_color(rgb(c.ink))
-                            .child("Google  Shift ↵"),
+                            .child("Google")
+                            .child(c.shortcut("Shift Enter")),
                     )
                 },
             )
@@ -368,11 +367,10 @@ impl Shell {
                     Group::Trees if p.scope.directory() => p.scope.title(),
                     Group::Trees => "Sessions",
                     Group::Pending => "Waiting in this session",
+                    Group::Elsewhere if !p.scope.directory() => Group::Web.title(),
                     _ => g.title(),
                 };
-                let heading = !p.start()
-                    && (p.scope.directory() || *g != Group::Elsewhere || i == 0)
-                    && (i == 0 || p.items[i - 1].0 != *g);
+                let heading = !p.start() && (i == 0 || p.items[i - 1].0 != *g);
                 let entry = if p.scope == Scope::History {
                     self.history_row(p, item, i, cx).into_any_element()
                 } else if p.scope == Scope::Trees
@@ -469,7 +467,7 @@ impl Shell {
                     .gap(px(12.))
                     .px(px(12.))
                     .when(selected, |s| s.bg(rgb(c.active)))
-                    .when(!narrow, |s| s.child(monogram(&v.url, 16.)))
+                    .when(!narrow, |s| s.child(self.site_icon(&v.url, 16., cx)))
                     .child(
                         stack()
                             .flex_1()
@@ -480,14 +478,7 @@ impl Shell {
                             )
                             .child(label(v.url.to_string()).text_color(rgb(c.muted))),
                     )
-                    .when(selected && !narrow, |s| {
-                        s.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(c.ink))
-                                .child("Enter ↵"),
-                        )
-                    }),
+                    .when(selected && !narrow, |s| s.child(c.shortcut("Enter"))),
                 )
             }
             _ => unreachable!("history contains only trees and pages"),
@@ -520,11 +511,8 @@ impl Shell {
                 let v = self.forest.visit(*id).unwrap();
                 let t = self.forest.tree(self.forest.tree_of(*id).unwrap()).unwrap();
                 (
-                    monogram(&v.url, 16.).into_any_element(),
-                    self.organization
-                        .label(*id)
-                        .unwrap_or_else(|| v.label())
-                        .to_owned(),
+                    self.site_icon(&v.url, 16., cx),
+                    self.page_label(*id),
                     t.title.clone(),
                 )
             }
@@ -541,7 +529,7 @@ impl Shell {
                 )
             }
             PaletteItem::Go(url) => (
-                monogram(url, 16.).into_any_element(),
+                self.site_icon(url, 16., cx),
                 url.to_string(),
                 "Go to address".into(),
             ),
@@ -551,12 +539,12 @@ impl Shell {
                 self.search_engine.get().label(),
             ),
             PaletteItem::Bookmark(b) => (
-                self.bookmark_icon(&b.url, 16.),
+                self.site_icon(&b.url, 16., cx),
                 b.label().to_owned(),
                 site_key(&b.url).to_owned(),
             ),
             PaletteItem::Imported(p) => (
-                monogram(&p.url, 16.).into_any_element(),
+                self.site_icon(&p.url, 16., cx),
                 p.title.clone(),
                 site_key(&p.url).to_owned(),
             ),
@@ -575,19 +563,18 @@ impl Shell {
             .child(mark)
             .child(
                 label(title)
-                    .max_w(gpui::relative(0.65))
+                    .flex_1()
                     .text_size(px(13.5))
-                    .font_weight(FontWeight::MEDIUM),
+                    .font_weight(FontWeight::MEDIUM)
+                    .when(selected, |s| s.text_color(rgb(c.ink))),
             )
-            .child(label(detail).flex_1().text_color(rgb(c.muted)))
-            .when(selected, |s| {
-                s.child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(c.ink))
-                        .child("Enter ↵"),
-                )
-            });
+            .child(
+                label(detail)
+                    .max_w(gpui::relative(0.35))
+                    .text_size(px(12.))
+                    .text_color(rgb(c.muted)),
+            )
+            .child(c.shortcut("Enter").when(!selected, |s| s.invisible()));
         if let PaletteItem::Bookmark(b) = item {
             return self.bookmark_actions(result, b, cx);
         }

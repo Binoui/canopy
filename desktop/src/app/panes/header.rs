@@ -96,6 +96,7 @@ fn action_button(doc: u32, action: PaneAction, wide: bool, cx: &Context<Shell>) 
         .when(wide && accent, |button| {
             button
                 .w_auto()
+                .bg(rgb(c.active))
                 .px_2()
                 .gap_1()
                 .text_color(rgb(color))
@@ -161,21 +162,22 @@ impl Shell {
             .flex_col()
             .overflow_hidden()
             .justify_center()
+            .rounded(px(7.))
             .cursor_text()
-            .hover(|s| s.text_color(rgb(c.ink)))
+            .hover(|s| s.bg(rgb(c.hover)).text_color(rgb(c.ink)))
             .tooltip(move |_, cx| cx.new(|_| chrome::Tip(address.clone())).into())
             .child(
                 div()
                     .truncate()
-                    .text_size(px(12.5))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .line_height(px(15.))
+                    .text_size(px(13.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .line_height(px(16.))
                     .child(title),
             )
             .child(
                 div()
                     .truncate()
-                    .text_size(px(11.))
+                    .text_size(px(11.5))
                     .line_height(px(13.))
                     .text_color(rgb(c.muted))
                     .child(status),
@@ -223,7 +225,7 @@ impl Shell {
             .w_full()
             .h(px(BAR))
             .flex_shrink_0()
-            .bg(rgb(c.chrome))
+            .bg(rgb(if focused { c.tile } else { c.chrome }))
             .border_b(px(if focused { 2. } else { 1. }))
             .border_color(rgb(if focused { c.green } else { c.border }));
         let width = f32::from(rect.size.width);
@@ -264,8 +266,9 @@ impl Shell {
         }
         bar = bar.child(
             self.pane_identity(visit, doc, cx)
-                .h_full()
-                .mx(px(4.))
+                .h(px(34.))
+                .mx(px(2.))
+                .px(px(if width >= 320. { 6. } else { 2. }))
                 .on_click(cx.listener(move |s, _, _, cx| Address(doc).run(s, cx))),
         );
         if width >= 320. {
