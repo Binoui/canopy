@@ -129,18 +129,12 @@ class GpuFrames {
             return Attach();
         }
 
-        bool Allocate(int width, int height) const {
-            glBindTexture(GL_TEXTURE_2D, texture_);
-            glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, width, height);
-            return Attach();
-        }
-
         void BindForRead() const { glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer_); }
 
-        bool Blit(const Target &source, const cef_rect_t &rect, int width, int height) const {
+        bool Blit(const Target &source, const cef_rect_t &rect) const {
             source.BindForRead();
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer_);
-            glBlitFramebuffer(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height, 0, 0, width, height,
+            glBlitFramebuffer(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height, 0, 0, rect.width, rect.height,
                               GL_COLOR_BUFFER_BIT, GL_NEAREST);
             // On NVIDIA, reimporting a scaled blit can show stale tiles unless we switch the read target.
             BindForRead();
@@ -170,17 +164,10 @@ class GpuFrames {
         return eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT) && bind_;
     }
 
-    static bool Readback(const FrameRequest &request, const Target &source, cef_rect_t rect, int width, int height) {
-        Target scaled;
-        if (rect.width == width && rect.height == height) {
-            source.BindForRead();
-        } else {
-            if (!scaled.Allocate(width, height) || !scaled.Blit(source, rect, width, height))
-                return false;
-            rect.x = rect.y = 0;
-        }
-        std::vector<uint8_t> pixels(size_t(width) * height * 4);
-        glReadPixels(rect.x, rect.y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    static bool Readback(const FrameRequest &request, const Target &source, const cef_rect_t &rect) {
+        source.BindForRead();
+        std::vector<uint8_t> pixels(size_t(rect.width) * rect.height * 4);
+        glReadPixels(rect.x, rect.y, rect.width, rect.height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
         glFinish();
         if (glGetError() != GL_NO_ERROR)
             return false;
@@ -210,18 +197,11 @@ class GpuFrames {
         return gpu;
     }
 
-    bool Paint(const CefAcceleratedPaintInfo &info, int width, int height) const {
+    bool Paint(const CefAcceleratedPaintInfo &info, const cef_rect_t &rect) const {
         FrameRequest request;
-        const bool offered = request.Receive(width);
+        const bool offered = request.Receive(rect.width);
         if (!offered)
             request.Disconnect();
-        const auto size = info.extra.coded_size;
-        auto rect = info.extra.content_rect;
-        if (!rect.width || !rect.height)
-            rect = info.extra.visible_rect;
-        if (size.width <= 0 || size.height <= 0 || rect.x < 0 || rect.y < 0 || rect.width <= 0 || rect.height <= 0 ||
-            rect.x > size.width - rect.width || rect.y > size.height - rect.height)
-            return false;
         if (!eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, context_))
             return false;
         struct Release {
@@ -232,9 +212,9 @@ class GpuFrames {
         if (!source.Import(*this, DmaBuf::ImportCef(display_, info)))
             return false;
         Target output;
-        if (offered && output.Import(*this, request.Destination(display_, width, height)) &&
-            output.Blit(source, rect, width, height))
+        if (offered && output.Import(*this, request.Destination(display_, rect.width, rect.height)) &&
+            output.Blit(source, rect))
             return request.Reply(true);
-        return Readback(request, source, rect, width, height);
+        return Readback(request, source, rect);
     }
 };

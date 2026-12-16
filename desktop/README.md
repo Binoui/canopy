@@ -215,6 +215,8 @@ On Arch Linux, run `desktop/linux/prepare-weston` once to enable this path for t
 
 A prepared checkout uses GPU frames on the next launch. Set `CANOPY_GPU=0` to use software frames. A missing compositor or failed EGL setup selects software paint. If the GPUI adapter cannot import an image, the helper reads the pixels back for the CPU path. If the descriptor socket closes during browsing, the helper switches to CPU readback and keeps the page open. Popups use software paint.
 
+Pages and popups use the display scale of their window. Pointer coordinates stay in logical pixels. Canopy reduces the effective scale if a frame would exceed 7680×4320 physical pixels. Run `desktop/check-hidpi --gpu 2` or `desktop/check-hidpi --software 1.5` to check pixel detail and clicks in a page, a popup and a detached window.
+
 On Wayland, GPU pages follow the refresh rate of their window's display up to 240 fps. A detached page follows its own display. Canopy requests 60 fps on X11 and when the display rate is unknown. Software paint, GPU readback and popups stay at or below 60 fps.
 
 With the desktop verification dependencies installed, run `desktop/check-rendering --gpu` and `desktop/check-rendering --software`. Each uses an isolated profile to check page colors, scrolling under a menu, wheel input, a Chromium popup and shutdown. The GPU check fails if the browser silently switches to readback. `desktop/check-rendering --readback` hides the Vulkan drivers from GPUI and checks the fallback with OpenGL.

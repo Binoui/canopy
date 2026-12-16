@@ -84,10 +84,14 @@ fn cancel_after_cef_commits_keeps_input_on_the_source() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn expect_viewports(page: &mut Page, frames: &Frames, mut pending: Vec<(u32, (u32, u32))>) {
+fn expect_viewports(page: &mut Page, frames: &Frames, pending: Vec<(u32, (u32, u32))>) {
     for (doc, (w, h)) in &pending {
         page.send(format!("viewport {doc} {w} {h}"));
     }
+    expect_frames(frames, pending);
+}
+
+fn expect_frames(frames: &Frames, mut pending: Vec<(u32, (u32, u32))>) {
     let start = Instant::now();
     while !pending.is_empty() {
         if let Ok(frame) = frames.try_recv() {
@@ -99,6 +103,49 @@ fn expect_viewports(page: &mut Page, frames: &Frames, mut pending: Vec<(u32, (u3
         );
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+#[ignore = "requires cef/build and bubblewrap"]
+fn display_scale_changes_pixels_but_preserves_logical_input() -> anyhow::Result<()> {
+    let site = serve(
+        br#"<title>ready</title><script>
+        document.onclick = e => document.title = [devicePixelRatio,innerWidth,e.clientX,e.clientY].join(" ");
+        </script>"#,
+    )?;
+    let profile = tempfile::tempdir()?;
+    let (mut page, frames) = helper(profile.path())?;
+    page.send(format!("load 1 {site}"));
+    let doc = wait(&page, "ready");
+    for (scale, dpr, size) in [
+        (1., 1., (2048, 320)),
+        (1.5, 1.5, (3072, 480)),
+        (2., 2., (4096, 640)),
+        (4., 3.75, (7680, 1200)),
+        (1., 1., (2048, 320)),
+    ] {
+        page.send(format!("viewport {doc} 2048 320 60 {scale}"));
+        expect_frames(&frames, vec![(doc, size)]);
+        page.send("click 1570 130".into());
+        assert_eq!(wait(&page, &format!("{dpr} 2048 1570 130")), doc);
+    }
+    let peer = serve(
+        br#"<title>peer</title><script>
+        document.onclick = () => document.title = "peer DPR " + devicePixelRatio;
+        </script>"#,
+    )?;
+    page.send(format!("open 2 0 {peer}"));
+    let other = wait(&page, "peer");
+    page.send(format!("present {other} 0"));
+    page.send(format!("viewport {other} 640 400 60 2"));
+    expect_frames(&frames, vec![(other, (1280, 800))]);
+    page.send(format!("show {other} {doc}"));
+    page.send("click 300 150".into());
+    assert_eq!(wait(&page, "peer DPR 2"), other);
+    page.send(format!("show {doc} {other}"));
+    page.send("click 900 130".into());
+    assert_eq!(wait(&page, "1 2048 900 130"), doc);
+    Ok(())
 }
 
 #[test]
