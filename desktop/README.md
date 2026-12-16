@@ -22,12 +22,13 @@ Right-click a favorite to move it left or right or to remove it. Removing the la
 
 ### Organize a session
 
+- Click **×** beside a page or session, or middle-click its row. Closing a page keeps its children. Closing a session moves it to **History**. Press **Ctrl+Shift+T** to undo the last close.
 - Double-click a page name or choose **Rename** from its **…** menu. To rename the session, choose **Rename session** on its row. Press **Enter** to save or **Esc** to cancel. Clear the name to use the original title.
 - Drag a page by its row. Drop on a line to move the branch before or after another page. Drop on the middle of a row to nest it there. Press **Esc** to cancel.
 - Click the arrow beside a page to fold or expand its branch. For a shorter list, choose **Compact outline** in the session menu. Click **+N** to reveal the skipped pages on one path.
 - Choose **Hide page** to leave its children visible. Choose **Hide branch** to hide the whole branch, or drag it to **Hidden**. The open panes stay in place. Click **Undo** to reverse the last move or hide. Click **Hidden** to restore a page or branch later.
 
-Canopy saves session names with the session. Page nicknames, row order, folds, and hidden rows stay on this device in `sidebar.json`. Include that file when you back up the profile. A database backup alone skips it.
+Canopy saves session names with the session. Page nicknames, row order, folds, and which rows you hid or closed stay on this device in `sidebar.json`. Include that file when you back up the profile. A database backup alone skips it.
 
 The map and **Back** still follow the links you took. The map shows page nicknames and can find a page by either name.
 

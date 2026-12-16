@@ -291,6 +291,7 @@ impl Shell {
         undo: Option<&'static str>,
         cx: &mut Context<Self>,
     ) {
+        next.closed.clone_from(&self.organization.closed);
         if let Err(e) = next.save(&self.dir) {
             self.notice(format!("Could not save sidebar changes. {e}"));
         } else {
@@ -328,6 +329,56 @@ impl Shell {
             .border_1()
             .border_color(rgb(c.green))
             .child(editor(input, "Use original name", cx))
+    }
+
+    fn close_item(&mut self, item: SidebarItem, cx: &mut Context<Self>) {
+        self.pending_page = None;
+        if matches!(self.mode, Mode::Tab(_) | Mode::Row { .. }) {
+            self.mode = Mode::Read;
+        }
+        let change = match item {
+            SidebarItem::Session(id) => Change::Close(id),
+            SidebarItem::Page(id) => Change::ClosePage(id),
+        };
+        self.change(change, cx);
+    }
+
+    fn row_actions(
+        &self,
+        view: Stateful<Div>,
+        item: SidebarItem,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (id, tip) = match item {
+            SidebarItem::Session(id) => (format!("close-session-{}", id.root()), "Close session"),
+            SidebarItem::Page(id) => (format!("close-page-{id}"), "Close page"),
+        };
+        let close = button(id, cx, move |s, cx| s.close_item(item, cx))
+            .w(px(23.))
+            .h(px(26.))
+            .flex_shrink_0()
+            .justify_center()
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.pending_page = None;
+                }),
+            )
+            .child(icon("close", 15., colors(cx).muted));
+        let actions = row()
+            .flex_shrink_0()
+            .gap(px(3.))
+            .child(close)
+            .when(!self.mode.overlay(), |r| r.child(self.more(item, cx)));
+        view.on_aux_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
+            if e.is_middle_click() {
+                cx.stop_propagation();
+                s.close_item(item, cx);
+            }
+        }))
+        .child(actions)
     }
 
     fn more(&self, item: SidebarItem, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -655,11 +706,7 @@ impl Shell {
             .when(!expanded, |r| {
                 r.child(c.muted().child(t.page_count.to_string()))
             });
-        if self.mode.overlay() {
-            head
-        } else {
-            head.child(self.more(target, cx))
-        }
+        self.row_actions(head, target, cx)
     }
 
     // Give a second click on the same row time to start editing without opening the page.
@@ -827,8 +874,8 @@ impl Shell {
                     .text_color(rgb(c.muted))
                     .child(format!("+{}", line.skipped.len())),
                 )
-            })
-            .child(self.more(item, cx));
+            });
+        row = self.row_actions(row, item, cx);
         if !adding {
             row = self.draggable_row(row, id, cx);
         }
