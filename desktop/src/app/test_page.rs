@@ -179,7 +179,7 @@ fn presenting_a_companion_keeps_keyboard_and_click_focus_on_the_selected_page() 
     expect_viewports(&mut page, &frames, vec![(c, (450, 310)), (b, (550, 410))]);
     page.send("click 100 130".into());
     assert_eq!(wait(&page, "second click"), b);
-    page.send("key enter".into());
+    page.send(format!("edit {b} down 0 0 enter"));
     assert_eq!(wait(&page, "second key"), b);
     page.send(format!("show {c} {b}"));
     page.send("click 100 130".into());
@@ -218,24 +218,105 @@ fn reference_input_only_reaches_the_focused_document() -> anyhow::Result<()> {
         &frames,
         vec![(a, (530, 400)), (b, (470, 400)), (c, (320, 220))],
     );
-    page.send(format!("refinput {c} key enter"));
+    page.send(format!("refinput {c} edit {c} down 0 0 enter"));
     page.send(format!("refocus {c}"));
-    page.send("key enter".into());
-    page.send(format!("refinput {a} key enter"));
-    page.send(format!("refinput {c} key enter"));
+    page.send(format!("edit {a} down 0 0 enter"));
+    page.send(format!("refinput {a} edit {a} down 0 0 enter"));
+    page.send(format!("refinput {c} edit {c} down 0 0 enter"));
     assert_eq!(wait(&page, "reference 1"), c);
     page.send(format!("show {b} {a}"));
-    page.send(format!("refinput {c} key enter"));
+    page.send(format!("refinput {c} edit {c} down 0 0 enter"));
     assert_eq!(wait(&page, "reference 2"), c);
     page.send("reference 0".into());
     page.send(format!("refocus {c}"));
-    page.send(format!("refinput {c} key enter"));
+    page.send(format!("refinput {c} edit {c} down 0 0 enter"));
     page.send(format!("show {a} {b}"));
-    page.send("key enter".into());
+    page.send(format!("edit {a} down 0 0 enter"));
     assert_eq!(wait(&page, "main 1"), a);
     page.send(format!("reference {c}"));
     page.send(format!("refocus {c}"));
-    page.send(format!("refinput {c} key enter"));
+    page.send(format!("refinput {c} edit {c} down 0 0 enter"));
     assert_eq!(wait(&page, "reference 3"), c);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires cef/build and bubblewrap"]
+fn composition_and_cut_are_bound_to_the_current_selection() -> anyhow::Result<()> {
+    let source = serve(
+        br#"<input autofocus id="field"><script>
+        field.onfocus = field.oninput = document.onselectionchange = () => {
+            document.title = [field.value || 'empty', field.selectionStart, field.selectionEnd].join(' ');
+        };
+        </script>"#,
+    )?;
+    let profile = tempfile::tempdir()?;
+    let (mut page, _frames) = helper(profile.path())?;
+    page.send(format!("load 1 {source}"));
+    let doc = wait(&page, "empty 0 0");
+    let edit = |page: &mut Page, operation: &str| page.send(format!("edit {doc} {operation}"));
+    edit(&mut page, r#"mark 2 2 "ka""#);
+    let start = Instant::now();
+    let mut marked = false;
+    let mut located = false;
+    while !marked || !located {
+        match page.events.try_recv() {
+            Ok(Event::Composition { document, bounds }) if document == doc && bounds.len() == 2 => {
+                assert!(bounds[0][3] > 0 && bounds[1][0] > bounds[0][0]);
+                located = true;
+            }
+            Ok(Event::Title { document, title }) if document == doc && title == "ka 2 2" => {
+                marked = true
+            }
+            _ => {}
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "missing preedit text or bounds: {marked} {located}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    edit(&mut page, r#"mark 1 1 "かな""#);
+    wait(&page, "かな 1 1");
+    edit(&mut page, "blur");
+    wait(&page, "empty 0 0");
+    edit(&mut page, r#"mark 2 2 "ka""#);
+    wait(&page, "ka 2 2");
+    edit(&mut page, r#"text 0 "仮名""#);
+    wait(&page, "仮名 2 2");
+    edit(&mut page, r#"text 0 "🙂!""#);
+    wait(&page, "仮名🙂! 5 5");
+    edit(&mut page, "select");
+    wait(&page, "仮名🙂! 0 5");
+    edit(&mut page, "copy 77");
+    let start = Instant::now();
+    let revision = loop {
+        if let Ok(Event::Clipboard {
+            document,
+            request,
+            revision,
+            text,
+        }) = page.events.try_recv()
+        {
+            assert_eq!(document, doc);
+            assert_eq!(request, 77);
+            assert_eq!(text, "仮名🙂!");
+            break revision;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "missing clipboard response"
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    edit(&mut page, "down 0 0 right");
+    edit(&mut page, "up 0 0 right");
+    edit(&mut page, "down 2 0 left");
+    edit(&mut page, "up 2 0 left");
+    wait(&page, "仮名🙂! 4 5");
+    edit(&mut page, &format!("cut {revision}"));
+    edit(&mut page, "down 0 0 end");
+    edit(&mut page, "up 0 0 end");
+    wait(&page, "仮名🙂! 5 5");
     Ok(())
 }

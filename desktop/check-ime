@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${1:-} != --private-bus ]]; then
+    exec dbus-run-session -- "$0" --private-bus
+fi
+export CANOPY_BLOCKLISTS="" CANOPY_GPU=0 GPUI_X11_SCALE_FACTOR=1
+source "$(dirname "$0")/check-profile.sh"
+export XMODIFIERS=@im=fcitx HOME="$RUN/home"
+mkdir "$HOME"
+fcitx5 -D -u classicui --disable wayland,waylandim,notificationitem >"$EVIDENCE/ime.log" 2>&1 & im=$!
+finish_ime() {
+    kill "$im" 2>/dev/null || true
+    wait "$im" || true
+    cleanup
+}
+trap finish_ime EXIT
+for _ in {1..50}; do
+    kill -0 "$im"
+    if xprop -root XIM_SERVERS | grep -q '@server=fcitx'; then break; fi
+    sleep .1
+done
+xprop -root XIM_SERVERS | grep -q '@server=fcitx'
+open_window "$url/keys"
+expect 'page _ 0 0 up 0 0 0'
+xdotool windowfocus "$id" sleep .65 key ctrl+alt+shift+u
+sleep .35
+xdotool type --delay 100 'snow'
+sleep .45
+"$V" shot candidates
+python3 -I - <<'PY'
+from Xlib import X, display
+root = display.Display().screen().root
+boxes = []
+for child in root.query_tree().children:
+    if child.get_attributes().map_state == X.IsViewable:
+        rect = child.get_geometry()
+        boxes.append((rect.x, rect.y, rect.width, rect.height))
+assert any(260 <= x <= 310 and 100 <= y <= 145 and w >= 80 and h >= 50 for x,y,w,h in boxes), boxes
+PY
+[[ $(state) == 'page _ 0 0 up 0 0 0' ]]
+xdotool key Return
+expect 'page ☃ 1 1 up 0 0 0'
+close_window
+echo 'PASS Fcitx candidates open below the field and the selected character appears once'

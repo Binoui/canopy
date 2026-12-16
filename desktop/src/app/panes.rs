@@ -129,6 +129,7 @@ pub(crate) struct Panes {
     pub(super) menu: Option<PlacementMenu>,
     pub link: Option<Url>,
     pub offset: (f32, f32),
+    pub editor: Option<(u32, [i32; 4])>,
 }
 
 impl Panes {
@@ -575,6 +576,10 @@ impl Shell {
 
     pub(super) fn window_activated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replication.foreground(window.is_window_active());
+        if window.is_window_active() {
+            window.invalidate_character_coordinates();
+            cx.notify();
+        }
         if window.is_window_active()
             && self.has_window_reference()
             && !self.map_in(self.is_detached(window))
@@ -587,6 +592,7 @@ impl Shell {
             cx.notify();
         }
         if !window.is_window_active() {
+            self.blur_keyboard();
             cx.stop_active_drag(window);
             let resized = self.cancel_resize() | self.panes.float_box.cancel();
             let dismissed = self.panes.menu.take().is_some() | self.menu.take().is_some();
@@ -725,9 +731,8 @@ impl Shell {
             return div();
         }
         let c = chrome::colors(cx);
-        div()
+        self.keyboard_root(window, cx)
             .size_full()
-            .track_focus(&self.focus)
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_popout))
             .bg(rgb(c.bg))
             .text_color(rgb(c.text))

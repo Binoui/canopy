@@ -16,6 +16,7 @@ pub(crate) struct Menu {
 
 enum Action {
     Copy(String),
+    CopySelection,
     Bookmark(Url),
     Favorite(FavoriteEdit),
     OpenFavorite(Url),
@@ -438,8 +439,8 @@ impl Shell {
         self.login_panel = None;
         self.focus_page();
         let mut menu = Menu::new(x + self.panes.offset.0, y + self.panes.offset.1);
-        if !selection.is_empty() {
-            menu.add("Copy", Action::Copy(selection));
+        if selection {
+            menu.add("Copy", Action::CopySelection);
         }
         if editable {
             menu.add("Paste", Action::Paste);
@@ -536,37 +537,6 @@ impl Shell {
         cx.notify();
     }
 
-    pub(crate) fn edit_page(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) {
-        let Some(document) = self
-            .popup
-            .as_ref()
-            .map(|p| p.document)
-            .or_else(|| self.page_input())
-        else {
-            return;
-        };
-        let operation = match key {
-            "a" => "select".into(),
-            "z" if !shift => "undo".into(),
-            "z" | "y" => "redo".into(),
-            "v" => {
-                let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else {
-                    return;
-                };
-                format!("paste {}", serde_json::Value::String(text))
-            }
-            _ => return,
-        };
-        let input = format!("edit {document} {operation}");
-        if self.popup.is_some() {
-            self.popup_input(&input);
-        } else if self.reference_input() == Some(document) {
-            self.page.send(format!("refinput {document} {input}"));
-        } else {
-            self.page.send(input);
-        }
-    }
-
     fn run_item(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(mut menu) = self.menu.take() else {
             return;
@@ -605,6 +575,7 @@ impl Shell {
                     }
                 }
             }
+            Action::CopySelection => self.edit_page("c", false, cx),
             Action::Paste => self.edit_page("v", false, cx),
             Action::Open(url, target @ NavigationTarget::ChildOf(_)) => {
                 self.page_command(Act::Go(url, target), cx)

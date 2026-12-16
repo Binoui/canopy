@@ -76,6 +76,50 @@ onpopstate = onpageshow = () => setTimeout(label, 60);
 </script>""")
 
     def do_GET(self):
+        if self.path in ("/keys", "/keys/popup"):
+            self.page("Keyboard", """
+<style>h2{display:none}body{margin:0}input,button{width:240px;height:50px;box-sizing:border-box}</style>
+<input id=note autofocus><input type=password id=secret value=fixture-only>
+<button onclick="window.open('/keys/popup', 'keys', 'width=480,height=350')">Popup</button>
+<script>
+let held = false, repeats = false, starts = 0, ends = 0;
+const modifiers = [];
+function report() {
+    const field = document.activeElement;
+    const value = field === secret ? 'password' + secret.value.length : note.value;
+    const page = window.opener ? window.opener.document : document;
+    page.title = [window.opener ? 'popup' : 'page', value || '_', field.selectionStart,
+                  field.selectionEnd, held ? 'held' : 'up', +repeats, starts, ends].join(' ');
+}
+onkeydown = event => {
+    if (event.key === 'Shift' || event.key === 'ArrowLeft' && event.shiftKey) modifiers.push(event.key);
+    if (event.key === 'd') {
+        held = true;
+        repeats ||= event.repeat;
+    }
+    if (event.key === 'F8') {
+        note.select();
+        document.execCommand('copy');
+        dispatchEvent(new KeyboardEvent('keydown', {key: 'c', ctrlKey: true}));
+        dispatchEvent(new ClipboardEvent('copy'));
+    }
+    report();
+};
+onkeyup = event => {
+    if (event.key === 'Shift') modifiers.push('released');
+    if (event.key === 'F7') {
+        document.title = modifiers.slice(-3).join(' ');
+        return;
+    }
+    if (event.key === 'd') held = false;
+    report();
+};
+oninput = document.onselectionchange = report;
+note.addEventListener('compositionstart', () => { starts++; report(); });
+note.addEventListener('compositionend', () => { ends++; report(); });
+note.onfocus = secret.onfocus = report;
+</script>""")
+            return
         if self.path == "/trail/slow":
             signal = Path(sys.argv[1]).with_suffix(".waiting")
             if signal.exists():
