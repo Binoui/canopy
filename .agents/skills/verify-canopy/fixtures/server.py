@@ -118,6 +118,8 @@ class Handler(BaseHTTPRequestHandler):
             ">Play sound</button></p>"""
         proof = COLUMN_PROOF if self.path == '/p/Column_proof' else ''
         icon = '<link rel="icon" href="/favorite.png">' if self.path == '/p/Favorite_proof' else ''
+        if self.path == "/p/Shared_icon":
+            icon = f'<link rel="icon" href="http://cdn.localhost:{self.server.server_port}/favorite.png">'
         body = f"""<!doctype html><meta charset="utf-8"><title>{html.escape(title)}</title>{icon}
 <style>body{{font:16px/1.6 system-ui,sans-serif;margin:0;background:#f6f4ee;color:#23221f}}
 header{{padding:14px 28px;border-bottom:1px solid #dedbd2;background:#fff;font-weight:600}}
