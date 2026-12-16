@@ -633,10 +633,12 @@ impl Shell {
                 (Idle::AfterAudio(stop), _) if now.duration_since(*stop).as_secs() < 30 => {}
                 (Idle::AfterAudio(_) | Idle::Active, true) => *state = Idle::Since(now),
                 (Idle::Since(start), true) if now.duration_since(*start) >= grace => {
-                    self.page.send(format!("freeze {doc}"));
-                    *state = Idle::FreezeRequested;
+                    self.next_request += 1;
+                    self.page
+                        .send(format!("freeze {doc} {}", self.next_request));
+                    *state = Idle::FreezeRequested(self.next_request);
                 }
-                (Idle::FreezeRequested, false) => {
+                (Idle::FreezeRequested(_), false) => {
                     self.page.send(format!("thaw {doc}"));
                     *state = Idle::Active;
                 }
@@ -1240,9 +1242,9 @@ impl Shell {
                 }
                 return Ok(());
             }
-            Event::Awake { document } => {
+            Event::Awake { document, token } => {
                 if let Some(page) = self.live_pages.iter_mut().find(|p| p.document == document) {
-                    page.idle = tree::Idle::Active;
+                    page.idle.awake(token);
                 }
                 return Ok(());
             }
@@ -1270,7 +1272,7 @@ impl Shell {
             }
             Event::Audio { document, playing } => {
                 if let Some(page) = self.live_pages.iter_mut().find(|p| p.document == document) {
-                    if matches!(page.idle, tree::Idle::FreezeRequested) {
+                    if matches!(page.idle, tree::Idle::FreezeRequested(_)) {
                         self.page.send(format!("thaw {document}"));
                     }
                     page.idle = if playing {

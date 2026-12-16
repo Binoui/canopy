@@ -808,15 +808,15 @@ class Page final : public CefClient,
         return session_.active == this || session_.companion == this || session_.reference == this;
     }
 
-    void Freeze(bool freeze) {
+    void Freeze(bool freeze, int token = 0) {
         if (!browser_ || closing_)
             return;
         if (freeze && (Visible() || downloads_->pending() || navigation_.traversing() || browser_->IsLoading() ||
                        (audio_ && audio_->playing()))) {
-            navigation_.notify("awake");
+            navigation_.notify("awake", token);
             return;
         }
-        navigation_.freeze(browser_, freeze);
+        navigation_.freeze(browser_, freeze, token);
     }
 
     bool CanPaint(PaintElementType type) const {
@@ -1076,10 +1076,10 @@ void Session::Input(const std::string &line) {
             page->browser_->GetHost()->ExecuteDevToolsMethod(0, "Page.resetNavigationHistory", nullptr);
         return;
     }
-    if (sscanf(line.c_str(), "freeze %d", &document) == 1 ||
-        sscanf(line.c_str(), "thaw %d", &document) == 1) {
+    const bool freeze = sscanf(line.c_str(), "freeze %d %d", &document, &request) == 2;
+    if (freeze || sscanf(line.c_str(), "thaw %d", &document) == 1) {
         if (auto it = parked.find(document); it != parked.end())
-            it->second->Freeze(line.starts_with("freeze "));
+            it->second->Freeze(freeze, freeze ? request : 0);
         return;
     }
     if (sscanf(line.c_str(), "discard %d", &document) == 1) {

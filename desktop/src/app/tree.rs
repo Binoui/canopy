@@ -55,7 +55,15 @@ pub enum Idle {
     Active,
     AfterAudio(Instant),
     Since(Instant),
-    FreezeRequested,
+    FreezeRequested(u32),
+}
+
+impl Idle {
+    pub fn awake(&mut self, token: u32) {
+        if matches!(*self, Self::FreezeRequested(id) if id == token) {
+            *self = Self::Active;
+        }
+    }
 }
 
 impl LivePage {
@@ -1035,6 +1043,18 @@ mod tests {
 
     use super::super::column::{Column, Organization};
     use canopy::address::{Destination, destination};
+
+    #[test]
+    fn delayed_wake_preserves_audio_grace_and_later_freezes() {
+        let mut idle = Idle::AfterAudio(Instant::now());
+        idle.awake(1);
+        assert!(matches!(idle, Idle::AfterAudio(_)));
+        idle = Idle::FreezeRequested(2);
+        idle.awake(1);
+        assert!(matches!(idle, Idle::FreezeRequested(2)));
+        idle.awake(2);
+        assert!(matches!(idle, Idle::Active));
+    }
 
     #[derive(Clone, Debug, Eq, PartialEq)]
     pub struct Row {
