@@ -244,7 +244,14 @@ fn secret<'de, D: serde::Deserializer<'de>>(input: D) -> Result<canopy::secret::
     serde::Deserialize::deserialize(input).map(canopy::secret::Secret::new)
 }
 
+enum Delivery {
+    Texture(Arc<RenderImage>),
+    Readback,
+    Dropped,
+}
+
 enum Record {
+    Dropped,
     Frame(Update),
     Navigation(Event),
 }
@@ -258,12 +265,12 @@ fn word(stream: &mut impl Read) -> io::Result<u32> {
 impl Record {
     #[cfg(test)]
     fn read(stream: &mut impl Read) -> io::Result<Self> {
-        Self::read_with(stream, |_, _| Err(io::ErrorKind::InvalidData.into()))
+        Self::read_with(stream, |_, _, _| Err(io::ErrorKind::InvalidData.into()))
     }
 
-    fn read_with(
-        stream: &mut impl Read,
-        texture: impl FnOnce(u32, u32) -> io::Result<Option<Arc<RenderImage>>>,
+    fn read_with<R: Read>(
+        stream: &mut R,
+        texture: impl FnOnce(u32, u32, &mut R) -> io::Result<Delivery>,
     ) -> io::Result<Self> {
         let w = word(stream)?;
         let h = word(stream)?;
@@ -317,12 +324,19 @@ impl Record {
         } else {
             None
         };
-        let (image, source) = if accelerated && let Some(image) = texture(w, h)? {
-            (image, Source::CefTexture)
+        let delivery = if accelerated {
+            texture(w, h, stream)?
         } else {
-            let mut bgra = RgbaImage::new(w, h);
-            stream.read_exact(&mut bgra)?;
-            (Arc::new(RenderImage::new([Frame::new(bgra)])), source)
+            Delivery::Readback
+        };
+        let (image, source) = match delivery {
+            Delivery::Dropped => return Ok(Self::Dropped),
+            Delivery::Texture(image) => (image, Source::CefTexture),
+            Delivery::Readback => {
+                let mut bgra = RgbaImage::new(w, h);
+                stream.read_exact(&mut bgra)?;
+                (Arc::new(RenderImage::new([Frame::new(bgra)])), source)
+            }
         };
         Ok(Self::Frame(Update {
             image,
@@ -415,16 +429,17 @@ impl Page {
             #[cfg(target_os = "linux")]
             let mut channel = socket.map(gpu::Channel::new);
             loop {
-                match Record::read_with(&mut output, |width, height| {
+                match Record::read_with(&mut output, |width, height, reply| {
                     #[cfg(target_os = "linux")]
                     if let Some(channel) = &mut channel {
-                        return channel.frame(width, height);
+                        return channel.frame(width, height, reply);
                     }
                     Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "unexpected CEF texture",
                     ))
                 }) {
+                    Ok(Record::Dropped) => continue,
                     Ok(Record::Navigation(event)) => {
                         let _ = notices.send_blocking(event);
                     }
@@ -532,9 +547,9 @@ mod tests {
         .concat();
         let mut stream = data.as_slice();
         let image = Arc::new(RenderImage::new([Frame::new(RgbaImage::new(1, 1))]));
-        let Record::Frame(shared) = Record::read_with(&mut stream, |w, h| {
+        let Record::Frame(shared) = Record::read_with(&mut stream, |w, h, _| {
             assert_eq!((w, h), (1, 1));
-            Ok(Some(image.clone()))
+            Ok(Delivery::Texture(image.clone()))
         })
         .unwrap() else {
             panic!("missing GPU frame")
@@ -543,7 +558,8 @@ mod tests {
         assert_eq!(shared.started_us, 42);
         assert_eq!(shared.source, Source::CefTexture);
         assert!(Arc::ptr_eq(&image, &shared.image));
-        let Record::Frame(fallback) = Record::read_with(&mut stream, |_, _| Ok(None)).unwrap()
+        let Record::Frame(fallback) =
+            Record::read_with(&mut stream, |_, _, _| Ok(Delivery::Readback)).unwrap()
         else {
             panic!("missing readback")
         };

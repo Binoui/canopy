@@ -1,4 +1,4 @@
-use rustix::net::{self, AddressFamily, SocketFlags, SocketType, sockopt};
+use rustix::net::{self, AddressFamily, SocketFlags, SocketType};
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::{
@@ -95,9 +95,6 @@ impl Display {
             SocketFlags::CLOEXEC,
             None,
         )?;
-        for timeout in [sockopt::Timeout::Recv, sockopt::Timeout::Send] {
-            sockopt::set_socket_timeout(&host, timeout, Some(Duration::from_secs(3)))?;
-        }
         command.env("CANOPY_GPU_DISPLAY", socket);
         // SAFETY: the closure owns the socket. dup2(fd, fd) would leave CLOEXEC set.
         unsafe {
