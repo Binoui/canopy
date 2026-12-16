@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::column::{Hide, Line};
+use crate::app::column::{Hide, Line, Trail};
 use gpui::ClickEvent;
 
 pub(in crate::app) const ROW_HEIGHT: f32 = 32.;
@@ -9,6 +9,63 @@ const SESSION_HEIGHT: f32 = 36.;
 pub(in crate::app) enum SidebarItem {
     Session(TreeId),
     Page(VisitId),
+}
+
+fn branch_guides(line: &Line, trail: Trail, c: theme::Colors) -> Div {
+    let depth = line.indent();
+    let width = (10 * depth + 3) as f32;
+    let mut branches = String::new();
+    let mut highlight = String::new();
+    for level in 1..=depth {
+        let x = 10 * level - 5;
+        if line.guides & (1 << level) != 0 {
+            let path = if trail == Trail::Through(level)
+                || (trail == Trail::Branch && level == Line::MAX_INDENT)
+            {
+                &mut highlight
+            } else {
+                &mut branches
+            };
+            path.push_str(&format!(r#"<path d="M{x} 0v{ROW_HEIGHT}"/>"#));
+        }
+        if level == depth {
+            let path = if matches!(trail, Trail::Branch | Trail::End) {
+                &mut highlight
+            } else {
+                &mut branches
+            };
+            let dash = if line.skipped.is_empty() {
+                ""
+            } else {
+                r#" stroke-dasharray="3 2""#
+            };
+            path.push_str(&format!(r#"<path d="M{x} 0v11q0 5 5 5h2"{dash}/>"#));
+        }
+    }
+    if trail == Trail::Branch && depth < Line::MAX_INDENT {
+        let x = 10 * depth + 13;
+        highlight.push_str(&format!(r#"<path d="M{x} 22q-8 0-8 8v2"/>"#));
+    }
+    div()
+        .relative()
+        .flex_shrink_0()
+        .w(px(width))
+        .h(px(ROW_HEIGHT))
+        .when(!branches.is_empty(), |d| {
+            d.child(
+                drawing(&branches, width, ROW_HEIGHT)
+                    .absolute()
+                    .text_color(rgb(c.faint)),
+            )
+        })
+        .when(!highlight.is_empty(), |d| {
+            let path = format!(r#"<g stroke-width="1.7">{highlight}</g>"#);
+            d.child(
+                drawing(&path, width + 12., ROW_HEIGHT)
+                    .absolute()
+                    .text_color(rgb(c.green)),
+            )
+        })
 }
 
 impl Shell {
@@ -332,6 +389,11 @@ impl Shell {
 
     fn more(&self, item: SidebarItem, cx: &mut Context<Self>) -> Stateful<Div> {
         let c = colors(cx);
+        let keyboard = match self.mode {
+            Mode::Tab(id) => item == SidebarItem::Session(id),
+            Mode::Row { id, .. } => item == SidebarItem::Page(id),
+            _ => false,
+        };
         let id = match item {
             SidebarItem::Session(id) => format!("session-menu-{}", id.root()),
             SidebarItem::Page(id) => format!("page-menu-{id}"),
@@ -345,6 +407,9 @@ impl Shell {
             .flex_shrink_0()
             .cursor_pointer()
             .hover(|d| d.bg(rgb(c.border)))
+            .when(!keyboard, |d| {
+                d.opacity(0.).group_hover("sidebar-row", |s| s.opacity(1.))
+            })
             .child(icon("more", 16., c.muted))
             .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
                 cx.stop_propagation();
@@ -446,8 +511,17 @@ impl Shell {
             list = list.child(self.session_row(session, expanded, cx));
             if expanded {
                 let tree = session.id;
+                let focus = self
+                    .map
+                    .as_ref()
+                    .filter(|m| !m.detached)
+                    .and_then(|m| m.origin)
+                    .or_else(|| self.focused_page().map(|p| p.id));
+                let trail = self.column.trail(focus);
                 list = list
-                    .children(self.column.rows.iter().map(|line| self.page_row(line, cx)))
+                    .children(self.column.rows.iter().zip(trail).map(|(line, guide)| {
+                        self.page_row(line, guide, Some(line.id) == focus, cx)
+                    }))
                     .child(
                         button("branch", cx, move |s, cx| {
                             s.open(Scope::Branch(tree), false, cx)
@@ -687,28 +761,29 @@ impl Shell {
         cx.notify();
     }
 
-    fn page_row(&self, line: &Line, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn page_row(
+        &self,
+        line: &Line,
+        trail: Trail,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let c = colors(cx);
         let id = line.id;
         let item = SidebarItem::Page(id);
         let visit = self.forest.visit(id).unwrap();
         let adding = self.map.as_ref().is_some_and(|m| m.adding)
             || matches!(&self.mode, Mode::Find(p) if matches!(p.scope, Scope::Third(_)));
-        let focused = self
-            .map
-            .as_ref()
-            .filter(|m| !m.detached)
-            .and_then(|m| m.origin)
-            .or_else(|| self.focused_page().map(|p| p.id));
-        let active = Some(id) == focused;
+        let keyboard = matches!(self.mode, Mode::Row { id: v, .. } if v == id);
         let occupied = adding && self.pane_label(id).is_some();
         let row = row()
             .id(format!("page-{id}"))
+            .group("sidebar-row")
             .h(px(ROW_HEIGHT))
             .pr(px(3.))
             .w_full()
             .gap(px(3.))
-            .rounded(px(5.))
+            .rounded(px(8.))
             .text_size(px(12.5))
             .when(
                 self.pending_page.as_ref().is_some_and(|(v, _)| *v == id),
@@ -719,9 +794,7 @@ impl Shell {
                     .text_color(rgb(c.ink))
                     .font_weight(FontWeight::MEDIUM)
             })
-            .when(matches!(self.mode, Mode::Row {id: v,..} if v==id), |r| {
-                r.border_1().border_color(rgb(c.green))
-            });
+            .when(keyboard, |r| r.border_1().border_color(rgb(c.green)));
         if let Mode::Rename(target, input) = &self.mode
             && *target == item
         {
@@ -738,26 +811,10 @@ impl Shell {
             }
             return box_view;
         }
-        let mut path = String::new();
-        for level in 0..line.depth {
-            if line.guides & (1 << (level + 1)) != 0 {
-                path.push_str(&format!(r#"<path d="M{} 0v32"/>"#, 5 + 10 * level));
-            }
-        }
-        if line.depth > 0 {
-            let x = 5 + 10 * (line.depth - 1);
-            let dash = if line.skipped.is_empty() {
-                ""
-            } else {
-                r#" stroke-dasharray="3 2""#
-            };
-            path.push_str(&format!(r#"<path d="M{x} 0v11q0 5 5 5h2"{dash}/>"#));
-        }
-        let guide = drawing(&path, (10 * line.depth + 3) as f32, ROW_HEIGHT)
-            .text_color(rgb(if line.path { c.muted } else { c.faint }));
         let mut row = row
             .when(!occupied, |r| {
-                r.cursor_pointer().hover(|r| r.bg(rgb(c.hover)))
+                r.cursor_pointer()
+                    .hover(|r| r.bg(rgb(if active { c.active } else { c.hover })))
             })
             .when(occupied, |r| r.text_color(rgb(c.muted)))
             .when(
@@ -775,8 +832,12 @@ impl Shell {
                 MouseButton::Right,
                 cx.listener(move |s, e: &MouseDownEvent, _, cx| s.sidebar_menu(id, e.position, cx)),
             )
-            .child(icon("grip", 13., c.faint))
-            .child(guide)
+            .child(
+                icon("grip", 13., c.muted)
+                    .opacity(0.)
+                    .group_hover("sidebar-row", |s| s.opacity(1.)),
+            )
+            .child(branch_guides(line, trail, c))
             .child(if line.has_children {
                 button(format!("fold-{id}"), cx, move |s, cx| {
                     s.organize(None, cx, |o| o.toggle_fold(id))
@@ -788,7 +849,11 @@ impl Shell {
                 .child(icon(
                     if line.folded { "forward" } else { "chevron" },
                     14.,
-                    c.muted,
+                    if matches!(trail, Trail::Branch | Trail::End) {
+                        c.green
+                    } else {
+                        c.muted
+                    },
                 ))
                 .into_any_element()
             } else {
@@ -798,7 +863,7 @@ impl Shell {
             .when(self.forest.is_waiting(id), |r| {
                 r.child(div().rounded_full().bg(rgb(c.waiting)).size(px(5.)))
             })
-            .child(label(self.page_label(id)).flex_1())
+            .child(label(self.page_label(id)).ml(px(3.)).flex_1())
             .when_some(
                 self.pane_label(id)
                     .or_else(|| (active && self.panes.enabled).then_some("1")),

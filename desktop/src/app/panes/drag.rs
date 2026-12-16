@@ -255,7 +255,7 @@ impl Shell {
         if at == DropAt::After && !row.folded {
             bounds.origin.y += px(row.descendants as f32 * chrome::ROW_HEIGHT);
         }
-        let indent = px(16. + 10. * row.depth as f32);
+        let indent = px(16. + 10. * row.indent() as f32);
         bounds.origin.x += indent;
         bounds.size.width -= indent;
         Some((row.id, at, bounds))

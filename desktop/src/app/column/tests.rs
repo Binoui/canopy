@@ -29,8 +29,12 @@ fn opened_siblings_under_a_dismissed_link_stay_at_the_same_depth() -> anyhow::Re
     let forest = ForestProjection::from_snapshot(snapshot, tree.browser.tree_states()?)?;
     assert!(!forest.is_drawn(middle));
     let full = Organization::default().column(&forest, tab, true, &tree.audible);
-    let rows: Vec<_> = full.rows.iter().map(|r| (r.id, r.depth, r.path)).collect();
-    assert_eq!(rows, [(tab.root(), 0, true), (a, 1, false), (b, 1, true)]);
+    let rows: Vec<_> = full.rows.iter().map(|r| (r.id, r.depth)).collect();
+    assert_eq!(rows, [(tab.root(), 0), (a, 1), (b, 1)]);
+    assert_eq!(
+        full.trail(Some(b)),
+        [Trail::Branch, Trail::Through(1), Trail::End]
+    );
     Ok(())
 }
 
@@ -57,6 +61,55 @@ fn rows(org: &Organization, forest: &ForestProjection, tab: TreeId) -> Vec<(Visi
         .into_iter()
         .map(|r| (r.id, r.depth))
         .collect()
+}
+
+#[test]
+fn trail_follows_pane_focus_past_siblings_and_stops_at_a_fold() -> anyhow::Result<()> {
+    use Trail::*;
+    let (tree, tab, sibling, branch, leaf) = fork()?;
+    let forest = tree.forest()?;
+    let mut org = Organization::default();
+    let column = org.column(&forest, tab, true, &HashSet::new());
+    assert_eq!(column.trail(Some(leaf)), [Branch, Through(1), Branch, End]);
+    assert_eq!(column.trail(Some(sibling)), [Branch, End, Off, Off]);
+    org.toggle_fold(branch);
+    let folded = org.column(&forest, tab, true, &HashSet::new());
+    assert_eq!(folded.trail(Some(leaf)), [Branch, Through(1), End]);
+    assert_eq!(folded.trail(None), [Off; 3]);
+    Ok(())
+}
+
+#[test]
+fn a_deep_fork_shares_an_indent_but_only_the_focused_branch_is_highlighted() -> anyhow::Result<()> {
+    use Trail::*;
+    let (mut tree, tab, _, _, leaf) = fork()?;
+    let url = Url::parse("https://example.test/")?;
+    tree.commit(false, url.join("fork")?)?;
+    tree.commit(false, url.join("first")?)?;
+    let first = tree.current().unwrap().visit;
+    let back = tree.act(Act::Back)?.unwrap();
+    tree.commit(true, back)?;
+    tree.commit(false, url.join("second")?)?;
+    let forest = tree.forest()?;
+    let mut org = Organization::default();
+    let visible = HashSet::from([first]);
+    let column = org.column(&forest, tab, true, &visible);
+    assert_eq!(
+        column.rows[4..]
+            .iter()
+            .map(Line::indent)
+            .collect::<Vec<_>>(),
+        [3, 3, 3]
+    );
+    assert_eq!(
+        column.trail(forest.current())[4..],
+        [Branch, Through(3), End]
+    );
+    assert_eq!(column.trail(Some(first))[4..], [Branch, End, Off]);
+    org.toggle_fold(leaf);
+    let folded = org.column(&forest, tab, true, &visible);
+    assert_eq!(folded.trail(Some(first)), [Branch, Through(1), Branch, End]);
+    Ok(())
 }
 
 #[test]
@@ -151,7 +204,8 @@ fn folded_counts_exclude_hidden_pages_and_compact_reveal_still_works() -> anyhow
     assert_eq!(column.hidden, 0);
     assert_eq!(column.rows[0].descendants, 2);
     let folded = &column.rows[1];
-    assert!(folded.has_children && folded.folded && folded.path);
+    assert!(folded.has_children && folded.folded);
+    assert_eq!(column.trail(Some(leaf)), [Trail::Branch, Trail::End]);
     assert_eq!(folded.descendants, 1);
     org.toggle_fold(branch);
     let compact = org.column(&forest, tab, false, &HashSet::from([tab.root()]));
@@ -265,7 +319,7 @@ fn a_deep_branch_moves_and_folds_without_recursion() -> anyhow::Result<()> {
     let column = org.column(&forest, tab, true, &HashSet::new());
     assert_eq!(column.rows.len(), 2);
     assert_eq!(column.rows[1].descendants, 12_002);
-    assert!(column.rows[1].path);
+    assert_eq!(column.trail(Some(last)), [Trail::Branch, Trail::End]);
     Ok(())
 }
 
