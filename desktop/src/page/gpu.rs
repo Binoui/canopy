@@ -117,7 +117,6 @@ fn exchange(
     if !offered {
         let _ = net::shutdown(socket, net::Shutdown::Both);
     }
-    // CEF replies on the page stream so a lost descriptor socket still permits readback.
     use rustix::event::{PollFd, PollFlags, poll};
     use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_secs(3);
