@@ -786,7 +786,7 @@ impl Shell {
             .child(header)
             .child(plane)
             .child(detail)
-            .child(if adding {
+            .child(if adding || !self.panes.enabled {
                 div()
                     .flex()
                     .flex_shrink_0()
@@ -884,7 +884,7 @@ impl Shell {
                     .when(!selected, |t| t.hover(|s| s.bg(rgb(c.hover))))
                     .on_click(cx.listener(move |this, _, _, cx| this.select_page(id, detached, cx)))
             })
-            .when(!map.adding, |tile| {
+            .when(self.panes.enabled && !map.adding, |tile| {
                 tile.on_drag(id, {
                     let title = title.clone();
                     move |_, offset, _, cx| {
