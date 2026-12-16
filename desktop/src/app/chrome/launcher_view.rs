@@ -89,7 +89,7 @@ impl Shell {
                     cx.notify();
                 }
             } else {
-                s.choose_in(scope, Act::Go(target.clone(), scope.shortcut_target()), cx);
+                s.choose_in(scope, Act::Go(target.clone(), scope.target()), cx);
             }
         })
         .relative()
@@ -175,7 +175,7 @@ impl Shell {
             .border_color(rgb(c.border))
             .child(
                 button(("often", i), cx, move |s, cx| {
-                    s.choose_in(scope, Act::Go(url.clone(), scope.shortcut_target()), cx)
+                    s.choose_in(scope, Act::Go(url.clone(), scope.target()), cx)
                 })
                 .h(px(28.))
                 .gap_2()

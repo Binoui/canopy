@@ -1655,6 +1655,13 @@ impl Shell {
     }
 
     fn open(&mut self, scope: Scope, address: bool, cx: &mut Context<Self>) {
+        if !address
+            && let Mode::Find(p) = &mut self.mode
+            && p.switch_destination(scope)
+        {
+            cx.notify();
+            return;
+        }
         self.open_palette(scope, address, Presentation::Page, cx);
     }
 
@@ -2051,6 +2058,9 @@ impl Shell {
             (true, false, "k") if !shift => return self.search(false, cx),
             (true, false, "t") if shift => return self.change(Change::Undo, cx),
             (true, false, "t") => {
+                return self.open(Scope::new_tab(self.active().map(|t| t.id)), false, cx);
+            }
+            (true, false, "n") if !shift => {
                 return self.open(Scope::Search(PaletteScope::NewTree), false, cx);
             }
             (true, false, "h") => return self.open(Scope::History, false, cx),
