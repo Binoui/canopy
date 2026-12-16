@@ -185,8 +185,9 @@ impl Importer {
                     .subresource_range(range);
             }
             encoder.as_hal_mut::<Vulkan, _, _>(|commands| {
+                let commands = commands.context("Vulkan command encoder unavailable")?;
                 hal.raw_device().cmd_pipeline_barrier(
-                    commands.unwrap().raw_handle(),
+                    commands.raw_handle(),
                     vk::PipelineStageFlags::ALL_COMMANDS,
                     vk::PipelineStageFlags::FRAGMENT_SHADER | vk::PipelineStageFlags::TRANSFER,
                     vk::DependencyFlags::empty(),
@@ -194,7 +195,8 @@ impl Importer {
                     &[],
                     &barriers[..1 + usize::from(retired.is_some())],
                 );
-            });
+                Ok::<_, anyhow::Error>(())
+            })?;
             hal.texture_from_raw(
                 image,
                 &descriptor(size),
