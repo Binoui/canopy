@@ -53,7 +53,7 @@ class Navigation {
     };
     std::vector<Reply> early_;
     int submitting_ = 0;
-    int lifecycle_method_ = 0;
+    int lifecycle_method_ = 0, freeze_token_ = 0;
     bool frozen_ = false, retried_thaw_ = false;
     std::optional<Load> load_;
     std::optional<Traversal> traversal_;
@@ -139,12 +139,14 @@ class Navigation {
     bool loading() const { return load_.has_value(); }
     bool traversing() const { return traversal_.has_value(); }
 
-    void notify(const char *kind) {
+    void notify(const char *kind, int token = 0) {
         if (!document_)
             return;
         auto event = CefDictionaryValue::Create();
         event->SetString("event", kind);
         event->SetInt("document", document_);
+        if (token)
+            event->SetInt("token", token);
         if (std::string_view(kind) == "released")
             return SendEvent(event);
         notices_.push_back({0, event, std::nullopt});
@@ -267,7 +269,9 @@ class Navigation {
         read_history(browser, event, target);
     }
 
-    void freeze(CefRefPtr<CefBrowser> browser, bool frozen, bool retry = false) {
+    void freeze(CefRefPtr<CefBrowser> browser, bool frozen, int token, bool retry = false) {
+        if (frozen)
+            freeze_token_ = token;
         if (frozen == frozen_)
             return;
         auto params = CefDictionaryValue::Create();
@@ -286,10 +290,10 @@ class Navigation {
         if (!ok) {
             frozen_ = !frozen_;
             if (frozen_ && !retried_thaw_)
-                return freeze(browser, false, true);
+                return freeze(browser, false, 0, true);
         }
         if (!frozen_)
-            notify("awake");
+            notify("awake", freeze_token_);
     }
 
     void result(CefRefPtr<CefBrowser> browser, int id, bool ok, const void *data, size_t size) {
