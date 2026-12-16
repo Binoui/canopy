@@ -185,6 +185,9 @@ pub(super) fn run() -> Result<()> {
                             while let Ok(event) = events.recv().await {
                                 if this
                                     .update_in(cx, |app, win, cx| {
+                                        if let Event::Scroll { document, y } = event {
+                                            return app.record_scroll(document, y, cx);
+                                        }
                                         if let Err(e) = app.observe(event, win, cx) {
                                             app.failure(e.to_string());
                                         }
@@ -1095,6 +1098,30 @@ impl Shell {
         self.error = None;
     }
 
+    fn record_scroll(&mut self, document: u32, y: i64, cx: &mut Context<Self>) {
+        if (self.document == Some(document) && self.tree.record_scroll(y))
+            || (self.panes.other.doc == Some(document) && self.panes.other.view.record_scroll(y))
+            || (self.document != Some(document)
+                && self
+                    .panes
+                    .reference
+                    .as_mut()
+                    .is_some_and(|r| r.page.doc == Some(document) && r.page.view.record_scroll(y)))
+        {
+            cx.spawn(async move |this, cx| {
+                async_io::Timer::after(std::time::Duration::from_millis(250)).await;
+                let _ = this.update(cx, |shell, _| {
+                    shell.tree.flush_scroll();
+                    shell.panes.other.view.flush_scroll(&mut shell.tree.browser);
+                    if let Some(r) = &mut shell.panes.reference {
+                        r.page.view.flush_scroll(&mut shell.tree.browser);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
     fn observe(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         if self.observe_reference(&event, cx) {
             return Ok(());
@@ -1124,29 +1151,6 @@ impl Shell {
         match event {
             Event::Favicon { document, icon } => {
                 self.receive_icon(document, icon, cx);
-                return Ok(());
-            }
-            Event::Scroll { document, y } => {
-                if (self.document == Some(document) && self.tree.record_scroll(y))
-                    || (self.panes.other.doc == Some(document)
-                        && self.panes.other.view.record_scroll(y))
-                    || (self.document != Some(document)
-                        && self.panes.reference.as_mut().is_some_and(|r| {
-                            r.page.doc == Some(document) && r.page.view.record_scroll(y)
-                        }))
-                {
-                    cx.spawn(async move |this, cx| {
-                        async_io::Timer::after(std::time::Duration::from_millis(250)).await;
-                        let _ = this.update(cx, |shell, _| {
-                            shell.tree.flush_scroll();
-                            shell.panes.other.view.flush_scroll(&mut shell.tree.browser);
-                            if let Some(r) = &mut shell.panes.reference {
-                                r.page.view.flush_scroll(&mut shell.tree.browser);
-                            }
-                        });
-                    })
-                    .detach();
-                }
                 return Ok(());
             }
             Event::CaptureEnd { id, kind, failed } => {
