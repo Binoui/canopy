@@ -85,9 +85,10 @@ class FrameRequest {
             .Import(display);
     }
 
+    void Disconnect() const { shutdown(socket, SHUT_RDWR); }
+
     bool Reply(bool copied) const {
-        const uint8_t result = copied;
-        return send(socket, &result, 1, MSG_DONTWAIT | MSG_NOSIGNAL) == 1;
+        return fputc(copied ? 1 : 0, stdout) != EOF && (!copied || !fflush(stdout));
     }
 };
 
@@ -211,8 +212,9 @@ class GpuFrames {
 
     bool Paint(const CefAcceleratedPaintInfo &info, int width, int height) const {
         FrameRequest request;
-        if (!request.Receive(width))
-            return false;
+        const bool offered = request.Receive(width);
+        if (!offered)
+            request.Disconnect();
         const auto size = info.extra.coded_size;
         auto rect = info.extra.content_rect;
         if (!rect.width || !rect.height)
@@ -230,7 +232,7 @@ class GpuFrames {
         if (!source.Import(*this, DmaBuf::ImportCef(display_, info)))
             return false;
         Target output;
-        if (output.Import(*this, request.Destination(display_, width, height)) &&
+        if (offered && output.Import(*this, request.Destination(display_, width, height)) &&
             output.Blit(source, rect, width, height))
             return request.Reply(true);
         return Readback(request, source, rect, width, height);
