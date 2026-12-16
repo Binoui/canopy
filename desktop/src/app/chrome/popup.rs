@@ -2,7 +2,7 @@ use super::*;
 use canopy::address::{WebOrigin, web_url};
 
 pub(crate) struct Popup {
-    pub(super) document: u32,
+    pub(in crate::app) document: u32,
     pub(super) url: Option<Url>,
     width: f32,
     height: f32,
@@ -60,6 +60,7 @@ impl Shell {
         let h = p.height.min((height - BAR - 32.).max(1.));
         let left = (width - w) * 0.5;
         let top = (height - h - BAR) * 0.5;
+        self.panes.offset = (left, top + BAR);
         let target = (w as u32, h as u32);
         if let Some(command) = self.panes.viewport(
             p.document,

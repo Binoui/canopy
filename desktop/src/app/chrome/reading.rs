@@ -171,6 +171,10 @@ impl Shell {
         }
     }
 
+    pub(crate) fn find_focused(&self) -> bool {
+        self.tools.find.as_ref().is_some_and(|f| f.focused)
+    }
+
     pub(crate) fn focus_page(&mut self) {
         if let Some(f) = &mut self.tools.find {
             f.focused = false;

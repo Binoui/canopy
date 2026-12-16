@@ -14,6 +14,7 @@
 #include "gpu.h"
 #include "gtk_cookies.h"
 #include "gtk_storage.h"
+#include "keyboard.h"
 #include "logins.h"
 #include "navigation.h"
 #include "permissions.h"
@@ -54,7 +55,7 @@ struct Viewport {
 };
 
 bool ReferenceInput(std::string_view action) {
-    return action == "down" || action == "up" || action == "key" || action == "edit" ||
+    return action == "down" || action == "up" || action == "edit" ||
            action == "right" || action == "middle";
 }
 
@@ -78,59 +79,6 @@ std::string RestoreScroll(int y) {
         }
         restore();
     }))js" "(" + std::to_string(y) + ")";
-}
-
-// GPUI supplies named keys or a Unicode scalar. Chromium expects a virtual key
-// for keydown/up, and separate UTF-16 character events for text input.
-void SendKey(CefBrowserHost &host, std::string_view token) {
-    CefKeyEvent event;
-    uint32_t text = 0;
-    if (token == "enter")
-        event.windows_key_code = text = 13;
-    else if (token == "backspace")
-        event.windows_key_code = 8;
-    else if (token == "tab")
-        event.windows_key_code = 9;
-    else if (token == "escape")
-        event.windows_key_code = 27;
-    else if (token == "left")
-        event.windows_key_code = 37;
-    else if (token == "up")
-        event.windows_key_code = 38;
-    else if (token == "right")
-        event.windows_key_code = 39;
-    else if (token == "down")
-        event.windows_key_code = 40;
-    else {
-        const auto end = token.data() + token.size();
-        auto [ptr, ec] = std::from_chars(token.data(), end, text);
-        if (ec != std::errc{} || ptr != end || text < 32 || text > 0x10ffff ||
-            (text >= 0xd800 && text <= 0xdfff))
-            return;
-        if (text >= 'a' && text <= 'z')
-            event.windows_key_code = text - 'a' + 'A';
-        else if ((text >= 'A' && text <= 'Z') || (text >= '0' && text <= '9') || text == ' ')
-            event.windows_key_code = text;
-        if (text >= 'A' && text <= 'Z')
-            event.modifiers = EVENTFLAG_SHIFT_DOWN;
-    }
-    event.type = KEYEVENT_RAWKEYDOWN;
-    host.SendKeyEvent(event);
-    auto character = [&](char16_t ch) {
-        CefKeyEvent input = event;
-        input.type = KEYEVENT_CHAR;
-        input.windows_key_code = input.character = input.unmodified_character = ch;
-        host.SendKeyEvent(input);
-    };
-    if (text > 0xffff) {
-        text -= 0x10000;
-        character(0xd800 + (text >> 10));
-        character(0xdc00 + (text & 1023));
-    } else if (text) {
-        character(text);
-    }
-    event.type = KEYEVENT_KEYUP;
-    host.SendKeyEvent(event);
 }
 
 class Page;
@@ -195,9 +143,32 @@ class Page final : public CefClient,
     CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
     CefRefPtr<CefFocusHandler> GetFocusHandler() override { return this; }
 
+    void OnImeCompositionRangeChanged(CefRefPtr<CefBrowser>, const CefRange &, const RectList &bounds) override {
+        const int doc = popup_document_ ? popup_document_ : navigation_.document();
+        if (!doc || !AcceptsInput() || bounds.empty() || bounds.size() > 4096)
+            return;
+        auto event = CefDictionaryValue::Create();
+        event->SetString("event", "composition");
+        event->SetInt("document", doc);
+        auto boxes = CefListValue::Create();
+        for (const auto &rect : bounds) {
+            auto box = CefListValue::Create();
+            box->SetInt(0, rect.x);
+            box->SetInt(1, rect.y);
+            box->SetInt(2, rect.width);
+            box->SetInt(3, rect.height);
+            boxes->SetList(boxes->GetSize(), box);
+        }
+        event->SetList("bounds", boxes);
+        SendEvent(event);
+    }
+
+    void OnTextSelectionChanged(CefRefPtr<CefBrowser> browser, const CefString &text, const CefRange &) override {
+        keyboard_.Selection(browser->GetFocusedFrame(), text);
+    }
+
     bool OnSetFocus(CefRefPtr<CefBrowser>, FocusSource) override {
-        return closing_ || (mode_ == Mode::Browser && (session_.Focused() != this || popup_)) ||
-               (mode_ == Mode::Popup && (session_.active != opener_ || session_.Focused() != opener_.get()));
+        return !AcceptsInput();
     }
 
     CefRefPtr<CefDownloadHandler> GetDownloadHandler() override { return downloads_ ? this : nullptr; }
@@ -296,7 +267,7 @@ class Page final : public CefClient,
         event->SetInt("y", params->GetYCoord());
         event->SetString("link", params->GetLinkUrl());
         event->SetString("image", params->HasImageContents() ? params->GetSourceUrl() : CefString());
-        event->SetString("selection", params->GetSelectionText());
+        event->SetBool("selection", !params->GetSelectionText().empty());
         event->SetBool("editable", params->IsEditable());
         SendEvent(event);
     }
@@ -351,6 +322,7 @@ class Page final : public CefClient,
 
     void OnLoadStart(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, TransitionType) override {
         if (frame->IsMain() && mode_ == Mode::Popup && !closing_) {
+            keyboard_ = {};
             popup_document_ = Navigation::next_document();
             logins_->reset();
             PopupEvent(frame->GetURL());
@@ -382,6 +354,9 @@ class Page final : public CefClient,
     }
 
     void OnDocumentAvailableInMainFrame(CefRefPtr<CefBrowser> browser) override {
+        // An autofocused popup can receive raw keys before its new renderer accepts IME input.
+        if (mode_ == Mode::Popup && AcceptsInput())
+            browser->GetHost()->SetFocus(true);
         if (logins_ && !closing_ && (session_.active == this || opener_ == session_.active))
             logins_->inspect(browser, popup_document_ ? popup_document_ : navigation_.document());
     }
@@ -577,7 +552,7 @@ class Page final : public CefClient,
                 browser->GetHost()->NotifyScreenInfoChanged();
                 browser->GetHost()->WasResized();
                 opener_->logins_->enable(opener_->browser_, 0, false);
-                opener_->browser_->GetHost()->SetFocus(false);
+                opener_->Blur();
                 popup_document_ = Navigation::next_document();
                 PopupEvent("about:blank");
                 logins_->enable(browser, popup_document_, opener_->logins_enabled_);
@@ -637,7 +612,7 @@ class Page final : public CefClient,
         }
         permissions_->document(0);
         logins_->enable(browser_, 0, false);
-        browser_->GetHost()->SetFocus(false);
+        Blur();
         browser_->GetHost()->WasHidden(true);
         navigation_.notify("released");
         navigation_.blank(browser_);
@@ -665,7 +640,7 @@ class Page final : public CefClient,
         auto host = browser_->GetHost();
         int section;
         const auto action = std::string_view(line).substr(0, line.find(' '));
-        if (mode_ == Mode::Browser && session_.Focused() != this && (ReferenceInput(action) || action == "click"))
+        if ((ReferenceInput(action) || action == "click") && !AcceptsInput())
             return;
         if (action == "scroll" || action == "down" || action == "key" || action == "click")
             restore_y_ = 0;
@@ -759,31 +734,16 @@ class Page final : public CefClient,
             browser_->GoForward();
         } else if (mode_ == Mode::Sites && line == "reload") {
             browser_->Reload();
-        } else if (mode_ != Mode::Fixture && line.starts_with("key ")) {
-            SendKey(*host, std::string_view(line).substr(4));
+        } else if (mode_ == Mode::Sites && line.starts_with("key ")) {
+            keyboard_.SiteKey(*host, line.substr(4));
         } else if ((mode_ == Mode::Browser || mode_ == Mode::Popup) && action == "edit") {
             int document, offset = 0;
-            if (sscanf(line.c_str(), "edit %d %n", &document, &offset) != 1 ||
-                document != (opener_ ? popup_document_ : navigation_.document()) || !document)
+            if (sscanf(line.c_str(), "edit %d %n", &document, &offset) != 1 || !offset || !document ||
+                document != (opener_ ? popup_document_ : navigation_.document()))
                 return;
-            auto frame = browser_->GetFocusedFrame();
-            if (!frame)
-                return;
-            const auto operation = line.substr(offset);
-            if (operation == "select")
-                frame->SelectAll();
-            else if (operation == "undo")
-                frame->Undo();
-            else if (operation == "redo")
-                frame->Redo();
-            else if (operation.starts_with("paste ")) {
-                auto text = CefParseJSON(operation.substr(6), JSON_PARSER_RFC);
-                if (text && text->GetType() == VTYPE_STRING) {
-                    auto params = CefDictionaryValue::Create();
-                    params->SetString("text", text->GetString());
-                    host->ExecuteDevToolsMethod(0, "Input.insertText", params);
-                }
-            }
+            if (line.compare(offset, 5, "down ") == 0)
+                restore_y_ = 0;
+            keyboard_.Edit(*browser_, document, line.substr(offset));
         } else if (mode_ == Mode::Browser && (action == "right" || action == "middle")) {
             CefMouseEvent mouse;
             int document;
@@ -883,7 +843,25 @@ class Page final : public CefClient,
             navigation_.title(entry->GetTitle());
     }
 
+    bool AcceptsInput() const {
+        if (closing_)
+            return false;
+        if (mode_ == Mode::Browser)
+            return session_.Focused() == this && !popup_;
+        if (mode_ == Mode::Popup)
+            return opener_ && session_.active == opener_ && session_.Focused() == opener_.get() &&
+                   opener_->popup_ == this;
+        return true;
+    }
+
+    void Blur() {
+        auto host = browser_->GetHost();
+        keyboard_.Blur(*host);
+        host->SetFocus(false);
+    }
+
     void DocumentChanged(int previous) {
+        keyboard_ = {};
         favicon_.clear();
         favicon_requested_ = false;
         const int document = navigation_.document();
@@ -906,6 +884,7 @@ class Page final : public CefClient,
     const CefRefPtr<Blocker> blocker_;
     const CefRefPtr<Audio> audio_;
     Navigation navigation_;
+    Keyboard keyboard_;
     CefRefPtr<Permissions> permissions_ = new Permissions;
     const CefRefPtr<Downloads> downloads_ =
         mode_ == Mode::Browser || mode_ == Mode::Popup ? new Downloads : nullptr;
@@ -952,7 +931,7 @@ void Session::Refocus(bool focus_reference) {
         return;
     previous->pressed_ = false;
     if (previous->browser_ && !previous->closing_)
-        previous->browser_->GetHost()->SetFocus(false);
+        previous->Blur();
     if (next->browser_ && !next->closing_ && !next->popup_)
         next->browser_->GetHost()->SetFocus(true);
 }
@@ -1020,7 +999,7 @@ void Session::Select(CefRefPtr<Page> next, int peer) {
         previous->logins_->enable(previous->browser_, 0, false);
         if (previous.get() != Focused()) {
             previous->pressed_ = false;
-            host->SetFocus(false);
+            previous->Blur();
         }
     } else {
         previous->Retire();

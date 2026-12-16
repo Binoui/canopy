@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS=""
+echo on > "$profile/experimental-page-windows"
+echo "$EVIDENCE"
+exec > >(tee "$EVIDENCE/input.txt") 2>&1
+clipboard() { python3 -c 'import tkinter; print(tkinter.Tk().clipboard_get())'; }
+key() { xdotool key --delay 70 "$@"; sleep .3; }
+check() {
+    for _ in {1..25}; do
+        if [[ $(state) == "$1" ]]; then echo "PASS $1"; return; fi
+        sleep .1
+    done
+    "$V" shot failed window
+    echo "Expected $1 saw $(state)" >&2; exit 1
+}
+open_window "$url/keys"
+expect 'page _ 0 0 up 0 0 0'
+xdotool windowfocus "$id"
+setxkbmap fr
+setxkbmap -query
+key b dead_circumflex
+check 'page b^ 2 2 up 0 1 0'
+key e dead_diaeresis i
+check 'page bêï 3 3 up 0 2 2'
+key Shift+Left
+check 'page bêï 2 3 up 0 2 2'
+key F7
+check 'Shift ArrowLeft released'
+key ctrl+c
+[[ $(clipboard) == ï ]]
+key ctrl+a ctrl+x
+check 'page _ 0 0 up 0 2 2'
+[[ $(clipboard) == bêï ]]
+key ctrl+v
+check 'page bêï 3 3 up 0 2 2'
+echo 'PASS copy, cut and paste through the host clipboard'
+key ctrl+Left
+check 'page bêï 0 0 up 0 2 2'
+key shift+Right
+check 'page bêï 0 1 up 0 2 2'
+xdotool mousemove 289 80 click 3
+sleep .45
+key Return
+[[ $(clipboard) == b ]]
+key ctrl+a ctrl+c
+[[ $(clipboard) == bêï ]]
+echo 'PASS context menu copy through the same selection request'
+xset r off
+xdotool keydown d
+check 'page d 1 1 held 0 2 2'
+xdotool keyup d
+check 'page d 1 1 up 0 2 2'
+key Tab ctrl+a ctrl+c ctrl+x
+check 'page password12 0 12 up 0 2 2'
+[[ $(clipboard) == bêï ]]
+key shift+Tab F8
+check 'page d 0 1 up 0 2 2'
+[[ $(clipboard) == bêï ]]
+echo 'PASS password and scripted copy leave the clipboard unchanged'
+xset r on
+xset r rate 250 5
+xdotool keydown d sleep .76 keyup d
+sleep .35
+echo "Repeated $(state)"
+[[ $(state) =~ ^page\ dd+\ [0-9]+\ [0-9]+\ up\ 1\ 2\ 2$ ]]
+key ctrl+a BackSpace
+key dead_circumflex
+check 'page ^ 1 1 up 1 3 2'
+xset r off
+xmessage -timeout 6 -title other other & other_window=$!
+away=$(timeout 5 xdotool search --sync --onlyvisible --name '^other$' | head -1)
+xdotool windowfocus "$away" sleep .4 windowfocus "$id" sleep .4
+kill "$other_window" || true
+wait "$other_window" || true
+check 'page _ 0 0 up 1 3 3'
+xdotool keydown d
+check 'page d 1 1 held 1 3 3'
+xdotool key ctrl+l keyup d
+key b b Escape
+check 'page d 1 1 up 1 3 3'
+echo 'PASS blur cancels composition and Ctrl+L releases held keys without typing into the page'
+"$V" click 348 197
+check 'popup _ 0 0 up 0 0 0'
+key q
+check 'popup q 1 1 up 0 0 0'
+key dead_circumflex
+check 'popup q^ 2 2 up 0 1 0'
+key e
+check 'popup qê 2 2 up 0 1 1'
+key ctrl+a ctrl+c
+check 'popup qê 0 2 up 0 1 1'
+[[ $(clipboard) == qê ]]
+key ctrl+x
+check 'popup _ 0 0 up 0 1 1'
+key ctrl+v
+check 'popup qê 2 2 up 0 1 1'
+key ctrl+w
+setxkbmap us
+key ctrl+alt+s
+key ctrl+l
+"$V" type "$url/keys"
+key Return
+expect 'page _ 0 0 up 0 0 0'
+ref=$(sql 'select current_id from session')
+key ctrl+alt+f
+sleep .6
+"$V" shot reference window
+"$V" click 966 133
+setxkbmap fr
+key r dead_diaeresis i ctrl+a ctrl+c
+echo "Reference $(sql "select title from visits where id='$ref'") $(clipboard)"
+[[ $(sql 'select current_id from session') != "$ref" ]]
+[[ $(sql "select title from visits where id='$ref'") == 'page rï 0 2 up 0 1 1' && $(clipboard) == rï ]]
+key ctrl+x
+[[ $(sql "select title from visits where id='$ref'") == 'page _ 0 0 up 0 1 1' ]]
+key ctrl+v
+[[ $(sql "select title from visits where id='$ref'") == 'page rï 2 2 up 0 1 1' ]]
+key ctrl+f b b Escape
+[[ $(sql "select title from visits where id='$ref'") == 'page rï 2 2 up 0 1 1' ]]
+echo 'PASS keyboard and clipboard stay on the focused popup and reference'
+close_window

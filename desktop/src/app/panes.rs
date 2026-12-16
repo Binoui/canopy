@@ -587,6 +587,7 @@ impl Shell {
             cx.notify();
         }
         if !window.is_window_active() {
+            self.blur_keyboard();
             cx.stop_active_drag(window);
             let resized = self.cancel_resize() | self.panes.float_box.cancel();
             let dismissed = self.panes.menu.take().is_some() | self.menu.take().is_some();
@@ -725,9 +726,8 @@ impl Shell {
             return div();
         }
         let c = chrome::colors(cx);
-        div()
+        self.keyboard_root(window, cx)
             .size_full()
-            .track_focus(&self.focus)
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_popout))
             .bg(rgb(c.bg))
             .text_color(rgb(c.text))

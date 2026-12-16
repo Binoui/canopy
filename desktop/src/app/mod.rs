@@ -5,6 +5,7 @@ mod chrome;
 mod column;
 mod favorites;
 mod history;
+mod keyboard;
 mod launcher;
 mod local;
 mod logins;
@@ -258,6 +259,7 @@ pub(super) fn run() -> Result<()> {
                         let mut app = Shell {
                             main_window: window.window_handle(),
                             focus,
+                            keyboard: keyboard::Keyboard::default(),
                             search_engine,
                             theme,
                             themes: chrome::Themes::load(&dir),
@@ -470,6 +472,7 @@ struct Failure {
 struct Shell {
     main_window: gpui::AnyWindowHandle,
     focus: FocusHandle,
+    keyboard: keyboard::Keyboard,
     dir: PathBuf,
     provider: canopy::logins::provider::ConfiguredProvider,
     blocking: blocking::Blocking,
@@ -1455,6 +1458,19 @@ impl Shell {
                 self.end_permission(id, answered);
                 return Ok(());
             }
+            Event::Composition { document, bounds } => {
+                self.composition_bounds(document, bounds, window);
+                return Ok(());
+            }
+            Event::Clipboard {
+                document,
+                request,
+                revision,
+                text,
+            } => {
+                self.copy_selection(document, request, revision, text, cx);
+                return Ok(());
+            }
             Event::Popup {
                 document,
                 url,
@@ -1846,6 +1862,7 @@ impl Shell {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
         self.pending_page = None;
         let k = &event.keystroke;
         let key = k.key.as_str();
@@ -1953,27 +1970,15 @@ impl Shell {
             if ctrl && !alt && !shift && key == "e" && self.active().is_some() {
                 return self.toggle_map(detached, cx);
             }
-            if let Some(doc) = self.reference_input() {
+            if self.reference_input().is_some() {
                 if ctrl && !alt && !shift && key == "w" {
                     return self.close_float(cx);
                 }
-                if ctrl && !alt && matches!(key, "a" | "v" | "z" | "y") {
-                    return self.edit_page(key, shift, cx);
-                }
-                if !ctrl && !alt && key != "f5" {
+                if !ctrl && !alt && key != "f5" && !self.find_focused() {
                     if key == "escape" && self.third_visible() && self.restore_panes() {
                         return;
                     }
-                    if self.surfaces.live(doc).is_none() {
-                        return;
-                    }
-                    if key == "enter" {
-                        self.reference_press();
-                    }
-                    if let Some(input) = canopy_desktop::key_input(k) {
-                        self.page.send(format!("refinput {doc} {input}"));
-                    }
-                    return;
+                    return self.page_key(event, window, cx);
                 }
             }
             if self.map_in(detached)
@@ -1990,13 +1995,8 @@ impl Shell {
             }
             if ctrl && key == "w" {
                 self.popup_input("close");
-            } else if ctrl && !alt {
-                self.edit_page(key, shift, cx);
-            } else if !ctrl
-                && !alt
-                && let Some(input) = canopy_desktop::key_input(k)
-            {
-                self.popup_input(&input);
+            } else {
+                self.page_key(event, window, cx);
             }
             return;
         }
@@ -2224,13 +2224,6 @@ impl Shell {
             return;
         }
         match (ctrl, alt, key) {
-            (true, false, _)
-                if matches!(self.mode, Mode::Read)
-                    && self.loading.is_none()
-                    && matches!(key, "v" | "a" | "z" | "y") =>
-            {
-                return self.edit_page(key, shift, cx);
-            }
             (true, false, "r") | (_, false, "f5") => return self.page_command(Act::Reload, cx),
             (false, true, "left") => return self.page_command(Act::Back, cx),
             (false, true, "right") => return self.page_command(Act::Forward, cx),
@@ -2247,7 +2240,7 @@ impl Shell {
             }
             _ => {}
         }
-        if ctrl || alt {
+        if (ctrl || alt) && !matches!(self.mode, Mode::Read) {
             return;
         }
         match self.mode {
@@ -2279,14 +2272,7 @@ impl Shell {
                     }
                 }
             }
-            Mode::Read if self.page_input().is_some() => {
-                if let Some(input) = canopy_desktop::key_input(k) {
-                    if key == "enter" {
-                        self.tree.page_press();
-                    }
-                    self.page.send(input);
-                }
-            }
+            Mode::Read => self.page_key(event, window, cx),
             _ => {}
         }
     }
@@ -2418,20 +2404,12 @@ impl Render for Shell {
                     .child(overlay),
             );
         }
-        div()
+        self.keyboard_root(window, cx)
             .relative()
             .size_full()
-            .track_focus(&self.focus)
             .font_family("Inter Variable")
             .text_size(px(12.5))
             .text_color(rgb(c.text))
-            .on_modifiers_changed(
-                cx.listener(|this, event: &gpui::ModifiersChangedEvent, _, _| {
-                    if !event.modifiers.shift {
-                        this.history_delete_held = false;
-                    }
-                }),
-            )
             .on_key_down(cx.listener(Self::key))
             .when(side > 0., |s| s.child(self.rail(cx)))
             .when(!local_headers, |root| root.child(self.toolbar(side, cx)))

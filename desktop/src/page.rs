@@ -61,7 +61,7 @@ impl Favicon {
 pub struct MenuTarget {
     pub link: String,
     pub image: String,
-    pub selection: String,
+    pub selection: bool,
     pub editable: bool,
 }
 
@@ -166,6 +166,16 @@ pub enum Event {
         document: u32,
         origin: String,
         success: bool,
+    },
+    Composition {
+        document: u32,
+        bounds: Vec<[i32; 4]>,
+    },
+    Clipboard {
+        document: u32,
+        request: u32,
+        revision: u32,
+        text: String,
     },
     Popup {
         document: u32,
