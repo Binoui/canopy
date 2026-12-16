@@ -1,6 +1,5 @@
 mod address;
 mod blocking;
-mod bookmark_icons;
 mod chrome;
 mod column;
 mod favorites;
@@ -17,6 +16,7 @@ mod panes;
 mod platform;
 mod recovery;
 mod replication;
+mod site_icons;
 mod surfaces;
 #[cfg(test)]
 mod test_page;
@@ -43,6 +43,7 @@ use gpui::{
     ScrollEvent, Window, WindowBounds, WindowOptions, div, img, prelude::*, px, rgb,
 };
 use platform::{capture, downloads};
+use site_icons::SiteIcons;
 use std::path::{Path, PathBuf};
 use surfaces::page_image;
 use tree::{Act, Change, Draft, HistoryTarget, LivePage, Target, Tree};
@@ -108,6 +109,9 @@ pub(super) fn run() -> Result<()> {
     let forest = tree.forest()?;
     let bookmarks = tree.browser.bookmarks()?;
     let migration_notice = helper.import_webkit(&dir);
+    let mut site_icons = SiteIcons::load(&dir);
+    let favorites = Favorites::load(&dir);
+    favorites.seed_icons(&mut site_icons);
     let (page, capture, streams) = recovery::Connection::new(helper, blocker)?;
     gpui_platform::application()
         // Closing the main window quits, after its teardown (see `on_window_closed` below).
@@ -215,9 +219,9 @@ pub(super) fn run() -> Result<()> {
                             permissions: chrome::permissions::Permissions::load(&dir),
                             panes: panes::Panes::load(&dir),
                             organization: Organization::load(&dir),
-                            favorites: Favorites::load(&dir),
+                            favorites,
                             shortcuts: launcher::Preferences::load(&dir),
-                            bookmark_icons: bookmark_icons::BookmarkIcons::load(&dir, &bookmarks),
+                            site_icons,
                             favorites_scroll: gpui::ScrollHandle::new(),
                             dir,
                             appearance: window.appearance(),
@@ -452,7 +456,7 @@ struct Shell {
     outlines: std::collections::HashMap<TreeId, column::Outline>,
     collapsed: bool,
     shortcuts: launcher::Preferences,
-    bookmark_icons: bookmark_icons::BookmarkIcons,
+    site_icons: SiteIcons,
     sidebar_scroll: gpui::ScrollHandle,
     pending_page: Option<(VisitId, gpui::Task<()>)>,
     result_scroll: gpui::ScrollHandle,
@@ -778,6 +782,15 @@ impl Shell {
             self.failure(e.to_string());
         }
         cx.notify();
+    }
+
+    fn refresh_bookmarks(&mut self) -> Result<()> {
+        let bookmarks = self.tree.browser.bookmarks()?;
+        if self.bookmarks != bookmarks {
+            self.bookmarks = bookmarks;
+            self.shortcuts.retain(&self.dir, &self.bookmarks);
+        }
+        Ok(())
     }
 
     fn apply_refresh(&mut self) -> Result<()> {

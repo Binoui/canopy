@@ -228,23 +228,18 @@ fn count(n: usize) -> String {
 }
 
 impl Shell {
-    pub(super) fn site_icon(&self, url: &Url, size: f32, cx: &App) -> gpui::AnyElement {
-        if let Some(image) = self.bookmark_icons.get(url).or_else(|| {
-            self.favorites
-                .items()
-                .iter()
-                .find(|f| {
-                    f.image.is_some()
-                        && f.home.host_str() == url.host_str()
-                        && f.home.origin() == url.origin()
-                })
-                .and_then(|f| f.image.clone())
-        }) {
-            img(image)
+    fn site_image(&self, url: &Url, size: f32) -> Option<gpui::Img> {
+        Some(
+            img(self.site_icons.get(url)?)
                 .size(px(size))
                 .flex_shrink_0()
-                .object_fit(ObjectFit::Contain)
-                .into_any_element()
+                .object_fit(ObjectFit::Contain),
+        )
+    }
+
+    pub(super) fn site_icon(&self, url: &Url, size: f32, cx: &App) -> gpui::AnyElement {
+        if let Some(image) = self.site_image(url, size) {
+            image.into_any_element()
         } else {
             colors(cx).monogram(url, size).into_any_element()
         }

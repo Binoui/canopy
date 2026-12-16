@@ -18,7 +18,7 @@ Choose **Add to favorites** from a page’s **…** menu. You can also right-cli
 
 Click a favorite to resume its open session where you left off. If the session has closed, Canopy opens the saved address in a new session. To go straight to the original page, right-click the favorite and choose **Open saved address**.
 
-Right-click a favorite to move it left or right or to remove it. Removing the last one hides the row. Your bookmarks and pinned pages stay as they were. Favorites and their icons stay on this device in `favorites.json` in your profile.
+Right-click a favorite to move it left or right or to remove it. Removing the last one hides the row. Your bookmarks and pinned pages stay as they were. Canopy saves favorites in `favorites.json` on this device.
 
 ### Organize a session
 
@@ -38,7 +38,7 @@ Launching again brings the existing window forward. Each supplied URL opens in a
 
 Press **Ctrl+T** to see your bookmarks. Canopy fills six shortcuts automatically. It counts the days you visited each bookmark over the past 30 days, breaking ties by the last visit day and then by when you saved it. With no visits, your newest bookmarks come first. Under **More bookmarks**, click **Newest** to switch to **A to Z**.
 
-To keep a shortcut in place, click its pin. Drag a bookmark onto a shortcut to put it there, or choose **Arrange**, select a bookmark and click a position. Unpin it to let Canopy choose again. Pins and sort order stay on this device in `launcher.json`. They are separate from sidebar favorites. Canopy caches bookmark icons locally and shows a letter when an icon is missing.
+To keep a shortcut in place, click its pin. Drag a bookmark onto a shortcut to put it there, or choose **Arrange**, select a bookmark and click a position. Unpin it to let Canopy choose again. Pins and sort order stay on this device in `launcher.json`. They are separate from sidebar favorites. Sessions show the root page’s site icon when available. Bookmarks and favorites use the same local icons and show a letter when an icon is missing.
 
 **Often visited** shows up to three pages you visited on at least two different days in the past month. Each row shows how often you came back. Click the bookmark icon to save the page or **×** to dismiss it. Canopy counts days in UTC.
 
@@ -231,7 +231,7 @@ Run `desktop/check-continuity` to seed a private GTK forest and open it twice th
 
 Run `desktop/check-launcher` to check suggestions across days, saving and dismissing pages, arranging shortcuts, and opening them with **Ctrl+K** after a restart.
 
-Run `desktop/check-presentation` with Python Xlib to check for blank frames across five links and ten session switches. Run `desktop/check-favorites` with Pillow to check site icons, bookmark shortcuts, reopening a session and restarting Canopy.
+Run `desktop/check-presentation` with Python Xlib to check for blank frames across five links and ten session switches. Run `desktop/check-favorites` with Pillow to check favorites and bookmark shortcuts. Run `desktop/check-site-icons` to check a cross-origin icon in the sidebar and New session before and after restart.
 
 Run `desktop/check-native-history` to check link navigation, JavaScript history, drafts, visit IDs, redirects, form returns, cancellation and reload in a private window.
 
@@ -275,7 +275,9 @@ Run `desktop/check-passwords` to check CSV confirmation, file permissions and pa
 
 Both desktops use the shared Rust palette, tab summaries and session page order. Canopy chooses the destination for Back, Forward, reload and restore. The window sends `select <request> <document>` for a live page. For a fresh load, including an explicit reload, it sends `open <request> <scroll-y> <url>`. The helper waits for `show <document>` before it changes the visible page. Canceling a pending switch leaves the original document active. A fragment jump in the current document uses `load <request> <url>`.
 
-The window requests a missing favorite or bookmark icon with `favicon <document>`. CEF checks the visible document and chooses an icon from the page’s origin. It downloads the icon in favicon mode without cookies. The reply contains the document ID, dimensions and base64-encoded BGRA pixels. The window accepts it only for a matching visit and origin.
+Before Chromium starts, Canopy reads site icons from the selected profile’s Chromium and WebKit databases. It groups icons by the page’s origin. Opening New session does not contact the bookmarked sites.
+
+For a missing site icon, the window sends `favicon <document>`. CEF checks the visible document and downloads its icon without cookies. The icon can come from another host. An HTTPS page requires an HTTPS icon. The window checks that the document is still live before it displays the image.
 
 GPUI keeps the most recent paint for each visible document and up to three more for recent switches or paints that arrived before their navigation events. When a link replaces a document in the same pane and origin, its last image can remain visible for up to 150 ms. It accepts no input. The first paint for the destination replaces it.
 

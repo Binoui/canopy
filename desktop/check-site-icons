@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export CANOPY_BLOCKLISTS=""
+cd "$(dirname "$0")/.."
+V="$PWD/.agents/skills/verify-canopy/scripts/canopy-verify"
+CANOPY_RUN=$("$V" launch --private --size 1360x860 --seed empty "$@")
+export CANOPY_RUN
+trap '"$V" cleanup' EXIT
+"$V" doctor
+source "$CANOPY_RUN/run.env"
+export DISPLAY="$DISPLAY_NUM"
+position() {
+    xdotool search --onlyvisible --name Canopy windowmove --sync 0 0
+    "$V" resize 735 700
+}
+position
+"$V" open "http://127.0.0.1:$PORT/p/Shared_icon"
+sleep 1
+"$V" shot unbookmarked window
+"$V" key ctrl+d
+"$V" key ctrl+t
+"$V" shot launcher window
+"$V" open "http://other.localhost:$PORT/p/Unrelated"
+"$V" quit
+"$V" start
+position
+"$V" key ctrl+t
+"$V" shot restarted window
+python3 - "$EVIDENCE" <<'PY'
+from pathlib import Path
+import sys
+from PIL import Image
+
+failed = False
+for view in ("unbookmarked", "launcher", "restarted"):
+    image = Image.open(Path(sys.argv[1]) / f"{view}.png").convert("RGB")
+    areas = {"session": (14, 78, 38, 102)}
+    if view != "unbookmarked":
+        areas["shortcut"] = (306, 166, 394, 225)
+    for name, area in areas.items():
+        tile = image.crop(area)
+        found = any(color == (219, 39, 119) for _, color in tile.getcolors(tile.width * tile.height))
+        print("PASS" if found else "FAIL", view, name, "favicon")
+        failed |= not found
+sys.exit(failed)
+PY
