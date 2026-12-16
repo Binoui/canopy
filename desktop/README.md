@@ -251,7 +251,7 @@ Run `desktop/check-background-audio` to test switching trees, returning to a liv
 
 Run `desktop/check-capture` to test device grants and shutdown with FFmpeg test sources. Run `desktop/check-capture-devices` for input selection and format negotiation. Run `desktop/check-desktop` to test notifications and location on a private D-Bus session. It requires Python's D-Bus and GLib bindings. Run `desktop/check-worker` for service worker delivery and stale replies. These tests use private profiles and require no physical devices or location provider.
 
-Run `desktop/check-input` to check French dead keys, held keys, shortcuts and plain-text clipboard operations in a page, a popup and a reference pane. The helper sends selected text to the desktop only after a copy or cut request. The keyboard handler uses logical keys because GPUI does not expose physical scan codes.
+Run `desktop/check-input` to check French dead keys, held keys, shortcuts and plain-text clipboard operations in a page, a popup and a reference pane. Run `desktop/check-ime` with Fcitx 5, its Unicode and Classic UI addons, and Python Xlib to check candidate placement and insertion. The helper sends selected text to the desktop only after a copy or cut request. The keyboard handler uses logical keys because GPUI does not expose physical scan codes.
 
 Run `desktop/check-everyday` for the private browser test. It checks visible Find highlights, site zoom, context menus, downloaded bytes and visit history, sign-in popups, mute and permission choices. It captures the PCM sent to a test player without using your speakers.
 

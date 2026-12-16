@@ -485,8 +485,26 @@ class Page final : public CefClient,
 
     bool OnProcessMessageReceived(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
                                   CefProcessId source, CefRefPtr<CefProcessMessage> message) override {
-        return mode_ == Mode::Browser && !closing_ && source == PID_RENDERER &&
-               permissions_->request(browser, frame, message);
+        if (closing_ || source != PID_RENDERER)
+            return false;
+        if (message->GetName() == "editor-bounds" && frame && frame->IsMain()) {
+            const int doc = popup_document_ ? popup_document_ : navigation_.document();
+            if (!doc)
+                return true;
+            auto event = CefDictionaryValue::Create();
+            event->SetString("event", "editor");
+            event->SetInt("document", doc);
+            const auto args = message->GetArgumentList();
+            if (args->GetSize() == 3) {
+                const auto scale = viewport_.DeviceScale();
+                event->SetInt("x", std::clamp(int(std::lround(args->GetInt(0) / scale)), 0, viewport_.width));
+                event->SetInt("y", std::clamp(int(std::lround(args->GetInt(1) / scale)), 0, viewport_.height));
+                event->SetInt("height", std::clamp(int(std::lround(args->GetInt(2) / scale)), 0, viewport_.height));
+            }
+            SendEvent(event);
+            return true;
+        }
+        return mode_ == Mode::Browser && permissions_->request(browser, frame, message);
     }
 
     void OnFaviconURLChange(CefRefPtr<CefBrowser> browser, const std::vector<CefString> &urls) override {

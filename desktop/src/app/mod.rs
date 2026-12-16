@@ -1460,6 +1460,20 @@ impl Shell {
                 self.end_permission(id, answered);
                 return Ok(());
             }
+            Event::Editor {
+                document,
+                x,
+                y,
+                height,
+            } => {
+                self.panes.editor = match (x, y, height) {
+                    (Some(x), Some(y), Some(h)) if h > 0 => Some((document, [x, y, 0, h])),
+                    _ if self.panes.editor.is_some_and(|(doc, _)| doc == document) => None,
+                    _ => self.panes.editor,
+                };
+                window.invalidate_character_coordinates();
+                return Ok(());
+            }
             Event::Composition { document, bounds } => {
                 self.composition_bounds(document, bounds, window);
                 return Ok(());

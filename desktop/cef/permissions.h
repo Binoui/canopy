@@ -392,6 +392,20 @@ class PermissionRenderer final : public CefApp, public CefRenderProcessHandler {
             pages_.erase(it);
     }
 
+    void OnFocusedNodeChanged(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> frame, CefRefPtr<CefDOMNode> node) override {
+        if (!frame || !frame->IsMain())
+            return;
+        auto message = CefProcessMessage::Create("editor-bounds");
+        if (node && node->IsElement() && node->IsEditable()) {
+            const auto rect = node->GetElementBounds();
+            auto args = message->GetArgumentList();
+            args->SetInt(0, rect.x);
+            args->SetInt(1, rect.y);
+            args->SetInt(2, rect.height);
+        }
+        frame->SendProcessMessage(PID_BROWSER, message);
+    }
+
     void OnContextCreated(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
                           CefRefPtr<CefV8Context> context) override {
         auto it = find(browser);

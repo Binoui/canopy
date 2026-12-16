@@ -133,9 +133,13 @@ impl Shell {
         if !window.is_window_active() {
             return root;
         }
+        let previous = self.keyboard.focus;
         let Some(target) = self.sync_keyboard() else {
             return root;
         };
+        if previous != Some(target) {
+            window.invalidate_character_coordinates();
+        }
         let focus = self.focus.clone();
         let shell = cx.entity();
         root.child(
@@ -374,10 +378,20 @@ impl InputHandler for TextInput {
         _: &mut Window,
         cx: &mut App,
     ) -> Option<UTF16Selection> {
-        let keyboard = &self.shell.read(cx).keyboard;
-        keyboard.marked?;
+        let shell = self.shell.read(cx);
+        let range = match shell.keyboard.marked {
+            Some(_) => shell.keyboard.selection.clone(),
+            None if shell
+                .panes
+                .editor
+                .is_some_and(|(doc, _)| doc == self.target.document()) =>
+            {
+                0..0
+            }
+            None => return None,
+        };
         Some(UTF16Selection {
-            range: keyboard.selection.clone(),
+            range,
             reversed: false,
         })
     }
@@ -403,8 +417,14 @@ impl InputHandler for TextInput {
             return None;
         }
         let boxes = &shell.keyboard.bounds;
-        let index = range.start.min(boxes.len().checked_sub(1)?);
-        let [x, y, w, h] = boxes[index];
+        let index = range.start.min(boxes.len().saturating_sub(1));
+        let [x, y, w, h] = boxes.get(index).copied().or_else(|| {
+            shell
+                .panes
+                .editor
+                .filter(|(doc, _)| *doc == self.target.document())
+                .map(|(_, rect)| rect)
+        })?;
         let (left, top) = shell.panes.offset;
         let x = x as f32 + if range.start > index { w as f32 } else { 0. };
         Some(Bounds::new(

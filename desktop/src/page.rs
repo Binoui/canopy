@@ -167,6 +167,12 @@ pub enum Event {
         origin: String,
         success: bool,
     },
+    Editor {
+        document: u32,
+        x: Option<i32>,
+        y: Option<i32>,
+        height: Option<i32>,
+    },
     Composition {
         document: u32,
         bounds: Vec<[i32; 4]>,

@@ -129,6 +129,7 @@ pub(crate) struct Panes {
     pub(super) menu: Option<PlacementMenu>,
     pub link: Option<Url>,
     pub offset: (f32, f32),
+    pub editor: Option<(u32, [i32; 4])>,
 }
 
 impl Panes {
@@ -575,6 +576,10 @@ impl Shell {
 
     pub(super) fn window_activated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.replication.foreground(window.is_window_active());
+        if window.is_window_active() {
+            window.invalidate_character_coordinates();
+            cx.notify();
+        }
         if window.is_window_active()
             && self.has_window_reference()
             && !self.map_in(self.is_detached(window))
