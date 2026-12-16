@@ -2,6 +2,7 @@ pub(super) mod audio;
 pub(super) mod capture;
 pub(super) mod downloads;
 pub(super) mod filter;
+pub(super) mod icons;
 pub(super) mod location;
 mod migration;
 pub(super) mod notifications;

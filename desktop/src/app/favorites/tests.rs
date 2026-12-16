@@ -7,7 +7,6 @@ fn saved(home: &str) -> Favorite {
         title: "Work".into(),
         anchor: None,
         icon: None,
-        image: None,
     }
 }
 

@@ -534,13 +534,7 @@ impl Shell {
                 .bg(rgb(if selected { c.active } else { c.tile }))
                 .border_1()
                 .border_color(rgb(if selected { c.green } else { c.border }))
-                .child(match &favorite.image {
-                    Some(image) => img(image.clone())
-                        .size(px(20.))
-                        .object_fit(ObjectFit::Contain)
-                        .into_any_element(),
-                    None => c.monogram(&favorite.home, 22.).into_any_element(),
-                })
+                .child(self.site_icon(&favorite.home, 20., cx))
                 .when(self.menu.is_none(), |tile| {
                     let tip = format!("{}\n{}", favorite.title, favorite.home);
                     tile.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
@@ -733,6 +727,10 @@ impl Shell {
         let target = SidebarItem::Session(id);
         let active = self.active().is_some_and(|t| t.id == id);
         let page = self.main_visit(t);
+        let image = self
+            .forest
+            .visit(id.root())
+            .and_then(|root| self.site_image(&root.url, 20.));
         let tint = if active { c.ink } else { c.site(&t.root_host) };
         let mut head = row()
             .id(format!("session-{}", id.root()))
@@ -756,12 +754,16 @@ impl Shell {
                     .flex_shrink_0()
                     .rounded(px(7.))
                     .justify_center()
-                    .bg(if active {
-                        rgb(c.green)
-                    } else {
-                        rgb(tint).alpha(theme::SITE_TINT)
-                    })
-                    .child(icon("session", 16., if active { c.bg } else { tint })),
+                    .map(|tile| match image {
+                        Some(image) => tile.child(image),
+                        None => tile
+                            .bg(if active {
+                                rgb(c.green)
+                            } else {
+                                rgb(tint).alpha(theme::SITE_TINT)
+                            })
+                            .child(icon("session", 16., if active { c.bg } else { tint })),
+                    }),
             );
         if let Mode::Rename(item, input) = &self.mode
             && *item == target

@@ -517,16 +517,19 @@ class Page final : public CefClient,
         auto origin = CefString(&page.origin).ToString();
         if (!origin.starts_with("https://") && !origin.starts_with("http://"))
             return;
-        favicon_ = origin + "favicon.ico";
+        favicon_.clear();
         for (const auto &url : urls) {
             CefURLParts icon;
-            if (url.length() <= 8192 && CefParseURL(url, icon) && CefString(&icon.origin) == origin &&
-                CefString(&icon.scheme) == CefString(&page.scheme) && !icon.username.length && !icon.password.length) {
+            if (url.length() > 8192 || !CefParseURL(url, icon) || icon.username.length ||
+                icon.password.length || !icon.host.length)
+                continue;
+            const auto scheme = CefString(&icon.scheme);
+            if (scheme == "https" || (scheme == "http" && CefString(&page.scheme) == "http")) {
                 favicon_ = url;
                 break;
             }
         }
-        if (favicon_requested_)
+        if (favicon_requested_ && Visible())
             RequestFavicon();
     }
 
