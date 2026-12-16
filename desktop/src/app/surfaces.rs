@@ -4,6 +4,19 @@ use std::time::{Duration, Instant};
 const HOLD: Duration = Duration::from_millis(150);
 const PARKED: usize = 3;
 
+pub(super) fn page_image(f: &Update, fit: ObjectFit) -> gpui::Canvas<()> {
+    let image = f.image.clone();
+    let size = gpui::size(f.size.0.into(), f.size.1.into());
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let fitted = fit.get_bounds(bounds, size);
+            let _ = window.paint_image(bounds, fitted, Default::default(), image, 0, false);
+        },
+    )
+    .size_full()
+}
+
 enum Paint {
     Early,
     Live,

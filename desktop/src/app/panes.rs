@@ -860,7 +860,7 @@ impl Shell {
             .w(px(w))
             .h(px(h))
             .overflow_hidden();
-        let image = |f: &Update| img(f.image.clone()).size_full().object_fit(ObjectFit::Fill);
+        let image = |f: &Update| page_image(f, ObjectFit::Fill);
         let Some(frame) = frame else {
             return view.occlude().children(
                 self.surfaces

@@ -1,4 +1,4 @@
-use crate::app::{Shell, chrome, panes::Placement};
+use crate::app::{Shell, chrome, panes::Placement, surfaces::page_image};
 use canopy::{
     browser::VisitId,
     map::{FlowCard, FlowMap, Room, flow},
@@ -920,27 +920,7 @@ impl Shell {
                 c.chrome
             }));
         let preview = match frame {
-            Some(f) => {
-                let image = f.image.clone();
-                let size = gpui::size(f.size.0.into(), f.size.1.into());
-                preview.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, _| {
-                            let fitted = ObjectFit::Contain.get_bounds(bounds, size);
-                            let _ = window.paint_image(
-                                bounds,
-                                fitted,
-                                Default::default(),
-                                image,
-                                0,
-                                false,
-                            );
-                        },
-                    )
-                    .size_full(),
-                )
-            }
+            Some(f) => preview.child(page_image(f, ObjectFit::Contain)),
             None => preview
                 .text_size(px(15. * scale))
                 .text_color(rgb(c.ink))
