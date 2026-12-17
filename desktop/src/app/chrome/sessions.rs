@@ -384,8 +384,8 @@ impl Shell {
         let actions = row()
             .flex_shrink_0()
             .gap(px(ACTION_GAP))
-            .child(close)
-            .when(menu, |r| r.child(self.more(item, cx)));
+            .when(menu, |r| r.child(self.more(item, cx)))
+            .child(close);
         // Counts and pane labels share the space with the controls. Keep the hit
         // targets in place even when a click arrives in the same frame as hover.
         let end = match summary {

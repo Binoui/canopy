@@ -41,7 +41,7 @@ place="SELECT place FROM tree_state JOIN visits ON root_id=id WHERE title='Rust 
 seat="SELECT coalesce(seat,'closed') FROM visits WHERE title='Tokio tutorial · Shared state'"
 for button in middle left; do
     x=140
-    if [[ $button == left ]]; then x=212; fi
+    if [[ $button == left ]]; then x=240; fi
     "$V" click "$x" 470 "$button"
     [[ $(sql "$place") == history ]] || { echo "FAIL session $button-click"; exit 1; }
     expect_current "$async"
@@ -106,7 +106,7 @@ jq -e --arg id "$root" '.labels[$id] == "Tokio start"' "$sidebar"
 jq -e --arg id "$shared" '.labels[$id] == null' "$sidebar"
 echo 'PASS double-click renames a background tab without opening it and Escape cancels'
 
-"$V" click 240 232
+"$V" click 214 232
 "$V" key Down Return
 jq -e --arg id "$shared" '.hidden[$id] == "Page"' "$sidebar"
 "$V" shot hidden window
@@ -154,7 +154,7 @@ echo 'PASS restart keeps hidden rows and finds the page by its new name'
 "$V" key ctrl+6
 [[ $(cursor) == 'Design systems · detail' ]]
 "$V" shot short-session window
-"$V" click 238 228
+"$V" click 214 228
 "$V" key Return
 "$V" type 'Design notes'
 "$V" key Return

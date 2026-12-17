@@ -67,7 +67,7 @@ PYTHON
 echo 'PASS download from an audible page finishes after switching trees'
 "$V" shot background window
 sound 1
-"$V" click 1127 20
+"$V" click 1185 20
 expect 'On air'
 "$V" click 500 300
 expect Stopped
@@ -101,7 +101,7 @@ rm "$SINK_FAILURE"
 sleep 2.2
 sound 2
 echo 'PASS one failed output leaves the other playing and recovers'
-"$V" click 1127 20
+"$V" click 1185 20
 expect 'Second player'
 "$V" key ctrl+shift+w
 sound 1
@@ -122,7 +122,7 @@ sleep 2
 sound 0
 sleep 4
 sound 1
-"$V" click 1127 20
+"$V" click 1185 20
 expect 'Next track'
 close_window
 echo 'PASS a background playlist resumes after a silent gap'

@@ -7,7 +7,7 @@ expect Apple
 "$V" key ctrl+d
 load "$site/Atlas" Atlas
 atlas=$(sql 'select current_id from session')
-"$V" click 1230 20
+"$V" click 1261 20
 "$V" shot launcher window
 "$V" type "$site/Beta"
 "$V" shot address window

@@ -16,7 +16,7 @@ atlas_tabs() {
 open_window "$site/Atlas"
 expect Atlas
 atlas=$(sql 'select current_id from session')
-"$V" click 1230 20
+"$V" click 1261 20
 address "$site/Beta"
 expect Beta
 "$V" click 309 20
