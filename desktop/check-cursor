@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/check-profile.sh"
+export CANOPY_BLOCKLISTS=""
+open_window "$url/everyday"
+expect 'Zoom 100'
+
+python3 -I - <<'PY'
+import time
+from Xlib import display
+
+d = display.Display()
+d.xfixes_query_version()
+root = d.screen().root
+
+
+def hover(x, y, expected=None):
+    root.warp_pointer(x, y)
+    d.sync()
+    time.sleep(.25)
+    for _ in range(40):
+        image = d.xfixes_get_cursor_image(root).cursor_image
+        if expected is None or image == expected:
+            return image
+        time.sleep(.05)
+    return image
+
+
+hand = hover(30, 165)
+arrow = hover(1100, 650)
+assert hand != arrow, "New tab and blank space have the same cursor"
+assert hover(365, 115, hand) == hand, "Read later link did not show the hand cursor"
+assert hover(1100, 650, arrow) == arrow, "Leaving the link did not restore the arrow"
+print("PASS Read later shows the hand cursor and leaving the link restores the arrow")
+PY
+close_window

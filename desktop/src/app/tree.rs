@@ -47,6 +47,7 @@ pub struct LivePage {
     pub committed: Document,
     pub site: Option<canopy::address::WebOrigin>,
     pub playing: bool,
+    pub hand: bool,
     pub idle: Idle,
 }
 
@@ -1122,6 +1123,7 @@ mod tests {
             document,
             committed: tree.current().unwrap().clone(),
             playing: false,
+            hand: false,
             idle: Idle::Active,
             site: None,
         }

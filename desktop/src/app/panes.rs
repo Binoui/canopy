@@ -1024,7 +1024,9 @@ impl Shell {
                 }
             }
         };
-        view.child(image(frame))
+        let hand = self.live_pages.iter().any(|p| p.document == doc && p.hand);
+        view.when(hand, |view| view.cursor_pointer())
+            .child(image(frame))
             .when(
                 self.panes.link.is_some() && self.pressed == Some(doc),
                 |view| {
