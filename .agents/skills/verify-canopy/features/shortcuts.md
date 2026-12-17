@@ -1,6 +1,6 @@
-# Window shortcuts
+# GTK shortcut editor
 
-Window shortcuts work from the page and the chrome. Change them in the Settings menu. Menus, tooltips, and the help card show the current combinations. Command-line help lists defaults.
+GTK window shortcuts work from the page and the chrome. Change them in the Settings menu. Menus, tooltips, and the help card show the current combinations. Command-line help lists defaults.
 
 ## Sub-features
 
@@ -16,17 +16,14 @@ Open **Settings → Keyboard shortcuts**. Search by name or key. Select a chip o
 
 ## Driving it with canopy-verify
 
-Preconditions:
-
-- A stress launch on a private display and a clean doctor.
-- `$V` is `.agents/skills/verify-canopy/scripts/canopy-verify`.
+Preconditions: Run `$V launch --gtk` with the stress seed, then `$V doctor`. Choose **Layout → Top** for tab and strip checks.
 
 1. Open **Keyboard shortcuts** from the gear, by pointer and by keyboard. Search for `ctrl e`, `reload`, an unmatched word, and both fixed rows.
 2. Focus the Forest chip and press Enter. Try a plain letter and Ctrl+V. Check the explanation and that recording continues. Record F6 and check the conflict names the current owner. Use Escape, then start recording again and click the search field. Check that both actions cancel recording.
 3. Record Ctrl+J for Forest. Close the panel and check the gear's Forest chip and Canopy button tooltip. Press Ctrl+E and then Ctrl+J. Verify that only Ctrl+J opens Forest.
-4. Restart with `$V quit` and `$V start`. Resize the new window if needed. Verify Ctrl+J still opens Forest. Try **Move it here**, the row's **Reset**, and **Reset all**.
+4. Restart with `$V quit && $V start && $V doctor`. Resize the new window if needed. Verify Ctrl+J still opens Forest. Try **Move it here**, the row's **Reset**, and **Reset all**.
 5. Confirm the editor layout and focus in both themes, at 1240 by 800, about 720 px wide, and in a short window.
-6. To check file loading, stop Canopy and edit the run's private `shortcuts` file. Put an unknown key between two valid rows. Restart and check that both valid keys work. Open **Recent errors** and look for one message.
+6. To check file loading, stop Canopy and edit the run's private `shortcuts` file. Put an unknown key between two valid rows. Restart, run doctor and check that both valid keys work. Open **Recent errors** and look for one message.
 7. Rebind the page switcher to Alt+J and switch to a tree with waiting pages. Hold Alt and press J. Use Tab, Shift+Tab, and the arrow keys, then release Alt. Check that the selected page opens. The shortcut smoke coverage compares the command-line default labels with the fixture.
 8. Run `$V cleanup`.
 

@@ -1,9 +1,24 @@
 # Back and Forward
 
-Previous shows where Back goes. Next shows the opened child you saw last among branches still available. A kept child can be Next and shows its dot there.
+Back and Forward follow the focused pane’s navigation. Back stops at a background tab’s starting page.
 
-1. Open the fixture address from `$V url 'Strip proof'`. Click **Add a history step**. Previous should show the same page's favicon and history title, or Back if the entry has no title. Click Previous. Check that the visit ID in `session.current_id` stays the same.
-2. Follow a link, then click Previous to return to its parent. Check the visit ID and the Previous and Next tab names.
-3. Open a child and click **Later**. Open a different child and put it away from its page menu. Return to the parent. Next should show the kept child with its dot. Click it and verify that `later_at` clears.
-4. Repeat with Alt+Left and Alt+Right. If the mouse has physical Back and Forward buttons, try those too. If the page cancels the mouseup event, the mouse button leaves it open.
-5. When there are other read children, click the count next to Next. Check that it equals the number of other available children without dots and opens the column and focuses the current row.
+## Sub-features
+
+Pane controls, keyboard navigation, native page history and tab boundaries.
+
+## How to get to it (user POV)
+
+Use the pane arrows or Alt+Left and Alt+Right. The page menu also offers navigation.
+
+## Driving it with canopy-verify
+
+Preconditions: GPUI with Page windows on.
+
+1. Run `$V open "$($V url Start)"` and `$V shot start`. Read `$V db "SELECT id,title FROM visits JOIN session ON current_id=id" root`. Repeat with a different evidence name after each step.
+2. Click link 1. Run `$V key alt+Left` and `$V key alt+Right`. Expect the original Start and Start 1 IDs in turn.
+3. Click the pane’s Back arrow, follow link 2, then click Back and Forward. Expect Start 2. Capture both branches in Ctrl+E Map.
+4. For a tab boundary, follow the [background tab recipe](waiting-pages.md).
+
+## Gotchas
+
+Forward follows the current path. Map keeps earlier branches. For same-document entries, forms and redirects, run `desktop/check-native-history`.

@@ -1,118 +1,102 @@
 ---
 name: verify-canopy
-description: Drive a private Canopy window on its own Xvfb display and prove a change the way a user would see it, with screenshots and database reads as evidence. Use when reviewing or verifying a Canopy change in the real app, reproducing a chrome bug, looking at big seeded trees, or running the full check (fmt, clippy, unit tests, every gui-smoke suite) before a merge.
+description: Drive a private Canopy desktop on Xvfb. Verify GPUI and CEF sessions, tabs, Map, panes and web pages with screenshots and profile reads. Also covers the GTK fallback, its session CLI and GUI smoke tests.
 ---
 
 # Verify Canopy
 
-The default browser uses GPUI and CEF. Use `launch --gtk` for the GTK fallback, HTML chrome checks or session CLI. Both browsers use the same forest. Prove behavior with real keyboard and pointer input through `xdotool`, screenshots and read-only queries on the private `forest.sqlite3`. For Android, use `verify-canopy-android`.
-
-Every command below goes through one script. Run it from the repository root:
-
-```sh
-V=.agents/skills/verify-canopy/scripts/canopy-verify
-```
-
-Shell variables do not survive between tool calls in most agent harnesses, so either repeat the `V=` assignment in each call or type the full path.
+Use **GPUI + CEF** for the default desktop. Choose **GTK + WebKitGTK** explicitly for HTML chrome, the session CLI or a GTK regression. Both read the same forest format, but they have different controls. Use `verify-canopy-android` for Android.
 
 ## Launch
 
+Run from the checkout root. Repeat the `V=` assignment in each fresh shell.
+
 ```sh
-$V launch                 # builds target/debug/canopy, seeds the stress trees
-$V launch --seed empty    # first-run state, no trees
-$V launch --gtk           # GTK fallback, including session CLI checks
+V=.agents/skills/verify-canopy/scripts/canopy-verify
+$V launch
+$V doctor
+$V shot 01-start
 ```
 
-`launch` creates a run folder `~/.cache/canopy-test-rt/v-<id>/` with a private `XDG_RUNTIME_DIR` (`rt/`) and data folder (`data/`), picks a free X display from `:200` up, starts the fixture site on a free port, and starts Canopy. With `--seed stress` (the default) it starts Canopy once to create the database, quits it with Ctrl+Q, runs `fixtures/seed.py`, and starts it again. Ready means the Canopy window is visible on the run's display, 2 s after it first appears. The run is recorded in `.cache/verify/current`, so later commands find it without arguments. Set `CANOPY_RUN=<run folder>` to address a different run.
+Choose one launch per run. The default builds `target/debug/canopy` and prepares the CEF helper with `desktop/cef/build`. The first run may download the SDK. Use `$V launch --seed empty` for first run, `$V launch --gtk` for the fallback, or `$V launch --bin PATH` for a prepared binary. A custom binary skips both build steps. Use a copy when another build may replace the executable.
 
-The stress seed is 135 pages in 20 Tabs and 3 History trees. The pinned Ask HN and Canopy pull-request tabs come first. Ctrl+3 is Tokio tutorial, Ctrl+4 is the keyboard research tree with 9 waiting pages, and Ctrl+5 is Bonsai with a 46-page trail. Ask HN has 14 waiting pages under its root. The Tokio and keyboard trees have pinned pages. All trees lists the 20 open trees. Canopy starts on Tokio.
+Launch creates a private `rt/` and `data/` in `~/.cache/canopy-test-rt/v-<id>`, starts Xvfb on a free display from :200 up, and serves the fixtures on a free port. For the default stress seed it opens Canopy, quits, runs `fixtures/seed.py` and reopens the profile. A visible window plus two seconds does not guarantee that the page has painted.
 
+Commands use the run in `.cache/verify/current`. For concurrent work, use the following in one Bash shell instead. Keep the shell alive on runners that reap background processes, including after `start`.
 
-## Doctor
-
-```sh
+```bash
+V=.agents/skills/verify-canopy/scripts/canopy-verify
+CANOPY_RUN=$($V launch --private) || exit 1
+export CANOPY_RUN
+trap '"$V" cleanup' EXIT
 $V doctor
 ```
 
-Read-only. It prints one `ok` or `FAIL` line per check: Xvfb owns the display, the fixture site answers, the Canopy process runs the recorded binary on the run's data folder, the instance socket exists, the window is visible, the database reads, and the binary is newer than the last commit. Run it before the first drive and again after any drive that surprised you. A failed doctor means relaunch with `$V cleanup && $V launch`. If you build again while the instance is open, launch from a copy of the checkout binary with `$V launch --bin PATH`. On a runner that stops background processes when a tool call ends, keep the launch shell open for the whole drive.
+The seed has 135 visits, 20 open sessions and three History trees. Ask HN and Pull requests are pinned first. Ctrl+3 selects Tokio (the initial session), Ctrl+4 the keyboard research with nine waiting pages and Ctrl+5 Bonsai with 46 visits. A sidebar count can be smaller than the tree. Open Map to see past visits.
+
+## Doctor
+
+Run `$V doctor` before driving, after every restart and after any unexpected result. It checks Xvfb, the fixture server, process and profile, socket, visible window, database and binary timestamp against HEAD. Check `$V log 40` and `$V env` on failure. Clean up the failed run before relaunching with the same options. If the process is healthy but the UI is stuck, reset to a known screen or restart and run doctor again.
 
 ## Drive
 
-Prefer keyboard shortcuts. They are stable handles, and pointer positions move whenever the chrome changes. Shortcuts are listed in `README.md` under Keyboard and in `docs/guide.md`.
+Use the [feature map](features/README.md) to choose a recipe. The [desktop guide](../../../desktop/README.md) lists GPUI controls. Ctrl+T adds a tab to the current session, Ctrl+N starts a session and Ctrl+K opens Quick Open. Ctrl+E opens Map. Ctrl+W closes a tab while reading and Ctrl+Shift+W closes a session.
 
 ```sh
-$V key ctrl+k                     # xdotool key names: ctrl+shift+e, alt+Left, Return, Escape, F6
-$V type "http://wiki.localhost:PORT/p/Repotting"
-$V drag 150 26 350 26            # stepped native tab drag
-$V wheel 500 350 up 5            # native wheel notches in the map
-$V click 434 328 [left|middle|right]
-$V hover 70 68 [seconds]          # rests the pointer, 1.2 s by default
-$V url Repotting                  # fixture address for a page title; CANOPY_HOST=wiki picks the host
-$V open "$($V url Something)"     # hands an address to the running window like another app would
-$V quit && $V start               # Ctrl+Q, then start again on the same data folder
-$V log 40                         # last lines of Canopy's own output
+$V open "$($V url Repotting)"       # external URL, new session
+$V key ctrl+t
+$V type "$(CANOPY_HOST=wiki $V url Within)"
+$V key Return
+$V shot 02-within
+$V key alt+Left
+$V key ctrl+e
+$V key 0                             # Fit
+$V hover 500 350 1.2
+$V wheel 500 350 up 2
+$V drag 780 250 700 225              # choose blank map space first
+$V key Escape
+$V quit && $V start && $V doctor     # same private profile
 ```
 
-Each drive command focuses the Canopy window first and waits a moment after acting. Wait longer after loading a page (`sleep 2`) or switching trees (`sleep 3`).
+The fixture serves `*.localhost` and `/p/Title_with_underscores`. Standard pages have eight links named “A linked page number N”. The child title appends a space and N. Wait for the heading or the committed visit before continuing.
 
-The fixture site answers any `*.localhost` host and any `/p/<Title_with_underscores>` path with a page titled from the path, plus eight links named "A linked page number N". A child page's title is its parent's title plus ` N`.
-
-Pointer positions in the default 1240 × 800 window with the Column set to Rail. Check against a screenshot before relying on them.
-
-| Target | x, y |
-| --- | --- |
-| Tab row | y 20. Canopy button at 48, search pill near 1100, settings gear at 1218 |
-| Page strip | y 68. Read the current tab positions from a screenshot |
-| Show the tree button in Hidden | 22, 68 |
-| Rail | x 0–43, below y 94 |
-| Standard fixture page link N in Rail | 434, 328 + 25.7 × (N − 1), so 328, 354, 379, 405. Pages with extra controls put the links lower. |
+`$V shot NAME` captures the display. Use it to locate targets for `$V click X Y [left|middle|right]`. X and Y are display coordinates. The default **display** is 1240 × 800. GPUI can center a smaller window, and split panes, page zoom or extra fixture controls move links. `$V shot NAME window` crops to the largest visible Canopy window. `$V resize 1150 740` changes the window only. For a held modifier use `$V keydown Control_L` and `$V keyup Control_L` around the action.
 
 ## Evidence
 
+Save numbered screenshots and named read-only queries before cleanup. Compare visit IDs when titles repeat. A transient panel may leave the cursor unchanged.
+
 ```sh
-$V resize 1920 1000                       # resize the private window
-$V shot 03-after-fork                       # PNG of the whole display
-$V db "SELECT title FROM visits ORDER BY created_at DESC LIMIT 3" 04-rows   # read-only query, saved as text
-$V session [--json] [--text]                # read the run's open and saved trees
-$V cli WORD ARGS...                         # any canopy command line, on the run's data folder
+$V db "SELECT id,parent_id,title,url FROM visits JOIN session ON current_id=id" 03-current
+$V db "SELECT root_id,last_visit_id,name,place,position,pinned FROM tree_state" 04-trees
 ```
 
-`shot` and named `db` queries write into `.cache/verify/<run id>/`, which git ignores and cleanup keeps. A proof captures the user action and the state after it, and confirms the stored side effect with a `db` read, not only the screen. Number the files in the order you took them. Drive the real path (shortcut, click, `open`). Never write to the database to set up a journey beyond what `seed.py` does.
+The seed expects schema 23. `tree_state.place='tab'` means an open **session** on GPUI. `visits.opened_at IS NULL` marks an unopened page. `later_at` marks an opened page kept for later. Allow writes to commit. Never modify the database to set up a journey.
 
-`session` prints the shown page and trees to stdout. Use `--json` for JSON and `--text` to include the shown page's visible text.
+GPUI also keeps local files beside `forest.sqlite3`. Read the relevant one after the action that creates it. In Bash, use the run's own paths.
 
-`cli` runs the run's binary with the words you give it, and always adds the run's `--data-dir` and runtime folder, so it can only reach the run's Canopy. `$V cli session --json` is the same as `$V session --json`. Use it for every command line you test, in place of the binary.
+```bash
+source <("$V" env)
+jq '{tabs,labels,hidden}' "$RUN/data/sidebar.json" > "$EVIDENCE/05-sidebar.json"
+```
 
-The forest schema is version 23. Tables you will read most: `visits(id, parent_id, url, title, created_at, opened_at, later_at, branch_start)`. Queued pages have a NULL `opened_at`. Opened pages kept for later have a `later_at` timestamp. Other tables include `tree_state(root_id, last_visit_id, name, note, place, position, pinned, placed_at)`, `session(current_id)`.
+`tabs` maps session roots to ordered visit IDs. Page nicknames are in `labels`. Look in `page-splits.json` for pane slots and split positions, `favorites.json` for sidebar favorites and `launcher.json` for shortcut pins and sort order. Copy relevant evidence before teardown.
+
+For **GTK only**, `$V session --json` reads the shown page and trees. Add `--text` for visible text. `$V cli session --json` is equivalent. Use `$V cli WORD ARGS...` for supported command lines on the run's binary. It supplies the private data and runtime directories.
 
 ## Cleanup
 
-```sh
-$V cleanup
-$V prune                  # removes stale dead run folders in ~/.cache/canopy-test-rt and ~/.cache/crt
-```
+Run `$V cleanup` after every run, including failed launches that created a run. With an EXIT trap, exit that shell. Cleanup stops the recorded browser, fixture server and Xvfb, copies logs, and deletes the private profile. Check the named artifacts in `.cache/verify/<id>/` afterward. `$V prune` removes stale dead runs.
 
-`cleanup` kills only the Canopy, fixture site and Xvfb processes this run started (by recorded pid), copies `canopy.log` and any fixture log into the evidence folder, and deletes the run folder. Run it after every run, failed ones included. Evidence stays in `.cache/verify/<run id>/`. `prune` removes leftover folders from interrupted runs while skipping any live run.
+## Checks
 
-## Full check
+- For core and GPUI, run `cargo fmt --check && cargo test --locked && cargo clippy --locked --all-targets -- -D warnings`.
+- For real desktop input, run the relevant `desktop/check-*` script from the map, for example `desktop/check-session-tabs` or `desktop/check-tree`. These scripts own their private runs. Use `desktop/check-continuity` for profile continuity.
+- For GTK, `.agents/skills/verify-canopy/scripts/check.sh` runs formatting, clippy, unit tests, GTK GUI smoke suites under Xvfb and a clean-worktree check. Append `"$PWD" tab_preview_smoke` for one suite. Compare a failure with the base commit and retry an isolated timeout once. GTK smoke tests do not exercise CEF.
 
-```sh
-.agents/skills/verify-canopy/scripts/check.sh [CHECKOUT]
-```
+## Isolation
 
-Runs `cargo fmt --check`, clippy with `gui-smoke`, the unit tests, every `*_smoke` suite in `Cargo.toml` one at a time under `xvfb-run`, and a clean-worktree check, with one line per check. It takes about 15 minutes. Pass the checkout path followed by a suite name to rerun that suite alone. Run the full check once before a merge that touches `src/chrome/`, `src/ui/` or the store. When a suite fails, run the same suite on the base commit before calling it a regression, and rerun a lone timeout once.
-
-## Feature map
-
-`features/README.md` lists the user-facing features with a recipe for each. Use it to choose what to drive for a change, and drive every entry point it lists for the feature you claim to have verified.
-
-## Gotchas
-
-- Never run the `canopy` binary by hand. Without `--data-dir` and the run's runtime folder, it talks to the owner's real running browser.
-- Never start Xvfb with `-displayfd` or a low display number. On this Hyprland desktop it takes over `:0` and breaks every new X11 app on the real session. `launch` picks from `:200` up for that reason.
-- Never put `XDG_RUNTIME_DIR` or the data folder under a long path. WebKit binds sockets inside both, and socket paths stop at 108 characters.
-- Never kill by name (`pkill -f Xvfb`). Other sessions run their own Xvfb and Canopy at the same time, and a `pkill -f` pattern can match its own shell.
-- `seed.py` writes the tables directly. After a schema change it fails at launch with the SQLite error. Update `fixtures/seed.py` to the new schema.
-- Seeded pages have no favicons, so the chrome draws letter tiles. That is real behavior.
-- Ctrl+K from a page opens the palette "From" that page, so Enter adds the address as its child. Use Ctrl+T, or Alt+Enter in the palette, to start a new tree.
-- `$V db` reads while Canopy runs. Recent writes appear after Canopy commits them, so wait a second after the action.
+- Always use the verifier. Running either browser directly can contact the owner's live profile.
+- Never use `-displayfd`, low display numbers or `pkill -f Xvfb`. Other X11 sessions share this host.
+- Keep runtime and data paths short for Unix sockets. If the schema changes, check `fixtures/seed.py`.
+- Launch disables filter lists by default. See [Ads and trackers](features/blocking.md) for a local list.

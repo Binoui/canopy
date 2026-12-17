@@ -1,10 +1,23 @@
-# Later pages
+# Background tabs and waiting pages
 
-Middle-click or Ctrl+click a link to queue it. Click **Later** on an opened page to keep it. The dot means to visit later. It fills while the page is in memory.
+A queued link appears as another tab with a waiting dot. The current page stays in front until you switch.
 
-1. Open the fixture from `$V url 'Strip proof'`. Scroll past the history button and **Slow Later** to queue several numbered links and check that the newest descendant is first. Keep an opened page and switch to a sibling. Check the divider before the kept page elsewhere in the tree.
-2. Press Ctrl+Tab. Confirm it opens the first Later tab and that `opened_at` is populated. Open another with F6, Right, and Enter.
-3. Dismiss a queued tab with Delete, middle click, or its cross. Clear a kept dot with the same controls. Confirm that only queued pages get a dismissal timestamp. Try **Dismiss** and **Remove dot** from the page menu.
-4. Narrow the window until names drop and **+N** appears. Activate the count and verify that the column opens with the current row focused. Escape returns focus to the page.
-5. Middle-click **Slow Later**, then click its tab. Capture the strip before the page commits. Compare its shown tab with the visit ID still stored in the session. Cancel or wait for the load and check the resulting page.
-6. Hold Ctrl after Ctrl+Tab to open the filmstrip. Step with Tab or Right. Delete a Later card and check focus and count. Release Ctrl to open the selected card. Take another quick Ctrl+Tab after clearing Later. It opens the most recent dot-free read page.
+## Sub-features
+
+Queue a link, switch tabs and mark the page opened.
+
+## How to get to it (user POV)
+
+Middle-click or Ctrl+click a web link, or choose Read later from its menu. Click the new row or use Ctrl+Tab.
+
+## Driving it with canopy-verify
+
+Preconditions: GPUI. Start a fresh session with `$V open "$($V url Waiting)"`. Wait for the page to load.
+
+1. Take `$V shot before-queue`. Middle-click link 3 with `$V click X Y middle` and take `$V shot queued`. Expect two tabs and Waiting still selected.
+2. Run `$V db "SELECT id,opened_at,id=current_id AS shown FROM visits,session WHERE url LIKE '%/p/Waiting_3'" queued`. Expect one row, a blank timestamp and shown = 0. Check the same ID in `sidebar.json`.
+3. Press Ctrl+Tab, wait for Waiting 3 and repeat the query as `opened`. Expect a timestamp and shown = 1. Press Alt+Left and check that Waiting 3 stays selected.
+
+## Gotchas
+
+Ctrl+Tab cycles visible tabs. Use a two-tab session to make the destination predictable. For Ctrl+click and closing a background row, run `desktop/check-session-tabs`.

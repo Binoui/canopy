@@ -1,34 +1,39 @@
 # Canopy verification map
 
-The maintained list of user-facing features and how to prove each one in the real window. Read this index, then the feature file that matches your change.
+Start with [Launch and Doctor](../SKILL.md#launch). Use `V=.agents/skills/verify-canopy/scripts/canopy-verify` from the repository root. Unless a recipe says otherwise, use the stress seed. Check for an untouched seed before reusing a run. Recheck doctor after restarts or surprises.
 
-## Baseline
+Save a screenshot and a named `$V db` query for the action. Capture local profile files when they hold the result. Record the entry point you drove and any missing prerequisite. A shortcut does not prove a pointer action. Run `$V cleanup` and confirm the evidence survived.
 
-- `$V launch` with the default stress seed, then `$V doctor` with every line `ok`. `$V` is `.agents/skills/verify-canopy/scripts/canopy-verify`.
-- Start each recipe from a fresh launch unless it says otherwise. Recipes change the forest (new pages, settled trees), so a second recipe on the same run must not assume the seed is untouched.
-- Positions are for the default 1240x800 window. Take a screenshot before trusting one.
+## GPUI and CEF
 
-## Proof
+Use `$V launch`. The sidebar lists sessions and tabs. Map contains the full visit tree.
 
-- A screenshot after the action, and a `$V db` read of the stored result, both saved to the evidence folder.
-- Record which entry point you drove. Driving the shortcut does not verify the button, and the reverse.
-- A path you could not reach is reported with the command you tried and what was missing, never as verified.
+- [Sessions and tabs](./sessions.md) covers switching, renaming, closing and undo.
+- [Launcher and Quick Open](./launcher.md) covers Ctrl+T, Ctrl+N, pane titles, bookmarks and favorites.
+- [Fork a tree](./fork.md) checks two branches in one tab and restart.
+- [Back and Forward](./back-and-forward.md) checks pane controls and tab boundaries.
+- [Background tabs](./waiting-pages.md) checks queued links, waiting dots and Ctrl+Tab.
+- [Map and History](./map-and-history.md) covers search, Fit, closing sessions and recovery.
+- [Page windows](./panes.md) covers splits, focus, restart, floating and docking.
+- [Find in page](./find-in-page.md) checks the active CEF match and total.
+- [Page size](./page-scale.md) checks zoom, reset and origin policy.
+- [Loading and Stop](./loading.md) checks pending navigation and Escape.
+- [Ads and trackers](./blocking.md) checks network filtering, live requests and site exceptions.
 
-## Feature entry contract
+For keyboard routing, try Ctrl+E, Escape, then Ctrl+J on a fixture with no downloads. Capture Map and the empty downloads notice. Compare `session.current_id` before and after. GPUI handles these keys directly.
 
-Each feature file opens with an H1 and one paragraph of user-visible behavior, then four H2s in this order: `Sub-features`, `How to get to it (user POV)`, `Driving it with canopy-verify` (starting with `Preconditions:`), and `Gotchas`.
+For specialized desktop checks, run the matching script from the checkout root. `desktop/check-themes` covers the theme editor, `desktop/check-everyday` includes downloads, `desktop/check-background-audio` covers background players, `desktop/check-desktop` covers permissions and notifications, and `desktop/check-logins` covers saved logins.
 
-## Features
+## GTK and WebKitGTK
 
-- [Ads and trackers](./blocking.md) covers first-list preparation, both switches, and restart persistence.
-- [Page size](./page-scale.md) covers keyboard and wheel scaling, the reset badge, per-site policy and restart persistence.
-- [Fork a tree](./fork.md) covers starting a tree, following links, going back, branching, and keeping the tree across a restart.
-- [Tabs and the strip](./tabs-and-strip.md) covers switching trees, strip previews, keyboard navigation, and the counts that open the column.
-- [Tab preview](./tab-preview.md) covers tree previews, row selection, keyboard focus, and native input coverage.
-- [The column](./column.md) covers rest modes, rail hover, folds, put-away rows, Tidy, keyboard navigation, and native click routing.
-- [Later pages](./waiting-pages.md) covers queued links, kept dots, strip overflow, and Ctrl+Tab.
-- [Settle and the forest](./settle-and-forest.md) covers settling a tree, undo, and finding it again in the forest view.
-- [Back and forward](./back-and-forward.md) covers same-page history, parent and child navigation, and the other-child count.
-- [Find in page](./find-in-page.md) covers the find bar: counting matches, stepping, closing, and closing when the page changes.
-- [Loading and Stop](./loading.md) covers foreground progress, Escape, and the current page's Stop action.
-- [Window shortcuts](./shortcuts.md) covers recording, labels, reset, and restart persistence.
+Use `$V launch --gtk`. The default **Left** layout and the optional **Top** layout have different controls. Use the gear to change Layout.
+
+- [Sidebar](./column.md) covers Left with Open, Rail or Hidden.
+- [Tabs and strip](./tabs-and-strip.md) covers Top and waiting pages.
+- [Tab preview](./tab-preview.md) covers Top hover cards and row selection.
+- [Settle and forest](./settle-and-forest.md) covers GTK tree placement, History and moves.
+- [Shortcut editor](./shortcuts.md) covers recording, conflicts, reset and persistence.
+
+## Adding a recipe
+
+Start with an H1 and a paragraph of visible behavior. Use the H2s **Sub-features**, **How to get to it (user POV)**, **Driving it with canopy-verify** and **Gotchas** in order. Start the driving section with `Preconditions:`. Index each feature once under its desktop.
