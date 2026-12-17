@@ -85,13 +85,20 @@ expect_current "$shared"
 echo 'PASS session switch restores both panes and focus'
 
 jq -e --arg id "$async" '.labels[$id] == "Async internals"' "$sidebar"
-"$V" click 405 21
-expect_current "$async"
+check_title() {
+    local selected
+    "$V" click "$1" 21
+    expect_current "$2"
+    "$V" key ctrl+c
+    selected=$(python3 -c 'import tkinter; print(tkinter.Tk().clipboard_get())')
+    [[ $selected == "$(sql "SELECT url FROM visits WHERE id='$2'")" ]]
+}
+check_title 405 "$async"
+"$V" shot quick-open window
+"$V" click 350 700
+check_title 939 "$shared"
 "$V" key Escape
-"$V" click 939 21
-expect_current "$shared"
-"$V" key Escape
-echo 'PASS clicking a title targets that pane'
+echo 'PASS Quick Open selects each pane URL and closes on backdrop click or Escape'
 
 before=$(trail)
 xdotool mousemove 144 200 click --repeat 2 --delay 85 1

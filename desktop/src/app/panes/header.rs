@@ -37,7 +37,7 @@ impl PaneAction {
         match self {
             Self::Address(doc) => {
                 if shell.focus_document(doc, cx) {
-                    shell.search(true, cx);
+                    shell.quick_address(cx);
                 }
             }
             Self::Reload(doc) => shell.history_for(doc, Act::Reload, cx),

@@ -1773,6 +1773,14 @@ impl Shell {
         {
             return p.scope;
         }
+        self.focused_scope()
+    }
+
+    fn quick_address(&mut self, cx: &mut Context<Self>) {
+        self.open_palette(self.focused_scope(), true, Presentation::Quick, cx);
+    }
+
+    fn focused_scope(&self) -> Scope {
         if let Some(visit) = self.reference_input().and_then(|_| self.reference_visit()) {
             return Scope::Reference(visit);
         }

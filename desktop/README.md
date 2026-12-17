@@ -51,7 +51,8 @@ Type a known site name such as `reddit` and press **Enter** to open its home pag
 | Control | Action |
 | --- | --- |
 | **Ctrl+K** | Open **Quick Open** over the current page. Pick a shortcut, browse **All bookmarks** or type to search. A bookmark opens a new session. An address opens a child of the current page. |
-| **Ctrl+L** or click a pane title | Edit the address or open a bookmark in the current tab. |
+| Click a pane title | Open **Quick Open** with that page’s full address selected. |
+| **Ctrl+L** | Edit the address or open a bookmark in the current tab. |
 | **Ctrl+T** or **New tab** | Open another tab in this session. |
 | **Ctrl+N** or **New session** | Start a separate session. |
 | **Ctrl+Tab**, **Ctrl+E** | Switch to the next visible tab or open Map to see the whole tree. |
