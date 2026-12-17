@@ -59,8 +59,27 @@ pub enum Launch {
 }
 
 pub struct Primary {
+    listener: Listener,
+    lock: Lock,
+}
+
+/// The listening end of a [`Primary`] instance. Dropping it stops accepting new launches
+/// while its companion [`Lock`] keeps the profile locked through teardown.
+pub struct Listener {
     listener: UnixListener,
+}
+
+/// Exclusive ownership of a data directory's `instance.lock`.
+pub struct Lock {
     _lock: File,
+}
+
+impl Primary {
+    /// Separates socket listening from the profile lock so shutdown can refuse new launches
+    /// immediately while keeping the directory locked until teardown finishes.
+    pub fn split(self) -> (Listener, Lock) {
+        (self.listener, self.lock)
+    }
 }
 
 impl Request {
@@ -105,7 +124,7 @@ pub fn launch(data_dir: &Path, request: &Request) -> Result<Launch> {
         .with_context(|| format!("Could not open {}.", lock_path.display()))?;
     // The owner may still be starting, between taking the lock and listening, or may be
     // quitting, in which case this launch takes over.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         match lock.try_lock() {
             Ok(()) => {
@@ -124,8 +143,8 @@ pub fn launch(data_dir: &Path, request: &Request) -> Result<Launch> {
                 std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600))?;
                 listener.set_nonblocking(true)?;
                 return Ok(Launch::Primary(Primary {
-                    listener,
-                    _lock: lock,
+                    listener: Listener { listener },
+                    lock: Lock { _lock: lock },
                 }));
             }
             Err(TryLockError::WouldBlock) => {}
@@ -134,14 +153,22 @@ pub fn launch(data_dir: &Path, request: &Request) -> Result<Launch> {
             }
         }
         match UnixStream::connect(&socket_path) {
-            Ok(stream) => return forward(stream, request).map(|()| Launch::Forwarded),
+            Ok(stream) => match forward(stream, request) {
+                Ok(()) => return Ok(Launch::Forwarded),
+                Err(ForwardError::NoAnswer(_)) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(25));
+                }
+                Err(ForwardError::NoAnswer(error) | ForwardError::Answered(error)) => {
+                    return Err(error)
+                }
+            },
             Err(error)
                 if matches!(
                     error.kind(),
                     io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
                 ) && Instant::now() < deadline =>
             {
-                thread::sleep(Duration::from_millis(50));
+                thread::sleep(Duration::from_millis(25));
             }
             Err(error) => {
                 return Err(error)
@@ -151,25 +178,54 @@ pub fn launch(data_dir: &Path, request: &Request) -> Result<Launch> {
     }
 }
 
-fn forward(mut stream: UnixStream, request: &Request) -> Result<()> {
-    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    stream.write_all(&request.encode())?;
-    stream.shutdown(std::net::Shutdown::Write)?;
-    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
-    let mut reply = Vec::new();
+enum ForwardError {
+    NoAnswer(anyhow::Error),
+    Answered(anyhow::Error),
+}
+
+fn is_disconnect(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionReset
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::ConnectionAborted
+    )
+}
+
+fn forward(mut stream: UnixStream, request: &Request) -> std::result::Result<(), ForwardError> {
+    let failed = |error: io::Error| {
+        let disconnected = is_disconnect(&error);
+        let error = anyhow::Error::from(error)
+            .context("Canopy is open on this data directory but did not answer.");
+        if disconnected {
+            ForwardError::NoAnswer(error)
+        } else {
+            ForwardError::Answered(error)
+        }
+    };
     stream
-        .read_to_end(&mut reply)
-        .context("Canopy is open on this data directory but did not answer.")?;
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(failed)?;
+    stream.write_all(&request.encode()).map_err(failed)?;
+    stream.shutdown(std::net::Shutdown::Write).map_err(failed)?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .map_err(failed)?;
+    let mut reply = Vec::new();
+    stream.read_to_end(&mut reply).map_err(failed)?;
     if reply == ACCEPTED {
         return Ok(());
     }
     if reply.is_empty() {
-        bail!("Canopy is open on this data directory but did not answer.");
+        return Err(ForwardError::NoAnswer(anyhow!(
+            "Canopy is open on this data directory but did not answer."
+        )));
     }
-    bail!(
+    Err(ForwardError::Answered(anyhow!(
         "Canopy is open on this data directory but could not open the addresses. {}",
         String::from_utf8_lossy(&reply).trim()
-    );
+    )))
 }
 
 /// Asks the Canopy running on `data_dir`. Never starts one.
@@ -221,6 +277,18 @@ impl Primary {
     /// and every waiting command to `ask` with the way to answer it.
     pub fn answer(
         &self,
+        open: impl FnMut(Request) -> Result<()>,
+        ask: impl FnMut(Ask, Reply),
+    ) -> Result<()> {
+        self.listener.answer(open, ask)
+    }
+}
+
+impl Listener {
+    /// Hands every waiting launch's request to `open`, then tells that launch how it went,
+    /// and every waiting command to `ask` with the way to answer it.
+    pub fn answer(
+        &self,
         mut open: impl FnMut(Request) -> Result<()>,
         mut ask: impl FnMut(Ask, Reply),
     ) -> Result<()> {
@@ -266,6 +334,18 @@ impl AsFd for Primary {
 }
 
 impl AsRawFd for Primary {
+    fn as_raw_fd(&self) -> RawFd {
+        self.listener.as_raw_fd()
+    }
+}
+
+impl AsFd for Listener {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.listener.as_fd()
+    }
+}
+
+impl AsRawFd for Listener {
     fn as_raw_fd(&self) -> RawFd {
         self.listener.as_raw_fd()
     }
@@ -374,6 +454,45 @@ mod tests {
         assert!(dir.path().join("instance.sock").exists());
         assert!(dir.path().join("instance.lock").exists());
         let next = primary(launch(dir.path(), &request(&["a"])).unwrap());
+        next.answer(
+            |_| panic!("nothing was forwarded"),
+            |_, _| panic!("nothing was asked"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_launch_waits_for_a_quitting_owner_whose_listener_is_closed_and_takes_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let (listener, lock) = primary(launch(dir.path(), &Request::default()).unwrap()).split();
+        drop(listener);
+        let path = dir.path().to_owned();
+        let second = thread::spawn(move || launch(&path, &request(&["a"])));
+        thread::sleep(Duration::from_millis(120));
+        assert!(
+            !second.is_finished(),
+            "second launch must wait while teardown still holds instance.lock"
+        );
+        drop(lock);
+        let next = primary(second.join().unwrap().unwrap());
+        next.answer(
+            |_| panic!("nothing was forwarded"),
+            |_, _| panic!("nothing was asked"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_launch_that_connects_right_before_shutdown_retries_and_takes_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = primary(launch(dir.path(), &Request::default()).unwrap());
+        let path = dir.path().to_owned();
+        let second = thread::spawn(move || launch(&path, &request(&["a"])));
+        // Give the second launch time to connect to the live listener before the first drops
+        // without answering (simulating a close/relaunch race).
+        thread::sleep(Duration::from_millis(100));
+        drop(first);
+        let next = primary(second.join().unwrap().unwrap());
         next.answer(
             |_| panic!("nothing was forwarded"),
             |_, _| panic!("nothing was asked"),

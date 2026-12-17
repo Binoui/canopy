@@ -91,6 +91,12 @@ impl Connection {
             run.page.send(command);
         }
     }
+
+    pub fn begin_close(&mut self) {
+        if let Some(run) = self.run() {
+            run.page.begin_close();
+        }
+    }
 }
 
 enum Output {

@@ -79,12 +79,18 @@ impl Store {
     }
 }
 
-pub(super) struct Instance {
-    owner: async_io::Async<instance::Primary>,
+pub(super) struct InstanceGuard {
+    // Drop gpui.lock before instance.lock so the next launch never wins instance.lock
+    // and then trips on a still-held gpui.lock.
     _early_gpui_lock: File,
+    _owner: instance::Lock,
 }
 
-pub(super) fn launch(dir: &Path, urls: &[Url]) -> Result<Option<Instance>> {
+pub(super) struct Listener {
+    owner: async_io::Async<instance::Listener>,
+}
+
+pub(super) fn launch(dir: &Path, urls: &[Url]) -> Result<Option<(Listener, InstanceGuard)>> {
     let request = Request {
         urls: urls.to_vec(),
         activation: ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"]
@@ -101,13 +107,19 @@ pub(super) fn launch(dir: &Path, urls: &[Url]) -> Result<Option<Instance>> {
         .open(dir.join("gpui.lock"))?;
     lock.try_lock()
         .context("Canopy already has this profile open")?;
-    Ok(Some(Instance {
-        owner: async_io::Async::new_nonblocking(owner)?,
-        _early_gpui_lock: lock,
-    }))
+    let (listener, owner_lock) = owner.split();
+    Ok(Some((
+        Listener {
+            owner: async_io::Async::new_nonblocking(listener)?,
+        },
+        InstanceGuard {
+            _early_gpui_lock: lock,
+            _owner: owner_lock,
+        },
+    )))
 }
 
-impl Instance {
+impl Listener {
     pub(super) async fn readable(&self) -> std::io::Result<()> {
         self.owner.readable().await
     }

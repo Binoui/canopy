@@ -504,9 +504,18 @@ impl Page {
     }
 
     pub fn send(&mut self, command: String) {
-        if let Err(error) = writeln!(self.child.stdin.as_mut().unwrap(), "{command}") {
+        let Some(stdin) = self.child.stdin.as_mut() else {
+            return;
+        };
+        if let Err(error) = writeln!(stdin, "{command}") {
             eprintln!("Page input failed ({error})");
         }
+    }
+
+    /// Closes the helper's stdin so Chromium starts shutting down without blocking the caller.
+    pub fn begin_close(&mut self) {
+        self.events.close();
+        drop(self.child.stdin.take());
     }
 
     pub fn fill(
@@ -516,6 +525,9 @@ impl Page {
         username: &str,
         password: Option<&canopy::secret::Secret>,
     ) -> io::Result<()> {
+        let Some(stdin) = self.child.stdin.as_mut() else {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        };
         #[derive(serde::Serialize)]
         struct Fill<'a> {
             document: u32,
@@ -534,15 +546,14 @@ impl Page {
             },
         )?;
         line.push(b'\n');
-        self.child.stdin.as_mut().unwrap().write_all(&line)
+        stdin.write_all(&line)
     }
 }
 
 impl Drop for Page {
     fn drop(&mut self) {
         // EOF asks the helper to close the page and finish shutdown.
-        self.events.close();
-        drop(self.child.stdin.take());
+        self.begin_close();
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             match self.child.try_wait() {

@@ -96,7 +96,7 @@ pub(super) fn run() -> Result<()> {
             destination_with(&input, search_engine.get())?;
         urls.push(url);
     }
-    let Some(instance) = platform::launch(&dir, &urls)? else {
+    let Some((listener, _instance_guard)) = platform::launch(&dir, &urls)? else {
         return Ok(());
     };
     let helper = platform::Helper::prepare(&dir)?;
@@ -139,10 +139,10 @@ pub(super) fn run() -> Result<()> {
                         .observe_window_display(|window, _| window.refresh())
                         .detach();
                     cx.new(move |cx: &mut Context<Shell>| {
-                        cx.spawn_in(window, async move |this, cx| {
-                            while let Ok(()) = instance.readable().await {
+                        let mut listener_task = Some(cx.spawn_in(window, async move |this, cx| {
+                            while let Ok(()) = listener.readable().await {
                                 let result = this.update_in(cx, |app, window, cx| {
-                                    instance.answer(|urls| {
+                                    listener.answer(|urls| {
                                         window.activate_window();
                                         app.open_urls(urls, cx)
                                     })
@@ -153,8 +153,7 @@ pub(super) fn run() -> Result<()> {
                                     Ok(Ok(())) => {}
                                 }
                             }
-                        })
-                        .detach();
+                        }));
                         cx.observe_window_activation(window, |app, window, cx| {
                             app.window_activated(window, cx);
                         })
@@ -179,11 +178,21 @@ pub(super) fn run() -> Result<()> {
                         let shell = cx.weak_entity();
                         let main = window.window_handle().window_id();
                         cx.on_window_closed(move |cx, id| {
+                            if id == main {
+                                // Stop accepting launches on instance.sock right away so a quick
+                                // relaunch waits for teardown and takes over instead of hitting a
+                                // dying listener. `_instance_guard` keeps the profile locked until
+                                // teardown finishes.
+                                listener_task.take();
+                            }
                             let _ = shell.update(cx, |s, cx| {
                                 if id == main {
                                     s.page.generation += 1;
                                 }
                                 s.closed_window(id, cx);
+                                if id == main {
+                                    s.begin_shutdown();
+                                }
                             });
                             if id != main {
                                 return;
@@ -257,6 +266,7 @@ pub(super) fn run() -> Result<()> {
                             pointer: None,
                             pressed: None,
                             map: None,
+                            shutting_down: false,
                         };
                         let size = app.page_bounds(window).size;
                         app.page.send(format!(
@@ -309,6 +319,7 @@ pub(super) fn run() -> Result<()> {
         });
     #[cfg(target_os = "linux")]
     canopy_desktop::wait_for_atlas();
+    drop(_instance_guard);
     Ok(())
 }
 
@@ -500,6 +511,7 @@ struct Shell {
     pressed: Option<u32>,
     panes: panes::Panes,
     map: Option<map::Map>,
+    shutting_down: bool,
 }
 
 impl Shell {

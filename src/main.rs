@@ -330,8 +330,8 @@ fn run() -> Result<()> {
             .into_iter()
             .find_map(|name| std::env::var(name).ok().filter(|token| !token.is_empty())),
     };
-    let instance = match instance::launch(&data_dir, &request)? {
-        Launch::Primary(instance) => instance,
+    let (listener, _lock) = match instance::launch(&data_dir, &request)? {
+        Launch::Primary(instance) => instance.split(),
         Launch::Forwarded => return Ok(()),
     };
     if std::env::var_os("CANOPY_BLOCKLISTS").is_none() {
@@ -351,27 +351,39 @@ fn run() -> Result<()> {
     };
     #[cfg(not(feature = "sync"))]
     let ui = canopy::ui::Ui::new(&data_dir)?;
-    ui.window.connect_delete_event(|_, _| {
+    let _keep_ui = std::rc::Rc::clone(&ui);
+    let listener_source = std::rc::Rc::new(std::cell::Cell::new(None::<glib::SourceId>));
+    let stop_listening = std::rc::Rc::clone(&listener_source);
+    ui.window.connect_delete_event(move |_, _| {
+        if let Some(source) = stop_listening.take() {
+            source.remove();
+        }
         gtk::main_quit();
         glib::Propagation::Proceed
     });
     ui.window.show_all();
     ui.resume(&request.urls)?;
-    glib::unix_fd_add_local(instance.as_raw_fd(), glib::IOCondition::IN, move |_, _| {
-        let answered = instance.answer(
-            |request| {
-                let opened = ui.open(&request.urls);
-                ui.bring_forward(request.activation.as_deref());
-                opened
-            },
-            |ask, reply| ui.answer(ask, move |answer| reply.send(answer)),
-        );
-        if let Err(error) = answered {
-            eprintln!("Canopy: {error:#}");
-        }
-        glib::ControlFlow::Continue
-    });
+    listener_source.set(Some(glib::unix_fd_add_local(
+        listener.as_raw_fd(),
+        glib::IOCondition::IN,
+        move |_, _| {
+            let answered = listener.answer(
+                |request| {
+                    let opened = ui.open(&request.urls);
+                    ui.bring_forward(request.activation.as_deref());
+                    opened
+                },
+                |ask, reply| ui.answer(ask, move |answer| reply.send(answer)),
+            );
+            if let Err(error) = answered {
+                eprintln!("Canopy: {error:#}");
+            }
+            glib::ControlFlow::Continue
+        },
+    )));
     gtk::main();
+    drop(_keep_ui);
+    drop(_lock);
     Ok(())
 }
 

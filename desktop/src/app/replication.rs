@@ -13,6 +13,7 @@ pub(super) struct Session {
     pub engine: Sync,
     installation: Option<Installation>,
     pub(super) logins: Option<Logins>,
+    stopping: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Session {
@@ -46,6 +47,7 @@ impl Session {
                 engine,
                 installation,
                 logins,
+                stopping: None,
             },
             wakes,
         ))
@@ -54,6 +56,12 @@ impl Session {
     pub fn foreground(&self, active: bool) {
         self.engine.request(SyncRequest::Foreground(active));
     }
+
+    pub fn begin_stop(&mut self) {
+        if self.stopping.is_none() {
+            self.stopping = self.engine.stop();
+        }
+    }
 }
 
 impl Drop for Session {
@@ -61,7 +69,7 @@ impl Drop for Session {
     /// process (and its instance socket) alive, so wait a little, then leave the pusher behind.
     /// Its unsent changes stay in the outbox for the next start.
     fn drop(&mut self) {
-        let Some(pusher) = self.engine.stop() else {
+        let Some(pusher) = self.stopping.take().or_else(|| self.engine.stop()) else {
             return;
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);

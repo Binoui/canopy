@@ -1710,14 +1710,31 @@ impl Shell {
     }
 }
 
-impl Drop for Shell {
-    fn drop(&mut self) {
+impl Shell {
+    /// Starts non-blocking teardown as soon as the main window closes so sync and the
+    /// CEF helper shut down in parallel while the compositor finishes unmapping the window.
+    pub(super) fn begin_shutdown(&mut self) {
+        if self.shutting_down {
+            return;
+        }
+        self.shutting_down = true;
         self.cancel_resize();
         if let Err(error) = self.panes.save_splits(&self.dir) {
             eprintln!("Could not save page splits: {error}");
         }
         self.clear_reference();
         self.panes.other.view.flush_scroll(&mut self.tree.browser);
+        self.tree.flush_scroll();
+        self.capture.stop();
+        self.permissions.shutdown();
+        self.replication.begin_stop();
+        self.page.begin_close();
+    }
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        self.begin_shutdown();
     }
 }
 
