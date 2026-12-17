@@ -8,13 +8,17 @@ use gpui::{
     MouseUpEvent, ObjectFit, PathBuilder, PinchEvent, Pixels, Point, ScrollEvent, Stateful, Window,
     canvas, div, point, prelude::*, px, rgb,
 };
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 pub(super) const HEADER: f32 = 44.;
 pub(super) const FOOTER: f32 = 64.;
 
 const ACROSS: f32 = 2.;
 const DOWN: f32 = 1.6;
+const OPEN_DURATION: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
 pub(super) struct Map {
@@ -31,10 +35,17 @@ pub(super) struct Map {
 
 #[derive(Clone, Copy, Default)]
 enum Framing {
+    Opening(Instant),
     #[default]
     Pages,
     Fit,
     Manual(Camera),
+}
+
+#[derive(Clone, Copy)]
+struct Opening {
+    size: Point<f32>,
+    progress: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -172,9 +183,44 @@ impl Map {
         detail
     }
 
+    fn advance(
+        &mut self,
+        view: &mut Viewport,
+        choices: &[Choice],
+        now: Instant,
+        reduced: bool,
+    ) -> Option<Opening> {
+        let Framing::Opening(start) = self.framing else {
+            return None;
+        };
+        let elapsed = now.duration_since(start);
+        if !reduced
+            && !self.adding
+            && self.query.text().is_empty()
+            && elapsed < OPEN_DURATION
+            && let Some(here) = choices.iter().find(|c| Some(c.visit) == self.origin)
+        {
+            let t = elapsed.div_duration_f32(OPEN_DURATION);
+            let remaining = (1. - t).powi(3) * (1. + 3. * t);
+            let progress = 1. - remaining;
+            let scale = (view.size.x / here.size.x)
+                .min(view.size.y / here.size.y)
+                .clamp(1., 2.);
+            view.pages.scale = 1. + (scale - 1.) * remaining;
+            view.pages.center =
+                here.center + (view.pages.center - here.center) * (progress / view.pages.scale);
+            return Some(Opening {
+                size: here.size + (view.size - here.size) * remaining,
+                progress,
+            });
+        }
+        self.framing = Framing::Pages;
+        None
+    }
+
     fn camera(&self, viewport: Viewport) -> Camera {
         match self.framing {
-            Framing::Pages => viewport.pages,
+            Framing::Opening(_) | Framing::Pages => viewport.pages,
             Framing::Fit => viewport.fit,
             Framing::Manual(camera) => camera,
         }
@@ -222,6 +268,9 @@ impl Map {
     }
 
     fn step(&mut self, choices: &[Choice], reverse: bool, viewport: Viewport) {
+        if matches!(self.framing, Framing::Opening(_)) {
+            self.framing = Framing::Pages;
+        }
         let Some(index) = choices.iter().position(|c| Some(c.visit) == self.selected) else {
             return;
         };
@@ -435,6 +484,7 @@ impl Shell {
             origin,
             previous,
             selected: origin,
+            framing: Framing::Opening(Instant::now()),
             ..Default::default()
         });
         cx.notify();
@@ -473,7 +523,7 @@ impl Shell {
                 height: (viewport.x / ACROSS) as f64,
             },
         );
-        let view = Viewport {
+        let settled = Viewport {
             size: viewport,
             pages: Camera::pages(&layout, viewport),
             fit: Camera {
@@ -516,6 +566,8 @@ impl Shell {
             })
             .collect();
         let map = self.map.as_mut().unwrap();
+        let mut view = settled;
+        let opening = map.advance(&mut view, &choices, Instant::now(), cx.reduce_motion());
         map.start_selection(&choices, view);
         let camera = map.camera(view);
         let selected = map.selected;
@@ -600,9 +652,10 @@ impl Shell {
                 zoom_at(this, event.position, 1. + event.delta, window, cx);
             }));
 
-        let mut centers = HashMap::new();
+        let mut exits = HashMap::new();
         let mut edges = Vec::new();
         let mut cards = Vec::new();
+        let mut front = None;
         let mut children = HashMap::new();
         if camera.scale < 0.5 {
             for edge in &layout.edges {
@@ -613,14 +666,13 @@ impl Shell {
         let mut labels = Vec::new();
         let preview = hovered.or(selected);
         for card in layout.cards {
+            let entry = opening.filter(|_| card.here);
             let at = viewport / 2. + (desktop_center(&card) - camera.center) * camera.scale;
-            let size = desktop_size(&card) * camera.scale;
+            let size = entry.map_or_else(|| desktop_size(&card) * camera.scale, |entry| entry.size);
             let corner = at - size / 2.;
-            centers.insert(card.visit, at);
+            exits.insert(card.visit, point(at.x + size.x / 2., at.y));
             if let Some(parent) = card.parent {
-                let mut from = centers[&parent];
-                from.x += size.x / 2.;
-                edges.push((from, point(corner.x, at.y), card.on_path));
+                edges.push((exits[&parent], point(corner.x, at.y), card.on_path));
             }
             if corner.x > viewport.x
                 || corner.y > viewport.y
@@ -646,7 +698,12 @@ impl Shell {
                     ));
                 }
             }
-            cards.push(self.map_card(card, bounds, camera.scale, cx));
+            if let Some(entry) = entry {
+                let tile = self.map_card(card, bounds, 1., entry.progress, cx);
+                front = Some(tile.block_mouse_except_scroll());
+            } else {
+                cards.push(self.map_card(card, bounds, camera.scale, 1., cx));
+            }
         }
 
         // Place the main forks first so moving the pointer cannot move their targets.
@@ -713,6 +770,9 @@ impl Shell {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, _| {
+                        if opening.is_some() {
+                            window.request_animation_frame();
+                        }
                         camera.paint_grid(bounds, c.faint, window);
                         let absolute = |p: Point<f32>| bounds.origin + p.map(px);
                         for (from, to, on_path) in edges {
@@ -735,6 +795,7 @@ impl Shell {
                 .size_full(),
             )
             .children(cards)
+            .children(front)
             .children(captions);
 
         root.track_focus(&self.focus)
@@ -754,7 +815,7 @@ impl Shell {
                     "left" | "up" | "right" | "down" | "tab" if choosing => {
                         let reverse = matches!(key, "left" | "up") || (key == "tab" && mods.shift);
                         map.hovered = None;
-                        map.step(&choices, reverse, view);
+                        map.step(&choices, reverse, settled);
                     }
                     "enter" if choosing => {
                         if let Some(id) = map.selected {
@@ -808,6 +869,7 @@ impl Shell {
         card: FlowCard,
         bounds: Bounds<f32>,
         scale: f32,
+        progress: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let c = chrome::colors(cx);
@@ -947,6 +1009,7 @@ impl Shell {
             .and_then(|doc| self.frame_for(doc));
         let tip = format!("{title}\n{}", visit.url);
         let title = div()
+            .opacity(progress)
             .font_weight(FontWeight::SEMIBOLD)
             .when(selected, |s| s.text_color(rgb(c.ink)))
             .child(title);
@@ -994,6 +1057,7 @@ impl Shell {
                 div()
                     .flex()
                     .items_center()
+                    .opacity(progress)
                     .gap(px(6. * scale))
                     .mx(inset)
                     .mt(px(5. * scale))
@@ -1127,7 +1191,7 @@ fn map_header(heading: Div, map: &Map, camera: Camera, cx: &mut Context<Shell>) 
     ] {
         let active = matches!(
             (map.framing, framing),
-            (Framing::Pages, Framing::Pages) | (Framing::Fit, Framing::Fit)
+            (Framing::Opening(_) | Framing::Pages, Framing::Pages) | (Framing::Fit, Framing::Fit)
         );
         header = header.child(
             div()
@@ -1208,6 +1272,104 @@ mod tests {
                 scale: (width / 2400.).min(height / 1200.),
             },
         }
+    }
+
+    fn opening_map(here: &Choice, start: Instant) -> Map {
+        Map {
+            origin: Some(here.visit),
+            selected: Some(here.visit),
+            framing: Framing::Opening(start),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn opening_shrinks_the_page_on_a_straight_path_to_its_pages_position() {
+        let start = Instant::now();
+        let choices = [choice(1, 120., 74.)];
+        let here = &choices[0];
+        let mut map = opening_map(here, start);
+        let settled = viewport(1200., 600.);
+        let target = here.center - settled.pages.center;
+        let mut previous = -1.;
+        for ms in [0, 40, 100, 150, 225] {
+            let mut view = settled;
+            let now = start + Duration::from_millis(ms);
+            let entry = map.advance(&mut view, &choices, now, false).unwrap();
+            let camera = map.camera(view);
+            let offset = (here.center - camera.center) * camera.scale;
+            let progress = offset.x / target.x;
+            assert!((1.0..=2.0).contains(&camera.scale));
+            assert!(progress > previous && progress < 1.);
+            assert!((offset.y - target.y * progress).abs() < 0.01);
+            let expected = settled.size + (here.size - settled.size) * progress;
+            assert!((entry.size.x - expected.x).abs() < 0.01);
+            assert!((entry.size.y - expected.y).abs() < 0.01);
+            if ms == 0 {
+                assert_eq!(offset, Point::default());
+                assert_eq!(camera.scale, 2.);
+            }
+            previous = progress;
+        }
+        let mut view = settled;
+        assert!(
+            map.advance(&mut view, &choices, start + OPEN_DURATION, false)
+                .is_none()
+        );
+        assert_eq!(map.camera(view).center, settled.pages.center);
+        assert_eq!(map.camera(view).scale, 1.);
+        assert!(matches!(map.framing, Framing::Pages));
+    }
+
+    #[test]
+    fn opening_skips_motion_for_reduced_motion_adding_missing_origin_and_search() {
+        let start = Instant::now();
+        let choices = [choice(1, 120., 74.)];
+        let open = || opening_map(&choices[0], start);
+        let mut adding = open();
+        adding.adding = true;
+        let mut missing = open();
+        missing.origin = None;
+        let mut searching = open();
+        searching.query.insert("docs");
+        for (mut map, reduced) in [
+            (open(), true),
+            (adding, false),
+            (missing, false),
+            (searching, false),
+        ] {
+            let mut view = viewport(1200., 600.);
+            assert!(map.advance(&mut view, &choices, start, reduced).is_none());
+            assert_eq!(map.camera(view).center, point(600., 300.));
+            assert_eq!(map.camera(view).scale, 1.);
+        }
+    }
+
+    #[test]
+    fn wheel_takes_over_the_drawn_camera_and_tab_settles_on_a_visible_page() {
+        let start = Instant::now();
+        let choices = [choice(1, 120., 74.), choice(2, 840., 300.)];
+        let settled = viewport(1200., 600.);
+        let mut view = settled;
+        let mut map = opening_map(&choices[0], start);
+        let now = start + Duration::from_millis(75);
+        assert!(map.advance(&mut view, &choices, now, false).is_some());
+        let before = map.camera(view);
+        map.zoom(view, 0.8, Point::default());
+        let mut next = settled;
+        assert!(
+            map.advance(&mut next, &choices, start + OPEN_DURATION, false)
+                .is_none()
+        );
+        assert_eq!(map.camera(next).center, before.center);
+        assert_eq!(map.camera(next).scale, before.scale * 0.8);
+
+        let mut map = opening_map(&choices[0], start);
+        map.step(&choices, false, settled);
+        assert!(map.advance(&mut next, &choices, now, false).is_none());
+        assert_eq!(map.selected, Some(choices[1].visit));
+        assert_eq!(map.camera(next).center, settled.pages.center);
+        assert_eq!(map.camera(next).scale, 1.);
     }
 
     #[test]
