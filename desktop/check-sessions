@@ -167,4 +167,24 @@ echo 'PASS restart keeps hidden rows and finds the page by its new name'
 "$V" key Return
 [[ $(sql "SELECT count(*) FROM tree_state WHERE name='Design notes' AND root_id=(SELECT id FROM visits WHERE title='Design systems')") == 1 ]]
 echo 'PASS a short session keeps its header visible after leaving a long tab list'
+"$V" key ctrl+1
+"$V" key ctrl+t
+"$V" shot new-tab window
+"$V" key ctrl+n
+"$V" shot new-session window
+python3 - "$EVIDENCE" <<'PY'
+from pathlib import Path
+import sys
+from PIL import Image
+
+shots = Path(sys.argv[1])
+selected = Image.open(shots / "sessions.png").getpixel((170, 264))
+tab = Image.open(shots / "new-tab.png")
+session = Image.open(shots / "new-session.png")
+assert tab.getpixel((170, 94)) != selected, "Previous session still selected"
+assert tab.getpixel((170, 128)) == selected, "New tab not selected under the first session"
+assert session.getpixel((170, 416)) == selected, "New session not visible and selected at the end"
+PY
+"$V" key Escape
+echo 'PASS the sidebar follows New tab and New session in a short window'
 "$V" quit

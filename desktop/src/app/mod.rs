@@ -334,6 +334,13 @@ enum Mode {
 }
 
 impl Mode {
+    fn launch_destination(&self) -> Option<Scope> {
+        match self {
+            Self::Find(p) if p.launching() => Some(p.scope),
+            _ => None,
+        }
+    }
+
     fn pane_launcher(&self) -> Option<&Palette> {
         match self {
             Self::Find(p) if matches!(p.scope, Scope::Pane(_)) => Some(p),
@@ -577,6 +584,9 @@ impl Shell {
 
     fn rebuild(&mut self) {
         self.rebuild_column();
+        if let Some(scope) = self.mode.launch_destination() {
+            return self.scroll_to_launch(scope);
+        }
         let Some(active) = self.active().map(|t| t.id) else {
             return;
         };
@@ -1687,6 +1697,7 @@ impl Shell {
             && let Mode::Find(p) = &mut self.mode
             && p.switch_destination(scope)
         {
+            self.scroll_to_launch(scope);
             cx.notify();
             return;
         }
@@ -1727,6 +1738,9 @@ impl Shell {
             let mut palette = Palette::new(scope, value);
             palette.presentation = presentation;
             self.mode = Mode::Find(Box::new(palette));
+        }
+        if let Some(scope) = self.mode.launch_destination() {
+            self.scroll_to_launch(scope);
         }
         if let Err(e) = self.update_results() {
             self.failure(e.to_string());

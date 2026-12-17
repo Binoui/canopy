@@ -32,7 +32,10 @@ impl Shell {
     }
 
     pub(in crate::app) fn first_page_index(&self) -> Option<usize> {
-        let tree = self.active()?.id;
+        let tree = match self.mode.launch_destination() {
+            Some(Scope::Branch(tree)) => tree,
+            _ => self.active()?.id,
+        };
         self.forest
             .tabs()
             .iter()
@@ -51,6 +54,16 @@ impl Shell {
             scroll.scroll_to_top_of_item(first - 1);
         } else {
             scroll.scroll_to_item(first + i);
+        }
+    }
+
+    pub(in crate::app) fn scroll_to_launch(&self, scope: Scope) {
+        match scope {
+            Scope::Branch(_) => self.scroll_to_page(0),
+            Scope::Search(PaletteScope::NewTree) => {
+                self.sidebar_scroll.scroll_to_item(self.forest.tabs().len())
+            }
+            _ => {}
         }
     }
 
@@ -447,11 +460,10 @@ impl Shell {
             }))
     }
 
-    fn favorites_row(&self, cx: &mut Context<Self>) -> Div {
+    fn favorites_row(&self, active: Option<TreeId>, cx: &mut Context<Self>) -> Div {
         let c = colors(cx);
         let items = self.favorites.items();
         let overflow = items.len() > 4;
-        let active = self.active().map(|tree| tree.id);
         let strip = row()
             .id("favorites")
             .flex_1()
@@ -515,10 +527,51 @@ impl Shell {
             })
     }
 
+    fn launch_row(&self, scope: Scope, cx: &mut Context<Self>) -> Stateful<Div> {
+        let c = colors(cx);
+        let tab = matches!(scope, Scope::Branch(_));
+        let id = if tab { "new-tab" } else { "new" };
+        let selected = self.mode.launch_destination() == Some(scope);
+        let control = if selected {
+            row()
+                .id(id)
+                .rounded(px(8.))
+                .bg(rgb(c.active))
+                .text_color(rgb(c.ink))
+                .font_weight(FontWeight::SEMIBOLD)
+        } else {
+            button(id, cx, move |s, cx| s.open(scope, false, cx)).text_color(rgb(c.muted))
+        };
+        let control = control.gap(px(7.));
+        if tab {
+            control
+                .h(px(ROW_HEIGHT))
+                .when(!selected, |r| {
+                    r.rounded_none().border_b_1().border_color(rgb(c.border))
+                })
+                .pl(px(32.))
+                .text_size(px(12.))
+                .child(icon("plus", 14., if selected { c.green } else { c.muted }))
+        } else {
+            control
+                .w_full()
+                .h(px(SESSION_HEIGHT))
+                .pl(px(7.))
+                .text_size(px(13.))
+                .child(row().w(px(22.)).justify_center().child(icon(
+                    "plus",
+                    16.,
+                    if selected { c.green } else { c.ink },
+                )))
+        }
+        .child(scope.title())
+    }
+
     pub(in crate::app) fn rail(&self, cx: &mut Context<Self>) -> Div {
         let c = colors(cx);
         let tabs = self.forest.tabs();
-        let active = self.active().map(|t| t.id);
+        let launch = self.mode.launch_destination();
+        let active = self.active().map(|t| t.id).filter(|_| launch.is_none());
         let simple = self.mode.overlay();
         let mut list = div()
             .id("sessions")
@@ -528,58 +581,29 @@ impl Shell {
             .overflow_y_scroll()
             .track_scroll(&self.sidebar_scroll);
         for session in tabs {
-            let expanded = Some(session.id) == active && !simple;
-            list = list.child(self.session_row(session, expanded, cx));
+            let selected = Some(session.id) == active;
+            let expanded = selected && !simple;
+            list = list.child(self.session_row(session, selected, expanded, cx));
             if expanded {
-                let tree = session.id;
                 let focus = self
                     .map
                     .as_ref()
                     .filter(|m| !m.detached)
                     .and_then(|m| m.origin)
                     .or_else(|| self.focused_page().map(|p| p.id));
-                list = list
-                    .children(
-                        self.column
-                            .rows
-                            .iter()
-                            .map(|&id| self.page_row(id, Some(id) == focus, cx)),
-                    )
-                    .child(
-                        button("new-tab", cx, move |s, cx| {
-                            s.open(Scope::Branch(tree), false, cx)
-                        })
-                        .h(px(ROW_HEIGHT))
-                        .rounded_none()
-                        .border_b_1()
-                        .border_color(rgb(c.border))
-                        .pl(px(32.))
-                        .gap(px(7.))
-                        .text_size(px(12.))
-                        .text_color(rgb(c.muted))
-                        .child(icon("plus", 14., c.muted))
-                        .child("New tab"),
-                    );
+                list = list.children(
+                    self.column
+                        .rows
+                        .iter()
+                        .map(|&id| self.page_row(id, Some(id) == focus, cx)),
+                );
+            }
+            let branch = Scope::Branch(session.id);
+            if expanded || launch == Some(branch) {
+                list = list.child(self.launch_row(branch, cx));
             }
         }
-        list = list.child(
-            button("new", cx, |s, cx| {
-                s.open(Scope::Search(PaletteScope::NewTree), false, cx)
-            })
-            .w_full()
-            .h(px(SESSION_HEIGHT))
-            .pl(px(7.))
-            .gap(px(7.))
-            .text_size(px(13.))
-            .text_color(rgb(c.muted))
-            .child(
-                row()
-                    .w(px(22.))
-                    .justify_center()
-                    .child(icon("plus", 16., c.ink)),
-            )
-            .child("New session"),
-        );
+        list = list.child(self.launch_row(Scope::Search(PaletteScope::NewTree), cx));
         let hidden = active.map_or(0, |tree| self.organization.hidden(&self.forest, tree).len());
         stack()
             .h_full()
@@ -607,7 +631,7 @@ impl Shell {
                     .child(Self::collapse(cx)),
             )
             .when(!self.favorites.items().is_empty(), |rail| {
-                rail.child(self.favorites_row(cx))
+                rail.child(self.favorites_row(active, cx))
             })
             .child(
                 row()
@@ -669,13 +693,13 @@ impl Shell {
     fn session_row(
         &self,
         t: &TreeSummary,
+        active: bool,
         expanded: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let c = colors(cx);
         let id = t.id;
         let target = SidebarItem::Session(id);
-        let active = self.active().is_some_and(|t| t.id == id);
         let page = self.main_visit(t);
         let image = self
             .forest
@@ -733,7 +757,10 @@ impl Shell {
             .on_click(cx.listener(move |s, e: &ClickEvent, _, cx| {
                 if e.click_count() == 2 && !s.mode.overlay() {
                     s.rename_sidebar(target, cx);
-                } else if active && s.error.is_none() && s.document.is_some() {
+                } else if s.active().is_some_and(|t| t.id == id)
+                    && s.error.is_none()
+                    && s.document.is_some()
+                {
                     if s.map_in(false) {
                         s.close_map(cx)
                     } else {
